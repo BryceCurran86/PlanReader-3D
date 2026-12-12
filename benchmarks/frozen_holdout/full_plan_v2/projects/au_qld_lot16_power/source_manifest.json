@@ -23,8 +23,8 @@
     {
       "name": "reference_takeoff.json",
       "role": "independent_verified_reference_takeoff",
-      "sha256": "b1e26a082366bb6a26309d4715096f710d2474fb29ebee0d528b598ca98de5c8",
-      "size_bytes": 21653,
+      "sha256": "d1742cd70112821046aaedc583ca20ed5d4410f5bbe75dd5ff892c1458114fe1",
+      "size_bytes": 21652,
       "page_count": null
     }
   ],
@@ -518,7 +518,7 @@
       "description": "WIR raked ceiling plane following 12 degree roof pitch area",
       "trade_category": "ceilings",
       "unit": "m2",
-      "expected_quantity": 4.786394,
+      "expected_quantity": 3.014269,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -528,7 +528,7 @@
         "reference_takeoff.json"
       ],
       "source_location_refs": [
-        "architectural:p3:floor_plan:WIR_[RAKED_CEILING]:2890x1620_figured_dimensions; architectural:p7:Section_1:raked_ceiling_beneath_12deg_roof"
+        "architectural:p3:floor_plan:WIR_[RAKED_CEILING]:1820x1620_figured_dimensions; architectural:p7:Section_1:raked_ceiling_beneath_12deg_roof"
       ],
       "denominator_eligible": true,
       "verification_status": "VERIFIED"
@@ -558,7 +558,7 @@
       "description": "WIR vinyl floor surface area",
       "trade_category": "flooring",
       "unit": "m2",
-      "expected_quantity": 4.6818,
+      "expected_quantity": 2.9484,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -568,7 +568,7 @@
         "reference_takeoff.json"
       ],
       "source_location_refs": [
-        "architectural:p3:floor_plan:WIR:VINYL:2890x1620_figured_dimensions"
+        "architectural:p3:floor_plan:WIR:VINYL:1820x1620_figured_dimensions"
       ],
       "denominator_eligible": true,
       "verification_status": "VERIFIED"

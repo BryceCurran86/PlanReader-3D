@@ -40,6 +40,7 @@ from pb_live_ceiling_lining_source_closed_export import (
     seal_live_ceiling_lining_run,
 )
 from pb_source_floor_plan_page_scope import source_floor_plan_topology_scope
+from pb_source_run_workers import MISSING, active_workers, source_run_workers, survivors_set_aside
 from pb_live_opening_count_source_closed_export import (
     seal_live_opening_count_run,
 )
@@ -180,8 +181,16 @@ def _source_page_scopes(
     selected = tuple(range(page_count))
     if not selected:
         return (), (), page_count
+    if active_workers() is not None:
+        active_workers().read_views(index + 1 for index in selected)
 
-    scope = source_floor_plan_topology_scope(path, selected)
+    # Outlined-vector title blocks (Q5446-class) have no native words; the
+    # existing corroborated OCR title fallback separates floor-plan topology
+    # pages from roof/elevation/schedule sheets without inventing geometry.
+    # Default-off callers remain unchanged; this handoff path opts in.
+    scope = source_floor_plan_topology_scope(
+        path, selected, allow_corroborated_ocr_titles=True,
+    )
     if scope is None:
         return selected, (), page_count
 
@@ -477,6 +486,26 @@ _EXPECTED_FAMILIES_BY_GROUP: dict[str, tuple[str, ...]] = {
         "ceiling_lining",
     ),
 }
+
+
+def _published_quantity_families(
+    family_runs: Sequence[tuple[str, SealedSourceClosedRun]],
+) -> set[str]:
+    """Families that really have sealed rows, by run name and by the family each quantity carries.
+
+    Run names and quantity families differ (the ``ceiling_area`` run seals ``ceiling_lining`` rows, the
+    ``opening_metric_axes`` run seals widths and heights), so comparing run names alone reported sealed rows as
+    unemitted. Emitted never means complete: it says a family has at least one sealed row.
+    """
+    published = {name for name, _run in family_runs}
+    for _name, run in family_runs:
+        published.update(
+            str(getattr(quantity, "family", "")) for quantity in (getattr(run, "quantities", ()) or ())
+        )
+    if {"opening_width", "opening_height"} <= published:
+        published.add("opening_linear")
+    published.discard("")
+    return published
 
 
 def _reject_symlink_ancestors(target: Path, *, trusted_root: Path) -> Path:
@@ -922,7 +951,9 @@ def _publish_source_measurement_artifacts(
 
     emitted_families = sorted({family for family, _run in family_runs})
     expected_families = _EXPECTED_FAMILIES_BY_GROUP.get(clean_family_group, ())
-    unemitted_families = sorted(set(expected_families) - set(emitted_families))
+    unemitted_families = sorted(
+        set(expected_families) - _published_quantity_families(family_runs)
+    )
     all_expected_emitted = (
         len(unemitted_families) == 0 and not floor_finish_family_abstained
         and not summary.get("registered_source_family_failures")
@@ -935,6 +966,324 @@ def _publish_source_measurement_artifacts(
         if all_expected_emitted
         else "incomplete_unemitted_or_abstained_families"
     )
+
+
+def _run_opening_reconciliation(
+    summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path, mode: str,
+    *, source_native_finish_text_shadow: bool,
+):
+    """Compare every opening's drawn gap with its printed size (see pb_opening_label_aperture_reconciliation).
+
+    ``report`` writes opening_reconciliation.json and changes nothing. ``apply`` also withdraws the areas that repeat
+    an opening already measured; ``apply-with-dimensions`` adds the proven widths and heights as well. A failed comparison leaves the claim as it was."""
+    from pb_opening_label_aperture_reconciliation import (
+        apply_opening_reconciliation, collect_opening_gaps, reconcile_opening_gaps,
+    )
+
+    before = len(claim.opening_quantity_evidence)
+    try:
+        gaps, printed = collect_opening_gaps(
+            claim, pdf_path.read_bytes(), source_native_finish_text_shadow=source_native_finish_text_shadow)
+        reconciliation = reconcile_opening_gaps(gaps, printed)
+        applied = claim if mode == "report" else apply_opening_reconciliation(
+            claim, reconciliation, publish_dimensions=mode == "apply-with-dimensions")
+    except (TypeError, ValueError, RuntimeError) as exc:
+        summary["opening_reconciliation"] = {
+            "mode": mode, "applied": False, "error_type": type(exc).__name__, "openings_changed": False}
+        return claim
+    report = reconciliation.to_dict()
+    _write_json(output_dir / "opening_reconciliation.json", report)
+    summary["opening_reconciliation"] = {
+        "mode": mode, "applied": applied is not claim,
+        # e.g. records read from a scanned page: no drawn jambs to compare, so nothing was said about them
+        "openings_not_compared": len(claim.canonical_openings) - len(reconciliation.dispositions),
+        "opening_area_rows_before": before, "opening_area_rows_after": len(applied.opening_quantity_evidence),
+        **{key: report[key] for key in ("disposition_counts", "published_areas", "printed_labels")},
+    }
+    return applied
+
+
+def _adopt_layered_plan_publication(
+    summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, combined, customer_rows, building_ceiling_totals: bool = False,
+):
+    """The normal customer list of a drawing whose named wall layers measure (owner decision, 11 December 2026).
+
+    Returns ``(family_runs, combined, rows, family rows)`` or None to keep the result the run already has. The result
+    it replaces is kept, whole and sealed, below superseded_by_layered_plan/. Nothing here selects a project: a drawing
+    that does not measure, or whose printed areas do not confirm the measurement, never gets here."""
+    from pb_layered_plan_publication import publish_whole_project
+
+    report: dict[str, Any] = {"adopted": False, **({"building_ceiling_totals": True} if building_ceiling_totals else {})}
+    summary["layered_plan_publication"] = report
+    try:
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_whole_project(payload, project_id=project_id, workspace_id=workspace_id,
+                                       **({"building_ceiling_totals": True} if building_ceiling_totals else {}))
+        if result.status != "published":
+            report["reason"] = result.reason
+            return None
+        runs = list(result.family_runs)
+        lost = sorted({name for name, _run in family_runs} - {name for name, _run in runs})
+        if lost:
+            report["reason"] = "families_only_in_the_existing_result:" + ",".join(lost)
+            return None
+        merged = combine_source_closed_runs(tuple(run for _name, run in runs), project_id=project_id)
+        rows = tuple(result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("layered plan customer rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"layered_plan_publication_failed:{type(exc).__name__}"
+        return None
+    if combined is not None:
+        previous = output_dir / "superseded_by_layered_plan"
+        _write_text_atomic(previous / f"{project_id}.json", combined.to_json())
+        _write_json(previous / "customer_rows.json", list(customer_rows or ()))
+        report["superseded_run_id"] = combined.run_id
+        report["superseded_customer_row_count"] = len(customer_rows or ())
+        report["superseded_folder"] = str(previous)
+    _write_json(output_dir / "layered_plan_not_published.json", list(result.not_published))
+    report.update(adopted=True, reason=result.reason, plan_page=result.measurement.page_no, totals=result.totals(),
+                  not_published=len(result.not_published))
+    summary["family_counts"] = {name: len(run.quantities) for name, run in runs}
+    summary["full_project_customer_first_gate"] = "PROJECT_VERIFIED"
+    summary["full_project_customer_error_type"] = None
+    by_family = {}
+    for name in ("floor_finish_area", "wall_finish_area", "ceiling_area"):
+        own = {q.quantity_id for run_name, run in runs if run_name == name for q in run.quantities}
+        by_family[name] = tuple(row for row in rows if row["quantity_id"] in own) or None
+        summary[f"{name.removesuffix('_area')}_customer_first_gate"] = (
+            "FAMILY_VERIFIED" if by_family[name] else "NO_SEALED_" + name.removesuffix("_area").upper())
+    return runs, merged, rows, by_family
+
+
+def _add_chain_room_ceilings(
+    summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, customer_rows,
+):
+    """Opt-in (``--layered-building-ceiling-totals``): ceiling and floor finish rows of rooms sized by the plan's own
+    dimension chains, for a drawing the layered plan does not measure and whose run has no ceiling row. Added to the run's
+    own rows; every existing family run and row is kept as it is (a family the run already has is combined with the new
+    rows). Returns ``(family_runs, combined, rows, ceiling rows, floor finish rows)`` or None."""
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+
+    report: dict[str, Any] = {"added": False}
+    summary["chain_room_ceilings"] = report
+    if any(name == "ceiling_area" and run.quantities for name, run in family_runs):
+        report["reason"] = "the_run_already_has_ceiling_rows"
+        return None
+    try:
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_chain_room_ceilings(payload, project_id=project_id, workspace_id=workspace_id)
+        _write_json(output_dir / "chain_room_ceilings_not_published.json", list(result.not_published))
+        if result.status != "published":
+            report["reason"] = result.reason
+            return None
+        by_name = dict(family_runs or ())
+        for name, run in result.family_runs:
+            by_name[name] = (combine_source_closed_runs((by_name[name], run), project_id=project_id)
+                             if by_name.get(name) is not None and by_name[name].quantities else run)
+        runs = list(by_name.items())
+        merged = combine_source_closed_runs(tuple(run for _name, run in runs), project_id=project_id)
+        rows = (*tuple(customer_rows or ()), *result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("chain room ceiling rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"chain_room_ceilings_failed:{type(exc).__name__}"
+        return None
+    report.update(added=True, reason=result.reason, rows=len(result.customer_rows),
+                  not_published=len(result.not_published))
+    summary["family_counts"] = {**summary.get("family_counts", {}), **{name: len(run.quantities) for name, run in runs}}
+    own = {name: {q.quantity_id for q in run.quantities} for name, run in runs}
+    ceilings = tuple(r for r in rows if r["quantity_id"] in own.get("ceiling_area", ()))
+    floors = tuple(r for r in rows if r["quantity_id"] in own.get("floor_finish_area", ()))
+    summary["ceiling_customer_first_gate"] = "FAMILY_VERIFIED"
+    if floors:
+        summary["floor_finish_customer_first_gate"] = "FAMILY_VERIFIED"
+    return runs, merged, rows, ceilings, floors or None
+
+
+def _issued_opening_boxes(claim, family_runs) -> dict[int, list[tuple[float, float, float, float]]]:
+    """{page number: [box pt]} of the canonical openings the run issues an opening area for."""
+    import re as _re
+
+    issued = {str(eid) for name, run in family_runs if name == "opening_area" for q in run.quantities
+              for field in ("input_entity_ids", "object_identity_refs", "trace_canonical_entity_ids", "evidence_ids")
+              for eid in tuple(getattr(q, field, ()) or ())}
+    boxes: dict[int, list[tuple[float, float, float, float]]] = {}
+    for opening in tuple(getattr(claim, "canonical_openings", ()) or ()):
+        ids = {getattr(opening, "canonical_opening_id", None), getattr(opening, "physical_opening_id", None)}
+        page = _re.search(r"\d+", str(getattr(opening, "page_id", "") or ""))
+        if not (ids & issued) or page is None:
+            continue
+        for geometry in tuple(getattr(opening, "source_geometries", ()) or ()):
+            values = [float(v) for v in geometry]
+            if len(values) >= 4 and len(values) % 2 == 0:
+                xs, ys = values[0::2], values[1::2]
+                boxes.setdefault(int(page.group()), []).append((min(xs), min(ys), max(xs), max(ys)))
+    return boxes
+
+
+def _add_drawn_openings(
+    summary: dict[str, Any], *, claim, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, customer_rows,
+):
+    """Opt-in (``--layered-building-ceiling-totals``; owner approval of 12 December 2026): opening area rows for
+    openings drawn as plan symbols at a printed size that no issued opening covers (see pb_drawn_opening_publication).
+    Every issued opening and row is kept as it is. Returns ``(family_runs, combined, rows)`` or None."""
+    from pb_drawn_opening_publication import publish_drawn_openings
+
+    report: dict[str, Any] = {"added": False}
+    summary["drawn_openings"] = report
+    try:
+        existing = _issued_opening_boxes(claim, family_runs)
+        report["issued_openings_located"] = sum(len(v) for v in existing.values())
+        report["issued_opening_boxes"] = {str(k): [[round(x, 1) for x in b] for b in v] for k, v in existing.items()}
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_drawn_openings(payload, project_id=project_id, workspace_id=workspace_id,
+                                        existing_boxes=existing)
+        _write_json(output_dir / "drawn_openings_not_published.json", list(result.not_published))
+        if result.status != "published":
+            report["reason"] = result.reason
+            return None
+        by_name = dict(family_runs or ())
+        for name, run in result.family_runs:
+            by_name[name] = (combine_source_closed_runs((by_name[name], run), project_id=project_id)
+                             if by_name.get(name) is not None and by_name[name].quantities else run)
+        runs = list(by_name.items())
+        merged = combine_source_closed_runs(tuple(run for _name, run in runs), project_id=project_id)
+        rows = (*tuple(customer_rows or ()), *result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("drawn opening rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"drawn_openings_failed:{type(exc).__name__}"
+        report["detail"] = str(exc)[:300]
+        return None
+    report.update(added=True, reason=result.reason, rows=len(result.customer_rows),
+                  not_published=len(result.not_published))
+    summary["family_counts"] = {**summary.get("family_counts", {}), **{name: len(run.quantities) for name, run in runs}}
+    return runs, merged, rows
+
+
+def _adopt_chain_room_publication(
+    summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, combined, customer_rows,
+):
+    """Default off (owner method, 12 December 2026): rows for rooms the run has not published, measured on the floor
+    finish sheet's dimension chains wall face to wall face (see pb_chain_room_publication). They are added to the run's
+    own rows; nothing already published changes. Returns ``(family_runs, combined, rows, family rows)`` or None."""
+    from pb_chain_room_publication import publish_chain_rooms
+
+    report: dict[str, Any] = {"added": False}
+    summary["chain_room_publication"] = report
+    try:
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_chain_rooms(payload, project_id=project_id, workspace_id=workspace_id,
+                                     existing_rows=tuple(customer_rows or ()))
+        report.update(reason=result.reason, finish_sheet_pages=[p + 1 for p in result.sheets],
+                      not_published=list(result.not_published))
+        if result.status != "published":
+            return None
+        runs = dict(family_runs or ())
+        for name, run in result.family_runs:
+            runs[name] = (combine_source_closed_runs((runs[name], run), project_id=project_id)
+                          if name in runs else run)
+        merged_runs = tuple(sorted(runs.items()))
+        merged = combine_source_closed_runs(tuple(run for _name, run in merged_runs), project_id=project_id)
+        rows = tuple(customer_rows or ()) + tuple(result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("chain room customer rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"chain_room_publication_failed:{type(exc).__name__}"
+        return None
+    report.update(added=True, added_rows=len(result.customer_rows),
+                  rooms=sorted({str(q.metadata.get("location")) for q in result.quantities}))
+    _write_json(output_dir / "chain_room_not_published.json", list(result.not_published))
+    summary["family_counts"] = {name: len(run.quantities) for name, run in merged_runs}
+    by_family = {}
+    for name in ("floor_finish_area", "wall_finish_area", "ceiling_area"):
+        own = {q.quantity_id for run_name, run in merged_runs if run_name == name for q in run.quantities}
+        by_family[name] = tuple(row for row in rows if row["quantity_id"] in own) or None
+    return merged_runs, merged, rows, by_family
+
+
+def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path) -> None:
+    """Review only: walls, openings, rooms, ceilings and wall faces measured from named wall layers and printed sizes,
+    and an answer for every wall candidate (see pb_layered_plan_measurement_shadow). Publishes nothing."""
+    from pb_document_door_head import document_door_head_mm
+    from pb_layered_plan_measurement_shadow import dispose_wall_candidates, measure_layered_plan
+
+    try:
+        payload = pdf_path.read_bytes()
+        unresolved = set(claim.unresolved_wall_candidate_ids)
+        candidates: dict[int, dict[str, dict]] = {}
+        for wall in claim.canonical_walls:
+            for member in wall.plan_members:
+                candidates.setdefault(int(wall.page_id), {})[str(member.wall_candidate_id)] = {
+                    "id": str(member.wall_candidate_id), "line": member.centerline_pts,
+                    "primitives": member.source_primitive_ids}
+        door_head, pages = document_door_head_mm(payload), []
+        for page_no, rows in sorted(candidates.items()):
+            measured = measure_layered_plan(payload, page_no, door_head_mm=door_head)
+            pages.append({
+                "measurement": measured.to_dict(),
+                "unresolved_wall_candidates": dispose_wall_candidates(
+                    payload, page_no, [row for key, row in rows.items() if key in unresolved], measured.walls)})
+    except (TypeError, ValueError, RuntimeError, AttributeError) as exc:
+        summary["layered_plan_measurement"] = {"error_type": type(exc).__name__, "published": False}
+        return
+    located = {key for rows in candidates.values() for key in rows}
+    _write_json(output_dir / "layered_plan_measurement_REVIEW_ONLY.json", {
+        "document_joinery_head_mm": door_head, "pages": pages,
+        "unresolved_wall_candidates_without_geometry": sorted(unresolved - located)})
+    summary["layered_plan_measurement"] = {"published": False, "pages": [{
+        "page_no": page["measurement"]["page_no"], "status": page["measurement"]["status"],
+        "reason": page["measurement"]["reason"], "totals": page["measurement"]["totals"],
+        "unresolved_wall_candidates": page["unresolved_wall_candidates"].get("counts", {})} for page in pages]}
+
+
+_CEILINGS_APART = "pb_live_ceiling_lining_integration:collect_live_ceiling_lining_claims"
+# What a step measured beside the run needs for itself. With less than this free it waits, or is measured in the run.
+_CEILINGS_NEED_KB = 2_000_000
+# The run itself still grows while such a step is working, and so do the other programs on the machine.
+_GROWTH_KB = 1_000_000
+
+
+def _ceiling_arguments(room_area_quantities, semantic_execution_pages, topology_pages) -> dict[str, Any]:
+    return dict(
+        # Ceiling semantics may live on schedules, legends and RCP support
+        # sheets. Keep the full surface execution evidence universe visible;
+        # the collector still owns topology independently.
+        pages=semantic_execution_pages,
+        topology_pages=(topology_pages if topology_pages else semantic_execution_pages),
+        authoritative_room_area_quantities=tuple(room_area_quantities or ()),
+    )
+
+
+def _memory_for_another_reading(needs_kb: int) -> bool:
+    from tools.four_job_windows_launcher import sample_memory_kb
+
+    free = sample_memory_kb(os.getpid())[2]
+    # A guarded run is stopped once less than this is left, so what it keeps free is not there to be used.
+    kept = os.environ.get("PB_RUN_MIN_FREE_COMMIT_MB", "")
+    reserve_kb = int(kept) * 1024 + _GROWTH_KB if kept.isdecimal() else 0
+    return type(free) is int and free >= needs_kb + reserve_kb
 
 
 def _generate_project_handoff_locked(
@@ -950,6 +1299,12 @@ def _generate_project_handoff_locked(
     viewport_wall_identity_links: bool = True,
     owner_door_height_approvals: Optional[Any] = None,
     owner_door_approvals_template: bool = False,
+    opening_reconciliation: str = "off",
+    layered_plan_measurement: bool = False,
+    layered_plan_publication: bool = True,
+    layered_building_ceiling_totals: bool = False,
+    chain_room_areas: bool = True,
+    source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -1152,7 +1507,10 @@ def _generate_project_handoff_locked(
     from pb_owner_verified_quantity_checkpoint import (
         quantity_checkpoint_scope, load_verified_quantity_checkpoint, save_verified_quantity_checkpoint,
     )
-    quantity_checkpoint = quantity_checkpoint_scope(summary)
+    # A checkpoint does not record the review modes, so a run that uses one neither restores nor saves it.
+    # Layered-plan and chain-room rows are added after the checkpoint is saved and re-added on restore.
+    quantity_checkpoint = (quantity_checkpoint_scope(summary)
+                           if opening_reconciliation == "off" and not layered_plan_measurement else None)
     restored = load_verified_quantity_checkpoint(quantity_checkpoint)
     if restored is not None:
         # The complete original source role was already produced in this exact
@@ -1160,6 +1518,26 @@ def _generate_project_handoff_locked(
         # The parent still independently verifies native coverage and the seal.
         if _sha256(pdf_path) != source_sha256:
             raise RuntimeError("original source changed during quantity checkpoint restore")
+        if layered_plan_publication:
+            adopted = _adopt_layered_plan_publication(
+                restored["summary"], pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
+                workspace_id=workspace_id, source_sha256=source_sha256, family_runs=restored["family_runs"],
+                combined=restored["combined"], customer_rows=restored["verified_partial_customer_rows"],
+                building_ceiling_totals=layered_building_ceiling_totals)
+            if adopted is not None:
+                restored.update(
+                    family_runs=adopted[0], combined=adopted[1], verified_partial_customer_rows=adopted[2],
+                    **{f"verified_{name.removesuffix('_area')}_customer_rows": rows for name, rows in adopted[3].items()})
+        if (chain_room_areas and restored["combined"] is not None
+                and not restored["summary"].get("registered_source_family_failures")):
+            added = _adopt_chain_room_publication(
+                restored["summary"], pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
+                workspace_id=workspace_id, source_sha256=source_sha256, family_runs=restored["family_runs"],
+                combined=restored["combined"], customer_rows=restored["verified_partial_customer_rows"])
+            if added is not None:
+                restored.update(
+                    family_runs=added[0], combined=added[1], verified_partial_customer_rows=added[2],
+                    **{f"verified_{name.removesuffix('_area')}_customer_rows": rows for name, rows in added[3].items()})
         _publish_source_measurement_artifacts(
             **restored, output_dir=output_dir, project_id=project_id,
             clean_family_group=clean_family_group, floor_finish_family_abstained=False,
@@ -1178,33 +1556,67 @@ def _generate_project_handoff_locked(
     def physical_stage_checkpoint(name):
         nonlocal stage_started
         stage_started = _runtime_checkpoint(stage_started, "physical_" + name)
+        # Released geometry/semantic caches may have left cyclic objects in
+        # the frozen generation. Revisit them at the explicit release points,
+        # rather than retaining them until the entire physical claim ends.
+        if name.endswith("_cache_release"):
+            _gc_stage_boundary()
+        else:
+            _settle_heap()
+        if name == "wall_opening_authority" and active_workers() is not None:
+            active_workers().finish_reading()
+        if active_workers() is not None:
+            active_workers().start_waiting()
 
-    try:
-        claim = collect_live_physical_net_wall_claim(
-            pdf_path,
-            pages=claim_execution_pages,
-            # Opening-area recovery replays single-page wall/opening geometry
-            # and is only relevant to opening-bearing families ("all", "core").
-            # Skipping it for "floor_area" and "surfaces" avoids a redundant
-            # full page-decode + raster pixmap pass while holding the primary
-            # claim in memory.
-            recover_supported_opening_areas=(clean_family_group in {"all", "core"}),
-            topology_pages=(topology_pages if topology_restricted else None),
-            # Core-family execution never activates cross-view room-area
-            # measurement. Surface/all execution retains the source-classified
-            # support-page contract.
-            room_area_support_pages=execution_room_support_pages,
-            surface_semantic_pages=semantic_execution_pages,
-            **({"retain_section_runtime": True} if clean_family_group in {"all", "surfaces"} else {}),
-            single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
-            **({"source_native_finish_text_shadow": True}
-               if source_native_finish_text_shadow else {}),
-            **({"source_glyph_ledger_text_trust": True}
-               if source_glyph_ledger_text_trust else {}),
-            viewport_wall_identity_links=viewport_wall_identity_links,
-            stage_checkpoint=physical_stage_checkpoint,
+    run_workers = active_workers()
+    if run_workers is not None:
+        run_workers.has_memory = _memory_for_another_reading
+        run_workers.read_pages(
+            (index + 1 for index in sorted({*claim_execution_pages, *(execution_room_support_pages or ())})),
+            finish_text=source_native_finish_text_shadow,
         )
-        _gc_stage_boundary()
+        if clean_family_group == "all":
+            from pb_layered_plan_publication import LAYERED_PAGES_APART
+            from pb_source_rcp_ceiling_correspondence_registrar import RCP_SET_EVIDENCE_APART
+
+            run_workers.start_apart(RCP_SET_EVIDENCE_APART, by_a_reader=True)
+            if layered_plan_publication:
+                run_workers.start_apart(LAYERED_PAGES_APART, by_a_reader=True)
+            # The ceilings need only the room areas and the PDF: they are measured beside the surfaces and openings.
+            run_workers.when_rooms_measured = lambda areas: run_workers.start_apart(
+                _CEILINGS_APART, needs_kb=_CEILINGS_NEED_KB, **_ceiling_arguments(areas, semantic_execution_pages, topology_pages))
+    if type(source_grid_local_lattice_shadow) is not bool:
+        raise ValueError("source_grid_local_lattice_shadow must be an explicit boolean")
+    from pb_wall_room_topology_typed_negative_evidence import source_grid_local_lattice_shadow as _grid_lattice
+    if source_grid_local_lattice_shadow:
+        summary["source_grid_local_lattice_shadow"] = True
+    try:
+        with _grid_lattice(source_grid_local_lattice_shadow):
+            claim = collect_live_physical_net_wall_claim(
+                pdf_path,
+                pages=claim_execution_pages,
+                # Opening-area recovery replays single-page wall/opening geometry
+                # and is only relevant to opening-bearing families ("all", "core").
+                # Skipping it for "floor_area" and "surfaces" avoids a redundant
+                # full page-decode + raster pixmap pass while holding the primary
+                # claim in memory.
+                recover_supported_opening_areas=(clean_family_group in {"all", "core"}),
+                topology_pages=(topology_pages if topology_restricted else None),
+                # Core-family execution never activates cross-view room-area
+                # measurement. Surface/all execution retains the source-classified
+                # support-page contract.
+                room_area_support_pages=execution_room_support_pages,
+                surface_semantic_pages=semantic_execution_pages,
+                **({"retain_section_runtime": True} if clean_family_group in {"all", "surfaces"} else {}),
+                single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
+                **({"source_native_finish_text_shadow": True}
+                   if source_native_finish_text_shadow else {}),
+                **({"source_glyph_ledger_text_trust": True}
+                   if source_glyph_ledger_text_trust else {}),
+                viewport_wall_identity_links=viewport_wall_identity_links,
+                stage_checkpoint=physical_stage_checkpoint,
+            )
+            _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")
     except Exception as exc:
         _runtime_checkpoint(stage_started, "physical_claim_failed")
@@ -1246,6 +1658,18 @@ def _generate_project_handoff_locked(
             claim = release_live_section_runtime(claim)
             _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "section_recovery_and_gc")
+
+    if opening_reconciliation != "off":
+        claim = _run_opening_reconciliation(
+            summary, claim, pdf_path, output_dir, opening_reconciliation,
+            source_native_finish_text_shadow=source_native_finish_text_shadow)
+        _gc_stage_boundary()
+        stage_started = _runtime_checkpoint(stage_started, "opening_reconciliation_and_gc")
+
+    if layered_plan_measurement:
+        _run_layered_plan_measurement(summary, claim, pdf_path, output_dir)
+        _gc_stage_boundary()
+        stage_started = _runtime_checkpoint(stage_started, "layered_plan_measurement_and_gc")
 
     summary["claim_status"] = getattr(
         getattr(claim, "status", None),
@@ -1631,20 +2055,13 @@ def _generate_project_handoff_locked(
         # Preserve the existing scale-aware/same-scope ceiling path for rooms
         # not already owned by the new RCP authority. One valid new ceiling
         # must never suppress unrelated valid existing output.
-        ceiling_result = collect_live_ceiling_lining_claims(
-            pdf_path,
-            # Ceiling semantics may live on schedules, legends and RCP support
-            # sheets. Keep the full surface execution evidence universe visible;
-            # the collector still owns topology independently.
-            pages=semantic_execution_pages,
-            topology_pages=(
-                topology_pages if topology_pages else semantic_execution_pages
-            ),
-            authoritative_room_area_quantities=tuple(
-                getattr(claim, "room_area_quantity_evidence", ()) or ()
-            ),
-        )
-        _gc_stage_boundary()
+        ceiling_arguments = _ceiling_arguments(
+            getattr(claim, "room_area_quantity_evidence", ()), semantic_execution_pages, topology_pages)
+        ceiling_result = MISSING if active_workers() is None else active_workers().take_apart(
+            _CEILINGS_APART, **ceiling_arguments)
+        if ceiling_result is MISSING:
+            ceiling_result = collect_live_ceiling_lining_claims(pdf_path, **ceiling_arguments)
+            _gc_stage_boundary()
         published_new_ids = {
             _clean(quantity.quantity_id)
             for quantity in new_ceiling_quantities
@@ -2272,6 +2689,45 @@ def _generate_project_handoff_locked(
                          "verified_floor_finish_customer_rows": verified_floor_finish_customer_rows,
                          "verified_wall_finish_customer_rows": verified_wall_finish_customer_rows},
         )
+    if (layered_plan_publication and clean_family_group == "all" and not floor_finish_family_abstained
+            and not summary.get("registered_source_family_failures")
+            and owner_door_height_approvals is None and not owner_door_approvals_template):
+        # The owner door lanes replay and compare the live opening rows, so they keep them.
+        adopted = _adopt_layered_plan_publication(
+            summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
+            source_sha256=source_sha256, family_runs=family_runs, combined=combined,
+            customer_rows=verified_partial_customer_rows, building_ceiling_totals=layered_building_ceiling_totals)
+        if adopted is not None:
+            family_runs, combined, verified_partial_customer_rows, by_family = adopted
+            verified_floor_finish_customer_rows = by_family["floor_finish_area"]
+            verified_wall_finish_customer_rows = by_family["wall_finish_area"]
+            verified_ceiling_customer_rows = by_family["ceiling_area"]
+        elif layered_building_ceiling_totals:
+            added = _add_chain_room_ceilings(
+                summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
+                source_sha256=source_sha256, family_runs=family_runs, customer_rows=verified_partial_customer_rows)
+            if added is not None:
+                (family_runs, combined, verified_partial_customer_rows, verified_ceiling_customer_rows,
+                 chain_floor_rows) = added
+                verified_floor_finish_customer_rows = chain_floor_rows or verified_floor_finish_customer_rows
+    if layered_building_ceiling_totals and clean_family_group in {"all", "core"} and combined is not None:
+        added = _add_drawn_openings(
+            summary, claim=claim, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
+            workspace_id=workspace_id, source_sha256=source_sha256, family_runs=family_runs,
+            customer_rows=verified_partial_customer_rows)
+        if added is not None:
+            family_runs, combined, verified_partial_customer_rows = added
+    if (chain_room_areas and clean_family_group == "all" and not floor_finish_family_abstained
+            and not summary.get("registered_source_family_failures") and combined is not None):
+        added = _adopt_chain_room_publication(
+            summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
+            source_sha256=source_sha256, family_runs=family_runs, combined=combined,
+            customer_rows=verified_partial_customer_rows)
+        if added is not None:
+            family_runs, combined, verified_partial_customer_rows, by_family = added
+            verified_floor_finish_customer_rows = by_family["floor_finish_area"]
+            verified_wall_finish_customer_rows = by_family["wall_finish_area"]
+            verified_ceiling_customer_rows = by_family["ceiling_area"]
     _publish_source_measurement_artifacts(
         summary=summary, output_dir=output_dir, family_runs=family_runs, combined=combined,
         project_id=project_id, clean_family_group=clean_family_group,
@@ -2475,6 +2931,7 @@ def _run_owner_door_approvals_template_lane(
 
 _CYCLIC_GC_MODES = ("default", "disabled", "staged")
 _ACTIVE_CYCLIC_GC_MODE = "default"
+_SETTLED_HEAP_ACTIVE = False
 
 
 def _cyclic_gc_mode() -> str:
@@ -2488,10 +2945,20 @@ def _cyclic_gc_mode() -> str:
     return mode if mode in _CYCLIC_GC_MODES else "default"
 
 
+def _settle_heap() -> None:
+    """Reclaim what the last step left behind, then set what is alive aside (default regime only)."""
+    if _SETTLED_HEAP_ACTIVE:
+        gc.collect()
+        gc.freeze()
+
+
 def _gc_stage_boundary() -> None:
-    """Under the staged regime, reclaim the cyclic garbage of the stage that just finished."""
+    """After a major stage, reclaim its cyclic garbage (in the disabled regime nothing is reclaimed)."""
     if _ACTIVE_CYCLIC_GC_MODE == "staged":
         gc.collect()
+    elif _SETTLED_HEAP_ACTIVE:
+        gc.unfreeze()
+        _settle_heap()
 
 
 @contextlib.contextmanager
@@ -2506,13 +2973,26 @@ def _bulk_source_gc_regime():
     immediately. Modes (PB_CYCLIC_GC_MODE): staged (opt-in) pauses the collector for the
     run and collects once after each major stage so cyclic garbage cannot pile up across
     stages; disabled pauses it for the whole run (same CPU saving, but ~1 GB more peak
-    memory in the complete 3Laurel handoff); default leaves the collector alone
-    (PB_KEEP_CYCLIC_GC=1 is the same). The collector is re-enabled on exit, also on error.
+    memory in the complete 3Laurel handoff); default leaves the collector running with its
+    own thresholds and sets aside what it found alive (see survivors_set_aside), so it
+    walks new objects only (PB_KEEP_CYCLIC_GC=1 turns that off too). The collector is
+    re-enabled, and the records handed back to it, on exit, also on error.
     """
-    global _ACTIVE_CYCLIC_GC_MODE
+    global _ACTIVE_CYCLIC_GC_MODE, _SETTLED_HEAP_ACTIVE
     mode = _cyclic_gc_mode()
-    if mode == "default" or not gc.isenabled():
+    if os.environ.get("PB_KEEP_CYCLIC_GC") == "1" or not gc.isenabled():
         yield
+        return
+    if mode == "default":
+        if _SETTLED_HEAP_ACTIVE:
+            yield
+            return
+        _SETTLED_HEAP_ACTIVE = True
+        try:
+            with survivors_set_aside():
+                yield
+        finally:
+            _SETTLED_HEAP_ACTIVE = False
         return
     previous_mode = _ACTIVE_CYCLIC_GC_MODE
     _ACTIVE_CYCLIC_GC_MODE = mode
@@ -2537,6 +3017,12 @@ def generate_project_handoff(
     viewport_wall_identity_links: bool = True,
     owner_door_height_approvals_file: Optional[Path] = None,
     owner_door_approvals_template: bool = False,
+    opening_reconciliation: str = "off",
+    layered_plan_measurement: bool = False,
+    layered_plan_publication: bool = True,
+    layered_building_ceiling_totals: bool = False,
+    chain_room_areas: bool = True,
+    source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2556,6 +3042,16 @@ def generate_project_handoff(
         raise ValueError("viewport_wall_identity_links must be an explicit boolean")
     if type(owner_door_approvals_template) is not bool:
         raise ValueError("owner_door_approvals_template must be an explicit boolean")
+    if opening_reconciliation not in {"off", "report", "apply", "apply-with-dimensions"}:
+        raise ValueError("opening_reconciliation must be off, report, apply or apply-with-dimensions")
+    if opening_reconciliation != "off" and clean_family_group not in {"all", "core"}:
+        raise ValueError("opening reconciliation requires family_group all or core")
+    if layered_plan_measurement and clean_family_group not in {"all", "core"}:
+        raise ValueError("layered plan measurement requires family_group all or core")
+    if opening_reconciliation.startswith("apply") and (
+            owner_door_height_approvals_file is not None or owner_door_approvals_template):
+        # The owner door lanes compare against the unreconciled claim they replay.
+        raise ValueError("applied opening reconciliation and the owner door lanes are mutually exclusive")
     if owner_door_approvals_template:
         # Optional, default off: a blank approvals file for the owner to fill in.
         if clean_family_group not in {"all", "core"}:
@@ -2599,6 +3095,13 @@ def generate_project_handoff(
                    if owner_door_height_approvals is not None else {}),
                 **({"owner_door_approvals_template": True}
                    if owner_door_approvals_template else {}),
+                **({"opening_reconciliation": opening_reconciliation}
+                   if opening_reconciliation != "off" else {}),
+                **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
+                **({} if layered_plan_publication else {"layered_plan_publication": False}),
+                **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
+                chain_room_areas=chain_room_areas,
+                **({"source_grid_local_lattice_shadow": True} if source_grid_local_lattice_shadow else {}),
             )
     finally:
         os.close(descriptor)
@@ -2659,6 +3162,40 @@ def _parser() -> argparse.ArgumentParser:
             "or core; default off; excludes --owner-door-height-approvals; produces no value and grants no authority)"
         ),
     )
+    parser.add_argument(
+        "--layered-plan-measurement", action="store_true",
+        help="Review only: also measure walls, openings, rooms and wall faces from a plan's named wall layers and "
+             "printed sizes, and answer every unresolved wall candidate. Needs family group all or core.")
+    parser.add_argument(
+        "--layered-plan-publication", action=argparse.BooleanOptionalAction, default=True,
+        help="Default on, family group all: when exactly one plan page measures from its named wall layers and the sheet's "
+             "printed areas confirm it, that measurement is the customer list; the result it replaces is kept below "
+             "superseded_by_layered_plan/. Every other drawing keeps its existing result.")
+    parser.add_argument(
+        "--source-grid-local-lattice-shadow", action="store_true",
+        help="Default off. Shadow only: judge each floor-tile lattice by its own overlapping lines when deciding which "
+             "drafting-grid lines may join cells of a split room name.")
+    parser.add_argument(
+        "--layered-building-ceiling-totals", action="store_true",
+        help="Default off. In that customer list, the flat ceilings of the rooms of one closed building outline become one "
+             "row for that building (a room named GARAGE keeps its own row). Every room keeps its own row when any room "
+             "is not inside exactly one building outline. Every ceiling row then also carries the owner's 40 mm "
+             "allowance past each wall face (perimeter x 40 mm), with the measured area beside it.")
+    parser.add_argument(
+        "--chain-room-areas", action=argparse.BooleanOptionalAction, default=True,
+        help="Default on (owner approved 12 Dec 2026; --no-chain-room-areas turns it off). Rooms the run has not published, measured on the floor finish sheet's outside dimension "
+             "chain from wall face to wall face (figures between the two ticks added together), get a floor area row, "
+             "a ceiling row when one reflected ceiling region covers them, and a floor finish row when one floor finish "
+             "code is printed inside them. Nothing already published changes.")
+    parser.add_argument(
+        "--opening-reconciliation", choices=("off", "report", "apply", "apply-with-dimensions"), default="off",
+        help=(
+            "Compare each opening's drawn gap with its printed size (family group all or core). report writes "
+            "opening_reconciliation.json only; apply also withdraws areas that repeat an opening already measured; "
+            "apply-with-dimensions also seals the proven widths and heights, which have no customer projector yet, "
+            "so that run has no whole-project customer list (default off: published rows stay exactly as before)"
+        ),
+    )
     parser.add_argument("--output-dir", required=True, type=Path)
     return parser
 
@@ -2666,23 +3203,31 @@ def _parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = _parser().parse_args()
     os.environ.setdefault("PB_SOURCE_HANDOFF_PROFILE", "resources")
-    summary = generate_project_handoff(
-        pdf_path=args.pdf,
-        project_id=args.project_id,
-        workspace_id=args.workspace_id,
-        output_dir=args.output_dir,
-        family_group=args.family_group,
-        source_plan_page_index=args.source_plan_page_index,
-        **({"source_native_finish_text_shadow": True}
-           if args.source_native_finish_text_shadow else {}),
-        **({"source_glyph_ledger_text_trust": True}
-           if args.source_glyph_ledger_text_trust else {}),
-        viewport_wall_identity_links=args.viewport_wall_identity_links,
-        **({"owner_door_height_approvals_file": args.owner_door_height_approvals}
-           if args.owner_door_height_approvals is not None else {}),
-        **({"owner_door_approvals_template": True}
-           if args.write_owner_door_approvals_template else {}),
-    )
+    with source_run_workers(args.pdf) if args.pdf.is_file() else contextlib.nullcontext():
+        summary = generate_project_handoff(
+            pdf_path=args.pdf,
+            project_id=args.project_id,
+            workspace_id=args.workspace_id,
+            output_dir=args.output_dir,
+            family_group=args.family_group,
+            source_plan_page_index=args.source_plan_page_index,
+            **({"source_native_finish_text_shadow": True}
+               if args.source_native_finish_text_shadow else {}),
+            **({"source_glyph_ledger_text_trust": True}
+               if args.source_glyph_ledger_text_trust else {}),
+            viewport_wall_identity_links=args.viewport_wall_identity_links,
+            **({"owner_door_height_approvals_file": args.owner_door_height_approvals}
+               if args.owner_door_height_approvals is not None else {}),
+            **({"owner_door_approvals_template": True}
+               if args.write_owner_door_approvals_template else {}),
+            **({"opening_reconciliation": args.opening_reconciliation}
+               if args.opening_reconciliation != "off" else {}),
+            **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
+            **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
+            **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
+            chain_room_areas=args.chain_room_areas,
+            **({"source_grid_local_lattice_shadow": True} if args.source_grid_local_lattice_shadow else {}),
+        )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

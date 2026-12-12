@@ -279,7 +279,7 @@ def test_composer_refreshes_snapshot_after_wall_raster_augmentation(monkeypatch)
         __import__(
             "pb_live_wall_opening_authority_composition",
             fromlist=["PhysicalWallCandidateProducer"],
-        ).PhysicalWallCandidateProducer.from_source_visibility_producer
+        ).PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow
     )
     seen: dict[str, str] = {}
 
@@ -287,10 +287,12 @@ def test_composer_refreshes_snapshot_after_wall_raster_augmentation(monkeypatch)
         source_visibility_producer,
         *,
         page_ids=None,
+        guard,
     ):
         producer = original_from_source(
             source_visibility_producer,
             page_ids=page_ids,
+            guard=guard,
         )
         refreshed = source_visibility_producer.published_snapshot_for_revision(
             published.revision.revision_id
@@ -301,7 +303,7 @@ def test_composer_refreshes_snapshot_after_wall_raster_augmentation(monkeypatch)
 
     monkeypatch.setattr(
         "pb_live_wall_opening_authority_composition."
-        "PhysicalWallCandidateProducer.from_source_visibility_producer",
+        "PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow",
         wrapped_from_source_visibility_producer,
     )
 

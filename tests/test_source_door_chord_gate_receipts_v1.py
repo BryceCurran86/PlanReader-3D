@@ -623,6 +623,43 @@ def test_the_receipt_calls_the_real_proposer_and_does_not_trust_its_own_gates(mo
 
 # ------------------------------------------------------------------------------------------------ the read-only tool
 
+_IDENTITY_KEYS = frozenset({
+    "source_sha256",
+    "source_sha256_prefix",
+    "sha256",
+    "sha256_prefix",
+    "document_sha256",
+    "document_sha256_prefix",
+    "git_head",
+    "revision",
+})
+_IDENTITY_KEY_SUFFIXES = ("_sha256", "_sha256_prefix", "_sha", "_digest")
+
+
+def _is_identity_key(key):
+    lowered = str(key).lower()
+    if lowered in _IDENTITY_KEYS:
+        return True
+    return any(lowered.endswith(suffix) for suffix in _IDENTITY_KEY_SUFFIXES)
+
+
+def _without_identity_fields(payload):
+    """Drop SHA / hex identity fields so they are never scanned as dimensions."""
+    if isinstance(payload, dict):
+        return {
+            key: _without_identity_fields(value)
+            for key, value in payload.items()
+            if not _is_identity_key(key)
+        }
+    if isinstance(payload, list):
+        return [_without_identity_fields(value) for value in payload]
+    return payload
+
+
+def _measurement_text(payload):
+    return json.dumps(_without_identity_fields(payload), sort_keys=True)
+
+
 def _ring_scene(width=52.0, lo=1234.5, y0=43.0):
     """A wall with one doorway drawn the way the ring builder reads it: two faces each side, two jambs, the swing chain and its leaf."""
     hi = lo + width
@@ -663,7 +700,7 @@ def test_the_tool_names_the_gate_and_the_strip_that_owns_the_door_ink(door_jamb_
 
 def test_the_tool_prints_no_coordinates():
     report = tool.page_report(_ring_scene(lo=1234.5), page_index=0)
-    text = json.dumps(report, sort_keys=True)
+    text = _measurement_text(report)
     assert "1234" not in text and "1286" not in text                              # neither end of the doorway
     assert "pdf_pts" in text and report["rows"] == len(_ring_scene())
 
@@ -707,9 +744,26 @@ def test_the_command_line_reads_a_pdf_and_writes_a_counts_only_report(tmp_path):
     assert report["totals"]["pages"] == 1 and report["totals"]["witnesses"] == 1 and report["totals"]["pages_with_a_proposal"] == 1
     assert len(report["source_sha256_prefix"]) == 16 and report["pages"][0]["page_index"] == 0
     assert sum(report["totals"]["gate_histogram"].values()) == 1
-    assert "1234" not in out.read_text(encoding="utf-8") and "1286" not in out.read_text(encoding="utf-8")
+    assert "1234" not in _measurement_text(report) and "1286" not in _measurement_text(report)
     assert tool.main(["--pdf", str(pdf), "--all-pages", "--summary-only", "--json-out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["pages"][0]["witnesses"] == []
+
+
+def test_sha_prefix_digits_are_not_scanned_as_door_dimensions():
+    report = {
+        "source_sha256_prefix": "ccccdddd1234eeee",
+        "totals": {
+            "pages": 1,
+            "witnesses": 1,
+            "chords": 0,
+            "gate_histogram": {"G2_no_parent_raw_wall_gap": 1},
+        },
+        "pages": [{"page_index": 0, "witness_count": 1, "chord_count": 0}],
+    }
+    whole = json.dumps(report, sort_keys=True)
+    assert "1234" in whole
+    assert "1234" not in _measurement_text(report)
+    assert "1286" not in _measurement_text(report)
 
 
 def test_the_command_line_needs_exactly_one_way_to_name_pages(tmp_path):

@@ -19,7 +19,7 @@ export interface VisualPreset {
 export const VISUAL_PRESETS: Readonly<Record<LightingMood, Readonly<VisualPreset>>> = {
   daylight: {
     label: "Architectural daylight (illustrative)",
-    background: 0xc6d9e5, ambientSky: 0xe9f0fa, ambientGround: 0x8d887d,
+    background: 0xc6d9e5, ambientSky: 0xe9f0fa, ambientGround: 0xb0b0b0,
     ambientIntensity: .65, sunColor: 0xfff8ee, sunIntensity: 3.1,
     sunPosition: [10, 9, 7], exposure: 0.88, materialRoughness: 0.78,
   },
@@ -171,4 +171,19 @@ export class DesktopFrameDemand {
   this.last=[...key];this.lastDraw=now;return true;
  }
  reset(){this.last=[];this.lastDraw=-Infinity;}
+}
+
+
+/** Bounded XR peripheral sampling controller. Never changes the selected
+ * quality, resolution of the central view, geometry or material maps. */
+export type XrFoveationState={slow:number;fast:number};
+export function xrFoveationWindow(quality:RenderQuality,state:XrFoveationState,fps:number,target:number,current:number|undefined):XrFoveationState&{next?:number}{
+ if(typeof current!=="number"||!Number.isFinite(current)||current<0||current>1||!Number.isFinite(fps)||fps<=0)return {slow:0,fast:0};
+ const rate=Number.isFinite(target)&&target>=30&&target<=144?target:72;
+ const min=quality==="high"?0:quality==="balanced"?.35:1,max=quality==="high"?.5:quality==="balanced"?.75:1;
+ if(current<min-.001||current>max+.001)return {slow:0,fast:0,next:Math.max(min,Math.min(max,current))};
+ const slow=fps<rate*.88?state.slow+1:0,fast=fps>=rate*.97?state.fast+1:0;
+ if(slow>=2&&current<max-.001)return {slow:0,fast:0,next:Math.min(max,current+.1)};
+ if(fast>=5&&current>min+.001)return {slow:0,fast:0,next:Math.max(min,current-.05)};
+ return {slow:Math.min(2,slow),fast:Math.min(5,fast)};
 }

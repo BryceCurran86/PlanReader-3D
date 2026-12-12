@@ -303,28 +303,9 @@ class ScheduleRowHeightProducer:
         if published.coverage.state != "complete" or published.coverage.failed_pages:
             return self._store(key, _blocked(EvidenceResolutionStatus.ABSTAINED, HEIGHT_PARTIAL_SOURCE_COVERAGE))
 
-        text_integrity = self._visibility_producer.text_integrity_authority()
-        page_words: list[tuple[str, str, tuple[float, ...]]] = []
-        for observation_id in published.text_observation_ids:
-            text_result = text_integrity.resolve_text(
-                ObservationSelector(
-                    document_id=selector.document_id,
-                    revision_id=selector.revision_id,
-                    source_sha256=selector.source_sha256,
-                    snapshot_id=selector.snapshot_id,
-                    observation_id=observation_id,
-                )
-            )
-            if (
-                text_result.status is not EvidenceResolutionStatus.CORROBORATED
-                or text_result.trusted_text is None
-                or text_result.receipt is None
-                or text_result.receipt.page_id != selector.schedule_page_id
-            ):
-                continue
-            page_words.append((observation_id, text_result.trusted_text, tuple(float(value) for value in text_result.receipt.geometry)))
-
-        page_rows = _row_groups_for_page(page_words)
+        from pb_schedule_row_page_reuse import trusted_schedule_page_rows
+        page_rows = trusted_schedule_page_rows(
+            self._visibility_producer, published, selector, _row_groups_for_page)
         if not page_rows:
             return self._store(key, _blocked(EvidenceResolutionStatus.ABSTAINED, HEIGHT_ROW_UNAVAILABLE))
         try:

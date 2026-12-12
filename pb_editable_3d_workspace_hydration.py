@@ -120,6 +120,10 @@ def _hydrate_openings(
         width = _safe_float(row.get("width"))
         height = _safe_float(row.get("height"))
         opening_label = str(row.get("label") or row.get("opening_type") or "Opening")
+        if "geometry_provenance" in row and row.get("geometry_provenance") != "user_confirmed":
+            skipped.append(HydrationSkip(kind="opening", source_id=row.get("id"),
+                label=opening_label, reason="geometry provenance not confirmed"))
+            continue
         if width is None or height is None or width < 0.0 or height < 0.0:
             skipped.append(HydrationSkip(
                 kind="opening", source_id=row.get("id"), label=opening_label,
@@ -179,8 +183,12 @@ def hydrate_masses_to_wall_models(
             continue
         length_m = max(valid_edges)
 
-        x = _safe_float(row.get("x")) or 0.0
-        y = _safe_float(row.get("y")) or 0.0
+        x = _safe_float(row.get("x"))
+        y = _safe_float(row.get("y"))
+        if x is None or y is None:
+            skipped.append(HydrationSkip(kind="mass", source_id=mass_id, label=label,
+                reason="plan position not recorded"))
+            continue
         if width is not None and width >= (depth or 0.0):
             start_pt, end_pt = (x, y), (x + length_m, y)
         else:
@@ -189,6 +197,8 @@ def hydrate_masses_to_wall_models(
         wall_id = f"MASS-{mass_id}"
 
         height_authority = _height_authority_for_confidence(row.get("confidence"))
+        if "geometry_provenance" in row and row.get("geometry_provenance") != "user_confirmed":
+            height_authority = WallHeightAuthority.UNKNOWN_HEIGHT.value
         height_m = _safe_float(row.get("height"))
         if height_m is None or height_m < 0.0:
             # A malformed/missing height can never be trusted, regardless of the

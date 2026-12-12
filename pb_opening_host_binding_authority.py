@@ -27,6 +27,8 @@ import math
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
+import numpy as np
+
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_opening_host_source_candidate_witness import source_candidate_membership_witness_id
 from pb_physical_opening_authority import (
@@ -1929,8 +1931,13 @@ def _authenticated_native_source_lines(
     if memo is None:
         memo = {}
         cache[page_key] = memo
+    # Every opening of one page asks for the same observations; each was authenticated once above.
+    asked = (page_key, tuple(str(observation_id) for observation_id in source_observation_ids))
+    held = getattr(authority, "_authenticated_native_source_lines_held", None)
+    if held is not None and held[0] == asked:
+        return held[1]
 
-    lines: dict[str, tuple[float, float, float, float]] = {}
+    lines: dict[str, tuple[float, float, float, float]] = _AuthenticatedSourceLines()
     conflicted: set[str] = set()
     for observation_id in source_observation_ids:
         obs_id_str = str(observation_id)
@@ -1974,6 +1981,7 @@ def _authenticated_native_source_lines(
         lines[primitive_id] = line
     for primitive_id in conflicted:
         lines.pop(primitive_id, None)
+    authority._authenticated_native_source_lines_held = (asked, lines)
     return lines
 
 
@@ -2049,7 +2057,7 @@ def _resolve_two_face_reveal_stub_flank_lineage_host_from_records(
             ("right", "neg"): set(),
             ("right", "pos"): set(),
         }
-        for pid, line in source_lines_by_primitive.items():
+        for pid, line in _source_lines_beside_opening(source_lines_by_primitive, opening):
             data = _source_line_axis_data(line, opening)
             if data is None:
                 continue
@@ -2377,7 +2385,7 @@ def _resolve_two_face_mitred_corner_return_lineage_host_from_records(
             and record.physical_identity.candidate_identity_id
             and not record.wall_candidate.is_curved
             and "non_simple_chain_topology_fallback_ordering" not in record.wall_candidate.reason_codes
-            and pid in set(record.physical_identity.source_primitive_ids)
+            and pid in record.physical_identity.source_primitive_ids
         )
 
     direct_by_key = {
@@ -2633,7 +2641,7 @@ def _resolve_two_face_recessed_corner_return_lineage_host_from_records(
         ("right", "neg"): [],
         ("right", "pos"): [],
     }
-    for _pid, line in source_lines_by_primitive.items():
+    for _pid, line in _source_lines_beside_opening(source_lines_by_primitive, opening):
         data = _source_line_axis_data(line, opening)
         if data is None:
             continue
@@ -4314,6 +4322,50 @@ def _resolve_raster_split_centerline_host(
         bands=resolved,
         reason_codes=(RASTER_SPLIT_CENTERLINE_HOST_RESOLVED,),
     )
+
+
+class _AuthenticatedSourceLines(dict):
+    """The authenticated lines of one page by raw primitive, with their unit vectors measured once for all openings."""
+
+    __slots__ = ("table",)
+
+
+def _source_line_table(lines: Mapping[str, Sequence[float]]):
+    rows = []
+    for pid, line in lines.items():
+        unit = _canonical_unit(line)
+        if unit is not None:
+            first, second = _endpoints(line)
+            rows.append((pid, line, (*first, *second, *unit)))
+    return tuple((pid, line) for pid, line, _row in rows), np.array(
+        [row for _pid, _line_, row in rows], dtype=float
+    ).reshape(-1, 6)
+
+
+def _source_lines_beside_opening(
+    lines: Mapping[str, Sequence[float]],
+    opening: "_OpeningGeometry",
+) -> tuple[tuple[str, Sequence[float]], ...]:
+    """The lines parallel to the opening and within its wall band, in their own order.
+
+    A faster first pass only: it keeps everything ``_source_line_axis_data`` and the callers' half-point thickness
+    allowance could accept, and they still decide each line.
+    """
+    if type(lines) is _AuthenticatedSourceLines:
+        table = getattr(lines, "table", None)
+        if table is None:
+            table = lines.table = _source_line_table(lines)
+    else:
+        table = _source_line_table(lines)
+    rows, values = table
+    (ox, oy), (ax, ay), (nx, ny) = opening.origin, opening.axis, opening.normal
+    first = (values[:, 0] - ox) * nx + (values[:, 1] - oy) * ny
+    second = (values[:, 2] - ox) * nx + (values[:, 3] - oy) * ny
+    keep = (
+        (np.abs(values[:, 4] * ay - values[:, 5] * ax) <= _PARALLEL_TOL + 1e-9)
+        & (np.abs(first + second) / 2.0 <= opening.thickness + 0.5 + 1e-6)
+    )
+    return tuple(rows[index] for index in np.flatnonzero(keep))
 
 
 def _source_line_axis_data(

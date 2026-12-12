@@ -15,6 +15,8 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pb_migration_contracts import EvidenceAtom, EvidenceResolutionStatus, stable_contract_id
@@ -156,6 +158,83 @@ _SOURCE_GRID_REASON = "source_lineage_dense_orthogonal_lattice"
 _SOURCE_GRID_COORD_TOL = 1e-6
 _SOURCE_GRID_MIN_GAP_SUPPORT = 3
 _SOURCE_GRID_MIN_PERPENDICULAR_INTERSECTIONS = 2
+
+# Shadow switch (default off, 2026-12-12). One sheet can carry several floor-tile lattices drawn in the same graphic
+# state but at different spacings (one per room). Pooled, a line of one lattice can sit between two lines of another, so
+# its immediate pooled neighbours are not at the lattice spacing and the line is not nominated. With the switch on, a
+# line's neighbours are only the parallel same-style lines whose extent overlaps it: the lines of its own lattice.
+_LOCAL_LATTICE_SHADOW: ContextVar[bool] = ContextVar("source_grid_local_lattice_shadow", default=False)
+
+
+@contextmanager
+def source_grid_local_lattice_shadow(enabled: bool = True):
+    """Within this block the composite-room grid sidecar judges each lattice by its own overlapping lines."""
+    if type(enabled) is not bool:
+        raise TypeError("source_grid_local_lattice_shadow requires an explicit boolean")
+    token = _LOCAL_LATTICE_SHADOW.set(enabled)
+    try:
+        yield
+    finally:
+        _LOCAL_LATTICE_SHADOW.reset(token)
+
+
+def _source_grid_local_gaps(records, orientation: str) -> List[Tuple[float, ...]]:
+    """For each record, the gaps to the nearest overlapping parallel record on each side (0 to 2 values)."""
+    rows = sorted(
+        (_source_grid_axis_coordinate(record, orientation), *_source_grid_interval(record, orientation), index)
+        for index, record in enumerate(records)
+    )
+    gaps: List[Tuple[float, ...]] = [()] * len(records)
+    for position, (coordinate, start, end, index) in enumerate(rows):
+        found = []
+        for step in (-1, 1):
+            other = position + step
+            while 0 <= other < len(rows):
+                other_coordinate, other_start, other_end, _other_index = rows[other]
+                if (abs(other_coordinate - coordinate) > _SOURCE_GRID_COORD_TOL
+                        and min(end, other_end) - max(start, other_start) > _SOURCE_GRID_COORD_TOL):
+                    found.append(abs(other_coordinate - coordinate))
+                    break
+                other += step
+        gaps[index] = tuple(found)
+    return gaps
+
+
+# A CAD lattice line is often broken where a symbol or tag sits on it. The wall graph joins collinear pieces across a
+# break up to its own snap tolerance, so a short end piece decides whether the joined wall is grid. Under the shadow
+# switch a same-family piece on a proven line's exact coordinate, within that tolerance of it, continues the line.
+_SOURCE_GRID_CONTINUATION_GAP_PT = 2.5   # pb_wall_room_topology_stage_a.DEFAULT_GAP_SNAP_TOLERANCE_PT
+
+
+def _source_grid_continuations(records, orientation: str, proven_ids: set, record_ids: Sequence[str]) -> Dict[str, str]:
+    """Unproven records that continue a proven record on the same coordinate across a break of at most 2.5 pt."""
+    rows: Dict[float, List[Tuple[float, float, str]]] = defaultdict(list)
+    for record, source_id in zip(records, record_ids):
+        if source_id:
+            rows[_source_grid_axis_coordinate(record, orientation)].append(
+                (*_source_grid_interval(record, orientation), source_id))
+    continued: Dict[str, str] = {}
+    for pieces in rows.values():
+        pieces.sort()
+        changed = True
+        while changed:
+            changed = False
+            for start, end, source_id in pieces:
+                if source_id in proven_ids or source_id in continued:
+                    continue
+                for other_start, other_end, other_id in pieces:
+                    if other_id == source_id or not (other_id in proven_ids or other_id in continued):
+                        continue
+                    gap = max(other_start - end, start - other_end)
+                    if gap <= _SOURCE_GRID_CONTINUATION_GAP_PT:
+                        continued[source_id] = continued.get(other_id, other_id)
+                        changed = True
+                        break
+    return continued
+
+
+def _source_grid_supported(gap: float, ordered: Sequence[float], tolerance: float) -> bool:
+    return bisect_right(ordered, gap + tolerance) - bisect_left(ordered, gap - tolerance) >= _SOURCE_GRID_MIN_GAP_SUPPORT
 
 
 def _stable_source_grid_value(value: Any) -> Any:
@@ -376,6 +455,8 @@ def _indexed_source_grid_crossings(record, orientation, index):
 
 def _source_lineage_grid_nominations(
     context: Sequence[Mapping[str, Any]],
+    *,
+    local_lattice: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
     """Recover grid opposition from immutable U1 native-source lineage.
 
@@ -482,7 +563,8 @@ def _source_lineage_grid_nominations(
             ("vertical", vertical, horizontal),
         ):
             coordinates, spacing, support = summaries[orientation]
-            if support < _SOURCE_GRID_MIN_GAP_SUPPORT:
+            # With the local-lattice switch each record is checked against repeated local gaps below instead.
+            if support < _SOURCE_GRID_MIN_GAP_SUPPORT and not local_lattice:
                 continue
             values = tuple(sorted({round(float(value), 6) for value in coordinates}))
             eligible_coordinates = set()
@@ -497,8 +579,13 @@ def _source_lineage_grid_nominations(
             })
             parallel_count = len(set(coordinates))
             crossing_index = _source_grid_crossing_index(perpendicular, orientation)
-            for record in records:
-                if _source_grid_axis_coordinate(record, orientation) not in eligible_coordinates:
+            local_gaps = _source_grid_local_gaps(records, orientation) if local_lattice else None
+            ordered_local = sorted(g for pair in local_gaps for g in pair) if local_lattice else ()
+            for position, record in enumerate(records):
+                if local_lattice:
+                    if not any(_source_grid_supported(g, ordered_local, tolerance) for g in local_gaps[position]):
+                        continue
+                elif _source_grid_axis_coordinate(record, orientation) not in eligible_coordinates:
                     continue
                 intersections = _indexed_source_grid_crossings(record, orientation, crossing_index)
                 if intersections < _SOURCE_GRID_MIN_PERPENDICULAR_INTERSECTIONS:
@@ -516,6 +603,11 @@ def _source_lineage_grid_nominations(
                     "perpendicular_intersection_count": intersections,
                     "representative_spacing_pt": round(spacing, 6),
                 }
+            if local_lattice:
+                ids = [record_id_by_key.get(_source_grid_record_key(record)) for record in records]
+                for source_id, parent in _source_grid_continuations(records, orientation, set(proven), ids).items():
+                    proven[source_id] = {**proven[parent], "source_primitive_id": source_id,
+                                         "collinear_continuation_of": parent}
 
     nominations: Dict[str, Dict[str, Any]] = {}
     for target in context:
@@ -1129,7 +1221,7 @@ def collect_source_lineage_grid_evidence(
     Every emitted atom remains CANDIDATE and opposing, not a FIRM wall role.
     """
     context = _context_items(graph)
-    source_grid = _source_lineage_grid_nominations(context)
+    source_grid = _source_lineage_grid_nominations(context, local_lattice=_LOCAL_LATTICE_SHADOW.get())
     if not source_grid:
         return ()
 

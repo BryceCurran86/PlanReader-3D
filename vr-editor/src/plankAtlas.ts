@@ -24,7 +24,7 @@ export function plankAtlasPixels(source:ArrayLike<number>,width:number,height:nu
    data[i]=byte(127.5*(1+dx/len));data[i+1]=byte(127.5*(1+dy/len));data[i+2]=byte(127.5*(1+1/len));
   }else for(let k=0;k<3;k++){
    const q=source[j+k];
-   data[i+k]=channel==="colour"?byte(q*tones[id]*(joint?.62:bevel?.88:1)):channel==="roughness"?byte(joint?218:bevel?178:q):channel==="relief"?byte(joint?72:bevel?105:q):q;
+   data[i+k]=channel==="colour"?byte(q*tones[id]*(joint?.62:bevel?.88:1)):channel==="roughness"?byte(joint?218:bevel?178:q+(id%4-1.5)*5):channel==="relief"?byte(joint?72:bevel?105:q):q;
   }
   data[i+3]=255;
  }

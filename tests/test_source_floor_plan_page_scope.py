@@ -449,8 +449,9 @@ def test_customer_bridge_passes_only_proven_floor_plan_pages_as_topology(tmp_pat
         topology_page_indices=lambda: (2,),
         to_dict=lambda: {"floor_plan_page_indices": [2], "restricts": True},
     )
-    with patch(SCOPE_TOOL, return_value=fake), patch(CLAIM_TOOL, return_value=_abstained()) as collect:
+    with patch(SCOPE_TOOL, return_value=fake) as classify, patch(CLAIM_TOOL, return_value=_abstained()) as collect:
         auto._try_physical_net_wall_rows(app, 1, _pages(1, 2, 3), [])
+    assert classify.call_args.kwargs == {"allow_corroborated_ocr_titles": True}
     assert collect.call_args.kwargs == {
         "pages": (0, 1, 2), "topology_pages": (2,),
         "recover_supported_opening_areas": True, "retain_section_runtime": True,
@@ -678,3 +679,22 @@ def test_failed_viewport_read_keeps_nonfloor_title_unproven(monkeypatch):
     assert result.decisions[1].classification == UNPROVEN
     assert result.topology_page_indices() is None
     doc.close()
+
+
+def test_ocr_title_without_known_role_cannot_remove_page():
+    doc = _doc(None, None, None)
+    resolved = [
+        SimpleNamespace(page_no=1, title="GROUND FLOOR PLAN", source="label", confidence=90),
+        SimpleNamespace(page_no=2, title="ROOF PLAN", source="label", confidence=90),
+        SimpleNamespace(page_no=3, title="GENERAL INFORMATION XYZ", source="label", confidence=99),
+    ]
+    try:
+        with (
+            patch.object(scope_module.title_authority, "analyse_page", side_effect=lambda _p, n: SimpleNamespace(page_no=n)),
+            patch.object(scope_module.title_authority, "resolve_document", return_value=resolved),
+        ):
+            result = classify_source_floor_plan_pages(doc, range(3), allow_corroborated_ocr_titles=True)
+        assert result.decisions[2].classification == UNPROVEN
+        assert result.topology_page_indices() == (0, 2)
+    finally:
+        doc.close()

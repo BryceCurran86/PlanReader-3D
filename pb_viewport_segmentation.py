@@ -54,6 +54,8 @@ import fitz
 
 from pb_drawing_evidence_binding import DrawingViewClassifier, DrawingViewRegion, DrawingViewType
 from pb_native_page_frame import NativePageFrameUnresolved, native_page_frame
+from pb_page_source_digest import page_source_digest
+from pb_source_run_workers import MISSING, active_workers, ready_value
 import pb_page_title_authority as _title_authority
 
 
@@ -3462,7 +3464,7 @@ def _native_multipath_semantic_frame_candidates_shadow(
 
 
 _SEGMENT_PAGE_VIEWPORTS_CACHE: OrderedDict[tuple[Any, ...], tuple[SegmentedViewport, ...]] = OrderedDict()
-_SEGMENT_PAGE_VIEWPORTS_CACHE_MAX = 64
+_SEGMENT_PAGE_VIEWPORTS_CACHE_MAX = 128
 _MODULE_GLOBALS_SNAPSHOT: tuple[tuple[str, Any], ...] = ()
 
 
@@ -3483,8 +3485,19 @@ def _segment_page_viewports_cache_key(
     if fitz is None or not isinstance(page, fitz.Page):
         return None
     doc = getattr(page, "parent", None)
-    if doc is None or getattr(doc, "is_dirty", True):
+    if doc is None:
         return None
+    if getattr(doc, "is_dirty", True):
+        # Only reading a rotated page already marks its document as edited.
+        digest = page_source_digest(page)
+        return None if digest is None else (
+            int(page_number),
+            digest,
+            int(doc.page_count),
+            source_connected_table_cell_shadow,
+            source_native_multipath_semantic_frame_shadow,
+            source_connected_text_cell_plan_frame_shadow,
+        )
     try:
         xref = int(page.xref)
         if xref <= 0:
@@ -3518,6 +3531,17 @@ def _segment_page_viewports_cache_key(
         return None
 
 
+def _views_read_by_a_worker(page: Any, page_number: int) -> Optional[list[SegmentedViewport]]:
+    """This run's worker reading of exactly this page source, stamped here; None when there is none."""
+    if active_workers() is None:
+        return None
+    digest = page_source_digest(page)
+    if digest is None:
+        return None
+    views = ready_value(("views", page_number), ("views", digest, page_number))
+    return None if views is MISSING else _stamp_segment_page_viewports_product(views)
+
+
 def segment_page_viewports(
     page: Any, *, page_number: int,
     source_connected_table_cell_shadow: bool = False,
@@ -3544,13 +3568,19 @@ def segment_page_viewports(
         if cached is not None:
             _SEGMENT_PAGE_VIEWPORTS_CACHE.move_to_end(cache_key)
             return _stamp_segment_page_viewports_product(copy.deepcopy(list(cached)))
-    result = _segment_page_viewports_uncached(
-        page,
-        page_number=page_number,
-        source_connected_table_cell_shadow=source_connected_table_cell_shadow,
-        source_native_multipath_semantic_frame_shadow=source_native_multipath_semantic_frame_shadow,
-        source_connected_text_cell_plan_frame_shadow=source_connected_text_cell_plan_frame_shadow,
-    )
+    result = None if cache_key is None or (
+        source_connected_table_cell_shadow
+        or source_native_multipath_semantic_frame_shadow
+        or source_connected_text_cell_plan_frame_shadow
+    ) else _views_read_by_a_worker(page, page_number)
+    if result is None:
+        result = _segment_page_viewports_uncached(
+            page,
+            page_number=page_number,
+            source_connected_table_cell_shadow=source_connected_table_cell_shadow,
+            source_native_multipath_semantic_frame_shadow=source_native_multipath_semantic_frame_shadow,
+            source_connected_text_cell_plan_frame_shadow=source_connected_text_cell_plan_frame_shadow,
+        )
     if cache_key is not None:
         _SEGMENT_PAGE_VIEWPORTS_CACHE[cache_key] = tuple(copy.deepcopy(result))
         _SEGMENT_PAGE_VIEWPORTS_CACHE.move_to_end(cache_key)

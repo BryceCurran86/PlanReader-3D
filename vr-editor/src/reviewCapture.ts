@@ -29,16 +29,17 @@ export function drawReviewStamp(
   ctx:CanvasRenderingContext2D,width:number,height:number,stamp:CaptureStamp,
 ):void{
   // Keep footer at least 22 px and never obscure entire frame on mobile.
-  const bar=Math.min(92,Math.max(35,Math.round(height*0.13)));
+  const scale=Math.max(1,width/1920);
+  const bar=Math.min(92*scale,Math.max(35*scale,Math.round(height*0.13)));
   ctx.save();
   ctx.fillStyle="rgba(8,17,24,0.88)";
   ctx.fillRect(0,height-bar,width,bar);
   ctx.fillStyle="#f9d19b";
-  ctx.font=`bold ${Math.max(9,Math.min(16,Math.floor(width/50)))}px sans-serif`;
-  ctx.fillText(stamp.warning.slice(0,100),12,height-bar+23,Math.max(1,width-24));
-  ctx.font=`${Math.max(8,Math.min(13,Math.floor(width/75)))}px sans-serif`;
+  ctx.font=`bold ${Math.round(scale*Math.max(9,Math.min(16,Math.floor(width/50))))}px sans-serif`;
+  ctx.fillText(stamp.warning.slice(0,100),12*scale,height-bar+23*scale,Math.max(1,width-24*scale));
+  ctx.font=`${Math.round(scale*Math.max(8,Math.min(13,Math.floor(width/75))))}px sans-serif`;
   ctx.fillStyle="#f0f7fc";
-  ctx.fillText(stamp.title.slice(0,90),12,height-bar+42,Math.max(1,width-24));
-  ctx.fillText(stamp.subtitle.slice(0,230),12,height-bar+61,Math.max(1,width-24));
+  ctx.fillText(stamp.title.slice(0,90),12*scale,height-bar+42*scale,Math.max(1,width-24*scale));
+  ctx.fillText(stamp.subtitle.slice(0,230),12*scale,height-bar+61*scale,Math.max(1,width-24*scale));
   ctx.restore();
 }

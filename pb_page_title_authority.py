@@ -376,6 +376,9 @@ _LABEL_RULES: Tuple[Tuple[str, str, "re.Pattern[str]"], ...] = tuple(
         ("other_number", "other_number", rf"^(?:PROJECT|JOB|CONTRACT|FILE|REGISTRATION|APPOINTMENT|TENDER|ORDER|ACCOUNT|PLOT|PARCEL|LR|CLIENT|REVISION|REV|ISSUE)\s*{_NUMBER_WORD}\b"),
         ("title", "title_explicit", r"^(?:DRAWING|DRG|DWG|SHEET)\s*(?:TITLE|NAME)\b"),
         ("title", "title_explicit", r"^TITLE\s+OF\s+(?:THE\s+)?(?:DRAWING|SHEET)\b"),
+        # Residential CAD title blocks commonly print the drawing name beside
+        # a bare VIEW field (not "perspective view" body text — label start only).
+        ("title", "title_explicit", r"^VIEW\b"),
         ("title", "title_bare", r"^TITLE\b"),
         ("drawing", "drawing", r"^(?:DRAWING|DRG|DWG)$"),
         ("description", "description", r"^DESCRIPTION\b"),
@@ -726,7 +729,8 @@ def _box_gap(a: Cell, b: Cell) -> float:
 
 
 def _collect_below(label: Cell, cells: Sequence[Cell], stops: Sequence[Cell], height: float,
-                   right_limit: float, max_rows: int) -> List[Cell]:
+                   right_limit: float, max_rows: int,
+                   *, allow_overlapping_column: bool = False) -> List[Cell]:
     """Rows of text directly below a label inside its column, up to the next field label.
 
     A value starts at the label's left edge, or is centred under it (centred title blocks).
@@ -737,7 +741,15 @@ def _collect_below(label: Cell, cells: Sequence[Cell], stops: Sequence[Cell], he
                   and other.x0 < right_limit and other.x1 > left), default=math.inf)
 
     def aligned(c: Cell) -> bool:
-        return left <= c.x0 or abs(c.xc - label.xc) <= 0.1 * max(c.x1 - c.x0, label.x1 - label.x0) + label.size
+        column = abs(c.xc - label.xc) <= 0.1 * max(c.x1 - c.x0, label.x1 - label.x0) + label.size
+        # Packed OCR may park a trailing VIEW label to the right of its value;
+        # only then accept a below-row cell that horizontally overlaps the column.
+        overlaps_column = (
+            allow_overlapping_column
+            and c.x1 >= left
+            and c.x0 <= label.x1 + label.size
+        )
+        return left <= c.x0 or column or overlaps_column
 
     below = sorted((c for c in cells if c is not label and c not in stops and c.y0 >= top
                     and aligned(c) and c.x0 < right_limit and c.y0 < stop_y - 0.2 * c.height),
@@ -786,7 +798,14 @@ def _bind(label: Label, cells: Sequence[Cell], stops: Sequence[Cell], width: flo
             return first.text, "right of label", [first]
         # the next label to the right on this row closes the label's column
         right_limit = min([m.x0 for m in mates if m in stops] or [width])
-    rows = _collect_below(cell, cells, stops, height, right_limit, max_rows)
+    allow_overlap = bool(
+        label.field == "title"
+        and re.match(r"^VIEW\b", _label_key(cell.text), re.IGNORECASE)
+    )
+    rows = _collect_below(
+        cell, cells, stops, height, right_limit, max_rows,
+        allow_overlapping_column=allow_overlap,
+    )
     if rows:
         if single:
             first = min(rows, key=lambda c: (c.y0 > rows[0].y1, abs(c.x0 - cell.x0)))
@@ -862,11 +881,73 @@ def _heading_blocks(cells: Sequence[Cell]) -> List[Tuple[Cell, Tuple[str, ...]]]
     return blocks
 
 
+# Only peel trailing VIEW labels. Broader field peels would split legitimate
+# multi-word labels such as ``DRAWING TITLE`` / ``PROJECT TITLE``.
+_TRAILING_PACKED_FIELD_LABEL = re.compile(
+    r"^(?P<body>.*\S)\s+(?P<label>VIEW)\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _peel_trailing_field_labels(cells: Sequence[Cell]) -> list[Cell]:
+    """Split OCR cells that glue body text onto a trailing title-block field label.
+
+    Dense CAD OCR often packs company/spec prose and a trailing ``View:`` /
+    ``Drawn:`` label into one line. The drawing title itself remains a nearby
+    separate cell and can only bind once the label is its own cell.
+    """
+    out: list[Cell] = []
+    for cell in cells:
+        text = str(cell.text or "")
+        match = _TRAILING_PACKED_FIELD_LABEL.match(text) if cell.source == "ocr" else None
+        if match is None:
+            out.append(cell)
+            continue
+        body = match.group("body").strip()
+        label = match.group("label").strip()
+        if ":" in text[match.start("label"):]:
+            label = f"{label}:"
+        width = max(0.0, float(cell.x1) - float(cell.x0))
+        # Place the peeled label near its glyphs inside the packed line so a
+        # nearby drawing-title cell (often below/left of VIEW) can still bind.
+        frac = match.start("label") / max(1, len(text))
+        split = float(cell.x0) + max(0.0, min(1.0, frac)) * width
+        split = min(split, float(cell.x1) - 12.0)
+        split = max(split, float(cell.x0) + 12.0)
+        if body:
+            out.append(
+                Cell(
+                    text=body,
+                    x0=float(cell.x0),
+                    y0=float(cell.y0),
+                    x1=split,
+                    y1=float(cell.y1),
+                    size=float(cell.size),
+                    bold=bool(cell.bold),
+                    source=cell.source,
+                )
+            )
+        out.append(
+            Cell(
+                text=label,
+                x0=split,
+                y0=float(cell.y0),
+                x1=float(cell.x1),
+                y1=float(cell.y1),
+                size=float(cell.size),
+                bold=bool(cell.bold),
+                source=cell.source,
+            )
+        )
+    return out
+
+
 def analyse_cells(cells: Sequence[Cell], width: float, height: float, page_no: int, source: str = "native") -> PageAnalysis:
     """Title and sheet-number evidence of one page, before cross-sheet resolution."""
     analysis = PageAnalysis(page_no=int(page_no), width=float(width), height=float(height), source=source if cells else "none")
     if not cells or width <= 0 or height <= 0:
         return analysis
+    cells = _peel_trailing_field_labels(cells)
     labels = [label for label in (parse_label(cell) for cell in cells) if label is not None]
     stops = [label.cell for label in labels]
 
@@ -1315,13 +1396,13 @@ def _recovery_plan(pdf_page: Any, native: PageAnalysis, cells: Sequence[Cell], w
     in_band = any(_panel(image, width, height) and _area(_intersect(image.box, band)) > 0
                   for image in images for band in _bands(width, height))
     raster = cover >= 0.25 or (drawing_sized and in_band)
-    vector = False
-    if sparse:
-        if cover < 0.05 and _vector_paths(pdf_page) < 50:
-            return None  # a blank page
-    else:
-        paths = _vector_paths(pdf_page)
-        vector = paths >= 1000 or (drawing_sized and paths >= 400)
+    # Dense CAD with outlined lettering often has almost no native words
+    # (DocuSign/stamps only). Still treat it as vector so title recovery
+    # prefers title-block edge bands over whole-sheet OCR.
+    paths = _vector_paths(pdf_page)
+    vector = paths >= 1000 or (drawing_sized and paths >= 400)
+    if sparse and cover < 0.05 and paths < 50:
+        return None  # a blank page
     if not (sparse or raster or vector):
         return None
     return _Recovery(**base, images=images, cover=cover, sparse=sparse, raster=raster, vector=vector)

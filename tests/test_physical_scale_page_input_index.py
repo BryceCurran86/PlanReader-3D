@@ -69,7 +69,9 @@ def test_scale_snapshot_inputs_are_authenticated_once(monkeypatch):
     source, published = _source(page_count=5)
     visible_original = SourceVisibilityAuthority.resolve_visible
     text_original = PdfTextIntegrityAuthority.resolve_text
+    pages_original = SourceVisibilityAuthority.authenticated_visible_observations
     visible_calls = 0
+    page_calls = []
     text_calls = 0
 
     def counted_visible(self, selector):
@@ -77,19 +79,26 @@ def test_scale_snapshot_inputs_are_authenticated_once(monkeypatch):
         visible_calls += 1
         return visible_original(self, selector)
 
+    def counted_pages(self, published, *, bind_page_id=None):
+        page_calls.append(bind_page_id)
+        return pages_original(self, published, bind_page_id=bind_page_id)
+
     def counted_text(self, selector):
         nonlocal text_calls
         text_calls += 1
         return text_original(self, selector)
 
     monkeypatch.setattr(SourceVisibilityAuthority, "resolve_visible", counted_visible)
+    monkeypatch.setattr(SourceVisibilityAuthority, "authenticated_visible_observations", counted_pages)
     monkeypatch.setattr(PdfTextIntegrityAuthority, "resolve_text", counted_text)
 
     producer = PhysicalScaleProducer.from_source_visibility_producer(source)
     for page_id in ("1", "2", "3", "4", "5"):
         producer.publish_scope(_selector(published, page_id))
 
-    assert visible_calls == len(published.visible_observation_ids)
+    # Each page's lines are authenticated together, once, and none is resolved again by itself.
+    assert visible_calls == 0
+    assert page_calls == ["1", "2", "3", "4", "5"]
     assert text_calls == len(published.text_observation_ids)
 
 

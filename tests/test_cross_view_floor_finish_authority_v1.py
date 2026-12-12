@@ -629,6 +629,7 @@ def test_same_view_figured_room_area_can_own_floor_finish_occurrence(
     ).publish()
 
     assert result.status is expected_status
+    assert result.open_plan_section_handoffs == ()
     if binding_mode is None:
         assert result.records == ()
         assert result.quantities == ()

@@ -15,6 +15,7 @@ from hashlib import sha256
 import re
 
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
+from pb_native_balanced_area_table import ABSENT, BALANCED, read_balanced_area_table
 from pb_quantity_takeoff_adapter import CommercialTakeoffSourceTrace
 from pb_source_closed_run_export import seal_source_closed_run
 
@@ -166,6 +167,7 @@ def issue_native_scheduled_areas(
     schedule = None
     pages = []
     addresses = {}
+    heading = _HEADING
     try:
         if pdf.is_encrypted or pdf.page_count < 1:
             return _reject(digest, "original_pdf_unreadable")
@@ -188,6 +190,26 @@ def issue_native_scheduled_areas(
             pages.append(pageno + 1)
             for i, (_, words) in enumerate(word_receipts):
                 addresses[(pageno + 1, i)] = words
+        if schedule is None:
+            # No sheet carries the titled schedule. A table without that title is still complete evidence when every
+            # printed row adds up to its printed total; any disputed or disagreeing table rejects the document.
+            for pageno in range(pdf.page_count):
+                reading = read_balanced_area_table(pdf.load_page(pageno), pageno + 1)
+                if reading.status == ABSENT:
+                    continue
+                if reading.status != BALANCED:
+                    return _reject(digest, "original_area_schedule_missing_or_ambiguous")
+                current = (tuple(row.label for row in reading.rows),
+                           tuple(row.amount_m2 for row in reading.rows), reading.total_m2)
+                if schedule is None:
+                    schedule = current
+                    heading = "balanced printed area table"
+                elif current != schedule:
+                    return _reject(digest, "repeated_area_schedule_source_conflict")
+                pages.append(pageno + 1)
+                for i, row in enumerate(reading.rows):
+                    addresses[(pageno + 1, 2 * i)] = row.word_ids
+                    addresses[(pageno + 1, 2 * i + 1)] = ()
     finally:
         pdf.close()
     if schedule is None or not pages:
@@ -208,7 +230,7 @@ def issue_native_scheduled_areas(
         if not receipts or len(set(receipts)) != len(receipts):
             return _reject(digest, "source_row_word_identity_conflict")
         source_id = stable_contract_id("native_schedule_row", {
-            "sha256": digest, "heading": _HEADING, "row": index + 1,
+            "sha256": digest, "heading": heading, "row": index + 1,
             "label": label, "amount": str(amount),
         }, digest_chars=32)
         quantity = QuantityEvidence(

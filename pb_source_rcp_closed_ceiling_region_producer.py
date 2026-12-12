@@ -23,6 +23,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -985,16 +986,19 @@ def tick_dimension_segments(words: Sequence[Sequence[Any]], drawings: Sequence[M
             elif _TICK_MIN_PT <= math.hypot(dx, dy) <= _TICK_MAX_PT and dx > 0.3 * dy and dy > 0.3 * dx:
                 ticks.append(((ax, ay), (bx, by)))
 
+    # a half-tick ends at its pivot; a full slash crosses the line at its midpoint
+    pivots = [point for a, b in ticks for point in (a, b, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0))]
+    # (across, along) of every pivot, ordered across the line, so one line reads only the pivots beside it
+    pivots_by_kind = {"v": sorted(pivots), "h": sorted((y, x) for x, y in pivots)}
+
     def ticks_on(kind: str, c: float, lo: float, hi: float) -> list[float]:
         """Positions along the line where an oblique tick is pivoted on it (a dimension line may run on past
         its end ticks as an overshoot)."""
+        ordered = pivots_by_kind[kind]
         out = set()
-        for a, b in ticks:
-            # a half-tick ends at its pivot; a full slash crosses the line at its midpoint
-            for x, y in (a, b, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)):
-                along, across = (y, x) if kind == "v" else (x, y)
-                if abs(across - c) <= 0.3 and lo - 0.3 <= along <= hi + 0.3:
-                    out.add(round(along, 2))
+        for across, along in ordered[bisect_left(ordered, (c - 0.4,)):bisect_left(ordered, (c + 0.4,))]:
+            if abs(across - c) <= 0.3 and lo - 0.3 <= along <= hi + 0.3:
+                out.add(round(along, 2))
         return sorted(out)
 
     figures = []

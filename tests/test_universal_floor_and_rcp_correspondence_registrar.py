@@ -4,12 +4,25 @@ from __future__ import annotations
 import fitz
 
 from pb_source_floor_finish_correspondence_registrar import (
+    _cursor_or_legacy_plan_sheet_marks,
     _display_words,
     _extract_doorway_jamb_gaps,
     _find_door_schedule_row,
     _interval_gaps,
 )
 from pb_source_rcp_ceiling_correspondence_registrar import _rect
+
+
+def test_registrar_plan_sheet_marks_come_from_cursor_generic_extractor():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=80)
+    page.insert_text((20.0, 24.0), "FT3", fontsize=12)
+    page.insert_text((80.0, 24.0), "FT3", fontsize=12)
+    marks = _cursor_or_legacy_plan_sheet_marks(page)
+    doc.close()
+    codes = [row["code"] for row in marks]
+    assert codes.count("FT3") == 2
+    assert all(row.get("registered_region") is False for row in marks)
 
 
 def test_rect_accepts_collinear_wall_split_rectangle_and_rejects_l_shape():

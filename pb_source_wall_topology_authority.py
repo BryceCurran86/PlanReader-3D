@@ -20,6 +20,7 @@ identity, benchmark value, or caller role hint participates in the proof.
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import partial
 from typing import Iterable
 
 from pb_accuracy_v13_engines_v145 import extract_planar_faces
@@ -295,6 +296,10 @@ def _derive_scope_records(scope) -> dict[tuple[str, str, str, str, str, str, str
     return results
 
 
+def _derive_deferred_records(scopes, key) -> dict[tuple[str, str, str, str, str, str, str], WallTopologyEvidence]:
+    return _derive_scope_records(scopes[key])
+
+
 def build_source_wall_topology_authority(
     physical_wall_candidate_authority: PhysicalWallCandidateAuthority,
 ) -> WallTopologyAuthority:
@@ -306,7 +311,15 @@ def build_source_wall_topology_authority(
         )
 
     records: dict[tuple[str, str, str, str, str, str, str], WallTopologyEvidence] = {}
-    for scope in physical_wall_candidate_authority._scopes.values():
+    scopes = physical_wall_candidate_authority._scopes
+    deferred = {}
+    for key in scopes:
+        if physical_wall_candidate_authority.is_deferred(key):
+            # A deferred scope is always a page scope, so the viewport rule below never applies to it.
+            deferred[(key.document_id, key.revision_id, key.source_sha256, key.snapshot_id, key.page_id,
+                      key.decision_scope_id)] = partial(_derive_deferred_records, scopes, key)
+            continue
+        scope = scopes[key]
         # Room/envelope topology is a plan-view proposition. Viewport-scoped
         # elevation/section/detail geometry remains valid physical-wall
         # evidence, but it must not mint EXTERNAL/INTERNAL roles by being
@@ -318,7 +331,7 @@ def build_source_wall_topology_authority(
             continue
         records.update(_derive_scope_records(scope))
 
-    authority = WallTopologyAuthority(records, _seal=_AUTHORITY_SEAL)
+    authority = WallTopologyAuthority(records, _seal=_AUTHORITY_SEAL, _deferred=deferred)
     object.__setattr__(
         authority,
         "_source_topology_provenance_seal",

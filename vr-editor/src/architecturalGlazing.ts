@@ -21,10 +21,16 @@ export function createArchitecturalGlass(finish:ArchitecturalGlazing="clear"){
   shader.fragmentShader=shader.fragmentShader.replace("#include <opaque_fragment>",`
    float glazingFacing = clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
    float glazingGrazing = pow(1.0 - glazingFacing, 5.0);
-   diffuseColor.a = clamp(diffuseColor.a + (1.0 - diffuseColor.a) * 0.62 * glazingGrazing, 0.0, 0.97);
+   // Schlick reflectance for n=1.52 glass; account for two interfaces
+   // of a thin pane without allocating a transmission render target.
+   float glazingF = 0.04258 + (1.0 - 0.04258) * glazingGrazing;
+   float glazingReflection = 2.0 * glazingF / (1.0 + glazingF);
+   float glazingNormalReflection = 2.0 * 0.04258 / (1.0 + 0.04258);
+   float glazingExtra = clamp((glazingReflection-glazingNormalReflection)/(1.0-glazingNormalReflection),0.0,1.0);
+   diffuseColor.a = clamp(diffuseColor.a + (1.0 - diffuseColor.a) * glazingExtra, 0.0, 0.97);
    #include <opaque_fragment>
   `);
  };
- material.customProgramCacheKey=()=>"architectural-glazing-fresnel-v1";
+ material.customProgramCacheKey=()=>"architectural-glazing-fresnel-v2";
  return material;
 }

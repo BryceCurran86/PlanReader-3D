@@ -84,8 +84,15 @@ def _is_post_name(text: str) -> bool:
 
 def _overlapping_names(bar: Any, records: Sequence[tuple[str, tuple[float, float, float, float]]]) -> tuple[str, ...]:
     geom = bar.polygon.buffer(CONTACT_PT * 4)
+    if geom.is_empty:
+        return ()
+    x0, y0, x1, y1 = geom.bounds
     hits = []
     for text, bounds in records:
+        # Most words are nowhere near the bar: their extents alone keep them apart.
+        if (max(bounds[0], bounds[2]) < x0 or min(bounds[0], bounds[2]) > x1
+                or max(bounds[1], bounds[3]) < y0 or min(bounds[1], bounds[3]) > y1):
+            continue
         if geom.intersects(box(*bounds)):
             hits.append(text)
     return tuple(hits)

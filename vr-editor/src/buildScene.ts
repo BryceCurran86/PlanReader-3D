@@ -1,3 +1,5 @@
+import {whiteCeilingPaint} from "./ceilingPaint.ts";
+import {glazedSliderSash,isGlazedSlider} from "./openingFinishVisual.ts";
 import {hardwareMaterial} from "./hardwareMaterial.ts";
 import type {CeilingEdge} from "./ceilingFeatures.ts";
 import {grabRayMotion} from "./grabRayMotion.ts";
@@ -179,7 +181,8 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
         for(const p of panels){
           const slab=nominalDoorSlab(wall,{...opening,offsetM:p.offsetM,widthM:p.widthM});if(!slab)continue;
           slab.position.addScaledVector(normal,p.track);slab.updateMatrix();slab.geometry.applyMatrix4(slab.matrix);slab.position.set(0,0,0);slab.quaternion.identity();slab.scale.set(1,1,1);
-          slab.userData.catalogueDoorLeaf=opening.openingId;slab.userData.localDoorMotion={...localDoorMotion(wall,opening,0),translation:p.translation};slab.castShadow=true;slab.receiveShadow=true;
+          slab.userData.catalogueDoorLeaf=opening.openingId;slab.userData.localDoorMotion={...localDoorMotion(wall,opening,0),translation:p.translation};slab.castShadow=!slab.userData.glazedSlider;slab.receiveShadow=true;
+          const sash=glazedSliderSash(wall,{...opening,offsetM:p.offsetM,widthM:p.widthM},p.track);if(sash)slab.add(sash);
           if(Math.hypot(...p.translation)>.001){
             const material=hardwareMaterial(opening.doorHardware);
             for(const side of [-1,1]){
@@ -201,21 +204,25 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       const slab=nominalDoorSlab(wall,opening);
       if(slab&&door instanceof THREE.Mesh){
         slab.updateMatrix();door.geometry.dispose();door.geometry=slab.geometry.applyMatrix4(slab.matrix);
-        (Array.isArray(slab.material)?slab.material:[slab.material]).forEach(m=>m.dispose());door.userData.nominalDoorSlab=true;
-        if(door.material instanceof THREE.MeshStandardMaterial){door.material.roughness=.52;door.castShadow=true;door.receiveShadow=true;}
+        if(isGlazedSlider(wall,opening)){
+          (Array.isArray(door.material)?door.material:[door.material]).forEach(m=>m.dispose());door.material=slab.material;door.userData.glazedSlider=true;
+          const sash=glazedSliderSash(wall,opening);if(sash)door.add(sash);
+        }else { (Array.isArray(door.material)?door.material:[door.material]).forEach(m=>m.dispose());door.material=slab.material; }
+        door.userData.nominalDoorSlab=true;
+        if(door.material instanceof THREE.MeshStandardMaterial){if(!door.userData.glazedSlider)door.material.roughness=.52;door.castShadow=!door.userData.glazedSlider;door.receiveShadow=true;}
       }
       for(const detail of openingAccessoryVisual(wall,opening))group.add(detail);
-      door.userData.doorHinge=atOffset(wall,opening.offsetM,opening.sillHeightM);
       door.userData.localDoorMotion=localDoorMotion(wall,opening,wallAssembly(wall.assembly).thicknessMm/2000);
+      door.userData.doorHinge=door.userData.localDoorMotion?.kind==="swing"?new THREE.Vector3(...door.userData.localDoorMotion.pivot):atOffset(wall,opening.offsetM,opening.sillHeightM);
       if(opening.doorMechanism!=="garage"&&opening.widthM>=.4&&opening.heightM>=1.2){
 
         const material=hardwareMaterial(opening.doorHardware);
         const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
         for(const side of [-1,1]){
-          const position=atOffset(wall,opening.offsetM+opening.widthM-.10,opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,side*.04);
+          const position=atOffset(wall,opening.offsetM+(opening.doorHingeEnd==="end"?.10:opening.widthM-.10),opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,side*.04);
           const plate=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>(new RoundedBoxGeometry(.045,.095,.018,2,.005),material);plate.name="Door hardware backplate";plate.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           plate.position.copy(position);plate.rotation.y=angle;door.add(plate);
-          const lever=new THREE.Mesh(new RoundedBoxGeometry(.105,.024,.035,2,.008),material);lever.name="Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
+          const sliding=["cavity","sliding","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");const lever=new THREE.Mesh(new RoundedBoxGeometry(sliding?.032:.105,sliding?.115:.024,sliding?.008:.035,2,.003),material);lever.name=sliding?"Sliding door recessed pull":"Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           lever.position.copy(position).addScaledVector(normal,side*.025);lever.rotation.y=angle;door.add(lever);
           const escutcheon=new RoundedBoxGeometry(.027,.026,.008,2,.003).translate(0,-.065,0);
           const combinedPlate=mergeGeometries([plate.geometry,escutcheon],false);escutcheon.dispose();
@@ -231,7 +238,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   if(texture&&exteriorFaces.length){
     const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(exteriorFaces,3)).setAttribute("uv",new THREE.Float32BufferAttribute(exteriorUV,2));
     g.computeVertexNormals();
-    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:.83,bumpMap:texture.texture,bumpScale:.0015,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
+    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:1,normalMap:texture.normalMap,roughnessMap:texture.roughnessMap,normalScale:new THREE.Vector2(.65,.65),side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
     mesh.userData.exteriorTexture=true;group.add(mesh);
   }
   // Centre-plane witness retains the existing catalogue anchor convention.
@@ -257,7 +264,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     }
   }
   const trim=fineTrimMesh(wall,joins);if(trim)group.add(trim);
-  group.add(illustrativeTimberFrame(wall));
+  const timber=illustrativeTimberFrame(wall);if(timber)group.add(timber);
   for(const accessory of nominalWallConnections(wall).children.slice())group.add(accessory);
   if(profile.core!=="masonry"&&Math.abs((wall.endHeightM??wall.heightM)-wall.heightM)<1e-7){
     const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
@@ -301,7 +308,7 @@ export function displayCeilingDraft(draft: CeilingDraft,cutVertices?:[number,num
   const ranges:import("./ceilingFeatures.ts").FeatureMeshRange[]=cutRanges?[...cutRanges]:[];
   const geometry = new THREE.BufferGeometry().setFromPoints(cutVertices?cutVertices.map(v=>new THREE.Vector3(...v)):(draft.profile||draft.features?.length)?ceilingFeatureVertices(draft,ranges).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
-  const base=new THREE.MeshStandardMaterial({color:0xf5f2eb,side:THREE.DoubleSide,roughness:.88});
+  const base=whiteCeilingPaint();
   const materials=[base];
   if(ranges.some(r=>r.feature.finish&&r.feature.finish!=="plaster")){
    geometry.addGroup(0,ranges[0].start,0);
@@ -789,6 +796,22 @@ export function createBuildOverlay(scene: THREE.Scene) {
   menu.renderOrder = 23;
   menu.visible = false;
   scene.add(menu);
+  // A single reusable outline provides immediate hover feedback without
+  // uploading the full text atlas. Its normalized local coordinates use
+  // exactly the same hit layout as the visible keys.
+  const hoverGeometry=new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-.5,-.5,0),new THREE.Vector3(.5,-.5,0),
+    new THREE.Vector3(.5,.5,0),new THREE.Vector3(-.5,.5,0)]);
+  const hoverMaterial=new THREE.LineBasicMaterial({color:0x8df3dc,depthTest:false,depthWrite:false,toneMapped:false});
+  const menuHighlight=new THREE.LineLoop(hoverGeometry,hoverMaterial);menuHighlight.renderOrder=24;menuHighlight.visible=false;menu.add(menuHighlight);
+  function highlightMenu(layout:MenuLayout,hover:number){
+    const b=layout.buttons[hover];
+    menuHighlight.visible=!layout.radial&&!!b&&!b.disabled;
+    if(menuHighlight.visible){
+      menuHighlight.position.set((b.x+b.w/2)/layout.width-.5,.5-(b.y+b.h/2)/layout.height,.003);
+      menuHighlight.scale.set((b.w-4)/layout.width,(b.h-4)/layout.height,1);
+    }
+  }
   const mark = new THREE.Mesh(new THREE.RingGeometry(0.037, 0.057, 24),
     new THREE.MeshBasicMaterial({ color: 0x71f7dc, side: THREE.DoubleSide }));
   mark.rotation.x = -Math.PI / 2;
@@ -913,7 +936,8 @@ export function createBuildOverlay(scene: THREE.Scene) {
     return { action: layout.buttons[index]?.action ?? null, index };
   }
   function drawMenu(layout: MenuLayout, hover: number) {
-    const key = JSON.stringify([layout, hover]);
+    const key = JSON.stringify([layout, layout.radial?hover:-1]);
+    highlightMenu(layout,hover);
     const scale=menuAtlasScale(layout.width,layout.height);
     if(!context||!scale)return false;
     if(drawn===key)return true;
@@ -925,7 +949,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
     context.fillStyle = "#171a20";
     if(layout.radial){context.beginPath();context.arc(layout.width/2,layout.height/2,layout.width/2-2,0,Math.PI*2);context.fill();}
     // Transparent gaps expose the building between individual physical keys.
-    else {context.fillStyle="#20242c";context.fillRect(0,0,layout.width,layout.height);}
+    else {context.fillStyle="#18232c";context.fillRect(0,0,layout.width,layout.height);}
     context.font = "bold 33px sans-serif";
     context.fillStyle = "#f5f7fa";
     if(layout.radial){/* title is rendered in the centre below */}
@@ -968,8 +992,8 @@ export function createBuildOverlay(scene: THREE.Scene) {
       texture.needsUpdate=true;drawn=key;return true;
     }
     for (const [index, button] of layout.buttons.entries()) {
-      const highlight = !button.disabled&&(index===hover||button.active);
-      context.fillStyle=button.disabled?"#30343c":highlight?"#355478":"#343b47";
+      const highlight = !button.disabled&&button.active;
+      context.fillStyle=button.disabled?"#30343c":highlight?"#246a64":"#30434d";
       context.fillRect(button.x,button.y,button.w,button.h);
       if(highlight){context.strokeStyle="#abc8ed";context.lineWidth=3;context.strokeRect(button.x+2,button.y+2,button.w-4,button.h-4);}
       if(button.swatch!==undefined){context.fillStyle="#"+button.swatch.toString(16).padStart(6,"0");context.fillRect(button.x+10,button.y+(button.h-30)/2,29,30);}
@@ -1033,6 +1057,6 @@ export function createBuildOverlay(scene: THREE.Scene) {
   }
   return { positionMenu, positionContextMenu, positionHandMenu, sizeMenu, menuHit, drawMenu, showAim, showWallGhost,
     showMenu: () => { menu.visible = true; },
-    hideMenu: () => { menu.visible = false; },
-    dispose: () => { texture.dispose(); dimensionTexture.dispose(); dimensionMaterial.dispose(); } };
+    hideMenu: () => { menu.visible = false;menuHighlight.visible=false; },
+    dispose: () => { texture.dispose(); dimensionTexture.dispose(); dimensionMaterial.dispose();hoverGeometry.dispose();hoverMaterial.dispose(); } };
 }

@@ -62,3 +62,16 @@ def test_fill_already_covered_by_a_strip_wall_is_not_duplicated():
 def test_party_wall_paths_are_excluded():
     fills = {(0, "k"): box(100.0, 100.0, 102.5, 160.0)}
     assert _run(fills, ["Enclosure_WallInternal"], excluded={0}) == []
+
+
+def test_notched_native_fill_never_invents_wall_across_missing_source_ink():
+    from shapely.geometry import Polygon,LineString
+    # Two long parallel wall-width bands separated by a recessed middle.
+    poly=Polygon([(100,100),(160,100),(160,106),(140,106),(140,102),(100,102)])
+    out=_run({(0,"notch"):poly},["Enclosure_WallInternal"])
+    assert out
+    original=Polygon([_to_m(*p) for p in poly.exterior.coords])
+    for w in out:
+        body=LineString([w.start_m,w.end_m]).buffer(w.thickness_m/2,cap_style=2)
+        assert body.difference(original).area<1e-6
+        assert w.native_path_ids==(0,)

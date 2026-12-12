@@ -72,8 +72,10 @@ def test_private_original_source_seal_customer_and_frozen_exact_22():
     assert len(produced) == 22
     result = evaluate_development_project_v2(manifest, produced, execution_present=True)
     assert result.truth_denominator == 63
-    assert result.matched_within_tolerance == 22
-    assert result.matched_outside_tolerance == 0
+    # Owner ruling 2026-12-12 (B125): truth also deducts the 600 x 1210 window from both rear shower walls; this
+    # older issuer deducts only the niche (4.296 / 4.809), so those two rows now sit outside tolerance.
+    assert result.matched_within_tolerance == 20
+    assert result.matched_outside_tolerance == 2
     assert result.missed == 41
     assert result.unsupported_extra == 0
     assert result.lineage_conflicts == 0

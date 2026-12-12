@@ -22,10 +22,9 @@ def test_reopened_page_shares_exact_vector_order(rotation):
         second = _native_drawings(page)
         third = shared_native_drawings(page)
         assert second == third == first
-        if rotation == 0:
-            assert second is third is first
-        else:
-            assert second is not first and third is not first
+        # Reading a rotated page marks its document as edited; its own source
+        # digest then says that nothing was.
+        assert second is third is first
         page.draw_line(fitz.Point(12,12), fitz.Point(100,110))
         assert shared_native_drawings(page) == tuple(page.get_drawings())
         assert len(shared_native_drawings(page)) == len(expected) + 1

@@ -117,3 +117,100 @@ def test_section_family_admission_preserves_sealed_identity_and_rejects_overlap(
     assert module.admitted_section_family(run,rows,(old,),family=family)==((),None,())
     disjoint=dict(old,source_bbox=[1000,1000,1100,1100],canonical_entity_ids=[],commercial_projection_provenance={})
     assert module.admitted_section_family(run,rows,(disjoint,),family=family)[2]==rows
+
+
+def test_commercial_exporter_recovers_parent_bounding_walls_before_seal(monkeypatch):
+    import inspect
+    from types import SimpleNamespace as NS
+    claim=setup(monkeypatch)
+    src=inspect.getsource(module.project_live_section_customer_output)
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in src
+    room=NS(
+        canonical_room_id="floor",
+        bounding_wall_ids=("raw-a",),
+        canonical_bounding_wall_ids=(),
+        wall_relationships_complete=False,
+        document_id="doc",
+        revision_id="rev",
+        source_sha256="a"*64,
+        snapshot_id="snap",
+        page_id="1",
+    )
+    wall=NS(
+        canonical_wall_id="cw1",
+        member_wall_candidate_ids=("raw-a",),
+        role="internal_finished_wall_face",
+        physical_identity_resolved=True,
+        document_id="doc",
+        revision_id="rev",
+        source_sha256="a"*64,
+        snapshot_id="snap",
+        page_id="1",
+        plan_members=(),
+    )
+    claim.canonical_rooms=(room,)
+    claim.canonical_walls=(wall,)
+    claim.canonical_floors=(NS(canonical_floor_id="floor", room_entity_id="floor",
+                               bounding_wall_ids=(), canonical_bounding_wall_ids=()),)
+    seen=[]
+    original=module.seal_live_floor_sections
+    def exporter(**kw):
+        seen.append(kw["claim"].canonical_rooms[0].canonical_bounding_wall_ids)
+        return original(**kw)
+    monkeypatch.setattr(module,"seal_live_floor_sections",exporter)
+    module.project_live_section_customer_output(claim=claim,workspace_id=1,project_id="test")
+    assert seen and seen[0]==("cw1",)
+    assert room.wall_relationships_complete is True
+
+
+def test_parent_wall_recovery_is_reused_once_per_export_session(monkeypatch):
+    import pb_cursor_raster_source_recognition_runtime as runtime
+    from pb_section_material_session import SectionMaterialSession
+    original = runtime.cursor_apply_authenticated_parent_bounding_walls_to_claim
+    calls = []
+    def recover(claim):
+        calls.append(claim)
+        return original(claim)
+    claim = NS()
+    other = NS()
+    with SectionMaterialSession() as session:
+        assert session.prepare_parent_walls(claim, recover) is claim
+        assert session.prepare_parent_walls(claim, recover) is claim
+        assert session.prepare_parent_walls(other, recover) is other
+    with SectionMaterialSession() as session:
+        assert session.prepare_parent_walls(claim, recover) is claim
+    assert len(calls) == 3
+
+
+def test_parent_wall_inventory_index_built_once_for_multiple_rooms(monkeypatch):
+    import pb_cursor_raster_source_recognition_runtime as runtime
+    original = runtime._cursor_walls_by_canonical_id
+    calls = []
+    def index(walls):
+        calls.append(walls)
+        return original(walls)
+    monkeypatch.setattr(runtime, "_cursor_walls_by_canonical_id", index)
+    claim = NS(canonical_rooms=tuple(NS(canonical_room_id=str(i)) for i in range(30)),
+               canonical_walls=(NS(canonical_wall_id="w"),), canonical_floors=())
+    runtime.cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
+    assert len(calls) == 1
+
+
+def test_floor_export_consumes_the_same_authenticated_scope_it_enumerates(monkeypatch):
+    import pb_registered_floor_finish_scope as scopes
+    claim = setup(monkeypatch)
+    claim.floor_finish_scope_recoveries = (object(),)
+    recovered = NS(**vars(claim))
+    recovered.floor_finish_scope_recoveries = ()
+    calls = []
+    def scope_view(value):
+        calls.append(value)
+        return recovered
+    monkeypatch.setattr(scopes, "plain_floor_recovery_scope_view", scope_view)
+    original = module.seal_live_floor_sections
+    def export(**kwargs):
+        assert kwargs["claim"] is recovered
+        return original(**kwargs)
+    monkeypatch.setattr(module, "seal_live_floor_sections", export)
+    _, rows, _ = module.project_live_section_customer_output(claim=claim, workspace_id=1, project_id="test")
+    assert rows and len(calls) == 1

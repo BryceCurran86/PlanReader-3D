@@ -27,7 +27,7 @@ body { margin: 0; }
 .viewer-panel { min-width: 0; background: #101920; }
 .viewport { position: relative; height: clamp(390px, 63dvh, 800px); }
 .scene-canvas { position: absolute; inset: 0; }
-.scene-canvas canvas { display: block; }
+.scene-canvas canvas { display: block; width: 100%; height: 100%; }
 .viewer-empty {
   display: grid; justify-items: center; align-content: center; min-height: 65dvh;
   padding: 2rem 1rem; text-align: center;

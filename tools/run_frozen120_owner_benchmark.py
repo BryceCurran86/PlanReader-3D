@@ -175,7 +175,24 @@ def _check_local_inputs(source_dir: Path, identity_map_dir: Path) -> dict:
         identity_map = identity_map_dir / f"{project}.identity_map.json"
         if not identity_map.is_file() or identity_map.is_symlink():
             raise ValueError("a required local identity map is unavailable")
-    return {"source_files_verified": count, "identity_maps_present": len(PROJECTS)}
+    from pb_source_bundle_inventory import verify_identity_map_bundle
+
+    audit = verify_identity_map_bundle(
+        suite_root=FROZEN_ROOT,
+        identity_map_dir=identity_map_dir,
+        require_all_source_hashes=True,
+    )
+    if audit.status != "ALL_MAPS_VALID" or audit.valid_project_count != len(PROJECTS):
+        raise ValueError("frozen identity-map preflight rejected input: " +
+                         ", ".join(audit.reason_codes))
+    return {
+        "source_files_verified": count,
+        "identity_maps_present": len(PROJECTS),
+        "identity_maps_valid": audit.valid_project_count,
+        "identity_bindings": audit.total_bound_items,
+        "denominator_items": audit.total_denominator_items,
+        "identity_map_receipt_sha256": audit.receipt_sha256,
+    }
 
 
 def _score_run(source_dir: Path, identity_map_dir: Path, evidence_dir: Path, output_dir: Path) -> int:
@@ -306,7 +323,8 @@ def _project_role_diagnostics(status: dict) -> dict:
 
 
 def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int, *,
-                     viewport_wall_identity_links: bool = False, checkpoint_app_identity: str | None = None,
+                     viewport_wall_identity_links: bool = False, layered_building_ceiling_totals: bool = False,
+                     chain_room_areas: bool = False, checkpoint_app_identity: str | None = None,
                      role_resume_from: tuple[Path, ...] = (), source_role_index: int | None = None) -> tuple[dict, dict]:
     """Run one isolated project; never publish benchmark evidence from a worker."""
     from tools.gpt3_owner_all_source_role_handoff import produce_all_source_roles
@@ -326,6 +344,8 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
                                           if (root / "production" / project).exists()),
                 "source_role_index": source_role_index} if checkpoint_app_identity is not None else {}),
             **({"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}),
+            **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
+            **({"chain_room_areas": True} if chain_room_areas else {}),
         )
         outcome = {"project_id": project, "status": status["status"],
                    **_project_role_diagnostics(status)}
@@ -348,11 +368,15 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
     return outcome, status
 
 
-def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tuple[str, ...], viewport_links: bool) -> dict:
+def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tuple[str, ...], viewport_links: bool,
+                        building_ceilings: bool = False, chain_rooms: bool = False) -> dict:
     return {
         "app_identity": app_identity,
         "identity_maps": {p: _receipt_digest(identity_map_dir / f"{p}.identity_map.json") for p in projects},
         "viewport_wall_identity_links": viewport_links,
+        # only when on, so checkpoints saved before this switch existed still match a run without it
+        **({"layered_building_ceiling_totals": True} if building_ceilings else {}),
+        **({"chain_room_areas": True} if chain_rooms else {}),
     }
 
 
@@ -461,6 +485,8 @@ def run_benchmark(
     project_workers: int = 1,
     app_identity: str | None = None,
     viewport_wall_identity_links: bool = False,
+    layered_building_ceiling_totals: bool = False,
+    chain_room_areas: bool = False,
     project: str | None = None,
     resume_from: tuple[Path, ...] = (),
     role_checkpoints: bool = False,
@@ -473,6 +499,18 @@ def run_benchmark(
     if viewport_wall_identity_links and saved_run_dir is not None:
         raise ValueError("viewport wall identity links require fresh extraction")
     worker_options = {"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}
+    if type(layered_building_ceiling_totals) is not bool:
+        raise ValueError("layered_building_ceiling_totals must be an explicit boolean")
+    if layered_building_ceiling_totals and saved_run_dir is not None:
+        raise ValueError("whole-building ceiling rows require fresh extraction")
+    if layered_building_ceiling_totals:
+        worker_options["layered_building_ceiling_totals"] = True
+    if type(chain_room_areas) is not bool:
+        raise ValueError("chain_room_areas must be an explicit boolean")
+    if chain_room_areas and saved_run_dir is not None:
+        raise ValueError("chain room rows require fresh extraction")
+    if chain_room_areas:
+        worker_options["chain_room_areas"] = True
     if type(role_checkpoints) is not bool:
         raise ValueError("role checkpoints require explicit boolean")
     if role_checkpoints or role_resume_from or source_role_index is not None:
@@ -514,7 +552,8 @@ def run_benchmark(
     if project is not None and project not in PROJECTS:
         raise ValueError("unknown benchmark project")
     selected = (project,) if project is not None else PROJECTS
-    context = (_checkpoint_context(app_identity, identity_map_dir, PROJECTS, viewport_wall_identity_links)
+    context = (_checkpoint_context(app_identity, identity_map_dir, PROJECTS, viewport_wall_identity_links,
+                                   layered_building_ceiling_totals, chain_room_areas)
                if app_identity is not None else None)
     resumed = _load_checkpoints(resume_from, selected, context) if resume_from else {}
     output_dir.mkdir(parents=True, exist_ok=False)
@@ -578,6 +617,7 @@ def run_benchmark(
             try:
                 if context is not None and _checkpoint_context(
                     app_identity, identity_map_dir, PROJECTS, viewport_wall_identity_links,
+                    layered_building_ceiling_totals, chain_room_areas,
                 ) != context:
                     raise ValueError("identity maps changed during benchmark")
                 if project in resumed:
@@ -650,6 +690,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Verify and re-score an existing sealed/customer run without extracting PDFs")
     parser.add_argument("--viewport-wall-identity-links", action="store_true",
                         help="Test exact source-owned viewport-to-page wall links")
+    parser.add_argument("--layered-building-ceiling-totals", action="store_true",
+                        help="One ceiling row per building, with the owner's 40 mm allowance (default off)")
+    parser.add_argument("--chain-room-areas", action="store_true",
+                        help="Record a request for the chain-room rows. The handoff issues them by default (owner "
+                             "approved 12 Dec 2026); this flag only forwards the request explicitly")
     from tools.gpt3_owner_all_source_role_handoff import PROJECTS
     parser.add_argument("--project", choices=PROJECTS, help="Run one project and save verified receipts without scoring")
     parser.add_argument("--resume-from", type=Path, action="append", default=[],
@@ -687,6 +732,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("project checkpoints require fresh extraction mode")
     if args.viewport_wall_identity_links and (args.check_only or args.saved_run_dir is not None):
         parser.error("--viewport-wall-identity-links requires fresh extraction")
+    if args.layered_building_ceiling_totals and (args.check_only or args.saved_run_dir is not None):
+        parser.error("--layered-building-ceiling-totals requires fresh extraction")
+    if args.chain_room_areas and (args.check_only or args.saved_run_dir is not None):
+        parser.error("--chain-room-areas requires fresh extraction")
     if args.timeout_min < 1:
         parser.error("--timeout-min must be positive")
     if args.project_workers != 1 and (args.check_only or args.saved_run_dir is not None):
@@ -766,6 +815,8 @@ def main(argv: list[str] | None = None) -> int:
                 role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
                 source_role_index=args.source_role,
                 **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
+                **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
+                **({"chain_room_areas": True} if args.chain_room_areas else {}),
             )
     except (OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Local benchmark could not run ({type(exc).__name__}).\n")

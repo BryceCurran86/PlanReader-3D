@@ -50,7 +50,7 @@ export function exactDraftOpening(
   const map: Record<OpeningField, keyof WallAdditionOpening> = {
     offset: "offsetM", width: "widthM", height: "heightM", sill: "sillHeightM",
   };
-  const changed = { ...previous, [map[field]]: value };
+  const changed = { ...previous, [map[field]]: value, ...(field==="width"?{doorLeafWidthM:undefined}:{}) };
   if (!openingFits(wall, changed)) return null;
   if (wall.openings.some(other => other.openingId !== openingId &&
       Math.min(other.offsetM + other.widthM, changed.offsetM + changed.widthM) -

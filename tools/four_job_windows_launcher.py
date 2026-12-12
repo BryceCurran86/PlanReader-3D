@@ -355,6 +355,8 @@ def run_logged(
         proc = subprocess.Popen(
             args, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT,
             start_new_session=(os.name != "nt"),
+            **({} if min_free_commit_mb is None else {
+                "env": {**os.environ, "PB_RUN_MIN_FREE_COMMIT_MB": str(int(min_free_commit_mb))}}),
         )
         started = time.monotonic()
         # A short source role can exit before the regular polling interval.

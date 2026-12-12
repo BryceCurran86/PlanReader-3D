@@ -367,7 +367,8 @@ def test_sliding_door_pocket_revalidated_against_later_neighbor_opening():
     swing = SourceOpeningCandidate("op-sw", "door", "internal_swing", (0.6, 0.0), 1.0, True, door_mechanism="swing")
     hosted = _project_openings_onto_walls([wall], [cavity, swing], wall_height_m=2.59)
     ops = {op["openingId"]: op for op in hosted["w1"]}
-    assert ops["op-cs"]["doorMechanism"] == "swing"
+    assert "doorMechanism" not in ops["op-cs"]
+    assert ops["op-cs"]["doorSwingUnverified"] is True
     assert ops["op-sw"]["doorMechanism"] == "swing"
 
 

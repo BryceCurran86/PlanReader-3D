@@ -10,11 +10,21 @@ class SectionMaterialSession:
     def __init__(self):
         self._source = self._revision = self._snapshot = self._producer = None
 
+    def prepare_parent_walls(self, claim, recover):
+        # Reuse only the exact claim within this one synchronous export batch.
+        # No global cache, caller-provided receipt, or cross-claim reuse.
+        if getattr(self, "_prepared_claim", None) is claim and claim is not None:
+            return claim
+        prepared = recover(claim)
+        self._prepared_claim = prepared
+        return prepared
+
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, traceback):
         self.clear()
+        self._prepared_claim = None
 
     def producer_for(self, source, revision, snapshot):
         try:

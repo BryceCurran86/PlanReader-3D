@@ -204,3 +204,39 @@ def test_banksia_brisbane_east_wall_unification_across_t_junction():
     assert 8730 in east.path_indices
     assert 8702 in east.path_indices
     assert 8729 in east.path_indices
+
+
+def test_thin_closed_wall_cavity_never_becomes_building_perimeter():
+    drawings = [
+        _wall((100, 100, 300, 110)),
+        _wall((100, 112, 300, 122)),
+        _wall((100, 100, 110, 122)),
+        _wall((290, 100, 300, 122)),
+    ]
+    result = attempt_source_native_outer_wall_first(
+        drawings, source_ink_already_scoped=True,
+    )
+    assert result.status == "ABSTAINED"
+    assert result.reason == "source_exterior_no_room_sized_void"
+    assert result.diagnostic_closed_wall_loop_count == 1
+    assert result.polygon_pdf_pts == ()
+    assert not result.physical_wall_authenticated
+    assert not result.measurement_authorized
+
+
+def test_closed_room_with_interior_wall_cavity_retains_outer_candidate():
+    drawings = _ring() + [
+        _wall((140, 140, 260, 150)),
+        _wall((140, 152, 260, 162)),
+        _wall((140, 140, 150, 162)),
+        _wall((250, 140, 260, 162)),
+    ]
+    result = attempt_source_native_outer_wall_first(
+        drawings, source_ink_already_scoped=True,
+    )
+    assert result.status == "CANDIDATE"
+    assert result.diagnostic_closed_wall_loop_count == 2
+    assert set(result.polygon_pdf_pts) >= {
+        (100.0, 100.0), (100.0, 300.0), (300.0, 100.0), (300.0, 300.0),
+    }
+    assert not result.measurement_authorized

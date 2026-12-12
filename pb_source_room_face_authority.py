@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from functools import partial
 import math
 from types import MappingProxyType
 from typing import Callable, Iterable, Mapping, Optional
@@ -764,10 +765,13 @@ class SourceRoomFaceAuthority:
         results: Mapping[_ScopeKey, SourceRoomFaceScopeResult],
         *,
         _seal: object = None,
+        _deferred: Mapping[_ScopeKey, Callable[[], SourceRoomFaceScopeResult]] = MappingProxyType({}),
     ) -> None:
         if _seal is not _AUTHORITY_SEAL:
             raise TypeError("SourceRoomFaceAuthority is producer-owned")
         self._results = MappingProxyType(dict(results))
+        # Faces of wall scopes whose page has not been built yet: derived when that page is asked for.
+        self._deferred = dict(_deferred)
 
     def resolve_scope(
         self, selector: SourceRoomFaceSelector
@@ -775,6 +779,10 @@ class SourceRoomFaceAuthority:
         if type(selector) is not SourceRoomFaceSelector:
             raise TypeError("selector must be SourceRoomFaceSelector")
         result = self._results.get(selector.key)
+        if result is None and selector.key in self._deferred:
+            result = self._deferred[selector.key]()
+            self._results = MappingProxyType({**self._results, selector.key: result})
+            del self._deferred[selector.key]
         if result is not None:
             return result
         return SourceRoomFaceScopeResult(
@@ -1797,6 +1805,15 @@ class SourceRoomFaceScopeOverride:
             raise TypeError("SourceRoomFaceScopeOverride is producer-issued")
 
 
+def _scopes_in_order(authority: PhysicalWallCandidateAuthority) -> list[tuple[object, object]]:
+    """(address, scope) of every wall scope; the scope is None while its page is still deferred."""
+    return [(key, None if authority.is_deferred(key) else authority._scopes[key]) for key in authority._scopes]
+
+
+def _derive_deferred_scope(authority: PhysicalWallCandidateAuthority, scope_key: object) -> SourceRoomFaceScopeResult:
+    return _derive_scope(authority._scopes[scope_key])
+
+
 def build_source_room_face_authority(
     physical_wall_candidate_authority: PhysicalWallCandidateAuthority,
     *,
@@ -1818,17 +1835,20 @@ def build_source_room_face_authority(
         )
 
     results: dict[_ScopeKey, SourceRoomFaceScopeResult] = {}
-    for scope in physical_wall_candidate_authority._scopes.values():
-        result = _derive_scope(scope)
+    deferred: dict[_ScopeKey, object] = {}
+    for scope_key, scope in _scopes_in_order(physical_wall_candidate_authority):
         key: _ScopeKey = (
-            _clean(scope.document_id),
-            _clean(scope.revision_id),
-            _clean(scope.source_sha256),
-            _clean(scope.snapshot_id),
-            _clean(scope.page_id),
-            _clean(scope.decision_scope_id),
+            _clean(scope_key.document_id),
+            _clean(scope_key.revision_id),
+            _clean(scope_key.source_sha256),
+            _clean(scope_key.snapshot_id),
+            _clean(scope_key.page_id),
+            _clean(scope_key.decision_scope_id),
         )
-        results[key] = result
+        if scope is None:
+            deferred[key] = scope_key
+        else:
+            results[key] = _derive_scope(scope)
     for key, issued in (scope_overrides or {}).items():
         if type(issued) is not SourceRoomFaceScopeOverride or issued._seal is not SCOPE_OVERRIDE_SEAL:
             raise TypeError("scope override must be a producer-issued SourceRoomFaceScopeOverride")
@@ -1846,10 +1866,14 @@ def build_source_room_face_authority(
             _clean(override.decision_scope_id),
         ):
             raise ValueError("scope override key must equal its result's lineage ids")
-        if key not in results:
+        if key not in results and key not in deferred:
             raise ValueError("scope override must replace a scope this authority derived")
         results[key] = override
-    return SourceRoomFaceAuthority(results, _seal=_AUTHORITY_SEAL)
+        deferred.pop(key, None)
+    return SourceRoomFaceAuthority(
+        results, _seal=_AUTHORITY_SEAL,
+        _deferred={key: partial(_derive_deferred_scope, physical_wall_candidate_authority, scope_key)
+                   for key, scope_key in deferred.items()})
 
 
 __all__ = [

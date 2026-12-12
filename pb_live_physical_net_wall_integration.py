@@ -93,6 +93,7 @@ from pb_physical_scale_authority import (
 )
 from pb_physical_scale_calibration_bridge import build_physical_scale_calibration
 from pb_physical_wall_candidate_authority import PhysicalWallCandidateProducer
+from pb_source_run_workers import active_workers
 from pb_source_room_area_bridge import build_source_room_area_bridge
 from pb_source_room_face_authority import SourceRoomFaceSelector
 from pb_source_visibility_authority import SourceVisibilityProducer
@@ -1298,6 +1299,8 @@ def _collect_live_physical_net_wall_claim(
         or (cross_view_area is not None and cross_view_area.records)
         or room_area_bridges
     )
+    if active_workers() is not None:
+        active_workers().rooms_measured(tuple(room_area_quantity_evidence))
     mark_stage("room_area_authority")
     surface_semantic_source = source
 
@@ -1437,6 +1440,32 @@ def _collect_live_physical_net_wall_claim(
                     floor_finish_quantity_evidence.extend(
                         q for scope in floor_finish_scope_recoveries
                         for q in scope.claim.floor_finish_quantity_evidence)
+                try:
+                    from collections.abc import Mapping
+                    from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_open_plan_section_consume_from_claim,
+                        cursor_open_plan_section_handoffs_from_carrier,
+                    )
+                except ImportError:
+                    cursor_open_plan_section_consume_from_claim = None
+                if cursor_open_plan_section_consume_from_claim is not None:
+                    for row in cursor_open_plan_section_handoffs_from_carrier(
+                        canonical_floors
+                    ):
+                        if not isinstance(row, Mapping):
+                            continue
+                        consumed = cursor_open_plan_section_consume_from_claim(
+                            canonical_floors,
+                            canonical_floor_id=row.get("canonical_floor_id"),
+                            proposed_room_label=row.get("proposed_room_label"),
+                            corroborated_figured_area_m2=row.get(
+                                "area_record_normalized_m2"
+                            ),
+                        )
+                        if consumed.get("commercial_publishable") or consumed.get(
+                            "measurement_authorized"
+                        ):
+                            continue
 
     if include_surface_finishes and has_documented_surface_area:
         mark_stage("surface_floor_finishes")
@@ -2006,6 +2035,23 @@ def collect_live_physical_net_wall_claim(
                 raise ValueError("opening area recovery requires one selected topology page")
         else:
             recovery_page_id = str(topology[0] + 1)
+    replay_arguments = dict(
+        page_id=recovery_page_id, producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
+        single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
+    )
+    if recovery_page_id is not None and stage_checkpoint is not None and active_workers() is not None:
+        run_checkpoint = stage_checkpoint
+
+        def stage_checkpoint(name):
+            run_checkpoint(name)
+            if name == "wall_opening_authority":
+                # The page readers are done. The replay needs only the PDF, so it is read beside the rest of the run.
+                from pb_live_append_only_opening_area_composition import (
+                    OPENING_REPLAY_APART, OPENING_REPLAY_NEEDS_KB,
+                )
+
+                active_workers().start_apart(
+                    OPENING_REPLAY_APART, needs_kb=OPENING_REPLAY_NEEDS_KB, **replay_arguments)
     claim = _collect_live_physical_net_wall_claim(
         pdf_path, pages=pages, topology_pages=topology_pages,
         room_area_support_pages=room_area_support_pages,
@@ -2067,9 +2113,7 @@ def collect_live_physical_net_wall_claim(
             return claim
     from pb_live_append_only_opening_area_composition import recover_source_opening_areas
     return recover_source_opening_areas(
-        claim, Path(pdf_path).read_bytes(), page_id=recovery_page_id,
-        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
-        single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
+        claim, Path(pdf_path).read_bytes(), **replay_arguments,
         **({"page_local_source_path": pdf_path} if (
             len(selected) > 1
             or bool(room_area_support_pages)

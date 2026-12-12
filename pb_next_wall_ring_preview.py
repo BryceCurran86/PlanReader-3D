@@ -55,6 +55,8 @@ from pb_new_source_dark_ink_scope import is_source_neutral_dark
 # running an obsolete source-painted prototype. These original-producer
 # functions preserve native path indices; their results remain topology-only.
 from pb_layered_wall_doorway_room_ring_shadow import (
+    _PageRows,
+    _PageStrokes,
     _polygon_of_closed_line_path,
     _rect_of_closed_line_path,
     _ROLE_EVIDENCE as _ORIGINAL_ROLE_EVIDENCE,
@@ -833,18 +835,47 @@ def _opposing_t_junction_span(
             merged[-1] = (prev_lo, max(prev_hi, hi))
         else:
             merged.append((lo, hi))
-    if merged[0][0] - lo_target > max_gap:
+    # A short interruption alone is not a T-junction: it can be an
+    # aperture or missing source ink. Require two transverse native faces
+    # terminating on the interrupted face, projecting away from the intact
+    # face, before using the intact run as topology continuity.
+    contact = _STROKE_PAIR_CLUSTER_PT
+    if merged[0][0] - lo_target > contact or hi_target - merged[-1][1] > contact:
         return None
+    direction = 1 if opp_perp > ext_face[2] else -1
+    witnesses = set()
+
+    def terminating_faces(along: float) -> set[int]:
+        return {
+            stroke[0]
+            for stroke in strokes
+            if stroke[1] is not horiz
+            and abs(stroke[2] - along) <= contact
+            and (
+                (direction > 0 and abs(stroke[3] - opp_perp) <= contact
+                 and stroke[4] - opp_perp >= _STROKE_PAIR_MIN_SPAN)
+                or
+                (direction < 0 and abs(stroke[4] - opp_perp) <= contact
+                 and opp_perp - stroke[3] >= _STROKE_PAIR_MIN_SPAN)
+            )
+        }
+
     for i in range(len(merged) - 1):
-        gap = merged[i + 1][0] - merged[i][1]
+        left, right = merged[i][1], merged[i + 1][0]
+        gap = right - left
         if gap > max_gap:
             return None
-    if hi_target - merged[-1][1] > max_gap:
-        return None
+        if gap <= contact:
+            continue
+        first = terminating_faces(left)
+        second = terminating_faces(right)
+        if not first or not second or not (first - second and second - first):
+            return None
+        witnesses.update(first | second)
     covered = sum(hi - lo for lo, hi in merged)
     if covered < 0.70 * (hi_target - lo_target):
         return None
-    opp_paths = tuple(sorted({s[0] for s in opp_strokes}))
+    opp_paths = tuple(sorted({s[0] for s in opp_strokes} | witnesses))
     return lo_target, hi_target, opp_paths
 
 
@@ -1573,6 +1604,12 @@ def _place_swings(
     return unique, unplaced, ambiguous
 
 
+def _page_strokes(drawings: Sequence[Mapping[str, Any] | None], *, all_ink: bool) -> _PageStrokes:
+    def read() -> _PageStrokes:
+        return _PageStrokes(_source_rows(drawings, all_ink=all_ink))
+    return drawings.once(("page_strokes", all_ink), read) if type(drawings) is _PageRows else read()
+
+
 def _stroke_closed(
     drawings: Sequence[Mapping[str, Any] | None], gap: _Gap, *, all_ink: bool = False,
 ) -> Optional[tuple[int, ...]]:
@@ -1581,36 +1618,10 @@ def _stroke_closed(
     The stroke may sit on a face line or on the wall's own lining line just outside the band (never
     farther than one wall thickness): CAD exports draw glazing and lining on either.
     """
-    thickness = gap.band[1] - gap.band[0]
-    for index, row in _source_rows(drawings, all_ink=all_ink):
-        if row.get("fill") is not None:
-            continue
-        for item in row.get("items", ()):
-            if item[0] != "l":
-                continue
-            (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
-            if gap.horizontal:
-                if not _close(ay, by, 1e-3):
-                    continue
-                perp = ay
-                lo, hi = sorted((ax, bx))
-            else:
-                if not _close(ax, bx, 1e-3):
-                    continue
-                perp = ax
-                lo, hi = sorted((ay, by))
-            near_band = gap.band[0] - thickness <= perp <= gap.band[1] + thickness
-            span = gap.hi - gap.lo
-            # Face identity (0.35) only on opening-sized interruptions. A hall-length
-            # band with a lining 0.28 pt short of the ends is not a window.
-            end_tol = (
-                _STROKE_PAIR_FACE_PT
-                if 10.0 <= span <= 140.0
-                else NOISE_PT
-            )
-            if near_band and _close(lo, gap.lo, end_tol) and _close(hi, gap.hi, end_tol):
-                return (index,)
-    return None
+    # Face identity (0.35) only on opening-sized interruptions. A hall-length
+    # band with a lining 0.28 pt short of the ends is not a window.
+    end_tol = _STROKE_PAIR_FACE_PT if 10.0 <= gap.hi - gap.lo <= 140.0 else NOISE_PT
+    return _page_strokes(drawings, all_ink=all_ink).spanning(gap, end_tol)
 
 
 def _jamb_cap_closed(
@@ -1625,32 +1636,16 @@ def _jamb_cap_closed(
     if thickness <= NOISE_PT or gap.hi - gap.lo <= NOISE_PT:
         return None
 
+    page_strokes = _page_strokes(drawings, all_ink=all_ink)
+
     def caps(station: float) -> list[int]:
         hits: list[int] = []
-        for index, row in _source_rows(drawings, all_ink=all_ink):
-            if row.get("fill") is not None:
+        for index, _item_index, lo, hi, _station in page_strokes.across(gap, station, _STROKE_PAIR_FACE_PT):
+            if lo - _STROKE_PAIR_FACE_PT > gap.band[0] or hi + _STROKE_PAIR_FACE_PT < gap.band[1]:
                 continue
-            for item in row.get("items", ()):
-                if item[0] != "l":
-                    continue
-                (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
-                if gap.horizontal:
-                    if not _close(ax, bx, _STROKE_PAIR_FACE_PT):
-                        continue
-                    if abs(((ax + bx) / 2.0) - station) > _STROKE_PAIR_FACE_PT:
-                        continue
-                    lo, hi = sorted((ay, by))
-                else:
-                    if not _close(ay, by, _STROKE_PAIR_FACE_PT):
-                        continue
-                    if abs(((ay + by) / 2.0) - station) > _STROKE_PAIR_FACE_PT:
-                        continue
-                    lo, hi = sorted((ax, bx))
-                if lo - _STROKE_PAIR_FACE_PT > gap.band[0] or hi + _STROKE_PAIR_FACE_PT < gap.band[1]:
-                    continue
-                if (hi - lo) > thickness + 2.0 * _STROKE_PAIR_FACE_PT:
-                    continue
-                hits.append(index)
+            if (hi - lo) > thickness + 2.0 * _STROKE_PAIR_FACE_PT:
+                continue
+            hits.append(index)
         return list(dict.fromkeys(hits))
 
     low, high = caps(gap.lo), caps(gap.hi)
@@ -2766,6 +2761,7 @@ def _layered_passes(
             if all(cs_word_uses[ref] == 1 for ref in evidence[1])
             and all(cs_leaf_uses[index] == 1 for index in evidence[0])
         }
+    indexed = _PageRows(indexed)  # the gap checks below only read these rows
     for gap_index, gap in enumerate(gaps):
         if gap_index in native_swing_duplicate_gaps:
             continue
@@ -2997,6 +2993,11 @@ def _form_layered_rooms(
             for s in strips if part.buffer(NOISE_PT * 2).intersects(s.polygon)
             for index in s.native_path_indices()
         }))
+        if not bounding_closures and not part.interiors:
+            owned_strips = tuple(s for s in strips if set(wall_paths).intersection(s.native_path_indices())
+                                 and s.polygon.distance(part.boundary) <= NOISE_PT * 2)
+            if _opposing_face_wall_pocket(part, owned_strips):
+                reasons.append("preview_opposing_face_wall_pocket_unresolved")
         status = EvidenceResolutionStatus.ABSTAINED if reasons else EvidenceResolutionStatus.CANDIDATE
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
@@ -3026,6 +3027,53 @@ def _form_layered_rooms(
         non_strip_wall_fill_count=pieces.unsupported, unplaced_swing_count=pieces.unplaced_swings,
         ambiguous_swing_count=pieces.ambiguous_swings, sliver_region_count=sliver_count,
     ), unchanged
+
+
+def _opposing_face_wall_pocket(polygon, strips):
+    """Recognize a long wall cavity only between continuous opposing native strips.
+
+    This is preview topology filtering, not a physical thickness measurement.
+    Require both sides to cover the full long extent and use the existing
+    dark-wall thickness envelope. A short or unsupported narrow room survives.
+    """
+    x0, y0, x1, y1 = polygon.bounds
+    dx, dy = x1 - x0, y1 - y0
+    horizontal = dx > dy
+    width, length = (dy, dx) if horizontal else (dx, dy)
+    if not (_DARK_FILL_THICK_MIN <= width <= _DARK_FILL_THICK_MAX):
+        return False
+    if length < 8 * width:
+        return False
+    # A nonrectangular room with a substantial wider portion is not a pocket.
+    if polygon.area < 0.98 * dx * dy:
+        return False
+    lo, hi = (x0, x1) if horizontal else (y0, y1)
+    lower, upper = (y0, y1) if horizontal else (x0, x1)
+    faces = ([], [])
+    for strip in strips:
+        if horizontal and not strip.horizontal:
+            continue
+        if not horizontal and not strip.vertical:
+            continue
+        b0, b1 = strip.band()
+        a0, a1 = strip.span()
+        if a1 <= lo or a0 >= hi:
+            continue
+        # Facing edges, not centre lines or individual stroke thickness.
+        if abs(b1 - lower) <= NOISE_PT * 2 and b0 < lower:
+            faces[0].append((max(lo, a0), min(hi, a1)))
+        if abs(b0 - upper) <= NOISE_PT * 2 and b1 > upper:
+            faces[1].append((max(lo, a0), min(hi, a1)))
+
+    def covers(intervals):
+        end = lo
+        for start, stop in sorted(intervals):
+            if start > end + NOISE_PT * 2:
+                return False
+            end = max(end, stop)
+        return end >= hi - NOISE_PT * 2
+
+    return all(covers(intervals) for intervals in faces)
 
 
 def _rooms_from_passes(

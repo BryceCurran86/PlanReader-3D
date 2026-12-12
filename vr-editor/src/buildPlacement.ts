@@ -34,7 +34,7 @@ export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[];
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile;
+  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
 };
 type DraftGeometry = { floorFinishRegions?:import("./floorFinishRegions.ts").FloorFinishRegion[]; walls: PlacedWall[]; ceilings: CeilingDraft[]; designStoreys?:import("./designStoreys.ts").DesignStorey[] };
 type StartPoint = { levelId: string; point: PlanPoint };
@@ -670,8 +670,8 @@ export function updateBuild(
   if(action.kind==="set-door-mechanism"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
     const opening=wall?.openings.find(o=>o.openingId===action.openingId);
-    if(!wall||!opening||opening.openingKind!=="door"||(opening.doorMechanism??"swing")===action.mechanism)return state;
-    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,doorMechanism:action.mechanism}:o)};
+    if(!wall||!opening||opening.openingKind!=="door"||((opening.doorMechanism??"swing")===action.mechanism&&!opening.doorSwingUnverified))return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,doorMechanism:action.mechanism,doorSwingUnverified:undefined,doorHingeEnd:undefined,doorSwingSide:undefined}:o)};
     if(!validEditedWall(next))return state;
     return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }

@@ -1,0 +1,23 @@
+{
+  "bindings": [
+    {
+      "benchmark_item_id": "maryborough-office-ft3-floor-area",
+      "production_family": "floor_finish_area",
+      "production_object_identity_refs": [
+        "physical_room_floor_surface_29650213295c80bb4ada7b047a90200b"
+      ]
+    },
+    {
+      "benchmark_item_id": "maryborough-office-grid-ceiling-area",
+      "production_family": "ceiling_lining",
+      "production_object_identity_refs": [
+        "physical_room_ceiling_surface_f273d9cb312978a068a594633e407969"
+      ]
+    }
+  ],
+  "project_id": "au_qld_maryborough_service_station",
+  "schema_version": "1.0.0",
+  "source_sha256s": [
+    "b1be53531412005f42937c89d0cfce66fbbe608315016bbb56731029ffc9e007"
+  ]
+}

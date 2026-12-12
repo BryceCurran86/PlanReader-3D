@@ -371,34 +371,9 @@ class ScheduleRowVerticalPlacementProducer:
                 ),
             )
 
-        text_integrity = self._visibility_producer.text_integrity_authority()
-        page_words: list[tuple[str, str, tuple[float, ...]]] = []
-        for observation_id in published.text_observation_ids:
-            resolved = text_integrity.resolve_text(
-                ObservationSelector(
-                    document_id=selector.document_id,
-                    revision_id=selector.revision_id,
-                    source_sha256=selector.source_sha256,
-                    snapshot_id=selector.snapshot_id,
-                    observation_id=observation_id,
-                )
-            )
-            if (
-                resolved.status is not EvidenceResolutionStatus.CORROBORATED
-                or resolved.trusted_text is None
-                or resolved.receipt is None
-                or resolved.receipt.page_id != selector.schedule_page_id
-            ):
-                continue
-            page_words.append(
-                (
-                    observation_id,
-                    resolved.trusted_text,
-                    tuple(float(value) for value in resolved.receipt.geometry),
-                )
-            )
-
-        page_rows = _row_groups_for_page(page_words)
+        from pb_schedule_row_page_reuse import trusted_schedule_page_rows
+        page_rows = trusted_schedule_page_rows(
+            self._visibility_producer, published, selector, _row_groups_for_page)
         target_ids = tuple(sorted(selector.schedule_row_observation_ids))
         target_matches = [
             (index, row, tuple(ids))

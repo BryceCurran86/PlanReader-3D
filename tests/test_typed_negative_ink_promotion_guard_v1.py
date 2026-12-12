@@ -116,3 +116,53 @@ def test_only_a_wall_drawn_entirely_with_negative_ink_is_withheld():
     assert equivalence.representative_wall_ids == ("mixed", "negative")
     result = _withhold_typed_negative_ink(equivalence, identities, frozenset({"d1i0", "d2i0"}))
     assert result.representative_wall_ids == ("mixed",)
+
+
+def test_a_deferred_page_is_the_same_scope_under_the_same_guard():
+    data, results = _pdf(), []
+    for deferred in ((), ("1",)):
+        source = SourceVisibilityProducer(producer_method="negative-ink-test", producer_version="1")
+        published = source.ingest_native_pdf_bytes(document_id="negative-ink", source_bytes=data,
+                                                   source_locator="memory://ink.pdf", page_ids=("1",))
+        authority = PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow(
+            source, guard="owner_green_ink", page_ids=("1",), deferred_page_ids=deferred).authority()
+        assert len(authority._built_scopes()) == (0 if deferred else 1)  # built only when it is asked for
+        results.append(authority.resolve_scope(PhysicalWallCandidateSelector(
+            document_id="negative-ink", revision_id=published.revision.revision_id,
+            source_sha256=published.revision.source_sha256, snapshot_id=published.snapshot.snapshot_id, page_id="1",
+            decision_scope_id=_decision_scope_id("1"))))
+    assert repr(results[0]) == repr(results[1])
+    assert 250 not in _published_x(results[1])
+
+
+def test_the_live_composer_applies_the_owner_green_guard_by_default():
+    """Owner rule: green-only ink never publishes as a wall unless a caller opts out with an explicit None."""
+    import inspect
+
+    import pb_live_wall_opening_authority_composition as composer
+
+    data = _pdf()
+    source = SourceVisibilityProducer(producer_method="negative-ink-default", producer_version="1")
+    published = source.ingest_native_pdf_bytes(document_id="negative-ink", source_bytes=data,
+                                               source_locator="memory://ink.pdf", page_ids=("1",))
+    selector = PhysicalWallCandidateSelector(
+        document_id="negative-ink", revision_id=published.revision.revision_id,
+        source_sha256=published.revision.source_sha256,
+        snapshot_id=source.published_snapshot_for_revision(published.revision.revision_id).snapshot.snapshot_id,
+        page_id="1", decision_scope_id=_decision_scope_id("1"))
+
+    def published_walls(**kwargs):
+        composition = compose_live_wall_opening_authority(
+            source_visibility_producer=source, revision_id=published.revision.revision_id, page_ids=("1",), **kwargs)
+        return set(composition.physical_wall_candidate_authority.resolve_scope(selector)
+                   .equivalence.representative_wall_ids)
+
+    default, opted_out, explicit = published_walls(), published_walls(typed_negative_ink_promotion_guard=None), \
+        published_walls(typed_negative_ink_promotion_guard="owner_green_ink")
+    assert default == explicit
+    assert len(opted_out) - len(default) == 1  # exactly the one green-only wall is withheld by default
+    parameter = inspect.signature(composer.compose_live_wall_opening_authority).parameters
+    assert parameter["typed_negative_ink_promotion_guard"].default is composer.OWNER_GREEN_INK_GUARD_DEFAULT
+    # the other whole-scope wall options still compose on their own without naming the guard
+    compose_live_wall_opening_authority(source_visibility_producer=source, revision_id=published.revision.revision_id,
+                                        page_ids=("1",), bounded_wall_equivalence_shadow=True)

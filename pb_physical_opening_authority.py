@@ -1033,6 +1033,45 @@ def _seeded_rival_layer_atoms(
     return tuple(atoms)
 
 
+class _PageInkIndex:
+    """One page's records with the lookups every existence proof on that page repeats.
+
+    It answers nothing itself: ``near`` only drops visible lines that are provably outside a frame's gap or wall band
+    (by a whole point, against tolerances of thousandths), and the exact scalar checks still decide on the rest."""
+
+    _SLACK_PT = 1.0
+
+    def __init__(self, records: Sequence[SourceObservationRecord], page_id: object):
+        self.records = [record for record in records if record.page_id == page_id]
+        self.by_id = {str(record.observation_id): record for record in self.records}
+        self.findings: dict[tuple[str, ...], tuple[float, float] | None] = {}
+        self._visible: list[SourceObservationRecord] = []
+        self._lines = None
+
+    def near(self, frame: _StructureFrame) -> Sequence[SourceObservationRecord]:
+        import numpy as np
+
+        if self._lines is None:
+            lines = []
+            for record in self.records:
+                if record.observation_kind not in {NATIVE_PDF_VISIBLE_SEGMENT, RASTER_PDF_VISIBLE_SEGMENT}:
+                    continue
+                line = _line_geometry(record)
+                if line is not None:
+                    self._visible.append(record)
+                    lines.append(line)
+            self._lines = np.asarray(lines, dtype=float).reshape(len(lines), 4)
+        x1, y1, x2, y2 = self._lines.T
+        kept = np.ones(len(self._visible), dtype=bool)
+        for axis, low, high in (
+                (frame.direction, frame.gap_start, frame.gap_end),
+                (frame.normal, min(frame.face_offsets), max(frame.face_offsets))):
+            first, second = x1 * axis[0] + y1 * axis[1], x2 * axis[0] + y2 * axis[1]
+            kept &= (np.maximum(first, second) >= low - self._SLACK_PT) & (
+                np.minimum(first, second) <= high + self._SLACK_PT)
+        return [self._visible[i] for i in np.flatnonzero(kept)]
+
+
 def _seeded_ink_checks(
     frame: _StructureFrame,
     member_ids: frozenset,
@@ -1086,6 +1125,13 @@ def _seeded_ink_checks(
 
 
 MICRO_GAP_SHORTER_THAN_WALL = "opening_gap_shorter_than_host_wall_thickness"
+MICRO_GAP_WALL_FACE_CROSSES = "opening_gap_crossed_by_continuing_wall_face"
+OWNER_EXCLUDED_GREEN_INK_OPENING = "opening_drawn_entirely_in_owner_excluded_green_ink"
+
+
+def _owner_excluded_green_ink(color) -> bool:
+    from pb_layered_wall_doorway_room_ring_shadow import _owner_excluded_green_ink as owner_green
+    return owner_green(None if color is None else tuple(color))
 _MICRO_GAP_INK_SLACK = 0.25  # of the wall thickness, so it is the same share at any drawing scale
 
 
@@ -1093,19 +1139,30 @@ def _micro_gap_without_opening_ink(
     frame: _StructureFrame,
     member_ids: frozenset,
     records: Sequence[SourceObservationRecord],
+    *,
+    page_index: Optional[_PageInkIndex] = None,
+    require_face_crossing: bool = False,
 ) -> tuple[float, float] | None:
     """(gap, wall thickness) when a jamb-bounded gap is shorter than the wall it interrupts and nothing is drawn only
     inside it (MAX 7245213898).
 
     The thickness is measured from the wall's own face lines, never from the gap, so the test is a ratio that does not
     depend on the drawing scale. Ink confined to the aperture (glazing, a leaf, a mullion) is opening evidence and keeps
-    it; wall ink running past the jambs is not. Nothing is removed: the caller abstains and keeps the candidate."""
+    it; wall ink running past the jambs is not. Nothing is removed: the caller abstains and keeps the candidate.
+
+    With ``require_face_crossing`` the gap must also carry positive non-opening evidence: a visible line on one of the
+    structure's own faces overlaps the gap (wall face continuing across it, or a face stub inside it). A clear gap with
+    no face ink across it is kept, however narrow, because nothing on the source says the wall is unbroken there."""
     gap = frame.gap_end - frame.gap_start
     thickness = max(frame.face_offsets) - min(frame.face_offsets)
     if not gap < thickness - _FRAME_TOL:
         return None
-    _stubs, interior, _continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
-    by_id = {str(record.observation_id): record for record in records}
+    stubs, interior, continuing = _seeded_ink_checks(
+        frame, member_ids, frozenset(), records if page_index is None else page_index.near(frame))
+    by_id = ({str(record.observation_id): record for record in records} if page_index is None
+             else page_index.by_id)
+    if require_face_crossing and not _face_ink_spans_gap(frame, (*stubs, *continuing), by_id):
+        return None
     slack = _MICRO_GAP_INK_SLACK * thickness
     for observation_id in interior:
         line = _line_geometry(by_id[observation_id])
@@ -1114,6 +1171,37 @@ def _micro_gap_without_opening_ink(
         if start >= frame.gap_start - slack and end <= frame.gap_end + slack:
             return None
     return gap, thickness
+
+
+def _face_ink_spans_gap(
+    frame: _StructureFrame,
+    observation_ids: Sequence[str],
+    by_id: Mapping[str, SourceObservationRecord],
+) -> bool:
+    """Whether the face ink on ONE of the structure's faces covers the whole gap, jamb to jamb.
+
+    A fragment that only reaches part way into the gap (a frame line, a stop, a hatch end) is not the wall drawn across
+    it; only an unbroken face, alone or as touching collinear pieces, is positive non-opening evidence."""
+    by_face: dict[int, list[tuple[float, float]]] = {}
+    for observation_id in observation_ids:
+        line = _line_geometry(by_id[observation_id])
+        if line is None:
+            continue
+        offset = 0.5 * (_projection((line[0], line[1]), frame.normal) + _projection((line[2], line[3]), frame.normal))
+        faces = [index for index, face in enumerate(frame.face_offsets) if abs(offset - face) <= _FRAME_TOL]
+        if not faces:
+            continue
+        by_face.setdefault(faces[0], []).append(tuple(sorted((_projection((line[0], line[1]), frame.direction),
+                                                               _projection((line[2], line[3]), frame.direction)))))
+    for intervals in by_face.values():
+        reach = frame.gap_start + _FRAME_TOL
+        for start, end in sorted(intervals):
+            if start > reach:
+                break
+            reach = max(reach, end)
+        if reach >= frame.gap_end - _FRAME_TOL:
+            return True
+    return False
 
 
 def _aperture_corners(frame: _StructureFrame) -> list[tuple[float, float]]:
@@ -1975,6 +2063,10 @@ class PhysicalOpeningAuthority:
         # Default off (MAX 7245213898): micro-gap discrimination of jamb-bounded candidates.
         self._micro_gap_opposition_shadow = False
         self._micro_gap_findings: dict[str, tuple[float, float]] = {}
+        # Lookups over one exact cached records tuple, each bound to that tuple object by identity.
+        self._page_ink_index_cache: dict[object, tuple[tuple[SourceObservationRecord, ...], _PageInkIndex]] = {}
+        self._pairwise_record_index: Optional[
+            tuple[tuple[SourceObservationRecord, ...], dict[str, SourceObservationRecord]]] = None
         self._visible_disposition_cache: dict[
             tuple[str, str, str, str, str],
             PhysicalOpeningDispositionResult,
@@ -2099,6 +2191,8 @@ class PhysicalOpeningAuthority:
         # source. It cannot create physical opening evidence.
         self._raster_candidate_gap_box_cache.clear()
         self._raster_corner_leg_sibling_aperture_cache.clear()
+        self._page_ink_index_cache.clear()
+        self._pairwise_record_index = None
 
     @classmethod
     def from_source_visibility_producer(cls, source_visibility_producer, *, raster_paired_outer_faces_shadow: Optional[bool] = None):
@@ -2388,6 +2482,25 @@ class PhysicalOpeningAuthority:
     def micro_gap_findings(self) -> Mapping[str, tuple[float, float]]:
         """(gap, wall thickness) in page points of each abstained candidate, by candidate id."""
         return MappingProxyType(dict(self._micro_gap_findings))
+
+    def _page_ink_index(self, records: tuple[SourceObservationRecord, ...], page_id: object) -> _PageInkIndex:
+        """The index of one page of exactly ``records``; bound to that tuple object, so a replaced snapshot cache
+        can never serve a stale one."""
+        cached = self._page_ink_index_cache.get(page_id)
+        if cached is None or cached[0] is not records:
+            cached = (records, _PageInkIndex(records, page_id))
+            self._page_ink_index_cache[page_id] = cached
+        return cached[1]
+
+    def _last_record_by_observation_id(
+        self, records: tuple[SourceObservationRecord, ...],
+    ) -> Mapping[str, SourceObservationRecord]:
+        """``{observation id: record}`` over exactly ``records`` (the last record wins), built once per tuple object."""
+        cached = self._pairwise_record_index
+        if cached is None or cached[0] is not records:
+            cached = (records, {str(record.observation_id): record for record in records})
+            self._pairwise_record_index = cached
+        return cached[1]
 
     def _visible_records_by_observation_id(
         self,
@@ -5675,19 +5788,49 @@ class PhysicalOpeningAuthority:
                     reason_codes=(opposition_reason,),
                     source_observation=source_result, candidate=candidate,
                     opposing_evidence_atoms=opposing))
-        if self._micro_gap_opposition_shadow and candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
-            page_records = [record for record in records if record.page_id == observation.page_id]
-            frame = _structure_frame(candidate.source_observation_ids,
-                                     {str(record.observation_id): record for record in page_records})
-            finding = None if frame is None else _micro_gap_without_opening_ink(
-                frame, frozenset(candidate.source_observation_ids), page_records)
+        if self._source_visibility_producer is not None:
+            # Owner rule: anything drawn in the owner-excluded green ink (aisle, equipment, cold-room and joinery
+            # detail) is outside the work. A candidate every one of whose own support lines is that ink is such
+            # detail, never a building opening; one black line among them keeps today's behaviour.
+            try:
+                support = tuple(sorted({str(i) for i in candidate.source_observation_ids}))
+                facts = (self._source_visibility_producer.native_paint_facts(selector, observation_ids=support)
+                         if selector.observation_id in support else ())
+            except RuntimeError:
+                return cache_visible(PhysicalOpeningExistenceResult(
+                    status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
+                    physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
+                    reason_codes=('opening_paint_source_integrity_unproven',),
+                    source_observation=source_result, candidate=candidate))
+            if (facts and len(facts) == len(support)
+                    and all(_owner_excluded_green_ink(fact.stroke_color) for fact in facts)):
+                return cache_visible(PhysicalOpeningExistenceResult(
+                    status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
+                    physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
+                    reason_codes=(OWNER_EXCLUDED_GREEN_INK_OPENING,),
+                    source_observation=source_result, candidate=candidate))
+        if candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
+            # Production: a gap shorter than its wall, with no aperture ink and the wall's own face drawn across it,
+            # is a drafting break, not an opening. The broader shadow option (MAX 7245213898) also abstains clear
+            # gaps with no face ink across them; production keeps those as candidates.
+            broad = self._micro_gap_opposition_shadow
+            page_index = self._page_ink_index(records, observation.page_id)
+            # Every line of one candidate asks the same question of the same page.
+            if candidate.source_observation_ids not in page_index.findings:
+                frame = _structure_frame(candidate.source_observation_ids, page_index.by_id)
+                page_index.findings[candidate.source_observation_ids] = (
+                    None if frame is None else _micro_gap_without_opening_ink(
+                        frame, frozenset(candidate.source_observation_ids), page_index.records,
+                        page_index=page_index, require_face_crossing=not broad))
+            finding = page_index.findings[candidate.source_observation_ids]
             if finding is not None:
                 self._micro_gap_findings[candidate.candidate_id] = finding
                 # The hypothesis is retained as a candidate; nothing is deleted and no closure is invented.
                 return cache_visible(PhysicalOpeningExistenceResult(
                     status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
                     physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
-                    reason_codes=(MICRO_GAP_SHORTER_THAN_WALL,),
+                    reason_codes=((MICRO_GAP_SHORTER_THAN_WALL,) if broad
+                                  else (MICRO_GAP_SHORTER_THAN_WALL, MICRO_GAP_WALL_FACE_CROSSES)),
                     source_observation=source_result, candidate=candidate))
         physical_geometry = _physical_opening_geometry_identity(
             candidate,
@@ -5903,7 +6046,7 @@ class PhysicalOpeningAuthority:
         if all(box is None for box in boxes):
             records, failures = self._visible_snapshot_records(left_source)
             if not failures:
-                by_id = {str(record.observation_id): record for record in records}
+                by_id = self._last_record_by_observation_id(records)
         partition, basis, left_extent, right_extent = _source_member_partition_detail(
             first.source_observation_ids, second.source_observation_ids, by_id,
             left_box=boxes[0], right_box=boxes[1])

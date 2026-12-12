@@ -16,6 +16,7 @@ from typing import Any, Mapping, Sequence
 
 from pb_layered_wall_doorway_room_ring_shadow import (
     NOISE_PT,
+    _PageRows,
     _swing_arcs,
     _visible_source_stroke_paint,
     _wall_rows,
@@ -119,6 +120,15 @@ def _collect_diagonal_leaves(
 
 
 def _witnesses(
+    drawings: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    # One page's swings are the same for each of its openings.
+    if type(drawings) is _PageRows:
+        return drawings.once("swing_witnesses", lambda: _read_witnesses(drawings))
+    return _read_witnesses(drawings)
+
+
+def _read_witnesses(
     drawings: Sequence[Mapping[str, Any]],
 ) -> tuple[dict[str, Any], ...]:
     arcs, _rejected = _swing_arcs(drawings)

@@ -19,6 +19,8 @@ import math
 import re
 from typing import Iterable, Optional, Sequence
 
+import numpy as np
+
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_pdf_text_integrity_authority import PdfTextIntegrityAuthority
 from pb_physical_opening_authority import (
@@ -358,6 +360,10 @@ class OpeningDimensionAuthority:
         self._visible_page_cache: dict[
             tuple[str, str, str, str, str], tuple[SourceObservationRecord, ...]
         ] = {}
+        self._visible_line_table_cache: dict[
+            tuple[str, str, str, str, str],
+            tuple[Sequence[SourceObservationRecord], tuple[SourceObservationRecord, ...], np.ndarray],
+        ] = {}
         self._visible_geometry_cache: dict[
             tuple[str, str, str, str, str],
             tuple[
@@ -523,6 +529,46 @@ class OpeningDimensionAuthority:
         self._visible_geometry_cache[cache_key] = resolved
         return resolved
 
+    def _records_ending_at_jambs(
+        self,
+        existence: PhysicalOpeningExistenceRecord,
+        records: Sequence[SourceObservationRecord],
+        line_by_id: dict[str, tuple[float, float, float, float]],
+        jamb_projections: Optional[Sequence[float]],
+        axis: tuple[float, float],
+    ) -> Sequence[SourceObservationRecord]:
+        """The page's lines that may end at both jambs, in page order; the caller's own checks still decide each one.
+
+        All lines of the page are compared at once, with more tolerance than ``_matches_endpoint_set`` allows.
+        """
+        if jamb_projections is None:
+            return ()
+        cache_key = (
+            existence.document_id,
+            existence.revision_id,
+            existence.source_sha256,
+            existence.snapshot_id,
+            str(existence.page_id),
+        )
+        table = self._visible_line_table_cache.get(cache_key)
+        if table is None or table[0] is not records:
+            measured = tuple(
+                record for record in records if record.observation_id in line_by_id
+            )
+            table = (records, measured, np.array(
+                [line_by_id[record.observation_id] for record in measured], dtype=float
+            ).reshape(-1, 4))
+            self._visible_line_table_cache[cache_key] = table
+        _records, measured, lines = table
+        first = lines[:, 0] * axis[0] + lines[:, 1] * axis[1]
+        second = lines[:, 2] * axis[0] + lines[:, 3] * axis[1]
+        loose = 2.0 * _COORD_TOL + 1e-6
+        near = (
+            (np.abs(np.minimum(first, second) - jamb_projections[0]) <= loose)
+            & (np.abs(np.maximum(first, second) - jamb_projections[1]) <= loose)
+        )
+        return tuple(measured[index] for index in np.flatnonzero(near))
+
     def _trusted_text_snapshot(
         self,
         existence: PhysicalOpeningExistenceRecord,
@@ -637,7 +683,9 @@ class OpeningDimensionAuthority:
         candidates: list[
             tuple[SourceObservationRecord, SourceObservationRecord, SourceObservationRecord]
         ] = []
-        for record in all_visible:
+        for record in self._records_ending_at_jambs(
+            existence, all_visible, line_by_id, jamb_projections, axis
+        ):
             if record.observation_id in support_ids:
                 continue
             geometry = line_by_id.get(record.observation_id)

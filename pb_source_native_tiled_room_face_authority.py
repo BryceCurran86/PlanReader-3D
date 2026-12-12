@@ -448,6 +448,57 @@ def native_polygon_boundary_coverage(polygon_pts, drawings, path_ids, *, toleran
     return True
 
 
+# Page divisors for a window centred on the printed room name, widest first.
+LABEL_WINDOW_PAGE_DIVISORS = (1, 2, 3, 4, 5, 6)
+
+
+def _label_window_scopes(drawings, page, page_number, anchor):
+    """The two widest windows around the printed room name within the ink cap.
+
+    Used only where the canonical tracer found no closed exterior to crop by.
+    A window limits which ink is read; it proves nothing about the room.
+    """
+    from pb_external_footprint_first_trace import bound_native_drawings_to_window
+    width, height = float(page.mediabox.width), float(page.mediabox.height)
+    scopes = []
+    for divisor in LABEL_WINDOW_PAGE_DIVISORS:
+        half_w, half_h = width / divisor / 2, height / divisor / 2
+        window = (max(0.0, anchor.x - half_w), max(0.0, anchor.y - half_h),
+                  min(width, anchor.x + half_w), min(height, anchor.y + half_h))
+        if not (window[0] < window[2] and window[1] < window[3]):
+            return ()
+        scope = bound_native_drawings_to_window(
+            drawings, native_bbox=window, page_index=page_number-1)
+        if scope.status == "CANDIDATE":
+            scopes.append((scope, window))
+            if len(scopes) == 2:
+                return tuple(scopes)
+    # One reading cannot show that the window did not shape the room.
+    return ()
+
+
+def _rings_agreed_by_both_windows(readings):
+    """Rings strictly inside both windows with exactly the same outline in both.
+
+    The wider window reads more ink, so it may credit more wall paths to the
+    same edge; every path the narrower one credits must still be among them.
+    """
+    def outline(ring):
+        return tuple((round(x, 4), round(y, 4)) for x, y in ring.polygon_pdf_pts)
+
+    def inside(ring, window):
+        return all(window[0] < x < window[2] and window[1] < y < window[3]
+                   for x, y in ring.polygon_pdf_pts)
+
+    (wide, wide_window), (narrow, narrow_window) = readings
+    confirmed = {outline(ring): set(ring.bounding_wall_path_indices)
+                 for ring in narrow if inside(ring, narrow_window)}
+    return tuple(
+        ring for ring in wide
+        if inside(ring, wide_window) and outline(ring) in confirmed
+        and confirmed[outline(ring)] <= set(ring.bounding_wall_path_indices))
+
+
 def find_footprint_bounded_native_tiled_room_face(
     *, pdf_bytes: bytes, source_sha256: str, page: fitz.Page,
     page_number: int, room_label: str,
@@ -492,21 +543,35 @@ def find_footprint_bounded_native_tiled_room_face(
     )
     trace = canonical_external_footprint_trace(canonical_trace)
     drawings = shared_native_drawings(page)
-    scope = bound_native_drawings_to_footprint(
-        drawings, trace=trace, expected_source_sha256=source_sha256)
-    if scope.status != "CANDIDATE":
-        return None
-    result = build_layered_wall_doorway_room_rings(
-        scope.drawings, source_sha256=source_sha256, page_index=page_number-1,
-        dark_painted_wall_source=True, door_jamb_returns=True,
-        jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
-        sliding_leaf_frame_closure=True, aperture_complete_closures=True)
+    def rings_in(scope):
+        return build_layered_wall_doorway_room_rings(
+            scope.drawings, source_sha256=source_sha256, page_index=page_number-1,
+            dark_painted_wall_source=True, door_jamb_returns=True,
+            jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+            sliding_leaf_frame_closure=True, aperture_complete_closures=True).rings
+
+    if trace.status == "CANDIDATE":
+        scope = bound_native_drawings_to_footprint(
+            drawings, trace=trace, expected_source_sha256=source_sha256)
+        if scope.status != "CANDIDATE":
+            return None
+        rings = rings_in(scope)
+        retained = set(scope.selected_source_path_indices)
+    else:
+        # An open exterior is not evidence against one fully enclosed room.
+        # The exterior only crops a dense page here, so read the ink around the
+        # printed name instead and require two different crops to agree.
+        windows = _label_window_scopes(drawings, page, page_number, anchors[0])
+        if not windows:
+            return None
+        rings = _rings_agreed_by_both_windows(tuple(
+            (rings_in(scope), window) for scope, window in windows))
+        retained = set(windows[0][0].selected_source_path_indices)
     matches = []
     ocr = RapidOCRBackend()
     if not ocr.is_available():
         return None
-    retained = set(scope.selected_source_path_indices)
-    for ring in result.rings:
+    for ring in rings:
         if (ring.status is not EvidenceResolutionStatus.CANDIDATE
                 or ring.hole_count or ring.bounding_closure_ids
                 or len(ring.edge_owner_ids) != len(ring.polygon_pdf_pts)

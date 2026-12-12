@@ -32,7 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Callable, Dict, Mapping, Optional, Tuple
 
 from pb_migration_contracts import (
     EvidenceResolutionStatus,
@@ -217,10 +217,13 @@ class WallTopologyAuthority:
         records: Mapping[_ScopedTopologyKey, WallTopologyEvidence],
         *,
         _seal: object = None,
+        _deferred: Mapping[tuple, Callable[[], Mapping]] = MappingProxyType({}),
     ) -> None:
         if _seal is not _AUTHORITY_SEAL:
             raise TypeError("WallTopologyAuthority is producer-owned and cannot be constructed directly")
         self._records = MappingProxyType(dict(records))
+        # Evidence of wall scopes whose page has not been built yet, by scope address: derived when it is asked for.
+        self._deferred = dict(_deferred)
 
     def get_evidence(self, selector: WallRoleSelector) -> Optional[WallTopologyEvidence]:
         key = (
@@ -232,6 +235,9 @@ class WallTopologyAuthority:
             selector.decision_scope_id,
             selector.physical_wall_id,
         )
+        if key[:6] in self._deferred:
+            self._records = MappingProxyType({**self._records, **self._deferred[key[:6]]()})
+            del self._deferred[key[:6]]
         return self._records.get(key)
 
 

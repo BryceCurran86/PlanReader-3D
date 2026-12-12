@@ -18,7 +18,7 @@ export function fabricPixels(){
 function texture(bytes:Uint8Array,srgb:boolean){
  const t=new THREE.DataTexture(bytes,SIZE,SIZE,THREE.RGBAFormat);
  t.colorSpace=srgb?THREE.SRGBColorSpace:THREE.NoColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;
- t.magFilter=THREE.LinearFilter;t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.anisotropy=2;t.needsUpdate=true;
+ t.magFilter=THREE.LinearFilter;t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.anisotropy=8;t.needsUpdate=true;
  return t;
 }
 /** Project fabric UVs in physical units using the dominant local face. Rounded

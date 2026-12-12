@@ -1,3 +1,4 @@
+import {swingLeafSpan} from "./localDoorMotion.ts";
 import {localDesignElevations} from "./designStoreys.ts";
 import {slabCorners} from "./independentSlabs.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
@@ -32,8 +33,8 @@ export function planEditDimensions(target: PlanEditTarget): string {
    return `Slab ${mm(widthM)} × ${mm(depthM)} mm · ${thicknessMm} mm thick`;
   }
   case "opening": {
-   const {widthM,heightM,offsetM} = target.object;
-   return `Opening ${mm(widthM)} × ${mm(heightM)} mm · ${mm(offsetM)} mm from wall start`;
+   const {widthM,heightM,offsetM,doorLeafWidthM} = target.object;
+   return `Opening ${mm(doorLeafWidthM??widthM)} × ${mm(heightM)} mm · ${mm(offsetM)} mm from wall start`;
   }
  }
 }
@@ -89,6 +90,12 @@ export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"wal
  const unique=new Map<string,WallVisual>([...extra,...build.walls].map(w=>[w.proposalId,w]));
  const local=[...unique.values()].filter(w=>level==="all"||w.levelId===level).map(w=>projection?projectWall(w,projection):w);
  const joins=wallCornerJoins(local);
+ const clearEdges=(build.ceilings??[]).flatMap(c=>{
+  if((level!=="all"&&c.levelId!==level)||!c.polygon?.length)return [];
+  const pts=c.polygon.map(p=>projection?projectPlan(p,projection):p);
+  return pts.map((a,i)=>({a,b:pts[(i+1)%pts.length],levelId:c.levelId}));
+ });
+ const claimedClear=new Set<string>();
  if(shell&&(level==="all"||shell.levelId===level)){
   const edges=new Map<string,{a:PlanPoint;b:PlanPoint;count:number}>();
   for(const surface of shell.surfaces.filter(s=>s.kind==="floor"))for(let i=0;i<surface.vertices.length;i+=3){
@@ -118,20 +125,40 @@ export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"wal
     line(p(o.offsetM,-t*.35),p(cursor,-t*.35),"window");line(p(o.offsetM,t*.35),p(cursor,t*.35),"window");
    }else if(o.openingKind==="door"){
     if(o.doorMechanism&&o.doorMechanism!=="swing"){line(p(o.offsetM,-t*.35),p(cursor,-t*.35),"door");line(p(o.offsetM,t*.35),p(cursor,t*.35),"door");continue;}
-    // Draft hinged leaf is illustrated; swing side is not an approved design.
-    line(p(o.offsetM,0),p(o.offsetM,o.widthM),"door");
+    if(o.doorSwingUnverified){line(p(o.offsetM,0),p(cursor,0),"opening");continue;}
+    const sign=o.doorHingeEnd==="end"?-1:1,side=o.doorSwingSide==="left"?1:-1;
+    const leafSpan=swingLeafSpan(o),leaf=leafSpan.width,hinge=leafSpan.offset+(sign===-1?leaf:0);
+    line(p(hinge,0),p(hinge,side*leaf),"door");
     for(let i=0;i<12;i++){
      const a=i*Math.PI/24,b=(i+1)*Math.PI/24;
-     line(p(o.offsetM+o.widthM*Math.cos(a),o.widthM*Math.sin(a)),p(o.offsetM+o.widthM*Math.cos(b),o.widthM*Math.sin(b)),"door");
+     line(p(hinge+sign*leaf*Math.cos(a),side*leaf*Math.sin(a)),p(hinge+sign*leaf*Math.cos(b),side*leaf*Math.sin(b)),"door");
     }
+    if(o.doorLeafWidthM!==undefined)labels.push({at:p(o.offsetM+o.widthM/2,side*.14),text:String(Math.round(o.doorLeafWidthM*1000))});
    }else line(p(o.offsetM,0),p(cursor,0),"opening");
   }
   solid(cursor,length);
   if(labels.length<120&&length>=.5){
-   const offset=t+.24;
-   line(p(0,offset),p(length,offset),"dimension");
-   for(const x of [0,length])line(p(x,offset-.06),p(x,offset+.06),"dimension");
-   labels.push({at:p(length/2,offset+.11),text:String(Math.round(length*1000))});
+   let clear=false;
+   for(const e of clearEdges){
+    if(e.levelId!==w.levelId)continue;
+    const project=(q:PlanPoint)=>[(q[0]-w.start[0])*ux+(q[1]-w.start[1])*uz,-(q[0]-w.start[0])*uz+(q[1]-w.start[1])*ux];
+    const a=project(e.a),b=project(e.b),span=Math.abs(b[0]-a[0]);
+    if(span<.5||Math.abs(a[1]-b[1])>.018||Math.abs(Math.abs((a[1]+b[1])/2)-t)>.055||
+       Math.min(a[0],b[0])<-.15||Math.max(a[0],b[0])>length+.15)continue;
+    const key=[e.levelId,[e.a.join(","),e.b.join(",")].sort().join("|")].join(":");
+    clear=true;if(claimedClear.has(key))continue;claimedClear.add(key);
+    const side=Math.sign(a[1])||1,offset=(a[1]+b[1])/2+side*.17;
+    line(p(a[0],offset),p(b[0],offset),"dimension");
+    for(const x of [a[0],b[0]])line(p(x,offset-.06),p(x,offset+.06),"dimension");
+    const mm=Math.round(span*1000),ten=Math.round(mm/10)*10;
+    labels.push({at:p((a[0]+b[0])/2,offset+side*.10),text:String(Math.abs(mm-ten)<=2?ten:mm)+" clear"});
+   }
+   if(!clear){
+    const offset=t+.24;
+    line(p(0,offset),p(length,offset),"dimension");
+    for(const x of [0,length])line(p(x,offset-.06),p(x,offset+.06),"dimension");
+    labels.push({at:p(length/2,offset+.11),text:String(Math.round(length*1000))});
+   }
   }
  }
  for(const slab of slabs){if(level!=="all"&&slab.levelId!==level)continue;const corners=slabCorners(slab);for(let i=0;i<4;i++)line(corners[i],corners[(i+1)%4],"floor",2);labels.push({at:[slab.x+slab.widthM/2,slab.z+slab.depthM/2],text:slab.kind+" slab"});}

@@ -72,6 +72,17 @@ export function wallCornerJoins(walls:readonly WallVisual[]):Map<string,WallCorn
    if(!peer||peer.j<index||nearest[peer.j]?.j!==index)continue;
    const b=peer.b;
    if(a.w.proposalId===b.w.proposalId||Math.abs(a.w.heightM-b.w.heightM)>EPS||profileDetails(a.w.assembly).role!==profileDetails(b.w.assembly).role)continue;
+   if(imported(a.w)&&imported(b.w)&&dot(a.u,b.u)<-.9999&&Math.abs(a.half-b.half)<.001){
+    const delta=sub(b.p,a.p),gap=-dot(delta,a.u);
+    if(gap>EPS&&gap<=.08&&Math.abs(dot(delta,a.n))<.002){
+     const endsClear=[a,b].every(i=>!(i.w.openings??[]).some(o=>(i.end==="start"?o.offsetM:i.len-o.offsetM-o.widthM)<.015));
+     if(endsClear){
+      const mid=add(a.p,delta,.5),l=add(mid,a.n,a.half),rr=add(mid,a.n,-a.half);
+      for(const [i,p] of [[a,ordered(a,l,rr)],[b,ordered(b,rr,l)]] as const){const row=result.get(i.w.proposalId)??{};row[i.end]=p;result.set(i.w.proposalId,row);}
+      continue;
+     }
+    }
+   }
    const l=intersection(a,b,1),rr=intersection(a,b,-1);
    if(!l||!rr)continue;
    const pa=ordered(a,l,rr),pb=ordered(b,rr,l);
@@ -85,6 +96,31 @@ export function wallCornerJoins(walls:readonly WallVisual[]):Map<string,WallCorn
    for(const [i,p] of [[a,pa],[b,pb]] as const){
     const row=result.get(i.w.proposalId)??{};row[i.end]=p;result.set(i.w.proposalId,row);
    }
+  }
+  for(const a of group){
+   const prior=result.get(a.w.proposalId);
+   if(prior?.[a.end]||!imported(a.w))continue;
+   const candidates:Pair[]=[];
+   for(const b of group){
+    if(b.end!=="start"||a.w===b.w||!imported(b.w)||Math.abs(dot(a.u,b.u))>.12||b.w.heightM+EPS<a.w.heightM)continue;
+    const rel=sub(a.p,b.p),along=dot(rel,b.u),across=dot(rel,b.n);
+    if(along<a.half+.005||along>b.len-a.half-.005||Math.abs(across)<=b.half+EPS)continue;
+    const side=Math.sign(across),den=dot(a.u,b.n);
+    if(Math.abs(den)<.98)continue;
+    const ray=(side*b.half-across)/den;
+    if(ray>=-EPS||ray<-.12)continue;
+    const points=[1,-1].map(sign=>{
+     const q=add(a.p,a.n,sign*a.half);
+     const t=(side*b.half-dot(sub(q,b.p),b.n))/den;
+     return add(q,a.u,t);
+    });
+    const t=points.map(q=>dot(sub(q,b.p),b.u));
+    if(Math.min(...t)<0||Math.max(...t)>b.len)continue;
+    if((b.w.openings??[]).some(o=>o.offsetM<Math.max(...t)+.01&&o.offsetM+o.widthM>Math.min(...t)-.01))continue;
+    if((a.w.openings??[]).some(o=>a.end==="start"?o.offsetM<.02:a.len-o.offsetM-o.widthM<.02))continue;
+    candidates.push(ordered(a,points[0],points[1]));
+   }
+   if(candidates.length===1){const row=result.get(a.w.proposalId)??{};row[a.end]=candidates[0];result.set(a.w.proposalId,row);}
   }
  }
  return result;

@@ -59,7 +59,7 @@ def test_3laurel_wall_tile_face_truth_is_atomic_and_source_closed():
     assert all(item.denominator_eligible for item in items)
     assert all(len(item.expected_object_refs) == 1 for item in items)
     assert all(item.source_document_refs == ("reference_takeoff.json",) for item in items)
-    assert sum(item.expected_quantity for item in items) == pytest.approx(21.3002)
+    assert sum(item.expected_quantity for item in items) == pytest.approx(19.8482)
 
     universe = _json(project / "object_universe.json")
     faces = universe["wall_tile_finish_surfaces"]
@@ -80,7 +80,7 @@ def test_3laurel_wall_tile_reconciliation_keeps_niche_returns_unresolved():
     closure = ref["wall_tile_face_subset_reconciliation"]
 
     assert closure["object_count"] == 8
-    assert closure["component_sum_m2"] == pytest.approx(21.3002)
+    assert closure["component_sum_m2"] == pytest.approx(19.8482)
     assert closure["source_closed_for_promoted_faces"] is True
     assert closure["complete_for_project_wet_area_tile_universe"] is False
     assert closure["niche_return_depths_resolved"] is False
@@ -104,7 +104,7 @@ def test_3laurel_wall_tile_faces_do_not_complete_whole_project():
     summary = report["wall_tile_face_closure_summary"]
 
     assert summary["verified_face_count"] == 8
-    assert summary["verified_area_m2"] == pytest.approx(21.3002)
+    assert summary["verified_area_m2"] == pytest.approx(19.8482)
     assert summary["source_closed_for_promoted_faces"] is True
     assert summary["complete_for_project_wet_area_tile_universe"] is False
     assert summary["niche_returns_resolved"] is False

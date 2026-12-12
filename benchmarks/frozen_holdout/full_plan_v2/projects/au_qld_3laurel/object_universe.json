@@ -368,7 +368,14 @@
         "opening_type": "aluminium_sliding_window_obscure",
         "height_m": 0.6,
         "width_m": 1.21,
-        "quantity_basis": "explicit typed floor-plan opening label"
+        "quantity_basis": "explicit typed floor-plan opening label",
+        "source_bbox_pdf_pt": [
+          201.8,
+          462.9,
+          237.2,
+          478.7
+        ],
+        "position_basis": "proposed amendment 2026-12-12, for owner review: the two identical two-line '600 - 1,210 / asw obs' callouts on A0.3 (both lines), numbered left to right"
       },
       "source_locations": [
         "architectural:p3:A0.3:floor_plan:600_1210_asw_obs_01"
@@ -386,7 +393,14 @@
         "opening_type": "aluminium_sliding_window_obscure",
         "height_m": 0.6,
         "width_m": 1.21,
-        "quantity_basis": "explicit typed floor-plan opening label"
+        "quantity_basis": "explicit typed floor-plan opening label",
+        "source_bbox_pdf_pt": [
+          792.1,
+          172.6,
+          827.5,
+          188.4
+        ],
+        "position_basis": "proposed amendment 2026-12-12, for owner review: the two identical two-line '600 - 1,210 / asw obs' callouts on A0.3 (both lines), numbered left to right"
       },
       "source_locations": [
         "architectural:p3:A0.3:floor_plan:600_1210_asw_obs_02"
@@ -931,44 +945,48 @@
       "object_ref": "3laurel:surface:wall_tile:ensuite_rear_flat_after_niche",
       "physical_kind": "wall_tile_finish_surface",
       "object_family": "wet_area_wall_tile_finish",
-      "description": "Main ensuite rear shower wall flat tile face after niche opening deduction",
+      "description": "Main ensuite rear shower wall flat tile face after niche and 600x1210 window deductions",
       "finish": "tiles",
       "classification": "VERIFIED_CORE_OBJECT",
       "denominator_core": true,
-      "expected_area_m2": 4.296,
+      "expected_area_m2": 3.57,
       "attributes": {
         "host_gross_surface_ref": "3laurel:surface:wall_tile_gross:ensuite_shower_rear",
         "niche_deduction_ref": "3laurel:opening:p12:main_ensuite_niche:01",
         "gross_area_m2": 4.536,
         "niche_face_deduction_m2": 0.24,
-        "calculation": "4.536 - 0.240",
+        "window_face_deduction_m2": 0.726,
+        "window_deduction_basis": "owner ruling 2026-12-12: the A0.12 elevation draws the 600 x 1210 obscure window inside the tiled rear shower wall",
+        "calculation": "4.536 - 0.240 - 0.726",
         "niche_returns_included": false,
         "net_flat_face_area_ready": true
       },
       "source_locations": [
-        "architectural:p12:A0.12:Ensuite_A:1680x2700_gross_less_600x400_niche_face"
+        "architectural:p12:A0.12:Ensuite_A:1680x2700_gross_less_600x400_niche_face_and_600x1210_window"
       ]
     },
     {
       "object_ref": "3laurel:surface:wall_tile:gf_ensuite_rear_flat_after_niche",
       "physical_kind": "wall_tile_finish_surface",
       "object_family": "wet_area_wall_tile_finish",
-      "description": "GF ensuite rear shower wall flat tile face after niche opening deduction",
+      "description": "GF ensuite rear shower wall flat tile face after niche and 600x1210 window deductions",
       "finish": "tiles",
       "classification": "VERIFIED_CORE_OBJECT",
       "denominator_core": true,
-      "expected_area_m2": 4.809,
+      "expected_area_m2": 4.083,
       "attributes": {
         "host_gross_surface_ref": "3laurel:surface:wall_tile_gross:gf_ensuite_shower_rear",
         "niche_deduction_ref": "3laurel:opening:p15:gf_ensuite_niche:01",
         "gross_area_m2": 5.049,
         "niche_face_deduction_m2": 0.24,
-        "calculation": "5.049 - 0.240",
+        "window_face_deduction_m2": 0.726,
+        "window_deduction_basis": "owner ruling 2026-12-12: the A0.15 elevation draws the 600 x 1210 obscure window inside the tiled rear shower wall",
+        "calculation": "5.049 - 0.240 - 0.726",
         "niche_returns_included": false,
         "net_flat_face_area_ready": true
       },
       "source_locations": [
-        "architectural:p15:A0.15:GF_Ens_Ldry_C:1870x2700_gross_less_600x400_niche_face"
+        "architectural:p15:A0.15:GF_Ens_Ldry_C:1870x2700_gross_less_600x400_niche_face_and_600x1210_window"
       ]
     }
   ],
