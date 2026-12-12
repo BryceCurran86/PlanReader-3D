@@ -115,7 +115,8 @@ def test_files_are_written_and_only_the_handoff_and_the_tool_publish(tmp_path):
     assert len((tmp_path / "customer_list.csv").read_text(encoding="utf-8-sig").splitlines()) == summary["customer_row_count"] + 1
     name = "pb_layered_plan_publication"
     users = [p.name for d in (Path("."), Path("tools")) for p in d.glob("*.py") if p.stem != name and name in p.read_text(encoding="utf8", errors="ignore")]
-    assert sorted(users) == ["audit_no_job_specific_shared_rules.py", "publish_layered_plan.py", "run_source_closed_project_handoff.py"]
+    assert sorted(users) == ["audit_no_job_specific_shared_rules.py", "pb_chain_room_ceiling_publication.py",
+                            "publish_layered_plan.py", "run_source_closed_project_handoff.py"]
 
 
 # ---- the normal whole-project run

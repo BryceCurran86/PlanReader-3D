@@ -1,0 +1,248 @@
+"""Opt-in ceiling rows for rooms sized by the plan's own dimension chains (``pb_source_chain_bounded_room_shadow``).
+
+For drawings whose walls are only pixels (no named wall layers to measure), a room tagged ``[FLAT CEILING]`` or
+``[RAKED CEILING]`` gets one ceiling row when its two printed clear sizes are proven by the walls drawn around them:
+
+* flat: printed width x printed depth;
+* raked: the same plan area over the cosine of the one roof pitch a section prints over its ``Raked ceiling`` note;
+  with no such pitch, the raked room is listed in ``not_published``;
+
+each plus the owner's allowance of 10 mm past every wall face (perimeter x 10 mm, owner ruling of 12 December 2026),
+the measured area kept beside it. The same room also gets one floor row of its printed width x depth (no allowance),
+one row per measured surface:
+
+* a floor finish row when exactly one floor finish label (a finish word on a line of its own) is printed inside it;
+* with none printed inside it, the finish of the space(s) its labelled doorways open into, when they all print the
+  same one label (owner rule, 12 December 2026: a walk-in robe or similar has the floor of the room it opens off
+  unless the plan or its notes say otherwise);
+* otherwise a floor area row, with the reason in ``not_published``. A printed finish with no customer finish row
+  (EPOXY, CARPET, ...) is never replaced by a neighbour's. Rows are sealed and verified through the same sealer, adapter and verifier as the
+layered plan rows, and every row is "To review". Off unless the caller asks (``--layered-building-ceiling-totals``).
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+from hashlib import sha256
+from math import cos, radians
+
+from pb_layered_plan_publication import _PLAN_FINISH, ALLOWANCE_BASIS, OWNER_CEILING_ALLOWANCE_MM, LayeredPlanPublication
+from pb_migration_contracts import QuantityEvidence, stable_contract_id
+
+CHAIN_BASIS = "printed clear width x printed clear depth from the plan's dimension chains, walls drawn on all sides"
+
+
+def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_id: int,
+                                room_page_indices=None, pitch_page_indices=None) -> LayeredPlanPublication:
+    import fitz
+
+    from pb_customer_output_verification import verify_sealed_customer_output
+    from pb_quantity_takeoff_adapter import (
+        CommercialMeasurementAuthority, CommercialTakeoffSourceTrace, quantities_to_takeoff_output_rows,
+    )
+    from pb_source_chain_bounded_room_shadow import (
+        STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_degrees, resolve_chain_bounded_rooms,
+        room_finish_words,
+    )
+    from pb_source_closed_run_export import seal_source_closed_run
+
+    digest = sha256(pdf_bytes).hexdigest()
+    document_id = f"live-source:{digest[:32]}"
+    revision_id = stable_contract_id("source_revision", {"document_id": document_id, "source_sha256": digest}, digest_chars=32)
+    quantities, traces, authorities, missing = [], {}, {}, []
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        def scope(indices):
+            if indices is None:
+                return tuple(range(len(doc)))
+            indices = tuple(indices)
+            if any(type(i) is not int or not 0 <= i < len(doc) for i in indices):
+                raise ValueError("invalid chain room source page scope")
+            return tuple(sorted(set(indices)))
+
+        pitch = raked_pitch_degrees([doc[i].get_text("words") for i in scope(pitch_page_indices)])
+        found = []
+        for i in scope(room_page_indices):
+            page = doc[i]
+            words = page.get_text("words")
+            for room in resolve_chain_bounded_rooms(page, words=words):
+                floor = None
+                if room.status == STATUS_RESOLVED:
+                    own = room_finish_words(words, room)
+                    floor = (own, () if own else doorway_neighbour_finish_words(page, words, room))
+                found.append((i + 1, room, floor))
+    for page_no, room, floor in found:
+        raked = room.tag.startswith("[RAKED")
+        if room.status != STATUS_RESOLVED:
+            missing.append({"item": f"{room.tag} on page {page_no}", "reason": room.reason})
+            continue
+        _floor_finish(room, page_no, floor, digest=digest, document_id=document_id, revision_id=revision_id,
+                      project_id=project_id, workspace_id=workspace_id, out=(quantities, traces, authorities, missing))
+        if raked and pitch is None:
+            missing.append({"item": f"{room.tag} on page {page_no}", "reason": "no single roof pitch over a raked ceiling note"})
+            continue
+        plan_m2 = room.area_m2
+        measured = (plan_m2 / Decimal(str(cos(radians(pitch))))) if raked else plan_m2
+        perimeter_m = 2.0 * (room.width_mm + room.depth_mm) / 1000.0
+        allowance = perimeter_m * OWNER_CEILING_ALLOWANCE_MM / 1000.0
+        value = round(float(measured) + allowance, 3)
+        box = [round(v, 2) for v in room.rect_pdf_pts]
+        entity = stable_contract_id("chain_room", {"source": digest, "page": page_no, "box": box}, digest_chars=32)
+        figures = tuple(stable_contract_id("chain_room_figure", {"source": digest, "page": page_no,
+                                                                 "box": [round(v, 2) for v in b]}, digest_chars=32)
+                        for b in room.figure_boxes)
+        kind = "raked" if raked else "flat"
+        semantic = f"ceiling_lining:{entity}:{kind}"
+        qid = stable_contract_id("chain_room_ceiling_lining", {"entity": entity, "semantic": semantic, "value": value},
+                                 digest_chars=32)
+        location = " / ".join(room.names) or f"{room.tag} room"
+        basis = CHAIN_BASIS + (f"; raked at the {pitch:g} degree roof pitch printed over the section's raked ceiling note"
+                               if raked else "") + ALLOWANCE_BASIS
+        quantities.append(QuantityEvidence(
+            quantity_id=qid, family="ceiling_lining", semantic_key=semantic, value=value, unit="m2",
+            input_entity_ids=(entity,), evidence_ids=figures, authority="figured_dimension", status="corroborated",
+            confidence=1.0, abstained=False, metadata={
+                "document_id": document_id, "revision_id": revision_id, "project_id": project_id, "source_sha256": digest,
+                "workspace_id": workspace_id, "source_page": str(page_no), "commercial_projection_allowed": True,
+                "section": "Ceilings", "element": f"{kind.capitalize()} ceiling area (printed sizes, plus allowance)",
+                "location": location, "measurement_basis": basis, "ceiling_profile": kind,
+                "printed_width_mm": room.width_mm, "printed_depth_mm": room.depth_mm, "plan_area_m2": float(plan_m2),
+                "roof_pitch_degrees": pitch if raked else None, "measured_area_m2": round(float(measured), 3),
+                "owner_allowance_mm": OWNER_CEILING_ALLOWANCE_MM, "allowance_m2": round(allowance, 3),
+                "perimeter_m": round(perimeter_m, 3)}))
+        traces[qid] = CommercialTakeoffSourceTrace(
+            workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
+            source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
+            current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=figures,
+            source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
+        authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
+    if not quantities:
+        return LayeredPlanPublication("abstained", "no_chain_bounded_room", not_published=tuple(missing))
+    runs = tuple((run_name, seal_source_closed_run(tuple(q for q in quantities if q.family == family),
+                                                   project_id=project_id, traces_by_quantity_id=traces))
+                 for family, run_name in (("ceiling_lining", "ceiling_area"), ("floor_finish_area", "floor_finish_area"),
+                                          ("floor_area", "floor_area"))
+                 if any(q.family == family for q in quantities))
+    sealed = seal_source_closed_run(tuple(quantities), project_id=project_id, traces_by_quantity_id=traces)
+    rows = tuple(quantities_to_takeoff_output_rows(
+        tuple(quantities), traces_by_quantity_id=traces, authorities_by_quantity_id=authorities))
+    checked = verify_sealed_customer_output(sealed, rows)
+    if set(checked.verified_quantity_ids) != {q.quantity_id for q in quantities} or len(rows) != len(quantities):
+        raise RuntimeError("sealed quantities and customer rows do not match one to one")
+    return LayeredPlanPublication("published", "chain_bounded_room_ceilings", tuple(quantities), sealed, rows,
+                                  tuple(missing), None, runs)
+
+
+def _floor_choice(floor) -> tuple:
+    """``(finish code or None, basis or reason)`` from the room's own labels and its doorway neighbours' labels."""
+    own, neighbours = floor
+    if own:
+        if len(own) == 1 and own[0] in _PLAN_FINISH:
+            return _PLAN_FINISH[own[0]], f"finish {own[0]} printed inside the room"
+        return None, (f"{' and '.join(own)} printed in the room" + (" (no customer finish row)" if len(own) == 1 else ""))
+    seen = {word for side, words in neighbours if side != "leaked" for word in words}
+    if any(side == "leaked" for side, _words in neighbours):
+        return None, "no finish printed in the room, and a doorway opens into a space that could not be closed off"
+    if len(seen) == 1 and next(iter(seen)) in _PLAN_FINISH:
+        word = next(iter(seen))
+        return _PLAN_FINISH[word], (f"no finish printed in the room; the room it opens off prints {word} (owner rule of "
+                                    "12 December 2026: same floor as the room it opens off unless the plan says otherwise)")
+    if not neighbours:
+        return None, "no finish printed in the room and no labelled doorway"
+    return None, ("no finish printed in the room or in the room it opens off" if not seen
+                  else f"no finish printed in the room; the rooms it opens off print {' and '.join(sorted(seen))}")
+
+
+def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, project_id, workspace_id, out) -> None:
+    """One floor row of the room's printed size: a finish row when the room's finish is known (``_floor_choice``), else
+    a floor area row."""
+    from pb_quantity_takeoff_adapter import CommercialMeasurementAuthority, CommercialTakeoffSourceTrace
+
+    quantities, traces, authorities, missing = out
+    location = " / ".join(room.names) or f"{room.tag} room"
+    code, why = _floor_choice(floor)
+    if code is None:
+        missing.append({"item": f"{location}: floor finish", "reason": why + "; its floor area is issued"})
+    box = [round(v, 2) for v in room.rect_pdf_pts]
+    entity = stable_contract_id("chain_room_floor", {"source": digest, "page": page_no, "box": box}, digest_chars=32)
+    figures = tuple(stable_contract_id("chain_room_figure", {"source": digest, "page": page_no,
+                                                             "box": [round(v, 2) for v in b]}, digest_chars=32)
+                    for b in room.figure_boxes)
+    value = round(float(room.area_m2), 3)
+    common = {"document_id": document_id, "revision_id": revision_id, "project_id": project_id, "source_sha256": digest,
+              "workspace_id": workspace_id, "source_page": str(page_no), "commercial_projection_allowed": True,
+              "location": location, "printed_width_mm": room.width_mm, "printed_depth_mm": room.depth_mm}
+    if code is not None:
+        family, semantic = "floor_finish_area", f"floor_finish_area:{entity}:{code[0]}:{code[1]}"
+        meta = {"section": "Floor finishes", "element": "Floor finish area", "canonical_floor_id": entity,
+                "measurement_basis": CHAIN_BASIS + f"; {why}; this row is also the room's floor area (one row per "
+                                                   "measured surface)",
+                "finish_code": code[0], "semantic_finish": code[1], "finish_system": code[2]}
+    else:
+        family, semantic = "floor_area", f"floor_area:{entity}"
+        meta = {"section": "Floors", "element": "Floor area (printed sizes)", "measurement_basis": CHAIN_BASIS}
+    qid = stable_contract_id(f"chain_room_{family}", {"entity": entity, "semantic": semantic, "value": value},
+                             digest_chars=32)
+    quantities.append(QuantityEvidence(
+        quantity_id=qid, family=family, semantic_key=semantic, value=value, unit="m2",
+        input_entity_ids=(entity,), evidence_ids=figures, authority="figured_dimension", status="corroborated",
+        confidence=1.0, abstained=False, metadata={**common, **meta}))
+    traces[qid] = CommercialTakeoffSourceTrace(
+        workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
+        source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
+        current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=figures,
+        source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
+    authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
+
+
+def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,
+                                       selected_page_indices, existing_rows, project_id, workspace_id):
+    """Append-only application fallback; never replace an existing ceiling.
+
+    Only one positively classified floor plan with no competing drawing view is measured.
+    Pitch evidence is restricted to positively classified section sheets.
+    The exact original bytes and the producer's sealed row bijection must
+    agree before the rows may enter the existing customer review route.
+    """
+    from pathlib import Path
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, NOT_FLOOR_PLAN, SourceFloorPlanPageScope
+    from pb_customer_output_verification import verify_sealed_customer_output
+
+    if existing_rows or not isinstance(source_scope, SourceFloorPlanPageScope):
+        return ()
+    selected = tuple(selected_page_indices)
+    if selected != source_scope.selected_page_indices:
+        return ()
+    floors = tuple(d.page_index for d in source_scope.decisions if d.classification == FLOOR_PLAN)
+    if len(floors) != 1:
+        return ()
+    floor = next(d for d in source_scope.decisions if d.page_index == floors[0])
+    # A legend is annotation, not another geometric view. Retain a plan
+    # with a legend but refuse mixed elevations, details and sections.
+    view_types = set(floor.view_types) | set(floor.viewport_types)
+    if view_types - {"floor_plan", "legend"} or (floor.is_mixed_sheet and "legend" not in view_types):
+        return ()
+    sections = tuple(d.page_index for d in source_scope.decisions
+                     if d.classification == NOT_FLOOR_PLAN and d.sheet_role == "section" and not d.is_mixed_sheet)
+    if not set(floors + sections) <= set(selected):
+        return ()
+    payload = Path(source_path).read_bytes()
+    if sha256(payload).hexdigest() != source_sha256:
+        return ()
+    result = publish_chain_room_ceilings(payload, project_id=project_id, workspace_id=workspace_id,
+                                        room_page_indices=floors, pitch_page_indices=sections)
+    if result.status != "published" or result.sealed_run is None:
+        return ()
+    checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)
+    # The publication also issues the rooms' floor rows; this fallback hands back the ceiling rows only.
+    ceilings = tuple(row for row in result.customer_rows if row.get("quantity_family") == "ceiling_lining")
+    if (set(result.sealed_run.source_sha256s) != {source_sha256}
+            or set(checked.verified_quantity_ids) != {q.quantity_id for q in result.quantities}
+            or checked.customer_row_count != len(result.quantities)
+            or len(ceilings) != sum(q.family == "ceiling_lining" for q in result.quantities)
+            or any(row.get("quantity_status") != "To review"
+                   or str(row.get("source_page")) != str(floors[0] + 1)
+                   for row in result.customer_rows)):
+        raise RuntimeError("chain ceiling application review scope mismatch")
+    return ceilings
+
+
+__all__ = ["CHAIN_BASIS", "publish_chain_room_ceilings", "project_scoped_chain_ceiling_rows"]

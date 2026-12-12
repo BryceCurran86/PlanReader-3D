@@ -463,7 +463,7 @@ def source_native_trace_preview(
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
-    dimension_reference_stage: bool = False,
+    dimension_reference_stage: bool = True,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -619,9 +619,20 @@ def source_native_trace_preview(
         legend_lines = page.get_text("text").splitlines()
         strict_wall_drawings, _ = blank_legend_fixture_paths(drawings, strict_wall_drawings, frame_words, legend_lines)
         wall_drawings, fixture_paths_blanked = blank_legend_fixture_paths(drawings, wall_drawings, frame_words, legend_lines)
-        from pb_source_structural_cleanup import blank_named_nonstructural_paths
+        from pb_source_structural_cleanup import (
+            anonymous_drafting_path_groups,
+            blank_anonymous_drafting_paths,
+            blank_named_nonstructural_paths,
+        )
         strict_wall_drawings, _ = blank_named_nonstructural_paths(drawings, strict_wall_drawings)
         wall_drawings, named_nonstructural_count = blank_named_nonstructural_paths(drawings, wall_drawings)
+        drafting_groups = anonymous_drafting_path_groups(drawings, frame_words)
+        strict_wall_drawings, _ = blank_anonymous_drafting_paths(
+            drawings, strict_wall_drawings, drafting_groups,
+        )
+        wall_drawings, drafting_paths_blanked = blank_anonymous_drafting_paths(
+            drawings, wall_drawings, drafting_groups,
+        )
         from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
             drawings, strict_wall_drawings, wall_drawings, frame_words)
@@ -874,8 +885,24 @@ def source_native_trace_preview(
                 )
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
+        dimension_floor_plan = False
         if dimension_reference_stage is True:
-            # Additive and only when requested: reads the page's figured dimensions and checks the rings and strips
+            # Positive source classification, not the topology fallback (which
+            # deliberately retains unknown pages). Mixed sheets need a scoped
+            # dimension reader before their companion views can be excluded.
+            from pb_source_floor_plan_page_scope import FLOOR_PLAN, classify_source_floor_plan_pages
+            try:
+                scope = classify_source_floor_plan_pages(
+                    document, (page_index,), allow_corroborated_ocr_titles=True,
+                )
+                dimension_floor_plan = any(
+                    d.page_index == page_index and d.classification == FLOOR_PLAN
+                    and not d.is_mixed_sheet for d in scope.decisions
+                )
+            except Exception:
+                dimension_floor_plan = False
+        if dimension_floor_plan:
+            # Additive floor-plan-only stage: reads the page's figured dimensions and checks the rings and strips
             # above against them. Nothing it returns is read back by the tracer, the preview or the summary's
             # other keys, so the rings, closures, strips and PNG cannot depend on it.
             from pb_dimension_referenced_room_stage import draw_stage, stage_for_page
@@ -1340,6 +1367,7 @@ def source_native_trace_preview(
                 list(p) for p in outer_wall.polygon_pdf_pts
             ],
             "named_nonstructural_paths_blanked": named_nonstructural_count,
+            "anonymous_drafting_paths_blanked": drafting_paths_blanked,
             "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
             "source_wall_mounted_symbol_paths_blanked": (
                 wall_mounted_symbol_paths_blanked

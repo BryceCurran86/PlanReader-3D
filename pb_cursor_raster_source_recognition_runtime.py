@@ -945,6 +945,103 @@ def _structural_collinear_gaps(
     return tuple(sorted(set(gaps)))
 
 
+def _cursor_synthetic_drawings_for_fixture_retention(
+    structural: Sequence[tuple[float, float, float, float]],
+    furniture: Sequence[tuple[float, float, float, float]],
+    openings: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    """Offset-preserving synthetic drawings for live blanking retention checks."""
+    import fitz
+
+    rows: list[dict[str, Any]] = []
+    for seg in structural:
+        rows.append(
+            {
+                "type": "s",
+                "layer": "WALL",
+                "width": 1.0,
+                "fill": None,
+                "color": (0.0, 0.0, 0.0),
+                "items": [
+                    ("l", fitz.Point(seg[0], seg[1]), fitz.Point(seg[2], seg[3])),
+                ],
+            }
+        )
+    for seg in furniture:
+        rows.append(
+            {
+                "type": "s",
+                "layer": "Furniture",
+                "width": 0.4,
+                "fill": None,
+                "color": (0.0, 0.0, 0.0),
+                "items": [
+                    ("l", fitz.Point(seg[0], seg[1]), fitz.Point(seg[2], seg[3])),
+                ],
+            }
+        )
+    for opening in openings:
+        box = _row_aabb(opening, "bounds_pdf_pts")
+        if box is None:
+            continue
+        x0, y0, x1, y1 = box
+        kind = str(opening.get("kind") or opening.get("opening_kind") or "").lower()
+        layer = "A-DOOR" if "window" not in kind and "glaz" not in kind else "WINDOW"
+        rows.append(
+            {
+                "type": "s",
+                "layer": layer,
+                "width": 0.8,
+                "fill": None,
+                "color": (0.0, 0.0, 0.0),
+                "items": [
+                    ("l", fitz.Point(x0, y0), fitz.Point(x1, y0)),
+                ],
+            }
+        )
+    return tuple(rows)
+
+
+def _cursor_dimension_bearing_viewport_rows(
+    source_words: Sequence[Any] | None,
+    *,
+    page_index: int,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Build recognition-only viewport rows from figured-looking words."""
+    dim_ids: list[str] = []
+    for index, word in enumerate(() if source_words is None else source_words):
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        page = fields.get("page_index")
+        if page is not None and int(page) != int(page_index):
+            continue
+        text = str(fields.get("text") or "").strip()
+        compact = "".join(ch for ch in text if ch.isdigit() or ch in ".,")
+        if not compact or not any(ch.isdigit() for ch in compact):
+            continue
+        # Figured dimensions are typically multi-digit lengths, not lone page numbers.
+        digits = "".join(ch for ch in compact if ch.isdigit())
+        if len(digits) < 3:
+            continue
+        dim_ids.append(f"dim-word:{page_index}:{index}")
+        if len(dim_ids) >= 64:
+            break
+    if not dim_ids:
+        return [], []
+    return (
+        [
+            {
+                "viewport_id": f"page:{page_index}",
+                "dimension_observation_ids": tuple(dim_ids),
+                "has_figured_dimensions": True,
+                "dimension_bearing": True,
+            }
+        ],
+        dim_ids,
+    )
+
+
 def _cursor_compile_cu36_to_cu80(
     *,
     vector_segs: Sequence[tuple[float, float, float, float]],
@@ -1205,13 +1302,18 @@ def _cursor_compile_cu36_to_cu80(
     out["CU51"] = (
         _task(
             "CU51", "CANDIDATE",
-            "door_openings_authenticated_against_unique_structural_hosts",
+            "unique_door_hosts_retained_ambiguous_hosts_listed_separately"
+            if ambiguous_hosts else
+            "door_openings_bound_to_unique_structural_hosts_not_firm",
             n=len(unique_hosts),
+            competing=ambiguous_hosts,
             geoms=unique_host_geoms[:12],
         )
-        if unique_hosts and not ambiguous_hosts else
+        if unique_hosts else
         _task(
             "CU51", "ABSTAINED",
+            "door_opening_hosts_ambiguous_retained_not_resolved_by_nearest"
+            if ambiguous_hosts else
             "door_opening_hosts_ambiguous_or_unauthenticated",
             competing=ambiguous_hosts,
             n=len(unique_hosts),
@@ -1447,12 +1549,208 @@ def _cursor_compile_cu36_to_cu80(
         "CU79", "ABSTAINED",
         "validated_quantities_not_promoted_to_commercial_output_this_replay",
     )
+    from pb_cursor_four_lane_source_evidence_shadow import cu80_frozen120_readiness_receipt
+
+    cu80 = cu80_frozen120_readiness_receipt(
+        structural_count=len(structural),
+        face_count=len(faces),
+        opening_count=len(openings),
+    )
     out["CU80"] = _task(
-        "CU80", "CANDIDATE",
-        "original_source_regression_runtime_memory_not_a_frozen120_score",
-        n=len(structural) + len(faces) + len(openings),
+        "CU80",
+        str(cu80.get("status") or "CANDIDATE"),
+        str(cu80.get("reason") or "original_source_regression_runtime_memory_not_a_frozen120_score"),
+        n=int(cu80.get("n") or 0),
     )
     return out
+
+
+def _cursor_apply_four_lane_cu_overlays(
+    tasks: dict[str, RasterTaskReceipt],
+    *,
+    vector_segs: Sequence[tuple[float, float, float, float]],
+    native_vector_openings: Sequence[Mapping[str, Any]],
+    canonical_model: Mapping[str, Any] | None,
+    source_words: Sequence[Any],
+    page_index: int,
+) -> dict[str, Any]:
+    """Apply #5269 four-lane evidence overlays. Never FIRM."""
+    from pb_cursor_four_lane_source_evidence_shadow import (
+        cu80_frozen120_readiness_receipt,
+        cu_task_overlays_from_four_lane_evidence,
+        cursor_four_lane_source_evidence_packet,
+        opening_host_and_room_cu_overlays,
+    )
+
+    structural = _structural_axis_segments(vector_segs)
+    paired, unpaired = _paired_and_unpaired_faces(structural)
+    rings = _bounding_ring_candidates(structural)
+    outer = set(rings[0]) if rings else set()
+    furniture = tuple(
+        seg for seg in unpaired if seg not in outer and seg not in paired
+    )
+    gaps = _structural_collinear_gaps(structural)
+    openings = tuple(native_vector_openings)
+    unsupported = []
+    interrupted = []
+    for gap in gaps:
+        mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
+        hit = False
+        for opening in openings:
+            box = _row_aabb(opening, "bounds_pdf_pts")
+            if box is None:
+                continue
+            x0, y0, x1, y1 = box
+            if x0 <= mx <= x1 and y0 <= my <= y1:
+                hit = True
+                break
+        if hit:
+            interrupted.append(gap)
+        else:
+            unsupported.append(gap)
+
+    canonical_rooms = ()
+    if isinstance(canonical_model, Mapping):
+        canonical_rooms = tuple(
+            row for row in (canonical_model.get("rooms") or ())
+            if isinstance(row, Mapping)
+        )
+    perimeter_rings = [
+        {
+            "polygon_pdf_pts": row.get("polygon_pdf_pts") or row.get("ring_pdf_pts"),
+            "status": str(row.get("status") or "CANDIDATE"),
+            "reason": str(row.get("reason") or "canonical_room_ring_candidate"),
+        }
+        for row in canonical_rooms
+        if row.get("polygon_pdf_pts") or row.get("ring_pdf_pts")
+    ]
+    if not perimeter_rings and structural:
+        perimeter_rings = [
+            {
+                "polygon_pdf_pts": None,
+                "status": "ABSTAINED",
+                "reason": "combined_perimeter_requires_authenticated_room_ring",
+            }
+        ]
+
+    drawings = _cursor_synthetic_drawings_for_fixture_retention(
+        tuple(structural), furniture, openings,
+    )
+    wall_ids = tuple(
+        i for i, row in enumerate(drawings)
+        if "WALL" in str(row.get("layer") or "").upper()
+    )
+    opening_ids = tuple(
+        i for i, row in enumerate(drawings)
+        if any(
+            token in str(row.get("layer") or "").upper()
+            for token in ("DOOR", "WINDOW", "GLAZ")
+        )
+    )
+    viewport_rows, dim_ids = _cursor_dimension_bearing_viewport_rows(
+        source_words, page_index=page_index,
+    )
+    four_lane = cursor_four_lane_source_evidence_packet(
+        rings=perimeter_rings,
+        perimeter_gaps=unsupported[:12],
+        drawings=drawings if drawings else None,
+        # Synthetic drawings only need path-layer retention; viewport evidence
+        # already consumed source_words above. Avoid Mapping-word KeyError in
+        # fitz-tuple legend classifiers.
+        words=(),
+        viewports=viewport_rows,
+        dimension_observation_ids=dim_ids,
+        registrations=(
+            (
+                {
+                    "page_id": str(int(page_index) + 1),
+                    "entity_id": "page_local",
+                    "bbox": (0.0, 0.0, 1.0, 1.0),
+                },
+            )
+            if structural
+            else ()
+        ),
+        wall_native_path_indices=wall_ids,
+        opening_native_path_indices=opening_ids,
+    )
+    def _apply_overlays(overlays: Mapping[str, Mapping[str, Any]]) -> None:
+        for task_id, overlay in overlays.items():
+            status = str(overlay.get("status") or "ABSTAINED")
+            reason = str(overlay.get("reason") or "four_lane_evidence")
+            n = int(overlay.get("n") or 0)
+            prior = tasks.get(task_id)
+            if prior is not None and prior.status == "CANDIDATE" and status == "ABSTAINED":
+                tasks[task_id] = _task(task_id, status, reason, n=n)
+            elif prior is None or prior.status == "ABSTAINED" or status == "CANDIDATE":
+                tasks[task_id] = _task(task_id, status, reason, n=n)
+
+    _apply_overlays(cu_task_overlays_from_four_lane_evidence(four_lane))
+
+    wall_rows = ()
+    if isinstance(canonical_model, Mapping):
+        wall_rows = tuple(
+            row for row in (canonical_model.get("walls") or ())
+            if isinstance(row, Mapping)
+        )
+    host_census = _max03_opening_host_bind_census(openings, wall_rows)
+    window_count = sum(
+        1
+        for row in openings
+        if "window" in str(row.get("kind") or row.get("opening_kind") or "").lower()
+    )
+    opening_ids = [
+        str(row.get("trace_opening_id") or row.get("opening_id") or "")
+        for row in openings
+        if str(row.get("trace_opening_id") or row.get("opening_id") or "")
+    ]
+    kind_tokens = [
+        str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "")
+        .strip().lower()
+        for row in openings
+        if str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "").strip()
+    ]
+    narrow_cavities = tuple(
+        ring for ring in rings[1:]
+        if ring and max(_length(seg) for seg in ring) < 80.0
+    ) if len(rings) > 1 else ()
+    mm_tokens = cursor_plan_sheet_mm_dimension_tokens(source_words, max_rows=32)
+    _apply_overlays(
+        opening_host_and_room_cu_overlays(
+            unique_host_count=len(host_census["unique_host_binds"]),
+            ambiguous_host_count=int(host_census["opening_census"]["ambiguous"]),
+            window_count=window_count,
+            opening_count=len(openings),
+            duplicate_opening_ids=len(opening_ids) != len(set(opening_ids)),
+            doorway_closure_count=len(interrupted),
+            ring_count=len(rings),
+            narrow_cavity_ring_count=len(narrow_cavities),
+            kind_token_count=len(kind_tokens),
+            mm_dimension_token_count=len(mm_tokens),
+        )
+    )
+    cu80 = cu80_frozen120_readiness_receipt(
+        structural_count=len(structural),
+        face_count=len(paired),
+        opening_count=len(openings),
+    )
+    tasks["CU80"] = _task(
+        "CU80",
+        str(cu80.get("status") or "CANDIDATE"),
+        str(cu80.get("reason") or "original_source_regression_runtime_memory_not_a_frozen120_score"),
+        n=int(cu80.get("n") or 0),
+    )
+    four_lane = dict(four_lane)
+    four_lane["cu80_frozen120_readiness"] = cu80
+    four_lane["opening_host_census"] = {
+        "unique_host_count": len(host_census["unique_host_binds"]),
+        "ambiguous_host_count": int(host_census["opening_census"]["ambiguous"]),
+        "host_authenticated": False,
+        "frame_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    return four_lane
 
 
 def compile_cursor_raster_recognition(
@@ -1733,6 +2031,14 @@ def compile_cursor_raster_recognition(
             page_index=page_index,
             source_words=source_words,
         )
+    )
+    four_lane_source_evidence = _cursor_apply_four_lane_cu_overlays(
+        tasks,
+        vector_segs=vector_segs,
+        native_vector_openings=native_vector_openings,
+        canonical_model=canonical_model,
+        source_words=source_words,
+        page_index=page_index,
     )
 
     # CU02 / CU11 — wall-face recognition / missing internals.
@@ -6065,6 +6371,7 @@ def compile_cursor_raster_recognition(
         "reason": "cursor_cu01_cu80_raster_recognition_review_only",
         "tasks": {tid: tasks[tid].to_dict() for tid in TASK_IDS if tid in tasks},
         "max_canonical_handoff": handoff,
+        "four_lane_source_evidence": four_lane_source_evidence,
         "primitive_counts": {
             "wall_band_face": len(faces),
             "wall_band_end": len(ends),

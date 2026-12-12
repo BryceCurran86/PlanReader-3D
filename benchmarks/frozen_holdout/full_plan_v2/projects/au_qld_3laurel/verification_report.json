@@ -59,7 +59,7 @@
     {
       "proof": "explicit wet-area wall-tile face subset source-closed",
       "status": "PASS",
-      "evidence": "Eight explicitly dimensioned wall-tile finish faces are independently quantity-closed for 21.3002 m2 total. Niche returns/depths and the remaining project wet-area tile universe stay unresolved."
+      "evidence": "Eight explicitly dimensioned wall-tile finish faces are independently quantity-closed for 19.8482 m2 total. Niche returns/depths and the remaining project wet-area tile universe stay unresolved."
     },
     {
       "proof": "labelled internal room-access door subset source-closed",
@@ -125,7 +125,7 @@
       "3laurel:closure:ensuite_rear_flat_faces_after_niche_deductions"
     ],
     "verified_face_count": 8,
-    "verified_area_m2": 21.3002,
+    "verified_area_m2": 19.8482,
     "source_closed_for_promoted_faces": true,
     "complete_for_project_wet_area_tile_universe": false,
     "niche_returns_resolved": false

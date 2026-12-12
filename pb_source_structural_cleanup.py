@@ -29,3 +29,47 @@ def blank_named_nonstructural_paths(original, candidates):
         else:
             result.append(candidate)
     return tuple(result),count
+
+
+def anonymous_drafting_path_groups(original, words):
+    """Conservative native drafting witnesses; never alter source evidence."""
+    from math import isfinite
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    from pb_source_room_trace_acceptance_runtime import recover_native_annotation_leader_paths
+    from pb_source_sheet_frame_roles_shadow import source_sheet_frame_nonwall_path_ids
+
+    def eligible(row):
+        width = row.get("width")
+        return (not str(row.get("layer") or "").strip()
+                and row.get("type") == "s" and row.get("fill") is None
+                and type(width) in (int, float) and isfinite(width)
+                and 0 < width <= .65 and len(row.get("items") or ()) == 1)
+
+    if len(original) > 20_000:
+        return {}
+    # Preserve the full path-index universe. Only anonymous thin strokes may
+    # participate in either drafting graph; explicit structural paths cannot
+    # supply a false tick/arrow witness. Filled and layered ink remains intact.
+    graph = tuple(row if eligible(row) else {"items": ()} for row in original)
+    return {
+        "dimension_ink": recover_ticked_dimension_ink(graph),
+        "annotation_leader": recover_native_annotation_leader_paths(graph, words),
+        "sheet_frame": source_sheet_frame_nonwall_path_ids(original, words),
+    }
+
+
+def blank_anonymous_drafting_paths(original, candidates, groups):
+    """Mask only exact native indices, preserving all other candidate paths."""
+    if len(original) != len(candidates):
+        return tuple(candidates), {}
+    result = list(candidates)
+    counts = {}
+    for name, ids in groups.items():
+        if any(type(i) is not int or i < 0 or i >= len(original) for i in ids):
+            raise ValueError("source_native_path_identity_length_mismatch")
+        counts[name] = 0
+        for i in sorted(ids):
+            if result[i].get("items"):
+                result[i] = {"layer": "", "fill": None, "color": None, "items": ()}
+                counts[name] += 1
+    return tuple(result), counts

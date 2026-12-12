@@ -1,21 +1,5 @@
 [
  {
-  "benchmark_item_id": "3laurel-600x1210-asw-obs-01-area",
-  "production_candidates": 2,
-  "shares_candidates_with": [
-   "3laurel-600x1210-asw-obs-02-area"
-  ],
-  "reason": "two_identical_callouts_and_the_item_does_not_say_which"
- },
- {
-  "benchmark_item_id": "3laurel-600x1210-asw-obs-02-area",
-  "production_candidates": 2,
-  "shares_candidates_with": [
-   "3laurel-600x1210-asw-obs-01-area"
-  ],
-  "reason": "two_identical_callouts_and_the_item_does_not_say_which"
- },
- {
   "benchmark_item_id": "3laurel-ceiling-gf-alfresco-area",
   "production_candidates": 0,
   "shares_candidates_with": [],
