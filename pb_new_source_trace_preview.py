@@ -463,6 +463,7 @@ def source_native_trace_preview(
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
+    dimension_reference_stage: bool = False,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -872,6 +873,28 @@ def source_native_trace_preview(
                     endpoint_reviews=outer_wall.source_wall_endpoint_aperture_review.to_dict().get("endpoint_reviews", ()),
                 )
         _report("wall_room_topology_ready", .56)
+        dimension_reference_block = None
+        if dimension_reference_stage is True:
+            # Additive and only when requested: reads the page's figured dimensions and checks the rings and strips
+            # above against them. Nothing it returns is read back by the tracer, the preview or the summary's
+            # other keys, so the rings, closures, strips and PNG cannot depend on it.
+            from pb_dimension_referenced_room_stage import draw_stage, stage_for_page
+            try:
+                staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
+                                        rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
+                                        words=page.get_text("words"), source_sha256=sha)
+                dimension_reference_block = staged.to_dict()
+                if progress_callback is not None:
+                    stage_doc = fitz.open()
+                    try:
+                        stage_canvas = _new_native_frame_canvas(stage_doc, document, page_index, frame)
+                        draw_stage(stage_canvas, staged)
+                        _report("dimension_reference_lines", .57, snapshot=stage_canvas)
+                    finally:
+                        stage_doc.close()
+            except Exception as exc:   # the stage is diagnostic; a failure must not change the trace
+                dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
+                                             "diagnostic_only": True, "takeoff_eligible": False}
         preview = fitz.open()
         canvas = _new_native_frame_canvas(preview, document, page_index, frame)
         clean_doc = fitz.open() if progress_callback is not None else None
@@ -1380,5 +1403,7 @@ def source_native_trace_preview(
             summary["external_wall_joint_paint_count"] = len(outer_wall.source_wall_joint_paint)
         if review_block is not None:
             summary["user_assisted_review"] = review_block
+        if dimension_reference_block is not None:
+            summary["dimension_reference_stage"] = dimension_reference_block
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))
         return summary, png
