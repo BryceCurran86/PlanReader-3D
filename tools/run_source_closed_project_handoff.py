@@ -1375,7 +1375,13 @@ def _generate_project_handoff_locked(
     def physical_stage_checkpoint(name):
         nonlocal stage_started
         stage_started = _runtime_checkpoint(stage_started, "physical_" + name)
-        _settle_heap()
+        # Released geometry/semantic caches may have left cyclic objects in
+        # the frozen generation. Revisit them at the explicit release points,
+        # rather than retaining them until the entire physical claim ends.
+        if name.endswith("_cache_release"):
+            _gc_stage_boundary()
+        else:
+            _settle_heap()
         if name == "wall_opening_authority" and active_workers() is not None:
             active_workers().finish_reading()
         if active_workers() is not None:

@@ -23,6 +23,8 @@ from typing import Any, Callable, Iterator, Optional
 
 MISSING = object()
 RENDER_DPI = 144
+# Speculation must not retain every packed page while the canonical tracer runs.
+_MAX_BUFFER_BYTES = 64 * 1024 * 1024
 
 _ACTIVE: Optional["SourceRunWorkers"] = None
 _DOCUMENT: Any = None
@@ -147,6 +149,13 @@ class SourceRunWorkers:
     def _submit(self, job: tuple, function: Callable, *args: Any) -> None:
         if job in self._jobs:
             return
+        if job[0] in ("page", "views"):
+            # The caller can always read a page itself. Bound pending/result
+            # futures even when a long canonical trace precedes ingestion.
+            pending = sum(key[0] in ("page", "views") and future is not _DELIVERED
+                          for key, future in self._jobs.items())
+            if pending >= 2 * self._workers:
+                return
         if self._pool is None:
             self._pool = self._open_pool(self._workers)
         try:
@@ -170,10 +179,21 @@ class SourceRunWorkers:
                 del self._jobs[job]
             else:
                 try:
-                    self._values.update(future.result())
+                    values = future.result()
+                    # Consume the requested value directly. Keep optional
+                    # sibling artifacts only inside a fixed byte budget.
+                    requested = values.get(key)
+                    remaining = _MAX_BUFFER_BYTES - sum(map(len, self._values.values()))
+                    for sibling, value in values.items():
+                        if sibling != key and sibling not in self._values and len(value) <= remaining:
+                            self._values[sibling] = value
+                            remaining -= len(value)
+                    if requested is not None:
+                        return pickle.loads(requested)
                 except Exception:  # noqa: BLE001 - the run computes whatever a worker could not deliver
                     pass
-                self._jobs[job] = _DELIVERED
+                finally:
+                    self._jobs[job] = _DELIVERED
         packed = self._values.pop(key, None)
         return MISSING if packed is None else pickle.loads(packed)
 
@@ -286,7 +306,10 @@ def source_run_workers(pdf_path: Path, *, workers: Optional[int] = None) -> Iter
     if workers < 1 or _ACTIVE is not None:
         yield _ACTIVE
         return
-    digest = hashlib.sha256(Path(pdf_path).read_bytes()).hexdigest()
+    # Hash incrementally: the coordinator does not need its own complete
+    # transient PDF copy before each reader opens the authenticated bytes.
+    with Path(pdf_path).open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     _ACTIVE = SourceRunWorkers(pdf_path, digest, workers)
     try:
         yield _ACTIVE
