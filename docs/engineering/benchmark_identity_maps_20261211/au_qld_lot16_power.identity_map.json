@@ -139,6 +139,13 @@
       "production_object_identity_refs": [
         "chain_room_81d75ce0cb9b949fc64f90bdfb3a07c0"
       ]
+    },
+    {
+      "benchmark_item_id": "lot16-floor-wir-area",
+      "production_family": "floor_finish_area",
+      "production_object_identity_refs": [
+        "chain_room_floor_81d75ce0cb9b949fc64f90bdfb3a07c0"
+      ]
     }
   ],
   "project_id": "au_qld_lot16_power",

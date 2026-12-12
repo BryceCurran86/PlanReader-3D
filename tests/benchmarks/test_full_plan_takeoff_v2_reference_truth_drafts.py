@@ -1001,8 +1001,8 @@ def test_lot16_ensuite_and_wir_raked_ceiling_planes_are_source_closed():
     assert ens["attributes"]["pitch_degrees"] == 12
     assert ens["attributes"]["source_closed_plane"] is True
 
-    assert wir["expected_quantity"] == pytest.approx(4.786394, abs=1e-6)
-    assert wir["attributes"]["plan_projection_area_m2"] == pytest.approx(4.6818)
+    assert wir["expected_quantity"] == pytest.approx(3.014269, abs=1e-6)  # owner ruling 2026-12-12: WIR is 1820 wide
+    assert wir["attributes"]["plan_projection_area_m2"] == pytest.approx(2.9484)
     assert wir["attributes"]["pitch_degrees"] == 12
     assert wir["attributes"]["source_closed_plane"] is True
 
@@ -1015,8 +1015,8 @@ def test_lot16_ensuite_and_wir_raked_ceiling_planes_are_source_closed():
         "lot16:surface:ceiling:ensuite_raked_12deg",
         "lot16:surface:ceiling:wir_raked_12deg",
     ]
-    assert check["plan_projection_sum_m2"] == pytest.approx(10.1728)
-    assert check["raked_surface_sum_m2"] == pytest.approx(10.400066, abs=1e-6)
+    assert check["plan_projection_sum_m2"] == pytest.approx(8.4394)
+    assert check["raked_surface_sum_m2"] == pytest.approx(8.627941, abs=1e-6)
     assert check["pitch_degrees"] == 12
     assert check["source_closed"] is True
 
@@ -1065,9 +1065,9 @@ def test_lot16_ensuite_and_wir_floor_surfaces_are_source_closed():
     assert ens["attributes"]["width_m"] == pytest.approx(2.89)
     assert ens["attributes"]["length_m"] == pytest.approx(1.9)
 
-    assert wir["expected_quantity"] == pytest.approx(4.6818)
+    assert wir["expected_quantity"] == pytest.approx(2.9484)
     assert wir["attributes"]["finish"] == "vinyl"
-    assert wir["attributes"]["width_m"] == pytest.approx(2.89)
+    assert wir["attributes"]["width_m"] == pytest.approx(1.82)
     assert wir["attributes"]["length_m"] == pytest.approx(1.62)
 
     check = next(
@@ -1075,7 +1075,7 @@ def test_lot16_ensuite_and_wir_floor_surfaces_are_source_closed():
         for row in draft["closure_checks"]
         if row["check_id"] == "lot16:closure:ensuite_wir_floor_surfaces"
     )
-    assert check["component_sum_m2"] == pytest.approx(10.1728)
+    assert check["component_sum_m2"] == pytest.approx(8.4394)
     assert check["source_closed"] is True
     assert "do not double-count" in check["overlap_note"]
 

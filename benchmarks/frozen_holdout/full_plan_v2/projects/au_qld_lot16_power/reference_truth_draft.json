@@ -1615,15 +1615,15 @@
       "object_family": "ceiling_plane",
       "physical_kind": "surface",
       "description": "WIR raked ceiling plane following 12 degree roof pitch",
-      "expected_quantity": 4.786394,
+      "expected_quantity": 3.014269,
       "unit": "m2",
-      "source_location": "architectural:p3:floor_plan:WIR_[RAKED_CEILING]:2890x1620_figured_dimensions; architectural:p7:Section_1:raked_ceiling_beneath_12deg_roof",
+      "source_location": "architectural:p3:floor_plan:WIR_[RAKED_CEILING]:1820x1620_figured_dimensions; architectural:p7:Section_1:raked_ceiling_beneath_12deg_roof",
       "attributes": {
-        "plan_width_m": 2.89,
+        "plan_width_m": 1.82,
         "plan_length_m": 1.62,
-        "plan_projection_area_m2": 4.6818,
+        "plan_projection_area_m2": 2.9484,
         "pitch_degrees": 12,
-        "calculation": "2.890m * 1.620m / cos(12deg)",
+        "calculation": "1.820m * 1.620m / cos(12deg)", "truth_basis": "owner ruling 2026-12-12: the WIR is the printed 1820 clear width (p3 inner chain 70 | 1820 | 70 | 1000 | 70); the 1000 is the ensuite shower",
         "ceiling_geometry": "raked",
         "source_closed_plane": true,
         "denominator_readiness": "source_closed_plane_candidate"
@@ -1651,13 +1651,13 @@
       "object_family": "floor",
       "physical_kind": "surface",
       "description": "WIR vinyl floor surface",
-      "expected_quantity": 4.6818,
+      "expected_quantity": 2.9484,
       "unit": "m2",
-      "source_location": "architectural:p3:floor_plan:WIR:VINYL:2890x1620_figured_dimensions",
+      "source_location": "architectural:p3:floor_plan:WIR:VINYL:1820x1620_figured_dimensions",
       "attributes": {
-        "width_m": 2.89,
+        "width_m": 1.82,
         "length_m": 1.62,
-        "calculation": "2.890m * 1.620m",
+        "calculation": "1.820m * 1.620m", "truth_basis": "owner ruling 2026-12-12: the WIR is the printed 1820 clear width (p3 inner chain 70 | 1820 | 70 | 1000 | 70); the 1000 is the ensuite shower",
         "finish": "vinyl",
         "quantity_basis": "figured finished room dimensions",
         "closure_group": "lot16_declared_floor_area"
@@ -2216,8 +2216,8 @@
         "lot16:surface:ceiling:ensuite_raked_12deg",
         "lot16:surface:ceiling:wir_raked_12deg"
       ],
-      "plan_projection_sum_m2": 10.1728,
-      "raked_surface_sum_m2": 10.400066,
+      "plan_projection_sum_m2": 8.4394,
+      "raked_surface_sum_m2": 8.627941,
       "pitch_degrees": 12,
       "source_location": "architectural:p3:floor_plan:ENS_WIR_[RAKED_CEILING]_figured_dimensions; architectural:p7:Section_1:12deg_raked_ceiling",
       "source_closed": true
@@ -2228,7 +2228,7 @@
         "lot16:surface:floor:ensuite",
         "lot16:surface:floor:wir"
       ],
-      "component_sum_m2": 10.1728,
+      "component_sum_m2": 8.4394,
       "source_location": "architectural:p3:floor_plan:ENS_WIR_figured_dimensions_and_finish_labels",
       "source_closed": true,
       "overlap_note": "These atomic floor surfaces are components within the residence composite control; do not double-count the aggregate."
