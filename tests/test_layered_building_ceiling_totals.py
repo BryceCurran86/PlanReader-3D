@@ -180,3 +180,37 @@ def test_the_all_roles_runner_forwards_the_switch_only_when_asked(tmp_path, monk
         module.produce_all_source_roles(project_id=module.PROJECTS[0], source_dir=tmp_path,
                                         output_dir=tmp_path / "not-created", layered_building_ceiling_totals=1)
     assert not (tmp_path / "not-created").exists()
+
+
+@pytest.mark.parametrize("enabled", (False, True))
+def test_the_benchmark_runner_forwards_the_switch_only_when_asked(tmp_path, monkeypatch, enabled):
+    from tools import gpt3_owner_all_source_role_handoff as handoff
+    from tools import run_frozen120_owner_benchmark as runner
+
+    seen = []
+    monkeypatch.setattr(handoff, "produce_all_source_roles", lambda **kwargs: (seen.append(kwargs), {"status": "COMPLETE"})[1])
+    runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20,
+                            **({"layered_building_ceiling_totals": True} if enabled else {}))
+    assert ("layered_building_ceiling_totals" in seen[0]) is enabled
+    assert seen[0].get("layered_building_ceiling_totals", False) is enabled
+    maps = tmp_path / "maps"
+    maps.mkdir()
+    context = runner._checkpoint_context("app", maps, (), False, enabled)
+    # a run without the switch keeps the context of checkpoints saved before the switch existed
+    assert (context == runner._checkpoint_context("app", maps, (), False)) is not enabled
+
+
+@pytest.mark.parametrize("mode", ("--check-only", "--saved-run-dir"))
+def test_the_benchmark_runner_switch_needs_fresh_extraction(mode, tmp_path):
+    from tools import run_frozen120_owner_benchmark as runner
+
+    args = [mode] if mode == "--check-only" else [mode, str(tmp_path)]
+    with pytest.raises(SystemExit) as exc:
+        runner.main(["--layered-building-ceiling-totals", *args])
+    assert exc.value.code == 2
+    with pytest.raises(ValueError, match="layered_building_ceiling_totals"):
+        runner.run_benchmark(source_dir=tmp_path, identity_map_dir=tmp_path, output_dir=tmp_path / "x", timeout_min=1,
+                             layered_building_ceiling_totals=1)
+    with pytest.raises(ValueError, match="fresh extraction"):
+        runner.run_benchmark(source_dir=tmp_path, identity_map_dir=tmp_path, output_dir=tmp_path / "x", timeout_min=1,
+                             saved_run_dir=tmp_path, layered_building_ceiling_totals=True)
