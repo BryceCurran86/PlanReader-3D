@@ -699,7 +699,8 @@ def test_sparse_outlined_cad_recovery_marks_dense_vector_for_title_band_ocr():
     # Stamp-like native words only (DocuSign-class), not a title block.
     _text(page, 20.0, 16.0, "DocuSign Envelope ID: ABC", size=8)
     _linework(page, 1200)
-    analysis = authority.analyse_page(page, 1)
+    # Stub engine so CI without Tesseract still builds a recovery plan.
+    analysis = authority.analyse_page(page, 1, ocr_engine=RasterOCR([]))
     plan = analysis.recovery
     assert plan is not None
     assert plan.sparse is True
