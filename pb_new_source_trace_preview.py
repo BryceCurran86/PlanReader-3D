@@ -75,7 +75,7 @@ from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxe
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
 _CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
-CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.2.0"
+CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.3.0"
 
 
 def canonical_trace_content_receipts(model: Mapping[str, object]) -> dict[str, str]:
@@ -120,6 +120,7 @@ def _canonical_source_trace_model(
     *,
     source_sha256: str,
     page_index: int,
+    native_frame: Mapping[str, object],
     outer_wall: SourceNativeOuterWallAttempt,
     result,
     recorder: BarrierRecorder,
@@ -269,6 +270,7 @@ def _canonical_source_trace_model(
         "source_sha256": source_sha256,
         "page_index": page_index,
         "producer": producer,
+        "native_page_frame": dict(native_frame),
         "exterior": exterior_payload,
         "wall_ids": [row["trace_wall_id"] for row in (*wall_strips, *wall_fills)],
         "opening_ids": [row["trace_opening_id"] for row in openings],
@@ -282,6 +284,7 @@ def _canonical_source_trace_model(
         "source_sha256": source_sha256,
         "page_index": page_index,
         "producer": producer,
+        "native_page_frame": dict(native_frame),
         "stage_order": [
             "authenticated_nonstructural_exclusion",
             "external_footprint",
@@ -1341,6 +1344,7 @@ def source_native_trace_preview(
             "canonical_source_trace_model": _canonical_source_trace_model(
                 source_sha256=sha,
                 page_index=page_index,
+                native_frame=asdict(frame),
                 outer_wall=outer_wall,
                 result=result,
                 recorder=recorder,
