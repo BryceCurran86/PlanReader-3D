@@ -204,3 +204,74 @@ def test_opening_local_supplemental_scope_result_signature_and_execution():
     sig = inspect.signature(_build_opening_local_supplemental_scope_result)
     assert "filter_typed_negative_non_wall_ink_shadow" in sig.parameters
     assert sig.parameters["filter_typed_negative_non_wall_ink_shadow"].default is False
+
+
+def test_production_green_ink_guard_factory_enables_typed_negative_wall_ink_filter():
+    """Live composition uses the green-ink guard factory; glyph ink must filter first."""
+    import inspect
+    from unittest.mock import patch
+
+    source = object()
+    captured: dict = {}
+
+    def _capture(*args, **kwargs):
+        captured.update(kwargs)
+        raise RuntimeError("stop_after_capture")
+
+    with patch.object(
+        PhysicalWallCandidateProducer,
+        "_from_source_visibility_producer",
+        side_effect=_capture,
+    ):
+        try:
+            PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow(
+                source, guard="owner_green_ink", page_ids=["1"],
+            )
+        except RuntimeError as exc:
+            assert str(exc) == "stop_after_capture"
+    assert captured.get("filter_typed_negative_non_wall_ink_shadow") is True
+    assert captured.get("typed_negative_ink_promotion_guard") == "owner_green_ink"
+    sig = inspect.signature(
+        PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow
+    )
+    assert "guard" in sig.parameters
+
+
+def test_dense_glyph_run_does_not_remove_short_structural_return():
+    """CU-Q06: short orthogonal returns survive typed-negative + motif filtering."""
+    walls = _building()
+    # Legitimate short return (unique length/placement; not a repeated motif).
+    short_return = _seg("return.a", 100.0, 150.0, 118.0, 150.0, path="return")
+    glyphs = []
+    for i in range(40):
+        glyphs.extend(_letter(f"G{i}", 420.0 + 6.0 * (i % 10), 40.0 + 8.0 * (i // 10)))
+    all_segs = walls + [short_return] + glyphs
+    retained = _filter_repeated_non_physical_drafting_primitives(
+        all_segs,
+        page_width=842.0,
+        page_height=595.0,
+        filter_typed_negative_non_wall_ink_shadow=True,
+    )
+    retained_ids = {s["id"] for s in retained}
+    assert "return.a" in retained_ids
+    assert all(w["id"] in retained_ids for w in walls)
+    assert not any(g["id"] in retained_ids for g in glyphs)
+    assert len(retained) < len(all_segs)
+    assert filtered_wall_topology_source_segment_count(
+        all_segs, page_width=842.0, page_height=595.0,
+        filter_typed_negative_non_wall_ink_shadow=True,
+    ) == len(retained)
+
+
+def test_live_preflight_census_matches_producer_policy():
+    from pb_physical_wall_candidate_authority import live_wall_topology_preflight_segment_count
+    walls = _building()
+    glyphs = [g for i in range(40) for g in _letter(f"L{i}", 420.0 + 6.0 * (i % 10), 40.0 + 8.0 * (i // 10))]
+    segments = walls + glyphs
+    kwargs = dict(page_width=842.0, page_height=595.0)
+    expected = _filter_repeated_non_physical_drafting_primitives(
+        segments, **kwargs, filter_typed_negative_non_wall_ink_shadow=True,
+    )
+    assert live_wall_topology_preflight_segment_count(segments, **kwargs) == len(expected)
+    assert all(w["id"] in {s["id"] for s in expected} for w in walls)
+    assert len(expected) < len(segments)
