@@ -1768,7 +1768,8 @@ def _try_physical_net_wall_rows(
                 )
 
                 page_scope = source_floor_plan_topology_scope(
-                    group["path"], claim_pages
+                    group["path"], claim_pages,
+                    allow_corroborated_ocr_titles=True,
                 )
             except Exception:
                 page_scope = None
