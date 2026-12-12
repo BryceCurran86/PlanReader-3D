@@ -2019,6 +2019,82 @@ def test_native_fitz_words_carry_page_index_and_extractor_live_field(tmp_path):
     assert live["commercial_publishable"] is False
 
 
+def test_max02_max03_handoff_packets_never_firm_or_mutate_canonical():
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    internals = (
+        (10.0, 60.0, 110.0, 60.0),
+        (10.0, 62.0, 110.0, 62.0),
+        (60.0, 10.0, 60.0, 110.0),
+        (62.0, 10.0, 62.0, 110.0),
+    )
+    furniture = (
+        (30.0, 30.0, 40.0, 30.0),
+        (30.0, 32.0, 40.0, 32.0),
+        (30.0, 34.0, 40.0, 34.0),
+    )
+    receipt = compile_cursor_raster_recognition(
+        (),
+        source_sha256="c" * 64,
+        page_index=0,
+        native_vector_segments=outer + internals + furniture,
+        native_vector_openings=(
+            {
+                "trace_opening_id": "d1",
+                "kind": "hinged",
+                "bounds_pdf_pts": (55.0, 8.0, 70.0, 12.0),
+            },
+            {
+                "trace_opening_id": "w1",
+                "kind": "window",
+                "bounds_pdf_pts": (40.0, 108.0, 70.0, 112.0),
+            },
+        ),
+    )
+    handoff = receipt["max_canonical_handoff"]
+    max02 = handoff["max02_internal_wall_evidence"]
+    max03 = handoff["max03_opening_host_evidence"]
+    assert max02["lane"] == "MAX02"
+    assert max03["lane"] == "MAX03"
+    assert max02["wall_authority"] is False
+    assert max02["physical_wall_authenticated"] is False
+    assert max02["measurement_authorized"] is False
+    assert max02["commercial_publishable"] is False
+    assert max02["mutates_canonical_walls_openings_rooms"] is False
+    assert max03["host_authenticated"] is False
+    assert max03["frame_authenticated"] is False
+    assert max03["kind_authorized"] is False
+    assert max03["measurement_authorized"] is False
+    assert max03["commercial_publishable"] is False
+    assert "CU32" in max02["statuses"]
+    assert "CU51" in max03["statuses"]
+    assert receipt["measurement_authorized"] is False
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": {
+                "source_sha256": "c" * 64,
+                "page_index": 0,
+                "trace_model_id": "tm-max",
+                "walls": [],
+                "openings": [],
+                "rooms": [],
+            },
+            "trace_model_id": "tm-max",
+            "source_sha256": "c" * 64,
+            "page_index": 0,
+            "summary": {},
+        })(),
+        receipt,
+    )
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert sidecar["max02_internal_wall_evidence"]["wall_authority"] is False
+    assert sidecar["max03_opening_host_evidence"]["host_authenticated"] is False
+
+
 def test_raw_fitz_word_tuples_recover_plan_finish_marks_not_legend_only():
     """Untagged PyMuPDF word tuples must keep plan FT marks after legend drop."""
     words = (

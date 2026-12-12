@@ -36993,6 +36993,121 @@ def _gaps_sharing_pier(
     return tuple(sorted(set(shared)))
 
 
+def _task_status(tasks: Mapping[str, RasterTaskReceipt], task_id: str) -> str:
+    rec = tasks.get(task_id)
+    if rec is None:
+        return "ABSTAINED"
+    return str(getattr(rec, "status", "") or "ABSTAINED")
+
+
+def _max02_internal_wall_evidence(
+    tasks: Mapping[str, RasterTaskReceipt],
+) -> dict[str, Any]:
+    """MAX02 candidate packet: fixture exclusion + internal wall recovery.
+
+    Never physical/metric/commercial authority. Competing rings stay retained.
+    """
+    def _rows(tid: str) -> list[list[float]]:
+        rec = tasks.get(tid)
+        if rec is None:
+            return []
+        return [list(g) for g in rec.geometries_pdf_pts]
+
+    statuses = {
+        tid: _task_status(tasks, tid)
+        for tid in (
+            "CU32", "CU33", "CU34", "CU35",
+            "CU41", "CU42", "CU43", "CU44", "CU45", "CU46", "CU47", "CU48",
+            "CU49", "CU50",
+        )
+    }
+    candidate_ids = tuple(
+        tid for tid, status in statuses.items() if status == "CANDIDATE"
+    )
+    return {
+        "lane": "MAX02",
+        "statuses": statuses,
+        "candidate_task_ids": list(candidate_ids),
+        "internal_wall_segments_pdf_pts": _rows("CU32"),
+        "junctions_pdf_pts": _rows("CU33"),
+        "short_segments_pdf_pts": _rows("CU34"),
+        "pier_vs_furniture_pdf_pts": _rows("CU35"),
+        "furniture_excluded_pdf_pts": _rows("CU41"),
+        "fixture_excluded_pdf_pts": _rows("CU42"),
+        "cabinetry_excluded_pdf_pts": _rows("CU43"),
+        "dimension_strokes_pdf_pts": _rows("CU44"),
+        "annotation_markers_pdf_pts": _rows("CU45"),
+        "repeated_nonstructural_pdf_pts": _rows("CU48"),
+        "retained_structural_pdf_pts": _rows("CU50"),
+        "fixture_symbol_dimension_hatch_excluded": bool(
+            statuses.get("CU41") == "CANDIDATE"
+            or statuses.get("CU42") == "CANDIDATE"
+            or statuses.get("CU44") == "CANDIDATE"
+            or statuses.get("CU45") == "CANDIDATE"
+            or statuses.get("CU48") == "CANDIDATE"
+        ),
+        "short_stepped_internal_bands_recovered": statuses.get("CU34") == "CANDIDATE",
+        "wall_authority": False,
+        "physical_wall_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mutates_canonical_walls_openings_rooms": False,
+    }
+
+
+def _max03_opening_host_evidence(
+    tasks: Mapping[str, RasterTaskReceipt],
+) -> dict[str, Any]:
+    """MAX03 candidate packet: opening census and unique-host binds.
+
+    Ambiguous hosts stay abstained. Never physical host/frame authority.
+    """
+    def _rows(tid: str) -> list[list[float]]:
+        rec = tasks.get(tid)
+        if rec is None:
+            return []
+        return [list(g) for g in rec.geometries_pdf_pts]
+
+    statuses = {
+        tid: _task_status(tasks, tid)
+        for tid in (
+            "CU51", "CU52", "CU53", "CU54", "CU55", "CU56", "CU57", "CU58",
+            "CU59", "CU60",
+        )
+    }
+    candidate_ids = tuple(
+        tid for tid, status in statuses.items() if status == "CANDIDATE"
+    )
+    unique_host_count = int(
+        getattr(tasks.get("CU51"), "observation_count", 0) or 0
+    )
+    ambiguous_hosts = int(
+        getattr(tasks.get("CU51"), "competing_candidate_count", 0) or 0
+    )
+    return {
+        "lane": "MAX03",
+        "statuses": statuses,
+        "candidate_task_ids": list(candidate_ids),
+        "unique_door_host_count": unique_host_count,
+        "ambiguous_door_host_count": ambiguous_hosts,
+        "window_openings_recovered": statuses.get("CU52") == "CANDIDATE",
+        "swing_path_dimensions_pdf_pts": _rows("CU53"),
+        "shared_pier_adjacent_openings_pdf_pts": _rows("CU26") or _rows("CU59"),
+        "kind_tokens_retained_separately": statuses.get("CU55") == "CANDIDATE",
+        "robe_sliders_independent": statuses.get("CU56") == "CANDIDATE",
+        "opening_identities_connected": statuses.get("CU60") == "CANDIDATE",
+        "unresolved_hosts_exposed": (
+            statuses.get("CU51") == "ABSTAINED" or ambiguous_hosts > 0
+        ),
+        "kind_authorized": False,
+        "host_authenticated": False,
+        "frame_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mutates_canonical_walls_openings_rooms": False,
+    }
+
+
 def _max_canonical_handoff(
     tasks: Mapping[str, RasterTaskReceipt],
     *,
@@ -37029,24 +37144,30 @@ def _max_canonical_handoff(
     }
     structural_evidence = {
         "wall_band_faces_pdf_pts": _kind_rows("CU02"),
-        "internal_wall_segments_pdf_pts": _kind_rows("CU11"),
-        "angled_boundaries_pdf_pts": _kind_rows("CU17"),
-        "interrupted_faces_pdf_pts": _kind_rows("CU05"),
+        "internal_wall_segments_pdf_pts": (
+            _kind_rows("CU11") or _kind_rows("CU32")
+        ),
+        "angled_boundaries_pdf_pts": _kind_rows("CU17") or _kind_rows("CU39"),
+        "interrupted_faces_pdf_pts": _kind_rows("CU05") or _kind_rows("CU37"),
         "coverage_discontinuities_pdf_pts": _kind_rows("CU19"),
-        "t_junctions_pdf_pts": _kind_rows("CU12"),
-        "corners_pdf_pts": _kind_rows("CU13"),
+        "t_junctions_pdf_pts": _kind_rows("CU12") or _kind_rows("CU33"),
+        "corners_pdf_pts": _kind_rows("CU13") or _kind_rows("CU33"),
         "competing_perimeter_clusters": int(
-            getattr(tasks.get("CU18"), "competing_candidate_count", 0) or 0
+            getattr(tasks.get("CU18"), "competing_candidate_count", 0)
+            or getattr(tasks.get("CU31"), "competing_candidate_count", 0)
+            or 0
         ),
         "artefact_thin_run_count": int(
             getattr(tasks.get("CU06"), "observation_count", 0) or 0
         ),
-        "short_returns_pdf_pts": _kind_rows("CU04"),
-        "isolated_piers_pdf_pts": _kind_rows("CU16"),
+        "short_returns_pdf_pts": _kind_rows("CU04") or _kind_rows("CU34"),
+        "isolated_piers_pdf_pts": _kind_rows("CU16") or _kind_rows("CU35"),
         "wall_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
+    max02_internal_wall_evidence = _max02_internal_wall_evidence(tasks)
+    max03_opening_host_evidence = _max03_opening_host_evidence(tasks)
     thickness_evidence = {
         "wall_vs_annotation_reason": getattr(tasks.get("CU03"), "reason", ""),
         "double_line_vs_drafting_reason": getattr(tasks.get("CU15"), "reason", ""),
@@ -37102,6 +37223,8 @@ def _max_canonical_handoff(
         "structural_evidence": structural_evidence,
         "thickness_evidence": thickness_evidence,
         "coverage_evidence": coverage_evidence,
+        "max02_internal_wall_evidence": max02_internal_wall_evidence,
+        "max03_opening_host_evidence": max03_opening_host_evidence,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "producer": CURSOR_RASTER_PRODUCER,
@@ -37607,6 +37730,23 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "wall_authority": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
+        },
+        "max02_internal_wall_evidence": handoff.get("max02_internal_wall_evidence") or {
+            "lane": "MAX02",
+            "wall_authority": False,
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+            "mutates_canonical_walls_openings_rooms": False,
+        },
+        "max03_opening_host_evidence": handoff.get("max03_opening_host_evidence") or {
+            "lane": "MAX03",
+            "kind_authorized": False,
+            "host_authenticated": False,
+            "frame_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+            "mutates_canonical_walls_openings_rooms": False,
         },
         "thickness_evidence": handoff.get("thickness_evidence") or {
             "thickness_step_resolved_by_nearest": False,
