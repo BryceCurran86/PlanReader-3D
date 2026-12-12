@@ -2,6 +2,10 @@
 
 Producer: `pb_dimension_referenced_room_stage.run_stage`, called from `pb_new_source_trace_preview.source_native_trace_preview(..., dimension_reference_stage=True)` after `wall_room_topology_ready`. Summary key: `dimension_reference_stage`. Schema: `dimension_referenced_room_stage.v1`.
 
+## Page scope (owner, 12 Dec)
+
+The stage runs on floor-plan pages only. `stage_for_page` asks the existing `pb_source_floor_plan_page_scope` (or takes the caller's `floor_plan_page: bool`). Every other page is skipped without reading its dimensions: site, elevation, roof, slab, ceiling and finishes sheets, plus pages whose role is unproven. A skipped page returns `status: ABSTAINED` with `reason_codes: ["not_a_floor_plan_page"]`. `page_role` records the decision.
+
 ## Authority
 
 Every block is diagnostic. The top level always carries:

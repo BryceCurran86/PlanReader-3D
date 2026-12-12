@@ -467,3 +467,44 @@ def test_wide_open_plan_connection_is_not_a_missing_segment():
 
 def test_gap_already_closed_by_a_doorway_is_not_reported():
     assert _partitioned(900.0, split_ring=True).boundary_gaps == []
+
+
+# ------------------------------------------------------------------------------- floor-plan pages only (owner)
+def _titled_page(doc, title):
+    """A sheet with a drawing-title block, the layout the existing page-role scope reads."""
+    from tests.test_source_floor_plan_page_scope import _page
+
+    _page(doc, title=title)
+    return doc[-1]
+
+
+@pytest.mark.parametrize("title", ["ELEVATIONS", "SITE PLAN", "ROOF PLAN"])
+def test_stage_does_not_read_dimensions_off_a_floor_plan(title, monkeypatch):
+    import pb_figured_dimension_evidence
+
+    called = []
+    monkeypatch.setattr(pb_figured_dimension_evidence, "extract_dimension_evidence_bundle",
+                        lambda *a, **k: called.append(1))
+    with fitz.open() as doc:
+        page = _titled_page(doc, title)
+        result = stage.stage_for_page(page, page_index=0, strips={}, rings=[])
+    assert called == []
+    assert result.status == "ABSTAINED" and result.reason_codes == [stage.REASON_NOT_FLOOR_PLAN]
+    assert result.to_dict()["page_role"]["classification"] != "floor_plan"
+
+
+def test_stage_runs_on_a_floor_plan_page():
+    with fitz.open() as doc:
+        page = _titled_page(doc, "FLOOR PLAN")
+        result = stage.stage_for_page(page, page_index=0, strips={}, rings=[])
+    assert result.to_dict()["page_role"]["classification"] == "floor_plan"
+    assert stage.REASON_NOT_FLOOR_PLAN not in result.reason_codes
+
+
+def test_caller_page_role_overrides_and_is_typed():
+    with fitz.open() as doc:
+        page = _titled_page(doc, "FLOOR PLAN")
+        assert stage.stage_for_page(page, page_index=0, strips={}, rings=[],
+                                    floor_plan_page=False).reason_codes == [stage.REASON_NOT_FLOOR_PLAN]
+        with pytest.raises(TypeError):
+            stage.stage_for_page(page, page_index=0, strips={}, rings=[], floor_plan_page="yes")

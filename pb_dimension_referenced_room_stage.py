@@ -186,6 +186,7 @@ class DimensionReferenceStageResult:
     exterior_role_witness: dict = field(default_factory=dict)
     shared_walls: list = field(default_factory=list)
     boundary_gaps: list = field(default_factory=list)
+    page_role: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -195,7 +196,7 @@ class DimensionReferenceStageResult:
             "perimeter_registration": self.perimeter_registration,
             "wall_thickness_evidence": self.wall_thickness_evidence, "rings": self.rings,
             "named_dimensions": self.named_dimensions, "exterior_role_witness": self.exterior_role_witness,
-            "shared_walls": self.shared_walls, "boundary_gaps": self.boundary_gaps,
+            "shared_walls": self.shared_walls, "boundary_gaps": self.boundary_gaps, "page_role": self.page_role,
             "diagnostic_only": True, "takeoff_eligible": False, "commercial_projection_allowed": False,
             "physical_room_identity_issued": False, "tracer_geometry_changed": False,
         }
@@ -837,16 +838,53 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
         boundary_gaps=boundary_gap_candidates(lines, strips, rings, mm_per_pt, names_by_ring))
 
 
+REASON_NOT_FLOOR_PLAN = "not_a_floor_plan_page"
+
+
+def floor_plan_page_decision(page: Any, page_index: int) -> tuple[bool, str, str]:
+    """(is_floor_plan, classification, reason) from the existing source floor-plan page scope.
+
+    Only a page the scope classifies as a floor plan runs the stage; a page proven to be another drawing (site,
+    elevation, roof, slab, ceiling, finishes) and a page whose role is unproven do not.
+    """
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, classify_source_floor_plan_pages
+
+    try:
+        scope = classify_source_floor_plan_pages(page.parent, [int(page_index)])
+        (decision,) = scope.decisions
+    except Exception as exc:  # unreadable role evidence never runs the stage
+        return False, "unproven", f"page_role_unreadable:{type(exc).__name__}"
+    return decision.classification == FLOOR_PLAN, str(decision.classification), str(decision.reason_code)
+
+
 def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence], rings: Sequence[Any],
                    outer_polygon: Sequence = (), words: Sequence[Sequence[Any]] = (),
-                   source_sha256: str = "") -> DimensionReferenceStageResult:
-    """Read the page's figured dimensions with the existing extractor, then run the stage."""
+                   source_sha256: str = "", floor_plan_page: Optional[bool] = None) -> DimensionReferenceStageResult:
+    """Read the page's figured dimensions with the existing extractor, then run the stage: floor-plan pages only.
+
+    ``floor_plan_page`` lets a caller that already holds the page-role decision pass it; otherwise the existing
+    source floor-plan page scope decides. Any other page returns ABSTAINED without reading its dimensions.
+    """
     from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
 
+    if floor_plan_page is None:
+        is_plan, classification, reason = floor_plan_page_decision(page, page_index)
+    else:
+        if type(floor_plan_page) is not bool:
+            raise TypeError("floor_plan_page must be a bool or None")
+        is_plan, classification, reason = floor_plan_page, ("floor_plan" if floor_plan_page else
+                                                             "not_floor_plan"), "caller_page_role"
+    page_role = {"classification": classification, "reason_code": reason}
+    if not is_plan:
+        result = DimensionReferenceStageResult("ABSTAINED", [REASON_NOT_FLOOR_PLAN], {})
+        result.page_role = page_role
+        return result
     bundle = extract_dimension_evidence_bundle(page, page_num=page_index + 1)
-    return run_stage(observations=bundle.observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
-                     strips=strips, rings=rings, outer_polygon=outer_polygon, words=words,
-                     source_sha256=source_sha256, page_index=page_index)
+    result = run_stage(observations=bundle.observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
+                       strips=strips, rings=rings, outer_polygon=outer_polygon, words=words,
+                       source_sha256=source_sha256, page_index=page_index)
+    result.page_role = page_role
+    return result
 
 
 def draw_stage(canvas: Any, result: DimensionReferenceStageResult, *, extent: float = 4000.0) -> None:
