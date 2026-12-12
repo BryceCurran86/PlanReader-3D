@@ -423,6 +423,13 @@ def test_registered_directed_perimeter_requires_target_geometry_and_finish(monke
     assert not result["measurement_authorized"]
     assert run(drawings,tuple(w for w in words if w[4]!="FT3")) is None
     assert run([],words) is None
+    # Repeated room label in an exterior note must not suppress the one
+    # wholly contained physical label; two in the parent remain ambiguous.
+    assert run(drawings, (*words, (200,210,215,215,"PREP",4,0,0)))["independently_present_labels"] == ("PREP","WASH")
+    assert run(drawings, (*words, (130,220,140,225,"PREP",4,0,0))) is None
+    assert run(drawings, (*words, (145,220,155,225,"PREP",4,0,0))) is None
+    assert run(drawings, (*words, (130,220,140,225,"SALES",4,0,0))) is None
+    assert run(drawings, (*words, (145,220,155,225,"SALES",4,0,0))) is None
 
 
 def test_registered_face_reconstruction_rejects_ambiguous_or_missing_faces():
