@@ -1,0 +1,205 @@
+"""Rooms sized by printed dimension chains and bounded by drawn walls (pb_source_chain_bounded_room_shadow).
+
+Synthetic sheets at 1:100: a 2890 x 1900 room with 70 mm walls, printed chains above and to the left, and a room tag."""
+from decimal import Decimal
+
+import fitz
+import pytest
+
+import pb_source_chain_bounded_room_shadow as C
+from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+
+PT = 72.0 / 25.4 / 100.0          # pt per mm at 1:100
+W, D, T = 2890.0, 1900.0, 70.0
+
+
+def sheet(*, shift=(120.0, 120.0), open_side=None, label_on_open=None, divider=False, scale_text="SCALE 1 : 100",
+          tag="[FLAT CEILING]", second_width=None, reverse=False, bottom_gap=None):
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=500)
+    ox, oy = shift
+
+    def at(x, y):
+        return ox + x * PT, oy + y * PT
+
+    walls = {"T": (0, 0, W + 2 * T, T), "B": (0, D + T, W + 2 * T, D + 2 * T),
+             "L": (0, 0, T, D + 2 * T), "R": (W + T, 0, W + 2 * T, D + 2 * T)}
+    if bottom_gap:                     # a run of the bottom wall left out (a shower annex, or a door if labelled)
+        g0, g1 = bottom_gap
+        x0, y0, x1, y1 = walls.pop("B")
+        page.draw_rect(fitz.Rect(*at(x0, y0), *at(g0, y1)), color=None, fill=(0, 0, 0))
+        page.draw_rect(fitz.Rect(*at(g1, y0), *at(x1, y1)), color=None, fill=(0, 0, 0))
+    for side, (x0, y0, x1, y1) in walls.items():
+        if side != open_side:
+            page.draw_rect(fitz.Rect(*at(x0, y0), *at(x1, y1)), color=None, fill=(0, 0, 0))
+    if divider:
+        page.draw_rect(fitz.Rect(*at(T + 1400, T), *at(T + 1470, T + D)), color=None, fill=(0, 0, 0))
+    # horizontal chain above: 70 | 2890 | 70 (each figure centred on its segment)
+    pos = 0.0
+    figures = [(T, "70"), (W, f"{W:.0f}"), (T, "70")]
+    texts = []
+    for value, text in figures:
+        cx = pos + value / 2
+        texts.append((text, at(cx, -700), 0))
+        pos += value
+    if second_width:
+        pos = 0.0
+        for value, text in [(T, "70"), (second_width, f"{second_width:.0f}"), (T, "70")]:
+            texts.append((text, at(pos + value / 2, -1100), 0))
+            pos += value
+    pos = 0.0
+    for value, text in [(T, "70"), (D, f"{D:.0f}"), (T, "70")]:
+        texts.append((text, at(-700, pos + value / 2), 90))
+        pos += value
+    texts.append((tag, at(T + W / 2, T + D / 2), 0))
+    if label_on_open and bottom_gap:
+        texts.append((label_on_open, at(sum(bottom_gap) / 2, D - 300), 0))
+    elif label_on_open:
+        x, y = {"R": (W + 1.5 * T, T + D / 2), "B": (T + W / 2, D + 1.5 * T)}[open_side]
+        texts.append((label_on_open, at(x, y), 0))
+    texts.append((scale_text, (450, 480), 0))
+    for text, (x, y), rot in (reversed(texts) if reverse else texts):
+        size = 6
+        length = fitz.get_text_length(text, fontsize=size)
+        if rot == 90:
+            page.insert_text((x + size / 3, y + length / 2), text, fontsize=size, rotate=90)
+        else:
+            page.insert_text((x - length / 2, y + size / 3), text, fontsize=size)
+    return doc.tobytes()
+
+
+def rooms(pdf):
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        return C.resolve_chain_bounded_rooms(doc[0])
+
+
+def facts(pdf):
+    return [(r.status, r.reason, r.width_mm, r.depth_mm, r.area_m2) for r in rooms(pdf)]
+
+
+def test_a_walled_room_takes_its_two_printed_clear_sizes():
+    assert facts(sheet()) == [(C.STATUS_RESOLVED, "printed_chain_rectangle_bounded_by_walls", W, D, Decimal("5.4910"))]
+
+
+def test_an_open_corridor_end_without_an_opening_label_abstains():
+    assert facts(sheet(open_side="R"))[0][:2] == (C.STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls")
+
+
+def test_a_doorway_is_an_open_side_with_its_printed_opening_label():
+    assert facts(sheet(open_side="R", label_on_open="870"))[0][0] == C.STATUS_RESOLVED
+    assert facts(sheet(open_side="R", label_on_open="NOTE"))[0][0] == C.STATUS_ABSTAINED
+
+
+def test_a_wall_across_the_inside_means_it_is_not_one_room():
+    assert facts(sheet(divider=True))[0][:2] == (C.STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls")
+
+
+def test_no_scale_or_a_scale_the_chains_do_not_agree_with_abstains():
+    assert facts(sheet(scale_text="NOT TO SCALE"))[0][:2] == (C.STATUS_ABSTAINED, "no_single_scale_makes_the_chains")
+    assert facts(sheet(scale_text="SCALE 1 : 50"))[0][:2] == (C.STATUS_ABSTAINED, "no_single_scale_makes_the_chains")
+
+
+def test_a_title_scale_beside_an_unrelated_ratio_still_finds_the_chain_scale():
+    # a "1:80 FALL" note is a ratio on the page, not the drawing's scale; only 1:100 makes the chains
+    assert facts(sheet(scale_text="FALL 1:80 SCALE 1:100"))[0][0] == C.STATUS_RESOLVED
+
+
+def test_two_printed_widths_that_both_fit_abstain_with_both_kept():
+    got = rooms(sheet(second_width=2850.0))[0]                 # 40 mm apart: the drawing cannot tell them apart
+    assert (got.status, got.reason) == (C.STATUS_ABSTAINED, "several_chain_rectangles_fit")
+    assert got.alternatives == ((2850.0, 1900.0), (2890.0, 1900.0))
+    # a printed width whose far side has no wall behind it is not the room
+    assert facts(sheet(second_width=1500.0))[0][2:4] == (W, D)
+
+
+def test_moving_the_drawing_or_reordering_its_text_keeps_the_same_room():
+    here = facts(sheet())
+    assert facts(sheet(shift=(200.0, 160.0))) == here
+    assert facts(sheet(reverse=True)) == here
+
+
+def test_no_tag_means_no_room_and_the_reader_does_not_change_its_inputs():
+    pdf = sheet(tag="BEDROOM")
+    assert rooms(pdf) == ()
+    with fitz.open(stream=sheet(), filetype="pdf") as doc:
+        words = doc[0].get_text("words")
+        before = list(words)
+        C.resolve_chain_bounded_rooms(doc[0], words=words)
+        assert words == before
+
+
+def test_a_two_line_tag_is_one_tag():
+    lines = [(0, 10, 20, 15, "[RAKED", 1, 0, 0), (1, 16, 21, 21, "CEILING]", 2, 0, 0)]
+    assert [t for t, _b in C.room_tags(lines)] == ["[RAKED CEILING]"]
+    far = [(0, 10, 20, 15, "[RAKED", 1, 0, 0), (100, 16, 121, 21, "CEILING]", 2, 0, 0)]
+    assert C.room_tags(far) == []
+
+
+def test_the_raked_pitch_is_the_one_printed_over_the_raked_ceiling_note():
+    words = lambda *ws: [(x0, y0, x1, y0 + 8, t, b, 0, i) for b, (x0, y0, x1, t) in enumerate(ws) for i in (0,)]
+    note = [(461, 138, 487, "Raked", 9, 0, 0), (489, 138, 515, "ceiling", 9, 0, 1), (517, 138, 535, "over", 9, 0, 2)]
+    note = [(x0, y0, x1, y0 + 10, t, b, l, i) for x0, y0, x1, t, b, l, i in note]
+    over = (515, 88, 544, 104, "12.00°", 11, 0, 0)
+    aside = (698, 107, 721, 120, "5.00°", 12, 0, 0)
+    assert C.raked_pitch_degrees([[*note, over, aside]]) == 12.0
+    assert C.raked_pitch_degrees([[*note, aside]]) is None                       # no pitch over the note
+    both = (470, 80, 500, 96, "5.00°", 13, 0, 0)
+    assert C.raked_pitch_degrees([[*note, over, both]]) is None                  # two pitches over it: abstain
+    assert C.raked_pitch_degrees([[*note, over], [*note, (515, 88, 544, 104, "15.00°", 1, 0, 0)]]) is None
+    assert words  # helper kept for readability
+
+
+def test_ceiling_rows_carry_the_printed_area_the_pitch_and_the_owner_allowance():
+    pdf = sheet()
+    got = publish_chain_room_ceilings(pdf, project_id="p", workspace_id=1)
+    assert got.status == "published" and len(got.quantities) == 1 and len(got.customer_rows) == 1
+    q = got.quantities[0]
+    perimeter = 2 * (W + D) / 1000.0
+    assert q.family == "ceiling_lining" and q.authority == "figured_dimension"
+    assert q.value == pytest.approx(5.491 + perimeter * 0.04, abs=1e-3)
+    assert q.metadata["measured_area_m2"] == pytest.approx(5.491) and q.metadata["ceiling_profile"] == "flat"
+    assert got.customer_rows[0]["quantity_status"] == "To review"
+    # a raked tag with no section pitch is listed, not filled in
+    raked = publish_chain_room_ceilings(sheet(tag="[RAKED CEILING]"), project_id="p", workspace_id=1)
+    assert raked.status == "abstained" and raked.not_published[0]["reason"].startswith("no single roof pitch")
+    # replay gives the same ids
+    again = publish_chain_room_ceilings(pdf, project_id="p", workspace_id=1)
+    assert [x.quantity_id for x in again.quantities] == [q.quantity_id]
+
+
+def test_raked_area_is_the_plan_area_over_the_cosine_of_the_pitch():
+    assert C.raked_area_m2(Decimal("5.4910"), 12.0) == Decimal("5.614")
+    assert C.raked_area_m2(Decimal("5.4910"), 0.0) == Decimal("5.491")
+
+
+def test_the_handoff_adds_chain_ceilings_beside_the_run_and_never_over_its_own_ceilings(tmp_path):
+    import hashlib
+
+    from tools import run_source_closed_project_handoff as handoff
+
+    pdf = sheet()
+    source = tmp_path / "plan.pdf"
+    source.write_bytes(pdf)
+    sha = hashlib.sha256(pdf).hexdigest()
+    summary: dict = {}
+    added = handoff._add_chain_room_ceilings(summary, pdf_path=source, output_dir=tmp_path, project_id="p",
+                                             workspace_id=1, source_sha256=sha, family_runs=[], customer_rows=())
+    runs, merged, rows, ceiling_rows = added
+    assert [name for name, _run in runs] == ["ceiling_area"] and len(rows) == len(ceiling_rows) == 1
+    assert summary["chain_room_ceilings"]["added"] is True and len(merged.quantities) == 1
+    # a run that already has ceiling rows keeps them
+    kept = handoff._add_chain_room_ceilings({}, pdf_path=source, output_dir=tmp_path, project_id="p", workspace_id=1,
+                                            source_sha256=sha, family_runs=runs, customer_rows=rows)
+    assert kept is None
+    # a changed source is refused, and the run keeps what it has
+    refused: dict = {}
+    assert handoff._add_chain_room_ceilings(refused, pdf_path=source, output_dir=tmp_path, project_id="p", workspace_id=1,
+                                            source_sha256="0" * 64, family_runs=[], customer_rows=()) is None
+    assert refused["chain_room_ceilings"]["reason"].startswith("chain_room_ceilings_failed")
+
+
+def test_a_room_that_goes_on_through_an_unlabelled_gap_is_not_this_rectangle():
+    gap = (T + 1700, T + 2700)                      # 1000 mm of the bottom wall missing, mostly still walled
+    assert facts(sheet(bottom_gap=gap))[0][:2] == (C.STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls")
+    assert facts(sheet(bottom_gap=gap, label_on_open="870"))[0][0] == C.STATUS_RESOLVED      # a labelled doorway
+    assert facts(sheet(bottom_gap=(T + 1700, T + 1900)))[0][0] == C.STATUS_RESOLVED          # 200 mm: a joint, not a gap

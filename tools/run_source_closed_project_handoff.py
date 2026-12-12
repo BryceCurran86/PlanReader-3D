@@ -1055,6 +1055,46 @@ def _adopt_layered_plan_publication(
     return runs, merged, rows, by_family
 
 
+def _add_chain_room_ceilings(
+    summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, customer_rows,
+):
+    """Opt-in (``--layered-building-ceiling-totals``): ceiling rows of rooms sized by the plan's own dimension chains,
+    for a drawing the layered plan does not measure and whose run has no ceiling row. Added to the run's own rows;
+    every existing family run and row is kept as it is. Returns ``(family_runs, combined, rows, ceiling rows)`` or None."""
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+
+    report: dict[str, Any] = {"added": False}
+    summary["chain_room_ceilings"] = report
+    if any(name == "ceiling_area" and run.quantities for name, run in family_runs):
+        report["reason"] = "the_run_already_has_ceiling_rows"
+        return None
+    try:
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_chain_room_ceilings(payload, project_id=project_id, workspace_id=workspace_id)
+        _write_json(output_dir / "chain_room_ceilings_not_published.json", list(result.not_published))
+        if result.status != "published":
+            report["reason"] = result.reason
+            return None
+        runs = [(name, run) for name, run in family_runs if name != "ceiling_area"] + list(result.family_runs)
+        merged = combine_source_closed_runs(tuple(run for _name, run in runs), project_id=project_id)
+        rows = (*tuple(customer_rows or ()), *result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("chain room ceiling rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"chain_room_ceilings_failed:{type(exc).__name__}"
+        return None
+    report.update(added=True, reason=result.reason, rows=len(result.customer_rows),
+                  not_published=len(result.not_published))
+    summary["family_counts"] = {**summary.get("family_counts", {}), "ceiling_area": len(result.quantities)}
+    summary["ceiling_customer_first_gate"] = "FAMILY_VERIFIED"
+    return runs, merged, rows, tuple(result.customer_rows)
+
+
 def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path) -> None:
     """Review only: walls, openings, rooms, ceilings and wall faces measured from named wall layers and printed sizes,
     and an answer for every wall candidate (see pb_layered_plan_measurement_shadow). Publishes nothing."""
@@ -2509,6 +2549,12 @@ def _generate_project_handoff_locked(
             verified_floor_finish_customer_rows = by_family["floor_finish_area"]
             verified_wall_finish_customer_rows = by_family["wall_finish_area"]
             verified_ceiling_customer_rows = by_family["ceiling_area"]
+        elif layered_building_ceiling_totals:
+            added = _add_chain_room_ceilings(
+                summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
+                source_sha256=source_sha256, family_runs=family_runs, customer_rows=verified_partial_customer_rows)
+            if added is not None:
+                family_runs, combined, verified_partial_customer_rows, verified_ceiling_customer_rows = added
     _publish_source_measurement_artifacts(
         summary=summary, output_dir=output_dir, family_runs=family_runs, combined=combined,
         project_id=project_id, clean_family_group=clean_family_group,
