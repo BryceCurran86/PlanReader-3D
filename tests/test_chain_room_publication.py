@@ -1,0 +1,133 @@
+"""Default-off chain-room customer rows: switch plumbing, unchanged default, and the publisher's own guards."""
+from __future__ import annotations
+
+import inspect
+
+import pytest
+
+import pb_chain_room_publication as publication
+from pb_migration_contracts import EvidenceResolutionStatus
+
+
+def _row(page, location, family="floor_area"):
+    return {"commercial_projection_provenance": {"quantity": {
+        "family": family, "metadata": {"page_no": page, "location": location}}}}
+
+
+def test_general_page_is_the_one_page_of_the_runs_floor_rows():
+    page, names = publication._general_page([_row(7, "Office"), _row(7, "COLD ROOM"), _row(9, "x", "ceiling_lining")])
+    assert page == 7 and names == {"OFFICE", "COLD ROOM"}
+
+
+def test_floor_rows_on_several_pages_or_none_give_no_general_page():
+    assert publication._general_page([_row(7, "A"), _row(8, "B")])[0] is None
+    assert publication._general_page([])[0] is None
+
+
+def test_without_a_general_page_nothing_is_published():
+    result = publication.publish_chain_rooms(b"%PDF-1.4", project_id="p", workspace_id=1, existing_rows=())
+    assert result.status == "abstained" and result.reason == "run_has_no_single_floor_plan_page"
+    assert result.quantities == () and result.customer_rows == ()
+
+
+def test_rooms_already_published_are_left_to_their_rows(monkeypatch):
+    class Record:
+        status = EvidenceResolutionStatus.CANDIDATE
+        reason_code = "registered_room_chain_run_width_and_depth"
+        width_mm, depth_mm = 2536.0, 3570.0
+        rectangle_area_m2 = 9.05352
+        outline_area_m2 = 9.0
+        width_dimension_ids, depth_dimension_ids = ("w",), ("d",)
+        record_id = "r"
+        sheet_translation_pt = (0.0, 0.0)
+
+        def __init__(self, name):
+            self.room_name = name
+            self.general_ring_bbox = (0.0, 0.0, 10.0, 10.0)
+
+    import pb_labelled_chain_room_dimension_shadow as shadow
+    monkeypatch.setattr(publication, "_finish_sheet_pages", lambda *a: (10,))
+    monkeypatch.setattr(shadow, "measure_registered_sheet", lambda *a, **k: (Record("OFFICE"),))
+    rows = [_row(7, "Office"), _row(7, "Office", "wall_net_area")]
+    result = publication.publish_chain_rooms(b"x", project_id="p", workspace_id=1, existing_rows=rows)
+    assert result.status == "abstained" and result.reason == "every_measured_room_is_already_published"
+
+
+def test_wall_rows_count_only_their_own_family():
+    rows = [_row(7, "Office"), _row(7, "PWD", "wall_net_area")]
+    assert publication._locations(rows, "wall_net_area") == {"PWD"}
+    assert publication._locations(rows, "floor_area") == {"OFFICE"}
+
+
+def test_handoff_issues_chain_rooms_by_default_and_runners_only_forward_requests():
+    from tools import gpt3_owner_all_source_role_handoff as roles
+    from tools import run_frozen120_owner_benchmark as bench
+    from tools import run_source_closed_project_handoff as handoff
+
+    # owner approved switching the chain-room rows on (12 Dec 2026)
+    for function in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked):
+        assert inspect.signature(function).parameters["chain_room_areas"].default is True
+    # the outer runners forward an explicit request only; absent, the handoff's own default applies
+    for function in (roles.produce_all_source_roles, bench._produce_project):
+        assert inspect.signature(function).parameters["chain_room_areas"].default is False
+
+
+def test_handoff_cli_switch_is_on_unless_turned_off():
+    from tools import run_source_closed_project_handoff as handoff
+
+    base = ["--pdf", "x.pdf", "--project-id", "p", "--output-dir", "o"]
+    assert handoff._parser().parse_args(base).chain_room_areas is True
+    assert handoff._parser().parse_args(base + ["--chain-room-areas"]).chain_room_areas is True
+    assert handoff._parser().parse_args(base + ["--no-chain-room-areas"]).chain_room_areas is False
+
+
+def test_all_roles_runner_forwards_the_switch_as_a_requested_control():
+    from tools import gpt3_owner_all_source_role_handoff as roles
+
+    with pytest.raises(ValueError, match="chain_room_areas must be an explicit boolean"):
+        roles.produce_all_source_roles(project_id="p", source_dir=".", output_dir=".", chain_room_areas="yes")
+
+
+def test_benchmark_runner_refuses_the_switch_when_only_rescoring(tmp_path):
+    from tools import run_frozen120_owner_benchmark as bench
+
+    with pytest.raises(ValueError, match="chain room rows require fresh extraction"):
+        bench.run_benchmark(source_dir=tmp_path, identity_map_dir=tmp_path, output_dir=tmp_path,
+                            saved_run_dir=tmp_path, timeout_min=1, chain_room_areas=True)
+
+
+def test_benchmark_checkpoint_context_only_names_the_switch_when_on(tmp_path):
+    from tools import run_frozen120_owner_benchmark as bench
+
+    off = bench._checkpoint_context("app", tmp_path, (), False)
+    assert "chain_room_areas" not in off
+    assert bench._checkpoint_context("app", tmp_path, (), False, False, True)["chain_room_areas"] is True
+
+
+def test_a_room_that_is_not_its_chains_rectangle_gets_no_area_rows(monkeypatch):
+    from types import SimpleNamespace
+
+    class Record:
+        status = EvidenceResolutionStatus.CANDIDATE
+        reason_code = "registered_room_chain_run_width_and_depth"
+        width_mm, depth_mm = 1700.0, 3100.0
+        rectangle_area_m2 = 5.27
+        outline_area_m2 = 4.28
+        width_dimension_ids, depth_dimension_ids = ("w",), ("d",)
+        record_id = "r"
+        sheet_translation_pt = (0.0, 0.0)
+        room_name = "LAUNDRY"
+        general_ring_bbox = (0.0, 0.0, 10.0, 10.0)
+
+    import pb_labelled_chain_room_dimension_shadow as shadow
+    monkeypatch.setattr(publication, "_finish_sheet_pages", lambda *a: (10,))
+    monkeypatch.setattr(shadow, "measure_registered_sheet", lambda *a, **k: (Record(),))
+    monkeypatch.setattr(publication, "_floor_finish_codes", lambda *a: ())
+    import pb_source_rcp_ceiling_correspondence_registrar as rcp
+    monkeypatch.setattr(rcp, "rcp_set_evidence", lambda *a: None)
+    face = SimpleNamespace(general_ring_bbox=(0.0, 0.0, 10.0, 10.0), reason_code="room_not_the_rectangle_of_its_chains",
+                           room_name="LAUNDRY", status=EvidenceResolutionStatus.ABSTAINED, unresolved_closure_ids=())
+    monkeypatch.setattr(publication, "_wall_face_evidence", lambda *a: ([], {}, (), (face,)))
+    result = publication.publish_chain_rooms(b"x", project_id="p", workspace_id=1, existing_rows=[_row(7, "Office")])
+    assert result.status == "abstained"
+    assert {"item": "LAUNDRY", "reason": "room_not_the_rectangle_of_its_chains"} in result.not_published

@@ -1455,6 +1455,7 @@ class GenericPlanReaderExtractor:
             raster_stages: list[dict] = []
             try:
                 from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_native_words_from_fitz_page,
                     native_vector_segments_from_page_drawings,
                     run_cursor_raster_recognition_stage,
                 )
@@ -1474,7 +1475,9 @@ class GenericPlanReaderExtractor:
                     native_segs = native_vector_segments_from_page_drawings(
                         page.get_drawings(),
                     )
-                    native_words = tuple(page.get_text("words"))
+                    native_words = cursor_native_words_from_fitz_page(
+                        page, page_index=plan_page,
+                    )
                     if not self._page_has_large_raster(page):
                         raster_stages.append(
                             run_cursor_raster_recognition_stage(

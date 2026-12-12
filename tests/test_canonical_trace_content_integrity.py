@@ -8,6 +8,7 @@ from pb_canonical_source_trace_runtime import (
     trace_canonical_source_page,
     validate_canonical_source_trace_model,
 )
+from pb_migration_contracts import stable_contract_id
 from pb_new_source_trace_preview import canonical_trace_content_receipts
 from tests.test_canonical_source_trace_runtime import _plan
 
@@ -18,7 +19,6 @@ def candidate(tmp_path):
     model = deepcopy(trace.model)
     # Add nonauthoritative opening and room records for the transport contract
     # test when the small fixture has no closure. These are not source proof.
-    from pb_migration_contracts import stable_contract_id
     if not model["walls"]:
         payload = dict(source_sha256=trace.source_sha256, page_index=0,
                        native_path_indices=[1], bounds_pdf_pts=[0.,0.,10.,2.])
@@ -28,9 +28,16 @@ def candidate(tmp_path):
             physical_wall_authenticated=False, measurement_authorized=False,
             commercial_publishable=False))
     if not model["openings"]:
+        opening_payload = dict(
+            source_sha256=trace.source_sha256, page_index=0,
+            kind="source_owned_doorway_chord", horizontal=True,
+            band=[2., 4.], gap=[1., 3.], native=[1])
         model["openings"].append(dict(
-            trace_opening_id="test-opening", source_sha256=trace.source_sha256,
-            page_index=0, bounds_pdf_pts=[1., 2., 3., 4.],
+            trace_opening_id=stable_contract_id(
+                "layered_doorway_closure", opening_payload, digest_chars=24),
+            source_sha256=trace.source_sha256, page_index=0,
+            kind="source_owned_doorway_chord", horizontal=True,
+            bounds_pdf_pts=[1., 2., 3., 4.], native_word_refs=[],
             native_path_indices=[1], wall_path_indices=[2, 3],
             physical_opening_authenticated=False, measurement_authorized=False,
             commercial_publishable=False))
@@ -94,7 +101,63 @@ def test_unchanged_candidate_id_cannot_hide_changed_geometry(candidate, kind, fi
     model = deepcopy(candidate)
     assert model[kind]
     model[kind][0][field] = value
-    with pytest.raises(CanonicalSourceTraceRouteError, match=f"{kind}_content_mismatch"):
+    expected = (
+        "opening_identity_mismatch"
+        if kind == "openings" and field == "bounds_pdf_pts"
+        else f"{kind}_content_mismatch"
+    )
+    with pytest.raises(CanonicalSourceTraceRouteError, match=expected):
+        validate(model)
+
+
+def test_opening_identity_is_reproved_even_with_recomputed_content_receipt(candidate):
+    model = deepcopy(candidate)
+    model["openings"][0]["native_path_indices"] = [999]
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    with pytest.raises(CanonicalSourceTraceRouteError, match="opening_identity_mismatch"):
+        validate(model)
+
+
+def test_word_owned_opening_identity_requires_retained_native_word_refs(candidate):
+    model = deepcopy(candidate)
+    opening = model["openings"][0]
+    opening.update(
+        kind="panel_lift_door_topology_closure",
+        native_path_indices=[],
+        native_word_refs=["word:panel-lift"],
+    )
+    payload = dict(
+        source_sha256=opening["source_sha256"], page_index=opening["page_index"],
+        kind=opening["kind"], horizontal=opening["horizontal"],
+        band=[2.0, 4.0], gap=[1.0, 3.0], native=[],
+        native_word_refs=["word:panel-lift"],
+    )
+    opening["trace_opening_id"] = stable_contract_id(
+        "layered_doorway_closure", payload, digest_chars=24,
+    )
+    exterior = {key: model["exterior"][key] for key in (
+        "source_sha256", "page_index", "native_path_indices", "polygon_pdf_pts"
+    )}
+    model["trace_model_id"] = stable_contract_id(
+        "canonical_source_trace",
+        dict(
+            source_sha256=model["source_sha256"], page_index=model["page_index"],
+            producer=model["producer"], exterior=exterior,
+            wall_ids=[row["trace_wall_id"] for row in model["walls"]],
+            opening_ids=[row["trace_opening_id"] for row in model["openings"]],
+            room_ids=[row["trace_room_id"] for row in model["rooms"]],
+        ),
+        digest_chars=32,
+    )
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    validate(model)
+
+    opening.pop("native_word_refs")
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    with pytest.raises(
+        CanonicalSourceTraceRouteError,
+        match="opening_identity_inputs_invalid",
+    ):
         validate(model)
 
 
