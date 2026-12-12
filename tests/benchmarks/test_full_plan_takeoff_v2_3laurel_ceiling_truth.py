@@ -45,7 +45,8 @@ def test_3laurel_primary_ceiling_truth_is_atomic_and_source_closed():
     assert all(item.unit == "m2" for item in ceilings)
     assert all(len(item.expected_object_refs) == 1 for item in ceilings)
     assert all(item.source_document_refs == ("reference_takeoff.json",) for item in ceilings)
-    assert sum(item.expected_quantity for item in ceilings) == pytest.approx(297.5)
+    # the two living ceilings are inside-face areas (owner ruling 2026-12-12), not the printed floor-region areas
+    assert sum(item.expected_quantity for item in ceilings) == pytest.approx(284.419)
 
     universe = _json(project / "object_universe.json")
     planes = universe["primary_ceiling_planes"]
@@ -61,16 +62,16 @@ def test_3laurel_primary_ceiling_truth_is_atomic_and_source_closed():
     assert ref_path.stat().st_size == ref.size_bytes
 
 
-def test_3laurel_primary_ceiling_reconciliation_is_exact():
+def test_3laurel_primary_ceiling_reconciliation_records_the_wall_footprint_gap():
     project = ROOT / PROJECT_ID
     ref = _json(project / "reference_takeoff.json")
     closure = ref["primary_ceiling_reconciliation"]
 
     assert closure["closure_check_id"] == "3laurel:closure:primary_ceiling_planes"
     assert len(closure["component_object_refs"]) == 7
-    assert closure["component_sum_m2"] == pytest.approx(297.5)
+    assert closure["component_sum_m2"] == pytest.approx(284.419)
     assert closure["declared_reference_plan_area_m2"] == pytest.approx(297.5)
-    assert closure["difference_m2"] == pytest.approx(0.0)
+    assert closure["difference_m2"] == pytest.approx(-13.081)
     assert closure["primary_ceiling_universe_complete"] is True
 
 
@@ -83,7 +84,7 @@ def test_3laurel_secondary_ceiling_faces_remain_fail_closed():
     report = _json(project / "verification_report.json")
     summary = report["primary_ceiling_closure_summary"]
     assert summary["verified_ceiling_plane_count"] == 7
-    assert summary["verified_area_m2"] == pytest.approx(297.5)
+    assert summary["verified_area_m2"] == pytest.approx(284.419)
     assert summary["primary_ceiling_universe_complete"] is True
     assert summary["secondary_fc_soffit_and_beam_faces_complete"] is False
 

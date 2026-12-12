@@ -91,3 +91,25 @@ printed in the WIR, so the row takes the VINYL of BED 1, the room it opens off (
 off unless the plan says otherwise). Lot16 switch-on run: 19 / 1 / 7. The one item outside tolerance is the WIR ceiling.
 The measured 3.014 m2 equals the corrected truth; the owner's 40 mm allowance makes the row 3.289 m2. Whether the
 allowance applies to rooms sized by printed clear dimensions is still the owner's call.
+
+## 3Laurel living ceilings: why the printed areas differ (owner ruling of 12 December 2026)
+
+The two living-ceiling entries used the p3 area table's floor-region figures: GF living 60 m2 and main living 168.1 m2.
+The owner asked why these differ from the measured ceilings, to be documented before the benchmark is corrected. The
+measurements, from the original p3 vector drawing with the layered builder (production code, nothing fitted to these figures):
+
+| Region | Printed (area table) | Engine's outline at outside face of external walls | Rooms at inside wall faces | Room perimeters | Inside face + 10 mm allowance |
+|---|---|---|---|---|---|
+| GF (granny flat) | 60 | 59.632 | 55.480 (4 rooms) | 61.36 m | **56.094** |
+| Main living + garage | 168.1 + 36.4 = 204.5 | 204.48 | 156.792 (20 rooms) + garage 35.16 | 213.26 m (living) | **158.925** (living) |
+
+Each printed figure agrees with the engine's outline taken at the outside face of the external walls: within 0.6 % for
+the GF and 0.01 % for main plus garage. The area table is a gross floor area, so it includes the plan area of the external
+and internal walls. A ceiling is lined between the wall faces, so the ceiling is smaller by that wall footprint (about
+4.2 m2 in the GF and 9.7 m2 in the main living). The 40 mm allowance used earlier had hidden part of this gap; it was not
+a measuring error.
+
+Correction: the two entries become the inside-face area plus the owner's 10 mm allowance past every wall face (perimeter
+x 10 mm): 56.094 and 158.925. The printed figures stay in the benchmark as independent references: the closure check
+keeps `declared_reference_plan_area_m2` 297.5 and records the -13.081 m2 difference instead of hiding it. The two
+3Laurel floor-region entries (60 / 168.1) are floor areas and are unchanged. 3Laurel switch-on run at 10 mm: 63 / 0 / 0.
