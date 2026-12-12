@@ -438,7 +438,9 @@ def doorway_neighbour_finish_words(page, words, room: ChainRoom) -> tuple[tuple[
     for w in words:
         label = str(w[4]).upper()
         # A recess can explain a wall gap but never leads to an adjacent room.
-        if label == "NICHE" or not _OPENING_LABEL.fullmatch(label) or tuple(round(v, 2) for v in w[:4]) in figures:
+        # A zero-prefixed opening code is not a literal printed door width.
+        if (label == "NICHE" or (label.isdigit() and label.startswith("0"))
+                or not _OPENING_LABEL.fullmatch(label) or tuple(round(v, 2) for v in w[:4]) in figures):
             continue                                      # a figure of a dimension chain is not a door label
         cx, cy = _centre(w)
         near = sorted((abs((cx if side in "LR" else cy) - face), side, face, along)

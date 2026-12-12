@@ -302,12 +302,13 @@ def test_a_room_with_no_finish_takes_the_finish_of_the_room_its_doorway_opens_in
 
 
 @pytest.mark.parametrize("shift", [(120.0, 120.0), (200.0, 160.0)])
-def test_niche_is_not_a_doorway_to_an_adjacent_finish(shift):
+@pytest.mark.parametrize("non_door_label", ["NICHE", "0906"])
+def test_non_door_opening_label_is_not_a_doorway_to_an_adjacent_finish(shift, non_door_label):
     with fitz.open(stream=sheet(shift=shift, neighbour=("VINYL",)), filetype="pdf") as doc:
         page = doc[0]
         room = C.resolve_chain_bounded_rooms(page)[0]
         x0, y0, x1, y1 = room.rect_pdf_pts
-        page.insert_text((x0 + (x1-x0)/2, y0 + 8), "NICHE", fontsize=6)
+        page.insert_text((x0 + (x1-x0)/2, y0 + 8), non_door_label, fontsize=6)
         words = page.get_text("words")
         assert C.doorway_neighbour_finish_words(page, words, room) == (("R", ("VINYL",)),)
 
