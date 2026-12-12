@@ -1430,7 +1430,7 @@ def _generate_project_handoff_locked(
                 viewport_wall_identity_links=viewport_wall_identity_links,
                 stage_checkpoint=physical_stage_checkpoint,
             )
-        _gc_stage_boundary()
+            _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")
     except Exception as exc:
         _runtime_checkpoint(stage_started, "physical_claim_failed")
