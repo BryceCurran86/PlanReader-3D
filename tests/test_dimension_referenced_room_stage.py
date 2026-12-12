@@ -320,10 +320,10 @@ def _pdf(tmp_path):
     return path
 
 
-def test_tracer_default_is_unchanged_by_the_stage(tmp_path):
+def test_tracer_default_enables_stage_without_changing_geometry(tmp_path):
     path = _pdf(tmp_path)
-    default_summary, default_png = source_native_trace_preview(path, 0)
-    staged_summary, staged_png = source_native_trace_preview(path, 0, dimension_reference_stage=True)
+    default_summary, default_png = source_native_trace_preview(path, 0, dimension_reference_stage=False)
+    staged_summary, staged_png = source_native_trace_preview(path, 0)
     assert "dimension_reference_stage" not in default_summary
     block = staged_summary.pop("dimension_reference_stage")
     assert block["diagnostic_only"] is True and block["takeoff_eligible"] is False
@@ -334,8 +334,8 @@ def test_tracer_default_is_unchanged_by_the_stage(tmp_path):
 def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path):
     path = _pdf(tmp_path)
     stages_off, stages_on = [], []
-    source_native_trace_preview(path, 0, progress_callback=lambda p: stages_off.append(p["stage"]))
-    source_native_trace_preview(path, 0, dimension_reference_stage=True,
+    source_native_trace_preview(path, 0, dimension_reference_stage=False, progress_callback=lambda p: stages_off.append(p["stage"]))
+    source_native_trace_preview(path, 0,
                                 progress_callback=lambda p: stages_on.append(p["stage"]))
     assert "dimension_reference_lines" not in stages_off
     assert [s for s in stages_on if s != "dimension_reference_lines"] == stages_off
@@ -348,8 +348,8 @@ def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch):
         raise RuntimeError("stage failed")
 
     monkeypatch.setattr(stage, "stage_for_page", boom)
-    default_summary, _ = source_native_trace_preview(path, 0)
-    summary, _ = source_native_trace_preview(path, 0, dimension_reference_stage=True)
+    default_summary, _ = source_native_trace_preview(path, 0, dimension_reference_stage=False)
+    summary, _ = source_native_trace_preview(path, 0)
     block = summary.pop("dimension_reference_stage")
     assert block["status"] == "ERROR" and block["takeoff_eligible"] is False
     assert summary == default_summary

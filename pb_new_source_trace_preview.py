@@ -463,7 +463,7 @@ def source_native_trace_preview(
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
-    dimension_reference_stage: bool = False,
+    dimension_reference_stage: bool = True,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 

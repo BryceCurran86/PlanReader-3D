@@ -42,6 +42,10 @@ def test_canonical_runtime_exposes_stable_candidate_only_model(tmp_path):
     second = trace_canonical_source_page(path, 0, include_preview_png=False)
 
     assert first.preview_png is None
+    block = first.summary["dimension_reference_stage"]
+    assert block["diagnostic_only"] is True
+    assert block["takeoff_eligible"] is False
+    assert block["status"] != "ERROR"
     assert first.trace_model_id == second.trace_model_id
     assert tuple(first.model["stage_order"]) == CANONICAL_SOURCE_TRACE_STAGE_ORDER
     assert first.model["quantity_authorized"] is False
