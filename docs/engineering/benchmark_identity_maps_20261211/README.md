@@ -91,3 +91,19 @@ printed in the WIR, so the row takes the VINYL of BED 1, the room it opens off (
 off unless the plan says otherwise). Lot16 switch-on run: 19 / 1 / 7. The one item outside tolerance is the WIR ceiling.
 The measured 3.014 m2 equals the corrected truth; the owner's 40 mm allowance makes the row 3.289 m2. Whether the
 allowance applies to rooms sized by printed clear dimensions is still the owner's call.
+
+## Lot16 openings recovered by drawn symbols (production #5280, owner-approved review of 12 December 2026)
+
+The five Lot16 opening items are bound to the drawn-opening rows of #5280 (switch on). Each production id is the stable id
+of its drawn symbol on p3: `drawn_opening_*`, keyed by source, page and the symbol's box.
+
+| Item | Drawn symbol on p3 (pt) | Row |
+| --- | --- | --- |
+| `lot16-internal-access-0870-ensuite-area` | wall gap 425.3,223.7 to 427.7,247.7, hinged leaf | 0.87 x 2.1 = 1.827 |
+| `lot16-internal-access-0870-wc-area` | wall gap 633.4,329.8 to 658.3,333.4, cavity slider | 1.827 |
+| `lot16-internal-access-0870-garage-to-entry-area` | wall gap 550.6,342.0 to 575.3,344.2, hinged leaf | 1.827 |
+| `lot16-0870-laundry-external-01-area` | wall gap 692.4,426.2 to 716.2,429.6, hinged leaf (was bound to the pier candidate, never issued) | 1.827 |
+| `lot16-2124-corner-stack-01-area` | frame 885.8,279.4 to 951.6,282.2 | 2.1 x 2.4 = 5.04 |
+
+Lot16 switch-on run with this map: 24 / 1 / 2. The one outside is the WIR ceiling at main's 40 mm allowance, which is
+within at 10 mm (#5268). The two missed items are the L-shaped ensuite's ceiling and floor.
