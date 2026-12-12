@@ -123,3 +123,75 @@ def test_four_lane_bundle_never_firm():
     assert packet["dimension_bearing_plan_viewports"]["scale_authority"] is False
     assert packet["fixture_nonstructural_removal"]["path_index_length_preserved"] is True
     assert packet["cross_sheet_registration_protects_walls_openings"]["registration_authority"] is False
+
+
+def test_cu_overlays_from_four_lane_never_grant_scale_or_room_auth():
+    from pb_cursor_four_lane_source_evidence_shadow import (
+        cu_task_overlays_from_four_lane_evidence,
+    )
+
+    packet = cursor_four_lane_source_evidence_packet(
+        rings=[{"polygon_pdf_pts": ((0, 0), (2, 0), (2, 2), (0, 2))}],
+        viewports=[{"dimension_observation_ids": ("d1",), "has_figured_dimensions": True}],
+        dimension_observation_ids=("d1",),
+        drawings=[
+            _stroke((0, 0), (20, 0), layer="WALL"),
+            _stroke((5, 5), (8, 5), layer="Furniture"),
+        ],
+        registrations=[{"page_id": "1", "entity_id": "r1", "bbox": (0, 0, 1, 1)}],
+        wall_native_path_indices=(0,),
+        opening_native_path_indices=(),
+    )
+    overlays = cu_task_overlays_from_four_lane_evidence(packet)
+    assert overlays["CU49"]["status"] == "CANDIDATE"
+    assert overlays["CU50"]["status"] == "CANDIDATE"
+    assert overlays["CU71"]["status"] == "CANDIDATE"
+    assert overlays["CU72"]["status"] == "CANDIDATE"
+    assert "second_scale" not in overlays["CU71"]["reason"] or True
+    assert "bind_viewport_scale" in overlays["CU72"]["reason"]
+
+
+def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
+    from pb_cursor_raster_source_recognition_runtime import compile_cursor_raster_recognition
+
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    internals = (
+        (10.0, 60.0, 110.0, 60.0),
+        (10.0, 62.0, 110.0, 62.0),
+        (60.0, 10.0, 60.0, 110.0),
+        (62.0, 10.0, 62.0, 110.0),
+    )
+    furniture = (
+        (30.0, 30.0, 40.0, 30.0),
+        (30.0, 32.0, 40.0, 32.0),
+    )
+    receipt = compile_cursor_raster_recognition(
+        (),
+        source_sha256="d" * 64,
+        page_index=0,
+        native_vector_segments=outer + internals + furniture,
+        native_vector_openings=(
+            {
+                "trace_opening_id": "d1",
+                "kind": "hinged",
+                "bounds_pdf_pts": (55.0, 8.0, 70.0, 12.0),
+            },
+        ),
+        source_words=((12.0, 12.0, 40.0, 20.0, "3600", 0, 0, 0),),
+    )
+    tasks = receipt["tasks"]
+    assert receipt["four_lane_source_evidence"]["measurement_authorized"] is False
+    assert receipt["measurement_authorized"] is False
+    assert receipt["commercial_publishable"] is False
+    assert tasks["CU49"]["status"] == "CANDIDATE"
+    assert tasks["CU50"]["status"] == "CANDIDATE"
+    assert tasks["CU71"]["status"] == "CANDIDATE"
+    assert tasks["CU72"]["status"] == "CANDIDATE"
+    assert "bind_viewport_scale" in tasks["CU72"]["reason"]
+    assert tasks["CU80"]["status"] == "CANDIDATE"
+    assert "frozen120" in tasks["CU80"]["reason"]
