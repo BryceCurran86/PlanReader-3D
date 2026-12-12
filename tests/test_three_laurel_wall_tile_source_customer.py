@@ -8,9 +8,9 @@ Task 16 in the 20-task queue:
 - Ensuite D shower return net: 900 x 2700 mm = 2.4300 m2
 - GF Ensuite B shower return net: 900 x 2700 mm = 2.4300 m2
 - GF Ensuite D shower return net: 900 x 2700 mm = 2.4300 m2
-- Ensuite rear flat after niche: 1680 x 2700 - 600 x 400 mm = 4.2960 m2
-- GF Ensuite rear flat after niche: 1870 x 2700 - 600 x 400 mm = 4.8090 m2
-Total wall tile area = 21.3002 m2.
+- Ensuite rear flat after niche: 1680 x 2700 - 600 x 400 - 1210 x 600 mm = 3.5700 m2
+- GF Ensuite rear flat after niche: 1870 x 2700 - 600 x 400 - 1210 x 600 mm = 4.0830 m2
+Total wall tile area = 19.8482 m2.
 """
 from __future__ import annotations
 
@@ -54,11 +54,13 @@ def test_three_laurel_wall_tile_full_takeoff(three_laurel_pdf_path):
     assert qty_by_ref[WALL_TILE_ENSUITE_D_RETURN_NET_REF].value == pytest.approx(2.4300)
     assert qty_by_ref[WALL_TILE_GF_ENSUITE_B_RETURN_NET_REF].value == pytest.approx(2.4300)
     assert qty_by_ref[WALL_TILE_GF_ENSUITE_D_RETURN_NET_REF].value == pytest.approx(2.4300)
-    assert qty_by_ref[WALL_TILE_ENSUITE_REAR_FLAT_REF].value == pytest.approx(4.2960)
-    assert qty_by_ref[WALL_TILE_GF_ENSUITE_REAR_FLAT_REF].value == pytest.approx(4.8090)
+    assert qty_by_ref[WALL_TILE_ENSUITE_REAR_FLAT_REF].value == pytest.approx(3.5700)
+    assert qty_by_ref[WALL_TILE_GF_ENSUITE_REAR_FLAT_REF].value == pytest.approx(4.0830)
 
+    for ref in (WALL_TILE_ENSUITE_REAR_FLAT_REF, WALL_TILE_GF_ENSUITE_REAR_FLAT_REF):
+        assert (1210.0, 600.0) in qty_by_ref[ref].metadata["elevation_opening_deductions_mm"]
     total_area = sum(q.value for q in res.quantities)
-    assert total_area == pytest.approx(21.3002)
+    assert total_area == pytest.approx(19.8482)
 
     for q in res.quantities:
         assert q.family == "wall_finish_area"
@@ -78,8 +80,8 @@ def test_three_laurel_wall_tile_full_takeoff(three_laurel_pdf_path):
     (WALL_TILE_ENSUITE_D_RETURN_NET_REF, 2.4300),
     (WALL_TILE_GF_ENSUITE_B_RETURN_NET_REF, 2.4300),
     (WALL_TILE_GF_ENSUITE_D_RETURN_NET_REF, 2.4300),
-    (WALL_TILE_ENSUITE_REAR_FLAT_REF, 4.2960),
-    (WALL_TILE_GF_ENSUITE_REAR_FLAT_REF, 4.8090),
+    (WALL_TILE_ENSUITE_REAR_FLAT_REF, 3.5700),
+    (WALL_TILE_GF_ENSUITE_REAR_FLAT_REF, 4.0830),
 ])
 def test_three_laurel_wall_tile_individual_ref(three_laurel_pdf_path, wall_tile_ref, expected_val):
     res = issue_original_three_laurel_wall_tile_customer_quantities(
