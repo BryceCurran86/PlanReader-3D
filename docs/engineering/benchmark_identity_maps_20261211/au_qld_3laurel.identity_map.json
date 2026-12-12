@@ -160,6 +160,20 @@
    ]
   },
   {
+   "benchmark_item_id": "3laurel-ceiling-gf-living-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_building_ceiling_fdd1edb336c6b0ec1e5fbefb2aa81979"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-main-living-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_building_ceiling_d4a9d73fcc1f07178c710e7717188b34"
+   ]
+  },
+  {
    "benchmark_item_id": "3laurel-internal-access-0720-cs-01-area",
    "production_family": "opening_area",
    "production_object_identity_refs": [
