@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Iterable, Optional, Sequence
 
@@ -80,8 +80,16 @@ class ChainRoom:
     area_m2: Optional[Decimal] = None
     names: tuple[str, ...] = ()
     figure_boxes: tuple[Rect, ...] = ()
-    alternatives: tuple[tuple[float, float], ...] = field(default=())
+    alternatives: tuple[tuple[float, ...], ...] = field(default=())
     wall_pt: Optional[float] = None
+    parts: tuple[Rect, ...] = ()        # an L-shaped room: its two printed rectangles (rect_pdf_pts is their bounding box)
+
+
+def _inside(room: "ChainRoom", x: float, y: float) -> bool:
+    for x0, y0, x1, y1 in room.parts or (room.rect_pdf_pts,):
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            return True
+    return False
 
 
 def _centre(w) -> tuple[float, float]:
@@ -290,6 +298,76 @@ def _clear_segments(chains: Sequence[Chain], horizontal: bool, at: float) -> lis
     return out
 
 
+def _chain_neighbours(chains: Sequence[Chain], seg: Segment):
+    """The chain holding ``seg`` and its index there."""
+    for c in chains:
+        for i, x in enumerate(c.segments):
+            if x is seg:
+                return c, i
+    return None, None
+
+
+def _all_clear_segments(chains: Sequence[Chain], horizontal: bool) -> list[Segment]:
+    return [s for c in chains if c.horizontal == horizontal for i, s in enumerate(c.segments)
+            if s.value_mm >= _ROOM_MIN_MM and 0 < i < len(c.segments) - 1
+            and c.segments[i - 1].value_mm <= _WALL_MAX_MM and c.segments[i + 1].value_mm <= _WALL_MAX_MM]
+
+
+def _l_shaped_fits(mask, k, chains, words, tags, own_box, cx, cy, band, pt_per_mm, wall_mm) -> dict:
+    """Owner ruling, 13 December 2026: a room drawn as an L is the whole L.
+
+    The room's own printed rectangle (clear chain figures over its tag) plus one bay off one of its sides. The bay's
+    width is a clear printed figure on a chain parallel to that side, lying within the side and ending at one of its
+    ends; its depth is the wall figure plus the next clear figure after the room's own on the room's own perpendicular
+    chain. Every outer edge of the L is wall (or a labelled doorway, at most one open edge, as for a rectangle); the
+    join is open; neither part is divided; no other room tag stands in the bay. Returns every L that fits."""
+    tol = wall_mm * pt_per_mm
+    fits = {}
+    for w in _clear_segments(chains, True, cx):
+        for d in _clear_segments(chains, False, cy):
+            r1 = (w.lo, d.lo, w.hi, d.hi)
+            for side in "LRTB":
+                across = side in "TB"                     # the bay's width runs along x for a top/bottom bay
+                lo, hi = (w.lo, w.hi) if across else (d.lo, d.hi)
+                own = d if across else w                  # the figure whose chain gives the bay's depth
+                chain, i = _chain_neighbours(chains, own)
+                if chain is None:
+                    continue
+                step = 1 if side in "BR" else -1
+                j = i + 2 * step
+                if not 0 <= j < len(chain.segments):
+                    continue
+                gap, deep = chain.segments[i + step], chain.segments[j]
+                if gap.value_mm > _WALL_MAX_MM or deep.value_mm < _ROOM_MIN_MM:
+                    continue
+                for b in _all_clear_segments(chains, across):
+                    if not (b.lo >= lo - tol and b.hi <= hi + tol and (abs(b.lo - lo) <= tol or abs(b.hi - hi) <= tol)
+                            and b.value_mm < (w if across else d).value_mm - _ROOM_MIN_MM / 2):
+                        continue
+                    near, far = (own.hi, deep.hi) if step > 0 else (deep.lo, own.lo)
+                    bay = (b.lo, near, b.hi, far) if across else (near, b.lo, far, b.hi)
+                    inner = {"B": "T", "T": "B", "R": "L", "L": "R"}[side]
+                    if _covered(mask, k, bay, inner, band) >= _SIDE_SHARE:
+                        continue                          # a wall closes the join: a separate room, not an L
+                    rest = ((b.hi, r1[1], r1[2], r1[3]) if abs(b.lo - lo) <= tol else (r1[0], r1[1], b.lo, r1[3])) \
+                        if across else ((r1[0], b.hi, r1[2], r1[3]) if abs(b.lo - lo) <= tol else (r1[0], r1[1], r1[2], b.lo))
+                    edges = [(r1, s) for s in "LRTB" if s != side] + [(rest, side)] + \
+                            [(bay, s) for s in "LRTB" if s != inner]
+                    if any(t is not own_box and bay[0] <= (t[0] + t[2]) / 2 <= bay[2] and bay[1] <= (t[1] + t[3]) / 2 <= bay[3]
+                           for _tag, t in tags):
+                        continue                          # another room's tag stands in the bay
+                    open_edges = [(r, s) for r, s in edges if _covered(mask, k, r, s, band) < _SIDE_SHARE]
+                    unexplained = [g for r, s in edges for g in _gaps(mask, k, r, s, band)
+                                   if g[1] - g[0] > _GAP_MAX_MM * pt_per_mm
+                                   and not _labelled_gap(words, r, s, g, _LABEL_REACH_MM * pt_per_mm)]
+                    if (len(open_edges) <= 1 and all(_doorway(words, r, s, band) for r, s in open_edges) and not unexplained
+                            and not _divided(mask, k, r1, wall_mm * pt_per_mm * 2)
+                            and not _divided(mask, k, bay, wall_mm * pt_per_mm * 2)):
+                        depth_mm = gap.value_mm + deep.value_mm
+                        fits.setdefault((w.value_mm, d.value_mm, side, b.value_mm, depth_mm), (r1, bay, w, d, b))
+    return fits
+
+
 def room_tags(words) -> list[tuple[str, Rect]]:
     """Room tags: ``[RAKED CEILING]`` / ``[FLAT CEILING]`` on one line, or its two halves stacked one over the other."""
     lines: dict[tuple, list] = {}
@@ -371,21 +449,40 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                         and not _divided(mask, k, rect, wall_mm * pt_per_mm * 2)):
                     fits.setdefault((w.value_mm, d.value_mm), (rect, w, d))
         if not fits:
-            out.append(ChainRoom(STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls", tag, box))
+            ls = _l_shaped_fits(mask, k, chains, words, tags, box, cx, cy, band, pt_per_mm, wall_mm)
+            if len(ls) > 1:
+                out.append(ChainRoom(STATUS_ABSTAINED, "several_chain_l_shapes_fit", tag, box,
+                                     alternatives=tuple(sorted((a, b, c, e) for a, b, _s, c, e in ls))))
+                continue
+            if not ls:
+                out.append(ChainRoom(STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls", tag, box))
+                continue
+            (wv, dv, side, bv, ev), (r1, bay, w, d, b) = next(iter(ls.items()))
+            bound = (min(r1[0], bay[0]), min(r1[1], bay[1]), max(r1[2], bay[2]), max(r1[3], bay[3]))
+            width, depth = (wv, dv + ev) if side in "TB" else (wv + ev, dv)
+            area = ((Decimal(str(wv)) * Decimal(str(dv)) + Decimal(str(bv)) * Decimal(str(ev))) / Decimal(1_000_000)
+                    ).quantize(Decimal("0.0001"))
+            room = ChainRoom(STATUS_RESOLVED, "printed_chain_l_shape_bounded_by_walls", tag, box, bound, width, depth,
+                             area, (), (w.word_box, d.word_box, b.word_box), wall_pt=wall_mm * pt_per_mm, parts=(r1, bay))
+            out.append(replace(room, names=_room_names(words, box, room)))
             continue
         if len(fits) > 1:
             out.append(ChainRoom(STATUS_ABSTAINED, "several_chain_rectangles_fit", tag, box, alternatives=tuple(sorted(fits))))
             continue
         (wv, dv), (rect, w, d) = next(iter(fits.items()))
-        line_height = min(x[3] - x[1] for x in words if box[0] <= _centre(x)[0] <= box[2] and box[1] <= _centre(x)[1] <= box[3])
-        names = tuple(str(x[4]).upper().rstrip(".") for x in words
-                      if rect[0] <= _centre(x)[0] <= rect[2] and rect[1] <= _centre(x)[1] <= rect[3]
-                      and re.fullmatch(r"[A-Z][A-Z'.]+", str(x[4])) and (x[2] - x[0]) > (x[3] - x[1])
-                      and (x[3] - x[1]) >= line_height * 1.4)
         area = (Decimal(str(wv)) * Decimal(str(dv)) / Decimal(1_000_000)).quantize(Decimal("0.0001"))
-        out.append(ChainRoom(STATUS_RESOLVED, "printed_chain_rectangle_bounded_by_walls", tag, box, rect, wv, dv, area,
-                             names, (w.word_box, d.word_box), wall_pt=wall_mm * pt_per_mm))
+        room = ChainRoom(STATUS_RESOLVED, "printed_chain_rectangle_bounded_by_walls", tag, box, rect, wv, dv, area,
+                         (), (w.word_box, d.word_box), wall_pt=wall_mm * pt_per_mm)
+        out.append(replace(room, names=_room_names(words, box, room)))
     return tuple(out)
+
+
+def _room_names(words, box: Rect, room: ChainRoom) -> tuple[str, ...]:
+    line_height = min(x[3] - x[1] for x in words if box[0] <= _centre(x)[0] <= box[2] and box[1] <= _centre(x)[1] <= box[3])
+    return tuple(str(x[4]).upper().rstrip(".") for x in words
+                 if _inside(room, *_centre(x))
+                 and re.fullmatch(r"[A-Z][A-Z'.]+", str(x[4])) and (x[2] - x[0]) > (x[3] - x[1])
+                 and (x[3] - x[1]) >= line_height * 1.4)
 
 
 FLOOR_FINISH_WORDS = frozenset({"VINYL", "TILES", "TILE", "CONCRETE", "EPOXY", "CARPET", "TIMBER", "LAMINATE"})
@@ -402,9 +499,7 @@ def _label_words(words) -> list:
 
 def room_finish_words(words, room: ChainRoom) -> tuple[str, ...]:
     """The floor finish labels printed inside the room's rectangle, sorted."""
-    x0, y0, x1, y1 = room.rect_pdf_pts
-    return tuple(sorted({str(w[4]).strip(".,:").upper() for w in _label_words(words)
-                         if x0 <= _centre(w)[0] <= x1 and y0 <= _centre(w)[1] <= y1}))
+    return tuple(sorted({str(w[4]).strip(".,:").upper() for w in _label_words(words) if _inside(room, *_centre(w))}))
 
 
 def doorway_neighbour_finish_words(page, words, room: ChainRoom) -> tuple[tuple[str, tuple[str, ...]], ...]:
