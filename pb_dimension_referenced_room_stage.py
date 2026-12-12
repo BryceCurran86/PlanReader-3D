@@ -184,6 +184,7 @@ class DimensionReferenceStageResult:
     rings: list = field(default_factory=list)
     named_dimensions: list = field(default_factory=list)
     exterior_role_witness: dict = field(default_factory=dict)
+    shared_walls: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -193,6 +194,7 @@ class DimensionReferenceStageResult:
             "perimeter_registration": self.perimeter_registration,
             "wall_thickness_evidence": self.wall_thickness_evidence, "rings": self.rings,
             "named_dimensions": self.named_dimensions, "exterior_role_witness": self.exterior_role_witness,
+            "shared_walls": self.shared_walls,
             "diagnostic_only": True, "takeoff_eligible": False, "commercial_projection_allowed": False,
             "physical_room_identity_issued": False, "tracer_geometry_changed": False,
         }
@@ -662,6 +664,29 @@ def wall_width_pocket(ring: Any, strips: Mapping[Any, Any], *, noise_pt: float =
     return polygon.buffer(-local / 2.0, join_style=2).is_empty
 
 
+def shared_wall_identities(rings: Sequence[Any], names_by_ring: Mapping[str, Sequence[str]]) -> list[dict]:
+    """CL15: for every wall owner the tracer recorded on ring edges, the rings (and their names) on its faces.
+
+    Read only from the tracer's own ``edge_owner_ids``; doorway closures are listed separately so a door between two
+    rooms is not read as a wall between them. A wall bounded by exactly two rings is a shared internal wall.
+    """
+    owners: dict[str, set] = {}
+    for ring in rings:
+        rid = str(ring.record_id)
+        for edge_owners in getattr(ring, "edge_owner_ids", ()) or ():
+            for owner in edge_owners:
+                owners.setdefault(str(owner), set()).add(rid)
+    out = []
+    for owner in sorted(owners):
+        ring_ids = sorted(owners[owner])
+        closure = "closure" in owner.lower() or owner.lower().startswith(("door", "aperture"))
+        kind = ("doorway_closure" if closure else "shared_internal_wall" if len(ring_ids) == 2
+                else "single_room_face" if len(ring_ids) == 1 else "wall_on_three_or_more_rings")
+        out.append({"owner_id": owner, "kind": kind, "ring_record_ids": ring_ids,
+                    "room_names": [list(names_by_ring.get(r, ())) for r in ring_ids]})
+    return out
+
+
 # ---------------------------------------------------------------- CL05 names ---------------------------------------------
 def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[AcceptedFigure]) -> list[dict]:
     from pb_labelled_chain_room_dimension_shadow import chain_labels
@@ -738,7 +763,8 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
         perimeter_registration=perimeter_registration(lines, figures, outer_polygon, mm_per_pt),
         wall_thickness_evidence=wall_thickness_evidence(figures, lines, strips, mm_per_pt),
         rings=ring_rows, named_dimensions=named,
-        exterior_role_witness=exterior_role_witness(lines, figures, outer_polygon, mm_per_pt))
+        exterior_role_witness=exterior_role_witness(lines, figures, outer_polygon, mm_per_pt),
+        shared_walls=shared_wall_identities(rings, names_by_ring))
 
 
 def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence], rings: Sequence[Any],

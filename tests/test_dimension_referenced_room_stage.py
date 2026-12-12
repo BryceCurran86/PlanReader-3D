@@ -413,3 +413,17 @@ def test_pocket_needs_a_touching_strip_to_decide():
     far = ((600.0, 600.0), (601.0, 600.0), (601.0, 601.0), (600.0, 601.0))
     (row,) = plan.run(rings=[Ring("ring:far", far, _area(far))]).rings
     assert row["wall_width_pocket"] is None
+
+
+# ------------------------------------------------------------------------------- CL15: shared wall identities
+def test_shared_wall_lists_both_rooms_and_a_door_is_not_a_wall():
+    a = Ring("ring:a", ((0, 0), (10, 0), (10, 10), (0, 10)), 100.0)
+    b = Ring("ring:b", ((12, 0), (22, 0), (22, 10), (12, 10)), 100.0)
+    a = SimpleNamespace(**{**a.__dict__, "edge_owner_ids": (("wall:1",), ("wall:9",), ("wall:2",), ("wall:3",))})
+    b = SimpleNamespace(**{**b.__dict__, "edge_owner_ids": (("wall:4",), ("wall:5",), ("wall:6",),
+                                                           ("wall:9", "closure:door7"))})
+    rows = {r["owner_id"]: r for r in stage.shared_wall_identities([a, b], {"ring:a": ["BED 1"], "ring:b": ["HALL"]})}
+    assert rows["wall:9"]["kind"] == "shared_internal_wall"
+    assert rows["wall:9"]["room_names"] == [["BED 1"], ["HALL"]]
+    assert rows["closure:door7"]["kind"] == "doorway_closure"
+    assert rows["wall:1"]["kind"] == "single_room_face"
