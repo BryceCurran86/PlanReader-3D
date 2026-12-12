@@ -534,6 +534,74 @@ def opening_host_and_room_cu_overlays(
     return overlays
 
 
+def nonstructural_pattern_cu_overlays(
+    *,
+    green_hatch_or_legend_count: int = 0,
+    structural_glazing_count: int = 0,
+    decorative_glazing_count: int = 0,
+    retained_wall_path_count: int = 0,
+    repeated_pattern_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU46–48 hatch / glazing / repeated-pattern overlays. Never FIRM."""
+    overlays: dict[str, dict[str, Any]] = {}
+
+    if green_hatch_or_legend_count > 0:
+        overlays["CU46"] = {
+            "status": "CANDIDATE",
+            "reason": "green_hatched_work_and_equipment_excluded_colour_not_authority",
+            "n": int(green_hatch_or_legend_count),
+        }
+    else:
+        overlays["CU46"] = {
+            "status": "ABSTAINED",
+            "reason": "no_green_hatch_or_legend_exclusion_evidence",
+            "n": 0,
+        }
+
+    if structural_glazing_count > 0 and retained_wall_path_count > 0:
+        if decorative_glazing_count > 0:
+            overlays["CU47"] = {
+                "status": "CANDIDATE",
+                "reason": (
+                    "structural_and_decorative_glazing_candidates_retained_separately"
+                    "_colour_not_authority"
+                ),
+                "n": int(structural_glazing_count + decorative_glazing_count),
+            }
+        else:
+            overlays["CU47"] = {
+                "status": "CANDIDATE",
+                "reason": "structural_glazing_hosts_distinct_from_decorative_equipment_glazing_not_firm",
+                "n": int(structural_glazing_count),
+            }
+    elif decorative_glazing_count > 0:
+        overlays["CU47"] = {
+            "status": "ABSTAINED",
+            "reason": "decorative_glazing_only_structural_hosts_not_authenticated",
+            "n": int(decorative_glazing_count),
+        }
+    else:
+        overlays["CU47"] = {
+            "status": "ABSTAINED",
+            "reason": "structural_vs_decorative_glazing_not_authenticated",
+            "n": 0,
+        }
+
+    if repeated_pattern_count > 0:
+        overlays["CU48"] = {
+            "status": "CANDIDATE",
+            "reason": "repeated_nonstructural_drafting_patterns_excluded_not_firm",
+            "n": int(repeated_pattern_count),
+        }
+    else:
+        overlays["CU48"] = {
+            "status": "ABSTAINED",
+            "reason": "no_repeated_nonstructural_drafting_patterns",
+            "n": 0,
+        }
+    return overlays
+
+
 def opening_kind_detail_cu_overlays(
     *,
     opening_count: int = 0,

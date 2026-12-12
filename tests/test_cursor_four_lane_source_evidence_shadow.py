@@ -193,6 +193,28 @@ def test_opening_host_overlays_retain_unique_and_ambiguous_separately():
     assert "offline" in cu80["official_score_blocker"] or "disconnected" in cu80["official_score_blocker"]
 
 
+def test_nonstructural_pattern_overlays_never_firm():
+    from pb_cursor_four_lane_source_evidence_shadow import (
+        nonstructural_pattern_cu_overlays,
+    )
+
+    overlays = nonstructural_pattern_cu_overlays(
+        green_hatch_or_legend_count=2,
+        structural_glazing_count=1,
+        decorative_glazing_count=1,
+        retained_wall_path_count=3,
+        repeated_pattern_count=4,
+    )
+    assert overlays["CU46"]["status"] == "CANDIDATE"
+    assert overlays["CU47"]["status"] == "CANDIDATE"
+    assert "separately" in overlays["CU47"]["reason"]
+    assert overlays["CU48"]["status"] == "CANDIDATE"
+    empty = nonstructural_pattern_cu_overlays()
+    assert empty["CU46"]["status"] == "ABSTAINED"
+    assert empty["CU47"]["status"] == "ABSTAINED"
+    assert empty["CU48"]["status"] == "ABSTAINED"
+
+
 def test_opening_kind_detail_and_max02a_assist():
     from pb_cursor_four_lane_source_evidence_shadow import (
         max02a_fixture_removal_assist_receipt,
@@ -326,12 +348,17 @@ def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
             (70.0, 70.0, 110.0, 78.0, "ELEVATION", 0, 3, 0),
             (70.0, 80.0, 90.0, 88.0, "RCP", 0, 4, 0),
             (70.0, 90.0, 100.0, 98.0, "RAKED", 0, 5, 0),
+            (10.0, 100.0, 40.0, 108.0, "HATCH", 0, 6, 0),
+            (45.0, 100.0, 80.0, 108.0, "LEGEND", 0, 7, 0),
         ),
     )
     tasks = receipt["tasks"]
     assert receipt["four_lane_source_evidence"]["measurement_authorized"] is False
     assert receipt["measurement_authorized"] is False
     assert receipt["commercial_publishable"] is False
+    assert tasks["CU46"]["status"] == "CANDIDATE"
+    assert tasks["CU47"]["status"] == "CANDIDATE"
+    assert tasks["CU48"]["status"] == "CANDIDATE"
     assert tasks["CU49"]["status"] == "CANDIDATE"
     assert tasks["CU50"]["status"] == "CANDIDATE"
     assert tasks["CU71"]["status"] == "CANDIDATE"
