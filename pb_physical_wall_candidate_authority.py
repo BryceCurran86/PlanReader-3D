@@ -910,6 +910,20 @@ def filtered_wall_topology_source_segment_count(
     )
 
 
+def live_wall_topology_preflight_segment_count(
+    segments: Sequence[dict], *, page_width: float, page_height: float,
+) -> int:
+    """Producer-owned live census; callers cannot select evidence policy.
+
+    Count only, never grant physical or commercial authority. The final
+    producer independently rechecks the scope and preserved opening faces.
+    """
+    return filtered_wall_topology_source_segment_count(
+        segments, page_width=page_width, page_height=page_height,
+        filter_typed_negative_non_wall_ink_shadow=True,
+    )
+
+
 def repeated_raster_drafting_motif_wall_ids(
     records: Sequence[PhysicalWallCandidateRecord],
 ) -> frozenset[str]:

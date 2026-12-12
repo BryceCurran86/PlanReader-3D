@@ -3967,7 +3967,7 @@ class GenericPlanReaderExtractor:
                 PHYSICAL_WALL_CANDIDATE_PAGE_FRAME_UNRESOLVED,
                 PHYSICAL_WALL_CANDIDATE_SCOPE_COMPLEXITY_EXCEEDED,
                 WallPageFrameUnresolved,
-                filtered_wall_topology_source_segment_count,
+                live_wall_topology_preflight_segment_count,
                 native_wall_scope_page_extent,
             )
             from pb_vector_geometry_v130 import extract_native_page
@@ -3988,11 +3988,10 @@ class GenericPlanReaderExtractor:
                 # Match the live wall-opening composition path: apply the
                 # existing typed-negative non-wall ink filter before the
                 # unchanged 20k safety census. Never raise the cap.
-                topology_segment_count = filtered_wall_topology_source_segment_count(
+                topology_segment_count = live_wall_topology_preflight_segment_count(
                     native_page.get("segments") or (),
                     page_width=page_width,
                     page_height=page_height,
-                    filter_typed_negative_non_wall_ink_shadow=True,
                 )
                 if topology_segment_count > MAX_WALL_TOPOLOGY_SOURCE_SEGMENTS:
                     physical_net_preflight_reason = (

@@ -261,3 +261,17 @@ def test_dense_glyph_run_does_not_remove_short_structural_return():
         all_segs, page_width=842.0, page_height=595.0,
         filter_typed_negative_non_wall_ink_shadow=True,
     ) == len(retained)
+
+
+def test_live_preflight_census_matches_producer_policy():
+    from pb_physical_wall_candidate_authority import live_wall_topology_preflight_segment_count
+    walls = _building()
+    glyphs = [g for i in range(40) for g in _letter(f"L{i}", 420.0 + 6.0 * (i % 10), 40.0 + 8.0 * (i // 10))]
+    segments = walls + glyphs
+    kwargs = dict(page_width=842.0, page_height=595.0)
+    expected = _filter_repeated_non_physical_drafting_primitives(
+        segments, **kwargs, filter_typed_negative_non_wall_ink_shadow=True,
+    )
+    assert live_wall_topology_preflight_segment_count(segments, **kwargs) == len(expected)
+    assert all(w["id"] in {s["id"] for s in expected} for w in walls)
+    assert len(expected) < len(segments)
