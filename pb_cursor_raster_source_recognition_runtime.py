@@ -1302,13 +1302,18 @@ def _cursor_compile_cu36_to_cu80(
     out["CU51"] = (
         _task(
             "CU51", "CANDIDATE",
-            "door_openings_authenticated_against_unique_structural_hosts",
+            "unique_door_hosts_retained_ambiguous_hosts_listed_separately"
+            if ambiguous_hosts else
+            "door_openings_bound_to_unique_structural_hosts_not_firm",
             n=len(unique_hosts),
+            competing=ambiguous_hosts,
             geoms=unique_host_geoms[:12],
         )
-        if unique_hosts and not ambiguous_hosts else
+        if unique_hosts else
         _task(
             "CU51", "ABSTAINED",
+            "door_opening_hosts_ambiguous_retained_not_resolved_by_nearest"
+            if ambiguous_hosts else
             "door_opening_hosts_ambiguous_or_unauthenticated",
             competing=ambiguous_hosts,
             n=len(unique_hosts),
@@ -1544,10 +1549,18 @@ def _cursor_compile_cu36_to_cu80(
         "CU79", "ABSTAINED",
         "validated_quantities_not_promoted_to_commercial_output_this_replay",
     )
+    from pb_cursor_four_lane_source_evidence_shadow import cu80_frozen120_readiness_receipt
+
+    cu80 = cu80_frozen120_readiness_receipt(
+        structural_count=len(structural),
+        face_count=len(faces),
+        opening_count=len(openings),
+    )
     out["CU80"] = _task(
-        "CU80", "CANDIDATE",
-        "original_source_regression_runtime_memory_not_a_frozen120_score",
-        n=len(structural) + len(faces) + len(openings),
+        "CU80",
+        str(cu80.get("status") or "CANDIDATE"),
+        str(cu80.get("reason") or "original_source_regression_runtime_memory_not_a_frozen120_score"),
+        n=int(cu80.get("n") or 0),
     )
     return out
 
@@ -1563,8 +1576,10 @@ def _cursor_apply_four_lane_cu_overlays(
 ) -> dict[str, Any]:
     """Apply #5269 four-lane evidence overlays. Never FIRM."""
     from pb_cursor_four_lane_source_evidence_shadow import (
+        cu80_frozen120_readiness_receipt,
         cu_task_overlays_from_four_lane_evidence,
         cursor_four_lane_source_evidence_packet,
+        opening_host_and_room_cu_overlays,
     )
 
     structural = _structural_axis_segments(vector_segs)
@@ -1577,6 +1592,7 @@ def _cursor_apply_four_lane_cu_overlays(
     gaps = _structural_collinear_gaps(structural)
     openings = tuple(native_vector_openings)
     unsupported = []
+    interrupted = []
     for gap in gaps:
         mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
         hit = False
@@ -1588,7 +1604,9 @@ def _cursor_apply_four_lane_cu_overlays(
             if x0 <= mx <= x1 and y0 <= my <= y1:
                 hit = True
                 break
-        if not hit:
+        if hit:
+            interrupted.append(gap)
+        else:
             unsupported.append(gap)
 
     canonical_rooms = ()
@@ -1656,15 +1674,82 @@ def _cursor_apply_four_lane_cu_overlays(
         wall_native_path_indices=wall_ids,
         opening_native_path_indices=opening_ids,
     )
-    for task_id, overlay in cu_task_overlays_from_four_lane_evidence(four_lane).items():
-        status = str(overlay.get("status") or "ABSTAINED")
-        reason = str(overlay.get("reason") or "four_lane_evidence")
-        n = int(overlay.get("n") or 0)
-        prior = tasks.get(task_id)
-        if prior is not None and prior.status == "CANDIDATE" and status == "ABSTAINED":
-            tasks[task_id] = _task(task_id, status, reason, n=n)
-        elif prior is None or prior.status == "ABSTAINED" or status == "CANDIDATE":
-            tasks[task_id] = _task(task_id, status, reason, n=n)
+    def _apply_overlays(overlays: Mapping[str, Mapping[str, Any]]) -> None:
+        for task_id, overlay in overlays.items():
+            status = str(overlay.get("status") or "ABSTAINED")
+            reason = str(overlay.get("reason") or "four_lane_evidence")
+            n = int(overlay.get("n") or 0)
+            prior = tasks.get(task_id)
+            if prior is not None and prior.status == "CANDIDATE" and status == "ABSTAINED":
+                tasks[task_id] = _task(task_id, status, reason, n=n)
+            elif prior is None or prior.status == "ABSTAINED" or status == "CANDIDATE":
+                tasks[task_id] = _task(task_id, status, reason, n=n)
+
+    _apply_overlays(cu_task_overlays_from_four_lane_evidence(four_lane))
+
+    wall_rows = ()
+    if isinstance(canonical_model, Mapping):
+        wall_rows = tuple(
+            row for row in (canonical_model.get("walls") or ())
+            if isinstance(row, Mapping)
+        )
+    host_census = _max03_opening_host_bind_census(openings, wall_rows)
+    window_count = sum(
+        1
+        for row in openings
+        if "window" in str(row.get("kind") or row.get("opening_kind") or "").lower()
+    )
+    opening_ids = [
+        str(row.get("trace_opening_id") or row.get("opening_id") or "")
+        for row in openings
+        if str(row.get("trace_opening_id") or row.get("opening_id") or "")
+    ]
+    kind_tokens = [
+        str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "")
+        .strip().lower()
+        for row in openings
+        if str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "").strip()
+    ]
+    narrow_cavities = tuple(
+        ring for ring in rings[1:]
+        if ring and max(_length(seg) for seg in ring) < 80.0
+    ) if len(rings) > 1 else ()
+    mm_tokens = cursor_plan_sheet_mm_dimension_tokens(source_words, max_rows=32)
+    _apply_overlays(
+        opening_host_and_room_cu_overlays(
+            unique_host_count=len(host_census["unique_host_binds"]),
+            ambiguous_host_count=int(host_census["opening_census"]["ambiguous"]),
+            window_count=window_count,
+            opening_count=len(openings),
+            duplicate_opening_ids=len(opening_ids) != len(set(opening_ids)),
+            doorway_closure_count=len(interrupted),
+            ring_count=len(rings),
+            narrow_cavity_ring_count=len(narrow_cavities),
+            kind_token_count=len(kind_tokens),
+            mm_dimension_token_count=len(mm_tokens),
+        )
+    )
+    cu80 = cu80_frozen120_readiness_receipt(
+        structural_count=len(structural),
+        face_count=len(paired),
+        opening_count=len(openings),
+    )
+    tasks["CU80"] = _task(
+        "CU80",
+        str(cu80.get("status") or "CANDIDATE"),
+        str(cu80.get("reason") or "original_source_regression_runtime_memory_not_a_frozen120_score"),
+        n=int(cu80.get("n") or 0),
+    )
+    four_lane = dict(four_lane)
+    four_lane["cu80_frozen120_readiness"] = cu80
+    four_lane["opening_host_census"] = {
+        "unique_host_count": len(host_census["unique_host_binds"]),
+        "ambiguous_host_count": int(host_census["opening_census"]["ambiguous"]),
+        "host_authenticated": False,
+        "frame_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
     return four_lane
 
 
