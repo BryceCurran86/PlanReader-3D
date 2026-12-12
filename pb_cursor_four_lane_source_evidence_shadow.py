@@ -182,6 +182,16 @@ def verify_fixture_nonstructural_removal_chain(
 
     if type(original) not in (list, tuple):
         raise TypeError("original drawings require a sequence")
+    # Legend/fixture classifiers expect fitz word tuples (index 4 = text).
+    # Mapping-shaped native words must not reach w[4] KeyError paths.
+    safe_words: list[Any] = []
+    for word in (() if words is None else words):
+        if isinstance(word, Mapping):
+            continue
+        if isinstance(word, Sequence) and not isinstance(word, (str, bytes)) and len(word) >= 5:
+            safe_words.append(word)
+    words = tuple(safe_words)
+    legend_lines = () if legend_lines is None else tuple(legend_lines)
     baseline = tuple(dict(row) for row in original)
     protected = [
         i

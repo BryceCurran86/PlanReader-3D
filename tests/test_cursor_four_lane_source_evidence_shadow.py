@@ -125,6 +125,16 @@ def test_four_lane_bundle_never_firm():
     assert packet["cross_sheet_registration_protects_walls_openings"]["registration_authority"] is False
 
 
+def test_fixture_removal_accepts_none_words_without_raising():
+    report = verify_fixture_nonstructural_removal_chain(
+        [_stroke((0, 0), (10, 0), layer="WALL")],
+        words=None,  # type: ignore[arg-type]
+        legend_lines=None,  # type: ignore[arg-type]
+    )
+    assert report["path_index_length_preserved"] is True
+    assert report["lost_protected_path_indices"] == ()
+
+
 def test_cu_overlays_from_four_lane_never_grant_scale_or_room_auth():
     from pb_cursor_four_lane_source_evidence_shadow import (
         cu_task_overlays_from_four_lane_evidence,

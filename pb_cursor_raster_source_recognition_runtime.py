@@ -1003,13 +1003,13 @@ def _cursor_synthetic_drawings_for_fixture_retention(
 
 
 def _cursor_dimension_bearing_viewport_rows(
-    source_words: Sequence[Any],
+    source_words: Sequence[Any] | None,
     *,
     page_index: int,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Build recognition-only viewport rows from figured-looking words."""
     dim_ids: list[str] = []
-    for index, word in enumerate(source_words or ()):
+    for index, word in enumerate(() if source_words is None else source_words):
         fields = _cursor_word_fields(word)
         if fields is None:
             continue
@@ -1636,7 +1636,10 @@ def _cursor_apply_four_lane_cu_overlays(
         rings=perimeter_rings,
         perimeter_gaps=unsupported[:12],
         drawings=drawings if drawings else None,
-        words=source_words,
+        # Synthetic drawings only need path-layer retention; viewport evidence
+        # already consumed source_words above. Avoid Mapping-word KeyError in
+        # fitz-tuple legend classifiers.
+        words=(),
         viewports=viewport_rows,
         dimension_observation_ids=dim_ids,
         registrations=(
