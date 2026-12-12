@@ -94,3 +94,13 @@ def test_parent_blocker_rejected():
 
 def test_unallocated_area_not_issued():
     assert issue()==((),20)
+
+
+def test_authenticated_label_reaches_sealed_quantity_metadata():
+    a = replace(binding(), authenticated_section_label="WORK ZONE")
+    rows, _ = issue(a)
+    assert rows[0].metadata["authenticated_section_label"] == "WORK ZONE"
+    from pb_live_section_floor_connection import corroborate_cursor_section_issuance
+    assert corroborate_cursor_section_issuance(rows, [("ZONE WORK", 8)]) == ("cursor_section_issuance_corroborated",)
+    assert corroborate_cursor_section_issuance(rows, [("OTHER ZONE", 8)]) == ("cursor_section_issuance_identity_unproven",)
+    assert corroborate_cursor_section_issuance(rows, [("WORK ZONE", 9)]) == ("cursor_section_issuance_metric_conflict",)
