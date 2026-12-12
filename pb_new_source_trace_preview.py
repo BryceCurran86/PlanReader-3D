@@ -70,6 +70,7 @@ from pb_source_native_figured_window_bridge_review import (
 from pb_source_owned_doorway_chord_preview_shadow import (
     source_owned_doorway_chord_shadow as _source_owned_doorway_chord_shadow_block,
 )
+from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
 
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
@@ -620,6 +621,19 @@ def source_native_trace_preview(
         from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
             drawings, strict_wall_drawings, wall_drawings, frame_words)
+        # Exact diagonal-box wall-mounted symbols are source annotation ink,
+        # not a second wall face.  The existing generic recognizer requires a
+        # complete, uncontested motif backed by one wall face and preserves
+        # every native row/index while blanking only the motif-owned strokes.
+        symbol_scoped = without_wall_mounted_diagonal_boxes(wall_drawings)
+        wall_mounted_symbol_paths_blanked = sum(
+            bool(before.get("items")) and not after.get("items")
+            for before, after in zip(wall_drawings, symbol_scoped)
+        )
+        wall_drawings = symbol_scoped
+        strict_wall_drawings = without_wall_mounted_diagonal_boxes(
+            strict_wall_drawings
+        )
         if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
             # Actual path-index difference, not an invented fixture animation.
             removed = tuple(row for row, kept in zip(drawings, wall_drawings)
@@ -1301,6 +1315,9 @@ def source_native_trace_preview(
             ],
             "named_nonstructural_paths_blanked": named_nonstructural_count,
             "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
+            "source_wall_mounted_symbol_paths_blanked": (
+                wall_mounted_symbol_paths_blanked
+            ),
             "vector_ink_filter_applied": vector_scope.applied,
             "vector_ink_filter_reason": vector_scope.reason,
             "vector_ink_original_path_count": vector_scope.original_paths,

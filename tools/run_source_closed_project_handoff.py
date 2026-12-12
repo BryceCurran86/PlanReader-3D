@@ -1182,6 +1182,7 @@ def _generate_project_handoff_locked(
     layered_plan_publication: bool = True,
     layered_building_ceiling_totals: bool = False,
     chain_room_areas: bool = True,
+    source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -1446,32 +1447,38 @@ def _generate_project_handoff_locked(
             # The ceilings need only the room areas and the PDF: they are measured beside the surfaces and openings.
             run_workers.when_rooms_measured = lambda areas: run_workers.start_apart(
                 _CEILINGS_APART, needs_kb=_CEILINGS_NEED_KB, **_ceiling_arguments(areas, semantic_execution_pages, topology_pages))
+    if type(source_grid_local_lattice_shadow) is not bool:
+        raise ValueError("source_grid_local_lattice_shadow must be an explicit boolean")
+    from pb_wall_room_topology_typed_negative_evidence import source_grid_local_lattice_shadow as _grid_lattice
+    if source_grid_local_lattice_shadow:
+        summary["source_grid_local_lattice_shadow"] = True
     try:
-        claim = collect_live_physical_net_wall_claim(
-            pdf_path,
-            pages=claim_execution_pages,
-            # Opening-area recovery replays single-page wall/opening geometry
-            # and is only relevant to opening-bearing families ("all", "core").
-            # Skipping it for "floor_area" and "surfaces" avoids a redundant
-            # full page-decode + raster pixmap pass while holding the primary
-            # claim in memory.
-            recover_supported_opening_areas=(clean_family_group in {"all", "core"}),
-            topology_pages=(topology_pages if topology_restricted else None),
-            # Core-family execution never activates cross-view room-area
-            # measurement. Surface/all execution retains the source-classified
-            # support-page contract.
-            room_area_support_pages=execution_room_support_pages,
-            surface_semantic_pages=semantic_execution_pages,
-            **({"retain_section_runtime": True} if clean_family_group in {"all", "surfaces"} else {}),
-            single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
-            **({"source_native_finish_text_shadow": True}
-               if source_native_finish_text_shadow else {}),
-            **({"source_glyph_ledger_text_trust": True}
-               if source_glyph_ledger_text_trust else {}),
-            viewport_wall_identity_links=viewport_wall_identity_links,
-            stage_checkpoint=physical_stage_checkpoint,
-        )
-        _gc_stage_boundary()
+        with _grid_lattice(source_grid_local_lattice_shadow):
+            claim = collect_live_physical_net_wall_claim(
+                pdf_path,
+                pages=claim_execution_pages,
+                # Opening-area recovery replays single-page wall/opening geometry
+                # and is only relevant to opening-bearing families ("all", "core").
+                # Skipping it for "floor_area" and "surfaces" avoids a redundant
+                # full page-decode + raster pixmap pass while holding the primary
+                # claim in memory.
+                recover_supported_opening_areas=(clean_family_group in {"all", "core"}),
+                topology_pages=(topology_pages if topology_restricted else None),
+                # Core-family execution never activates cross-view room-area
+                # measurement. Surface/all execution retains the source-classified
+                # support-page contract.
+                room_area_support_pages=execution_room_support_pages,
+                surface_semantic_pages=semantic_execution_pages,
+                **({"retain_section_runtime": True} if clean_family_group in {"all", "surfaces"} else {}),
+                single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
+                **({"source_native_finish_text_shadow": True}
+                   if source_native_finish_text_shadow else {}),
+                **({"source_glyph_ledger_text_trust": True}
+                   if source_glyph_ledger_text_trust else {}),
+                viewport_wall_identity_links=viewport_wall_identity_links,
+                stage_checkpoint=physical_stage_checkpoint,
+            )
+            _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")
     except Exception as exc:
         _runtime_checkpoint(stage_started, "physical_claim_failed")
@@ -2862,6 +2869,7 @@ def generate_project_handoff(
     layered_plan_publication: bool = True,
     layered_building_ceiling_totals: bool = False,
     chain_room_areas: bool = True,
+    source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2940,6 +2948,7 @@ def generate_project_handoff(
                 **({} if layered_plan_publication else {"layered_plan_publication": False}),
                 **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
                 chain_room_areas=chain_room_areas,
+                **({"source_grid_local_lattice_shadow": True} if source_grid_local_lattice_shadow else {}),
             )
     finally:
         os.close(descriptor)
@@ -3010,6 +3019,10 @@ def _parser() -> argparse.ArgumentParser:
              "printed areas confirm it, that measurement is the customer list; the result it replaces is kept below "
              "superseded_by_layered_plan/. Every other drawing keeps its existing result.")
     parser.add_argument(
+        "--source-grid-local-lattice-shadow", action="store_true",
+        help="Default off. Shadow only: judge each floor-tile lattice by its own overlapping lines when deciding which "
+             "drafting-grid lines may join cells of a split room name.")
+    parser.add_argument(
         "--layered-building-ceiling-totals", action="store_true",
         help="Default off. In that customer list, the flat ceilings of the rooms of one closed building outline become one "
              "row for that building (a room named GARAGE keeps its own row). Every room keeps its own row when any room "
@@ -3060,6 +3073,7 @@ def main() -> int:
             **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
             **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
             chain_room_areas=args.chain_room_areas,
+            **({"source_grid_local_lattice_shadow": True} if args.source_grid_local_lattice_shadow else {}),
         )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

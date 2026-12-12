@@ -491,6 +491,7 @@ def produce_all_source_roles(
     viewport_wall_identity_links: bool = False,
     layered_building_ceiling_totals: bool = False,
     chain_room_areas: bool = False,
+    source_grid_local_lattice_shadow: bool = False,
     checkpoint_app_identity: str | None = None,
     role_resume_from: tuple[Path, ...] = (),
     source_role_index: int | None = None,
@@ -511,6 +512,10 @@ def produce_all_source_roles(
         raise ValueError("chain_room_areas must be an explicit boolean")
     if chain_room_areas:
         requested_controls["chain_room_areas"] = True
+    if type(source_grid_local_lattice_shadow) is not bool:
+        raise ValueError("source_grid_local_lattice_shadow must be an explicit boolean")
+    if source_grid_local_lattice_shadow:
+        requested_controls["source_grid_local_lattice_shadow"] = True
     if any(type(value) is not bool for value in requested_controls.values()):
         raise ValueError("source text controls must be explicit booleans")
     if type(record_native_source_input_coverage) is not bool:
@@ -876,6 +881,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Forward source-authenticated viewport wall identity recovery to generic roles; does not grant finished-face authority",
     )
     p.add_argument(
+        "--source-grid-local-lattice-shadow", action="store_true",
+        help="Forward the shadow-only local floor-tile lattice rule to generic roles (default off)",
+    )
+    p.add_argument(
         "--layered-building-ceiling-totals", action="store_true",
         help="Forward the opt-in whole-building ceiling rows, with the owner's 40 mm allowance, to generic roles (default off)",
     )
@@ -905,6 +914,8 @@ def main(argv: list[str] | None = None) -> int:
         **({"layered_building_ceiling_totals": True}
            if args.layered_building_ceiling_totals else {}),
         **({"chain_room_areas": True} if args.chain_room_areas else {}),
+        **({"source_grid_local_lattice_shadow": True}
+           if args.source_grid_local_lattice_shadow else {}),
         **({"source_role_abstention_receipts": True}
            if args.source_role_abstention_receipts else {}),
     )
