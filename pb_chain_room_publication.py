@@ -25,7 +25,8 @@ from typing import Any, Mapping, Optional, Sequence
 from pb_migration_contracts import EvidenceResolutionStatus, QuantityEvidence, stable_contract_id
 
 SCHEMA_VERSION = "chain_room_publication/1.0.0"
-RUN_NAMES = {"floor_area": "floor_area", "ceiling_lining": "ceiling_area", "floor_finish_area": "floor_finish_area"}
+RUN_NAMES = {"floor_area": "floor_area", "ceiling_lining": "ceiling_area", "floor_finish_area": "floor_finish_area",
+             "wall_net_area": "wall_net_area"}
 BASIS = ("printed width x printed depth: the room's walls, carried across from the general plan, meet the ticks of the "
          "finish sheet's dimension chain; the figures between them are added together")
 
@@ -55,6 +56,17 @@ def _general_page(rows: Sequence[Mapping[str, Any]]) -> tuple[Optional[int], set
         if meta.get("location"):
             names.add(str(meta["location"]).strip().upper())
     return (next(iter(pages)) if len(pages) == 1 else None), names
+
+
+def _locations(rows: Sequence[Mapping[str, Any]], family: str) -> set:
+    """Room names the run's rows of one family already cover."""
+    out = set()
+    for row in rows or ():
+        quantity = (row.get("commercial_projection_provenance") or {}).get("quantity") or {}
+        location = (quantity.get("metadata") or {}).get("location")
+        if quantity.get("family") == family and location:
+            out.add(str(location).strip().upper())
+    return out
 
 
 def _finish_sheet_pages(source_bytes: bytes, source_sha256: str, skip: int) -> tuple[int, ...]:
@@ -119,6 +131,52 @@ def _floor_finish_codes(source_bytes: bytes, source_sha256: str, page_index: int
     return tuple(sorted(out, key=lambda item: (item[0], item[1], item[3].record_id)))
 
 
+def _issue_wall_faces(source_bytes, digest, general, general_page_no, every_room, walled, ceilings, issue, missing,
+                      *, entity_of) -> None:
+    """Net wall faces of every measured room the run has no wall row for (``pb_chain_room_wall_face_shadow``)."""
+    from pb_chain_room_wall_face_shadow import wall_faces_for_page
+    from pb_source_rcp_ceiling_correspondence_registrar import STATUS_RESOLVED, assign_ceiling_to_footprint
+
+    records, sheet_of = [], {}
+    for (name, _box), readings in sorted(every_room.items()):
+        good = [(sheet, r) for sheet, r in readings if r.status is EvidenceResolutionStatus.CANDIDATE]
+        if good and len({(r.width_mm, r.depth_mm) for _s, r in good}) == 1:
+            records.append(good[0][1])
+            sheet_of[good[0][1].record_id] = good[0][0]
+    heights = {}
+    for record in records:
+        x0, y0, x1, y1 = record.general_ring_bbox
+        ceiling = assign_ceiling_to_footprint(ceilings, target_page_no=general_page_no,
+                                              room_polygon_pdf_pts=((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
+                                              footprint_area_m2=float(record.rectangle_area_m2))
+        heights[record.record_id] = (ceiling.parts[0].ceiling_height_mm
+                                     if ceiling.status == STATUS_RESOLVED and len(ceiling.parts) == 1 else None)
+    doors, faces = wall_faces_for_page(source_bytes, source_sha256=digest, general_page_index=general,
+                                       chain_records=records, ceiling_heights_mm=heights)
+    by_box = {tuple(r.general_ring_bbox): r for r in records}
+    door_by_mark = {d.mark: d for d in doors if d.status is EvidenceResolutionStatus.CANDIDATE}
+    for face in faces:
+        if face.room_name in walled:
+            continue
+        if face.status is not EvidenceResolutionStatus.CANDIDATE:
+            missing.append({"item": f"{face.room_name}: wall faces", "reason": face.reason_code,
+                            "unresolved": list(face.unresolved_closure_ids)})
+            continue
+        record = by_box[face.general_ring_bbox]
+        entity = entity_of(face.general_ring_bbox)
+        issue("wall_net_area", entity, float(face.net_area_m2), page=general_page_no, where=face.general_ring_bbox,
+              element="Net wall faces inside room", location=face.room_name, section="Walls",
+              semantic=f"wall_net_area:{entity}",
+              figured=(*record.width_dimension_ids, *record.depth_dimension_ids),
+              width_mm=record.width_mm, depth_mm=record.depth_mm, perimeter_mm=face.perimeter_mm,
+              ceiling_height_mm=face.height_mm, gross_area_m2=face.gross_area_m2, deduction_m2=face.deduction_m2,
+              door_marks=list(face.door_marks),
+              doors=[{"mark": m, "width_mm": door_by_mark[m].width_mm, "height_mm": door_by_mark[m].height_mm,
+                      "gap_mm": door_by_mark[m].gap_mm} for m in face.door_marks if m in door_by_mark],
+              finish_sheet_page=str(sheet_of[record.record_id] + 1), chain_record_id=record.record_id,
+              wall_face_record_id=face.record_id)
+
+
 def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: int,
                         existing_rows: Sequence[Mapping[str, Any]]) -> ChainRoomPublication:
     from pb_customer_output_verification import verify_sealed_customer_output
@@ -144,8 +202,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             measured.setdefault((record.room_name, record.general_ring_bbox), []).append((sheet, record))
     if not measured:
         return ChainRoomPublication("abstained", "no_finish_sheet_room_measures", sheets=sheets)
+    walled = _locations(existing_rows, "wall_net_area")
+    every_room = dict(measured)
     measured = {key: readings for key, readings in measured.items() if key[0] not in covered}
-    if not measured:
+    if not measured and all(key[0] in walled for key in every_room):
         return ChainRoomPublication("abstained", "every_measured_room_is_already_published", sheets=sheets)
 
     document_id = f"live-source:{digest[:32]}"
@@ -224,6 +284,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             missing.append({"item": f"{name}: floor finish",
                             "reason": "no_floor_finish_code_inside_the_room" if not inside
                             else "several_floor_finish_codes_inside_the_room"})
+    _issue_wall_faces(source_bytes, digest, general, general_page_no, every_room, walled, ceilings, issue, missing,
+                      entity_of=lambda box: stable_contract_id("chain_room", {
+                          "source": digest, "page": general_page_no, "ring": [round(v, 2) for v in box]},
+                          digest_chars=32))
     if not quantities:
         return ChainRoomPublication("abstained", "every_measured_room_is_already_published",
                                     not_published=tuple(missing), sheets=sheets)

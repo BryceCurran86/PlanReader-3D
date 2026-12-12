@@ -48,8 +48,15 @@ def test_rooms_already_published_are_left_to_their_rows(monkeypatch):
     import pb_labelled_chain_room_dimension_shadow as shadow
     monkeypatch.setattr(publication, "_finish_sheet_pages", lambda *a: (10,))
     monkeypatch.setattr(shadow, "measure_registered_sheet", lambda *a, **k: (Record("OFFICE"),))
-    result = publication.publish_chain_rooms(b"x", project_id="p", workspace_id=1, existing_rows=[_row(7, "Office")])
+    rows = [_row(7, "Office"), _row(7, "Office", "wall_net_area")]
+    result = publication.publish_chain_rooms(b"x", project_id="p", workspace_id=1, existing_rows=rows)
     assert result.status == "abstained" and result.reason == "every_measured_room_is_already_published"
+
+
+def test_wall_rows_count_only_their_own_family():
+    rows = [_row(7, "Office"), _row(7, "PWD", "wall_net_area")]
+    assert publication._locations(rows, "wall_net_area") == {"PWD"}
+    assert publication._locations(rows, "floor_area") == {"OFFICE"}
 
 
 def test_handoff_switch_defaults_off_everywhere():

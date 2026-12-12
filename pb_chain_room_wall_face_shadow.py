@@ -166,4 +166,54 @@ def opening_tags_on_page(words: Sequence[Any]) -> tuple[tuple[str, tuple], ...]:
                         if _is_opening_mark(str(w[4]))))
 
 
-__all__ = ["ChainRoomWallFace", "measure_wall_faces", "opening_tags_on_page", "outer_area_pt2"]
+def opening_schedule(source_bytes: bytes) -> tuple:
+    """Every opening schedule row of the set (general two-level reader, each page whose text names a schedule);
+    a mark printed with the same size on two pages is one row, with different sizes two."""
+    import fitz
+
+    from pb_opening_schedule_v171 import parse_schedule_page
+
+    rows = {}
+    with fitz.open(stream=source_bytes, filetype="pdf") as document:
+        for index in range(document.page_count):
+            if "SCHEDULE" not in document[index].get_text("text").upper():
+                continue
+            for entry in parse_schedule_page(document[index], index + 1, two_level_header=True):
+                key = (str(entry.type_mark).strip().upper(), entry.width_mm, entry.height_mm)
+                rows.setdefault(key, entry)
+    return tuple(rows[key] for key in sorted(rows, key=lambda k: (k[0], k[1] or 0, k[2] or 0)))
+
+
+def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page_index: int,
+                        chain_records: Sequence[Any], ceiling_heights_mm: Mapping[str, Optional[float]]):
+    """Doors and wall faces of one general plan, building its rings once. Returns (door records, wall faces)."""
+    import hashlib
+
+    if hashlib.sha256(source_bytes).hexdigest() != source_sha256:
+        return (), ()
+    import fitz
+
+    from pb_doorway_tag_opening_shadow import bind_door_tags, sheet_ratio
+    from pb_layered_ring_room_label_binding_shadow import RING_FLAGS, bind_ring_room_names, source_room_names
+    from pb_layered_wall_doorway_room_ring_shadow import build_from_pdf_bytes
+
+    schedule = opening_schedule(source_bytes)
+    with fitz.open(stream=source_bytes, filetype="pdf") as document:
+        words = document[general_page_index].get_text("words")
+    marks = {str(e.type_mark).strip().upper() for e in schedule}
+    tags = sorted((str(w[4]).strip().upper(), tuple(float(v) for v in w[:4])) for w in words
+                  if str(w[4]).strip().upper() in marks)
+    built = build_from_pdf_bytes(source_bytes, source_sha256=source_sha256, page_index=general_page_index,
+                                 **RING_FLAGS)
+    rings = bind_ring_room_names(built.rings, source_room_names(words), source_sha256=source_sha256,
+                                 page_index=general_page_index)
+    doors = bind_door_tags(tags, built.closures, rings, schedule, mm_per_point=sheet_ratio(chain_records),
+                           source_sha256=source_sha256, page_index=general_page_index)
+    polygons = {r.record_id: g.polygon_pdf_pts for r in rings for g in built.rings if g.record_id == r.ring_record_id}
+    faces = measure_wall_faces(chain_records, rings, doors, ceiling_heights_mm, source_sha256=source_sha256,
+                               opening_tags=opening_tags_on_page(words), ring_polygons=polygons)
+    return doors, faces
+
+
+__all__ = ["ChainRoomWallFace", "measure_wall_faces", "opening_schedule", "opening_tags_on_page", "outer_area_pt2",
+           "wall_faces_for_page"]
