@@ -47,7 +47,11 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         from pb_cursor_raster_source_recognition_runtime import (
             cursor_apply_authenticated_parent_bounding_walls_to_claim,
         )
-        claim = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
+        from pb_section_material_session import SectionMaterialSession
+        if type(material_session) is SectionMaterialSession:
+            claim = material_session.prepare_parent_walls(claim, cursor_apply_authenticated_parent_bounding_walls_to_claim)
+        else:
+            claim = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
     except ImportError:
         pass
     if getattr(claim, "floor_finish_scope_recoveries", ()):

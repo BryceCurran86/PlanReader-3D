@@ -1244,9 +1244,13 @@ def test_recover_source_opening_areas_keeps_g17_capture_and_figured_issuer():
     """The recover producer is the live 2127 STACKER path; keep it explicit."""
     import inspect
 
-    from pb_live_append_only_opening_area_composition import recover_source_opening_areas
+    import pb_live_append_only_opening_area_composition as recovery
 
-    body = inspect.getsource(recover_source_opening_areas)
+    # The run and the process that reads the replay beside it go through the same two steps.
+    for caller in (recovery.recover_source_opening_areas, recovery.read_opening_replay):
+        assert "_read_replay_page(" in inspect.getsource(caller)
+        assert "_reprove_replay_page(" in inspect.getsource(caller)
+    body = inspect.getsource(recovery._read_replay_page) + inspect.getsource(recovery._reprove_replay_page)
     assert "raster_paired_outer_faces_shadow=True" in body
     assert "include_unmeasured_ink_closed_flanks_shadow=True" in body
     assert "source_fragment_roles_shadow=True" in body

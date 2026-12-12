@@ -89,10 +89,10 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         )
     except ImportError:
         cursor_apply_authenticated_parent_bounding_walls_to_claim = None
-    if cursor_apply_authenticated_parent_bounding_walls_to_claim is not None:
-        claim = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
     from pb_section_material_session import SectionMaterialSession
     with SectionMaterialSession() as material_session:
+        if cursor_apply_authenticated_parent_bounding_walls_to_claim is not None:
+            claim = material_session.prepare_parent_walls(claim, cursor_apply_authenticated_parent_bounding_walls_to_claim)
         runs=[]
         output=[]
         occupied=[]
@@ -137,7 +137,8 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
                     continue
                 selected_source=matching[0]
             try:
-                quantities,traces,sealed,_=export(source=selected_source,claim=claim,
+                quantities,traces,sealed,_=export(source=selected_source,
+                    claim=floor_claim if key == "floor_id" else claim,
                     workspace_id=workspace_id,project_id=project_id,material_session=material_session,**{key:entity_id})
             except (SourceClosedRunConflictError, ValueError) as exc:
                 diagnostics.append((entity_id,str(exc)))

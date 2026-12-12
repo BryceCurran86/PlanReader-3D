@@ -70,11 +70,12 @@ from pb_source_native_figured_window_bridge_review import (
 from pb_source_owned_doorway_chord_preview_shadow import (
     source_owned_doorway_chord_shadow as _source_owned_doorway_chord_shadow_block,
 )
+from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
 
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
 _CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
-CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.1.0"
+CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.3.0"
 
 
 def canonical_trace_content_receipts(model: Mapping[str, object]) -> dict[str, str]:
@@ -119,6 +120,7 @@ def _canonical_source_trace_model(
     *,
     source_sha256: str,
     page_index: int,
+    native_frame: Mapping[str, object],
     outer_wall: SourceNativeOuterWallAttempt,
     result,
     recorder: BarrierRecorder,
@@ -192,6 +194,13 @@ def _canonical_source_trace_model(
             "native_path_indices": [
                 int(value) for value in closure.native_path_indices
             ],
+            # Some source-owned closure identities (CS and panel-lift) bind
+            # original text witnesses as well as native drawing paths. Keep
+            # those producer-owned refs so every consumer can independently
+            # reprove the closure id instead of trusting a transported id.
+            "native_word_refs": [
+                str(value) for value in closure.native_word_refs
+            ],
             "wall_path_indices": [
                 int(value) for value in closure.wall_path_indices
             ],
@@ -261,6 +270,7 @@ def _canonical_source_trace_model(
         "source_sha256": source_sha256,
         "page_index": page_index,
         "producer": producer,
+        "native_page_frame": dict(native_frame),
         "exterior": exterior_payload,
         "wall_ids": [row["trace_wall_id"] for row in (*wall_strips, *wall_fills)],
         "opening_ids": [row["trace_opening_id"] for row in openings],
@@ -274,6 +284,7 @@ def _canonical_source_trace_model(
         "source_sha256": source_sha256,
         "page_index": page_index,
         "producer": producer,
+        "native_page_frame": dict(native_frame),
         "stage_order": [
             "authenticated_nonstructural_exclusion",
             "external_footprint",
@@ -452,6 +463,7 @@ def source_native_trace_preview(
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
+    dimension_reference_stage: bool = False,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -610,6 +622,22 @@ def source_native_trace_preview(
         from pb_source_structural_cleanup import blank_named_nonstructural_paths
         strict_wall_drawings, _ = blank_named_nonstructural_paths(drawings, strict_wall_drawings)
         wall_drawings, named_nonstructural_count = blank_named_nonstructural_paths(drawings, wall_drawings)
+        from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
+        strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
+            drawings, strict_wall_drawings, wall_drawings, frame_words)
+        # Exact diagonal-box wall-mounted symbols are source annotation ink,
+        # not a second wall face.  The existing generic recognizer requires a
+        # complete, uncontested motif backed by one wall face and preserves
+        # every native row/index while blanking only the motif-owned strokes.
+        symbol_scoped = without_wall_mounted_diagonal_boxes(wall_drawings)
+        wall_mounted_symbol_paths_blanked = sum(
+            bool(before.get("items")) and not after.get("items")
+            for before, after in zip(wall_drawings, symbol_scoped)
+        )
+        wall_drawings = symbol_scoped
+        strict_wall_drawings = without_wall_mounted_diagonal_boxes(
+            strict_wall_drawings
+        )
         if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
             # Actual path-index difference, not an invented fixture animation.
             removed = tuple(row for row, kept in zip(drawings, wall_drawings)
@@ -845,6 +873,28 @@ def source_native_trace_preview(
                     endpoint_reviews=outer_wall.source_wall_endpoint_aperture_review.to_dict().get("endpoint_reviews", ()),
                 )
         _report("wall_room_topology_ready", .56)
+        dimension_reference_block = None
+        if dimension_reference_stage is True:
+            # Additive and only when requested: reads the page's figured dimensions and checks the rings and strips
+            # above against them. Nothing it returns is read back by the tracer, the preview or the summary's
+            # other keys, so the rings, closures, strips and PNG cannot depend on it.
+            from pb_dimension_referenced_room_stage import draw_stage, stage_for_page
+            try:
+                staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
+                                        rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
+                                        words=page.get_text("words"), source_sha256=sha)
+                dimension_reference_block = staged.to_dict()
+                if progress_callback is not None:
+                    stage_doc = fitz.open()
+                    try:
+                        stage_canvas = _new_native_frame_canvas(stage_doc, document, page_index, frame)
+                        draw_stage(stage_canvas, staged)
+                        _report("dimension_reference_lines", .57, snapshot=stage_canvas)
+                    finally:
+                        stage_doc.close()
+            except Exception as exc:   # the stage is diagnostic; a failure must not change the trace
+                dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
+                                             "diagnostic_only": True, "takeoff_eligible": False}
         preview = fitz.open()
         canvas = _new_native_frame_canvas(preview, document, page_index, frame)
         clean_doc = fitz.open() if progress_callback is not None else None
@@ -1290,6 +1340,10 @@ def source_native_trace_preview(
                 list(p) for p in outer_wall.polygon_pdf_pts
             ],
             "named_nonstructural_paths_blanked": named_nonstructural_count,
+            "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
+            "source_wall_mounted_symbol_paths_blanked": (
+                wall_mounted_symbol_paths_blanked
+            ),
             "vector_ink_filter_applied": vector_scope.applied,
             "vector_ink_filter_reason": vector_scope.reason,
             "vector_ink_original_path_count": vector_scope.original_paths,
@@ -1313,6 +1367,7 @@ def source_native_trace_preview(
             "canonical_source_trace_model": _canonical_source_trace_model(
                 source_sha256=sha,
                 page_index=page_index,
+                native_frame=asdict(frame),
                 outer_wall=outer_wall,
                 result=result,
                 recorder=recorder,
@@ -1348,5 +1403,7 @@ def source_native_trace_preview(
             summary["external_wall_joint_paint_count"] = len(outer_wall.source_wall_joint_paint)
         if review_block is not None:
             summary["user_assisted_review"] = review_block
+        if dimension_reference_block is not None:
+            summary["dimension_reference_stage"] = dimension_reference_block
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))
         return summary, png

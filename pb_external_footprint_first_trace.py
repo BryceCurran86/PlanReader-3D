@@ -341,6 +341,8 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     from pb_source_structural_cleanup import blank_named_nonstructural_paths
     strict, _ = blank_named_nonstructural_paths(drawings, strict)
     walls, _ = blank_named_nonstructural_paths(drawings, walls)
+    from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
+    strict, walls, _ = blank_grouped_nonstructural_paths(drawings, strict, walls, words)
     attempt = attempt_source_native_outer_wall_first(
         walls, baseline_source_drawings=strict if added else None,
         source_ink_already_scoped=True,

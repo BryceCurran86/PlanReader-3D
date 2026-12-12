@@ -27,6 +27,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+from operator import attrgetter, is_
 import os
 from typing import Any, Mapping, Optional, Sequence
 
@@ -70,11 +71,14 @@ from pb_pdf_text_integrity_authority import (
     _PDF_TEXT_AUTHORITY_SEAL,
     build_pdf_text_integrity_receipt,
     classify_native_word_integrity,
+    held_page_content,
 )
 from pb_source_observation_authority import (
     _REGISTERED_STORES_BY_SNAPSHOT,
     get_source_observation_store_for_snapshot,
     _bind_record_to_snapshot,
+    _clone_observation,
+    _clone_result,
     NativePageImagePlacement,
     OBSERVATION_UNAVAILABLE,
     PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
@@ -92,9 +96,11 @@ from pb_source_observation_authority import (
     _record_payload,
     committed_record_is_trusted,
 )
+from pb_source_run_workers import MISSING, ready_value
 from pb_vector_geometry_v130 import extract_native_page, native_word_primitive_ref, _extract_native_page_and_drawings
 
 
+_obs_set_payload_sha256 = _clone_observation._slot_setters["observation_payload_sha256"]
 SOURCE_VISIBILITY_SCHEMA_VERSION = "1.3.0"
 NATIVE_PDF_VISIBLE_SEGMENT = "native_pdf_visible_segment"
 RASTER_PDF_SEGMENT = "raster_pdf_segment"
@@ -286,24 +292,25 @@ def _derive_visibility_page(
     native = native_page if native_page is not None else extract_native_page(page)
     words: list[_CachedVisibilityWord] = []
     visible_segments: list[_CachedVisibleSegment] = []
-    for word in native.get("words") or ():
-        raw_text = str(word.get("text") or "")
-        geometry = tuple(float(value) for value in (word.get("bbox") or ()))
-        words.append(
-            _CachedVisibilityWord(
-                raw_text=raw_text,
-                geometry=geometry,
-                primitive_ref=native_word_primitive_ref(word),
-                decision=_native_word_integrity_for_receipt(
-                    page, word,
-                    source_native_finish_text_shadow=source_native_finish_text_shadow,
-                    source_raster_text_receipt_replay=source_raster_text_receipt_replay,
-                ),
-                block_no=word.get("block_no"),
-                line_no=word.get("line_no"),
-                word_no=word.get("word_no"),
+    with held_page_content(page):
+        for word in native.get("words") or ():
+            raw_text = str(word.get("text") or "")
+            geometry = tuple(float(value) for value in (word.get("bbox") or ()))
+            words.append(
+                _CachedVisibilityWord(
+                    raw_text=raw_text,
+                    geometry=geometry,
+                    primitive_ref=native_word_primitive_ref(word),
+                    decision=_native_word_integrity_for_receipt(
+                        page, word,
+                        source_native_finish_text_shadow=source_native_finish_text_shadow,
+                        source_raster_text_receipt_replay=source_raster_text_receipt_replay,
+                    ),
+                    block_no=word.get("block_no"),
+                    line_no=word.get("line_no"),
+                    word_no=word.get("word_no"),
+                )
             )
-        )
     for segment in native.get("segments") or ():
         decision = classify_native_segment_visibility(segment)
         if not decision.visible:
@@ -440,13 +447,17 @@ class RasterOpeningPrimitiveVisibilityReceipt:
 
 
 class _ChangeCountedReceipts(dict):
-    """The raster opening-primitive receipt table, counting every write made through it.
+    """A receipt table that counts every write made through it.
 
     A reader that saw the same table and the same count knows no receipt was added, replaced or removed since,
     without comparing them all. Reads are unchanged.
     """
 
     changes = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.page_filters: dict = {}
 
     def __setitem__(self, key, value) -> None:
         self.changes += 1
@@ -740,7 +751,7 @@ def _native_visible_alias(
         RECTANGULAR_CLIP_VISIBLE_SEGMENT_ORIGIN_KIND,
     ):
         raise RuntimeError(PRODUCER_INTEGRITY_FAILURE)
-    view = replace(
+    view = _clone_observation(
         parent,
         observation_id=str(visible_id),
         snapshot_id=snapshot.snapshot_id,
@@ -753,10 +764,50 @@ def _native_visible_alias(
         viewport_id=None,
         observation_payload_sha256="",
     )
-    return replace(
-        view,
-        observation_payload_sha256=_content_sha256(_record_payload(view)),
-    )
+    _obs_set_payload_sha256(view, _native_alias_hashes(parent, view.observation_id, origin_kind, view)[1])
+    return view
+
+
+# The two hashes of a visible reading are pure functions of these parent fields, the visible id and the origin kind.
+_NATIVE_ALIAS_PARENT_FIELDS = attrgetter(
+    "document_id", "revision_id", "source_sha256", "page_id", "source_partition_id", "source_primitive_ref",
+    "observation_id", "geometry", "producer_method", "producer_version",
+)
+_NATIVE_ALIAS_HASHES: dict[str, list] = {}
+_NATIVE_ALIAS_HASHES_MAX = 524288
+
+
+def _native_alias_hashes(
+    parent: SourceObservationRecord, visible_id: str, origin_kind: str, view: SourceObservationRecord | None = None,
+) -> tuple[bool, str]:
+    """Whether the visible id is the one issued for ``parent``, and the payload hash of ``view`` of it.
+
+    Each visible line is resolved several times per page. A hash is reused only while every parent field it was
+    computed from is still the very same object, so a replaced or edited record is hashed again."""
+
+    fields = _NATIVE_ALIAS_PARENT_FIELDS(parent)
+    known = _NATIVE_ALIAS_HASHES.get(visible_id)
+    if known is None or known[0] != origin_kind or not all(map(is_, known[1], fields)):
+        known = [origin_kind, fields, None, None]
+        if type(parent.geometry) is tuple:
+            if len(_NATIVE_ALIAS_HASHES) >= _NATIVE_ALIAS_HASHES_MAX:
+                _NATIVE_ALIAS_HASHES.clear()
+            _NATIVE_ALIAS_HASHES[visible_id] = known
+    if view is None:
+        if known[2] is None:
+            known[2] = visible_id == _visible_observation_id(
+                document_id=parent.document_id,
+                revision_id=parent.revision_id,
+                page_id=parent.page_id,
+                partition_id=parent.source_partition_id,
+                primitive_ref=f"visible:{parent.source_primitive_ref}",
+                parent_observation_id=parent.observation_id,
+                geometry=parent.geometry,
+                origin_kind=origin_kind,
+            )
+    elif known[3] is None:
+        known[3] = _content_sha256(_record_payload(view))
+    return known[2], known[3]
 
 
 def _native_visible_alias_identity_holds(
@@ -772,16 +823,7 @@ def _native_visible_alias_identity_holds(
     """
 
     try:
-        return str(visible_id) == _visible_observation_id(
-            document_id=parent.document_id,
-            revision_id=parent.revision_id,
-            page_id=parent.page_id,
-            partition_id=parent.source_partition_id,
-            primitive_ref=f"visible:{parent.source_primitive_ref}",
-            parent_observation_id=parent.observation_id,
-            geometry=parent.geometry,
-            origin_kind=origin_kind,
-        )
+        return _native_alias_hashes(parent, str(visible_id), origin_kind)[0]
     except (TypeError, ValueError):
         return False
 
@@ -1297,11 +1339,11 @@ class SourceVisibilityProducer:
             producer_method=producer_method,
             producer_version=producer_version,
         )
-        self._visibility_receipts: dict[tuple[str, str], str] = {}
-        self._visible_origin_kinds: dict[tuple[str, str], str] = {}
+        self._visibility_receipts: dict[tuple[str, str], str] = _ChangeCountedReceipts()
+        self._visible_origin_kinds: dict[tuple[str, str], str] = _ChangeCountedReceipts()
         self._raster_visibility_receipts: dict[
             tuple[str, str], RasterSegmentVisibilityReceipt
-        ] = {}
+        ] = _ChangeCountedReceipts()
         self._raster_opening_primitive_receipts: dict[
             tuple[str, str], RasterOpeningPrimitiveVisibilityReceipt
         ] = _ChangeCountedReceipts()
@@ -1347,7 +1389,7 @@ class SourceVisibilityProducer:
         ] = set()
         self._text_integrity_receipts: dict[
             tuple[str, str], PdfTextIntegrityReceipt
-        ] = {}
+        ] = _ChangeCountedReceipts()
         self._native_paint_page_cache: OrderedDict = OrderedDict()
         self._native_paint_facts_page_cache: OrderedDict = OrderedDict()
         self._native_dimension_component_page_cache: OrderedDict = OrderedDict()
@@ -2724,7 +2766,13 @@ class SourceVisibilityProducer:
                     native_cached = self._producer._cached_native_page(
                         base.revision.source_sha256, int(page_number)
                     )
-                    if (self._producer._producer_method == "live-physical-net-wall"
+                    ready = ready_value(("page", int(page_number)), (
+                        "visible", base.revision.source_sha256, int(page_number),
+                        self._source_native_finish_text_shadow, self._source_raster_text_receipt_replay,
+                    ))
+                    if ready is not MISSING:
+                        derived = ready
+                    elif (self._producer._producer_method == "live-physical-net-wall"
                             and os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE")
                             and native_cached is not None and not native_cached.failed
                             and native_cached.native_page is not None):
@@ -3147,11 +3195,15 @@ class SourceVisibilityProducer:
                     dpi=float(RASTER_RENDER_DPI),
                 )[0]
                 threshold_from = {"threshold_reference_png": full_png}
-            segments = detect_axis_aligned_raster_segments(
-                png_bytes,
-                dpi=RASTER_RENDER_DPI,
-                **threshold_from,
+            segments = MISSING if picture_only else ready_value(
+                ("page", page_number), ("raster_lines", image_sha256, RASTER_RENDER_DPI)
             )
+            if segments is MISSING:
+                segments = detect_axis_aligned_raster_segments(
+                    png_bytes,
+                    dpi=RASTER_RENDER_DPI,
+                    **threshold_from,
+                )
             # Once render + detection complete successfully, repeating the same
             # immutable revision/page cannot produce new source evidence.
 
@@ -3928,6 +3980,12 @@ def _bound_clone_matches(clone, record, snapshot) -> bool:
     read. Every other field must still equal the stored record, so an
     object.__setattr__ on the returned clone cannot be served again.
     """
+    if type(clone) is type(record) is SourceObservationRecord:
+        return (
+            clone.snapshot_id == snapshot.snapshot_id
+            and clone.producer_generation == snapshot.producer_generation
+            and _SHARED_RECORD_FIELDS(clone) == _SHARED_RECORD_FIELDS(record)
+        )
     for field in fields(type(clone)):
         value = getattr(clone, field.name)
         if field.name == "snapshot_id":
@@ -3939,6 +3997,12 @@ def _bound_clone_matches(clone, record, snapshot) -> bool:
         elif getattr(record, field.name) != value:
             return False
     return True
+
+
+_SHARED_RECORD_FIELDS = attrgetter(*(
+    field.name for field in fields(SourceObservationRecord)
+    if field.name not in ("snapshot_id", "producer_generation")
+))
 
 
 class SourceVisibilityAuthority:
@@ -4301,7 +4365,32 @@ class SourceVisibilityAuthority:
             tuple((observation_id, native, raster,
                    self._visible_origin_kinds.get((snapshot_id, observation_id)))
                   for observation_id, native, raster in receipts),
+            self._receipt_tables_now(),
         )
+
+    def _receipt_tables_now(self) -> tuple | None:
+        """Each receipt table with its write count, or None when a table does not count its writes."""
+        tables = (self._visibility_receipts, self._raster_visibility_receipts, self._visible_origin_kinds)
+        if any(type(table) is not _ChangeCountedReceipts for table in tables):
+            return None
+        return tuple((table, table.changes) for table in tables)
+
+    def visible_observations_on_pages(
+        self, published: "PublishedVisibleSourceSnapshot", page_ids: Sequence[str],
+    ) -> dict[str, SourceObservationRecord] | None:
+        """Every visible observation on these pages, or None when any visible line of the source does not resolve.
+
+        The whole visible source is authenticated together, so a caller that gets None resolves each line by itself
+        and sees which one failed and why."""
+        if type(published) is not PublishedVisibleSourceSnapshot:
+            return None
+        found: dict[str, SourceObservationRecord] = {}
+        try:
+            for page_id in page_ids:
+                found.update(self.authenticated_visible_observations(published, bind_page_id=str(page_id)))
+        except RuntimeError:
+            return None
+        return found
 
     def _reusable_page_rows(
         self, store, snapshot_id, snapshot, published, bind_page_id: str
@@ -4316,6 +4405,7 @@ class SourceVisibilityAuthority:
             fingerprints,
             ids_by_page,
             receipts,
+            tables,
         ) = cached
         if cached_published is not published or cached_snapshot is not snapshot:
             return None
@@ -4332,7 +4422,12 @@ class SourceVisibilityAuthority:
             or fingerprint_snap.flat is not fingerprints
         ):
             return None
-        for observation_id, parent, raster, origin in receipts:
+        now = self._receipt_tables_now()
+        unwritten = tables is not None and now is not None and all(
+            table is then and changes == count for (table, changes), (then, count) in zip(now, tables)
+        )
+        # No receipt was written since they were all compared: comparing them again finds the same objects.
+        for observation_id, parent, raster, origin in () if unwritten else receipts:
             if (
                 self._visibility_receipts.get((snapshot_id, observation_id))
                 is not parent
@@ -4729,7 +4824,7 @@ class SourceVisibilityAuthority:
                 or observation.derivation_parent_ids != (expected_parent,)
             ):
                 return self._conflict(VISIBILITY_PARENT_MISMATCH)
-            return replace(
+            return _clone_result(
                 parent_result,
                 proposition=VISIBLE_SOURCE_OBSERVATION_EXISTS,
                 reason_codes=("producer_owned_visible_source_observation_resolved",),

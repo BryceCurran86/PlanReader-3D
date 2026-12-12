@@ -3783,7 +3783,21 @@ def _extract_source_plan_geometry_with_doc(
         )
     )
 
-    consolidated_walls = consolidate_wall_segments(raw_walls)
+    # Slab outlines and services can support enclosure context in a canonical
+    # room trace, but their native ink must never extrude as a physical wall.
+    # Exclude before consolidation, so their path identities cannot contaminate
+    # a legitimate wall band. Keep source-owned/unknown paths and perimeter.
+    from pb_source_structural_cleanup import explicitly_nonwall_layer
+    physical_raw_walls = tuple(
+        wall for wall in raw_walls
+        if wall.role != "internal" or not wall.native_path_ids
+        or not all(
+            0 <= pid < len(drawings)
+            and explicitly_nonwall_layer(drawings[pid].get("layer"))
+            for pid in wall.native_path_ids
+        )
+    )
+    consolidated_walls = consolidate_wall_segments(physical_raw_walls)
 
     # 4. Extract traced openings (external doors, internal swings, cavity/robe sliders, windows).
     openings: list[SourceOpeningCandidate] = []
@@ -3868,7 +3882,7 @@ def _extract_source_plan_geometry_with_doc(
         # Do not duplicate an already-emitted exterior opening at the same doorway threshold.
         if any(math.hypot(op.center_m[0] - cx_m, op.center_m[1] - cy_m) <= 0.35 for op in openings):
             continue
-        if closure["kind"] == "swing_doorway":
+        if closure["kind"] == "swing_doorway" or (closure["kind"] == "source_owned_doorway_chord_closure" and closure.get("native_path_indices") and closure.get("wall_path_indices")):
             closure_internal_count += 1
             _add_bbox_opening(
                 bbox_pts,
