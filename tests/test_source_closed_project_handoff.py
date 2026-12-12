@@ -110,10 +110,16 @@ def test_source_topology_pages_reuses_production_bound_title_scope(
         floor_plan_page_indices=(1,),
         other_drawing_page_indices=(0, 2),
     )
+    captured: dict = {}
+
+    def _scope(path, selected, **kwargs):
+        captured.update(kwargs)
+        return scope
+
     monkeypatch.setattr(
         handoff,
         "source_floor_plan_topology_scope",
-        lambda path, selected: scope,
+        _scope,
     )
 
     topology, support, page_count = handoff._source_page_scopes(pdf)
@@ -123,6 +129,7 @@ def test_source_topology_pages_reuses_production_bound_title_scope(
     # COVER SHEET and ELEVATIONS remain general evidence but are not
     # horizontal room-area support plans.
     assert support == ()
+    assert captured.get("allow_corroborated_ocr_titles") is True
 
 
 def test_source_topology_pages_preserves_full_scope_when_unrestricted(
@@ -159,7 +166,7 @@ def test_source_topology_pages_preserves_full_scope_when_unrestricted(
     monkeypatch.setattr(
         handoff,
         "source_floor_plan_topology_scope",
-        lambda path, selected: scope,
+        lambda path, selected, **kwargs: scope,
     )
 
     topology, support, page_count = handoff._source_page_scopes(pdf)
