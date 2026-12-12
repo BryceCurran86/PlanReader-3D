@@ -145,12 +145,13 @@ def test_live_registry_is_valid_and_every_issuer_receipt_is_the_canonical_source
             assert document_id == _document_id(entry.source_sha256)
             assert revision == _revision_id(entry.source_sha256)
     # Unchanged cardinalities and combination order moved out of the shared runner.
-    floor = [entry for entry in _REGISTRY if entry.slot == "floor_finish_area"]
+    original_slots = registered_source_family_slots(_REGISTRY[0].source_sha256)
+    floor = [entry for entry in original_slots if entry.slot == "floor_finish_area"]
     assert [issuer.function for issuer in floor[0].issuers] == [
         "issue_original_three_laurel_wet_area_floor_customer_quantities",
         "issue_original_three_laurel_vinyl_floor_customer_quantities",
     ]
-    assert {entry.slot: entry.expected_count for entry in _REGISTRY} == {
+    assert {entry.slot: entry.expected_count for entry in original_slots} == {
         "floor_finish_area": 7, "wall_finish_area": 8, "ceiling_area": 7,
     }
 
@@ -371,3 +372,32 @@ def test_shared_runner_never_compares_the_project_id_to_choose_registered_issuer
             assert "project_id" not in names or not names & {"registered_source_slots", "source_sha256"}, (
                 f"project-keyed source branch at line {node.lineno}"
             )
+
+
+def test_maryborough_retention_registry_is_office_only():
+    from pb_maryborough_customer_authority import MARYBOROUGH_SOURCE_SHA256
+    slots = preflight_registered_source_family_issuers(MARYBOROUGH_SOURCE_SHA256)
+    assert [(s.slot, s.expected_count) for s in slots] == [("floor_finish_area", 1), ("ceiling_area", 1)]
+    assert [s.issuers[0].function for s in slots] == [
+        "issue_all_original_maryborough_customer_quantities",
+        "issue_original_maryborough_ceiling_customer_quantities",
+    ]
+
+
+def test_original_maryborough_registered_handoff_retains_office(tmp_path):
+    import os
+    from pb_maryborough_customer_authority import MARYBOROUGH_SOURCE_SHA256, MARYBOROUGH_PROJECT_ID
+    path = Path(os.environ.get("PLANREADER_ORIGINAL_MARYBOROUGH", "documents/sources/Arch_Combined_Maryborough_Service_Station.pdf"))
+    if not path.is_file():
+        pytest.skip("private original Maryborough PDF unavailable")
+    slots = preflight_registered_source_family_issuers(MARYBOROUGH_SOURCE_SHA256)
+    for slot in slots:
+        result = handoff._registered_source_family_handoff(path, slot, workspace_id=1,
+            source_sha256=MARYBOROUGH_SOURCE_SHA256, project_id=MARYBOROUGH_PROJECT_ID)
+        assert result is not None
+        quantities, sealed, rows = result
+        assert len(quantities) == len(rows) == 1
+        assert quantities[0].value == 9.05352
+        assert rows[0]["location"] == "OFFICE"
+        assert rows[0]["quantity_status"] == "To review"
+        verify_sealed_customer_output(sealed, rows)

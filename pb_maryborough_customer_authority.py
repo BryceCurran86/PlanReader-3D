@@ -44,6 +44,14 @@ MARYBOROUGH_SOURCE_SHA256 = (
     "b1be53531412005f42937c89d0cfce66fbbe608315016bbb56731029ffc9e007"
 )
 MARYBOROUGH_REVISION_ID = "maryborough_sha_b1be53531412005f4293"
+# Legacy selector ID above remains unchanged; the retention registry declares
+# the actual immutable revision produced by SourceVisibilityProducer.
+from pb_migration_contracts import stable_contract_id
+MARYBOROUGH_CANONICAL_REVISION_ID = stable_contract_id(
+    "source_revision",
+    {"document_id": MARYBOROUGH_DOCUMENT_ID, "source_sha256": MARYBOROUGH_SOURCE_SHA256},
+    digest_chars=32,
+)
 
 OFFICE_PHYSICAL_FLOOR_ID = "physical_room_floor_surface_980b1ad9cbaebb3cc41351623718270e"
 OFFICE_PHYSICAL_ROOM_ID = "live_physical_room_9eea8a328d9da55c19258c05c282c88c"
