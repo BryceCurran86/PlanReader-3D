@@ -4248,14 +4248,22 @@ class PhysicalWallCandidateProducer:
                                                                deferred_page_ids: Sequence[str] = ()):
         """Opt-in (C05): walls drawn only with typed negative ink stay candidates but cannot publish.
 
-        The scopes of ``deferred_page_ids`` are built when first read, with the same guard."""
+        Also applies the existing typed-negative non-wall ink filter before the
+        20k topology-safety census so outlined lettering / hatch motifs cannot
+        trip ``physical_wall_candidate_scope_complexity_exceeded`` while
+        legitimate short walls and preserved opening faces remain eligible.
+        The scopes of ``deferred_page_ids`` are built when first read, with the
+        same guard and filter.
+        """
         if guard is None:
             raise ValueError("typed negative ink guard mode required")
         return cls._from_source_visibility_producer(
             source_visibility_producer, page_ids=page_ids, include_authenticated_viewports=False,
             include_page_scopes=True, supplemental_only=False,
             typed_negative_ink_promotion_guard=_typed_negative_ink_guard(guard),
-            deferred_page_ids=deferred_page_ids)
+            deferred_page_ids=deferred_page_ids,
+            filter_typed_negative_non_wall_ink_shadow=True,
+        )
 
     @classmethod
     def from_source_visibility_bounded_equivalence_shadow(

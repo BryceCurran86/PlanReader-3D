@@ -3985,10 +3985,14 @@ class GenericPlanReaderExtractor:
                     )
                     break
                 native_page = extract_native_page(source_page)
+                # Match the live wall-opening composition path: apply the
+                # existing typed-negative non-wall ink filter before the
+                # unchanged 20k safety census. Never raise the cap.
                 topology_segment_count = filtered_wall_topology_source_segment_count(
                     native_page.get("segments") or (),
                     page_width=page_width,
                     page_height=page_height,
+                    filter_typed_negative_non_wall_ink_shadow=True,
                 )
                 if topology_segment_count > MAX_WALL_TOPOLOGY_SOURCE_SEGMENTS:
                     physical_net_preflight_reason = (
@@ -4069,11 +4073,11 @@ class GenericPlanReaderExtractor:
                     # cross-view room-area evidence, but do not add these pages
                     # to wall topology or opening evidence authority.
                     "room_area_support_pages": tuple(target_pages),
+                    # Always restrict wall topology to positively classified
+                    # floor-plan pages. Elevation/support sheets stay evidence
+                    # only even when the support set is empty.
+                    "topology_pages": tuple(physical_net_pages),
                 }
-                if physical_opening_evidence_pages:
-                    physical_claim_kwargs["topology_pages"] = tuple(
-                        physical_net_pages
-                    )
                 physical_wall_result = collect_live_physical_net_wall_claim(
                     p_path,
                     **physical_claim_kwargs,
