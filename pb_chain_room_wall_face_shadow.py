@@ -2,7 +2,9 @@
 
 For one named door-closed room measured face to face on the dimension chains (``RegisteredRoomDimension``):
 
-* the room must be the rectangle its chains describe: the ring's own drawn area agrees with width x depth to 2 %;
+* the room must be the rectangle its chains describe: the ring's outer boundary fills its box to 2 % (holes inside the
+  room - fixture symbols - do not move a wall face, so they do not count; without the outer boundary the ring's own
+  area must agree with width x depth to 2 %);
 * every doorway closure that closes the room's ring must belong to a door tag bound to it
   (``pb_doorway_tag_opening_shadow``) - one opening the run cannot name or size holds the whole room back;
 * every opening tag printed on the room's wall line (within ``TAG_MARGIN_PT`` of its outline box) must be one of
@@ -52,12 +54,57 @@ class ChainRoomWallFace:
     commercial_projection_allowed: bool = False
 
 
+def _rectangular(room: Any, ring: Any, box: tuple, outer_areas_pt2: Optional[Mapping[str, float]]) -> bool:
+    outer = (outer_areas_pt2 or {}).get(ring.record_id)
+    if outer is not None:
+        box_area = (box[2] - box[0]) * (box[3] - box[1])
+        return box_area > 0 and abs(box_area - outer) <= RECTANGLE_AGREEMENT * box_area
+    return bool(room.outline_area_m2) and abs(room.outline_area_m2 - room.rectangle_area_m2) <= (
+        RECTANGLE_AGREEMENT * room.rectangle_area_m2)
+
+
+def _inner_edges(polygon: Sequence[tuple[float, float]], box: tuple) -> list:
+    """Axis edges of the outer boundary lying more than TAG_MARGIN_PT inside every face of the box."""
+    x0, y0, x1, y1 = box
+    points = list(polygon)
+    edges = []
+    for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+        if abs(ay - by) < 1e-6 and y0 + TAG_MARGIN_PT < ay < y1 - TAG_MARGIN_PT:
+            edges.append(("h", ay, min(ax, bx), max(ax, bx)))
+        elif abs(ax - bx) < 1e-6 and x0 + TAG_MARGIN_PT < ax < x1 - TAG_MARGIN_PT:
+            edges.append(("v", ax, min(ay, by), max(ay, by)))
+    return edges
+
+
+def _on_inner_line(bb: tuple, edges: list) -> bool:
+    """The tag's centre lies on (within one tag height of) an inner line or its open end."""
+    cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+    reach = max(bb[2] - bb[0], bb[3] - bb[1])
+    for kind, at, lo, hi in edges:
+        along, across = (cx, cy) if kind == "h" else (cy, cx)
+        if abs(across - at) <= reach and lo - reach <= along <= hi + reach:
+            return True
+    return False
+
+
+def outer_area_pt2(polygon: Sequence[tuple[float, float]]) -> float:
+    """Shoelace area of a ring's outer boundary."""
+    points = list(polygon)
+    return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1]))) / 2.0
+
+
 def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequence[Any],
                        ceiling_heights_mm: Mapping[str, Optional[float]], *, source_sha256: str,
-                       opening_tags: Sequence[tuple[str, tuple]] = ()) -> tuple[ChainRoomWallFace, ...]:
+                       opening_tags: Sequence[tuple[str, tuple]] = (),
+                       ring_polygons: Optional[Mapping[str, Sequence[tuple[float, float]]]] = None,
+                       ) -> tuple[ChainRoomWallFace, ...]:
     """``rooms``: chain records; ``rings``: ring bindings; ``doors``: doorway tag records;
     ``ceiling_heights_mm``: chain record id -> the one covering ceiling region's height (None when unresolved);
-    ``opening_tags``: (text, bbox) of every opening mark printed on the plan, scheduled or not (windows included)."""
+    ``opening_tags``: (text, bbox) of every opening mark printed on the plan, scheduled or not (windows included);
+    ``ring_polygons``: ring binding record id -> the ring's outer boundary (holes not removed). With it, the rectangle
+    test uses the outer boundary, and an opening tag lying on an inner line of that boundary (a partition the ring
+    traces inside the room, more than ``TAG_MARGIN_PT`` from every face) is that partition's, not a wall opening."""
+    outer_areas_pt2 = {k: outer_area_pt2(v) for k, v in (ring_polygons or {}).items()}
     tags = sorted({(str(t).strip().upper(), tuple(b)) for t, b in opening_tags}
                   | {(d.mark, tuple(d.tag_bbox)) for d in doors})
     bound = [d for d in doors if d.status is EvidenceResolutionStatus.CANDIDATE]
@@ -69,11 +116,10 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
         height = ceiling_heights_mm.get(room.record_id)
         if room.status is not EvidenceResolutionStatus.CANDIDATE or not room.width_mm or not room.depth_mm:
             reason = REASON_SIZE
-        elif not room.outline_area_m2 or abs(room.outline_area_m2 - room.rectangle_area_m2) > (
-                RECTANGLE_AGREEMENT * room.rectangle_area_m2):
-            reason = REASON_SHAPE
         elif len(matching) != 1:
             reason = REASON_RING
+        elif not _rectangular(room, matching[0], box, outer_areas_pt2):
+            reason = REASON_SHAPE
         else:
             ring = matching[0]
             mine = [d for d in bound if ring.record_id in d.ring_record_ids]
@@ -81,9 +127,11 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
             open_ids = tuple(sorted(set(ring.bounding_closure_ids) - covered))
             x0, y0, x1, y1 = box
             own = {(d.mark, tuple(d.tag_bbox)) for d in mine}
+            inner = _inner_edges((ring_polygons or {}).get(ring.record_id, ()), box)
             stray = sorted(mark for mark, bb in tags if (mark, bb) not in own and (
                 x0 - TAG_MARGIN_PT <= (bb[0] + bb[2]) / 2 <= x1 + TAG_MARGIN_PT
-                and y0 - TAG_MARGIN_PT <= (bb[1] + bb[3]) / 2 <= y1 + TAG_MARGIN_PT))
+                and y0 - TAG_MARGIN_PT <= (bb[1] + bb[3]) / 2 <= y1 + TAG_MARGIN_PT)
+                and not _on_inner_line(bb, inner))
             open_ids += tuple(f"tag:{mark}" for mark in stray)
             perimeter = 2.0 * (float(room.width_mm) + float(room.depth_mm))
             fields.update(perimeter_mm=perimeter, door_marks=tuple(sorted(d.mark for d in mine)),
@@ -118,4 +166,4 @@ def opening_tags_on_page(words: Sequence[Any]) -> tuple[tuple[str, tuple], ...]:
                         if _is_opening_mark(str(w[4]))))
 
 
-__all__ = ["ChainRoomWallFace", "measure_wall_faces", "opening_tags_on_page"]
+__all__ = ["ChainRoomWallFace", "measure_wall_faces", "opening_tags_on_page", "outer_area_pt2"]

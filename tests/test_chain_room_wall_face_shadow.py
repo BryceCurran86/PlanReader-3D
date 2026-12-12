@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from types import SimpleNamespace
 
-from pb_chain_room_wall_face_shadow import measure_wall_faces, opening_tags_on_page
+from pb_chain_room_wall_face_shadow import measure_wall_faces, opening_tags_on_page, outer_area_pt2
 from pb_migration_contracts import EvidenceResolutionStatus as S
 
 BOX = (100.0, 100.0, 244.0, 302.5)
@@ -107,3 +107,39 @@ def test_replay_is_stable_and_inputs_are_not_mutated():
 def test_opening_tags_on_page_reads_marks_only():
     words = [(0, 0, 10, 10, "D07"), (0, 0, 10, 10, "W03"), (0, 0, 10, 10, "OFFICE"), (0, 0, 10, 10, "2400")]
     assert [t for t, _b in opening_tags_on_page(words)] == ["D07", "W03"]
+
+
+RECT = [(BOX[0], BOX[1]), (BOX[2], BOX[1]), (BOX[2], BOX[3]), (BOX[0], BOX[3])]
+
+
+def faces(r, tags=(), polygon=RECT):
+    return measure_wall_faces([r], [ring()], [door()], {r.record_id: 2400.0}, source_sha256="s", opening_tags=tags,
+                              ring_polygons={"ring_OFFICE_100.0": polygon})
+
+
+def test_holes_inside_the_room_do_not_count_against_its_rectangle():
+    fixtures = room(outline=2536 * 3570 / 1e6 * 0.97)
+    (by_outer,) = faces(fixtures)
+    assert by_outer.status is S.CANDIDATE
+    notched = [(BOX[0], BOX[1]), (BOX[2], BOX[1]), (BOX[2], BOX[3] - 40), (BOX[0] + 40, BOX[3] - 40),
+               (BOX[0] + 40, BOX[3]), (BOX[0], BOX[3])]
+    (record,) = faces(fixtures, polygon=notched)
+    assert record.reason_code == "room_not_the_rectangle_of_its_chains"
+
+
+def test_tag_on_an_inner_partition_line_is_not_a_wall_opening():
+    y = 200.0  # a partition slit from the left face into the room
+    slit = [(BOX[0], BOX[1]), (BOX[2], BOX[1]), (BOX[2], BOX[3]), (BOX[0], BOX[3]), (BOX[0], y + 1.0),
+            (BOX[0] + 60.0, y + 1.0), (BOX[0] + 60.0, y), (BOX[0], y)]
+    partition_door = ("D06", (BOX[0] + 66.0, y - 7.0, BOX[0] + 78.0, y + 7.0))
+    (record,) = faces(room(), tags=[partition_door], polygon=slit)
+    assert record.status is S.CANDIDATE
+    loose = ("D06", (BOX[0] + 66.0, y + 40.0, BOX[0] + 78.0, y + 54.0))
+    (held,) = faces(room(), tags=[loose], polygon=slit)
+    assert held.reason_code == "room_has_an_opening_without_a_bound_door"
+    (no_partition,) = faces(room(), tags=[partition_door])
+    assert no_partition.reason_code == "room_has_an_opening_without_a_bound_door"
+
+
+def test_outer_area_is_the_shoelace_area():
+    assert outer_area_pt2([(0, 0), (4, 0), (4, 3), (0, 3)]) == 12.0
