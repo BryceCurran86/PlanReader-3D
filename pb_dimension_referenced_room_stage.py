@@ -529,6 +529,37 @@ def exterior_role_witness(lines: Sequence[ReferenceLine], figures: Sequence[Acce
 
 
 # ---------------------------------------------------------------- CL07 wall thickness ------------------------------------
+def _face_span(face, axis) -> tuple:
+    t0, t1 = _dot(face[1], axis), _dot(face[2], axis)
+    return min(t0, t1), max(t0, t1)
+
+
+def _opposite_face_pairs(on_a: Sequence[tuple], on_b: Sequence[tuple], face_dir, drawn_pt: float) -> list[tuple]:
+    """Two distinct faces, one under each end of a small figure, the figure's length apart and side by side.
+
+    Both faces must belong to one traced strip, or each be a raster line candidate (an image-backed page draws a wall
+    as two separate lines). One face under both ends (a hairline, or a line midway between them) is not a thickness.
+    """
+    across = (-face_dir[1], face_dir[0])
+    tolerance = max(0.5, 0.25 * drawn_pt)
+    pairs = []
+    for fa in on_a:
+        for fb in on_b:
+            if fa is fb or (fa[1], fa[2]) == (fb[1], fb[2]):
+                continue
+            ka, kb = str(fa[0]), str(fb[0])
+            if ka != kb and not (ka.startswith(RASTER_STRIP_PREFIX) and kb.startswith(RASTER_STRIP_PREFIX)):
+                continue
+            separation = abs(_dot(_sub(fb[1], fa[1]), across))
+            if abs(separation - drawn_pt) > tolerance:
+                continue
+            (a0, a1), (b0, b1) = _face_span(fa, face_dir), _face_span(fb, face_dir)
+            if min(a1, b1) - max(a0, b0) <= 0:
+                continue
+            pairs.append((ka, kb))
+    return pairs
+
+
 def wall_thickness_evidence(figures: Sequence[AcceptedFigure], lines: Sequence[ReferenceLine],
                             strips: Mapping[Any, Sequence], mm_per_pt: float) -> list[dict]:
     """Small figures whose two reference lines meet two opposite faces of the same strip."""
@@ -543,9 +574,9 @@ def wall_thickness_evidence(figures: Sequence[AcceptedFigure], lines: Sequence[R
         a, b = f.endpoints
         u = _unit(_sub(b, a))
         n = _canonical_direction((-u[1], u[0]))
-        on_a = {str(face[0]) for face in faces if _line_on_face(a, n, face)}
-        on_b = {str(face[0]) for face in faces if _line_on_face(b, n, face)}
-        shared = sorted(on_a & on_b)
+        on_a = [face for face in faces if _line_on_face(a, n, face)]
+        on_b = [face for face in faces if _line_on_face(b, n, face)]
+        shared = sorted({key for pair in _opposite_face_pairs(on_a, on_b, n, f.drawn_pt) for key in pair})
         measured = f.drawn_pt * mm_per_pt
         out.append({
             "observation_id": f.observation_id, "value_mm": f.value_mm, "measured_mm": _r(measured, 1),
@@ -1423,10 +1454,45 @@ def transform_companion(companion: CompanionPlan, registration: Mapping[str, Any
     return figures, ticks, pages
 
 
+RASTER_SEGMENT_MIN_MM = 600.0   # a raster line candidate shorter than this is too short to carry a wall face
+RASTER_STRIP_PREFIX = "raster_line:"
+
+
+def raster_segment_strips(segments: Sequence[Sequence[float]], mm_per_pt: Optional[float] = None,
+                          *, min_mm: float = RASTER_SEGMENT_MIN_MM) -> dict:
+    """Owner item 6: on an image-backed plan the tracer's raster line candidates stand in for traced wall faces.
+
+    Each axis-aligned candidate ``(x0, y0, x1, y1)`` in PDF points becomes a two-point strip keyed
+    ``raster_line:<index>``, so ``bind_reference_lines`` can test whether a figured reference line lies on it. Binding
+    is evidence only: a raster candidate stays "not wall or exterior" in the tracer, and a bound line stays
+    ``physical_wall_authenticated: False``. Candidates shorter than ``min_mm`` (or 600 mm at an unknown scale, taken
+    as 1:100) are dropped, as are slanted or zero-length rows.
+    """
+    scale = float(mm_per_pt) if mm_per_pt else 25.4 * 100 / 72
+    out = {}
+    for index, row in enumerate(segments or ()):
+        try:
+            x0, y0, x1, y1 = (float(v) for v in row[:4])
+        except (TypeError, ValueError):
+            continue
+        if abs(x0 - x1) > 0.01 and abs(y0 - y1) > 0.01:
+            continue
+        if math.hypot(x1 - x0, y1 - y0) * scale < min_mm:
+            continue
+        out[f"{RASTER_STRIP_PREFIX}{index}"] = [(x0, y0), (x1, y1)]
+    return out
+
+
+def _bundle_scale(observations: Sequence[Any]) -> Optional[float]:
+    scale, _ = consensus_scale(observations)
+    return float(scale["mm_per_pt"]) if scale.get("status") == SCALE_CONSENSUS else None
+
+
 def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence], rings: Sequence[Any],
                    outer_polygon: Sequence = (), words: Sequence[Sequence[Any]] = (),
                    source_sha256: str = "", floor_plan_page: Optional[bool] = None,
-                   page_role: Any = None, companion_plans: Any = "auto") -> DimensionReferenceStageResult:
+                   page_role: Any = None, companion_plans: Any = "auto",
+                   raster_segments: Sequence[Sequence[float]] = ()) -> DimensionReferenceStageResult:
     """Read the page's figured dimensions with the existing extractor, then run the stage on a structural floor plan.
 
     ``page_role`` takes the caller's existing page-role decision (``SourceFloorPlanPageDecision``); without it the
@@ -1434,6 +1500,8 @@ def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence]
     it a floor plan. A mixed sheet is read only where ``plan_view_isolation`` allows. A companion plan page (finishes
     and partitions, set-out, enlarged layout) abstains here: its figures are registered onto its document's floor plan
     instead. ``companion_plans`` is "auto" (discovered once per document), a sequence of ``CompanionPlan`` or ().
+    ``raster_segments`` takes an image-backed page's raster line candidates (``raster_segment_strips``); figured lines
+    may then bind to them as well as to traced strips.
     """
     from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
 
@@ -1477,6 +1545,8 @@ def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence]
             companions = []
     else:
         companions = list(companion_plans or ())
+    if raster_segments:
+        strips = {**dict(strips), **raster_segment_strips(raster_segments, _bundle_scale(observations))}
     result = run_stage(observations=observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
                        strips=strips, rings=rings, outer_polygon=outer_polygon, words=words,
                        source_sha256=source_sha256, page_index=page_index, companions=companions,

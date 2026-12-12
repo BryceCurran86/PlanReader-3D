@@ -112,3 +112,21 @@ for name, fraction in ANIMATION_FRAMES:
     draw_stage_frame(frame_canvas, staged, name)
     _report(name, fraction, snapshot=frame_canvas)
 ```
+
+
+## Raster plans (owner item 6, 12 December)
+
+`stage_for_page(..., raster_segments=...)` takes an image-backed page's raster line candidates (the tracer's
+`raster_source_trace.candidate_axis_segments_pdf_pts`). `raster_segment_strips` keeps axis-aligned candidates of at
+least 600 mm and keys them `raster_line:<index>`; figured reference lines may bind to them exactly as to traced strips.
+A binding is evidence only: the raster candidate stays "not wall or exterior", and no line or wall is authenticated.
+
+Lot16 p3 (raster walls, vector dimensions): 1:100 consensus (26 support), 67 reference lines; 0 bound without the raster
+candidates, 50 bound with them. Against shifted candidates (null): 48 of 67 at identity vs 19–39 shifted by 1.5–6 pt.
+
+Wall thickness now needs two distinct faces under the two ends of a small figure, the figure's length apart (within
+max(0.5 pt, 25 %)) and side by side: both faces of one traced strip, or two raster line candidates. One face under both
+ends no longer counts. On 3Laurel the authenticated set is unchanged (44 of 50); five shared walls lose a contradictory
+or neighbouring thickness (three had carried both 70 and 90 mm).
+
+For MAX: on the raster route, pass `raster_segments=raster_trace.candidate_axis_segments_pdf_pts` when calling the stage.

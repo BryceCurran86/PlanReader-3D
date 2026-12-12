@@ -850,3 +850,47 @@ def test_mixed_sheet_reads_only_inside_its_plan_viewport_and_outside_its_legend(
     # a legend-only companion view needs no isolation at all
     legend_only = _decision("floor_plan", "mixed_floor_plan", mixed=True, viewport_types=("floor_plan", "legend"))
     assert stage.plan_view_isolation(None, 0, legend_only, SCOPE_STRUCTURAL)[:2] == (True, None)
+
+
+# ------------------------------------------------------------------ owner item 6: raster plans (image-backed pages)
+def test_raster_segment_strips_keep_long_axis_candidates_only():
+    k = 25.4 * 100 / 72
+    rows = [(10, 20, 10 + 1000 / k, 20),        # 1000 mm horizontal: kept
+            (50, 10, 50, 10 + 400 / k),         # 400 mm vertical: too short
+            (0, 0, 30, 30),                     # slanted: dropped
+            ("x", 1, 2, 3),                     # malformed: dropped
+            (70, 5, 70, 5 + 2000 / k)]          # 2000 mm vertical: kept
+    out = stage.raster_segment_strips(rows, k)
+    assert sorted(out) == ["raster_line:0", "raster_line:4"]
+    assert out["raster_line:0"] == [(10.0, 20.0), (10 + 1000 / k, 20.0)]
+
+
+def test_figured_line_binds_to_a_raster_candidate_but_never_authenticates_a_wall():
+    k = 25.4 * 100 / 72
+    line = stage.ReferenceLine("ref_a", (100.0, 0.0), (0.0, 1.0), "rail_end", ("obs1",))
+    strips = stage.raster_segment_strips([(100.4, 50, 100.4, 50 + 3000 / k)], k)
+    (bound,) = stage.bind_reference_lines([line], strips)
+    assert bound.status == stage.STATUS_FACE_BOUND
+    assert bound.bound_strip_keys == ("raster_line:0",)
+    assert bound.to_dict()["physical_wall_authenticated"] is False
+    (missed,) = stage.bind_reference_lines([line], stage.raster_segment_strips([(104.0, 50, 104.0, 50 + 3000 / k)], k))
+    assert missed.status == stage.STATUS_PROJECTED
+
+
+def test_small_figure_needs_two_opposite_faces_not_one_line_between_its_ends():
+    k = 25.4 * 100 / 72
+    drawn = 70 / k                                   # a 70 mm figure, about 2 pt long, drawn horizontally
+    fig = stage.AcceptedFigure("obs70", "70", 70.0, ((100.0, 300.0), (100.0 + drawn, 300.0)), drawn, None, True)
+    one_line = stage.raster_segment_strips([(100.0 + drawn / 2, 200, 100.0 + drawn / 2, 200 + 3000 / k)], k)
+    (row,) = stage.wall_thickness_evidence([fig], [], one_line, k)
+    assert row["status"] == "UNBOUND_SMALL_FIGURE"
+    two_lines = stage.raster_segment_strips([(100.0, 200, 100.0, 200 + 3000 / k),
+                                             (100.0 + drawn, 200, 100.0 + drawn, 200 + 3000 / k)], k)
+    (row,) = stage.wall_thickness_evidence([fig], [], two_lines, k)
+    assert row["status"] == "AUTHENTICATED_THICKNESS"
+    assert row["strip_keys"] == ["raster_line:0", "raster_line:1"]
+    # two raster lines the right distance apart but not side by side are not one wall
+    apart = stage.raster_segment_strips([(100.0, 200, 100.0, 200 + 3000 / k),
+                                         (100.0 + drawn, 400, 100.0 + drawn, 400 + 3000 / k)], k)
+    (row,) = stage.wall_thickness_evidence([fig], [], apart, k)
+    assert row["status"] == "UNBOUND_SMALL_FIGURE"
