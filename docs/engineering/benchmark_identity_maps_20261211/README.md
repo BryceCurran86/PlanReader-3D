@@ -45,3 +45,49 @@ The Q5446 item outside tolerance is the first-floor bathroom floor: the run meas
 The two whole-house ceiling items name the rows that `--layered-building-ceiling-totals` gives (PR #5246, off by default).
 Without that switch the rows do not exist, so the two items count as missed, as before: the 11 December runs still score
 77 / 3 / 40. With the switch on, the 3Laurel run of 12 December scores 79 matched, 3 outside tolerance, 38 missed.
+
+## Open-space and Lot16 ceilings, and the unmapped-row ledger (12 December 2026)
+
+Six more ceiling items name rows that exist only with `--layered-building-ceiling-totals`: the four 3Laurel porch and
+alfresco ceilings (bound by their row of the p3 area table; the plan prints "ALFRESCO CEILING LINED" / "PORCH CEILING
+LINED") and the Lot16 garage flat and WIR raked ceilings (bound by their tagged rooms on p3). Without the switch the
+items stay missed, as before. With it (online handoff runs): 3Laurel 59 / 2 / 2, Lot16 18 / 1 / 8.
+
+`ledger_unmapped_rows.py` puts every row of a run in one class. On the switch-on 3Laurel run: 61 bound; 236 others =
+117 + 21 opening width / height / count rows, 7 openings no item names, 10 room floor areas, 25 net-wall rows,
+19 floor finishes, 37 tile pieces; no row repeats another's measurement.
+
+## B125 truth correction: owner ruling of 12 December 2026
+
+The owner ruled that the two rear shower walls deduct the 600 x 1210 mm obscure window as well as the niche. Each
+elevation (A0.12 Ensuite A, A0.15 GF Ens/Ldry C) draws that window inside the tiled wall. `3laurel-wall-tile-ensuite-rear-flat-after-niche-area` becomes
+1.68 x 2.7 - 0.24 - 0.726 = 3.570 m2 (was 4.296) and `3laurel-wall-tile-gf-ensuite-rear-flat-after-niche-area`
+becomes 1.87 x 2.7 - 0.24 - 0.726 = 4.083 m2 (was 4.809). Item ids are kept. The same change is made in
+`reference_takeoff.json`, the manifest's verified items and reference digest, `object_universe.json`,
+`reference_truth_draft.json` and `verification_report.json`; the eight-face tile total becomes 19.8482 m2. Bindings are
+unchanged. On the switch-on run of 12 December 3Laurel scores 61 / 0 / 2. The two missed items are the 600 x 1210 obscure
+windows: the benchmark gives neither a position, so neither can be bound by location.
+
+## Obscure-window positions (proposed amendment, 12 December 2026, for owner review)
+
+The two `600 x 1210 ASW obs` items had no position, so neither could be bound. The proposal adds a
+`source_bbox_pdf_pt` to each in `object_universe.json`, as the other windows already have: the box of its two-line
+`600 - 1,210 / asw obs` callout on A0.3. They are numbered left to right: 01 = (201.8, 462.9)-(237.2, 478.7),
+02 = (792.1, 172.6)-(827.5, 188.4). The 3Laurel item numbering follows no single rule, so this order is a choice. Both
+items are 0.726 m2, so swapping them changes no score.
+`bind_by_location.py collect` (run on a scratch copy, so the 11 December folder is unchanged) then binds each item to
+the one row below its callout, and no other binding changes. Values were not read. 3Laurel switch-on run: **63 / 0 / 0**.
+
+## Lot16 walk-in robe: owner ruling of 12 December 2026
+
+The owner ruled that the walk-in robe is the printed 1820 mm clear width. The p3 inner chain reads `70 | 1820 | 70 | 1000 | 70`, and the 1000 is the ensuite
+shower. The WIR floor becomes 1.82 x 1.62 = 2.9484 m2 (was 4.6818) and the WIR raked ceiling becomes 2.9484 / cos 12 =
+3.014269 m2 (was 4.786394). The same change is made in the takeoff, the manifest's verified items and reference digest,
+`object_universe.json`, `reference_truth_draft.json` and `verification_report.json`. The totals that include the WIR
+become 47.567941 m2 (three ceiling planes), 8.4394 m2 (ensuite and WIR floors) and 8.627941 m2 (raked ceiling surfaces).
+
+`lot16-floor-wir-area` is bound to the WIR's floor finish row (production PR #5251, behind the switch). No finish is
+printed in the WIR, so the row takes the VINYL of BED 1, the room it opens off (owner rule: a WIR has the floor of the room it opens
+off unless the plan says otherwise). Lot16 switch-on run: 19 / 1 / 7. The one item outside tolerance is the WIR ceiling.
+The measured 3.014 m2 equals the corrected truth; the owner's 40 mm allowance makes the row 3.289 m2. Whether the
+allowance applies to rooms sized by printed clear dimensions is still the owner's call.

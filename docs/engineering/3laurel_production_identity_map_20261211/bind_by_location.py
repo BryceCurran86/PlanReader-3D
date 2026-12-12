@@ -192,8 +192,6 @@ def collect(pdf: Path, customer_rows: Path) -> dict:
         "1800x610_asw_obs:01": ("callout", *two_line("1,800 - 610", "asw obs")),
         "1800x910_asw:01": ("callout", *two_line("1,800 -", "910 asw")),
         "2100x2700_assd:01": ("callout", printed(3, "21 - 27 - assd")),
-        "600x1210_asw_obs:01": ("callout", *two_line("600 - 1,210", "asw obs")),
-        "600x1210_asw_obs:02": ("callout", *two_line("600 - 1,210", "asw obs")),
         "1200_main_entry_hinged:01": ("faces_label", [main_porch]), "0870_gf_entry_hinged:01": ("faces_label", [flat_porch]),
         "0870_garage_personnel_hinged:01": ("outside_wall_of_room", [label("GARAGE")])}
     for group in ("external_openings", "internal_room_access_openings", "internal_sliding_joinery_openings"):
