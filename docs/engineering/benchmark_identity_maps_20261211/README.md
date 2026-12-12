@@ -67,3 +67,13 @@ becomes 1.87 x 2.7 - 0.24 - 0.726 = 4.083 m2 (was 4.809). Item ids are kept. The
 `reference_truth_draft.json` and `verification_report.json`; the eight-face tile total becomes 19.8482 m2. Bindings are
 unchanged. On the switch-on run of 12 December 3Laurel scores 61 / 0 / 2. The two missed items are the 600 x 1210 obscure
 windows: the benchmark gives neither a position, so neither can be bound by location.
+
+## Obscure-window positions (proposed amendment, 12 December 2026, for owner review)
+
+The two `600 x 1210 ASW obs` items had no position, so neither could be bound. The proposal adds a
+`source_bbox_pdf_pt` to each in `object_universe.json`, as the other windows already have: the box of its two-line
+`600 - 1,210 / asw obs` callout on A0.3. They are numbered left to right: 01 = (201.8, 462.9)-(237.2, 478.7),
+02 = (792.1, 172.6)-(827.5, 188.4). The 3Laurel item numbering follows no single rule, so this order is a choice. Both
+items are 0.726 m2, so swapping them changes no score.
+`bind_by_location.py collect` (run on a scratch copy, so the 11 December folder is unchanged) then binds each item to
+the one row below its callout, and no other binding changes. Values were not read. 3Laurel switch-on run: **63 / 0 / 0**.

@@ -368,7 +368,14 @@
         "opening_type": "aluminium_sliding_window_obscure",
         "height_m": 0.6,
         "width_m": 1.21,
-        "quantity_basis": "explicit typed floor-plan opening label"
+        "quantity_basis": "explicit typed floor-plan opening label",
+        "source_bbox_pdf_pt": [
+          201.8,
+          462.9,
+          237.2,
+          478.7
+        ],
+        "position_basis": "proposed amendment 2026-12-12, for owner review: the two identical two-line '600 - 1,210 / asw obs' callouts on A0.3 (both lines), numbered left to right"
       },
       "source_locations": [
         "architectural:p3:A0.3:floor_plan:600_1210_asw_obs_01"
@@ -386,7 +393,14 @@
         "opening_type": "aluminium_sliding_window_obscure",
         "height_m": 0.6,
         "width_m": 1.21,
-        "quantity_basis": "explicit typed floor-plan opening label"
+        "quantity_basis": "explicit typed floor-plan opening label",
+        "source_bbox_pdf_pt": [
+          792.1,
+          172.6,
+          827.5,
+          188.4
+        ],
+        "position_basis": "proposed amendment 2026-12-12, for owner review: the two identical two-line '600 - 1,210 / asw obs' callouts on A0.3 (both lines), numbered left to right"
       },
       "source_locations": [
         "architectural:p3:A0.3:floor_plan:600_1210_asw_obs_02"
