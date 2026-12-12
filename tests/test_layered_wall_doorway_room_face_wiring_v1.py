@@ -918,3 +918,49 @@ def test_automatic_scope_reconciliation_retains_existing_faces_and_rejects_overl
     merged=reconcile_automatic_ring_scope(baseline,selector,candidate)
     assert merged.scope.records==(*original.records,shifted)
     assert not merged.scope.face_universe_complete
+
+
+def test_reference_stage_recovers_real_owned_area_from_offset_rails():
+    from hashlib import sha256
+    from copy import deepcopy
+    from pb_dimension_referenced_room_stage import stage_for_page
+    with fitz.open(stream=layered_room_pdf(vertical_pairs="full_only",offset_rails=True),filetype="pdf") as doc:
+        page=doc[0]
+        page.draw_line((100,40),(250,40),color=(0,0,0),width=1)
+        page.draw_line((100,32),(100,48),color=(0,0,0),width=1)
+        page.draw_line((250,32),(250,48),color=(0,0,0),width=1)
+        page.insert_text((164,37),"3600",fontsize=9)
+        data=doc.tobytes()
+    source, _, _, rooms = _chain(data,rings=True)
+    producer=SameViewRoomAreaProducer.from_source(source=source,rooms=rooms)
+    assert producer.publish().records == ()
+    # Use real original PDF extraction; the face strips here are the four
+    # known physical room faces from the source test fixture.
+    with fitz.open(stream=data,filetype="pdf") as doc:
+        stage=stage_for_page(doc[0],page_index=0,strips={
+            "a": [(100,80),(100,180)], "b": [(250,80),(250,180)],
+            "c": [(100,80),(250,80)], "d": [(100,180),(250,180)],
+        },rings=(),floor_plan_page=True,companion_plans=()).to_dict()
+    assert stage["status"] == "CANDIDATE"
+    def recover(block, digest=sha256(data).hexdigest()):
+        trace=SimpleNamespace(source_sha256=digest,page_index=0,summary={"dimension_reference_stage":block})
+        return producer.publish(canonical_source_traces=(trace,))
+    actual=recover(stage)
+    assert actual.status is EvidenceResolutionStatus.CORROBORATED
+    assert actual.records[0].area_evidence.normalized_value == pytest.approx(8.64)
+    # Existing independently published areas are byte-identical.
+    existing=producer.publish(layered_ring_box_selection_shadow=True)
+    trace=SimpleNamespace(source_sha256=sha256(data).hexdigest(),page_index=0,summary={"dimension_reference_stage":stage})
+    assert producer.publish(layered_ring_box_selection_shadow=True,canonical_source_traces=(trace,)) == existing
+    assert recover(stage,"0"*64).records == ()
+    bad=deepcopy(stage)
+    bad["reference_lines"][0]["status"]="PROJECTED_UNAUTHENTICATED"
+    assert recover(bad).records == ()
+    bad=deepcopy(stage)
+    for figure in bad["figures"]:
+        figure["companion_page_index"]=1
+    assert recover(bad).records == ()
+    bad=deepcopy(stage)
+    for figure in bad["figures"]:
+        figure["value_mm"] += 1
+    assert recover(bad).records == ()

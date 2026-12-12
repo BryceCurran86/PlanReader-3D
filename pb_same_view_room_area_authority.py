@@ -117,6 +117,64 @@ def _figured_pair_span_identity(horizontal: object, vertical: object) -> tuple:
     )))
     return (hx, vy, float(horizontal.value_mm), float(vertical.value_mm))  # type: ignore[attr-defined]
 
+def _reference_bound_rectangle_pairs(room, dimensions, stage, line):
+    """Independently trusted printed figures must hash the exact physical face.
+
+    The canonical stage is a corroborating witness, not a source of new metric
+    values. No extrapolated, small, or companion figure is promoted here.
+    """
+    if not isinstance(stage, Mapping) or stage.get("status") != "CANDIDATE":
+        return {}
+    if stage.get("scale", {}).get("status") != "CONSENSUS":
+        return {}
+    points = tuple(tuple(map(float, p)) for p in room.polygon_pdf_pts)
+    if len(points) < 4 or not all(math.isfinite(v) for p in points for v in p):
+        return {}
+    xs, ys = zip(*points)
+    x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    box_area = (x1-x0)*(y1-y0)
+    if box_area <= 0 or abs(_polygon_area(points)-box_area) > 0.01:
+        return {}
+    # A rectangle may have collinear vertices, but no diagonal or interior edge.
+    for a, b in zip(points, points[1:] + points[:1]):
+        if not ((a[0] == b[0] and a[0] in (x0, x1)) or
+                (a[1] == b[1] and a[1] in (y0, y1))):
+            return {}
+    tol = _LAYERED_RING_BOX_TOLERANCE_PT
+    figures = stage.get("figures", ())
+    refs = stage.get("reference_lines", ())
+    def accepted(d, axis, lo, hi):
+        if d.value_mm <= 400 or len(d.endpoints_pt) != 2:
+            return False
+        ends = sorted(tuple(p) for p in d.endpoints_pt)
+        span = sorted(p[axis] for p in ends)
+        if abs(span[0]-lo) > tol or abs(span[1]-hi) > tol:
+            return False
+        for f in figures:
+            if (f.get("small_figure") or f.get("recovered_from_rail_gap") or
+                    f.get("companion_page_index") is not None or f.get("value_mm") != d.value_mm):
+                continue
+            fe = sorted(tuple(p) for p in f.get("endpoints", ()))
+            if len(fe) != 2 or any(math.dist(a,b)>tol for a,b in zip(ends,fe)):
+                continue
+            oid = f.get("observation_id")
+            if not oid:
+                continue
+            bound = [r for r in refs if r.get("status") == "FACE_BOUND"
+                     and oid in r.get("observation_ids", ())
+                     and (r.get("bound_strip_keys") or r.get("outer_bound"))
+                     and len(r.get("point", ())) == 2 and len(r.get("direction", ())) == 2
+                     and abs(r["direction"][axis]) <= 0.01]
+            if all(any(abs(r["point"][axis]-edge)<=tol for r in bound) for edge in (lo,hi)):
+                return True
+        return False
+    hs = [d for d in dimensions if d.orientation == DimensionOrientation.HORIZONTAL.value and accepted(d,0,x0,x1)]
+    vs = [d for d in dimensions if d.orientation == DimensionOrientation.VERTICAL.value and accepted(d,1,y0,y1)]
+    return {_figured_pair_span_identity(h,v):(line,h,v) for h in hs for v in vs
+            if _line_inside_dimension_pair(line,h,v)
+            and _figured_pair_scale_consistent(page_id=str(room.page_id),horizontal=h,vertical=v)}
+
+
 _PRODUCER_SEAL = object()
 _RECORD_SEAL = object()
 
@@ -239,6 +297,7 @@ class SameViewRoomAreaProducer:
         self, *, repeated_label_source_ownership_shadow: bool = False,
         layered_ring_box_selection_shadow: bool = False,
         finished_face_polygons_by_source_record_id: Optional[Mapping[str, Sequence[Sequence[float]]]] = None,
+        canonical_source_traces: Sequence = (),
     ) -> SameViewRoomAreaResult:
         if type(repeated_label_source_ownership_shadow) is not bool:
             raise TypeError('repeated_label_source_ownership_shadow must be bool')
@@ -375,6 +434,16 @@ class SameViewRoomAreaProducer:
             duplicate_room_ids or duplicate_physical_ids or duplicate_face_room_ids
         )
         records: list[SameViewRoomAreaRecord] = []
+        recovered_rooms: set[str] = set()
+        trace_stages = {}
+        for trace in canonical_source_traces:
+            if trace.source_sha256.lower() != published.revision.source_sha256.lower():
+                continue
+            page = str(trace.page_index + 1)
+            if page in trace_stages:
+                trace_stages[page] = None
+                continue
+            trace_stages[page] = trace.summary.get("dimension_reference_stage")
 
         # Authenticate room-label lines only once per original page. Previously
         # every room on a shared plan sheet reran raster word OCR with a
@@ -559,6 +628,25 @@ class SameViewRoomAreaProducer:
                         kept[pair_key] = (pair_line, pair_h, pair_v)
                 ring_box_rejected = not kept
                 deduped = kept
+            # Supplemental exact-face proof is used only where the existing
+            # issuer has no pair. Existing or conflicting claims are untouched.
+            if (not deduped and not ring_box_rejected and not ring_partition_part
+                    and not ring_finished_face_required and trace_stages.get(page_id)):
+                binding = self._rooms.room_face_authority_binding_for(room)
+                if binding is not None:
+                    scope = binding.authority.resolve_scope(SourceRoomFaceSelector(
+                        document_id=room.document_id, revision_id=room.revision_id,
+                        source_sha256=room.source_sha256, snapshot_id=room.snapshot_id,
+                        page_id=room.page_id, decision_scope_id=room.decision_scope_id,
+                    ))
+                    owned_faces = [r for r in scope.records
+                                   if r.record_id == room.source_room_face_record_id]
+                    if (scope.status is EvidenceResolutionStatus.CORROBORATED and len(owned_faces)==1
+                            and tuple(map(tuple,owned_faces[0].polygon_pdf_pts)) == tuple(map(tuple,room.polygon_pdf_pts))):
+                        fallback = _reference_bound_rectangle_pairs(room, dimensions, trace_stages[page_id], line)
+                        if len(fallback)==1:
+                            deduped = fallback
+                            recovered_rooms.add(str(room.physical_room_id))
             if len(deduped) != 1:
                 room_id = str(room.physical_room_id)
                 unresolved.add(room_id)
@@ -725,6 +813,17 @@ class SameViewRoomAreaProducer:
         # same native horizontal OR vertical dimension have no unique area
         # ownership, even when their label lines are individually authenticated.
         # Quarantine BOTH claims, not whichever happened to run second.
+        # Supplemental claims must not invalidate an already issued native pair.
+        original_dims = {(r.source_dimension_page_id, d) for r in records
+                         if r.physical_room_id not in recovered_rooms
+                         for d in (r.horizontal_dimension_id,r.vertical_dimension_id)}
+        rejected_recoveries = {r.physical_room_id for r in records if r.physical_room_id in recovered_rooms
+                               and any((r.source_dimension_page_id,d) in original_dims
+                                       for d in (r.horizontal_dimension_id,r.vertical_dimension_id))}
+        if rejected_recoveries:
+            records = [r for r in records if r.physical_room_id not in rejected_recoveries]
+            unresolved.update(rejected_recoveries)
+            first_failures.update({r: "same_view_reference_recovery_existing_owner" for r in rejected_recoveries})
         dimension_owners: dict[tuple[str, str], set[str]] = {}
         for record in records:
             for dimension_id in (
