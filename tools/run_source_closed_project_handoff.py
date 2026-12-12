@@ -1055,6 +1055,52 @@ def _adopt_layered_plan_publication(
     return runs, merged, rows, by_family
 
 
+def _adopt_chain_room_publication(
+    summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, combined, customer_rows,
+):
+    """Default off (owner method, 12 December 2026): rows for rooms the run has not published, measured on the floor
+    finish sheet's dimension chains wall face to wall face (see pb_chain_room_publication). They are added to the run's
+    own rows; nothing already published changes. Returns ``(family_runs, combined, rows, family rows)`` or None."""
+    from pb_chain_room_publication import publish_chain_rooms
+
+    report: dict[str, Any] = {"added": False}
+    summary["chain_room_publication"] = report
+    try:
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_chain_rooms(payload, project_id=project_id, workspace_id=workspace_id,
+                                     existing_rows=tuple(customer_rows or ()))
+        report.update(reason=result.reason, finish_sheet_pages=[p + 1 for p in result.sheets],
+                      not_published=list(result.not_published))
+        if result.status != "published":
+            return None
+        runs = dict(family_runs or ())
+        for name, run in result.family_runs:
+            runs[name] = (combine_source_closed_runs((runs[name], run), project_id=project_id)
+                          if name in runs else run)
+        merged_runs = tuple(sorted(runs.items()))
+        merged = combine_source_closed_runs(tuple(run for _name, run in merged_runs), project_id=project_id)
+        rows = tuple(customer_rows or ()) + tuple(result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("chain room customer rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"chain_room_publication_failed:{type(exc).__name__}"
+        return None
+    report.update(added=True, added_rows=len(result.customer_rows),
+                  rooms=sorted({str(q.metadata.get("location")) for q in result.quantities}))
+    _write_json(output_dir / "chain_room_not_published.json", list(result.not_published))
+    summary["family_counts"] = {name: len(run.quantities) for name, run in merged_runs}
+    by_family = {}
+    for name in ("floor_finish_area", "wall_finish_area", "ceiling_area"):
+        own = {q.quantity_id for run_name, run in merged_runs if run_name == name for q in run.quantities}
+        by_family[name] = tuple(row for row in rows if row["quantity_id"] in own) or None
+    return merged_runs, merged, rows, by_family
+
+
 def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path) -> None:
     """Review only: walls, openings, rooms, ceilings and wall faces measured from named wall layers and printed sizes,
     and an answer for every wall candidate (see pb_layered_plan_measurement_shadow). Publishes nothing."""
@@ -1135,6 +1181,7 @@ def _generate_project_handoff_locked(
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
     layered_building_ceiling_totals: bool = False,
+    chain_room_areas: bool = False,
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -1339,7 +1386,8 @@ def _generate_project_handoff_locked(
     )
     # A checkpoint does not record the review modes, so a run that uses one neither restores nor saves it.
     quantity_checkpoint = (quantity_checkpoint_scope(summary)
-                           if opening_reconciliation == "off" and not layered_plan_measurement else None)
+                           if opening_reconciliation == "off" and not layered_plan_measurement
+                           and not chain_room_areas else None)
     restored = load_verified_quantity_checkpoint(quantity_checkpoint)
     if restored is not None:
         # The complete original source role was already produced in this exact
@@ -2509,6 +2557,17 @@ def _generate_project_handoff_locked(
             verified_floor_finish_customer_rows = by_family["floor_finish_area"]
             verified_wall_finish_customer_rows = by_family["wall_finish_area"]
             verified_ceiling_customer_rows = by_family["ceiling_area"]
+    if (chain_room_areas and clean_family_group == "all" and not floor_finish_family_abstained
+            and not summary.get("registered_source_family_failures") and combined is not None):
+        added = _adopt_chain_room_publication(
+            summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
+            source_sha256=source_sha256, family_runs=family_runs, combined=combined,
+            customer_rows=verified_partial_customer_rows)
+        if added is not None:
+            family_runs, combined, verified_partial_customer_rows, by_family = added
+            verified_floor_finish_customer_rows = by_family["floor_finish_area"]
+            verified_wall_finish_customer_rows = by_family["wall_finish_area"]
+            verified_ceiling_customer_rows = by_family["ceiling_area"]
     _publish_source_measurement_artifacts(
         summary=summary, output_dir=output_dir, family_runs=family_runs, combined=combined,
         project_id=project_id, clean_family_group=clean_family_group,
@@ -2802,6 +2861,7 @@ def generate_project_handoff(
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
     layered_building_ceiling_totals: bool = False,
+    chain_room_areas: bool = False,
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2879,6 +2939,7 @@ def generate_project_handoff(
                 **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
                 **({} if layered_plan_publication else {"layered_plan_publication": False}),
                 **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
+                **({"chain_room_areas": True} if chain_room_areas else {}),
             )
     finally:
         os.close(descriptor)
@@ -2955,6 +3016,12 @@ def _parser() -> argparse.ArgumentParser:
              "is not inside exactly one building outline. Every ceiling row then also carries the owner's 40 mm "
              "allowance past each wall face (perimeter x 40 mm), with the measured area beside it.")
     parser.add_argument(
+        "--chain-room-areas", action="store_true",
+        help="Default off. Rooms the run has not published, measured on the floor finish sheet's outside dimension "
+             "chain from wall face to wall face (figures between the two ticks added together), get a floor area row, "
+             "a ceiling row when one reflected ceiling region covers them, and a floor finish row when one floor finish "
+             "code is printed inside them. Nothing already published changes.")
+    parser.add_argument(
         "--opening-reconciliation", choices=("off", "report", "apply", "apply-with-dimensions"), default="off",
         help=(
             "Compare each opening's drawn gap with its printed size (family group all or core). report writes "
@@ -2992,6 +3059,7 @@ def main() -> int:
             **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
             **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
             **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
+            **({"chain_room_areas": True} if args.chain_room_areas else {}),
         )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

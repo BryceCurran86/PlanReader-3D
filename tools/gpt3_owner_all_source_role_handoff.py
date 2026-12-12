@@ -490,6 +490,7 @@ def produce_all_source_roles(
     source_role_abstention_receipts: bool = False,
     viewport_wall_identity_links: bool = False,
     layered_building_ceiling_totals: bool = False,
+    chain_room_areas: bool = False,
     checkpoint_app_identity: str | None = None,
     role_resume_from: tuple[Path, ...] = (),
     source_role_index: int | None = None,
@@ -506,6 +507,10 @@ def produce_all_source_roles(
         raise ValueError("layered_building_ceiling_totals must be an explicit boolean")
     if layered_building_ceiling_totals:
         requested_controls["layered_building_ceiling_totals"] = True
+    if type(chain_room_areas) is not bool:
+        raise ValueError("chain_room_areas must be an explicit boolean")
+    if chain_room_areas:
+        requested_controls["chain_room_areas"] = True
     if any(type(value) is not bool for value in requested_controls.values()):
         raise ValueError("source text controls must be explicit booleans")
     if type(record_native_source_input_coverage) is not bool:
@@ -875,6 +880,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Forward the opt-in whole-building ceiling rows, with the owner's 40 mm allowance, to generic roles (default off)",
     )
     p.add_argument(
+        "--chain-room-areas", action="store_true",
+        help="Forward the opt-in rooms measured on the floor finish sheet's dimension chains to generic roles (default off)",
+    )
+    p.add_argument(
         "--source-role-abstention-receipts", action="store_true",
         help=("Close a fully decoded generic role that sealed nothing with a value-free ABSTAIN "
               "receipt; requires native coverage and a genuinely sealed sibling role"),
@@ -895,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
            if args.viewport_wall_identity_links else {}),
         **({"layered_building_ceiling_totals": True}
            if args.layered_building_ceiling_totals else {}),
+        **({"chain_room_areas": True} if args.chain_room_areas else {}),
         **({"source_role_abstention_receipts": True}
            if args.source_role_abstention_receipts else {}),
     )
