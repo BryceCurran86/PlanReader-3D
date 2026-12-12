@@ -221,3 +221,33 @@ def test_wall_mask_morphology_is_scipy_square_closing_and_opening():
             square = np.ones((n, n), dtype=bool)
             assert (_square(_square(m, n, "any"), n, "all") == ndimage.binary_closing(m, square)).all()
             assert (_square(_square(m, n, "all"), n, "any") == ndimage.binary_opening(m, square)).all()
+
+
+def test_live_chain_ceiling_fallback_scopes_rows_and_preserves_existing(tmp_path):
+    from hashlib import sha256
+    from pb_chain_room_ceiling_publication import project_scoped_chain_ceiling_rows
+    from pb_source_floor_plan_page_scope import SourceFloorPlanPageScope, SourceFloorPlanPageDecision, FLOOR_PLAN, NOT_FLOOR_PLAN
+    with fitz.open(stream=sheet(), filetype="pdf") as doc, fitz.open(stream=sheet(shift=(160, 140)), filetype="pdf") as extra:
+        doc.insert_pdf(extra)
+        payload = doc.tobytes()
+    path = tmp_path / "source.pdf"
+    path.write_bytes(payload)
+    scope = SourceFloorPlanPageScope((SourceFloorPlanPageDecision(0, FLOOR_PLAN, "bound", sheet_role="floor_plan"),
+                                      SourceFloorPlanPageDecision(1, NOT_FLOOR_PLAN, "bound", sheet_role="detail")),
+                                     (0, 1), (0,), (1,))
+    kw = dict(source_sha256=sha256(payload).hexdigest(), source_scope=scope, selected_page_indices=(0, 1),
+              project_id="p", workspace_id=1, existing_rows=())
+    rows = project_scoped_chain_ceiling_rows(path, **kw)
+    assert len(rows) == 1 and str(rows[0]["source_page"]) == "1"
+    assert rows[0]["quantity_status"] == "To review" and rows[0]["quantity_family"] == "ceiling_lining"
+    assert project_scoped_chain_ceiling_rows(path, **{**kw, "existing_rows": rows}) == ()
+    assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_sha256": "0" * 64}) == ()
+    assert project_scoped_chain_ceiling_rows(path, **{**kw, "selected_page_indices": (1,)}) == ()
+    assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_scope": None}) == ()
+
+    from dataclasses import replace
+    floor, detail = scope.decisions
+    legend_scope = replace(scope, decisions=(replace(floor, view_types=("floor_plan",), viewport_types=("legend",), is_mixed_sheet=True), detail))
+    assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_scope": legend_scope}) == rows
+    mixed_scope = replace(scope, decisions=(replace(floor, view_types=("floor_plan", "elevation"), is_mixed_sheet=True), detail))
+    assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_scope": mixed_scope}) == ()

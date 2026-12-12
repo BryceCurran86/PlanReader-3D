@@ -23,7 +23,8 @@ from pb_migration_contracts import QuantityEvidence, stable_contract_id
 CHAIN_BASIS = "printed clear width x printed clear depth from the plan's dimension chains, walls drawn on all sides"
 
 
-def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_id: int) -> LayeredPlanPublication:
+def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_id: int,
+                                room_page_indices=None, pitch_page_indices=None) -> LayeredPlanPublication:
     import fitz
 
     from pb_customer_output_verification import verify_sealed_customer_output
@@ -38,8 +39,16 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
     revision_id = stable_contract_id("source_revision", {"document_id": document_id, "source_sha256": digest}, digest_chars=32)
     quantities, traces, authorities, missing = [], {}, {}, []
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        pitch = raked_pitch_degrees([page.get_text("words") for page in doc])
-        found = [(n + 1, room) for n, page in enumerate(doc) for room in resolve_chain_bounded_rooms(page)]
+        def scope(indices):
+            if indices is None:
+                return tuple(range(len(doc)))
+            indices = tuple(indices)
+            if any(type(i) is not int or not 0 <= i < len(doc) for i in indices):
+                raise ValueError("invalid chain room source page scope")
+            return tuple(sorted(set(indices)))
+
+        pitch = raked_pitch_degrees([doc[i].get_text("words") for i in scope(pitch_page_indices)])
+        found = [(i + 1, room) for i in scope(room_page_indices) for room in resolve_chain_bounded_rooms(doc[i])]
     for page_no, room in found:
         raked = room.tag.startswith("[RAKED")
         if room.status != STATUS_RESOLVED:
@@ -95,4 +104,54 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                                   tuple(missing), None, (("ceiling_area", sealed),))
 
 
-__all__ = ["CHAIN_BASIS", "publish_chain_room_ceilings"]
+def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,
+                                       selected_page_indices, existing_rows, project_id, workspace_id):
+    """Append-only application fallback; never replace an existing ceiling.
+
+    Only one positively classified floor plan with no competing drawing view is measured.
+    Pitch evidence is restricted to positively classified section sheets.
+    The exact original bytes and the producer's sealed row bijection must
+    agree before the rows may enter the existing customer review route.
+    """
+    from pathlib import Path
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, NOT_FLOOR_PLAN, SourceFloorPlanPageScope
+    from pb_customer_output_verification import verify_sealed_customer_output
+
+    if existing_rows or not isinstance(source_scope, SourceFloorPlanPageScope):
+        return ()
+    selected = tuple(selected_page_indices)
+    if selected != source_scope.selected_page_indices:
+        return ()
+    floors = tuple(d.page_index for d in source_scope.decisions if d.classification == FLOOR_PLAN)
+    if len(floors) != 1:
+        return ()
+    floor = next(d for d in source_scope.decisions if d.page_index == floors[0])
+    # A legend is annotation, not another geometric view. Retain a plan
+    # with a legend but refuse mixed elevations, details and sections.
+    view_types = set(floor.view_types) | set(floor.viewport_types)
+    if view_types - {"floor_plan", "legend"} or (floor.is_mixed_sheet and "legend" not in view_types):
+        return ()
+    sections = tuple(d.page_index for d in source_scope.decisions
+                     if d.classification == NOT_FLOOR_PLAN and d.sheet_role == "section" and not d.is_mixed_sheet)
+    if not set(floors + sections) <= set(selected):
+        return ()
+    payload = Path(source_path).read_bytes()
+    if sha256(payload).hexdigest() != source_sha256:
+        return ()
+    result = publish_chain_room_ceilings(payload, project_id=project_id, workspace_id=workspace_id,
+                                        room_page_indices=floors, pitch_page_indices=sections)
+    if result.status != "published" or result.sealed_run is None:
+        return ()
+    checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)
+    if (set(result.sealed_run.source_sha256s) != {source_sha256}
+            or set(checked.verified_quantity_ids) != {q.quantity_id for q in result.quantities}
+            or checked.customer_row_count != len(result.quantities)
+            or any(row.get("quantity_family") != "ceiling_lining"
+                   or row.get("quantity_status") != "To review"
+                   or str(row.get("source_page")) != str(floors[0] + 1)
+                   for row in result.customer_rows)):
+        raise RuntimeError("chain ceiling application review scope mismatch")
+    return tuple(result.customer_rows)
+
+
+__all__ = ["CHAIN_BASIS", "publish_chain_room_ceilings", "project_scoped_chain_ceiling_rows"]
