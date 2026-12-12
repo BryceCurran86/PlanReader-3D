@@ -1654,6 +1654,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             return result
         drawings = page.get_drawings() or ()
         opening_words = ()
+        own_ring = ring_result is None
         if ring_result is None:
             # Open-passage evidence: only this section's own floor-plan viewport's printed opening notes.
             opening_words = selected_view_opening_words(
@@ -1784,6 +1785,25 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             if recovered:
                 ring_result, owner = recovered
                 matches = [owner]
+        if not matches and own_ring:
+            # Last resort, only when no reading above owns this label: the same build, with the source's own door frames,
+            # short wall steps and unbroken floor pattern read as evidence. Candidate topology for review only.
+            outlined = build_layered_wall_doorway_room_rings(
+                drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
+                dark_painted_wall_source=True, door_jamb_returns=True,
+                jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+                sliding_leaf_frame_closure=True, aperture_complete_closures=True,
+                wall_end_stroke_closures=True, source_opening_words=opening_words,
+                wall_outline_continuity=True)
+            retried = audit_open_plan_room_rings(
+                drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
+                native_words=words, open_section_labels=labels, ring_result=outlined)
+            owners = [owner for owner in retried.connected_physical_rooms if label in owner["section_labels"]]
+            if len(owners) == 1:
+                ring_result, matches = outlined, owners
+                result["parent_ring_evidence"] = "source_wall_outline_continuity"
+                result["unresolved_connected_components"] = tuple(
+                    owner for owner in retried.unresolved_connected_components if label in owner["section_labels"])
         if len(matches) != 1:
             result["reason"] = "section_parent_ring_unresolved_or_ambiguous"
             result["ring_reason"] = audit.reason

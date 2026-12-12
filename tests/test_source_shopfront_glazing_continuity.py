@@ -153,3 +153,48 @@ def test_one_tag_claimed_by_two_parallel_bands_is_ambiguous():
     # A tag reachable from only one band still bridges that band.
     out = detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 70)], wall_bars=bars)
     assert len(out) == 1 and out[0].bounds_pdf_pts[1] == 100.0
+
+
+def _three_pane_window(move=lambda x, y: (x, y), axis="h", middle=True):
+    """Two hosts, three panes of two close glass lines, and the middle pane read by the collectors as a wall band."""
+    def put(x0, y0, x1, y1):
+        a, b = move(x0, y0), move(x1, y1)
+        pts = (*a, *b) if axis == "h" else (a[1], a[0], b[1], b[0])
+        return min(pts[0], pts[2]), min(pts[1], pts[3]), max(pts[0], pts[2]), max(pts[1], pts[3])
+
+    rows = []
+    for lo, hi in ((100, 164), (167, 232), (235, 300)):
+        rows += [_line(*put(lo, y, hi, y)) for y in (102.0, 104.0)]
+    bars = [_bar(*put(0, 99, 100, 107), 1), _bar(*put(300, 99, 400, 107), 2)]
+    if middle:
+        bars.append(_bar(*put(167, 101, 232, 107), 3))
+    x0, y0, x1, y1 = put(195, 118, 205, 122)
+    return rows, bars, [_word("W01", (x0 + x1) / 2, (y0 + y1) / 2)]
+
+
+def test_a_pane_misread_as_a_wall_band_does_not_cut_the_window():
+    for axis in ("h", "v"):
+        for move in (lambda x, y: (x, y), lambda x, y: (500 - x, y), lambda x, y: (x + 37.3, y + 11.9)):
+            rows, bars, words = _three_pane_window(move, axis)
+            before = repr((rows, words))
+            found, = detect_exterior_shopfront_glazing_bridges(rows, words, wall_bars=bars)
+            assert {found.left_host_path_id, found.right_host_path_id} == {1, 2}
+            again, = detect_exterior_shopfront_glazing_bridges(rows, words, wall_bars=bars[::-1])
+            assert again.bounds_pdf_pts == found.bounds_pdf_pts and repr((rows, words)) == before
+            plain_rows, plain_bars, _ = _three_pane_window(move, axis, middle=False)
+            plain, = detect_exterior_shopfront_glazing_bridges(plain_rows, words, wall_bars=plain_bars)
+            assert plain.bounds_pdf_pts == found.bounds_pdf_pts
+
+
+def test_a_real_wall_between_two_windows_still_cuts_the_run():
+    rows, bars, words = _three_pane_window()
+    # the same band, but the two lines are its own faces: nothing is drawn inside it
+    solid = [*bars[:2], _bar(167, 102, 232, 104, 3)]
+    assert detect_exterior_shopfront_glazing_bridges(rows, words, wall_bars=solid) == ()
+    # a wall longer than the pane, so the glass lines do not stop with it
+    longer = [*bars[:2], _bar(160, 101, 240, 107, 3)]
+    assert detect_exterior_shopfront_glazing_bridges(rows, words, wall_bars=longer) == ()
+    # the neighbours are further away than a mullion
+    apart = [r for r in rows if r["items"][0][1][0] == 167] + [
+        _line(lo, y, hi, y) for y in (102.0, 104.0) for lo, hi in ((100, 160), (239, 300))]
+    assert detect_exterior_shopfront_glazing_bridges(apart, words, wall_bars=bars) == ()

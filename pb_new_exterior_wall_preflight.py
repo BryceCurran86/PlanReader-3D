@@ -114,6 +114,8 @@ class SourceNativeOuterWallAttempt:
     source_wall_joint_paint: tuple[SourceWallJointPaint, ...] = ()
     # Review-only closed component; never substitute for the accepted footprint.
     diagnostic_unsealed_ring_pdf_pts: tuple[tuple[float, float], ...] = ()
+    # Why ink outside a closed perimeter was, or was not, accepted as detached and unnamed.
+    outside_ink_acceptance_reason: str = ""
 
 
 def _independent_outside_nonwall_audit_complete(
@@ -1101,6 +1103,21 @@ def attempt_source_native_outer_wall_first(
         and id(bar) not in dashed_annotation
         and not bar_proven_outside_envelope(bar, wall_ink, source_words)
     ]
+    detached_outside: list = []
+    ring_reason = "source_closed_painted_wall_ring_needs_exterior_role_authentication"
+    if structural_outside and not party_dividers:
+        from pb_source_closed_perimeter_acceptance import ACCEPTED, outside_ink_is_detached_and_unnamed
+        from pb_source_outer_house_continuity_shadow import classify_outside_envelope_role
+
+        accepted, acceptance_reason = outside_ink_is_detached_and_unnamed(
+            outer, structural_outside, _ring_band_thickness(outer), source_words,
+            lambda bar: classify_outside_envelope_role(bar, wall_ink, source_words)[1] not in {
+                "outside_structural_ink_not_droppable", "outdoor_name_alone_does_not_exclude_wall",
+            },
+        )
+        counts["outside_ink_acceptance_reason"] = acceptance_reason
+        if accepted:
+            detached_outside, structural_outside, ring_reason = structural_outside, [], ACCEPTED
     if structural_outside:
         # The short receipt contains actual original path_index owners for
         # rejected source wall BANDS; composite bars may reference many more
@@ -1166,11 +1183,14 @@ def attempt_source_native_outer_wall_first(
             **counts,
         )
     return SourceNativeOuterWallAttempt(
-        "CANDIDATE", "source_closed_painted_wall_ring_needs_exterior_role_authentication",
+        "CANDIDATE", ring_reason,
         points, sources,
         diagnostic_closed_wall_loop_count=len(closed),
         diagnostic_party_wall_bounded_unit_loops=divider_bounded_unit_loops,
-        diagnostic_wall_bands_outside_loop=0,
+        # Accepted as detached, unnamed ink: still counted and listed, never hidden.
+        diagnostic_wall_bands_outside_loop=len(detached_outside),
+        diagnostic_outside_source_path_sample=tuple(dict.fromkeys(
+            int(bar.path_index) for bar in detached_outside))[:32],
         # Retain source-positive PARTY / original aperture / outside-walk
         # evidence on the successful path, just as on ABSTAIN paths.
         **counts,
