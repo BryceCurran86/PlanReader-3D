@@ -584,6 +584,7 @@ def source_native_trace_preview(
         raster_inside_face = ()
         raster_boundary_evidence = {}
         raster_inside_face_reason = "not_raster_source_page"
+        fixture_restore_evidence = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -649,6 +650,31 @@ def source_native_trace_preview(
         strict_wall_drawings = without_wall_mounted_diagonal_boxes(
             strict_wall_drawings
         )
+        # FX01/FX02: retain blanked fixture identities for later reattach.
+        # Additive summary only — never wall topology, host, or commercial.
+        fixture_restore_evidence = None
+        try:
+            from pb_cursor_fixture_restore_evidence_shadow import (
+                cursor_fixture_restore_evidence_packet,
+            )
+
+            fixture_restore_evidence = cursor_fixture_restore_evidence_packet(
+                drawings,
+                words=frame_words,
+                legend_lines=legend_lines,
+                page_index=page_index,
+                source_sha256=sha,
+            )
+        except Exception:
+            fixture_restore_evidence = {
+                "lane": "cursor_fixture_restore_evidence",
+                "status": "ABSTAINED",
+                "reason": "fixture_restore_evidence_unavailable",
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "introduces_fixture_into_wall_topology": False,
+            }
         if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
             # Actual path-index difference, not an invented fixture animation.
             removed = tuple(row for row, kept in zip(drawings, wall_drawings)
@@ -1434,5 +1460,8 @@ def source_native_trace_preview(
             summary["user_assisted_review"] = review_block
         if dimension_reference_block is not None:
             summary["dimension_reference_stage"] = dimension_reference_block
+        if fixture_restore_evidence is not None:
+            # Additive Cursor FX01/FX02 receipt; default authority flags stay false.
+            summary["cursor_fixture_restore_evidence"] = fixture_restore_evidence
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))
         return summary, png
