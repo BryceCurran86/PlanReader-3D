@@ -39,9 +39,6 @@ New module `pb_source_wall_outline_continuity_shadow.py`, reached only through t
    holds a room candidate and a closed doorway. Hanging lines are dropped. Where most of the edge is one line with space right behind it
    (a site boundary) the outline is `unresolved`. An attached yard drawn connected is inside the outline. Not an exterior wall authority.
 
-The canonical preview gets one opt-in key, `layered_room_outlines` (runner flag `--with-layered-room-outlines`): when its own tracer forms
-no room, it records these rooms and outlines beside the unchanged preview. Rooms, trace model, exterior result and PNG stay as they were.
-
 `review_original_section_quantity` uses the switch as a last resort: only when it built the rings itself, no earlier reading owns the
 label, and the review is not directed. Exactly one owner is needed; two abstain. The labels become **sections of one parent room**; a label
 is never a measurement boundary, and area and publication fields stay empty or false.

@@ -74,7 +74,6 @@ from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxe
 
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
-_ROOM_OUTLINES_KEY = "layered_room_outlines"
 _CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
 CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.3.0"
 
@@ -464,7 +463,6 @@ def source_native_trace_preview(
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
-    layered_room_outlines: bool = False,
     dimension_reference_stage: bool = True,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
@@ -505,9 +503,6 @@ def source_native_trace_preview(
     ``piece_cache`` (default None: nothing changes) is a ``LayeredPieceCache`` the caller keeps for one session. Both room traces
     use it, so a later call for the same page and options forms rooms again without reading the walls again. The output is the
     same with or without it. Only the room tracer is cached; the earlier steps on the page still run on every call.
-
-    ``layered_room_outlines`` (default False, an explicit boolean) adds ONE summary key with the rooms the layered builder encloses on
-    these rows, read only when the room tracer formed none. It is read-only evidence: rooms, trace model and PNG stay as they were.
     """
     pdf_path = Path(pdf_path)
     if pdf_path.suffix.lower() != ".pdf":
@@ -520,8 +515,6 @@ def source_native_trace_preview(
         raise ValueError("new_trace_source_owned_doorway_chord_closures_must_be_bool")
     if source_owned_doorway_chord_shadow and source_owned_doorway_chord_closures:
         raise ValueError("new_trace_doorway_chord_shadow_and_closures_are_exclusive")
-    if type(layered_room_outlines) is not bool:
-        raise ValueError("new_trace_layered_room_outlines_must_be_bool")
     if type(admit_wall_joint_paint) is not bool:
         raise ValueError("new_trace_admit_wall_joint_paint_must_be_bool")
     if piece_cache is not None and not isinstance(piece_cache, LayeredPieceCache):
@@ -1433,12 +1426,6 @@ def source_native_trace_preview(
             summary[_CHORD_SHADOW_KEY] = doorway_chord_shadow
         if doorway_chords is not None:
             summary[_CHORD_CLOSURES_KEY] = doorway_chords
-        if layered_room_outlines:
-            from pb_layered_room_outline_preview_shadow import layered_room_outlines as room_outlines
-            summary[_ROOM_OUTLINES_KEY] = room_outlines(
-                vector_scope.drawings, source_sha256=sha, page_index=page_index, preview_room_count=len(result.rings),
-                native_vector_rows=source_modality.route != "tiled_raster_underlay",
-            )
         if outer_wall.source_wall_joint_paint:
             # additive and only when corner paint was used, so a page without it keeps its summary
             summary["external_wall_joint_paint_count"] = len(outer_wall.source_wall_joint_paint)
