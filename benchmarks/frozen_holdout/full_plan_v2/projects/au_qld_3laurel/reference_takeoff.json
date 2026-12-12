@@ -518,7 +518,7 @@
       "description": "Granny-flat internal ceiling plane area",
       "trade_category": "ceilings",
       "unit": "m2",
-      "expected_quantity": 60,
+      "expected_quantity": 56.094,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -581,7 +581,7 @@
       "description": "Main-house internal ceiling plane area",
       "trade_category": "ceilings",
       "unit": "m2",
-      "expected_quantity": 168.1,
+      "expected_quantity": 158.925,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -1320,9 +1320,9 @@
       "3laurel:surface:ceiling:main_living",
       "3laurel:surface:ceiling:main_porch"
     ],
-    "component_sum_m2": 297.5,
+    "component_sum_m2": 284.419,
     "declared_reference_plan_area_m2": 297.5,
-    "difference_m2": 0,
+    "difference_m2": -13.081,
     "source_locations": [
       "architectural:p3:A0.3:area_table",
       "architectural:p7:A0.7:ceilings_to_truss_bottom_chord"

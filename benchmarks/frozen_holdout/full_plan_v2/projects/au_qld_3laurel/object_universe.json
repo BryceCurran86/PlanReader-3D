@@ -555,11 +555,11 @@
       "description": "Granny-flat internal ceiling plane",
       "classification": "VERIFIED_CORE_OBJECT",
       "denominator_core": true,
-      "expected_area_m2": 60,
+      "expected_area_m2": 56.094,
       "attributes": {
         "ceiling_geometry": "horizontal",
         "lining_basis": "10mm Gyprock to truss bottom chord",
-        "quantity_basis": "corresponding source-declared floor-region plan area"
+        "quantity_basis": "inside-face ceiling area: rooms measured to the wall faces, plus the owner's 10 mm allowance past every wall face. The owner ruled on 12 December 2026 that the benchmark, not the measurement, was wrong. The printed floor-region area it used before includes the wall footprint"
       },
       "source_locations": [
         "architectural:p3:A0.3:floor_area_region:gf_living",
@@ -609,11 +609,11 @@
       "description": "Main-house internal ceiling plane",
       "classification": "VERIFIED_CORE_OBJECT",
       "denominator_core": true,
-      "expected_area_m2": 168.1,
+      "expected_area_m2": 158.925,
       "attributes": {
         "ceiling_geometry": "horizontal",
         "lining_basis": "10mm Gyprock to truss bottom chord",
-        "quantity_basis": "corresponding source-declared floor-region plan area"
+        "quantity_basis": "inside-face ceiling area: rooms measured to the wall faces, plus the owner's 10 mm allowance past every wall face. The owner ruled on 12 December 2026 that the benchmark, not the measurement, was wrong. The printed floor-region area it used before includes the wall footprint"
       },
       "source_locations": [
         "architectural:p3:A0.3:floor_area_region:main_living",

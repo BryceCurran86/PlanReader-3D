@@ -928,12 +928,12 @@
       "physical_kind": "surface",
       "object_family": "ceiling_plane",
       "description": "Granny-flat internal ceiling plane",
-      "expected_quantity": 60,
+      "expected_quantity": 56.094,
       "unit": "m2",
       "attributes": {
         "ceiling_geometry": "horizontal",
         "lining_basis": "10mm Gyprock to truss bottom chord",
-        "quantity_basis": "corresponding source-declared floor-region plan area"
+        "quantity_basis": "inside-face ceiling area: rooms measured to the wall faces, plus the owner's 10 mm allowance past every wall face. The owner ruled on 12 December 2026 that the benchmark, not the measurement, was wrong. The printed floor-region area it used before includes the wall footprint"
       },
       "source_location": "architectural:p3:A0.3:floor_area_region:gf_living; architectural:p7:A0.7:ceiling_bottom_chord_note"
     },
@@ -970,12 +970,12 @@
       "physical_kind": "surface",
       "object_family": "ceiling_plane",
       "description": "Main-house internal ceiling plane",
-      "expected_quantity": 168.1,
+      "expected_quantity": 158.925,
       "unit": "m2",
       "attributes": {
         "ceiling_geometry": "horizontal",
         "lining_basis": "10mm Gyprock to truss bottom chord",
-        "quantity_basis": "corresponding source-declared floor-region plan area"
+        "quantity_basis": "inside-face ceiling area: rooms measured to the wall faces, plus the owner's 10 mm allowance past every wall face. The owner ruled on 12 December 2026 that the benchmark, not the measurement, was wrong. The printed floor-region area it used before includes the wall footprint"
       },
       "source_location": "architectural:p3:A0.3:floor_area_region:main_living; architectural:p7:A0.7:ceiling_bottom_chord_note"
     },
@@ -2751,9 +2751,9 @@
         "3laurel:surface:ceiling:gf_alfresco",
         "3laurel:surface:ceiling:gf_porch"
       ],
-      "component_sum_m2": 297.5,
+      "component_sum_m2": 284.419,
       "declared_reference_plan_area_m2": 297.5,
-      "difference_m2": 0,
+      "difference_m2": -13.081,
       "source_location": "architectural:p3:A0.3:area_table; architectural:p7:A0.7:ceilings_to_truss_bottom_chord"
     },
     {
