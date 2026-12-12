@@ -28,6 +28,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,7 @@ from pb_editable_3d_correction_model import EditableGeometryObject
 from pb_layered_wall_doorway_room_ring_shadow import KIND_SLIDING_LEAF
 from pb_canonical_source_trace_runtime import (
     trace_canonical_source_page,
+    validate_canonical_source_trace_model,
 )
 from pb_source_layer_roles import (
     WALL_ROLE_EXTERNAL,
@@ -4153,6 +4155,7 @@ def export_source_plan_review_scene(
     original_pdf_bytes: bytes | None = None,
 ) -> dict[str, Any]:
     """Export an immutable, read-only VR review ``SceneManifest`` (no fabricated heights)."""
+    canonical_source = _canonical_scene_source_contract(extracted)
     objects: list[EditableGeometryObject] = []
     for wall in extracted.walls:
         path_ref = ",".join(str(p) for p in wall.native_path_ids[:16])
@@ -4182,7 +4185,7 @@ def export_source_plan_review_scene(
             )
         )
 
-    return export_workspace_review_scene(
+    scene = export_workspace_review_scene(
         workspace={"id": workspace_id, "job_no": project_id},
         document={
             "id": document_id,
@@ -4195,6 +4198,48 @@ def export_source_plan_review_scene(
         correction_count=0,
         original_pdf_bytes=original_pdf_bytes,
     )
+    if canonical_source is not None:
+        scene["canonicalSourceTrace"] = canonical_source
+    return scene
+
+
+def _canonical_scene_source_contract(
+    extracted: ExtractedSourcePlanGeometry,
+) -> dict[str, Any] | None:
+    """Return validated canonical identity/frame metadata for a VR scene.
+
+    Synthetic and historical review-only fixtures may have no canonical trace.
+    Once a canonical model is present, however, its identity and native PDF
+    frame must validate against the extracted source/page and travel together.
+    This receipt grants no physical, metric, quantity or publication authority.
+    """
+    summary = extracted.trace_summary
+    if not isinstance(summary, Mapping):
+        raise ValueError("canonical_scene_trace_summary_invalid")
+    raw_model = summary.get("canonical_source_trace_model")
+    declared_id = summary.get("canonical_trace_model_id")
+    if raw_model is None:
+        if declared_id is not None:
+            raise ValueError("canonical_scene_source_model_missing")
+        return None
+    model = validate_canonical_source_trace_model(
+        raw_model,
+        source_sha256=extracted.source_sha256,
+        page_index=extracted.page_index,
+    )
+    trace_model_id = str(model["trace_model_id"])
+    if declared_id is not None and declared_id != trace_model_id:
+        raise ValueError("canonical_scene_source_model_identity_mismatch")
+    return {
+        "schemaVersion": "1.0.0",
+        "traceModelId": trace_model_id,
+        "sourceSha256": extracted.source_sha256,
+        "pageIndex": extracted.page_index,
+        "nativePageFrame": dict(model["native_page_frame"]),
+        "physicalGeometryAuthenticated": False,
+        "measurementAuthorized": False,
+        "commercialPublicationAllowed": False,
+    }
 
 
 def _wall_assembly_for_source_wall(wall: SourceWallSegment) -> dict[str, Any]:
@@ -4500,6 +4545,16 @@ def build_editable_vr_design_copy(
         raise ValueError("explicit_user_confirmed_nominal_ceiling_height_invalid")
 
     scope = dict(review_scene["scope"])
+    canonical_source = _canonical_scene_source_contract(extracted)
+    review_canonical_source = review_scene.get("canonicalSourceTrace")
+    if canonical_source is None:
+        if review_canonical_source is not None:
+            raise ValueError("canonical_scene_source_contract_unexpected")
+    elif review_canonical_source != canonical_source:
+        raise ValueError("canonical_scene_source_contract_mismatch")
+    design_source = dict(scope)
+    if canonical_source is not None:
+        design_source["canonicalSourceTrace"] = canonical_source
     source_key = json.dumps(
         [
             scope["workspaceId"],
@@ -4509,6 +4564,7 @@ def build_editable_vr_design_copy(
             scope["snapshotId"],
             scope["sourceSha256"],
             scope["modelRevision"],
+            canonical_source,
         ],
         separators=(",", ":"),
     )
@@ -4634,7 +4690,7 @@ def build_editable_vr_design_copy(
                 "hostDiagnostics": host_diagnostics,
             },
         },
-        "source": scope,
+        "source": design_source,
         "sourceKey": source_key,
         "geometry": {
             "walls": draft_walls,
@@ -4852,8 +4908,12 @@ def export_building_review_scene(
 ) -> dict[str, Any]:
     """Export one unified immutable read-only VR ``SceneManifest`` covering all storeys."""
     objects: list[EditableGeometryObject] = []
+    canonical_sources: list[dict[str, Any]] = []
     for storey in building.storeys:
         lvl = storey.level_id
+        canonical_source = _canonical_scene_source_contract(storey)
+        if canonical_source is not None:
+            canonical_sources.append({"levelId": lvl, "contract": canonical_source})
         for wall in storey.walls:
             scoped_id = f"{lvl}-{wall.wall_id}"
             path_ref = ",".join(str(p) for p in wall.native_path_ids[:16])
@@ -4882,7 +4942,7 @@ def export_building_review_scene(
                     coordinates_or_measurements=coords,
                 )
             )
-    return export_workspace_review_scene(
+    scene = export_workspace_review_scene(
         workspace={"id": workspace_id, "job_no": project_id},
         document={
             "id": document_id,
@@ -4895,6 +4955,12 @@ def export_building_review_scene(
         correction_count=0,
         original_pdf_bytes=original_pdf_bytes,
     )
+    if canonical_sources:
+        scene["canonicalSourceTraces"] = sorted(
+            canonical_sources,
+            key=lambda row: (row["contract"]["pageIndex"], row["levelId"]),
+        )
+    return scene
 
 
 def build_building_editable_vr_design_copy(
@@ -4914,10 +4980,32 @@ def build_building_editable_vr_design_copy(
     level_meta: list[dict[str, Any]] = []
     per_level_hosting: dict[str, Any] = {}
     base_design: dict[str, Any] | None = None
+    review_contracts = review_scene.get("canonicalSourceTraces")
+    if review_contracts is not None and not isinstance(review_contracts, list):
+        raise ValueError("canonical_building_source_contracts_invalid")
     elev_m = 0.0
     for s_idx, storey in enumerate(building.storeys):
+        expected_contract = _canonical_scene_source_contract(storey)
+        level_review = dict(review_scene)
+        level_review.pop("canonicalSourceTraces", None)
+        if expected_contract is not None:
+            matches = [
+                row for row in (review_contracts or [])
+                if isinstance(row, Mapping)
+                and row.get("levelId") == storey.level_id
+                and row.get("contract") == expected_contract
+            ]
+            if len(matches) != 1:
+                raise ValueError("canonical_building_source_contract_mismatch")
+            level_review["canonicalSourceTrace"] = expected_contract
+        elif review_contracts:
+            if any(
+                isinstance(row, Mapping) and row.get("levelId") == storey.level_id
+                for row in review_contracts
+            ):
+                raise ValueError("canonical_building_source_contract_unexpected")
         lvl_design = build_editable_vr_design_copy(
-            review_scene,
+            level_review,
             storey,
             user_confirmed_nominal_wall_height_m=user_confirmed_nominal_wall_height_m,
             user_confirmed_nominal_ceiling_height_m=user_confirmed_nominal_ceiling_height_m,
@@ -4970,4 +5058,16 @@ def build_building_editable_vr_design_copy(
     out["nominalAssumptions"]["openingHostingByLevel"] = per_level_hosting
     out["nominalAssumptions"]["interStoreyFloorThicknessM"] = float(inter_storey_floor_thickness_m)
     out["nominalAssumptions"]["interStoreyFloorThicknessAuthority"] = "provisional_nominal_assumption"
+    if review_contracts:
+        building_contracts = deepcopy(review_contracts)
+        building_source = dict(out["source"])
+        building_source.pop("canonicalSourceTrace", None)
+        building_source["canonicalSourceTraces"] = building_contracts
+        out["source"] = building_source
+        out["sourceKey"] = json.dumps(
+            [review_scene["scope"], building_contracts],
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
     return out
