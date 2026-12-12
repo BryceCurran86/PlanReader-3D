@@ -353,3 +353,39 @@ def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch):
     block = summary.pop("dimension_reference_stage")
     assert block["status"] == "ERROR" and block["takeoff_eligible"] is False
     assert summary == default_summary
+
+
+# ------------------------------------------------------------------------------- CL11: exterior-role witness
+@pytest.mark.parametrize("plan_kwargs", STYLES)
+def test_outer_faces_dimensioned_from_outside_are_witnessed(plan_kwargs):
+    witness = Plan(**plan_kwargs).run().exterior_role_witness
+    assert witness["status"] == "WITNESSED" and witness["witnessed_length_fraction"] == 1.0
+    assert witness["counted_edges"] == 4 and witness["exterior_role_authenticated_here"] is False
+
+
+def test_outer_face_no_figure_reaches_is_unwitnessed():
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    t = 90.0 / k
+    x0, y0, w, h = 150.0, 150.0, 4000.0 / k, 5000.0 / k
+    # the right-hand wall steps out 1000 mm over its lower half; no figure dimensions the step
+    step = 1000.0 / k
+    outer = [(x0 - t, y0 - t), (x0 + w + t, y0 - t), (x0 + w + t, y0 + h / 2), (x0 + w + t + step, y0 + h / 2),
+             (x0 + w + t + step, y0 + h + t), (x0 - t, y0 + h + t)]
+    witness = plan.run(outer_polygon=outer).exterior_role_witness
+    assert witness["status"] == "PARTIAL"
+    assert {(e["start"][0], e["end"][0]) for e in witness["unwitnessed_edges"]} >= {
+        (round(x0 + w + t + step, 3), round(x0 + w + t + step, 3))}
+
+
+def test_figures_inside_the_building_do_not_witness_its_exterior():
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    inside_only = [o for o in plan.observations if o.endpoints is None]   # drop every outside, bound figure
+    t = 90.0 / k
+    x0, y0, w, h = 150.0, 150.0, 4000.0 / k, 5000.0 / k
+    inner = [Obs(f"in{i}", v, (a, b), (0, 0, 1, 1)) for i, (v, a, b) in enumerate([
+        (4000.0, (x0, y0 + 20), (x0 + w, y0 + 20)), (4000.0, (x0, y0 + 40), (x0 + w, y0 + 40)),
+        (5000.0, (x0 + 20, y0), (x0 + 20, y0 + h))])]
+    witness = plan.run(observations=inside_only + inner).exterior_role_witness
+    assert witness["status"] == "UNWITNESSED" and witness["outside_figures"] == 0

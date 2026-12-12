@@ -183,6 +183,7 @@ class DimensionReferenceStageResult:
     wall_thickness_evidence: list = field(default_factory=list)
     rings: list = field(default_factory=list)
     named_dimensions: list = field(default_factory=list)
+    exterior_role_witness: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -191,7 +192,7 @@ class DimensionReferenceStageResult:
             "reference_lines": [line.to_dict() for line in self.reference_lines],
             "perimeter_registration": self.perimeter_registration,
             "wall_thickness_evidence": self.wall_thickness_evidence, "rings": self.rings,
-            "named_dimensions": self.named_dimensions,
+            "named_dimensions": self.named_dimensions, "exterior_role_witness": self.exterior_role_witness,
             "diagnostic_only": True, "takeoff_eligible": False, "commercial_projection_allowed": False,
             "physical_room_identity_issued": False, "tracer_geometry_changed": False,
         }
@@ -469,6 +470,49 @@ def perimeter_registration(lines: Sequence[ReferenceLine], figures: Sequence[Acc
             "physical_exterior_authenticated_here": False}
 
 
+def _inside(point, polygon_pts) -> bool:
+    x, y = point
+    inside = False
+    for (x0, y0), (x1, y1) in _edges(polygon_pts):
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def exterior_role_witness(lines: Sequence[ReferenceLine], figures: Sequence[AcceptedFigure], outer_polygon: Sequence,
+                          mm_per_pt: Optional[float], *, min_edge_mm: float = 600.0) -> dict:
+    """CL11/MAX01: are the outer ring's faces the faces the drafter dimensioned from outside the building?
+
+    An outer edge is witnessed when a reference line of a figure drawn wholly outside the ring lies on it. Only edges
+    at least ``min_edge_mm`` long are counted, so returns and nibs do not decide. Evidence only: the preflight's own
+    status is not changed here.
+    """
+    if not outer_polygon or mm_per_pt is None:
+        return {"status": "ABSTAINED", "reason": "no_outer_polygon_or_scale"}
+    pts = _outlines(outer_polygon)[0]
+    outside_ids = {f.observation_id for f in figures
+                   if not _inside(f.endpoints[0], pts) and not _inside(f.endpoints[1], pts)}
+    candidates = [l for l in lines if set(l.observation_ids) & outside_ids]
+    edges, witnessed_mm, counted_mm = [], 0.0, 0.0
+    for p0, p1 in _edges(pts):
+        length_mm = _len(_sub(p1, p0)) * mm_per_pt
+        if length_mm < min_edge_mm:
+            continue
+        d = _canonical_direction(_unit(_sub(p1, p0)))
+        hit = next((l for l in candidates if _line_on_face(l.point, l.direction, (None, p0, p1, d))), None)
+        counted_mm += length_mm
+        witnessed_mm += length_mm if hit else 0.0
+        edges.append({"start": _pt(p0), "end": _pt(p1), "length_mm": _r(length_mm, 1),
+                      "reference_line_id": hit.line_id if hit else None})
+    unwitnessed = [e for e in edges if e["reference_line_id"] is None]
+    fraction = witnessed_mm / counted_mm if counted_mm else 0.0
+    status = ("WITNESSED" if edges and not unwitnessed
+              else "PARTIAL" if witnessed_mm > 0 else "UNWITNESSED")
+    return {"status": status, "witnessed_length_fraction": _r(fraction, 4), "counted_edges": len(edges),
+            "unwitnessed_edges": unwitnessed, "outside_figures": len(outside_ids),
+            "min_edge_mm": min_edge_mm, "exterior_role_authenticated_here": False}
+
+
 # ---------------------------------------------------------------- CL07 wall thickness ------------------------------------
 def wall_thickness_evidence(figures: Sequence[AcceptedFigure], lines: Sequence[ReferenceLine],
                             strips: Mapping[Any, Sequence], mm_per_pt: float) -> list[dict]:
@@ -655,7 +699,8 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
         reference_lines=lines,
         perimeter_registration=perimeter_registration(lines, figures, outer_polygon, mm_per_pt),
         wall_thickness_evidence=wall_thickness_evidence(figures, lines, strips, mm_per_pt),
-        rings=ring_rows, named_dimensions=named)
+        rings=ring_rows, named_dimensions=named,
+        exterior_role_witness=exterior_role_witness(lines, figures, outer_polygon, mm_per_pt))
 
 
 def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence], rings: Sequence[Any],
