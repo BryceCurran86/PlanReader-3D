@@ -1,0 +1,351 @@
+"""Cursor four-lane source evidence (shadow) — never measurement authority.
+
+Lanes:
+1. Combined physical room perimeter — candidate rings only; never authenticate.
+2. Dimension-bearing plan viewports — recognition evidence; never a second scale.
+3. Fixture / non-structural removal verification — live blanking chain retention.
+4. Cross-sheet registration evidence that protects legitimate walls and openings.
+
+Detection is not measurement. No FIRM, no commercial publish, no Claude ring
+producer edits, no Maryborough job-specific branches, no second scale resolver.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+_DENY = {
+    "physical_room_authenticated": False,
+    "wall_authority": False,
+    "host_authenticated": False,
+    "frame_authenticated": False,
+    "measurement_authorized": False,
+    "commercial_publishable": False,
+    "registration_authority": False,
+    "scale_authority": False,
+    "prediction_input": False,
+    "takeoff_eligible": False,
+    "mutates_canonical_walls_openings_rooms": False,
+}
+
+
+def _deny(**extra: Any) -> dict[str, Any]:
+    out = dict(_DENY)
+    out.update(extra)
+    return out
+
+
+def combined_physical_room_perimeter_evidence_shadow(
+    *,
+    rings: Sequence[Mapping[str, Any]] | None = None,
+    perimeter_gaps: Sequence[Any] | None = None,
+    competing_rings: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Authenticate nothing: report a combined candidate perimeter packet.
+
+    Gaps stay open (never invented walls). Competing rings are retained, not
+    resolved by nearest/first/smallest. Status stays CANDIDATE or ABSTAINED.
+    """
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_raster_room_perimeter_gaps_are_not_walls,
+    )
+
+    retained: list[dict[str, Any]] = []
+    abstained: list[dict[str, Any]] = []
+    for raw in rings or ():
+        if not isinstance(raw, Mapping):
+            continue
+        row = dict(raw)
+        poly = row.get("polygon_pdf_pts") or row.get("ring_pdf_pts")
+        status = str(row.get("status") or "CANDIDATE").upper()
+        row["physical_room_authenticated"] = False
+        row["wall_authority"] = False
+        row["measurement_authorized"] = False
+        row["commercial_publishable"] = False
+        if poly is None or status == "ABSTAINED":
+            row["status"] = "ABSTAINED"
+            row["reason"] = str(row.get("reason") or "room_perimeter_unproven")
+            abstained.append(row)
+            continue
+        row["status"] = "CANDIDATE"
+        row["reason"] = str(row.get("reason") or "combined_room_perimeter_candidate")
+        retained.append(row)
+        if len(retained) >= 256:
+            break
+
+    for raw in competing_rings or ():
+        if not isinstance(raw, Mapping):
+            continue
+        row = dict(raw)
+        row["status"] = "ABSTAINED"
+        row["reason"] = str(row.get("reason") or "competing_room_perimeter_retained")
+        row["physical_room_authenticated"] = False
+        row["pick_winner"] = False
+        abstained.append(row)
+        if len(abstained) >= 256:
+            break
+
+    gap_packet = cursor_raster_room_perimeter_gaps_are_not_walls(perimeter_gaps)
+    return _deny(
+        lane="combined_physical_room_perimeter",
+        status=(
+            "CANDIDATE"
+            if retained and not abstained
+            else ("ABSTAINED" if not retained else "CANDIDATE")
+        ),
+        reason=(
+            "combined_physical_room_perimeter_candidates_only"
+            if retained
+            else "no_authenticated_combined_room_perimeter"
+        ),
+        candidate_rings=retained,
+        abstained_rings=abstained,
+        perimeter_gaps=gap_packet,
+        physical_room_authenticated=False,
+        invents_gap_walls=False,
+        pick_winner=False,
+    )
+
+
+def dimension_bearing_plan_viewport_evidence_shadow(
+    viewports: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    dimension_observation_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Recognise viewports that carry dimension witnesses — never bind scale.
+
+    Ownership of scale remains ``pb_viewport_scale_binding.bind_viewport_scale``.
+    A dimension-bearing viewport is typed evidence only.
+    """
+    dim_ids = {
+        str(i)
+        for i in (dimension_observation_ids or ())
+        if type(i) is str and i.strip()
+    }
+    bearing: list[dict[str, Any]] = []
+    non_bearing: list[dict[str, Any]] = []
+    for raw in viewports or ():
+        if not isinstance(raw, Mapping):
+            continue
+        row = dict(raw)
+        owned = row.get("dimension_observation_ids") or row.get("source_observation_ids") or ()
+        owned_ids = {str(i) for i in owned if type(i) is str and i.strip()}
+        has_dim_flag = bool(row.get("has_figured_dimensions") or row.get("dimension_bearing"))
+        intersects = bool(owned_ids & dim_ids) if dim_ids else bool(owned_ids) or has_dim_flag
+        row["dimension_bearing"] = intersects
+        row["scale_authority"] = False
+        row["measurement_authorized"] = False
+        row["commercial_publishable"] = False
+        row["requires_bind_viewport_scale"] = True
+        if intersects:
+            bearing.append(row)
+        else:
+            non_bearing.append(row)
+        if len(bearing) + len(non_bearing) >= 256:
+            break
+
+    return _deny(
+        lane="dimension_bearing_plan_viewports",
+        status="CANDIDATE" if bearing else "ABSTAINED",
+        reason=(
+            "dimension_bearing_viewports_recognised_not_scaled"
+            if bearing
+            else "no_dimension_bearing_plan_viewport"
+        ),
+        dimension_bearing_viewports=bearing,
+        non_dimension_bearing_viewports=non_bearing,
+        scale_resolver="pb_viewport_scale_binding.bind_viewport_scale",
+        second_scale_resolver=False,
+        scale_authority=False,
+    )
+
+
+def verify_fixture_nonstructural_removal_chain(
+    original: Sequence[Mapping[str, Any]],
+    *,
+    words: Sequence[Any] = (),
+    legend_lines: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Run the live preview blanking order and prove protected ink survives.
+
+    Blanking order matches ``source_native_trace_preview`` hygiene:
+    legend fixtures → named nonstructural → anonymous drafting → grouped
+    nonstructural → wall-mounted diagonal boxes.
+    """
+    from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+    from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
+    from pb_source_structural_cleanup import (
+        anonymous_drafting_path_groups,
+        blank_anonymous_drafting_paths,
+        blank_named_nonstructural_paths,
+    )
+    from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
+
+    if type(original) not in (list, tuple):
+        raise TypeError("original drawings require a sequence")
+    baseline = tuple(dict(row) for row in original)
+    protected = [
+        i
+        for i, row in enumerate(baseline)
+        if str(row.get("layer") or "").upper()
+        in {"WALL", "A-WALL", "DOOR", "WINDOW", "GLAZING", "A-DOOR", "A-GLAZ"}
+        or "WALL" in str(row.get("layer") or "").upper()
+        or "DOOR" in str(row.get("layer") or "").upper()
+        or "WINDOW" in str(row.get("layer") or "").upper()
+    ]
+
+    stage = baseline
+    counts: dict[str, Any] = {}
+    stage, counts["legend_fixture"] = blank_legend_fixture_paths(
+        baseline, stage, words, list(legend_lines),
+    )
+    stage, counts["named_nonstructural"] = blank_named_nonstructural_paths(baseline, stage)
+    groups = anonymous_drafting_path_groups(baseline, words)
+    stage, counts["anonymous_drafting"] = blank_anonymous_drafting_paths(baseline, stage, groups)
+    strict = stage
+    stage_strict, stage, counts["grouped_nonstructural"] = blank_grouped_nonstructural_paths(
+        baseline, strict, stage, words,
+    )
+    del stage_strict
+    before_symbol = stage
+    stage = without_wall_mounted_diagonal_boxes(stage)
+    counts["wall_mounted_diagonal_boxes"] = sum(
+        bool(a.get("items")) and not b.get("items")
+        for a, b in zip(before_symbol, stage)
+    )
+
+    retained_protected = [
+        i for i in protected if i < len(stage) and stage[i].get("items")
+    ]
+    lost_protected = [i for i in protected if i not in retained_protected]
+    return _deny(
+        lane="fixture_nonstructural_removal_verification",
+        status="CANDIDATE" if not lost_protected else "ABSTAINED",
+        reason=(
+            "protected_walls_openings_retained_after_fixture_removal"
+            if not lost_protected
+            else "protected_wall_or_opening_blanked"
+        ),
+        blanking_counts=counts,
+        protected_path_indices=tuple(protected),
+        retained_protected_path_indices=tuple(retained_protected),
+        lost_protected_path_indices=tuple(lost_protected),
+        output_path_count=len(stage),
+        input_path_count=len(baseline),
+        path_index_length_preserved=len(stage) == len(baseline),
+    )
+
+
+def cross_sheet_registration_protects_walls_openings_evidence(
+    *,
+    registrations: Sequence[Mapping[str, Any]] | None = None,
+    wall_native_path_indices: Sequence[int] | None = None,
+    opening_native_path_indices: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """Supply cross-sheet registration evidence without overwriting walls/openings.
+
+    Competing registrations stay non-FIRM. Protected native path indices are
+    listed so consumers cannot silently replace legitimate wall/opening ink.
+    """
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_competing_cross_sheet_registration_is_not_firm,
+    )
+
+    competing = cursor_competing_cross_sheet_registration_is_not_firm(registrations)
+    walls = tuple(
+        i for i in (wall_native_path_indices or ()) if type(i) is int and i >= 0
+    )
+    openings = tuple(
+        i for i in (opening_native_path_indices or ()) if type(i) is int and i >= 0
+    )
+    protected = tuple(sorted(set(walls) | set(openings)))
+    conflicted = []
+    for raw in registrations or ():
+        if not isinstance(raw, Mapping):
+            continue
+        claimed = raw.get("overwrite_native_path_indices") or raw.get("native_path_indices") or ()
+        claimed_ids = {i for i in claimed if type(i) is int and i >= 0}
+        hit = claimed_ids & set(protected)
+        if hit:
+            conflicted.append(
+                {
+                    "reason": "registration_claims_protected_wall_or_opening_paths",
+                    "protected_path_indices": tuple(sorted(hit)),
+                    "registration_authority": False,
+                    "wall_authority": False,
+                }
+            )
+
+    return _deny(
+        lane="cross_sheet_registration_protects_walls_openings",
+        status="ABSTAINED" if conflicted or len(list(registrations or ())) > 1 else (
+            "CANDIDATE" if registrations else "ABSTAINED"
+        ),
+        reason=(
+            "cross_sheet_registration_blocked_on_protected_paths"
+            if conflicted
+            else (
+                "competing_cross_sheet_registration_retained"
+                if len(list(registrations or ())) > 1
+                else (
+                    "single_cross_sheet_registration_candidate_not_firm"
+                    if registrations
+                    else "no_cross_sheet_registration_evidence"
+                )
+            )
+        ),
+        competing_registration=competing,
+        protected_wall_native_path_indices=walls,
+        protected_opening_native_path_indices=openings,
+        protected_native_path_indices=protected,
+        registration_conflicts_on_protected_paths=conflicted,
+        registration_authority=False,
+        overwrites_walls_or_openings=False,
+    )
+
+
+def cursor_four_lane_source_evidence_packet(
+    *,
+    rings: Sequence[Mapping[str, Any]] | None = None,
+    perimeter_gaps: Sequence[Any] | None = None,
+    competing_rings: Sequence[Mapping[str, Any]] | None = None,
+    viewports: Sequence[Mapping[str, Any]] | None = None,
+    dimension_observation_ids: Sequence[str] | None = None,
+    drawings: Sequence[Mapping[str, Any]] | None = None,
+    words: Sequence[Any] = (),
+    legend_lines: Sequence[str] = (),
+    registrations: Sequence[Mapping[str, Any]] | None = None,
+    wall_native_path_indices: Sequence[int] | None = None,
+    opening_native_path_indices: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """Bundle the four Cursor evidence lanes. Never FIRM."""
+    removal = (
+        verify_fixture_nonstructural_removal_chain(
+            drawings, words=words, legend_lines=legend_lines,
+        )
+        if drawings is not None
+        else _deny(
+            lane="fixture_nonstructural_removal_verification",
+            status="ABSTAINED",
+            reason="no_drawings_supplied_for_fixture_removal_verification",
+        )
+    )
+    return _deny(
+        lane="cursor_four_lane_source_evidence",
+        combined_physical_room_perimeter=combined_physical_room_perimeter_evidence_shadow(
+            rings=rings,
+            perimeter_gaps=perimeter_gaps,
+            competing_rings=competing_rings,
+        ),
+        dimension_bearing_plan_viewports=dimension_bearing_plan_viewport_evidence_shadow(
+            viewports,
+            dimension_observation_ids=dimension_observation_ids,
+        ),
+        fixture_nonstructural_removal=removal,
+        cross_sheet_registration_protects_walls_openings=(
+            cross_sheet_registration_protects_walls_openings_evidence(
+                registrations=registrations,
+                wall_native_path_indices=wall_native_path_indices,
+                opening_native_path_indices=opening_native_path_indices,
+            )
+        ),
+    )
