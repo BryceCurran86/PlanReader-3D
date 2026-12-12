@@ -295,6 +295,9 @@ def _opening_quantity(
         if (
             opening_kind != "door"
             or not has_swing_leaf
+            or str(opening.opening_subtype or "").strip().lower() in {
+                "sliding_door", "robe_slider", "cavity_slider", "stacker_door",
+            }
             or any(
                 type(record_id) is not str
                 or not record_id
