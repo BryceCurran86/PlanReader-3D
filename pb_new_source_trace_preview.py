@@ -610,6 +610,13 @@ def source_native_trace_preview(
         # Hairline frames hugging a text label (tags, callouts) are drafting
         # on whatever layer they were drawn: never exterior-wall boundary.
         frame_words = page.get_text("words")
+        from pb_source_named_post_path_scope import mark_source_named_post_paths
+        strict_wall_drawings, _ = mark_source_named_post_paths(
+            drawings, strict_wall_drawings, frame_words,
+        )
+        wall_drawings, source_named_post_paths_typed = mark_source_named_post_paths(
+            drawings, wall_drawings, frame_words,
+        )
         strict_wall_drawings, _ = blank_text_frame_strokes(
             vector_scope.drawings, strict_wall_drawings, frame_words,
         )
@@ -1381,6 +1388,7 @@ def source_native_trace_preview(
             "source_neutral_dark_stroke_paths_added": neutral_dark_added,
             "source_annotation_layer_paths_blanked": annotation_layer_paths_blanked,
             "source_text_frame_paths_blanked": text_frame_paths_blanked,
+            "source_named_post_paths_typed": source_named_post_paths_typed,
             "source_stroke_pair_strict_count": (
                 len(_collect_stroke_pair_strips(strict_wall_drawings))
                 if neutral_dark_added else None

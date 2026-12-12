@@ -323,11 +323,27 @@ def test_native_roles_reject_exclusion_and_diagonal_without_raster_hull():
     ) == ROLE_INTERNAL_WALL
 
 
-def test_freestanding_timber_post_classified_as_role_exclusion():
-    """Isolated square timber post (e.g. 140x140 path 4102) is excluded from exterior walls."""
+def test_untyped_compact_geometry_remains_legacy_quarantined_until_censused():
     post_drawing = {
         "layer": "Enclosure_WallExternal",
         "rect": (400.0, 400.0, 404.0, 404.0),
         "fill": (0.0, 0.0, 0.0),
     }
     assert classify_source_native_path_role(post_drawing) == ROLE_EXCLUSION
+
+
+def test_typed_post_role_excludes_without_geometry_fallback():
+    assert classify_source_native_path_role({
+        "layer": "Enclosure_WallExternal",
+        "rect": (400.0, 400.0, 480.0, 404.0),
+        "fill": (0.0, 0.0, 0.0),
+        "source_typed_role": "post",
+    }) == ROLE_EXCLUSION
+
+
+def test_explicit_post_layer_is_a_typed_exclusion():
+    assert classify_source_native_path_role({
+        "layer": "Structure_TimberPost",
+        "rect": (400.0, 400.0, 404.0, 404.0),
+        "fill": (0.0, 0.0, 0.0),
+    }) == ROLE_EXCLUSION
