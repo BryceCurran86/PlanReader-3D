@@ -678,3 +678,22 @@ def test_failed_viewport_read_keeps_nonfloor_title_unproven(monkeypatch):
     assert result.decisions[1].classification == UNPROVEN
     assert result.topology_page_indices() is None
     doc.close()
+
+
+def test_ocr_title_without_known_role_cannot_remove_page():
+    doc = _doc(None, None, None)
+    resolved = [
+        SimpleNamespace(page_no=1, title="GROUND FLOOR PLAN", source="label", confidence=90),
+        SimpleNamespace(page_no=2, title="ROOF PLAN", source="label", confidence=90),
+        SimpleNamespace(page_no=3, title="GENERAL INFORMATION XYZ", source="label", confidence=99),
+    ]
+    try:
+        with (
+            patch.object(scope_module.title_authority, "analyse_page", side_effect=lambda _p, n: SimpleNamespace(page_no=n)),
+            patch.object(scope_module.title_authority, "resolve_document", return_value=resolved),
+        ):
+            result = classify_source_floor_plan_pages(doc, range(3), allow_corroborated_ocr_titles=True)
+        assert result.decisions[2].classification == UNPROVEN
+        assert result.topology_page_indices() == (0, 2)
+    finally:
+        doc.close()

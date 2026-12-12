@@ -175,7 +175,24 @@ def _check_local_inputs(source_dir: Path, identity_map_dir: Path) -> dict:
         identity_map = identity_map_dir / f"{project}.identity_map.json"
         if not identity_map.is_file() or identity_map.is_symlink():
             raise ValueError("a required local identity map is unavailable")
-    return {"source_files_verified": count, "identity_maps_present": len(PROJECTS)}
+    from pb_source_bundle_inventory import verify_identity_map_bundle
+
+    audit = verify_identity_map_bundle(
+        suite_root=FROZEN_ROOT,
+        identity_map_dir=identity_map_dir,
+        require_all_source_hashes=True,
+    )
+    if audit.status != "ALL_MAPS_VALID" or audit.valid_project_count != len(PROJECTS):
+        raise ValueError("frozen identity-map preflight rejected input: " +
+                         ", ".join(audit.reason_codes))
+    return {
+        "source_files_verified": count,
+        "identity_maps_present": len(PROJECTS),
+        "identity_maps_valid": audit.valid_project_count,
+        "identity_bindings": audit.total_bound_items,
+        "denominator_items": audit.total_denominator_items,
+        "identity_map_receipt_sha256": audit.receipt_sha256,
+    }
 
 
 def _score_run(source_dir: Path, identity_map_dir: Path, evidence_dir: Path, output_dir: Path) -> int:
