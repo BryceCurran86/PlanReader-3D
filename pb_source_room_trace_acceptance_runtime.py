@@ -766,8 +766,8 @@ def recover_bounded_section_parent(drawings, native_words, *, label, labels,
     return entries[0][:2]
 
 
-def _label_line_box(words, label):
-    """The box of the one native text line reading exactly ``label``; None when absent or repeated."""
+def _label_line_boxes(words, label):
+    """All exact native text-line boxes, without guessing the owner of a repeat."""
     from collections import defaultdict
     groups = defaultdict(list)
     for row in words:
@@ -779,6 +779,12 @@ def _label_line_box(words, label):
         if " ".join(str(row[4]).strip().upper() for row in group) == label:
             boxes.append((min(float(r[0]) for r in group), min(float(r[1]) for r in group),
                           max(float(r[2]) for r in group), max(float(r[3]) for r in group)))
+    return tuple(boxes)
+
+
+def _label_line_box(words, label):
+    """The unique exact native text line; None when absent or repeated."""
+    boxes = _label_line_boxes(words, label)
     return boxes[0] if len(boxes) == 1 else None
 
 
@@ -1582,14 +1588,22 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
     moved=translate(parent,xoff=dx,yoff=dy)
     present=[]
     for label in required_labels:
-        bounds=_label_line_box(target_words,label)
-        if bounds is not None:
-            if not moved.contains(box(*bounds)):
-                return None
+        boxes = _label_line_boxes(target_words, label)
+        # A separate legend, note or other view does not own this surface.
+        # Only a unique whole label inside the independently registered
+        # parent may corroborate it. Retain the legacy rejection of an
+        # explicitly present label whose only witnesses are outside.
+        local = [box(*b) for b in boxes if moved.intersects(box(*b))]
+        if boxes and (len(local) != 1 or not moved.contains(local[0])):
+            return None
+        if local:
             present.append(label)
     if len(present)<2:
         return None
-    if any(moved.intersects(box(*b)) for label in excluded_labels if (b:=_label_line_box(target_words,label)) is not None):
+    # A repeated excluded label is still a veto if ANY instance intersects
+    # the selected parent; document-wide ambiguity cannot hide an exclusion.
+    if any(moved.intersects(box(*b)) for label in excluded_labels
+           for b in _label_line_boxes(target_words, label)):
         return None
     marks=tuple(tuple(w[:4]) for w in target_words if len(w)>=5 and str(w[4]).strip().upper()==finish_code.upper() and moved.contains(box(*w[:4])))
     if not marks:
