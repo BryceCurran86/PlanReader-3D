@@ -44,6 +44,54 @@ class CanonicalSourceTraceRouteError(ValueError):
     """The requested run did not use the approved source-native route."""
 
 
+def _require_native_page_frame(model: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Validate the exact native-PDF coordinate frame carried by the model."""
+    frame = model.get("native_page_frame")
+    expected_keys = {
+        "rotation",
+        "native_width",
+        "native_height",
+        "display_width",
+        "display_height",
+        "coordinate_space",
+        "schema_version",
+    }
+    if not isinstance(frame, Mapping) or set(frame) != expected_keys:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_native_page_frame_invalid"
+        )
+    rotation = frame.get("rotation")
+    numeric_keys = (
+        "native_width",
+        "native_height",
+        "display_width",
+        "display_height",
+    )
+    if (
+        type(rotation) is not int
+        or rotation not in (0, 90)
+        or frame.get("coordinate_space") != "native_page_user_space"
+        or frame.get("schema_version") != "1.0.0"
+        or any(
+            type(frame.get(key)) not in (int, float)
+            or not math.isfinite(float(frame[key]))
+            or float(frame[key]) <= 0.0
+            for key in numeric_keys
+        )
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_native_page_frame_invalid"
+        )
+    native = (float(frame["native_width"]), float(frame["native_height"]))
+    display = (float(frame["display_width"]), float(frame["display_height"]))
+    expected_native = display if rotation == 0 else (display[1], display[0])
+    if native != expected_native:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_native_page_frame_inconsistent"
+        )
+    return frame
+
+
 @dataclass(frozen=True)
 class CanonicalSourceTracePage:
     source_sha256: str
@@ -425,6 +473,8 @@ def validate_canonical_source_trace_model(
     ):
         raise CanonicalSourceTraceRouteError("canonical_trace_model_authority_leak")
 
+    native_frame = _require_native_page_frame(model)
+
     exterior = model.get("exterior")
     if not isinstance(exterior, Mapping):
         raise CanonicalSourceTraceRouteError("canonical_trace_exterior_invalid")
@@ -523,6 +573,7 @@ def validate_canonical_source_trace_model(
             "source_sha256": source_sha256,
             "page_index": page_index,
             "producer": CANONICAL_SOURCE_TRACE_PRODUCER,
+            "native_page_frame": native_frame,
             "exterior": exterior_identity,
             **{
                 f"{kind[:-1]}_ids": [

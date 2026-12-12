@@ -1389,6 +1389,7 @@ def _try_physical_net_wall_rows(
         claim_pages: Sequence[int],
         claim: Any,
         topology_pages: Optional[Sequence[int]] = None,
+        *, source_scope: Any = None, source_sha256: Optional[str] = None,
     ) -> List[Tuple[Any, ...]]:
         """Project every final sealed ceiling; use review replay only as fallback."""
         from dataclasses import replace
@@ -1506,6 +1507,21 @@ def _try_physical_net_wall_rows(
             except Exception as exc:
                 current_coverage["family_gaps"].setdefault("ceiling", []).append(
                     f"section_customer_projection_failed:{type(exc).__name__}"
+                )
+
+        # Independent dimension-chain recovery is a fallback only. Keep all
+        # existing canonical/section/legacy ceiling quantities untouched.
+        if not projected and source_scope is not None and source_sha256:
+            try:
+                from pb_chain_room_ceiling_publication import project_scoped_chain_ceiling_rows
+                projected.extend(project_scoped_chain_ceiling_rows(
+                    source_path, source_sha256=source_sha256, source_scope=source_scope,
+                    selected_page_indices=claim_pages, existing_rows=projected,
+                    project_id=project_id, workspace_id=int(workspace_id),
+                ))
+            except Exception as exc:
+                current_coverage["family_gaps"].setdefault("ceiling", []).append(
+                    f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
                 )
 
         if projected:
@@ -1849,6 +1865,7 @@ def _try_physical_net_wall_rows(
                         claim_pages,
                         claim,
                         topology_pages=claim_kwargs.get("topology_pages"),
+                        source_scope=page_scope, source_sha256=sha256,
                     )
                 )
             except Exception as ceiling_output_exc:

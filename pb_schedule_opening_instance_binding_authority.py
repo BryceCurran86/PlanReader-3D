@@ -738,22 +738,45 @@ def _row_groups_for_page(
     usable.sort(key=lambda item: ((item[1] + item[3]) / 2.0, item[0]))
     rows: list[list[tuple[float, float, float, float, str, str]]] = []
     row_centers: list[float] = []
+    ordered_centers = True
     for item in usable:
         center = (item[1] + item[3]) / 2.0
         best_index = -1
         best_delta = math.inf
-        for index, row_center in enumerate(row_centers):
+        # Search the first center whose exact subtraction is within reach.
+        # On sorted centers the excluded prefix could never pass abs(delta)
+        # <= tol. Keep the original scan order and tie rule in the suffix;
+        # do not change grouping or use rounded/bucketed geometry.
+        lo, hi = 0, len(row_centers)
+        if ordered_centers and math.isfinite(center) and math.isfinite(tol) and tol >= 0:
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if center - row_centers[mid] > tol:
+                    lo = mid + 1
+                else:
+                    hi = mid
+        for index in range(lo, len(row_centers)):
+            row_center = row_centers[index]
             delta = abs(center - row_center)
             if delta <= tol and delta < best_delta:
                 best_index, best_delta = index, delta
         if best_index < 0:
             rows.append([item])
             row_centers.append(center)
+            changed_index = len(row_centers) - 1
         else:
             rows[best_index].append(item)
             row_centers[best_index] = sum(
                 (row[1] + row[3]) / 2.0 for row in rows[best_index]
             ) / len(rows[best_index])
+            changed_index = best_index
+        # If unusual coordinates or floating-point arithmetic break ordering,
+        # the next iteration falls back to the full historical search.
+        updated = row_centers[changed_index]
+        ordered_centers = (ordered_centers and math.isfinite(updated)
+            and (changed_index == 0 or row_centers[changed_index - 1] <= updated)
+            and (changed_index + 1 == len(row_centers)
+                 or updated <= row_centers[changed_index + 1]))
 
     result: list[tuple[dict[str, Any], tuple[str, ...]]] = []
     for row in rows:

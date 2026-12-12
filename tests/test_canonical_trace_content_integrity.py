@@ -69,6 +69,7 @@ def candidate(tmp_path):
         "source_sha256", "page_index", "native_path_indices", "polygon_pdf_pts")}
     model["trace_model_id"] = stable_contract_id("canonical_source_trace", dict(
         source_sha256=trace.source_sha256, page_index=0, producer=model["producer"],
+        native_page_frame=model["native_page_frame"],
         exterior=exterior, wall_ids=[w["trace_wall_id"] for w in model["walls"]],
         opening_ids=[o["trace_opening_id"] for o in model["openings"]],
         room_ids=[r["trace_room_id"] for r in model["rooms"]]), digest_chars=32)
@@ -142,7 +143,8 @@ def test_word_owned_opening_identity_requires_retained_native_word_refs(candidat
         "canonical_source_trace",
         dict(
             source_sha256=model["source_sha256"], page_index=model["page_index"],
-            producer=model["producer"], exterior=exterior,
+            producer=model["producer"],
+            native_page_frame=model["native_page_frame"], exterior=exterior,
             wall_ids=[row["trace_wall_id"] for row in model["walls"]],
             opening_ids=[row["trace_opening_id"] for row in model["openings"]],
             room_ids=[row["trace_room_id"] for row in model["rooms"]],
@@ -188,6 +190,7 @@ def test_forged_room_id_fails_even_with_recomputed_model_and_content_receipts(ca
             source_sha256=model["source_sha256"],
             page_index=model["page_index"],
             producer=model["producer"],
+            native_page_frame=model["native_page_frame"],
             exterior=exterior,
             wall_ids=[row["trace_wall_id"] for row in model["walls"]],
             opening_ids=[row["trace_opening_id"] for row in model["openings"]],

@@ -215,11 +215,13 @@ def test_the_receipt_appears_on_rotated_pages_only(tmp_path):
     upright, _ = source_native_trace_preview(_build_pdf(tmp_path, rotation=0, name="a.pdf"), 0)
     turned, _ = source_native_trace_preview(_build_pdf(tmp_path, rotation=90, name="b.pdf"), 0)
     assert "native_page_frame" not in upright and "preview_png_orientation" not in upright
+    assert upright["canonical_source_trace_model"]["native_page_frame"]["rotation"] == 0
     frame = turned["native_page_frame"]
     assert frame["rotation"] == 90
     assert (frame["native_width"], frame["native_height"]) == (NATIVE_W, NATIVE_H)
     assert (frame["display_width"], frame["display_height"]) == (NATIVE_H, NATIVE_W)
     assert frame["coordinate_space"] == "native_page_user_space"
+    assert turned["canonical_source_trace_model"]["native_page_frame"] == frame
     assert turned["preview_png_orientation"] == "displayed"
 
 

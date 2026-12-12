@@ -569,33 +569,35 @@ def compose_live_physical_opening_voids(
             source_visibility_producer
         )
     )
-    for result in schedule_results.values():
-        record = result.record
-        if (
-            result.status is not EvidenceResolutionStatus.CORROBORATED
-            or record is None
-        ):
-            continue
-        row_height_producer.publish_scope(
-            ScheduleRowHeightSelector(
-                document_id=record.document_id,
-                revision_id=record.revision_id,
-                source_sha256=record.source_sha256,
-                snapshot_id=record.snapshot_id,
-                schedule_page_id=record.schedule_page_id,
-                schedule_row_observation_ids=record.schedule_row_observation_ids,
+    from pb_schedule_row_page_reuse import reusing_schedule_page_rows
+    with reusing_schedule_page_rows():
+        for result in schedule_results.values():
+            record = result.record
+            if (
+                result.status is not EvidenceResolutionStatus.CORROBORATED
+                or record is None
+            ):
+                continue
+            row_height_producer.publish_scope(
+                ScheduleRowHeightSelector(
+                    document_id=record.document_id,
+                    revision_id=record.revision_id,
+                    source_sha256=record.source_sha256,
+                    snapshot_id=record.snapshot_id,
+                    schedule_page_id=record.schedule_page_id,
+                    schedule_row_observation_ids=record.schedule_row_observation_ids,
+                )
             )
-        )
-        row_vertical_producer.publish_scope(
-            ScheduleRowVerticalPlacementSelector(
-                document_id=record.document_id,
-                revision_id=record.revision_id,
-                source_sha256=record.source_sha256,
-                snapshot_id=record.snapshot_id,
-                schedule_page_id=record.schedule_page_id,
-                schedule_row_observation_ids=record.schedule_row_observation_ids,
+            row_vertical_producer.publish_scope(
+                ScheduleRowVerticalPlacementSelector(
+                    document_id=record.document_id,
+                    revision_id=record.revision_id,
+                    source_sha256=record.source_sha256,
+                    snapshot_id=record.snapshot_id,
+                    schedule_page_id=record.schedule_page_id,
+                    schedule_row_observation_ids=record.schedule_row_observation_ids,
+                )
             )
-        )
 
     height_producer = OpeningHeightProducer.from_authorities(
         source_visibility_producer,
