@@ -107,3 +107,11 @@ of its drawn symbol on p3: `drawn_opening_*`, keyed by source, page and the symb
 
 Lot16 switch-on run with this map: 24 / 1 / 2. The one outside is the WIR ceiling at main's 40 mm allowance, which is
 within at 10 mm (#5268). The two missed items are the L-shaped ensuite's ceiling and floor.
+
+## Lot16 ensuite: the whole L (owner ruling of 13 December 2026)
+
+The ensuite on p3 is the 2890 x 1900 rectangle (chains 70 | 2890 | 70 and 1900 | 70) plus the 1000 mm shower bay beside the
+WIR (inner chain 70 | 1820 | 70 | 1000 | 70), running 70 + 1620 down (left chain 1900 | 70 | 1620 | 90). The bay was in no
+other item. Floor is 7.181 m2, and the raked ceiling 7.341428 m2 (/ cos 12). Both are bound to the L-shaped chain room of
+production #5285 (`chain_room_669bb0d5405317ebf0dccb428f4c0af0`; the floor row is the `floor_area` family because its
+finish abstains on a doorway that leaks). Lot16 with #5280, #5282 and #5285 combined: 27 / 0 / 0.
