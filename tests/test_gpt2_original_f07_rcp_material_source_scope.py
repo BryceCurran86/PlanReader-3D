@@ -82,3 +82,44 @@ def test_original_rcp_material_optin_does_not_change_default_producer_mode(sourc
     assert default._source_native_schedule_page_ids==frozenset()
     default.publish(published.revision.revision_id)
     assert default._source_connected_rcp_plan_page_ids==frozenset()
+
+
+def test_original_incomplete_rcp_retains_individually_proven_finish_lines():
+    import os
+    from pb_migration_contracts import EvidenceResolutionStatus as Status
+    path = Path(os.environ.get("PLANREADER_ORIGINAL_MARYBOROUGH", str(ORIGINAL)))
+    if not path.is_file():
+        pytest.skip("PRIVATE ORIGINAL SOURCE UNAVAILABLE")
+    data = path.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == SHA
+    upstream = SourceVisibilityProducer(
+        producer_method="directed-finish-material", producer_version="1.0",
+        source_native_finish_text_shadow=True, source_glyph_ledger_text_trust=True,
+    )
+    published = upstream.ingest_native_pdf_bytes(
+        document_id="private-source-test-only", source_bytes=data,
+        source_locator="memory:original-a120-source", page_ids=("9",),
+    )
+    producer = material.SourceMaterialSemanticProducer.for_source_connected_original_rcp_plan_shadow(
+        upstream, page_ids=("9",),
+    )
+    authority = producer.publish(published.revision.revision_id)
+    views = [v for v in producer.published_plan_viewports() if v.view_type == "reflected_ceiling_plan"]
+    assert len(views) == 1
+    lineage = dict(document_id=published.revision.document_id, revision_id=published.revision.revision_id,
+        source_sha256=SHA, snapshot_id=published.snapshot.snapshot_id)
+    scope = authority.resolve_occurrences(material.SourceMaterialOccurrenceSelector(
+        **lineage, page_id="9", viewport_id=views[0].view_id))
+    assert scope.status is Status.ABSTAINED
+    assert not scope.scope_complete and scope.unresolved_source_text_observation_ids
+    assert not scope.source_viewport_ownership_id
+    fpb = [r for r in scope.records if r.code == "FPB"]
+    assert fpb and len({r.record_id for r in fpb}) == len(fpb)
+    definition = authority.resolve_definition(material.SourceMaterialDefinitionSelector(**lineage, code="FPB"))
+    assert definition.status is Status.CORROBORATED
+    assert all(r.definition_record_id == definition.record.record_id and
+        r.source_sha256 == SHA and r.page_id == "9" and
+        r.source_text_observation_ids and
+        not set(r.source_text_observation_ids).intersection(scope.unresolved_source_text_observation_ids)
+        for r in fpb)
+    assert not any(r.code in {"D-1", "T-1", "T-2", "B-1", "NPW"} for r in scope.records)
