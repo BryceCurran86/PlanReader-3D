@@ -56,7 +56,7 @@ def document_head_height(pdf_bytes: bytes) -> Optional[tuple[float, str]]:
 
 def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: int,
                            existing_boxes: Mapping[int, Sequence[Sequence[float]]] = (),
-                           page_indices=None, head_height=None) -> LayeredPlanPublication:
+                           page_indices=None, head_height=None, page_view_scopes=None) -> LayeredPlanPublication:
     """Opening area rows of the drawn openings no issued opening covers. ``existing_boxes``: {page number: [box pt]}.
     ``head_height``: ``(mm, evidence id)`` when the caller already has it, else read from the document."""
     import fitz
@@ -78,7 +78,17 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
         if any(type(i) is not int or not 0 <= i < len(doc) for i in indices):
             raise ValueError("invalid drawn opening page scope")
         for i in indices:
-            found.extend((i + 1, item) for item in find_drawn_openings(doc[i]))
+            items = find_drawn_openings(doc[i])
+            if page_view_scopes is not None:
+                plan_box, excluded = page_view_scopes[i]
+                def permitted(box):
+                    return (box is not None
+                            and (plan_box is None or (plan_box[0] <= box[0] <= box[2] <= plan_box[2]
+                                 and plan_box[1] <= box[1] <= box[3] <= plan_box[3]))
+                            and not any(_overlaps(box, other, 0.0) for other in excluded))
+                items = tuple(item for item in items if permitted(item.label_box)
+                              and (item.status != STATUS_RESOLVED or permitted(item.opening_box)))
+            found.extend((i + 1, item) for item in items)
     quantities, traces, authorities, missing, kept = [], {}, {}, [], []
     resolved = [(p, o) for p, o in found if o.status == STATUS_RESOLVED]
     for page_no, item in found:
