@@ -463,7 +463,7 @@ def source_native_trace_preview(
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
-    dimension_reference_stage: bool = False,
+    dimension_reference_stage: bool = True,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -885,8 +885,24 @@ def source_native_trace_preview(
                 )
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
+        dimension_floor_plan = False
         if dimension_reference_stage is True:
-            # Additive and only when requested: reads the page's figured dimensions and checks the rings and strips
+            # Positive source classification, not the topology fallback (which
+            # deliberately retains unknown pages). Mixed sheets need a scoped
+            # dimension reader before their companion views can be excluded.
+            from pb_source_floor_plan_page_scope import FLOOR_PLAN, classify_source_floor_plan_pages
+            try:
+                scope = classify_source_floor_plan_pages(
+                    document, (page_index,), allow_corroborated_ocr_titles=True,
+                )
+                dimension_floor_plan = any(
+                    d.page_index == page_index and d.classification == FLOOR_PLAN
+                    and not d.is_mixed_sheet for d in scope.decisions
+                )
+            except Exception:
+                dimension_floor_plan = False
+        if dimension_floor_plan:
+            # Additive floor-plan-only stage: reads the page's figured dimensions and checks the rings and strips
             # above against them. Nothing it returns is read back by the tracer, the preview or the summary's
             # other keys, so the rings, closures, strips and PNG cannot depend on it.
             from pb_dimension_referenced_room_stage import draw_stage, stage_for_page
