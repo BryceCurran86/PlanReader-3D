@@ -233,6 +233,7 @@ class RegisteredRoomDimension:
     depth_dimension_ids: tuple[str, ...] = ()
     rectangle_area_m2: Optional[float] = None
     outline_area_m2: Optional[float] = None   # the ring's own shape at the pair's two ratios
+    chain_mm_per_point: Optional[float] = None  # the bound figures' own value over drawn length, averaged
     schema_version: str = SCHEMA_VERSION
     diagnostic_only: bool = True
     takeoff_eligible: bool = False
@@ -370,8 +371,10 @@ def measure_registered_rooms(rings: Sequence[Any], dimensions: Sequence[Any], na
         if reason is None and not _figured_pair_scale_consistent(
                 page_id=page_id, horizontal=dimensions[bound_of(width)], vertical=dimensions[bound_of(depth)]):
             reason = REASON_SCALE_INCONSISTENT
-        rect = outline = None
+        rect = outline = ratio = None
         if reason is None:
+            bound = [d for pick in (width, depth) for d in pick[1] if not isinstance(d, GapFigure)]
+            ratio = round(sum(_ratio(dimensions[d]) for d in bound) / len(bound), 6) if bound else None
             rect = round(width[0] * depth[0] / 1_000_000.0, 6)
             box_area = (x1 - x0) * (y1 - y0)
             outline = round(rect * float(ring.ring_area_pt2) / box_area, 6) if box_area > 0 else None
@@ -389,7 +392,7 @@ def measure_registered_rooms(rings: Sequence[Any], dimensions: Sequence[Any], na
         out.append(RegisteredRoomDimension(
             record_id, name, general_page_index, sheet_page_index, tuple(ring.ring_bbox_pdf_pts),
             (float(dx), float(dy)), status, reason, width[0] if width else None, depth[0] if depth else None,
-            ids(width), ids(depth), rect, outline))
+            ids(width), ids(depth), rect, outline, ratio))
     return tuple(sorted(out, key=lambda r: (r.room_name, r.general_ring_bbox)))
 
 
