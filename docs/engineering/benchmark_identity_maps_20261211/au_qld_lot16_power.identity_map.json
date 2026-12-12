@@ -125,6 +125,20 @@
       "production_object_identity_refs": [
         "physical_opening_existence_38c03575cd66ed19cae7f9e4489f1609"
       ]
+    },
+    {
+      "benchmark_item_id": "lot16-ceiling-garage-flat-area",
+      "production_family": "ceiling_lining",
+      "production_object_identity_refs": [
+        "chain_room_7cc23dc7286e456fcba00c9f419b07db"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-ceiling-wir-raked-12deg-area",
+      "production_family": "ceiling_lining",
+      "production_object_identity_refs": [
+        "chain_room_81d75ce0cb9b949fc64f90bdfb3a07c0"
+      ]
     }
   ],
   "project_id": "au_qld_lot16_power",

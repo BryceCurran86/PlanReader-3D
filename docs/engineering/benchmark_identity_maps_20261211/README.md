@@ -45,3 +45,14 @@ The Q5446 item outside tolerance is the first-floor bathroom floor: the run meas
 The two whole-house ceiling items name the rows that `--layered-building-ceiling-totals` gives (PR #5246, off by default).
 Without that switch the rows do not exist, so the two items count as missed, as before: the 11 December runs still score
 77 / 3 / 40. With the switch on, the 3Laurel run of 12 December scores 79 matched, 3 outside tolerance, 38 missed.
+
+## Open-space and Lot16 ceilings, and the unmapped-row ledger (12 December 2026)
+
+Six more ceiling items name rows that exist only with `--layered-building-ceiling-totals`: the four 3Laurel porch and
+alfresco ceilings (bound by their row of the p3 area table; the plan prints "ALFRESCO CEILING LINED" / "PORCH CEILING
+LINED") and the Lot16 garage flat and WIR raked ceilings (bound by their tagged rooms on p3). Without the switch the
+items stay missed, as before. With it (online handoff runs): 3Laurel 59 / 2 / 2, Lot16 18 / 1 / 8.
+
+`ledger_unmapped_rows.py` puts every row of a run in one class. On the switch-on 3Laurel run: 61 bound; 236 others =
+117 + 21 opening width / height / count rows, 7 openings no item names, 10 room floor areas, 25 net-wall rows,
+19 floor finishes, 37 tile pieces; no row repeats another's measurement.

@@ -160,6 +160,13 @@
    ]
   },
   {
+   "benchmark_item_id": "3laurel-ceiling-gf-alfresco-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_open_ceiling_5f44149ff4a71e68fca95761e9d03ddb"
+   ]
+  },
+  {
    "benchmark_item_id": "3laurel-ceiling-gf-living-area",
    "production_family": "ceiling_lining",
    "production_object_identity_refs": [
@@ -167,10 +174,31 @@
    ]
   },
   {
+   "benchmark_item_id": "3laurel-ceiling-gf-porch-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_open_ceiling_0e0456b90780c3b77ebba5aa262e2133"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-main-alfresco-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_open_ceiling_43153d633530683eca92a25e09974fab"
+   ]
+  },
+  {
    "benchmark_item_id": "3laurel-ceiling-main-living-area",
    "production_family": "ceiling_lining",
    "production_object_identity_refs": [
     "layered_plan_building_ceiling_d4a9d73fcc1f07178c710e7717188b34"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-main-porch-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_open_ceiling_fe7abd4a92fe2b869266ca84f0b9006e"
    ]
   },
   {
