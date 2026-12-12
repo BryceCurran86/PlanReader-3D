@@ -189,6 +189,55 @@ def test_opening_host_overlays_retain_unique_and_ambiguous_separately():
     assert cu80["official_frozen120_score"] is False
     assert cu80["official_suite_result"] is None
     assert cu80["measurement_authorized"] is False
+    assert cu80["accuracy_points_unlocked"] is False
+    assert "offline" in cu80["official_score_blocker"] or "disconnected" in cu80["official_score_blocker"]
+
+
+def test_floor_section_ceiling_overlays_never_commercial():
+    from pb_cursor_four_lane_source_evidence_shadow import (
+        floor_section_and_ceiling_cu_overlays,
+    )
+
+    overlays = floor_section_and_ceiling_cu_overlays(
+        section_label_count=3,
+        floor_finish_label_count=2,
+        invents_gap_walls=False,
+        perimeter_gap_count=2,
+        mm_dimension_token_count=4,
+        opening_count=2,
+        source_identity_present=True,
+        elevation_or_section_height_token_count=1,
+        rcp_token_count=1,
+        ceiling_feature_token_count=1,
+    )
+    assert overlays["CU63"]["status"] == "CANDIDATE"
+    assert overlays["CU64"]["status"] == "CANDIDATE"
+    assert overlays["CU65"]["status"] == "CANDIDATE"
+    assert overlays["CU66"]["status"] == "CANDIDATE"
+    assert overlays["CU67"]["status"] == "ABSTAINED"
+    assert overlays["CU68"]["status"] == "CANDIDATE"
+    assert overlays["CU69"]["status"] == "ABSTAINED"
+    assert overlays["CU70"]["status"] == "CANDIDATE"
+    assert overlays["CU75"]["status"] == "CANDIDATE"
+    assert overlays["CU76"]["status"] == "ABSTAINED"
+    assert overlays["CU77"]["status"] == "ABSTAINED"
+    assert overlays["CU78"]["status"] == "ABSTAINED"
+    assert overlays["CU79"]["status"] == "ABSTAINED"
+    assert "commercial" in overlays["CU79"]["reason"]
+
+
+def test_floor_invented_walls_abstain_cu64():
+    from pb_cursor_four_lane_source_evidence_shadow import (
+        floor_section_and_ceiling_cu_overlays,
+    )
+
+    overlays = floor_section_and_ceiling_cu_overlays(
+        section_label_count=2,
+        invents_gap_walls=True,
+        perimeter_gap_count=3,
+    )
+    assert overlays["CU64"]["status"] == "ABSTAINED"
+    assert "invented" in overlays["CU64"]["reason"]
 
 
 def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
@@ -222,7 +271,16 @@ def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
                 "bounds_pdf_pts": (55.0, 8.0, 70.0, 12.0),
             },
         ),
-        source_words=((12.0, 12.0, 40.0, 20.0, "3600", 0, 0, 0),),
+        source_words=(
+            (12.0, 12.0, 40.0, 20.0, "3600", 0, 0, 0),
+            (20.0, 40.0, 45.0, 48.0, "LIVING", 0, 1, 0),
+            (46.0, 40.0, 70.0, 48.0, "ROOM", 0, 1, 1),
+            (20.0, 50.0, 50.0, 58.0, "DINING", 0, 2, 0),
+            (51.0, 50.0, 75.0, 58.0, "AREA", 0, 2, 1),
+            (70.0, 70.0, 110.0, 78.0, "ELEVATION", 0, 3, 0),
+            (70.0, 80.0, 90.0, 88.0, "RCP", 0, 4, 0),
+            (70.0, 90.0, 100.0, 98.0, "RAKED", 0, 5, 0),
+        ),
     )
     tasks = receipt["tasks"]
     assert receipt["four_lane_source_evidence"]["measurement_authorized"] is False
@@ -233,5 +291,16 @@ def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
     assert tasks["CU71"]["status"] == "CANDIDATE"
     assert tasks["CU72"]["status"] == "CANDIDATE"
     assert "bind_viewport_scale" in tasks["CU72"]["reason"]
+    assert tasks["CU63"]["status"] == "CANDIDATE"
+    assert tasks["CU66"]["status"] == "CANDIDATE"
+    assert tasks["CU67"]["status"] == "ABSTAINED"
+    assert tasks["CU69"]["status"] == "ABSTAINED"
+    assert tasks["CU70"]["status"] == "CANDIDATE"
+    assert tasks["CU75"]["status"] == "CANDIDATE"
+    assert tasks["CU76"]["status"] == "ABSTAINED"
+    assert tasks["CU79"]["status"] == "ABSTAINED"
     assert tasks["CU80"]["status"] == "CANDIDATE"
     assert "frozen120" in tasks["CU80"]["reason"]
+    floor_ev = receipt["four_lane_source_evidence"]["floor_section_ceiling_evidence"]
+    assert floor_ev["commercial_publishable"] is False
+    assert floor_ev["measurement_authorized"] is False
