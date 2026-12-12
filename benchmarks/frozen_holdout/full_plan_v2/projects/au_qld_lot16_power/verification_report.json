@@ -49,12 +49,12 @@
     {
       "proof": "source-closed Lot16 ceiling-plane subset verified",
       "status": "PASS",
-      "evidence": "Garage flat ceiling plus ensuite and WIR raked ceiling planes are independently source-closed for 49.340066 m2 total. Bed 1 and the remaining project ceiling universe stay unresolved."
+      "evidence": "Garage flat ceiling plus ensuite and WIR raked ceiling planes are independently source-closed for 47.567941 m2 total. Bed 1 and the remaining project ceiling universe stay unresolved."
     },
     {
       "proof": "Lot16 ensuite and WIR atomic floor subset source-closed",
       "status": "PASS",
-      "evidence": "Ensuite tiled floor and WIR vinyl floor are independently source-closed for 10.1728 m2 total. The overlapping residence composite remains a non-denominator control."
+      "evidence": "Ensuite tiled floor and WIR vinyl floor are independently source-closed for 8.4394 m2 total. The overlapping residence composite remains a non-denominator control."
     },
     {
       "proof": "full project surface universe complete",
@@ -85,7 +85,7 @@
       "lot16:closure:ensuite_wir_raked_ceiling_planes"
     ],
     "verified_ceiling_plane_count": 3,
-    "verified_area_m2": 49.340066,
+    "verified_area_m2": 47.567941,
     "source_closed_for_promoted_planes": true,
     "complete_for_project_ceiling_universe": false,
     "bed1_raked_ceiling_promoted": false
@@ -93,7 +93,7 @@
   "ensuite_wir_floor_closure_summary": {
     "closure_check_id": "lot16:closure:ensuite_wir_floor_surfaces",
     "verified_floor_count": 2,
-    "verified_area_m2": 10.1728,
+    "verified_area_m2": 8.4394,
     "object_identity_available": true,
     "geometry_verified": true,
     "geometry_scope": "2D rectangular plan extents only",

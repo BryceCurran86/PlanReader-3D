@@ -20,6 +20,9 @@ of one closed building outline become one row for that building, the sum of the 
 ceiling is one quantity. A room named GARAGE keeps its own row. If any room is not inside exactly one building outline,
 every room keeps its own row. With the switch on, every ceiling row also carries the owner's allowance of 40 mm past each
 wall face (perimeter x 40 mm, owner ruling of 12 December 2026), with the measured area beside it in the row.
+The same switch also issues each measured surface once: a room whose floor finish row already carries its frame
+measurement gets no separate floor area row (the finish row names the room's floor id), and an open space such as a porch
+gets a ceiling row, the area of the plan's own table, only when the plan prints "<SPACE> CEILING LINED" for it.
 """
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ FRAME_BASIS = "measured to the wall bodies drawn on the plan; wall linings not d
 _PLAN_FINISH = {"VINYL": ("VINYL", "VINYL", "Vinyl"), "TILES": ("TILES", "TILED", "Tiles"), "TILE": ("TILES", "TILED", "Tiles"),
                 "CONCRETE": ("CONCRETE", "CONCRETE", "CONCRETE")}
 _LINING_MM = 100.0
-OWNER_CEILING_ALLOWANCE_MM = 40.0                    # owner ruling, 12 December 2026: a ceiling runs 40 mm past the wall face
+OWNER_CEILING_ALLOWANCE_MM = 10.0                    # owner ruling, 12 December 2026 (revised from 40 mm): a ceiling runs 10 mm past the wall face
 ALLOWANCE_BASIS = (f"; plus {OWNER_CEILING_ALLOWANCE_MM:.0f} mm past every wall face (room perimeter x "
                    f"{OWNER_CEILING_ALLOWANCE_MM:.0f} mm), owner allowance of 12 December 2026")
 # quantity family -> the handoff family run that carries it, where the names differ
@@ -214,6 +217,24 @@ def open_spaces(table_rows, words, rooms):
     return out
 
 
+def open_space_name(label: str) -> str:
+    """The space a table row names: its last word that is not AREA ("GF PORCH AREA" -> "PORCH")."""
+    parts = [part for part in label.upper().split() if part != "AREA"]
+    return parts[-1] if parts else ""
+
+
+def lined_ceiling_names(words) -> frozenset[str]:
+    """Names of spaces whose ceiling a note on the plan says is lined: "<NAME> CEILING LINED" on one text line."""
+    lines: dict[tuple, list] = {}
+    for w in words:
+        lines.setdefault((w[5], w[6]), []).append(w)
+    out = set()
+    for line in lines.values():
+        text = [str(w[4]).upper() for w in sorted(line, key=lambda w: w[7])]
+        out.update(text[i - 1] for i in range(1, len(text) - 1) if text[i] == "CEILING" and text[i + 1] == "LINED")
+    return frozenset(out)
+
+
 def pair_detail_rooms(plan_sides, detail_sides) -> dict[int, int]:
     """{detail: plan} rooms whose two sides agree: the finished side is the plan's framed side less 0 to 100 mm of lining.
 
@@ -361,8 +382,9 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         entity = ident("room", page_no, r.box)
         where = r.where
         base = dict(page=page_no, where=r.box, location=where, basis=FRAME_BASIS)
-        issue("floor_area", entity, r.area_m2, "m2", element="Floor area (frame)", section="Floors",
-              semantic=f"floor_area:{entity}", **base)
+        if not building_ceiling_totals:
+            issue("floor_area", entity, r.area_m2, "m2", element="Floor area (frame)", section="Floors",
+                  semantic=f"floor_area:{entity}", **base)
         if plan.ceiling_height_mm is None:
             note(f"{where}: ceiling, wall faces", "the set prints no single ceiling height")
         else:
@@ -382,15 +404,16 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
                 issue("wall_net_area", entity, r.wall_face_net_m2, "m2", element="Net wall faces inside room (frame)",
                       section="Walls", semantic=f"wall_net_area:{entity}", ceiling_height_mm=plan.ceiling_height_mm, **base)
 
-    def finish(entity, value, code, *, page, where, location, figured=(), basis):
+    def finish(entity, value, code, *, page, where, location, figured=(), basis, **meta):
         issue("floor_finish_area", entity, value, "m2", page=page, where=where,
               element="Floor finish area" if figured and code[0] in ("VINYL", "TILES") else f"Floor finish area ({code[0]})",
               location=location, section="Floor finishes", figured=figured, basis=basis,
               semantic=f"floor_finish_area:{entity}:{code[0]}:{code[1]}", canonical_floor_id=entity, finish_code=code[0],
-              semantic_finish=code[1], finish_system=code[2] if figured else code[1])
+              semantic_finish=code[1], finish_system=code[2] if figured else code[1], **meta)
 
     # printed finished sizes first; each stands for its room and for the cupboards of the same finish inside its rectangle
     covered: set = set()
+    floor_in_finish: set = set()
     for d, p in sorted(detail_of.items()):
         n, detail = tiled_details[d]
         room = tiled_plan[p]
@@ -428,7 +451,17 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         finish(ident("floor_finish", page_no, r.box), r.area_m2, code, page=page_no, where=r.box, location=r.where,
                figured=(ident("figured_room", page_no, r.box),) if printed else (),
                basis=("both sides are printed on the plan" if printed else FRAME_BASIS)
-               + ("" if r.floor_finishes else f"; finish read from the floor pattern shared by every {code[0]} room"))
+               + ("" if r.floor_finishes else f"; finish read from the floor pattern shared by every {code[0]} room")
+               + ("; this row is also the room's floor area (one row per measured surface)" if building_ceiling_totals else ""),
+               **({"floor_area_entity_id": ident("room", page_no, r.box)} if building_ceiling_totals else {}))
+        floor_in_finish.add(r.box)
+    # one row per measured surface (with the switch on): a room's floor area is issued on its own only when no floor
+    # finish row already carries the same measurement of the same room
+    for r in plan.rooms if building_ceiling_totals else ():
+        if r.box not in floor_in_finish:
+            issue("floor_area", ident("room", page_no, r.box), r.area_m2, "m2", element="Floor area (frame)",
+                  section="Floors", semantic=f"floor_area:{ident('room', page_no, r.box)}", page=page_no, where=r.box,
+                  location=r.where, basis=FRAME_BASIS)
 
     spaces = open_spaces(table.rows if table.status == BALANCED else (), plan_words, [q.box for q in plan.rooms])
     buildings = sorted(set(in_building.values()))
@@ -460,6 +493,23 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         finish(ident("open_floor", page_no, where), float(row.amount_m2), _PLAN_FINISH[word], page=page_no, where=where,
                location=row.label.removesuffix(" AREA").capitalize(), figured=(ident("area_table_row", page_no, where),),
                basis="area printed in the plan's own area table; finish printed under the space's name")
+    # open spaces whose ceiling the plan says is lined ("ALFRESCO CEILING LINED WITH ..."): with the switch on, the
+    # ceiling is the same printed area as the floor, as only the table measures a space no walls enclose
+    lined = lined_ceiling_names(plan_words) if building_ceiling_totals else frozenset()
+    for row, _word in spaces:
+        name = open_space_name(row.label)
+        if name not in lined:
+            if building_ceiling_totals:
+                note(f"{row.label.removesuffix(' AREA').capitalize()}: ceiling", "the plan prints no lined-ceiling note for this space")
+            continue
+        own = [placed[i] for i in row.word_ids]
+        where = (min(w[0] for w in own), min(w[1] for w in own), max(w[2] for w in own), max(w[3] for w in own))
+        entity = ident("open_ceiling", page_no, where)
+        issue("ceiling_lining", entity, float(row.amount_m2), "m2", element="Ceiling area (open space)", section="Ceilings",
+              semantic=f"ceiling_lining:{entity}", page=page_no, where=where,
+              location=row.label.removesuffix(" AREA").capitalize(), figured=(ident("area_table_row", page_no, where),),
+              basis=f"area printed in the plan's own area table; the plan prints '{name} CEILING LINED'; no wall-face "
+                    "allowance, as no walls enclose the space")
     outside = sorted(word for word, x, y in finish_words
                      if not any(q.box[0] <= x <= q.box[2] and q.box[1] <= y <= q.box[3] for q in plan.rooms))
     if len(outside) > len(spaces):

@@ -139,6 +139,20 @@
    ]
   },
   {
+   "benchmark_item_id": "3laurel-600x1210-asw-obs-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_d798998e5bbb8edc8fa311ab3c6f755a"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-600x1210-asw-obs-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_24ca131ac246bf3891c33d3789f12e06"
+   ]
+  },
+  {
    "benchmark_item_id": "3laurel-600x1510-asw-01-area",
    "production_family": "opening_area",
    "production_object_identity_refs": [

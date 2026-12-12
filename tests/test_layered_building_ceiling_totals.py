@@ -2,7 +2,7 @@
 
 Off by default. When on, the flat ceiling rows of the rooms inside one closed building outline become one row, the sum
 of the same room areas; a room named GARAGE keeps its own row; any room not inside exactly one outline keeps every room
-on its own row. Every ceiling row then carries the owner's allowance of 40 mm past each wall face (perimeter x 40 mm)."""
+on its own row. Every ceiling row then carries the owner's allowance of 10 mm past each wall face (perimeter x 10 mm)."""
 from dataclasses import fields, replace
 from math import fsum
 
@@ -52,24 +52,24 @@ def test_each_building_gets_one_row_the_sum_of_its_rooms_plus_the_allowance():
     assert ceilings(on) == [("Building 1 of 2, 2 rooms", with_allowance(room["LIVING"], room["BED"])),
                             ("Building 2 of 2, 1 room", with_allowance(room["STORE"]))]
     # 4000 x 3000 and 3000 x 3000 clear, perimeters 14 m and 12 m; 2800 x 3000, perimeter 11.6 m
-    assert ceilings(on, 1) == [("Building 1 of 2, 2 rooms", pytest.approx(21.0 + 26 * 0.04, abs=0.15)),
-                               ("Building 2 of 2, 1 room", pytest.approx(8.4 + 11.6 * 0.04, abs=0.1))]
+    assert ceilings(on, 1) == [("Building 1 of 2, 2 rooms", pytest.approx(21.0 + 26 * 0.01, abs=0.15)),
+                               ("Building 2 of 2, 1 room", pytest.approx(8.4 + 11.6 * 0.01, abs=0.1))]
     total = next(q for q in on.quantities if q.family == "ceiling_lining" and q.metadata["location"].startswith("Building 1"))
     assert total.metadata["member_rooms"] == ["BED", "LIVING"] and len(total.metadata["member_room_entity_ids"]) == 2
     assert total.metadata["measured_area_m2"] == round(fsum(dict(ceilings(off))[n] for n in ("BED", "LIVING")), 3)
-    assert total.metadata["owner_allowance_mm"] == 40.0
+    assert total.metadata["owner_allowance_mm"] == 10.0
     assert total.metadata["allowance_m2"] == pytest.approx(total.value - total.metadata["measured_area_m2"], abs=0.002)
     assert total.status == "corroborated" and "one closed building outline" in total.metadata["measurement_basis"]
-    assert "40 mm past every wall face" in total.metadata["measurement_basis"]
+    assert "10 mm past every wall face" in total.metadata["measurement_basis"]
     assert not any("owner_allowance_mm" in q.metadata for q in off.quantities)
     assert on.status == "published" and len(on.customer_rows) == len(on.quantities) == len(on.sealed_run.quantities)
     assert all(row["quantity_status"] == "To review" for row in on.customer_rows)
 
 
-def test_nothing_but_the_room_ceiling_rows_changes():
+def test_nothing_but_the_room_ceiling_and_repeated_floor_rows_changes():
     pdf = sheet()
     off, on = publish(pdf), publish(pdf, building_ceiling_totals=True)
-    rest = lambda r: sorted((q.quantity_id, q.value) for q in r.quantities if q.family != "ceiling_lining")
+    rest = lambda r: sorted((q.quantity_id, q.value) for q in r.quantities if q.family not in ("ceiling_lining", "floor_area"))
     assert rest(on) == rest(off) and on.not_published == off.not_published
 
 
@@ -78,9 +78,9 @@ def test_a_garage_keeps_its_own_row_and_a_building_of_only_a_garage_adds_none():
     on = publish(pdf, building_ceiling_totals=True)
     assert [name for name, _v in ceilings(on)] == ["Building 1 of 2, 2 rooms", "GARAGE"]
     garage = rooms_of(pdf)["GARAGE"]
-    assert dict(ceilings(on))["GARAGE"] == with_allowance(garage) == pytest.approx(8.4 + 11.6 * 0.04, abs=0.1)
+    assert dict(ceilings(on))["GARAGE"] == with_allowance(garage) == pytest.approx(8.4 + 11.6 * 0.01, abs=0.1)
     row = next(q for q in on.quantities if q.family == "ceiling_lining" and q.metadata["location"] == "GARAGE")
-    assert row.metadata["measured_area_m2"] == garage.area_m2 and row.metadata["owner_allowance_mm"] == 40.0
+    assert row.metadata["measured_area_m2"] == garage.area_m2 and row.metadata["owner_allowance_mm"] == 10.0
 
 
 def test_a_room_not_inside_exactly_one_building_keeps_every_room_on_its_own_row(monkeypatch):
@@ -214,3 +214,82 @@ def test_the_benchmark_runner_switch_needs_fresh_extraction(mode, tmp_path):
     with pytest.raises(ValueError, match="fresh extraction"):
         runner.run_benchmark(source_dir=tmp_path, identity_map_dir=tmp_path, output_dir=tmp_path / "x", timeout_min=1,
                              saved_run_dir=tmp_path, layered_building_ceiling_totals=True)
+
+
+# ---- one row per measured surface, and open spaces whose ceiling the plan says is lined (B122/B124, 12 December 2026)
+
+from pb_layered_plan_publication import lined_ceiling_names, open_space_name  # noqa: E402
+
+
+def porch_sheet(note="PORCH CEILING LINED WITH FC SHEET", porch_area="3.00", shift=(100, 100)):
+    """The two-room sheet with an open porch below it, an area table that balances, and (optionally) a ceiling note."""
+    import fitz
+
+    names = (*NAMES, ("PORCH", 2000, 4300), ("TILES", 2000, 4700))
+    with fitz.open(stream=plan(labels=[*LABELS, *ROOMS], names=names, shift=shift), filetype="pdf") as doc:
+        page = doc[0]
+        x, y = 560 + shift[0] - 100, 560 + shift[1] - 100
+        total = 21.0 + float(porch_area)
+        for i, line in enumerate(("LIVING AREA: 21.00m2", f"PORCH AREA: {porch_area}m2", f"TOTAL FLOOR AREA: {total:.2f}m2")):
+            page.insert_text((x, y + 12 * i), line, fontsize=8)
+        if note:
+            page.insert_text((x, y - 60), note, fontsize=6)
+        return doc.tobytes()
+
+
+def surface_rows(result, family):
+    return sorted((q.metadata["location"], q.value) for q in result.quantities if q.family == family)
+
+
+def test_lined_ceiling_notes_name_the_space_on_their_own_line():
+    words = lambda *lines: [(0, 0, 1, 1, w, b, 0, i) for b, line in enumerate(lines) for i, w in enumerate(line.split())]
+    assert lined_ceiling_names(words("ALFRESCO CEILING LINED WITH PLASTER", "PORCH CEILING LINED")) == {"ALFRESCO", "PORCH"}
+    # look-alikes: no space named, ceiling not lined, the words on different lines
+    assert lined_ceiling_names(words("CEILING LINED WITH FC", "PORCH CEILING NOT LINED", "DECK CEILING", "LINED")) == set()
+    # word order inside a line comes from the word number, not from list order
+    assert lined_ceiling_names(list(reversed(words("PORCH CEILING LINED")))) == {"PORCH"}
+    assert open_space_name("GF PORCH AREA") == "PORCH" and open_space_name("ALFRESCO AREA:".rstrip(":")) == "ALFRESCO"
+    assert open_space_name("AREA") == ""
+
+
+def test_an_open_space_gets_a_ceiling_row_only_when_the_plan_says_its_ceiling_is_lined(monkeypatch):
+    from test_layered_plan_publication import confirmed
+
+    confirmed(monkeypatch)
+    lined, unlined = porch_sheet(), porch_sheet(note=None)
+    off, on, bare = publish(lined), publish(lined, building_ceiling_totals=True), publish(unlined, building_ceiling_totals=True)
+    assert ("Porch", 3.0) in surface_rows(on, "floor_finish_area")
+    assert [r for r in surface_rows(on, "ceiling_lining") if r[0] == "Porch"] == [("Porch", 3.0)]
+    porch = next(q for q in on.quantities if q.family == "ceiling_lining" and q.metadata["location"] == "Porch")
+    assert porch.authority == "figured_dimension" and "PORCH CEILING LINED" in porch.metadata["measurement_basis"]
+    assert all(r[0] != "Porch" for r in surface_rows(off, "ceiling_lining"))           # off: unchanged
+    assert all(r[0] != "Porch" for r in surface_rows(bare, "ceiling_lining"))          # no note: no row, and it says why
+    assert any(n["item"] == "Porch: ceiling" for n in bare.not_published)
+
+
+def test_a_room_floor_is_issued_once_when_its_finish_row_carries_the_same_measurement():
+    pdf = sheet()
+    off, on = publish(pdf), publish(pdf, building_ceiling_totals=True)
+    finished = {q.metadata["floor_area_entity_id"]: q.value for q in on.quantities
+                if q.family == "floor_finish_area" and "floor_area_entity_id" in q.metadata}
+    assert finished                                                                     # the synthetic rooms are finished
+    off_floor = {q.input_entity_ids[0]: q.value for q in off.quantities if q.family == "floor_area"}
+    on_floor = {q.input_entity_ids[0]: q.value for q in on.quantities if q.family == "floor_area"}
+    assert set(on_floor) == set(off_floor) - set(finished)
+    assert all(off_floor[e] == v for e, v in finished.items())                          # same measurement, once
+    # every other row (openings, wall faces, finishes) keeps its id and value
+    keep = lambda r: sorted((q.quantity_id, q.value) for q in r.quantities if q.family not in ("ceiling_lining", "floor_area"))
+    assert keep(on) == keep(off)
+
+
+def test_the_porch_ceiling_moves_with_the_drawing_and_replays_with_the_same_id(monkeypatch):
+    from test_layered_plan_publication import confirmed
+
+    confirmed(monkeypatch)
+    rows = lambda pdf: [(q.metadata["location"], q.value) for q in publish(pdf, building_ceiling_totals=True).quantities
+                        if q.family == "ceiling_lining" and q.metadata["location"] == "Porch"]
+    ids = lambda pdf: [q.quantity_id for q in publish(pdf, building_ceiling_totals=True).quantities
+                       if q.family == "ceiling_lining" and q.metadata["location"] == "Porch"]
+    here, moved = porch_sheet(), porch_sheet(shift=(160, 130))
+    assert rows(here) == rows(moved) == [("Porch", 3.0)]
+    assert ids(here) == ids(here)

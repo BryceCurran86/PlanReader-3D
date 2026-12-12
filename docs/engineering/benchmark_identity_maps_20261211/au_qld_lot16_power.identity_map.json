@@ -67,7 +67,7 @@
       "benchmark_item_id": "lot16-0870-laundry-external-01-area",
       "production_family": "opening_area",
       "production_object_identity_refs": [
-        "physical_opening_existence_a68d0b7d738b5de9a1588b4e680e1a8f"
+        "drawn_opening_e36e119dc7bba1b5b74db0c59d4ff6a0"
       ]
     },
     {
@@ -124,6 +124,55 @@
       "production_family": "opening_area",
       "production_object_identity_refs": [
         "physical_opening_existence_38c03575cd66ed19cae7f9e4489f1609"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-ceiling-garage-flat-area",
+      "production_family": "ceiling_lining",
+      "production_object_identity_refs": [
+        "chain_room_7cc23dc7286e456fcba00c9f419b07db"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-ceiling-wir-raked-12deg-area",
+      "production_family": "ceiling_lining",
+      "production_object_identity_refs": [
+        "chain_room_81d75ce0cb9b949fc64f90bdfb3a07c0"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-floor-wir-area",
+      "production_family": "floor_finish_area",
+      "production_object_identity_refs": [
+        "chain_room_floor_81d75ce0cb9b949fc64f90bdfb3a07c0"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-internal-access-0870-ensuite-area",
+      "production_family": "opening_area",
+      "production_object_identity_refs": [
+        "drawn_opening_655c52f221c79216ed76fbdb985a868b"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-internal-access-0870-wc-area",
+      "production_family": "opening_area",
+      "production_object_identity_refs": [
+        "drawn_opening_16156e176df79654513a500de9f2e788"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-internal-access-0870-garage-to-entry-area",
+      "production_family": "opening_area",
+      "production_object_identity_refs": [
+        "drawn_opening_1dc12ebd9d788d9cf6e79480da9dac90"
+      ]
+    },
+    {
+      "benchmark_item_id": "lot16-2124-corner-stack-01-area",
+      "production_family": "opening_area",
+      "production_object_identity_refs": [
+        "drawn_opening_7b2e5f66c0c155af0c3788492c7f5e66"
       ]
     }
   ],

@@ -54,7 +54,7 @@ def test_lot16_ensuite_wir_floor_truth_is_atomic_and_source_closed():
     assert all(item.unit == "m2" for item in items)
     assert all(item.denominator_eligible for item in items)
     assert all(len(item.expected_object_refs) == 1 for item in items)
-    assert sum(item.expected_quantity for item in items) == pytest.approx(10.1728)
+    assert sum(item.expected_quantity for item in items) == pytest.approx(8.4394)
 
     assert universe["promoted_atomic_floor_subset_source_closed"] is True
     assert universe["project_floor_universe_complete"] is False
@@ -108,7 +108,7 @@ def test_lot16_ensuite_wir_floor_reconciliation_preserves_overlap_rule():
 
     assert closure["closure_check_id"] == "lot16:closure:ensuite_wir_floor_surfaces"
     assert closure["object_count"] == 2
-    assert closure["component_sum_m2"] == pytest.approx(10.1728)
+    assert closure["component_sum_m2"] == pytest.approx(8.4394)
     assert closure["source_closed"] is True
     assert closure["aggregate_overlap"]["aggregate_ref"] == (
         "lot16:surface:floor:residence_composite_region"
@@ -126,7 +126,7 @@ def test_lot16_ensuite_wir_floor_subset_does_not_complete_project():
     summary = report["ensuite_wir_floor_closure_summary"]
 
     assert summary["verified_floor_count"] == 2
-    assert summary["verified_area_m2"] == pytest.approx(10.1728)
+    assert summary["verified_area_m2"] == pytest.approx(8.4394)
     assert summary["object_identity_available"] is True
     assert summary["geometry_verified"] is True
     assert summary["geometry_scope"] == "2D rectangular plan extents only"

@@ -320,10 +320,18 @@ def _pdf(tmp_path):
     return path
 
 
-def test_tracer_default_is_unchanged_by_the_stage(tmp_path):
+@pytest.fixture
+def classified_floor_plan(monkeypatch):
+    import pb_source_floor_plan_page_scope as scope
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages", lambda doc, indices, **kw:
+        SimpleNamespace(decisions=[SimpleNamespace(page_index=i, classification=scope.FLOOR_PLAN,
+                                                   is_mixed_sheet=False) for i in indices]))
+
+
+def test_tracer_default_enables_stage_without_changing_geometry(tmp_path, classified_floor_plan):
     path = _pdf(tmp_path)
-    default_summary, default_png = source_native_trace_preview(path, 0)
-    staged_summary, staged_png = source_native_trace_preview(path, 0, dimension_reference_stage=True)
+    default_summary, default_png = source_native_trace_preview(path, 0, dimension_reference_stage=False)
+    staged_summary, staged_png = source_native_trace_preview(path, 0)
     assert "dimension_reference_stage" not in default_summary
     block = staged_summary.pop("dimension_reference_stage")
     assert block["diagnostic_only"] is True and block["takeoff_eligible"] is False
@@ -331,25 +339,27 @@ def test_tracer_default_is_unchanged_by_the_stage(tmp_path):
     assert staged_png == default_png
 
 
-def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path):
+def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path, classified_floor_plan):
     path = _pdf(tmp_path)
     stages_off, stages_on = [], []
-    source_native_trace_preview(path, 0, progress_callback=lambda p: stages_off.append(p["stage"]))
-    source_native_trace_preview(path, 0, dimension_reference_stage=True,
+    source_native_trace_preview(path, 0, dimension_reference_stage=False, progress_callback=lambda p: stages_off.append(p["stage"]))
+    source_native_trace_preview(path, 0,
                                 progress_callback=lambda p: stages_on.append(p["stage"]))
-    assert "dimension_reference_lines" not in stages_off
-    assert [s for s in stages_on if s != "dimension_reference_lines"] == stages_off
+    names = [name for name, _ in stage.ANIMATION_FRAMES]
+    assert not set(names).intersection(stages_off)
+    assert [s for s in stages_on if s in names] == names
+    assert [s for s in stages_on if s not in names] == stages_off
 
 
-def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch):
+def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch, classified_floor_plan):
     path = _pdf(tmp_path)
 
     def boom(*args, **kwargs):
         raise RuntimeError("stage failed")
 
     monkeypatch.setattr(stage, "stage_for_page", boom)
-    default_summary, _ = source_native_trace_preview(path, 0)
-    summary, _ = source_native_trace_preview(path, 0, dimension_reference_stage=True)
+    default_summary, _ = source_native_trace_preview(path, 0, dimension_reference_stage=False)
+    summary, _ = source_native_trace_preview(path, 0)
     block = summary.pop("dimension_reference_stage")
     assert block["status"] == "ERROR" and block["takeoff_eligible"] is False
     assert summary == default_summary
@@ -427,3 +437,460 @@ def test_shared_wall_lists_both_rooms_and_a_door_is_not_a_wall():
     assert rows["wall:9"]["room_names"] == [["BED 1"], ["HALL"]]
     assert rows["closure:door7"]["kind"] == "doorway_closure"
     assert rows["wall:1"]["kind"] == "single_room_face"
+
+
+# ------------------------------------------------------------------------------- CL14: open boundary gaps
+def _partitioned(gap_mm, *, split_ring=False):
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    t = 90.0 / k
+    x0, y0, w, h = 150.0, 150.0, 4000.0 / k, 5000.0 / k
+    xp = x0 + 2000.0 / k
+    a = (h - gap_mm / k) / 2.0
+    strips = dict(plan.strips)
+    strips["strip:pa"] = [(xp, y0), (xp + t, y0), (xp + t, y0 + a), (xp, y0 + a)]
+    strips["strip:pb"] = [(xp, y0 + h - a), (xp + t, y0 + h - a), (xp + t, y0 + h), (xp, y0 + h)]
+    figure = Obs("to_partition", 2000.0, ((x0, y0 - t - 60.0), (xp, y0 - t - 60.0)), (0, 0, 1, 1))
+    rings = plan.rings
+    if split_ring:   # a doorway closure across the gap splits the space into two rings
+        left = ((x0, y0), (xp, y0), (xp, y0 + h), (x0, y0 + h))
+        right = ((xp + t, y0), (x0 + w, y0), (x0 + w, y0 + h), (xp + t, y0 + h))
+        rings = [Ring("ring:left", left, _area(left)), Ring("ring:right", right, _area(right))]
+    return plan.run(strips=strips, observations=plan.observations + [figure], rings=rings)
+
+
+def test_gap_between_collinear_wall_faces_inside_a_ring_is_reported_not_closed():
+    result = _partitioned(900.0)
+    gaps = [g for g in result.boundary_gaps if g["gap_mm"] == pytest.approx(900.0, abs=1.0)]
+    assert len(gaps) == 1
+    (gap,) = gaps
+    assert gap["ring_record_ids"] == ["ring:room"]
+    assert gap["status"] == "OPEN_GAP_ON_REFERENCE_LINE"
+    assert gap["physical_wall_authenticated"] is False and gap["closed_here"] is False
+    assert gap["strip_keys_either_side"] == [["strip:pa"], ["strip:pb"]]
+
+
+def test_wide_open_plan_connection_is_not_a_missing_segment():
+    assert not [g for g in _partitioned(3500.0).boundary_gaps if g["gap_mm"] > 3000.0]
+    assert not _partitioned(3500.0).boundary_gaps
+
+
+def test_gap_already_closed_by_a_doorway_is_not_reported():
+    assert _partitioned(900.0, split_ring=True).boundary_gaps == []
+
+
+# ------------------------------------------------------------------------------- floor-plan pages only (owner)
+def _titled_page(doc, title):
+    """A sheet with a drawing-title block, the layout the existing page-role scope reads."""
+    from tests.test_source_floor_plan_page_scope import _page
+
+    _page(doc, title=title)
+    return doc[-1]
+
+
+@pytest.mark.parametrize("title", ["ELEVATIONS", "SITE PLAN", "ROOF PLAN"])
+def test_stage_does_not_read_dimensions_off_a_floor_plan(title, monkeypatch):
+    import pb_figured_dimension_evidence
+
+    called = []
+    monkeypatch.setattr(pb_figured_dimension_evidence, "extract_dimension_evidence_bundle",
+                        lambda *a, **k: called.append(1))
+    with fitz.open() as doc:
+        page = _titled_page(doc, title)
+        result = stage.stage_for_page(page, page_index=0, strips={}, rings=[])
+    assert called == []
+    # a horizontal sheet of another role is a companion: read only by registration onto its floor plan, never here
+    assert result.status == "ABSTAINED" and result.reason_codes in ([stage.REASON_NOT_FLOOR_PLAN],
+                                                                    [stage.REASON_COMPANION_PAGE])
+    assert result.to_dict()["page_role"]["classification"] != "floor_plan"
+
+
+def test_stage_runs_on_a_floor_plan_page():
+    with fitz.open() as doc:
+        page = _titled_page(doc, "FLOOR PLAN")
+        result = stage.stage_for_page(page, page_index=0, strips={}, rings=[])
+    assert result.to_dict()["page_role"]["classification"] == "floor_plan"
+    assert stage.REASON_NOT_FLOOR_PLAN not in result.reason_codes
+
+
+def test_caller_page_role_overrides_and_is_typed():
+    with fitz.open() as doc:
+        page = _titled_page(doc, "FLOOR PLAN")
+        assert stage.stage_for_page(page, page_index=0, strips={}, rings=[],
+                                    floor_plan_page=False).reason_codes == [stage.REASON_NOT_FLOOR_PLAN]
+        with pytest.raises(TypeError):
+            stage.stage_for_page(page, page_index=0, strips={}, rings=[], floor_plan_page="yes")
+
+
+# ------------------------------------------------------------------------------- CL13/CL15/CL16/CL17/CL18/CL19
+WALL_OWNERS = (("layered_wall_strip:1",), ("layered_wall_strip:2",), ("layered_wall_strip:3",),
+               ("layered_wall_strip:4",))
+
+
+def _owned(ring, owners, **extra):
+    return SimpleNamespace(record_id=ring.record_id, polygon_pdf_pts=ring.polygon_pdf_pts, area_pt2=ring.area_pt2,
+                           status=ring.status, edge_owner_ids=owners, **extra)
+
+
+def _tuple_keyed(plan):
+    """The recorder's real key shape: (path_index, x0, y0, x1, y1)."""
+    order = {"strip:top": 1, "strip:right": 2, "strip:bottom": 3, "strip:left": 4}
+    out = {}
+    for key, poly in plan.strips.items():
+        xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+        out[(order[key], min(xs), min(ys), max(xs), max(ys))] = poly
+    return out
+
+
+@pytest.mark.parametrize("angle", ANGLES, ids=["upright", "angled_30deg"])
+def test_cl13_every_room_corner_is_an_authenticated_wall_junction(angle):
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash", angle=angle)
+    (row,) = plan.run(rings=[_owned(plan.rings[0], WALL_OWNERS)]).rings
+    junctions = row["wall_junctions"]
+    assert len(junctions) == 4
+    assert all(j["status"] == "JUNCTION_AUTHENTICATED" and j["junction_kind"] == "two_wall_junction"
+               for j in junctions)
+    assert all(abs(abs(j["turn_deg"]) - 90.0) < 0.01 for j in junctions)
+
+
+def test_cl13_doorway_corner_is_a_jamb_and_unreferenced_corner_is_not_authenticated():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    owners = (("layered_wall_strip:1",), ("layered_doorway_closure:d1",), ("layered_wall_strip:3",),
+              ("layered_wall_strip:4",))
+    (row,) = plan.run(rings=[_owned(plan.rings[0], owners)]).rings
+    statuses = [j["status"] for j in row["wall_junctions"]]
+    assert statuses.count("DOORWAY_JAMB") == 2 and statuses.count("JUNCTION_AUTHENTICATED") == 2
+    far = ((600.0, 600.0), (640.0, 600.0), (640.0, 650.0), (600.0, 650.0))
+    (far_row,) = plan.run(rings=[_owned(Ring("ring:far", far, _area(far)), WALL_OWNERS)]).rings
+    assert {j["status"] for j in far_row["wall_junctions"]} == {"WALL_JUNCTION_UNREFERENCED"}
+
+
+def test_cl15_shared_wall_carries_both_rooms_and_its_authenticated_thickness():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    strips = _tuple_keyed(plan)
+    result = plan.run(strips=strips, rings=[_owned(plan.rings[0], WALL_OWNERS)])
+    rows = {r["owner_id"]: r for r in result.shared_walls}
+    assert rows["layered_wall_strip:1"]["authenticated_thickness_mm"] == [90.0]
+    a = Ring("ring:a", ((0, 0), (10, 0), (10, 10), (0, 10)), 100.0)
+    b = Ring("ring:b", ((12, 0), (22, 0), (22, 10), (12, 10)), 100.0)
+    a = _owned(a, (("layered_wall_strip:1",), ("layered_wall_strip:9",), ("layered_wall_strip:2",),
+                   ("layered_wall_strip:3",)))
+    b = _owned(b, (("layered_wall_strip:4",), ("layered_wall_strip:5",), ("layered_wall_strip:6",),
+                   ("layered_wall_strip:9",)))
+    thick = [{"status": "AUTHENTICATED_THICKNESS", "value_mm": 90.0, "strip_keys": [str((9, 1.0, 2.0, 3.0, 4.0))]}]
+    (row,) = [r for r in stage.shared_wall_identities([a, b], {"ring:a": ["BED 1"], "ring:b": ["HALL"]}, thick)
+              if r["owner_id"] == "layered_wall_strip:9"]
+    assert row["kind"] == "shared_internal_wall" and row["both_room_identities_named"] is True
+    assert row["room_names"] == [["BED 1"], ["HALL"]] and row["authenticated_thickness_mm"] == [90.0]
+
+
+def test_cl16_open_plan_room_stays_one_parent_with_named_sections():
+    rows = [{"ring_record_id": "ring:open", "room_names": ["KITCHEN", "DINING", "KITCHEN"]},
+            {"ring_record_id": "ring:bed", "room_names": ["BED 1"]}]
+    gaps = [{"ring_record_ids": ["ring:open"], "gap_mm": 900.0}]
+    links = [{"closure_id": "layered_doorway_closure:d1", "ring_record_ids": ["ring:bed", "ring:open"]}]
+    (room,) = stage.open_plan_rooms(rows, gaps, links)
+    assert room["physical_parent_ring_id"] == "ring:open"
+    assert room["section_names"] == ["KITCHEN", "DINING"] and room["section_label_count"] == 3
+    assert room["section_boundary_gap_candidates"] == gaps
+    assert room["doorway_closure_ids"] == ["layered_doorway_closure:d1"]
+    assert room["dividing_wall_created"] is False and room["sections_split_here"] is False
+
+
+def test_cl17_door_is_tied_to_the_edge_it_forms_on_each_room_polygon():
+    k = 100 * 25.4 / 72
+    door = 820.0 / k
+    left = Ring("ring:left", ((0, 0), (50, 0), (50, 20), (50, 20 + door), (50, 60), (0, 60)), 3000.0)
+    right = Ring("ring:right", ((50, 0), (100, 0), (100, 60), (50, 60), (50, 20 + door), (50, 20)), 3000.0)
+    closure = "layered_doorway_closure:d7"
+    left = _owned(left, (("layered_wall_strip:1",), ("layered_wall_strip:2",), (closure,),
+                         ("layered_wall_strip:2",), ("layered_wall_strip:3",), ("layered_wall_strip:4",)))
+    right = _owned(right, (("layered_wall_strip:1",), ("layered_wall_strip:5",), ("layered_wall_strip:3",),
+                           ("layered_wall_strip:2",), (closure,), ("layered_wall_strip:2",)))
+    rows = [stage.ring_references(r, [], [], k) for r in (left, right)]
+    (link,) = stage.doorway_room_links([left, right], rows, {"ring:left": ["BED 1"], "ring:right": ["HALL"]}, k)
+    assert link["kind"] == "door_between_two_rooms"
+    assert link["chord_width_mm"] == pytest.approx(820.0, abs=0.5)
+    assert {(e["ring_record_id"], e["edge_index"]) for e in link["polygon_edges"]} == {("ring:left", 2),
+                                                                                       ("ring:right", 4)}
+    assert link["room_names"] == [["BED 1"], ["HALL"]] and link["closure_created_here"] is False
+
+
+def test_cl18_cabinetry_on_a_wall_face_line_is_never_a_wall_anywhere_in_the_output():
+    """A bench/cabinet outline collinear with a dimensioned wall face is not a traced strip, so no output uses it."""
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    x0, y0 = 150.0, 150.0
+    cabinet = [(x0, y0 + 40.0), (x0 + 600.0 / k, y0 + 40.0), (x0 + 600.0 / k, y0 + 60.0), (x0, y0 + 60.0)]
+    bench = Obs("bench", 600.0, ((x0, y0 + 30.0), (x0 + 600.0 / k, y0 + 30.0)), (0, 0, 1, 1))
+    result = plan.run(observations=plan.observations + [bench], rings=[_owned(plan.rings[0], WALL_OWNERS)])
+    keys = set(plan.strips)
+    assert all(set(l.bound_strip_keys) <= keys for l in result.reference_lines)
+    assert all(set(w["strip_keys"]) <= keys for w in result.wall_thickness_evidence)
+    assert all(set(sum(g["strip_keys_either_side"], [])) <= keys for g in result.boundary_gaps)
+    bench_lines = [l for l in result.reference_lines if "bench" in l.observation_ids]
+    assert any(l.status == STATUS_PROJECTED for l in bench_lines)   # the cabinet's far edge is not a wall
+    (row,) = result.rings
+    assert row["status"] == RING_REFERENCE_CLOSED and row["vertex_count"] == 4
+    assert {j["status"] for j in row["wall_junctions"]} == {"JUNCTION_AUTHENTICATED"}
+    assert cabinet   # drawn on the page, never passed to the stage as a wall
+
+
+def test_cl19_animation_frames_are_ordered_and_each_draws():
+    names = [n for n, _ in stage.ANIMATION_FRAMES]
+    fractions = [f for _, f in stage.ANIMATION_FRAMES]
+    assert fractions == sorted(fractions) and fractions[0] >= .56 and fractions[-1] < .6
+    assert len(set(names)) == len(names) == 5
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    result = _partitioned(900.0)
+    result.rings[0]["wall_junctions"] = [{"vertex": [150.0, 150.0], "status": "JUNCTION_AUTHENTICATED"}]
+    counts = []
+    for name in names:
+        with fitz.open() as doc:
+            canvas = doc.new_page(width=700, height=700)
+            stage.draw_stage_frame(canvas, result, name)
+            counts.append(len(canvas.get_drawings()))
+    assert all(c > 0 for c in counts)
+    assert counts[-1] > counts[0]
+    with fitz.open() as doc, pytest.raises(ValueError):
+        stage.draw_stage_frame(doc.new_page(), result, "nope")
+    assert plan
+
+
+# ------------------------------------------------------------------------------- companion plans (owner, 12 Dec)
+from pb_dimension_referenced_room_stage import (  # noqa: E402
+    CompanionPlan,
+    SCOPE_COMPANION,
+    SCOPE_EXCLUDED,
+    SCOPE_STRUCTURAL,
+    SCOPE_UNPROVEN,
+    dimension_page_scope,
+    register_companion,
+)
+
+K100 = 100 * 25.4 / 72
+
+
+def _decision(classification="floor_plan", sheet_role="floor_plan", mixed=False, viewport_types=(), title=""):
+    return SimpleNamespace(page_index=0, classification=classification, reason_code="test", sheet_role=sheet_role,
+                           is_mixed_sheet=mixed, viewport_types=viewport_types, title=title)
+
+
+@pytest.mark.parametrize("decision, scope", [
+    (_decision(), SCOPE_STRUCTURAL),
+    (_decision("floor_plan", "mixed_floor_plan", mixed=True), SCOPE_STRUCTURAL),
+    (_decision("not_floor_plan", "other_drawing"), SCOPE_COMPANION),       # e.g. a finishes & partitions plan
+    (_decision("not_floor_plan", "setout"), SCOPE_COMPANION),
+    (_decision("not_floor_plan", "reflected_ceiling_plan"), SCOPE_COMPANION),
+    (_decision("not_floor_plan", "elevation"), SCOPE_EXCLUDED),
+    (_decision("not_floor_plan", "section"), SCOPE_EXCLUDED),
+    (_decision("not_floor_plan", "detail"), SCOPE_EXCLUDED),
+    (_decision("not_floor_plan", "roof_plan"), SCOPE_EXCLUDED),
+    (_decision("not_floor_plan", "schedule"), SCOPE_EXCLUDED),
+    (_decision("unproven", "unproven"), SCOPE_UNPROVEN),
+    (None, SCOPE_UNPROVEN),
+])
+def test_dimension_scope_comes_from_the_existing_page_role(decision, scope):
+    assert dimension_page_scope(decision) == scope
+
+
+def _inverse(p, k, ratio, t):
+    """Companion-sheet coordinates of a structural point under p_s = rot_k(p_c * ratio) + t."""
+    x, y = p[0] - t[0], p[1] - t[1]
+    for _ in range(k % 4):
+        x, y = y, -x
+    return (x / ratio, y / ratio)
+
+
+SHARED_LINES = tuple(((160.0 + 9.0 * i, 160.0), (160.0 + 9.0 * i, 260.0)) for i in range(10)) + \
+    tuple(((160.0, 165.0 + 11.0 * i), (250.0, 165.0 + 11.0 * i)) for i in range(4))
+
+
+def _structural_linework(plan):
+    lines = list(SHARED_LINES)
+    for poly in plan.strips.values():
+        for a, b in zip(poly, poly[1:] + poly[:1]):
+            if math.dist(a, b) >= 20.0:
+                lines.append((a, b))
+    return lines
+
+
+def _companion(plan, *, k=0, ratio=1.0, t=(-60.0, -40.0), page_index=7, extra_figures=(), linework=None):
+    """The plan's dimensioning drawn again on another sheet, moved by the inverse of (k, ratio, t)."""
+    inv = lambda p: _inverse(p, k, ratio, t)
+    obs = [Obs(o.dimension_id + "@c", o.value, tuple(inv(e) for e in o.endpoints) if o.endpoints else None,
+               o.bbox, o.raw_text) for o in plan.observations] + list(extra_figures)
+    segs = [Seg(s.segment_id + "@c", inv(s.start), inv(s.end), s.stroke_color_rgb) for s in plan.segments]
+    binds = [Binding(b.observation_id + "@c", b.dimension_line_id + "@c") for b in plan.bindings]
+    scale, accepted = consensus_scale(obs)
+    figs = stage._attach_dimension_lines(accepted, binds)
+    ticks, rec = stage.recover_rail_points(figs, obs, segs, float(scale["mm_per_pt"]))
+    figs = [stage.AcceptedFigure(f.observation_id, f.raw_text, f.value_mm, f.endpoints, f.drawn_pt,
+                                 f.dimension_line_id, f.small, f.recovered, page_index) for f in figs + rec]
+    if linework is None:
+        linework = tuple((inv(a), inv(b)) for a, b in _structural_linework(plan))
+    return CompanionPlan(page_index, "FLOOR FINISHES & PARTITIONS", "other_drawing", scale, tuple(figs),
+                         tuple(ticks), tuple(linework))
+
+
+def _vertical_only(plan):
+    """The structural sheet keeps its vertical chain and overall width: the inner horizontal figures are only on the
+    companion, so the room's two side faces are referenced only through it."""
+    return [o for o in plan.observations if o.dimension_id.startswith("v") or o.dimension_id == "h_all"]
+
+
+@pytest.mark.parametrize("k, ratio", [(0, 1.0), (1, 0.5), (2, 1.0), (3, 1.0)],
+                         ids=["same_scale", "quarter_turn_enlarged_1to50", "half_turn", "three_quarter_turn"])
+def test_companion_sheet_registers_and_places_its_figures_on_traced_faces(k, ratio):
+    plan = Plan(mm_per_pt=K100, style="tick", bind_small=True)
+    companion = _companion(plan, k=k, ratio=ratio)
+    alone = plan.run(observations=_vertical_only(plan))
+    assert alone.rings[0]["status"] != RING_REFERENCE_CLOSED
+    result = plan.run(observations=_vertical_only(plan), companions=[companion],
+                      structural_linework=_structural_linework(plan))
+    (reg,) = result.companion_registrations
+    assert reg["status"] == "REGISTERED" and reg["quarter_turns"] == k
+    assert reg["translation_pt"] == pytest.approx([-60.0, -40.0], abs=REG_TOL)
+    assert reg["scale_ratio"] == pytest.approx(ratio, rel=1e-3)
+    assert reg["linework"]["corroborated"]
+    from_companion = [l for l in result.reference_lines if l.companion_page_indices == (7,)]
+    assert from_companion and all(l.status == STATUS_FACE_BOUND for l in from_companion)
+    assert result.rings[0]["status"] == RING_REFERENCE_CLOSED
+    assert any(f["companion_page_index"] == 7 for f in result.figures)
+    assert all(not l.to_dict()["physical_wall_authenticated"] for l in result.reference_lines)
+
+
+REG_TOL = stage.REG_BIN_PT * 1.01
+
+
+def test_companion_without_shared_linework_is_not_registered():
+    plan = Plan(mm_per_pt=K100, style="tick", bind_small=True)
+    stray = tuple(((400.0 + 7.0 * i, 500.0), (400.0 + 7.0 * i, 560.0)) for i in range(20))
+    companion = _companion(plan, linework=stray)
+    result = plan.run(observations=_vertical_only(plan), companions=[companion],
+                      structural_linework=_structural_linework(plan))
+    (reg,) = result.companion_registrations
+    assert reg["status"] == "ABSTAINED" and reg["reason"] == "registration_not_corroborated_by_linework"
+    assert not any(l.companion_page_indices for l in result.reference_lines)
+
+
+def test_companion_figure_that_lands_on_no_traced_face_is_dropped():
+    plan = Plan(mm_per_pt=K100, style="tick", bind_small=True)
+    # an elevation-style figure elsewhere on the companion sheet: its lines meet no wall here
+    stray = Obs("elev@c", 2400.0, ((700.0, 700.0), (700.0, 700.0 + 2400.0 / K100)), (0, 0, 1, 1), "2400")
+    companion = _companion(plan, extra_figures=[stray])
+    result = plan.run(observations=_vertical_only(plan), companions=[companion],
+                      structural_linework=_structural_linework(plan))
+    assert result.companion_registrations[0]["status"] == "REGISTERED"
+    assert "elev@c" not in {f["observation_id"] for f in result.figures}
+
+
+def test_periodic_walls_make_registration_ambiguous():
+    """Equal bays: every bay fits the companion's figures equally, so no offset is unique."""
+    k = K100
+    bay = 4000.0 / k
+    strips = {f"bay{i}": [(100.0 + i * bay, 100.0), (102.0 + i * bay, 100.0), (102.0 + i * bay, 400.0),
+                          (100.0 + i * bay, 400.0)] for i in range(8)}
+    strips.update({f"row{j}": [(100.0, 100.0 + j * bay), (100.0 + 7 * bay, 100.0 + j * bay),
+                               (100.0 + 7 * bay, 102.0 + j * bay), (100.0, 102.0 + j * bay)] for j in range(3)})
+    obs = []
+    for i in range(3):
+        obs.append(Obs(f"h{i}", 4000.0, ((1000.0 + i * bay, 50.0), (1000.0 + (i + 1) * bay, 50.0)), (0, 0, 1, 1)))
+        obs.append(Obs(f"v{i}", 4000.0, ((50.0, 1000.0 + i * bay), (50.0, 1000.0 + (i + 1) * bay)), (0, 0, 1, 1)))
+    scale, accepted = consensus_scale(obs)
+    companion = CompanionPlan(3, "", "other_drawing", scale, tuple(accepted), (), ())
+    reg = register_companion(companion, strips, k, ())
+    assert reg["status"] == "ABSTAINED" and reg["reason"] == "registration_offset_not_unique"
+
+
+def test_companion_page_itself_abstains_without_reading_dimensions(monkeypatch):
+    import pb_figured_dimension_evidence
+
+    called = []
+    monkeypatch.setattr(pb_figured_dimension_evidence, "extract_dimension_evidence_bundle",
+                        lambda *a, **k: called.append(1))
+    with fitz.open() as doc:
+        page = doc.new_page()
+        result = stage.stage_for_page(page, page_index=0, strips={}, rings=[],
+                                      page_role=_decision("not_floor_plan", "other_drawing"))
+    assert called == [] and result.reason_codes == [stage.REASON_COMPANION_PAGE]
+    assert result.to_dict()["page_role"]["dimension_scope"] == SCOPE_COMPANION
+
+
+def test_mixed_floor_plan_with_another_drawing_view_needs_an_isolated_plan_viewport(monkeypatch):
+    import pb_figured_dimension_evidence
+    import pb_source_floor_plan_page_scope
+
+    called = []
+    monkeypatch.setattr(pb_figured_dimension_evidence, "extract_dimension_evidence_bundle",
+                        lambda *a, **k: called.append(1))
+    monkeypatch.setattr(pb_source_floor_plan_page_scope, "segment_page_viewports", lambda *a, **k: [])
+    mixed = _decision("floor_plan", "mixed_floor_plan", mixed=True, viewport_types=("floor_plan", "elevation"))
+    with fitz.open() as doc:
+        page = doc.new_page()
+        result = stage.stage_for_page(page, page_index=0, strips={}, rings=[], page_role=mixed, companion_plans=())
+    assert called == [] and result.reason_codes == [stage.REASON_MIXED_UNISOLATED]
+
+
+def test_mixed_sheet_reads_only_inside_its_plan_viewport_and_outside_its_legend(monkeypatch):
+    import pb_source_floor_plan_page_scope
+
+    vp = lambda t, box: SimpleNamespace(view_type=t, status="resolved", bounding_box=box)
+    monkeypatch.setattr(pb_source_floor_plan_page_scope, "segment_page_viewports",
+                        lambda *a, **k: [vp("floor_plan", (0, 0, 500, 500)), vp("elevation", (600, 0, 900, 500)),
+                                         vp("legend", (0, 400, 200, 500))])
+    mixed = _decision("floor_plan", "mixed_floor_plan", mixed=True,
+                      viewport_types=("elevation", "floor_plan", "legend"))
+    usable, box, excluded = stage.plan_view_isolation(None, 0, mixed, SCOPE_STRUCTURAL)
+    assert usable and box == (0.0, 0.0, 500.0, 500.0) and excluded == [(0.0, 400.0, 200.0, 500.0)]
+    keep = Obs("plan", 1000.0, ((10.0, 10.0), (100.0, 10.0)), (0, 0, 1, 1))
+    elevation = Obs("elev", 1000.0, ((610.0, 10.0), (700.0, 10.0)), (0, 0, 1, 1))
+    legend = Obs("legend", 1000.0, ((10.0, 450.0), (100.0, 450.0)), (0, 0, 1, 1))
+    assert [o.dimension_id for o in stage.isolate_observations([keep, elevation, legend], box, excluded)] == ["plan"]
+    # a legend-only companion view needs no isolation at all
+    legend_only = _decision("floor_plan", "mixed_floor_plan", mixed=True, viewport_types=("floor_plan", "legend"))
+    assert stage.plan_view_isolation(None, 0, legend_only, SCOPE_STRUCTURAL)[:2] == (True, None)
+
+
+# ------------------------------------------------------------------ owner item 6: raster plans (image-backed pages)
+def test_raster_segment_strips_keep_long_axis_candidates_only():
+    k = 25.4 * 100 / 72
+    rows = [(10, 20, 10 + 1000 / k, 20),        # 1000 mm horizontal: kept
+            (50, 10, 50, 10 + 400 / k),         # 400 mm vertical: too short
+            (0, 0, 30, 30),                     # slanted: dropped
+            ("x", 1, 2, 3),                     # malformed: dropped
+            (70, 5, 70, 5 + 2000 / k)]          # 2000 mm vertical: kept
+    out = stage.raster_segment_strips(rows, k)
+    assert sorted(out) == ["raster_line:0", "raster_line:4"]
+    assert out["raster_line:0"] == [(10.0, 20.0), (10 + 1000 / k, 20.0)]
+
+
+def test_figured_line_binds_to_a_raster_candidate_but_never_authenticates_a_wall():
+    k = 25.4 * 100 / 72
+    line = stage.ReferenceLine("ref_a", (100.0, 0.0), (0.0, 1.0), "rail_end", ("obs1",))
+    strips = stage.raster_segment_strips([(100.4, 50, 100.4, 50 + 3000 / k)], k)
+    (bound,) = stage.bind_reference_lines([line], strips)
+    assert bound.status == stage.STATUS_FACE_BOUND
+    assert bound.bound_strip_keys == ("raster_line:0",)
+    assert bound.to_dict()["physical_wall_authenticated"] is False
+    (missed,) = stage.bind_reference_lines([line], stage.raster_segment_strips([(104.0, 50, 104.0, 50 + 3000 / k)], k))
+    assert missed.status == stage.STATUS_PROJECTED
+
+
+def test_small_figure_needs_two_opposite_faces_not_one_line_between_its_ends():
+    k = 25.4 * 100 / 72
+    drawn = 70 / k                                   # a 70 mm figure, about 2 pt long, drawn horizontally
+    fig = stage.AcceptedFigure("obs70", "70", 70.0, ((100.0, 300.0), (100.0 + drawn, 300.0)), drawn, None, True)
+    one_line = stage.raster_segment_strips([(100.0 + drawn / 2, 200, 100.0 + drawn / 2, 200 + 3000 / k)], k)
+    (row,) = stage.wall_thickness_evidence([fig], [], one_line, k)
+    assert row["status"] == "UNBOUND_SMALL_FIGURE"
+    two_lines = stage.raster_segment_strips([(100.0, 200, 100.0, 200 + 3000 / k),
+                                             (100.0 + drawn, 200, 100.0 + drawn, 200 + 3000 / k)], k)
+    (row,) = stage.wall_thickness_evidence([fig], [], two_lines, k)
+    assert row["status"] == "AUTHENTICATED_THICKNESS"
+    assert row["strip_keys"] == ["raster_line:0", "raster_line:1"]
+    # two raster lines the right distance apart but not side by side are not one wall
+    apart = stage.raster_segment_strips([(100.0, 200, 100.0, 200 + 3000 / k),
+                                         (100.0 + drawn, 400, 100.0 + drawn, 400 + 3000 / k)], k)
+    (row,) = stage.wall_thickness_evidence([fig], [], apart, k)
+    assert row["status"] == "UNBOUND_SMALL_FIGURE"
