@@ -184,7 +184,13 @@ def _source_page_scopes(
     if active_workers() is not None:
         active_workers().read_views(index + 1 for index in selected)
 
-    scope = source_floor_plan_topology_scope(path, selected)
+    # Outlined-vector title blocks (Q5446-class) have no native words; the
+    # existing corroborated OCR title fallback separates floor-plan topology
+    # pages from roof/elevation/schedule sheets without inventing geometry.
+    # Default-off callers remain unchanged; this handoff path opts in.
+    scope = source_floor_plan_topology_scope(
+        path, selected, allow_corroborated_ocr_titles=True,
+    )
     if scope is None:
         return selected, (), page_count
 

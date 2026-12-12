@@ -403,6 +403,139 @@ def _aabb_overlap_count(
     return n
 
 
+def _host_overlap_ids(
+    geom: tuple[float, float, float, float],
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    id_key: str,
+    bounds_key: str = "bounds_pdf_pts",
+) -> tuple[str, ...]:
+    """All overlapping host IDs at the geom midpoint. Never picks nearest."""
+    mx = (geom[0] + geom[2]) / 2.0
+    my = (geom[1] + geom[3]) / 2.0
+    hits: list[str] = []
+    for row in candidates:
+        if not isinstance(row, Mapping):
+            continue
+        ident = str(row.get(id_key) or "").strip()
+        box = _row_aabb(row, bounds_key)
+        if box is None or not ident:
+            continue
+        x0, y0, x1, y1 = box
+        if x0 <= mx <= x1 and y0 <= my <= y1:
+            hits.append(ident)
+    return tuple(sorted(set(hits)))
+
+
+def _max03_opening_host_bind_census(
+    openings: Sequence[Mapping[str, Any]],
+    walls: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Per-opening unique vs unresolved host rows for MAX03. Never FIRM."""
+    unique_binds: list[dict[str, Any]] = []
+    unresolved: list[dict[str, Any]] = []
+    door_n = 0
+    window_n = 0
+    wall_rows = tuple(row for row in walls if isinstance(row, Mapping))
+    for opening in openings:
+        if not isinstance(opening, Mapping):
+            continue
+        oid = str(
+            opening.get("trace_opening_id") or opening.get("opening_id") or ""
+        ).strip()
+        kind = str(
+            opening.get("kind") or opening.get("opening_kind")
+            or opening.get("door_kind") or ""
+        ).strip().lower()
+        if "window" in kind or kind in {"glazing", "shopfront"}:
+            window_n += 1
+        elif kind:
+            door_n += 1
+        box = _row_aabb(opening, "bounds_pdf_pts")
+        if not oid:
+            unresolved.append({
+                "trace_opening_id": "",
+                "reason": "opening_identity_missing",
+                "competing_host_ids": [],
+                "competing_host_count": 0,
+                "host_authenticated": False,
+            })
+            continue
+        if box is None:
+            unresolved.append({
+                "trace_opening_id": oid,
+                "reason": "opening_bounds_missing",
+                "competing_host_ids": [],
+                "competing_host_count": 0,
+                "host_authenticated": False,
+            })
+            continue
+        if not wall_rows:
+            unresolved.append({
+                "trace_opening_id": oid,
+                "reason": "no_canonical_walls_for_host_bind",
+                "competing_host_ids": [],
+                "competing_host_count": 0,
+                "opening_bounds_pdf_pts": list(box),
+                "host_authenticated": False,
+            })
+            continue
+        hosts = _host_overlap_ids(box, wall_rows, id_key="trace_wall_id")
+        if len(hosts) == 1:
+            unique_binds.append({
+                "trace_opening_id": oid,
+                "trace_wall_id": hosts[0],
+                "opening_bounds_pdf_pts": list(box),
+                "opening_kind": kind,
+                "host_authenticated": False,
+                "frame_authenticated": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            })
+        elif len(hosts) >= 2:
+            unresolved.append({
+                "trace_opening_id": oid,
+                "reason": "ambiguous_host",
+                "competing_host_ids": list(hosts),
+                "competing_host_count": len(hosts),
+                "opening_bounds_pdf_pts": list(box),
+                "host_authenticated": False,
+            })
+        else:
+            unresolved.append({
+                "trace_opening_id": oid,
+                "reason": "no_host_overlap",
+                "competing_host_ids": [],
+                "competing_host_count": 0,
+                "opening_bounds_pdf_pts": list(box),
+                "host_authenticated": False,
+            })
+    unique_binds.sort(key=lambda row: (
+        str(row.get("trace_opening_id") or ""),
+        str(row.get("trace_wall_id") or ""),
+    ))
+    unresolved.sort(key=lambda row: (
+        str(row.get("trace_opening_id") or ""),
+        str(row.get("reason") or ""),
+    ))
+    return {
+        "opening_census": {
+            "total": len(unique_binds) + len(unresolved),
+            "doors": door_n,
+            "windows": window_n,
+            "unique_host_bound": len(unique_binds),
+            "ambiguous": sum(
+                1 for row in unresolved if row.get("reason") == "ambiguous_host"
+            ),
+            "unbound": sum(
+                1 for row in unresolved if row.get("reason") != "ambiguous_host"
+            ),
+        },
+        "unique_host_binds": unique_binds,
+        "unresolved_opening_hosts": unresolved,
+    }
+
+
 def authenticate_raster_vector_registration(
     *,
     dpi: int | None,
@@ -1060,28 +1193,29 @@ def _cursor_compile_cu36_to_cu80(
         _task("CU50", "ABSTAINED", "structural_retention_unvalidated_after_filtering")
     )
 
-    unique_hosts = []
-    ambiguous_hosts = 0
-    for opening in openings:
-        box = _row_aabb(opening, "bounds_pdf_pts")
-        if box is None:
-            continue
-        ident = _unique_or_abstain_bind(box, walls, id_key="trace_wall_id") if walls else None
-        if ident:
-            unique_hosts.append(ident)
-        elif walls and _aabb_overlap_count(box, walls) >= 2:
-            ambiguous_hosts += 1
+    host_census = _max03_opening_host_bind_census(openings, walls)
+    unique_host_geoms = tuple(
+        tuple(float(v) for v in row["opening_bounds_pdf_pts"])
+        for row in host_census["unique_host_binds"]
+        if isinstance(row.get("opening_bounds_pdf_pts"), list)
+        and len(row["opening_bounds_pdf_pts"]) == 4
+    )
+    ambiguous_hosts = int(host_census["opening_census"]["ambiguous"])
+    unique_hosts = host_census["unique_host_binds"]
     out["CU51"] = (
         _task(
             "CU51", "CANDIDATE",
             "door_openings_authenticated_against_unique_structural_hosts",
             n=len(unique_hosts),
+            geoms=unique_host_geoms[:12],
         )
         if unique_hosts and not ambiguous_hosts else
         _task(
             "CU51", "ABSTAINED",
             "door_opening_hosts_ambiguous_or_unauthenticated",
             competing=ambiguous_hosts,
+            n=len(unique_hosts),
+            geoms=unique_host_geoms[:12],
         )
     )
     window_rows = tuple(
@@ -1881,6 +2015,7 @@ def compile_cursor_raster_recognition(
         finish_mark_typed_negatives=finish_mark_typed_negatives,
         plan_sheet_finish_marks=plan_sheet_finish_marks,
         registration=registration,
+        native_vector_openings=native_vector_openings,
     )
     strips = cursor_title_strip_room_name_receipts(
         source_words, negatives=finish_mark_typed_negatives,
@@ -37057,10 +37192,13 @@ def _max02_internal_wall_evidence(
 
 def _max03_opening_host_evidence(
     tasks: Mapping[str, RasterTaskReceipt],
+    *,
+    openings: Sequence[Mapping[str, Any]] = (),
+    walls: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """MAX03 candidate packet: opening census and unique-host binds.
 
-    Ambiguous hosts stay abstained. Never physical host/frame authority.
+    Ambiguous hosts stay abstained and listed. Never physical host/frame authority.
     """
     def _rows(tid: str) -> list[list[float]]:
         rec = tasks.get(tid)
@@ -37078,16 +37216,22 @@ def _max03_opening_host_evidence(
     candidate_ids = tuple(
         tid for tid, status in statuses.items() if status == "CANDIDATE"
     )
-    unique_host_count = int(
+    census = _max03_opening_host_bind_census(openings, walls)
+    unique_binds = census["unique_host_binds"]
+    unresolved = census["unresolved_opening_hosts"]
+    unique_host_count = len(unique_binds) or int(
         getattr(tasks.get("CU51"), "observation_count", 0) or 0
     )
-    ambiguous_hosts = int(
+    ambiguous_hosts = int(census["opening_census"]["ambiguous"]) or int(
         getattr(tasks.get("CU51"), "competing_candidate_count", 0) or 0
     )
     return {
         "lane": "MAX03",
         "statuses": statuses,
         "candidate_task_ids": list(candidate_ids),
+        "opening_census": census["opening_census"],
+        "unique_host_binds": unique_binds,
+        "unresolved_opening_hosts": unresolved,
         "unique_door_host_count": unique_host_count,
         "ambiguous_door_host_count": ambiguous_hosts,
         "window_openings_recovered": statuses.get("CU52") == "CANDIDATE",
@@ -37096,8 +37240,8 @@ def _max03_opening_host_evidence(
         "kind_tokens_retained_separately": statuses.get("CU55") == "CANDIDATE",
         "robe_sliders_independent": statuses.get("CU56") == "CANDIDATE",
         "opening_identities_connected": statuses.get("CU60") == "CANDIDATE",
-        "unresolved_hosts_exposed": (
-            statuses.get("CU51") == "ABSTAINED" or ambiguous_hosts > 0
+        "unresolved_hosts_exposed": bool(unresolved) or ambiguous_hosts > 0 or (
+            statuses.get("CU51") == "ABSTAINED"
         ),
         "kind_authorized": False,
         "host_authenticated": False,
@@ -37124,6 +37268,7 @@ def _max_canonical_handoff(
     finish_mark_typed_negatives: Sequence[Mapping[str, Any]] = (),
     plan_sheet_finish_marks: Sequence[Mapping[str, Any]] = (),
     registration: Any = None,
+    native_vector_openings: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     def _kind_rows(tid: str) -> list[list[float]]:
         rec = tasks.get(tid)
@@ -37166,8 +37311,25 @@ def _max_canonical_handoff(
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
+    handoff_walls: list[Mapping[str, Any]] = []
+    handoff_openings: list[Mapping[str, Any]] = []
+    if isinstance(canonical_model, Mapping):
+        raw_walls = canonical_model.get("walls") or ()
+        handoff_walls = [
+            row for row in raw_walls if isinstance(row, Mapping)
+        ]
+        raw_openings = canonical_model.get("openings") or ()
+        handoff_openings = [
+            row for row in raw_openings if isinstance(row, Mapping)
+        ]
+    if not handoff_openings:
+        handoff_openings = [
+            row for row in native_vector_openings if isinstance(row, Mapping)
+        ]
     max02_internal_wall_evidence = _max02_internal_wall_evidence(tasks)
-    max03_opening_host_evidence = _max03_opening_host_evidence(tasks)
+    max03_opening_host_evidence = _max03_opening_host_evidence(
+        tasks, openings=handoff_openings, walls=handoff_walls,
+    )
     thickness_evidence = {
         "wall_vs_annotation_reason": getattr(tasks.get("CU03"), "reason", ""),
         "double_line_vs_drafting_reason": getattr(tasks.get("CU15"), "reason", ""),

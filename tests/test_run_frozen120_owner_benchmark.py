@@ -567,3 +567,28 @@ def test_project_concurrency_invalid_telemetry_is_unknown(invalid):
 def test_project_concurrency_single_fresh_project_is_not_parallel_evidence():
     receipt = runner._project_concurrency_diagnostics([_worker_interval("a", 100, 0, 10)], 2)
     assert receipt["two_worker_overlap_observed"] is None
+
+
+def test_local_preflight_validates_map_contents_and_reports_partial_coverage(tmp_path, monkeypatch):
+    import shutil
+    maps = tmp_path / "maps"
+    maps.mkdir()
+    originals = Path(__file__).resolve().parents[1] / "docs/engineering/benchmark_identity_maps_20261211"
+    for project in handoff.PROJECTS:
+        shutil.copyfile(originals / f"{project}.identity_map.json", maps / f"{project}.identity_map.json")
+    sizes = dict(zip(handoff.PROJECTS, (2, 1, 1, 6), strict=True))
+    monkeypatch.setattr(handoff, "original_roster", lambda project, root: [None] * sizes[project])
+    receipt = runner._check_local_inputs(tmp_path, maps)
+    assert receipt["source_files_verified"] == 10
+    assert receipt["identity_maps_valid"] == 4
+    assert 0 < receipt["identity_bindings"] <= receipt["denominator_items"] == 120
+    assert len(receipt["identity_map_receipt_sha256"]) == 64
+    target = maps / f"{handoff.PROJECTS[0]}.identity_map.json"
+    original = json.loads(target.read_text(encoding="utf-8"))
+    for change in ({"project_id": "wrong-project"}, {"source_sha256s": ["0" * 64]}, {"schema_version": "invalid"}):
+        target.write_text(json.dumps({**original, **change}), encoding="utf-8")
+        with pytest.raises(ValueError, match="identity-map preflight rejected"):
+            runner._check_local_inputs(tmp_path, maps)
+    target.write_text("not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="identity-map preflight rejected"):
+        runner._check_local_inputs(tmp_path, maps)

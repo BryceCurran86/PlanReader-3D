@@ -2070,6 +2070,14 @@ def test_max02_max03_handoff_packets_never_firm_or_mutate_canonical():
     assert max03["kind_authorized"] is False
     assert max03["measurement_authorized"] is False
     assert max03["commercial_publishable"] is False
+    assert max03["opening_census"]["total"] == 2
+    assert max03["opening_census"]["doors"] == 1
+    assert max03["opening_census"]["windows"] == 1
+    assert max03["unresolved_hosts_exposed"] is True
+    assert all(
+        row.get("host_authenticated") is False
+        for row in max03["unresolved_opening_hosts"]
+    )
     assert "CU32" in max02["statuses"]
     assert "CU51" in max03["statuses"]
     assert receipt["measurement_authorized"] is False
@@ -2093,6 +2101,102 @@ def test_max02_max03_handoff_packets_never_firm_or_mutate_canonical():
     assert sidecar["mutates_canonical_walls_openings_rooms"] is False
     assert sidecar["max02_internal_wall_evidence"]["wall_authority"] is False
     assert sidecar["max03_opening_host_evidence"]["host_authenticated"] is False
+
+
+def test_max03_unique_host_bind_and_ambiguous_host_retained_separately():
+    """Unique binds list host IDs; ambiguous openings stay unresolved, never nearest."""
+    from pb_cursor_raster_source_recognition_runtime import (
+        _max03_opening_host_bind_census,
+    )
+
+    walls = (
+        {
+            "trace_wall_id": "wall-south",
+            "bounds_pdf_pts": (0.0, 0.0, 200.0, 20.0),
+        },
+        {
+            "trace_wall_id": "wall-north",
+            "bounds_pdf_pts": (0.0, 180.0, 200.0, 200.0),
+        },
+        {
+            "trace_wall_id": "wall-overlap-a",
+            "bounds_pdf_pts": (40.0, 90.0, 120.0, 130.0),
+        },
+        {
+            "trace_wall_id": "wall-overlap-b",
+            "bounds_pdf_pts": (50.0, 95.0, 130.0, 140.0),
+        },
+    )
+    openings = (
+        {
+            "trace_opening_id": "door-unique",
+            "kind": "hinged",
+            "bounds_pdf_pts": (80.0, 5.0, 100.0, 15.0),
+        },
+        {
+            "trace_opening_id": "win-unique",
+            "kind": "window",
+            "bounds_pdf_pts": (60.0, 185.0, 90.0, 195.0),
+        },
+        {
+            "trace_opening_id": "door-ambiguous",
+            "kind": "hinged",
+            "bounds_pdf_pts": (70.0, 100.0, 90.0, 120.0),
+        },
+        {
+            "trace_opening_id": "door-unbound",
+            "kind": "hinged",
+            "bounds_pdf_pts": (300.0, 300.0, 320.0, 320.0),
+        },
+    )
+    census = _max03_opening_host_bind_census(openings, walls)
+    assert census["opening_census"]["unique_host_bound"] == 2
+    assert census["opening_census"]["ambiguous"] == 1
+    assert census["opening_census"]["unbound"] == 1
+    binds = {
+        row["trace_opening_id"]: row["trace_wall_id"]
+        for row in census["unique_host_binds"]
+    }
+    assert binds == {"door-unique": "wall-south", "win-unique": "wall-north"}
+    assert all(row["host_authenticated"] is False for row in census["unique_host_binds"])
+    unresolved = {
+        row["trace_opening_id"]: row["reason"]
+        for row in census["unresolved_opening_hosts"]
+    }
+    assert unresolved["door-ambiguous"] == "ambiguous_host"
+    assert unresolved["door-unbound"] == "no_host_overlap"
+    amb = next(
+        row for row in census["unresolved_opening_hosts"]
+        if row["trace_opening_id"] == "door-ambiguous"
+    )
+    assert set(amb["competing_host_ids"]) == {"wall-overlap-a", "wall-overlap-b"}
+
+    receipt = compile_cursor_raster_recognition(
+        (),
+        source_sha256="d" * 64,
+        page_index=0,
+        native_vector_segments=(
+            (0.0, 10.0, 200.0, 10.0),
+            (0.0, 190.0, 200.0, 190.0),
+        ),
+        native_vector_openings=openings,
+        canonical_model={
+            "source_sha256": "d" * 64,
+            "page_index": 0,
+            "walls": list(walls),
+            "openings": list(openings),
+            "rooms": [],
+        },
+    )
+    max03 = receipt["max_canonical_handoff"]["max03_opening_host_evidence"]
+    assert max03["unique_door_host_count"] == 2
+    assert max03["ambiguous_door_host_count"] == 1
+    assert max03["host_authenticated"] is False
+    assert max03["commercial_publishable"] is False
+    assert max03["unresolved_hosts_exposed"] is True
+    assert {row["trace_opening_id"] for row in max03["unique_host_binds"]} == {
+        "door-unique", "win-unique",
+    }
 
 
 def test_raw_fitz_word_tuples_recover_plan_finish_marks_not_legend_only():
