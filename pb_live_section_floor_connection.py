@@ -161,6 +161,26 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
             page_id=floor.page_id, viewport_id=trace.viewport_id,
             physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts,
             material_producer=producer, family="floor")
+        if not ownership.get("sections"):
+            # Reuse the native bounded physical-plan producer only when its
+            # exact finish viewport is absent from the ordinary source path.
+            from pb_section_material_session import resolve_section_floor_viewport
+            bounds, connected = resolve_section_floor_viewport(
+                source, revision_id=floor.revision_id, page_id=floor.page_id,
+                viewport_id=trace.viewport_id)
+            if connected and bounds is not None:
+                from shapely.geometry import box
+                if box(*bounds).covers(shape):
+                    producer = material_session.producer_for(
+                        source, floor.revision_id, floor.snapshot_id,
+                        floor_page_id=floor.page_id)
+                    ownership = discover_native_section_ownership(
+                        source=source, revision_id=floor.revision_id,
+                        snapshot_id=floor.snapshot_id, page_id=floor.page_id,
+                        viewport_id=trace.viewport_id,
+                        physical_room_id=rooms[0].physical_room_id,
+                        parent_ring=floor.polygon_pdf_pts,
+                        material_producer=producer, family="floor")
     return seal_authenticated_section_finishes(
         source=source,parent=parent,parent_trace=trace,
         parent_ring=floor.polygon_pdf_pts,ownership=ownership,

@@ -56,3 +56,37 @@ def test_missing_or_conflicting_metric_owner_rejected(metric_viewport):
     floor, trace = fixture()
     with pytest.raises(SourceClosedRunConflictError, match="metric scope mismatch"):
         _require_section_trace_scope(trace, floor, metric_viewport)
+
+
+def test_source_owned_floor_finish_viewport_fallback_is_exact(monkeypatch):
+    import pb_cross_view_floor_finish_authority as authority
+    import pb_viewport_segmentation as segmentation
+    from pb_section_material_session import resolve_section_floor_viewport
+
+    source = SimpleNamespace(published_snapshot_for_revision=lambda revision:
+        SimpleNamespace(coverage=SimpleNamespace(decoded_pages=("1",))))
+    monkeypatch.setattr(authority, "_floor_finish_viewports", lambda *a, **k: {})
+    view = SimpleNamespace(view_id="v", page_number=1, view_type="floor_finish_plan",
+        status="resolved", bounding_box=(0, 0, 10, 10),
+        provenance={"source_owned_plan_view_proven": True})
+    found = [view]
+    def segment(actual, **kwargs):
+        assert actual is source
+        assert kwargs == dict(revision_id="r", page_id="1", physical_plan_view_shadow=True)
+        return tuple(found)
+    monkeypatch.setattr(segmentation, "segment_source_page_viewports", segment)
+    monkeypatch.setattr(segmentation, "is_segment_page_viewports_product", lambda v: v in found)
+    monkeypatch.setattr(segmentation, "validate_non_overlapping_viewports", lambda vs: True)
+    def resolve(page="1", viewport="v"):
+        return resolve_section_floor_viewport(source, revision_id="r", page_id=page, viewport_id=viewport)
+    assert resolve() == ((0., 0., 10., 10.), True)
+    assert resolve("2") == (None, False)
+    assert resolve(viewport="other") == (None, False)
+    found.append(view)
+    assert resolve() == (None, False)
+    found[:] = [SimpleNamespace(**{**vars(view), "view_type": "floor_plan"})]
+    assert resolve() == (None, False)
+    found[:] = [SimpleNamespace(**{**vars(view), "provenance": {}})]
+    assert resolve() == (None, False)
+    monkeypatch.setattr(authority, "_floor_finish_viewports", lambda *a, **k: {("1", "v"): (1, 1, 5, 5)})
+    assert resolve() == ((1, 1, 5, 5), False)

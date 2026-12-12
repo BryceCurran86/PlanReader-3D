@@ -136,7 +136,7 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         _source_bytes, _definition_is_ceiling_finish,
     )
     from pb_cross_view_floor_finish_authority import (
-        _definition_is_floor_finish, _floor_finish_viewports,
+        _definition_is_floor_finish,
     )
     import fitz
 
@@ -164,13 +164,15 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             or not page_id.isdecimal() or page_id.startswith("0")
             or int(page_id) not in {int(p) for p in published.coverage.decoded_pages}):
         raise ValueError("invalid source page")
-    connected_rcp = False
+    connected_rcp = connected_floor = False
     if role == "ceiling":
         from pb_section_material_session import resolve_section_rcp_viewport
         viewport_bbox, connected_rcp = resolve_section_rcp_viewport(
             source, revision_id=revision, page_id=page_id, viewport_id=viewport)
     else:
-        viewport_bbox = _floor_finish_viewports(source, revision_id=revision).get((page_id, viewport))
+        from pb_section_material_session import resolve_section_floor_viewport
+        viewport_bbox, connected_floor = resolve_section_floor_viewport(
+            source, revision_id=revision, page_id=page_id, viewport_id=viewport)
     shape = Polygon(parent_ring, holes=interior_holes)
     if viewport_bbox is None or not shape.is_valid or not box(*viewport_bbox).covers(shape):
         raise ValueError("parent outside authenticated finish viewport")
@@ -202,12 +204,17 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         if connected_rcp:
             producer = SourceMaterialSemanticProducer.for_source_connected_original_rcp_plan_shadow(
                 source, page_ids=(page_id,))
+        elif connected_floor:
+            producer = SourceMaterialSemanticProducer.for_physical_plan_view_shadow(
+                source, page_ids=(page_id,))
         else:
             producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
     elif type(producer) is not SourceMaterialSemanticProducer or producer._source is not source:
         raise ValueError("original material producer required")
     if connected_rcp and page_id not in producer._source_connected_rcp_plan_page_ids:
         raise ValueError("original connected RCP material scope required")
+    if connected_floor and page_id not in producer._physical_plan_page_ids:
+        raise ValueError("original bounded floor material scope required")
     authority = producer.publish(revision)
     results = producer.published_occurrence_results()
     candidates = []
@@ -216,6 +223,10 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
                   if o.page_id == page_id and o.viewport_id == viewport]
         if scoped and (result.status is not Status.CORROBORATED or not result.scope_complete):
             raise ValueError("section material scope incomplete")
+        if scoped and connected_floor and (
+                not result.source_viewport_ownership_id
+                or result.unresolved_source_text_observation_ids):
+            raise ValueError("bounded floor material ownership incomplete")
         candidates.extend(scoped)
     role_gate = _definition_is_ceiling_finish if role == "ceiling" else _definition_is_floor_finish
     role_candidates = []

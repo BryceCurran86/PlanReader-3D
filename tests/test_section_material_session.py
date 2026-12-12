@@ -128,6 +128,12 @@ def test_rcp_material_producer_cache_is_page_and_mode_scoped(monkeypatch):
             result.page_ids = page_ids
             return result
 
+        @classmethod
+        def for_physical_plan_view_shadow(cls, source, *, page_ids):
+            result = cls()
+            result.floor_pages = page_ids
+            return result
+
         def publish(self, revision):
             pass
 
@@ -141,6 +147,13 @@ def test_rcp_material_producer_cache_is_page_and_mode_scoped(monkeypatch):
         second = session.producer_for(source, "r", "snapshot:r", rcp_page_id="2")
         assert second is not first and second.page_ids == ("2",)
         assert session.producer_for(source, "r", "snapshot:r") is not second
+        floor = session.producer_for(source, "r", "snapshot:r", floor_page_id="2")
+        assert floor.floor_pages == ("2",) and floor is not second
+        assert session.producer_for(source, "r", "snapshot:r", floor_page_id="2") is floor
+        with pytest.raises(ValueError, match="one original section plane"):
+            session.producer_for(source, "r", "snapshot:r", floor_page_id="2", rcp_page_id="2")
+        with pytest.raises(ValueError, match="floor section page scope mismatch"):
+            session.producer_for(source, "r", "snapshot:r", floor_page_id="3")
         for invalid in ("0", "01", "3", 1):
             with pytest.raises(ValueError, match="RCP section page scope mismatch"):
                 session.producer_for(source, "r", "snapshot:r", rcp_page_id=invalid)
