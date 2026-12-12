@@ -162,7 +162,6 @@ def chain_scale(words, directions) -> Optional[int]:
 def wall_mask(page, words, wall_mm: float, pt_per_mm: float):
     """Pixels of drawn walls at ``_DPI``: text blanked, hollow walls closed, ink thinner than a wall removed."""
     import numpy as np
-    from scipy import ndimage
 
     import fitz
 
@@ -174,9 +173,32 @@ def wall_mask(page, words, wall_mm: float, pt_per_mm: float):
         gray[max(0, y0 - 1):y1 + 2, max(0, x0 - 1):x1 + 2] = 255
     wall_px = wall_mm * pt_per_mm * k
     ink = gray < 200
-    closed = ndimage.binary_closing(ink, structure=np.ones((max(3, int(round(wall_px * 1.3))),) * 2))
+    close = max(3, int(round(wall_px * 1.3)))
+    closed = _square(_square(ink, close, "any"), close, "all")
     size = max(3, int(round(wall_px * 0.6)))
-    return ndimage.binary_opening(closed, structure=np.ones((size, size))), k
+    return _square(_square(closed, size, "all"), size, "any"), k
+
+
+def _window(a, n: int, axis: int, mode: str):
+    """Any ("any") or every ("all") pixel of an ``n``-long run along ``axis``; outside the image counts as no ink.
+
+    Dilation windows start ``(n - 1) // 2`` before the pixel and erosion windows ``n // 2`` before it, which is
+    ``scipy.ndimage``'s binary closing and opening with an ``n`` x ``n`` square, pixel for pixel.
+    """
+    import numpy as np
+
+    a = np.moveaxis(a, axis, 0)
+    length = a.shape[0]
+    sums = np.zeros((length + 1,) + a.shape[1:], dtype=np.int64)
+    np.cumsum(a, axis=0, out=sums[1:])
+    start = np.arange(length) - ((n - 1) // 2 if mode == "any" else n // 2)
+    inked = sums[np.clip(start + n, 0, length)] - sums[np.clip(start, 0, length)]
+    return np.moveaxis(inked > 0 if mode == "any" else inked == n, 0, axis)
+
+
+def _square(a, n: int, mode: str):
+    """Dilate ("any") or erode ("all") a mask with an ``n`` x ``n`` square, one axis at a time."""
+    return _window(_window(a, n, 0, mode), n, 1, mode)
 
 
 def _side(mask, k, rect: Rect, side: str, depth_pt: float):

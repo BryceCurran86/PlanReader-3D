@@ -203,3 +203,21 @@ def test_a_room_that_goes_on_through_an_unlabelled_gap_is_not_this_rectangle():
     assert facts(sheet(bottom_gap=gap))[0][:2] == (C.STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls")
     assert facts(sheet(bottom_gap=gap, label_on_open="870"))[0][0] == C.STATUS_RESOLVED      # a labelled doorway
     assert facts(sheet(bottom_gap=(T + 1700, T + 1900)))[0][0] == C.STATUS_RESOLVED          # 200 mm: a joint, not a gap
+
+
+def test_wall_mask_morphology_is_scipy_square_closing_and_opening():
+    import numpy as np
+
+    from pb_source_chain_bounded_room_shadow import _square
+
+    a = np.zeros((9, 9), dtype=bool)
+    a[4, 4] = True
+    assert _square(a, 3, "any").sum() == 9 and _square(_square(a, 3, "any"), 3, "all").sum() == 1
+    ndimage = pytest.importorskip("scipy.ndimage")
+    rng = np.random.default_rng(7)
+    for n in range(3, 14):
+        for share in (0.1, 0.5, 0.9):
+            m = rng.random((41, 37)) < share
+            square = np.ones((n, n), dtype=bool)
+            assert (_square(_square(m, n, "any"), n, "all") == ndimage.binary_closing(m, square)).all()
+            assert (_square(_square(m, n, "all"), n, "any") == ndimage.binary_opening(m, square)).all()
