@@ -1430,6 +1430,10 @@ def source_native_trace_preview(
             "exterior_physical_wall_authenticated": False,
             "quantity_authorized": False,
             "commercial_publishable": False,
+            # Cursor FX01/FX02: before chord/review additives so those keys stay last.
+            **({
+                "cursor_fixture_restore_evidence": fixture_restore_evidence,
+            } if fixture_restore_evidence is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",
@@ -1460,8 +1464,5 @@ def source_native_trace_preview(
             summary["user_assisted_review"] = review_block
         if dimension_reference_block is not None:
             summary["dimension_reference_stage"] = dimension_reference_block
-        if fixture_restore_evidence is not None:
-            # Additive Cursor FX01/FX02 receipt; default authority flags stay false.
-            summary["cursor_fixture_restore_evidence"] = fixture_restore_evidence
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))
         return summary, png
