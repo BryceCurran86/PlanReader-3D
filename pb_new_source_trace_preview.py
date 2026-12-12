@@ -885,31 +885,26 @@ def source_native_trace_preview(
                 )
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
-        dimension_floor_plan = False
+        dimension_page_role = None
         if dimension_reference_stage is True:
-            # Positive source classification, not the topology fallback (which
-            # deliberately retains unknown pages). Mixed sheets need a scoped
-            # dimension reader before their companion views can be excluded.
-            from pb_source_floor_plan_page_scope import FLOOR_PLAN, classify_source_floor_plan_pages
+            from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
+            from pb_dimension_referenced_room_stage import SCOPE_STRUCTURAL, dimension_page_scope
             try:
                 scope = classify_source_floor_plan_pages(
                     document, (page_index,), allow_corroborated_ocr_titles=True,
                 )
-                dimension_floor_plan = any(
-                    d.page_index == page_index and d.classification == FLOOR_PLAN
-                    and not d.is_mixed_sheet for d in scope.decisions
-                )
+                dimension_page_role = next((d for d in scope.decisions
+                                            if d.page_index == page_index), None)
             except Exception:
-                dimension_floor_plan = False
-        if dimension_floor_plan:
-            # Additive floor-plan-only stage: reads the page's figured dimensions and checks the rings and strips
-            # above against them. Nothing it returns is read back by the tracer, the preview or the summary's
-            # other keys, so the rings, closures, strips and PNG cannot depend on it.
+                dimension_page_role = None
+        if dimension_page_role is not None and dimension_page_scope(dimension_page_role) == SCOPE_STRUCTURAL:
+            # The stage isolates horizontal viewports and registers companion evidence.
+            # Diagnostic evidence never changes the canonical trace or quantity authority.
             from pb_dimension_referenced_room_stage import ANIMATION_FRAMES, draw_stage_frame, stage_for_page
             try:
                 staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
                                         rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
-                                        words=page.get_text("words"), source_sha256=sha, floor_plan_page=True)
+                                        words=page.get_text("words"), source_sha256=sha, page_role=dimension_page_role)
                 dimension_reference_block = staged.to_dict()
                 if progress_callback is not None:
                     for stage_name, fraction in ANIMATION_FRAMES:
