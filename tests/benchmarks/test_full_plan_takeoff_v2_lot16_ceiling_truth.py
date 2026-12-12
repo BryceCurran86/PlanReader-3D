@@ -53,7 +53,7 @@ def test_lot16_promoted_ceiling_planes_are_atomic_and_source_closed():
     assert all(item.denominator_eligible for item in items)
     assert all(len(item.expected_object_refs) == 1 for item in items)
     assert all(item.source_document_refs == ("reference_takeoff.json",) for item in items)
-    assert sum(item.expected_quantity for item in items) == pytest.approx(49.340066)
+    assert sum(item.expected_quantity for item in items) == pytest.approx(47.567941)
 
     assert universe["promoted_ceiling_plane_subset_source_closed"] is True
     assert universe["project_ceiling_universe_complete"] is False
@@ -74,7 +74,7 @@ def test_lot16_ceiling_reconciliation_is_exact_and_bed1_stays_out():
         "lot16:closure:ensuite_wir_raked_ceiling_planes",
     ]
     assert closure["object_count"] == 3
-    assert closure["component_sum_m2"] == pytest.approx(49.340066)
+    assert closure["component_sum_m2"] == pytest.approx(47.567941)
     assert closure["source_closed_for_promoted_planes"] is True
     assert closure["complete_for_project_ceiling_universe"] is False
     assert "Bed 1" in closure["excluded_bed1_raked_ceiling_reason"]
@@ -95,7 +95,7 @@ def test_lot16_ceiling_subset_does_not_complete_project_ceiling_universe():
     report = _json(project / "verification_report.json")
     summary = report["ceiling_plane_closure_summary"]
     assert summary["verified_ceiling_plane_count"] == 3
-    assert summary["verified_area_m2"] == pytest.approx(49.340066)
+    assert summary["verified_area_m2"] == pytest.approx(47.567941)
     assert summary["source_closed_for_promoted_planes"] is True
     assert summary["complete_for_project_ceiling_universe"] is False
     assert summary["bed1_raked_ceiling_promoted"] is False

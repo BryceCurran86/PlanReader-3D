@@ -679,6 +679,7 @@ def trace_canonical_source_page(
         raise CanonicalSourceTraceRouteError("canonical_trace_expected_source_mismatch")
 
     preview_kwargs = {
+        "dimension_reference_stage": True,
         "viewport_pdf_pts": viewport_pdf_pts,
         "progress_callback": progress_callback,
         "source_owned_doorway_chord_shadow": source_owned_doorway_chord_shadow,

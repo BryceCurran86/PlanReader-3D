@@ -20,6 +20,7 @@ RUN_ENV = "PLANREADER_3LAUREL_LAYERED_SEALED_RUN"
 _, load_suite_manifests, identity_map_from_dict, reconcile_sealed_run_v2, _ = _load_unchanged_frozen_modules()
 board = importlib.import_module("_gpt3_four_project_frozen_v2.development_scoreboard")
 
+# Bound since 12 December 2026: the benchmark now records each callout box (proposed amendment, owner review).
 TWO_ALIKE = {"3laurel-600x1210-asw-obs-01-area", "3laurel-600x1210-asw-obs-02-area"}
 CEILINGS = {f"3laurel-ceiling-{n}-area" for n in (
     "gf-living", "main-living", "gf-porch", "main-porch", "gf-alfresco", "main-alfresco")}
@@ -73,9 +74,9 @@ def test_every_item_is_either_bound_once_or_listed():
     truth = {i.item_id for i in _manifest().verified_items if i.denominator_eligible}
     bound, unbound = _bound(_json("identity_map.json")), {u["benchmark_item_id"] for u in _json("unbound_items.json")}
     assert len(truth) == 63 and set(bound) | unbound == truth and not set(bound) & unbound
-    assert unbound == TWO_ALIKE | CEILINGS
+    assert unbound == CEILINGS and TWO_ALIKE <= set(bound)
     keys = [(b["production_family"], *b["production_object_identity_refs"]) for b in _json("identity_map.json")["bindings"]]
-    assert len(keys) == len(set(keys)) == 55
+    assert len(keys) == len(set(keys)) == 57
 
 
 def test_evidence_holds_places_only():
@@ -87,7 +88,7 @@ def test_evidence_holds_places_only():
     recorded = sorted(o["attributes"]["source_bbox_pdf_pt"] for group in universe.values() if isinstance(group, list)
                       for o in group if isinstance(o, dict) and "source_bbox_pdf_pt" in o.get("attributes", {}))
     used = sorted(i["place"]["boxes"][0] for i in evidence["items"] if i["place"]["from"] == "benchmark_object_universe")
-    assert used == recorded and len(used) == 33
+    assert used == recorded and len(used) == 35
 
 
 @pytest.mark.parametrize("change", ["twin", "moved", "removed"])
@@ -141,7 +142,7 @@ def test_unchanged_reconciler_uses_ids_not_values():
     rows = [_row(b["production_family"], b["production_object_identity_refs"][0], 999.0) for b in mapped["bindings"]]
     produced = reconcile_sealed_run_v2(_manifest(), _run([*rows, _row("opening_area", "unlisted", 1.0)]), identity_map_from_dict(mapped))
     result = board.evaluate_development_project_v2(_manifest(), produced, execution_present=True)
-    assert (result.matched_within_tolerance, result.matched_outside_tolerance, result.missed) == (0, 55, 8)
+    assert (result.matched_within_tolerance, result.matched_outside_tolerance, result.missed) == (0, 57, 6)
     assert result.unsupported_extra == 1
 
 
@@ -157,13 +158,14 @@ def test_new_sealed_run_reconciles():
     produced = reconcile_sealed_run_v2(manifest, sealed, identity)
     result = board.evaluate_development_project_v2(manifest, produced, execution_present=True)
     assert result.truth_denominator == 63
-    assert result.matched_within_tolerance == 53
-    assert result.matched_outside_tolerance == len(WINDOW_DEDUCTED) == 2
-    assert result.missed == len(TWO_ALIKE | CEILINGS) == 8
+    # Owner ruling 12 December 2026 (B125): the truth deducts the window too, so both rear walls now match.
+    assert result.matched_within_tolerance == 57
+    assert result.matched_outside_tolerance == 0
+    assert result.missed == len(CEILINGS) == 6
     assert result.lineage_conflicts == 0
-    assert result.unsupported_extra == len(sealed["quantities"]) - 55
+    assert result.unsupported_extra == len(sealed["quantities"]) - 57
     truth = {item.expected_object_refs: item for item in manifest.verified_items}
     outside = {truth[p.object_refs].item_id for p in produced if p.object_refs in truth
                and abs(p.value - truth[p.object_refs].expected_quantity) > 0.05 * truth[p.object_refs].expected_quantity}
-    assert outside == WINDOW_DEDUCTED
+    assert outside == set() and WINDOW_DEDUCTED <= {truth[p.object_refs].item_id for p in produced if p.object_refs in truth}
     assert manifest.status == "INCOMPLETE"                # no official score is published
