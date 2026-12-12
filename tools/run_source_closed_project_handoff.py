@@ -1111,6 +1111,72 @@ def _add_chain_room_ceilings(
     return runs, merged, rows, ceilings, floors or None
 
 
+def _issued_opening_boxes(claim, family_runs) -> dict[int, list[tuple[float, float, float, float]]]:
+    """{page number: [box pt]} of the canonical openings the run issues an opening area for."""
+    import re as _re
+
+    issued = {str(eid) for name, run in family_runs if name == "opening_area" for q in run.quantities
+              for field in ("input_entity_ids", "object_identity_refs", "trace_canonical_entity_ids", "evidence_ids")
+              for eid in tuple(getattr(q, field, ()) or ())}
+    boxes: dict[int, list[tuple[float, float, float, float]]] = {}
+    for opening in tuple(getattr(claim, "canonical_openings", ()) or ()):
+        ids = {getattr(opening, "canonical_opening_id", None), getattr(opening, "physical_opening_id", None)}
+        page = _re.search(r"\d+", str(getattr(opening, "page_id", "") or ""))
+        if not (ids & issued) or page is None:
+            continue
+        for geometry in tuple(getattr(opening, "source_geometries", ()) or ()):
+            values = [float(v) for v in geometry]
+            if len(values) >= 4 and len(values) % 2 == 0:
+                xs, ys = values[0::2], values[1::2]
+                boxes.setdefault(int(page.group()), []).append((min(xs), min(ys), max(xs), max(ys)))
+    return boxes
+
+
+def _add_drawn_openings(
+    summary: dict[str, Any], *, claim, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, customer_rows,
+):
+    """Opt-in (``--layered-building-ceiling-totals``; owner approval of 12 December 2026): opening area rows for
+    openings drawn as plan symbols at a printed size that no issued opening covers (see pb_drawn_opening_publication).
+    Every issued opening and row is kept as it is. Returns ``(family_runs, combined, rows)`` or None."""
+    from pb_drawn_opening_publication import publish_drawn_openings
+
+    report: dict[str, Any] = {"added": False}
+    summary["drawn_openings"] = report
+    try:
+        existing = _issued_opening_boxes(claim, family_runs)
+        report["issued_openings_located"] = sum(len(v) for v in existing.values())
+        report["issued_opening_boxes"] = {str(k): [[round(x, 1) for x in b] for b in v] for k, v in existing.items()}
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_drawn_openings(payload, project_id=project_id, workspace_id=workspace_id,
+                                        existing_boxes=existing)
+        _write_json(output_dir / "drawn_openings_not_published.json", list(result.not_published))
+        if result.status != "published":
+            report["reason"] = result.reason
+            return None
+        by_name = dict(family_runs or ())
+        for name, run in result.family_runs:
+            by_name[name] = (combine_source_closed_runs((by_name[name], run), project_id=project_id)
+                             if by_name.get(name) is not None and by_name[name].quantities else run)
+        runs = list(by_name.items())
+        merged = combine_source_closed_runs(tuple(run for _name, run in runs), project_id=project_id)
+        rows = (*tuple(customer_rows or ()), *result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("drawn opening rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"drawn_openings_failed:{type(exc).__name__}"
+        report["detail"] = str(exc)[:300]
+        return None
+    report.update(added=True, reason=result.reason, rows=len(result.customer_rows),
+                  not_published=len(result.not_published))
+    summary["family_counts"] = {**summary.get("family_counts", {}), **{name: len(run.quantities) for name, run in runs}}
+    return runs, merged, rows
+
+
 def _adopt_chain_room_publication(
     summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
     source_sha256: str, family_runs, combined, customer_rows,
@@ -1236,7 +1302,7 @@ def _generate_project_handoff_locked(
     opening_reconciliation: str = "off",
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
-    layered_building_ceiling_totals: bool = False,
+    layered_building_ceiling_totals: bool = True,
     chain_room_areas: bool = True,
     source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
@@ -2644,6 +2710,13 @@ def _generate_project_handoff_locked(
                 (family_runs, combined, verified_partial_customer_rows, verified_ceiling_customer_rows,
                  chain_floor_rows) = added
                 verified_floor_finish_customer_rows = chain_floor_rows or verified_floor_finish_customer_rows
+    if layered_building_ceiling_totals and clean_family_group in {"all", "core"} and combined is not None:
+        added = _add_drawn_openings(
+            summary, claim=claim, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
+            workspace_id=workspace_id, source_sha256=source_sha256, family_runs=family_runs,
+            customer_rows=verified_partial_customer_rows)
+        if added is not None:
+            family_runs, combined, verified_partial_customer_rows = added
     if (chain_room_areas and clean_family_group == "all" and not floor_finish_family_abstained
             and not summary.get("registered_source_family_failures") and combined is not None):
         added = _adopt_chain_room_publication(
@@ -2947,7 +3020,7 @@ def generate_project_handoff(
     opening_reconciliation: str = "off",
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
-    layered_building_ceiling_totals: bool = False,
+    layered_building_ceiling_totals: bool = True,
     chain_room_areas: bool = True,
     source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
@@ -3026,7 +3099,7 @@ def generate_project_handoff(
                    if opening_reconciliation != "off" else {}),
                 **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
                 **({} if layered_plan_publication else {"layered_plan_publication": False}),
-                **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
+                layered_building_ceiling_totals=layered_building_ceiling_totals,
                 chain_room_areas=chain_room_areas,
                 **({"source_grid_local_lattice_shadow": True} if source_grid_local_lattice_shadow else {}),
             )
@@ -3103,11 +3176,14 @@ def _parser() -> argparse.ArgumentParser:
         help="Default off. Shadow only: judge each floor-tile lattice by its own overlapping lines when deciding which "
              "drafting-grid lines may join cells of a split room name.")
     parser.add_argument(
-        "--layered-building-ceiling-totals", action="store_true",
-        help="Default off. In that customer list, the flat ceilings of the rooms of one closed building outline become one "
-             "row for that building (a room named GARAGE keeps its own row). Every room keeps its own row when any room "
-             "is not inside exactly one building outline. Every ceiling row then also carries the owner's 40 mm "
-             "allowance past each wall face (perimeter x 40 mm), with the measured area beside it.")
+        "--layered-building-ceiling-totals", action=argparse.BooleanOptionalAction, default=True,
+        help="Default on (owner approved 13 Dec 2026, after GPT MAX verification; --no-layered-building-ceiling-totals "
+             "turns it off). In that customer list, the flat ceilings of the rooms of one closed building outline become "
+             "one row for that building (a room named GARAGE keeps its own row); every room keeps its own row when any "
+             "room is not inside exactly one building outline. Every ceiling row carries the owner's 10 mm allowance past "
+             "each wall face (perimeter x 10 mm), with the measured area beside it. Rooms sized by printed dimension "
+             "chains get ceiling and floor rows, and openings drawn as plan symbols at a printed size that no issued "
+             "opening covers get opening area rows.")
     parser.add_argument(
         "--chain-room-areas", action=argparse.BooleanOptionalAction, default=True,
         help="Default on (owner approved 12 Dec 2026; --no-chain-room-areas turns it off). Rooms the run has not published, measured on the floor finish sheet's outside dimension "
@@ -3151,7 +3227,7 @@ def main() -> int:
                if args.opening_reconciliation != "off" else {}),
             **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
             **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
-            **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
+            layered_building_ceiling_totals=args.layered_building_ceiling_totals,
             chain_room_areas=args.chain_room_areas,
             **({"source_grid_local_lattice_shadow": True} if args.source_grid_local_lattice_shadow else {}),
         )

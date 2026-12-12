@@ -293,3 +293,16 @@ def test_the_porch_ceiling_moves_with_the_drawing_and_replays_with_the_same_id(m
     here, moved = porch_sheet(), porch_sheet(shift=(160, 130))
     assert rows(here) == rows(moved) == [("Porch", 3.0)]
     assert ids(here) == ids(here)
+
+
+def test_the_handoff_switch_is_on_by_default_and_the_no_form_turns_it_off():
+    """Owner, 13 December 2026: default on once GPT MAX has verified; ``--no-layered-building-ceiling-totals`` is off."""
+    import inspect
+
+    from tools import run_source_closed_project_handoff as handoff
+
+    base = ["--pdf", "x.pdf", "--project-id", "p", "--output-dir", "out"]
+    assert handoff._parser().parse_args(base).layered_building_ceiling_totals is True
+    assert handoff._parser().parse_args(base + ["--no-layered-building-ceiling-totals"]).layered_building_ceiling_totals is False
+    for fn in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked):
+        assert inspect.signature(fn).parameters["layered_building_ceiling_totals"].default is True
