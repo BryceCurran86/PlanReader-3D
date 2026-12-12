@@ -373,6 +373,31 @@ def _unique_authenticated_containing_floor_plan_viewport(
     return view.view_id, (x0, y0, x1, y1)
 
 
+def _retain_reference_room_areas(same_view, cross_view):
+    """A supplemental recovery cannot consume an existing cross-view owner."""
+    if same_view is None or cross_view is None or not cross_view.records:
+        return same_view
+    from dataclasses import replace
+    owners={(r.source_dimension_page_id,d) for r in cross_view.records
+            for d in (r.horizontal_dimension_id,r.vertical_dimension_id)}
+    faces={r.source_room_face_record_id for r in cross_view.records}
+    excluded={r.physical_room_id for r in same_view.records
+              if r.area_evidence.metadata.get("reference_dimension_recovery") is True
+              and (r.source_room_face_record_id in faces or any((r.source_dimension_page_id,d) in owners
+                     for d in (r.horizontal_dimension_id,r.vertical_dimension_id)))}
+    if not excluded:
+        return same_view
+    kept=tuple(r for r in same_view.records if r.physical_room_id not in excluded)
+    failures=dict(same_view.unresolved_first_failure_codes)
+    failures.update({r:"reference_recovery_existing_cross_view_owner" for r in excluded})
+    from pb_same_view_room_area_authority import SAME_VIEW_ROOM_AREA_PARTIAL, SAME_VIEW_ROOM_AREA_UNAVAILABLE
+    return replace(same_view,records=kept,
+        status=EvidenceResolutionStatus.CANDIDATE if kept else EvidenceResolutionStatus.ABSTAINED,
+        reason_codes=(SAME_VIEW_ROOM_AREA_PARTIAL if kept else SAME_VIEW_ROOM_AREA_UNAVAILABLE,),
+        unresolved_physical_room_ids=tuple(sorted(set(same_view.unresolved_physical_room_ids)|excluded)),
+        unresolved_first_failure_codes=tuple(sorted(failures.items())))
+
+
 def _merge_documented_room_area_evidence(
     *,
     same_view_by_record: dict[str, object],
@@ -825,6 +850,8 @@ def _collect_live_physical_net_wall_claim(
                     cross_view_area.evidence_by_source_room_face_record_id
                 )
 
+        same_view_area = _retain_reference_room_areas(same_view_area, cross_view_area)
+        same_view_by_record = dict(same_view_area.evidence_by_source_room_face_record_id)
         evidence_by_record = _merge_documented_room_area_evidence(
             same_view_by_record=same_view_by_record,
             cross_view_by_record=cross_view_by_record,
@@ -1213,6 +1240,7 @@ def _collect_live_physical_net_wall_claim(
                         canonical_source_traces=canonical_source_traces,
                         finished_face_polygons_by_source_record_id=finished_polygons,
                     )
+                    recovered = _retain_reference_room_areas(recovered, cross_view_area)
                     same_view_by_record.update(
                         dict(recovered.evidence_by_source_room_face_record_id)
                     )
