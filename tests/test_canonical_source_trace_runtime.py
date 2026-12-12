@@ -47,6 +47,15 @@ def test_canonical_runtime_exposes_stable_candidate_only_model(tmp_path):
     assert first.model["quantity_authorized"] is False
     assert first.model["commercial_publishable"] is False
     assert first.model["diagnostic_only"] is True
+    assert first.model["native_page_frame"] == {
+        "rotation": 0,
+        "native_width": 500.0,
+        "native_height": 400.0,
+        "display_width": 500.0,
+        "display_height": 400.0,
+        "coordinate_space": "native_page_user_space",
+        "schema_version": "1.0.0",
+    }
     assert [row["trace_wall_id"] for row in first.model["walls"]] == [
         row["trace_wall_id"] for row in second.model["walls"]
     ]
@@ -84,6 +93,52 @@ def test_canonical_runtime_exposes_stable_candidate_only_model(tmp_path):
                 False,
             ): first,
         })
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("native_width", float("nan"), "frame_invalid"),
+        ("rotation", 180, "frame_invalid"),
+        ("native_width", 400.0, "frame_inconsistent"),
+    ],
+)
+def test_canonical_runtime_rejects_invalid_native_page_frame(
+    tmp_path, field, value, reason,
+):
+    path = _plan(tmp_path / "frame.pdf")
+    trace = trace_canonical_source_page(path, 0, include_preview_png=False)
+    model = deepcopy(trace.model)
+    model["native_page_frame"][field] = value
+    from pb_canonical_source_trace_runtime import validate_canonical_source_trace_model
+
+    with pytest.raises(CanonicalSourceTraceRouteError, match=reason):
+        validate_canonical_source_trace_model(
+            model, source_sha256=trace.source_sha256, page_index=0,
+        )
+
+
+def test_canonical_runtime_requires_and_identity_binds_native_page_frame(tmp_path):
+    from pb_canonical_source_trace_runtime import validate_canonical_source_trace_model
+
+    path = _plan(tmp_path / "frame-binding.pdf")
+    trace = trace_canonical_source_page(
+        path, 0, include_preview_png=False,
+    )
+    missing = deepcopy(trace.model)
+    missing.pop("native_page_frame")
+    with pytest.raises(CanonicalSourceTraceRouteError, match="frame_invalid"):
+        validate_canonical_source_trace_model(
+            missing, source_sha256=trace.source_sha256, page_index=0,
+        )
+
+    changed = deepcopy(trace.model)
+    changed["native_page_frame"]["native_width"] = 501.0
+    changed["native_page_frame"]["display_width"] = 501.0
+    with pytest.raises(CanonicalSourceTraceRouteError, match="model_identity_mismatch"):
+        validate_canonical_source_trace_model(
+            changed, source_sha256=trace.source_sha256, page_index=0,
+        )
 
 
 def test_canonical_runtime_rejects_wrong_source_and_orders_batch(tmp_path):
