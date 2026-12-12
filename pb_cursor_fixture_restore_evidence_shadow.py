@@ -278,24 +278,37 @@ def fx02_typed_fixture_identity_candidates(
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping):
             continue
-        if blanked and i not in blanked and row.get("items"):
-            # Prefer blanked fixture ink; still admit explicit nonstructural layers.
-            layer = str(row.get("layer") or "")
-            ftype = classify_fixture_type_token(layer)
-            if ftype is None:
-                continue
-        else:
-            layer = str(row.get("layer") or "")
-            ftype = classify_fixture_type_token(layer)
-            if ftype is None and i not in blanked:
-                continue
-            if ftype is None:
-                ftype = "furnishings" if i in blanked else None
-            if ftype is None:
-                continue
+        layer = str(row.get("layer") or "")
+        ftype = classify_fixture_type_token(layer)
+        in_fixture_blank = bool(blanked) and i in blanked
+        if ftype is None and not in_fixture_blank:
+            # Unblanked untyped layers are not fixture candidates here.
+            continue
+        if ftype is None and in_fixture_blank:
+            _emit(
+                {
+                    "status": "ABSTAINED",
+                    "fixture_type": None,
+                    "legend_code": None,
+                    "source_text": layer,
+                    "source_supported_description": bool(layer.strip()),
+                    "source_supported_size": False,
+                    "native_path_index": int(i),
+                    "bbox_pdf_pts": _bbox_from_drawing(row),
+                    "page_index": page_index,
+                    "review_candidate": True,
+                    "host_authenticated": False,
+                    "measurement_authorized": False,
+                    "commercial_publishable": False,
+                    "reason": "blanked_fixture_path_untyped_review_only",
+                }
+            )
+            if len(candidates) >= 512:
+                break
+            continue
         _emit(
             {
-                "status": "CANDIDATE" if ftype else "ABSTAINED",
+                "status": "CANDIDATE",
                 "fixture_type": ftype,
                 "legend_code": None,
                 "source_text": layer,
@@ -304,7 +317,7 @@ def fx02_typed_fixture_identity_candidates(
                 "native_path_index": int(i),
                 "bbox_pdf_pts": _bbox_from_drawing(row),
                 "page_index": page_index,
-                "review_candidate": ftype is None,
+                "review_candidate": False,
                 "host_authenticated": False,
                 "measurement_authorized": False,
                 "commercial_publishable": False,
@@ -383,6 +396,45 @@ def fx02_typed_fixture_identity_candidates(
     )
 
 
+_DRAFTING_LAYER_TOKENS = frozenset(
+    "dimension dimensions annotation annotations hatch hatching grid grids "
+    "setout landscape landscaping kerb curbing".split()
+)
+
+
+def _newly_blanked(before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]) -> list[int]:
+    return [
+        i
+        for i, (a, b) in enumerate(zip(before, after))
+        if a.get("items") and not b.get("items")
+    ]
+
+
+def _is_fixture_restore_layer(layer: str) -> bool:
+    """True for fixture/equipment families; false for pure drafting layers."""
+    ftype = classify_fixture_type_token(layer)
+    if ftype is not None:
+        return True
+    toks = _tokens(layer)
+    if toks & _DRAFTING_LAYER_TOKENS:
+        return False
+    # Explicit fixture-ish nonstructural tokens without a typed family still restore.
+    return bool(
+        toks
+        & {
+            "fixture",
+            "fixtures",
+            "furniture",
+            "furnishings",
+            "equipment",
+            "sanitary",
+            "plumbing",
+            "cabinetry",
+            "joinery",
+        }
+    )
+
+
 def cursor_fixture_restore_evidence_packet(
     original: Sequence[Mapping[str, Any]],
     *,
@@ -393,16 +445,16 @@ def cursor_fixture_restore_evidence_packet(
     source_revision: str = "",
     view_id: str = "",
 ) -> dict[str, Any]:
-    """Run live blanking, then emit FX01 + FX02 restore evidence. Never FIRM."""
+    """Run live blanking, then emit FX01 + FX02 restore evidence. Never FIRM.
+
+    FX01 retains legend fixtures, named fixture/equipment layers, and wall-
+    mounted symbol blanks. Anonymous drafting, sheet frames, and pure
+    dimension/hatch layers are excluded from restore receipts (still blanked
+    for tracing via the live chain).
+    """
     from pb_cursor_four_lane_source_evidence_shadow import (
         verify_fixture_nonstructural_removal_chain,
     )
-
-    removal = verify_fixture_nonstructural_removal_chain(
-        original, words=words, legend_lines=legend_lines,
-    )
-    # Reconstruct blanked indices: paths that had items in original but not after.
-    # verify_fixture returns counts, not blanked IDs — compute from a fresh chain.
     from pb_source_fixture_wall_scope import blank_legend_fixture_paths
     from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
     from pb_source_structural_cleanup import (
@@ -411,6 +463,10 @@ def cursor_fixture_restore_evidence_packet(
         blank_named_nonstructural_paths,
     )
     from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
+
+    removal = verify_fixture_nonstructural_removal_chain(
+        original, words=words, legend_lines=legend_lines,
+    )
 
     safe_words: list[Any] = []
     for word in (() if words is None else words):
@@ -421,39 +477,77 @@ def cursor_fixture_restore_evidence_packet(
     words_t = tuple(safe_words)
     legend_t = () if legend_lines is None else tuple(legend_lines)
     baseline = tuple(dict(row) for row in original)
+
     stage = baseline
     stage, legend_ids = blank_legend_fixture_paths(baseline, stage, words_t, list(legend_t))
+    legend_blanked = sorted(
+        {i for i in (legend_ids or ()) if type(i) is int and 0 <= i < len(baseline)}
+        | set(_newly_blanked(baseline, stage))
+    )
+
+    before_named = stage
     stage, _named_n = blank_named_nonstructural_paths(baseline, stage)
+    named_blanked = _newly_blanked(before_named, stage)
+    named_fixture_blanked = [
+        i for i in named_blanked
+        if _is_fixture_restore_layer(str(baseline[i].get("layer") or ""))
+    ]
+    named_drafting_blanked = [i for i in named_blanked if i not in set(named_fixture_blanked)]
+
+    before_anon = stage
     groups = anonymous_drafting_path_groups(baseline, words_t)
     stage, _anon = blank_anonymous_drafting_paths(baseline, stage, groups)
+    drafting_blanked = _newly_blanked(before_anon, stage)
+
+    before_grouped = stage
     _strict, stage, _grouped = blank_grouped_nonstructural_paths(
         baseline, stage, stage, words_t,
     )
+    grouped_blanked = _newly_blanked(before_grouped, stage)
+    # Grouped blanks are drafting/sheet hygiene, not fixture restore targets.
+    drafting_blanked = sorted(set(drafting_blanked) | set(grouped_blanked) | set(named_drafting_blanked))
+
+    before_symbol = stage
     stage = without_wall_mounted_diagonal_boxes(stage)
-    blanked = [
-        i
-        for i, (a, b) in enumerate(zip(baseline, stage))
-        if a.get("items") and not b.get("items")
-    ]
-    # Also include legend ids even if already counted.
-    for i in legend_ids or ():
-        if type(i) is int and i not in blanked:
-            blanked.append(i)
+    symbol_blanked = _newly_blanked(before_symbol, stage)
+
+    fixture_blanked = sorted(
+        set(legend_blanked) | set(named_fixture_blanked) | set(symbol_blanked)
+    )
+    reason_by_index: dict[int, str] = {}
+    for i in legend_blanked:
+        reason_by_index[i] = "blanked_by_legend_fixture"
+    for i in named_fixture_blanked:
+        reason_by_index.setdefault(i, "blanked_by_named_nonstructural_fixture")
+    for i in symbol_blanked:
+        reason_by_index.setdefault(i, "blanked_by_wall_mounted_symbol")
 
     fx01 = fx01_immutable_blanked_fixture_receipts(
         baseline,
-        blanked_path_indices=blanked,
-        blanking_counts=removal.get("blanking_counts") if isinstance(removal, Mapping) else None,
+        blanked_path_indices=fixture_blanked,
+        blanking_counts=None,
         page_index=page_index,
         source_sha256=source_sha256,
         source_revision=source_revision,
         view_id=view_id,
     )
+    # Stamp per-index exclusion reasons (fixture stages only).
+    if fx01.get("receipts"):
+        stamped = []
+        for row in fx01["receipts"]:
+            item = dict(row)
+            idx = item.get("native_path_index")
+            if type(idx) is int and idx in reason_by_index:
+                item["exclusion_reason"] = reason_by_index[idx]
+            stamped.append(item)
+        fx01 = dict(fx01)
+        fx01["receipts"] = tuple(stamped)
+
     fx02 = fx02_typed_fixture_identity_candidates(
         drawings=baseline,
         words=words_t,
         legend_lines=legend_t,
-        blanked_path_indices=blanked,
+        blanked_path_indices=fixture_blanked,
         page_index=page_index,
     )
     return _deny(
@@ -467,6 +561,10 @@ def cursor_fixture_restore_evidence_packet(
         removal_verification=removal,
         fx01_immutable_blanked_fixture_receipts=fx01,
         fx02_typed_fixture_identity_candidates=fx02,
+        drafting_blanked_path_indices=tuple(drafting_blanked[:512]),
+        drafting_blanked_count=len(drafting_blanked),
+        fixture_blanked_count=len(fixture_blanked),
+        distinguishes_fixture_from_drafting=True,
         ready_for_fx03_host_bind=False,
         live_preview_attachable=True,
     )

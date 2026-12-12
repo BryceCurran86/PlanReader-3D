@@ -84,6 +84,7 @@ def test_full_packet_never_grants_host_or_wall():
         _stroke((40, 0), (40, 20), layer="A-DOOR"),
         _stroke((5, 5), (8, 8), layer="Furniture"),
         _stroke((12, 12), (14, 14), layer="Fixtures"),
+        _stroke((15, 0), (18, 0), layer="A-ANNO-DIM"),  # drafting, not fixture restore
     ]
     packet = cursor_fixture_restore_evidence_packet(
         drawings,
@@ -99,9 +100,29 @@ def test_full_packet_never_grants_host_or_wall():
     assert packet["introduces_fixture_into_wall_topology"] is False
     assert packet["ready_for_fx03_host_bind"] is False
     assert packet["live_preview_attachable"] is True
+    assert packet["distinguishes_fixture_from_drafting"] is True
     fx01 = packet["fx01_immutable_blanked_fixture_receipts"]
     assert fx01["path_index_length_preserved"] is True
+    fixture_idxs = {r["native_path_index"] for r in fx01["receipts"]}
+    assert 2 in fixture_idxs or 3 in fixture_idxs
+    assert 4 not in fixture_idxs  # dimension layer is drafting, not FX01 restore
     removal = packet["removal_verification"]
     assert removal["path_index_length_preserved"] is True
     assert 0 in removal["retained_protected_path_indices"]
     assert 1 in removal["retained_protected_path_indices"]
+
+
+def test_packet_separates_fixture_blanking_from_drafting():
+    drawings = [
+        _stroke((0, 0), (40, 0), layer="WALL"),
+        _stroke((5, 5), (8, 8), layer="Furniture"),
+        _stroke((15, 0), (25, 0), layer="Dimensions"),
+    ]
+    packet = cursor_fixture_restore_evidence_packet(drawings, page_index=0)
+    fx01_idxs = {
+        r["native_path_index"]
+        for r in packet["fx01_immutable_blanked_fixture_receipts"]["receipts"]
+    }
+    assert 1 in fx01_idxs
+    assert 2 not in fx01_idxs
+    assert packet["fixture_blanked_count"] >= 1
