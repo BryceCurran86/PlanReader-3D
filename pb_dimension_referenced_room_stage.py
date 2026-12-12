@@ -626,6 +626,42 @@ def ring_references(ring: Any, lines: Sequence[ReferenceLine], figures: Sequence
     }
 
 
+def wall_width_pocket(ring: Any, strips: Mapping[Any, Any], *, noise_pt: float = 0.5) -> Optional[bool]:
+    """MAX05/CL25 (recovered from #5032): a ring that cannot hold half the local wall width on every side is a pocket
+    between wall faces (a post, a cavity, a jamb return), not a room.
+
+    The local width is the median width of the traced strips that touch the ring's boundary, each strip's width read
+    as its area over half its perimeter (exact for a rectangle, close for a long thin band). None when no strip
+    touches the ring. The ring itself is never removed or changed here.
+    """
+    from shapely.geometry import Polygon
+
+    try:
+        outline = _outlines(ring.polygon_pdf_pts)[0]
+        polygon = Polygon(outline, getattr(ring, "interior_hole_rings_pdf_pts", ()) or ())
+    except Exception:
+        return None
+    if not polygon.is_valid or polygon.is_empty:
+        return None
+    widths = []
+    for strip in strips.values():
+        shape = strip if hasattr(strip, "area") else Polygon(_outlines(strip)[0])
+        if shape.is_empty or shape.length <= 0 or shape.distance(polygon.boundary) > 2 * noise_pt:
+            continue
+        a, perimeter = float(shape.area), float(shape.length)
+        disc = (perimeter / 2.0) ** 2 - 4.0 * a     # sides of the rectangle with this area and perimeter
+        if disc < 0:
+            continue
+        width = (perimeter / 2.0 - math.sqrt(disc)) / 2.0
+        if width > noise_pt:
+            widths.append(width)
+    if not widths:
+        return None
+    widths.sort()
+    local = widths[len(widths) // 2]
+    return polygon.buffer(-local / 2.0, join_style=2).is_empty
+
+
 # ---------------------------------------------------------------- CL05 names ---------------------------------------------
 def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[AcceptedFigure]) -> list[dict]:
     from pb_labelled_chain_room_dimension_shadow import chain_labels
@@ -674,6 +710,8 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
             names_by_ring = {}
     ring_rows = [ring_references(r, lines, figures, mm_per_pt, names_by_ring.get(str(r.record_id), ()))
                  for r in rings]
+    for ring, row in zip(rings, ring_rows):
+        row["wall_width_pocket"] = wall_width_pocket(ring, strips)
     named = []
     if words:
         try:

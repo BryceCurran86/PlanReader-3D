@@ -389,3 +389,27 @@ def test_figures_inside_the_building_do_not_witness_its_exterior():
         (5000.0, (x0 + 20, y0), (x0 + 20, y0 + h))])]
     witness = plan.run(observations=inside_only + inner).exterior_role_witness
     assert witness["status"] == "UNWITNESSED" and witness["outside_figures"] == 0
+
+
+# ------------------------------------------------------------------------------- CL25/MAX05: wall-width pockets
+def test_room_is_not_a_wall_width_pocket_but_a_post_cavity_is():
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    t = 90.0 / k
+    # a 90 x 90 mm void between two strips: a pocket, not a room
+    px, py = 300.0, 300.0
+    pocket = ((px, py), (px + t, py), (px + t, py + t), (px, py + t))
+    strips = dict(plan.strips)
+    strips["strip:pa"] = [(px - t, py - 20), (px, py - 20), (px, py + 20), (px - t, py + 20)]
+    strips["strip:pb"] = [(px + t, py - 20), (px + 2 * t, py - 20), (px + 2 * t, py + 20), (px + t, py + 20)]
+    rows = plan.run(strips=strips, rings=plan.rings + [Ring("ring:pocket", pocket, _area(pocket))]).rings
+    by_id = {r["ring_record_id"]: r for r in rows}
+    assert by_id["ring:room"]["wall_width_pocket"] is False
+    assert by_id["ring:pocket"]["wall_width_pocket"] is True
+
+
+def test_pocket_needs_a_touching_strip_to_decide():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    far = ((600.0, 600.0), (601.0, 600.0), (601.0, 601.0), (600.0, 601.0))
+    (row,) = plan.run(rings=[Ring("ring:far", far, _area(far))]).rings
+    assert row["wall_width_pocket"] is None
