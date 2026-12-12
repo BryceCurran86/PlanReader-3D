@@ -1,0 +1,497 @@
+"""Rooms sized by the plan's own dimension chains, bounded by drawn walls (shadow, evidence only).
+
+Some plans are drawn as a picture of the linework with the text on top (the walls exist only as pixels), so no vector
+wall can be measured. Their printed dimension chains still say how wide each room is. This module reads
+
+* **chains**: printed figures on one text line direction and one row, each centred on its own segment. Consecutive
+  figures belong to one chain when their centres stand exactly as far apart as half their two values at the sheet's
+  scale (2 % or 0.8 pt). The chain is then placed on the sheet by its own figures, so every segment has a position.
+* **the scale**: of the ``1:N`` / ``1 : N`` values printed on the page, the one at which the chains agree; a page
+  where none, or more than one, makes at least ``_MIN_LINKS`` links abstains. A title block is not trusted alone.
+* **walls**: the page rendered as pixels, text blanked, drawn ink thickened just enough to close a hollow (outline)
+  wall, then everything thinner than most of the thinnest wall in the chains removed.
+* **a room**: for each room tag (``[RAKED CEILING]``, ``[FLAT CEILING]``, possibly broken over two lines) a clear
+  segment of a horizontal chain and one of a vertical chain whose extents hold the tag, each with a wall-thickness
+  segment on both sides. The rectangle they span must have drawn wall (within two wall thicknesses) behind at least
+  three of its sides, for at least half of each; a fourth side with less wall must carry a printed opening label (a door size such as ``870``, or
+  ``PANEL LIFT``, ``STACK``, ``CSD``...) in its band, so it is a doorway and not an open corridor end; every run of a
+  side longer than 300 mm with no wall behind it must have such a label across it within 1000 mm (a NICHE label: a recess in a wall that goes on) (else the room goes on
+  past the rectangle, as an L-shaped room does); and no wall may cross more than half of its inside. Several rectangles that pass for one tag abstain.
+
+The area is the product of the two printed values: the drawing chooses, the printed figures supply the value. A raked
+ceiling also needs one roof pitch: the pitch figure printed over a section's ``Raked ceiling`` note; sections that give
+different pitches abstain. No room names, coordinates, pages or expected values are used. Evidence only.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Iterable, Optional, Sequence
+
+STATUS_RESOLVED = "RESOLVED"
+STATUS_ABSTAINED = "ABSTAINED"
+
+_FIGURE = re.compile(r"^\d{2,5}$")
+_SCALE_WORDS = re.compile(r"^1:(\d{1,4})$")
+_PITCH = re.compile(r"^(\d{1,2}(?:\.\d{1,2})?)°$|^(\d{1,2}(?:\.\d{1,2})?)�$")
+_LINK_TOL = 0.02
+_LINK_MIN_PT = 0.8
+_MIN_LINKS = 4
+_WALL_MAX_MM = 300.0
+_ROOM_MIN_MM = 800.0
+_SIDE_SHARE = 0.5
+_DIVIDER_SHARE = 0.5
+_GAP_MAX_MM = 300.0          # a longer run with no wall behind it must be a labelled opening, else the room goes on
+_LABEL_REACH_MM = 1000.0
+_DPI = 300
+_TAGS = ("[RAKED CEILING]", "[FLAT CEILING]")
+_OPENING_LABEL = re.compile(r"^(\d{3,4}|PANEL|LIFT|STACK|STACKER|CSD|SGD|SLIDER|ROLLER|NICHE)$")
+
+Rect = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class Segment:
+    value_mm: float
+    lo: float
+    hi: float
+    row: float
+    word_box: Rect
+
+
+@dataclass(frozen=True)
+class Chain:
+    horizontal: bool
+    row: float
+    segments: tuple[Segment, ...]
+
+
+@dataclass(frozen=True)
+class ChainRoom:
+    status: str
+    reason: str
+    tag: str
+    tag_box: Rect
+    rect_pdf_pts: Optional[Rect] = None
+    width_mm: Optional[float] = None
+    depth_mm: Optional[float] = None
+    area_m2: Optional[Decimal] = None
+    names: tuple[str, ...] = ()
+    figure_boxes: tuple[Rect, ...] = ()
+    alternatives: tuple[tuple[float, float], ...] = field(default=())
+    wall_pt: Optional[float] = None
+
+
+def _centre(w) -> tuple[float, float]:
+    return (w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0
+
+
+def word_directions(text_dict: dict, words: Sequence[Sequence[Any]]) -> list[Optional[tuple[float, float]]]:
+    """The text line direction of each word, found by the line box that holds its centre; ``None`` when not unique."""
+    lines = [(tuple(line["bbox"]), tuple(round(v, 3) for v in line["dir"]))
+             for block in text_dict.get("blocks", ()) for line in block.get("lines", ())]
+    out = []
+    for w in words:
+        cx, cy = _centre(w)
+        dirs = {d for b, d in lines if b[0] - 0.5 <= cx <= b[2] + 0.5 and b[1] - 0.5 <= cy <= b[3] + 0.5}
+        out.append(dirs.pop() if len(dirs) == 1 else None)
+    return out
+
+
+def _linked(a: float, b: float, gap_pt: float, pt_per_mm: float) -> bool:
+    expected = (a + b) / 2.0 * pt_per_mm
+    return abs(gap_pt - expected) <= max(_LINK_MIN_PT, _LINK_TOL * expected)
+
+
+def dimension_chains(words, directions, pt_per_mm: float) -> list[Chain]:
+    """Chains of printed figures, horizontal and vertical, placed on the sheet by their own figures."""
+    out: list[Chain] = []
+    for horizontal in (True, False):
+        figures = [w for w, d in zip(words, directions) if d is not None and _FIGURE.match(str(w[4]))
+                   and (abs(d[0]) > 0.9 if horizontal else abs(d[1]) > 0.9)]
+        rows: list[tuple[float, list]] = []
+        for w in sorted(figures, key=lambda w: (_centre(w)[1] if horizontal else _centre(w)[0])):
+            key = _centre(w)[1] if horizontal else _centre(w)[0]
+            if rows and abs(rows[-1][0] - key) <= 1.5:
+                rows[-1][1].append(w)
+            else:
+                rows.append((key, [w]))
+        for key, members in rows:
+            along = (lambda w: _centre(w)[0]) if horizontal else (lambda w: _centre(w)[1])
+            members.sort(key=along)
+            run = [members[0]]
+            for w in [*members[1:], None]:
+                if w is not None and _linked(float(run[-1][4]), float(w[4]), along(w) - along(run[-1]), pt_per_mm):
+                    run.append(w)
+                    continue
+                if len(run) >= 2:
+                    # place the chain: each figure's centre less half its own length, averaged over the run
+                    starts, total = [], 0.0
+                    for v in run:
+                        starts.append(along(v) - (total + float(v[4]) / 2.0) * pt_per_mm)
+                        total += float(v[4])
+                    start = sum(starts) / len(starts)
+                    segs, pos = [], start
+                    for v in run:
+                        end = pos + float(v[4]) * pt_per_mm
+                        segs.append(Segment(float(v[4]), pos, end, key, tuple(float(c) for c in v[:4])))
+                        pos = end
+                    out.append(Chain(horizontal, key, tuple(segs)))
+                run = [w] if w is not None else []
+    return out
+
+
+def chain_scale(words, directions) -> Optional[int]:
+    """The printed ``1:N`` at which the page's figures form chains; ``None`` unless exactly one such N."""
+    lines: dict[tuple, list] = {}
+    for w in words:
+        lines.setdefault((w[5], w[6]), []).append(w)
+    printed = set()
+    for line in lines.values():
+        text = "".join(str(w[4]) for w in sorted(line, key=lambda w: w[7])).replace(" ", "")
+        printed.update(int(m) for m in re.findall(r"(?<!\d)1:(\d{1,4})(?!\d)", text))
+    working = []
+    for n in sorted(printed):
+        links = sum(len(c.segments) - 1 for c in dimension_chains(words, directions, 72.0 / 25.4 / n))
+        if links >= _MIN_LINKS:
+            working.append(n)
+    return working[0] if len(working) == 1 else None
+
+
+def wall_mask(page, words, wall_mm: float, pt_per_mm: float):
+    """Pixels of drawn walls at ``_DPI``: text blanked, hollow walls closed, ink thinner than a wall removed."""
+    import numpy as np
+
+    import fitz
+
+    k = _DPI / 72.0
+    pix = page.get_pixmap(dpi=_DPI, colorspace=fitz.csGRAY)
+    gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).copy()
+    for w in words:
+        x0, y0, x1, y1 = (int(round(v * k)) for v in w[:4])
+        gray[max(0, y0 - 1):y1 + 2, max(0, x0 - 1):x1 + 2] = 255
+    wall_px = wall_mm * pt_per_mm * k
+    ink = gray < 200
+    close = max(3, int(round(wall_px * 1.3)))
+    closed = _square(_square(ink, close, "any"), close, "all")
+    size = max(3, int(round(wall_px * 0.6)))
+    return _square(_square(closed, size, "all"), size, "any"), k
+
+
+def _window(a, n: int, axis: int, mode: str):
+    """Any ("any") or every ("all") pixel of an ``n``-long run along ``axis``; outside the image counts as no ink.
+
+    Dilation windows start ``(n - 1) // 2`` before the pixel and erosion windows ``n // 2`` before it, which is
+    ``scipy.ndimage``'s binary closing and opening with an ``n`` x ``n`` square, pixel for pixel.
+    """
+    import numpy as np
+
+    a = np.moveaxis(a, axis, 0)
+    length = a.shape[0]
+    sums = np.zeros((length + 1,) + a.shape[1:], dtype=np.int64)
+    np.cumsum(a, axis=0, out=sums[1:])
+    start = np.arange(length) - ((n - 1) // 2 if mode == "any" else n // 2)
+    inked = sums[np.clip(start + n, 0, length)] - sums[np.clip(start, 0, length)]
+    return np.moveaxis(inked > 0 if mode == "any" else inked == n, 0, axis)
+
+
+def _square(a, n: int, mode: str):
+    """Dilate ("any") or erode ("all") a mask with an ``n`` x ``n`` square, one axis at a time."""
+    return _window(_window(a, n, 0, mode), n, 1, mode)
+
+
+def _side(mask, k, rect: Rect, side: str, depth_pt: float):
+    """Wall ink in the band just outside one side of ``rect``, one flag per pixel along the side."""
+    x0, y0, x1, y1 = (v * k for v in rect)
+    d = max(2, int(round(depth_pt * k)))
+    if side in ("L", "R"):
+        xs = (int(x0) - d, int(x0)) if side == "L" else (int(math.ceil(x1)), int(math.ceil(x1)) + d)
+        band = mask[int(y0):int(math.ceil(y1)), max(0, xs[0]):xs[1]]
+        return band.any(axis=1) if band.size else None
+    ys = (int(y0) - d, int(y0)) if side == "T" else (int(math.ceil(y1)), int(math.ceil(y1)) + d)
+    band = mask[max(0, ys[0]):ys[1], int(x0):int(math.ceil(x1))]
+    return band.any(axis=0) if band.size else None
+
+
+def _covered(mask, k, rect: Rect, side: str, depth_pt: float) -> float:
+    """Share of one side of ``rect`` with wall ink in the band just outside it."""
+    flags = _side(mask, k, rect, side, depth_pt)
+    return float(flags.mean()) if flags is not None else 0.0
+
+
+def _gaps(mask, k, rect: Rect, side: str, depth_pt: float) -> list[tuple[float, float]]:
+    """Runs along one side with no wall behind them, in pt along the side."""
+    flags = _side(mask, k, rect, side, depth_pt)
+    if flags is None:
+        return []
+    start = rect[1] if side in ("L", "R") else rect[0]
+    out, run = [], None
+    for i, f in enumerate([*flags.tolist(), True]):
+        if not f and run is None:
+            run = i
+        elif f and run is not None:
+            out.append((start + run / k, start + i / k))
+            run = None
+    return out
+
+
+def _labelled_gap(words, rect: Rect, side: str, gap: tuple[float, float], reach_pt: float) -> bool:
+    """A printed opening label stands across ``gap`` within ``reach_pt`` of that side's face."""
+    face = {"L": rect[0], "R": rect[2], "T": rect[1], "B": rect[3]}[side]
+    for w in words:
+        if not _OPENING_LABEL.match(str(w[4]).upper()):
+            continue
+        cx, cy = _centre(w)
+        along, across = (cy, cx) if side in ("L", "R") else (cx, cy)
+        if gap[0] <= along <= gap[1] and abs(across - face) <= reach_pt:
+            return True
+    return False
+
+
+def _divided(mask, k, rect: Rect, margin_pt: float) -> bool:
+    """A wall crossing more than half of the inside of ``rect`` (away from its own sides) divides it."""
+    x0, y0, x1, y1 = (int(round(v * k)) for v in rect)
+    m = max(2, int(round(margin_pt * k)))
+    inside = mask[y0 + m:y1 - m, x0 + m:x1 - m]
+    if inside.size == 0:
+        return False
+    return bool(inside.mean(axis=0).max() > _DIVIDER_SHARE or inside.mean(axis=1).max() > _DIVIDER_SHARE)
+
+
+def _doorway(words, rect: Rect, side: str, band_pt: float) -> bool:
+    """A printed opening label stands in the band of one side of ``rect`` (inside or just outside it)."""
+    x0, y0, x1, y1 = rect
+    for w in words:
+        if not _OPENING_LABEL.match(str(w[4]).upper()):
+            continue
+        cx, cy = _centre(w)
+        if side in ("L", "R"):
+            face = x0 if side == "L" else x1
+            if abs(cx - face) <= band_pt and y0 <= cy <= y1:
+                return True
+        else:
+            face = y0 if side == "T" else y1
+            if abs(cy - face) <= band_pt and x0 <= cx <= x1:
+                return True
+    return False
+
+
+def _clear_segments(chains: Sequence[Chain], horizontal: bool, at: float) -> list[Segment]:
+    out = []
+    for c in chains:
+        if c.horizontal != horizontal:
+            continue
+        for i, s in enumerate(c.segments):
+            if (s.lo <= at <= s.hi and s.value_mm >= _ROOM_MIN_MM and 0 < i < len(c.segments) - 1
+                    and c.segments[i - 1].value_mm <= _WALL_MAX_MM and c.segments[i + 1].value_mm <= _WALL_MAX_MM):
+                out.append(s)
+    return out
+
+
+def room_tags(words) -> list[tuple[str, Rect]]:
+    """Room tags: ``[RAKED CEILING]`` / ``[FLAT CEILING]`` on one line, or its two halves stacked one over the other."""
+    lines: dict[tuple, list] = {}
+    for w in words:
+        lines.setdefault((w[5], w[6]), []).append(w)
+    texts = []
+    for line in lines.values():
+        line = sorted(line, key=lambda w: w[7])
+        box = (min(w[0] for w in line), min(w[1] for w in line), max(w[2] for w in line), max(w[3] for w in line))
+        texts.append((" ".join(str(w[4]) for w in line).upper(), box))
+    out = [(t, b) for t, b in texts if t in _TAGS]
+    heads = [(t, b) for t, b in texts if t in ("[RAKED", "[FLAT")]
+    tails = [b for t, b in texts if t == "CEILING]"]
+    for t, b in heads:
+        below = [c for c in tails if 0 <= c[1] - b[3] <= (b[3] - b[1]) and min(b[2], c[2]) - max(b[0], c[0]) > 0]
+        if len(below) == 1:
+            c = below[0]
+            out.append((f"{t} CEILING]", (min(b[0], c[0]), b[1], max(b[2], c[2]), c[3])))
+    return sorted(out, key=lambda tb: (tb[1][1], tb[1][0]))
+
+
+def raked_pitch_degrees(section_pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
+    """The one roof pitch printed over a section's ``Raked ceiling`` note (labels overlapping it across); ``None``
+    when no section gives one, or sections give different ones."""
+    found = set()
+    for words in section_pages_words:
+        lines: dict[tuple, list] = {}
+        for w in words:
+            lines.setdefault((w[5], w[6]), []).append(w)
+        for line in lines.values():
+            line = sorted(line, key=lambda w: w[7])
+            text = [str(w[4]).upper() for w in line]
+            if len(text) >= 2 and text[0] == "RAKED" and text[1].startswith("CEILING"):
+                x0, x1, top = min(w[0] for w in line), max(w[2] for w in line), min(w[1] for w in line)
+                over = set()
+                for w in words:
+                    m = _PITCH.match(str(w[4]))
+                    if m and w[3] <= top and min(x1, w[2]) - max(x0, w[0]) > 0:
+                        over.add(float(m.group(1) or m.group(2)))
+                if len(over) == 1:
+                    found |= over
+                elif over:
+                    return None
+    return found.pop() if len(found) == 1 else None
+
+
+def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[ChainRoom, ...]:
+    """Rooms of the tagged spaces of one plan page. Empty when the page has no tag or no proven scale."""
+    words = list(words if words is not None else page.get_text("words"))
+    tags = room_tags(words)
+    if not tags:
+        return ()
+    directions = word_directions(text_dict if text_dict is not None else page.get_text("dict"), words)
+    scale = chain_scale(words, directions)
+    if scale is None:
+        return tuple(ChainRoom(STATUS_ABSTAINED, "no_single_scale_makes_the_chains", t, b) for t, b in tags)
+    pt_per_mm = 72.0 / 25.4 / scale
+    chains = dimension_chains(words, directions, pt_per_mm)
+    walls = [s.value_mm for c in chains for i, s in enumerate(c.segments) if s.value_mm <= _WALL_MAX_MM
+             and any(n.value_mm >= _ROOM_MIN_MM for n in c.segments[max(0, i - 1):i + 2])]
+    if not walls:
+        return tuple(ChainRoom(STATUS_ABSTAINED, "no_wall_thickness_in_the_chains", t, b) for t, b in tags)
+    wall_mm = min(walls)
+    mask, k = wall_mask(page, words, wall_mm, pt_per_mm)
+    band = 2.0 * wall_mm * pt_per_mm
+    out = []
+    for tag, box in tags:
+        cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+        fits = {}
+        for w in _clear_segments(chains, True, cx):
+            for d in _clear_segments(chains, False, cy):
+                rect = (w.lo, d.lo, w.hi, d.hi)
+                sides = {s: _covered(mask, k, rect, s, band) for s in "LRTB"}
+                open_sides = [s for s, c in sides.items() if c < _SIDE_SHARE]
+                unexplained = [g for s in "LRTB" for g in _gaps(mask, k, rect, s, band)
+                               if g[1] - g[0] > _GAP_MAX_MM * pt_per_mm
+                               and not _labelled_gap(words, rect, s, g, _LABEL_REACH_MM * pt_per_mm)]
+                if (len(open_sides) <= 1 and all(_doorway(words, rect, s, band) for s in open_sides) and not unexplained
+                        and not _divided(mask, k, rect, wall_mm * pt_per_mm * 2)):
+                    fits.setdefault((w.value_mm, d.value_mm), (rect, w, d))
+        if not fits:
+            out.append(ChainRoom(STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls", tag, box))
+            continue
+        if len(fits) > 1:
+            out.append(ChainRoom(STATUS_ABSTAINED, "several_chain_rectangles_fit", tag, box, alternatives=tuple(sorted(fits))))
+            continue
+        (wv, dv), (rect, w, d) = next(iter(fits.items()))
+        line_height = min(x[3] - x[1] for x in words if box[0] <= _centre(x)[0] <= box[2] and box[1] <= _centre(x)[1] <= box[3])
+        names = tuple(str(x[4]).upper().rstrip(".") for x in words
+                      if rect[0] <= _centre(x)[0] <= rect[2] and rect[1] <= _centre(x)[1] <= rect[3]
+                      and re.fullmatch(r"[A-Z][A-Z'.]+", str(x[4])) and (x[2] - x[0]) > (x[3] - x[1])
+                      and (x[3] - x[1]) >= line_height * 1.4)
+        area = (Decimal(str(wv)) * Decimal(str(dv)) / Decimal(1_000_000)).quantize(Decimal("0.0001"))
+        out.append(ChainRoom(STATUS_RESOLVED, "printed_chain_rectangle_bounded_by_walls", tag, box, rect, wv, dv, area,
+                             names, (w.word_box, d.word_box), wall_pt=wall_mm * pt_per_mm))
+    return tuple(out)
+
+
+FLOOR_FINISH_WORDS = frozenset({"VINYL", "TILES", "TILE", "CONCRETE", "EPOXY", "CARPET", "TIMBER", "LAMINATE"})
+_NEIGHBOUR_MAX_M2 = 40.0                             # a fill larger than this has left the room it entered
+
+
+def _label_words(words) -> list:
+    """Floor finish words that stand on a text line of their own (a word inside a note is not a label)."""
+    size: dict = {}
+    for w in words:
+        size[(w[5], w[6])] = size.get((w[5], w[6]), 0) + 1
+    return [w for w in words if size[(w[5], w[6])] == 1 and str(w[4]).strip(".,:").upper() in FLOOR_FINISH_WORDS]
+
+
+def room_finish_words(words, room: ChainRoom) -> tuple[str, ...]:
+    """The floor finish labels printed inside the room's rectangle, sorted."""
+    x0, y0, x1, y1 = room.rect_pdf_pts
+    return tuple(sorted({str(w[4]).strip(".,:").upper() for w in _label_words(words)
+                         if x0 <= _centre(w)[0] <= x1 and y0 <= _centre(w)[1] <= y1}))
+
+
+def doorway_neighbour_finish_words(page, words, room: ChainRoom) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """For each labelled doorway of a resolved room: the floor finish labels of the space it opens into.
+
+    The space is the paper reachable from just outside the doorway without crossing the plan's own linework (walls,
+    door leaves and swings included; text blanked). A fill larger than ``_NEIGHBOUR_MAX_M2`` has leaked out of the room
+    and is reported as ``("leaked", ())``. A doorway is an opening label within ``_LABEL_REACH_MM`` of one face (the
+    face it is nearest; a label as near two faces is skipped); a figure of a dimension chain is never a doorway. Evidence only: no measurement and no authority."""
+    import numpy as np
+
+    import fitz
+
+    k = _DPI / 72.0
+    pix = page.get_pixmap(dpi=_DPI, colorspace=fitz.csGRAY)
+    gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).copy()
+    for w in words:
+        a, b, c, d = (int(round(v * k)) for v in w[:4])
+        gray[max(0, b - 1):d + 2, max(0, a - 1):c + 2] = 255
+    ink = gray < 200
+    height, width = ink.shape
+    x0, y0, x1, y1 = room.rect_pdf_pts
+    pt_per_mm = (x1 - x0) / room.width_mm               # the room's own printed width at its drawn width
+    cap = int(_NEIGHBOUR_MAX_M2 * 1e6 * (pt_per_mm * k) ** 2)
+    reach = _LABEL_REACH_MM * pt_per_mm
+    labels = _label_words(words)
+    directions = word_directions(page.get_text("dict"), words)
+    figures = {tuple(round(v, 2) for v in seg.word_box) for chain in dimension_chains(words, directions, pt_per_mm)
+               for seg in chain.segments}
+    out = []
+    for w in words:
+        if not _OPENING_LABEL.match(str(w[4]).upper()) or tuple(round(v, 2) for v in w[:4]) in figures:
+            continue                                      # a figure of a dimension chain is not a door label
+        cx, cy = _centre(w)
+        near = sorted((abs((cx if side in "LR" else cy) - face), side, face, along)
+                      for side, face, along, lo, hi in (("L", x0, cy, y0, y1), ("R", x1, cy, y0, y1),
+                                                        ("T", y0, cx, x0, x1), ("B", y1, cx, x0, x1))
+                      if lo <= along <= hi)
+        if not near or near[0][0] > reach or (len(near) > 1 and near[1][0] == near[0][0]):
+            continue                                      # the label stands by one face of this room, or by none
+        for _distance, side, face, along in near[:1]:
+            lo, hi = (y0, y1) if side in "LR" else (x0, x1)
+            outward = -1.0 if side in "LT" else 1.0
+            found, closed, seeds = set(), 0, set()
+            for shift in (0.0, -0.25, 0.25, -0.5, 0.5):
+                at_along = along + shift * reach
+                if not lo <= at_along <= hi:
+                    continue
+                for steps in (3, 5, 8, 12):         # all within the label reach of the face
+                    at = face + outward * steps * room.wall_pt
+                    px, py = (at, at_along) if side in "LR" else (at_along, at)
+                    ix, iy = int(px * k), int(py * k)
+                    if 0 <= iy < height and 0 <= ix < width and not ink[iy, ix] and (iy, ix) not in seeds:
+                        seeds.add((iy, ix))
+                        region = _closed_region(ink, (iy, ix), cap)
+                        if region is None:
+                            continue                # this seed leaks out; another may not
+                        closed += 1
+                        seeds.update(zip(*np.nonzero(region)))
+                        found.update(str(f[4]).strip(".,:").upper() for f in labels
+                                     if region[min(int(_centre(f)[1] * k), height - 1), min(int(_centre(f)[0] * k), width - 1)])
+            out.append((side, tuple(sorted(found))) if closed else ("leaked", ()))
+    return tuple(out)
+
+
+def _closed_region(ink, seed, cap: int):
+    """The paper reachable from ``seed`` without crossing ink, or ``None`` past ``cap`` pixels."""
+    from collections import deque
+
+    import numpy as np
+
+    height, width = ink.shape
+    seen = np.zeros_like(ink)
+    seen[seed] = True
+    queue, count = deque([seed]), 0
+    while queue:
+        y, x = queue.popleft()
+        count += 1
+        if count > cap:
+            return None
+        for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+            if 0 <= ny < height and 0 <= nx < width and not seen[ny, nx] and not ink[ny, nx]:
+                seen[ny, nx] = True
+                queue.append((ny, nx))
+    return seen
+
+
+def raked_area_m2(plan_area_m2: Decimal, pitch_degrees: float) -> Decimal:
+    """The area of a ceiling raked at the roof pitch over a plan area."""
+    return (plan_area_m2 / Decimal(str(math.cos(math.radians(pitch_degrees))))).quantize(Decimal("0.001"))
