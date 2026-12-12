@@ -78,3 +78,10 @@ $env:PLANREADER_3LAUREL_LAYERED_SEALED_RUN = "<path to the new au_qld_3laurel.js
 Without the sealed run its test is skipped as `SEALED_RUN_NOT_RUN`, which is not a pass. `collect` needs the original PDF
 and the new `verified_customer_rows.json`. For the four-project scorer, copy `identity_map.json` to the private maps folder
 as `au_qld_3laurel.identity_map.json`.
+
+## 12 December 2026: obscure windows bound
+
+The frozen object universe now records the box of each `600 x 1210 asw obs` callout. This is a proposed amendment for
+owner review, numbered left to right; see `../benchmark_identity_maps_20261211/README.md`. The two items are read from
+it like the other windows, and `bind` binds each to the one row below its callout: 57 bound, 6 unbound (the six ceilings
+this map does not cover). No other binding changed.

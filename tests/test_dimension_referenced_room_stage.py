@@ -1,0 +1,437 @@
+"""CL01–CL10: the dimension-referenced stage of the canonical tracer, on synthetic plans only.
+
+Two drafting styles are used: 1:100 with diagonal hash ticks and the wall-thickness figures left unbound (the extractor
+prints them but does not bind them), and 1:50 with perpendicular ticks in a coloured dimension layer. Each plan is also
+turned through an arbitrary angle: the stage must give the same answers for an angled room.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+
+import fitz
+import pytest
+
+import pb_dimension_referenced_room_stage as stage
+from pb_dimension_referenced_room_stage import (
+    RING_NO_REFERENCE,
+    RING_REFERENCE_CLOSED,
+    RING_REFERENCE_PARTIAL,
+    SCALE_ABSTAINED,
+    SCALE_CONFLICT,
+    SCALE_CONSENSUS,
+    STATUS_FACE_BOUND,
+    STATUS_PROJECTED,
+    consensus_scale,
+    ring_colour,
+    run_stage,
+)
+from pb_new_source_trace_preview import source_native_trace_preview
+
+
+@dataclass(frozen=True)
+class Obs:
+    dimension_id: str
+    value: float
+    endpoints: tuple | None
+    bbox: tuple
+    raw_text: str = ""
+    unit: str = "mm"
+
+
+@dataclass(frozen=True)
+class Seg:
+    segment_id: str
+    start: tuple
+    end: tuple
+    stroke_color_rgb: tuple = (0.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True)
+class Binding:
+    observation_id: str
+    dimension_line_id: str
+
+
+@dataclass(frozen=True)
+class Ring:
+    record_id: str
+    polygon_pdf_pts: tuple
+    area_pt2: float
+    status: object = field(default_factory=lambda: SimpleNamespace(value="CANDIDATE"))
+
+
+def _rot(p, angle, centre=(300.0, 300.0)):
+    c, s = math.cos(angle), math.sin(angle)
+    x, y = p[0] - centre[0], p[1] - centre[1]
+    return (centre[0] + c * x - s * y, centre[1] + s * x + c * y)
+
+
+def _area(points):
+    return abs(sum(points[i][0] * points[(i + 1) % len(points)][1] - points[(i + 1) % len(points)][0] * points[i][1]
+                   for i in range(len(points)))) / 2.0
+
+
+class Plan:
+    """A 4000 x 5000 mm room inside 90 mm walls, dimensioned on its top and left sides."""
+
+    def __init__(self, *, mm_per_pt, style, angle=0.0, bind_small=False, colour=(0, 0, 0), extra_text=()):
+        self.k = mm_per_pt
+        self.angle = angle
+        t = 90.0 / mm_per_pt
+        w, h = 4000.0 / mm_per_pt, 5000.0 / mm_per_pt
+        x0, y0 = 150.0, 150.0
+        r = lambda p: _rot(p, angle)
+        self.inner = [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)]
+        rects = {
+            "top": [(x0 - t, y0 - t), (x0 + w + t, y0 - t), (x0 + w + t, y0), (x0 - t, y0)],
+            "bottom": [(x0 - t, y0 + h), (x0 + w + t, y0 + h), (x0 + w + t, y0 + h + t), (x0 - t, y0 + h + t)],
+            "left": [(x0 - t, y0), (x0, y0), (x0, y0 + h), (x0 - t, y0 + h)],
+            "right": [(x0 + w, y0), (x0 + w + t, y0), (x0 + w + t, y0 + h), (x0 + w, y0 + h)],
+        }
+        self.strips = {f"strip:{k}": [r(p) for p in v] for k, v in rects.items()}
+        self.outer = [r(p) for p in [(x0 - t, y0 - t), (x0 + w + t, y0 - t), (x0 + w + t, y0 + h + t),
+                                     (x0 - t, y0 + h + t)]]
+        ring_pts = tuple(r(p) for p in self.inner)
+        self.rings = [Ring("ring:room", ring_pts, _area(ring_pts))]
+        self.observations, self.segments, self.bindings = [], [], []
+        rail_y, rail_x = y0 - t - 30.0, x0 - t - 30.0
+        # horizontal chain: 90 | 4000 | 90 and overall 4180 on a second rail
+        xs = [x0 - t, x0, x0 + w, x0 + w + t]
+        values = [90.0, 4000.0, 90.0]
+        self._chain("h", [(x, rail_y) for x in xs], values, bind_small, colour, style, r)
+        self._figure("h_all", 4180.0, (x0 - t, rail_y - 15.0), (x0 + w + t, rail_y - 15.0), colour, r)
+        ys = [y0 - t, y0, y0 + h, y0 + h + t]
+        self._chain("v", [(rail_x, y) for y in ys], [90.0, 5000.0, 90.0], bind_small, colour, style, r)
+        self._figure("v_all", 5180.0, (rail_x - 15.0, y0 - t), (rail_x - 15.0, y0 + h + t), colour, r)
+        for i, (value, centre) in enumerate(extra_text):
+            c = r(centre)
+            self.observations.append(Obs(f"extra{i}", value, None, (c[0] - 4, c[1] - 2, c[0] + 4, c[1] + 2)))
+
+    def _tick(self, name, p, style, colour, r, direction):
+        if style == "hash":
+            a, b = (p[0] - 2.0, p[1] + 2.0), (p[0] + 2.0, p[1] - 2.0)
+        elif direction == "h":
+            a, b = (p[0], p[1] - 3.0), (p[0], p[1] + 3.0)
+        else:
+            a, b = (p[0] - 3.0, p[1]), (p[0] + 3.0, p[1])
+        self.segments.append(Seg(name, r(a), r(b), colour))
+
+    def _figure(self, name, value, a, b, colour, r, bound=True):
+        mid = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        c = r((mid[0], mid[1] - 3.0) if a[1] == b[1] else (mid[0] - 3.0, mid[1]))
+        bbox = (c[0] - 4, c[1] - 2, c[0] + 4, c[1] + 2)
+        if bound:
+            self.observations.append(Obs(name, value, (r(a), r(b)), bbox, str(int(value))))
+            self.segments.append(Seg(f"line:{name}", r(a), r(b), colour))
+            self.bindings.append(Binding(name, f"line:{name}"))
+        else:
+            self.observations.append(Obs(name, value, None, bbox, str(int(value))))
+
+    def _chain(self, name, points, values, bind_small, colour, style, r):
+        for i, p in enumerate(points):
+            self._tick(f"tick:{name}{i}", p, style, colour, r, name)
+        for i, (value, a, b) in enumerate(zip(values, points, points[1:])):
+            self._figure(f"{name}{i}", value, a, b, colour, r, bound=bind_small or value > 400)
+        # the rail itself is one drawn line
+        self.segments.append(Seg(f"rail:{name}", r(points[0]), r(points[-1]), colour))
+
+    def run(self, **overrides):
+        kwargs = dict(observations=self.observations, bindings=self.bindings, segments=self.segments,
+                      strips=self.strips, rings=self.rings, outer_polygon=self.outer)
+        kwargs.update(overrides)
+        return run_stage(**kwargs)
+
+
+STYLES = [
+    pytest.param(dict(mm_per_pt=100 * 25.4 / 72, style="hash"), id="1to100_hash_unbound_thickness"),
+    pytest.param(dict(mm_per_pt=50 * 25.4 / 72, style="tick", bind_small=True, colour=(0.8, 0.1, 0.1)),
+                 id="1to50_perpendicular_red_layer"),
+]
+ANGLES = [0.0, math.radians(30.0)]
+
+
+@pytest.mark.parametrize("plan_kwargs", STYLES)
+@pytest.mark.parametrize("angle", ANGLES, ids=["upright", "angled_30deg"])
+def test_scale_references_thickness_and_closed_ring(plan_kwargs, angle):
+    plan = Plan(angle=angle, **plan_kwargs)
+    result = plan.run()
+    assert result.scale["status"] == SCALE_CONSENSUS
+    assert result.scale["mm_per_pt"] == pytest.approx(plan.k, rel=1e-4)
+    # CL02/CL04: every reference line of a figure lands on a traced face
+    assert result.reference_lines and all(l.status == STATUS_FACE_BOUND for l in result.reference_lines)
+    # CL07: each 90 is thickness evidence on one strip, never a room dimension
+    thick = [w for w in result.wall_thickness_evidence if w["value_mm"] == 90.0]
+    assert len(thick) == 4
+    assert all(w["status"] == "AUTHENTICATED_THICKNESS" and len(w["strip_keys"]) == 1 and not w["room_dimension"]
+               for w in thick)
+    # CL01: the outer faces are referenced on both axes and the overall figures equal the outer extent
+    reg = result.perimeter_registration
+    if angle == 0.0:
+        assert reg["status"] == "REGISTERED"
+        assert all(axis["overall_figure_matches_extent"] for axis in reg["axes"].values())
+    else:
+        assert reg["outer_bound_reference_lines"] >= 4
+    # CL08/CL09: the room is closed by reference lines, the 4000 and 5000 span its own edges, area agrees
+    (ring,) = result.rings
+    assert ring["status"] == RING_REFERENCE_CLOSED
+    assert sorted(s["value_mm"] for s in ring["figured_spans"]) == [4000.0, 5000.0]
+    assert ring["reference_area_m2_review"] == pytest.approx(20.0, abs=0.01)
+    assert ring["tracer_area_m2_review"] == pytest.approx(20.0, abs=0.01)
+    assert len(ring["reference_corners"]) == 4
+    assert ring["geometry_of_record"] == "tracer_ring" and ring["takeoff_eligible"] is False
+
+
+def test_unbound_thickness_figures_are_recovered_from_rail_gaps():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    result = plan.run()
+    recovered = sorted(f["value_mm"] for f in result.figures if f["recovered_from_rail_gap"])
+    assert recovered == [90.0, 90.0, 90.0, 90.0]
+
+
+def test_rail_gap_with_two_candidate_figures_recovers_nothing():
+    k = 100 * 25.4 / 72
+    t = 90.0 / k
+    # a second "90" printed over the same left-hand gap of the top rail
+    plan = Plan(mm_per_pt=k, style="hash",
+                extra_text=[(90.0, (150.0 - t / 2.0, 150.0 - t - 30.0 - 3.0))])
+    result = plan.run()
+    rec = [f for f in result.figures if f["recovered_from_rail_gap"]]
+    assert len(rec) == 3   # the ambiguous gap is left unread; the other three still are
+
+
+def test_tick_in_another_colour_is_not_a_reference_point():
+    k = 50 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="tick", colour=(0.8, 0.1, 0.1))   # the 90s are unbound in this variant
+    recoloured = [Seg(s.segment_id, s.start, s.end, (0, 0, 0)) if s.segment_id.startswith("tick:") else s
+                  for s in plan.segments]
+    result = plan.run(segments=recoloured)
+    assert not [f for f in result.figures if f["recovered_from_rail_gap"]]
+    assert not [w for w in result.wall_thickness_evidence if w["value_mm"] == 90.0]
+
+
+def test_figure_disagreeing_with_the_page_scale_is_dropped():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    a, b = (500.0, 500.0), (600.0, 500.0)
+    bad = Obs("bad", 1234.0, (a, b), (545, 495, 555, 499))
+    result = plan.run(observations=plan.observations + [bad])
+    assert "bad" not in {f["observation_id"] for f in result.figures}
+    assert not [l for l in result.reference_lines if "bad" in l.observation_ids]
+
+
+def test_scale_abstains_and_conflicts():
+    few = [Obs("a", 4000.0, ((0, 0), (113.4, 0)), (0, 0, 1, 1))]
+    assert consensus_scale(few)[0]["status"] == SCALE_ABSTAINED
+    two_scales = [Obs(f"a{i}", 4000.0, ((0, 0), (113.39, 0)), (0, 0, 1, 1)) for i in range(3)] + \
+                 [Obs(f"b{i}", 4000.0, ((0, 0), (226.77, 0)), (0, 0, 1, 1)) for i in range(3)]
+    status, accepted = consensus_scale(two_scales)
+    assert status["status"] == SCALE_CONFLICT and accepted == []
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    result = plan.run(observations=few)
+    assert result.status == "ABSTAINED" and result.reference_lines == [] and result.rings == []
+
+
+def test_projected_line_without_a_traced_face_is_never_a_wall():
+    """CL04/CL18: a bench drawn in the room is not a strip; a figure to its edge stays projected only."""
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    bench_edge = 150.0 + 600.0 / k
+    a, b = (150.0, 260.0), (bench_edge, 260.0)
+    bench_figure = Obs("bench", 600.0, (a, b), (160, 255, 170, 258))
+    strips_before = {k_: list(v) for k_, v in plan.strips.items()}
+    result = plan.run(observations=plan.observations + [bench_figure])
+    bench_lines = [l for l in result.reference_lines if l.observation_ids == ("bench",)]
+    assert bench_lines and all(l.status == STATUS_PROJECTED and not l.bound_strip_keys for l in bench_lines)
+    assert all(l.to_dict()["physical_wall_authenticated"] is False for l in result.reference_lines)
+    assert plan.strips == strips_before     # the stage adds no wall
+    (ring,) = result.rings
+    assert ring["status"] == RING_REFERENCE_CLOSED   # the bench does not cut or reshape the room
+
+
+def test_small_figure_over_a_fixture_is_not_wall_thickness():
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="tick", bind_small=True)
+    a, b = (200.0, 220.0), (200.0 + 90.0 / k, 220.0)   # a 90 across a fixture, no strip there
+    fixture = Obs("fixture90", 90.0, (a, b), (199, 215, 204, 218))
+    result = plan.run(observations=plan.observations + [fixture])
+    row = next(w for w in result.wall_thickness_evidence if w["observation_id"] == "fixture90")
+    assert row["status"] == "UNBOUND_SMALL_FIGURE" and row["strip_keys"] == []
+
+
+def test_non_rectangular_ring_is_never_squared():
+    """CL09: an L-shaped ring keeps its six vertices; only edges on reference lines are referenced."""
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    x0, y0 = 150.0, 150.0
+    w, h = 4000.0 / k, 5000.0 / k
+    notch = [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h / 2), (x0 + w / 2, y0 + h / 2), (x0 + w / 2, y0 + h),
+             (x0, y0 + h)]
+    ring = Ring("ring:L", tuple(notch), _area(notch))
+    result = plan.run(rings=[ring])
+    (row,) = result.rings
+    assert row["vertex_count"] == 6 and row["rectangular"] is False
+    assert row["status"] == RING_REFERENCE_PARTIAL
+    assert row["reference_polygon_pdf_pts"] is None
+    assert [e["start"] for e in row["edges"]] == [[round(x, 3), round(y, 3)] for x, y in notch]
+
+
+def test_ring_far_from_every_reference_line_has_none():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    far = ((600.0, 600.0), (640.0, 600.0), (640.0, 650.0), (600.0, 650.0))
+    (row,) = plan.run(rings=[Ring("ring:far", far, _area(far))]).rings
+    assert row["status"] == RING_NO_REFERENCE and row["figured_spans"] == []
+
+
+def test_ring_colour_is_stable_and_distinct():
+    assert ring_colour("ring:a") == ring_colour("ring:a")
+    assert ring_colour("ring:a") != ring_colour("ring:b")
+    assert all(0.0 <= c <= 1.0 for c in ring_colour("ring:a"))
+
+
+def test_stage_records_are_diagnostic_only():
+    payload = Plan(mm_per_pt=100 * 25.4 / 72, style="hash").run().to_dict()
+    assert payload["diagnostic_only"] is True
+    assert payload["takeoff_eligible"] is False
+    assert payload["commercial_projection_allowed"] is False
+    assert payload["physical_room_identity_issued"] is False
+    assert payload["tracer_geometry_changed"] is False
+
+
+def test_stage_draws_on_a_canvas():
+    result = Plan(mm_per_pt=100 * 25.4 / 72, style="hash").run()
+    with fitz.open() as doc:
+        canvas = doc.new_page(width=700, height=700)
+        stage.draw_stage(canvas, result)
+        assert canvas.get_drawings()
+
+
+# ------------------------------------------------------------------------------- inside the canonical tracer
+ROOM = ((160, 300, 165, 480), (530, 300, 535, 480), (165, 300, 530, 305), (165, 475, 530, 480))
+
+
+def _pdf(tmp_path):
+    path = tmp_path / "plan.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=700, height=700)
+        for rect in ROOM:
+            page.draw_rect(fitz.Rect(*rect), color=None, fill=(0, 0, 0))
+        doc.save(path)
+    return path
+
+
+@pytest.fixture
+def classified_floor_plan(monkeypatch):
+    import pb_source_floor_plan_page_scope as scope
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages", lambda doc, indices, **kw:
+        SimpleNamespace(decisions=[SimpleNamespace(page_index=i, classification=scope.FLOOR_PLAN,
+                                                   is_mixed_sheet=False) for i in indices]))
+
+
+def test_tracer_default_enables_stage_without_changing_geometry(tmp_path, classified_floor_plan):
+    path = _pdf(tmp_path)
+    default_summary, default_png = source_native_trace_preview(path, 0, dimension_reference_stage=False)
+    staged_summary, staged_png = source_native_trace_preview(path, 0)
+    assert "dimension_reference_stage" not in default_summary
+    block = staged_summary.pop("dimension_reference_stage")
+    assert block["diagnostic_only"] is True and block["takeoff_eligible"] is False
+    assert staged_summary == default_summary
+    assert staged_png == default_png
+
+
+def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path, classified_floor_plan):
+    path = _pdf(tmp_path)
+    stages_off, stages_on = [], []
+    source_native_trace_preview(path, 0, dimension_reference_stage=False, progress_callback=lambda p: stages_off.append(p["stage"]))
+    source_native_trace_preview(path, 0,
+                                progress_callback=lambda p: stages_on.append(p["stage"]))
+    assert "dimension_reference_lines" not in stages_off
+    assert [s for s in stages_on if s != "dimension_reference_lines"] == stages_off
+
+
+def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch, classified_floor_plan):
+    path = _pdf(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("stage failed")
+
+    monkeypatch.setattr(stage, "stage_for_page", boom)
+    default_summary, _ = source_native_trace_preview(path, 0, dimension_reference_stage=False)
+    summary, _ = source_native_trace_preview(path, 0)
+    block = summary.pop("dimension_reference_stage")
+    assert block["status"] == "ERROR" and block["takeoff_eligible"] is False
+    assert summary == default_summary
+
+
+# ------------------------------------------------------------------------------- CL11: exterior-role witness
+@pytest.mark.parametrize("plan_kwargs", STYLES)
+def test_outer_faces_dimensioned_from_outside_are_witnessed(plan_kwargs):
+    witness = Plan(**plan_kwargs).run().exterior_role_witness
+    assert witness["status"] == "WITNESSED" and witness["witnessed_length_fraction"] == 1.0
+    assert witness["counted_edges"] == 4 and witness["exterior_role_authenticated_here"] is False
+
+
+def test_outer_face_no_figure_reaches_is_unwitnessed():
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    t = 90.0 / k
+    x0, y0, w, h = 150.0, 150.0, 4000.0 / k, 5000.0 / k
+    # the right-hand wall steps out 1000 mm over its lower half; no figure dimensions the step
+    step = 1000.0 / k
+    outer = [(x0 - t, y0 - t), (x0 + w + t, y0 - t), (x0 + w + t, y0 + h / 2), (x0 + w + t + step, y0 + h / 2),
+             (x0 + w + t + step, y0 + h + t), (x0 - t, y0 + h + t)]
+    witness = plan.run(outer_polygon=outer).exterior_role_witness
+    assert witness["status"] == "PARTIAL"
+    assert {(e["start"][0], e["end"][0]) for e in witness["unwitnessed_edges"]} >= {
+        (round(x0 + w + t + step, 3), round(x0 + w + t + step, 3))}
+
+
+def test_figures_inside_the_building_do_not_witness_its_exterior():
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    inside_only = [o for o in plan.observations if o.endpoints is None]   # drop every outside, bound figure
+    t = 90.0 / k
+    x0, y0, w, h = 150.0, 150.0, 4000.0 / k, 5000.0 / k
+    inner = [Obs(f"in{i}", v, (a, b), (0, 0, 1, 1)) for i, (v, a, b) in enumerate([
+        (4000.0, (x0, y0 + 20), (x0 + w, y0 + 20)), (4000.0, (x0, y0 + 40), (x0 + w, y0 + 40)),
+        (5000.0, (x0 + 20, y0), (x0 + 20, y0 + h))])]
+    witness = plan.run(observations=inside_only + inner).exterior_role_witness
+    assert witness["status"] == "UNWITNESSED" and witness["outside_figures"] == 0
+
+
+# ------------------------------------------------------------------------------- CL25/MAX05: wall-width pockets
+def test_room_is_not_a_wall_width_pocket_but_a_post_cavity_is():
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    t = 90.0 / k
+    # a 90 x 90 mm void between two strips: a pocket, not a room
+    px, py = 300.0, 300.0
+    pocket = ((px, py), (px + t, py), (px + t, py + t), (px, py + t))
+    strips = dict(plan.strips)
+    strips["strip:pa"] = [(px - t, py - 20), (px, py - 20), (px, py + 20), (px - t, py + 20)]
+    strips["strip:pb"] = [(px + t, py - 20), (px + 2 * t, py - 20), (px + 2 * t, py + 20), (px + t, py + 20)]
+    rows = plan.run(strips=strips, rings=plan.rings + [Ring("ring:pocket", pocket, _area(pocket))]).rings
+    by_id = {r["ring_record_id"]: r for r in rows}
+    assert by_id["ring:room"]["wall_width_pocket"] is False
+    assert by_id["ring:pocket"]["wall_width_pocket"] is True
+
+
+def test_pocket_needs_a_touching_strip_to_decide():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    far = ((600.0, 600.0), (601.0, 600.0), (601.0, 601.0), (600.0, 601.0))
+    (row,) = plan.run(rings=[Ring("ring:far", far, _area(far))]).rings
+    assert row["wall_width_pocket"] is None
+
+
+# ------------------------------------------------------------------------------- CL15: shared wall identities
+def test_shared_wall_lists_both_rooms_and_a_door_is_not_a_wall():
+    a = Ring("ring:a", ((0, 0), (10, 0), (10, 10), (0, 10)), 100.0)
+    b = Ring("ring:b", ((12, 0), (22, 0), (22, 10), (12, 10)), 100.0)
+    a = SimpleNamespace(**{**a.__dict__, "edge_owner_ids": (("wall:1",), ("wall:9",), ("wall:2",), ("wall:3",))})
+    b = SimpleNamespace(**{**b.__dict__, "edge_owner_ids": (("wall:4",), ("wall:5",), ("wall:6",),
+                                                           ("wall:9", "closure:door7"))})
+    rows = {r["owner_id"]: r for r in stage.shared_wall_identities([a, b], {"ring:a": ["BED 1"], "ring:b": ["HALL"]})}
+    assert rows["wall:9"]["kind"] == "shared_internal_wall"
+    assert rows["wall:9"]["room_names"] == [["BED 1"], ["HALL"]]
+    assert rows["closure:door7"]["kind"] == "doorway_closure"
+    assert rows["wall:1"]["kind"] == "single_room_face"
