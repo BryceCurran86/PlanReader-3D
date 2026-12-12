@@ -14,11 +14,18 @@ and issues them as sealed quantities with commercial rows through the existing s
 is "To review". Values read from printed figures say ``figured_dimension``; values measured on the drawing at the scale
 proven by its printed opening sizes say ``scaled_geometry`` and name the wall face they run to. Nothing is issued when
 the plan did not measure, and whatever is missing is listed in ``not_published`` instead of being filled in.
+
+With ``building_ceiling_totals`` (off by default, owner request of 12 December 2026) the flat ceiling rows of the rooms
+of one closed building outline become one row for that building, the sum of the same room areas, so a whole-building
+ceiling is one quantity. A room named GARAGE keeps its own row. If any room is not inside exactly one building outline,
+every room keeps its own row. With the switch on, every ceiling row also carries the owner's allowance of 40 mm past each
+wall face (perimeter x 40 mm, owner ruling of 12 December 2026), with the measured area beside it in the row.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from math import fsum
 from typing import Optional
 
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
@@ -28,6 +35,9 @@ FRAME_BASIS = "measured to the wall bodies drawn on the plan; wall linings not d
 _PLAN_FINISH = {"VINYL": ("VINYL", "VINYL", "Vinyl"), "TILES": ("TILES", "TILED", "Tiles"), "TILE": ("TILES", "TILED", "Tiles"),
                 "CONCRETE": ("CONCRETE", "CONCRETE", "CONCRETE")}
 _LINING_MM = 100.0
+OWNER_CEILING_ALLOWANCE_MM = 40.0                    # owner ruling, 12 December 2026: a ceiling runs 40 mm past the wall face
+ALLOWANCE_BASIS = (f"; plus {OWNER_CEILING_ALLOWANCE_MM:.0f} mm past every wall face (room perimeter x "
+                   f"{OWNER_CEILING_ALLOWANCE_MM:.0f} mm), owner allowance of 12 December 2026")
 # quantity family -> the handoff family run that carries it, where the names differ
 _RUN_NAMES = {"ceiling_lining": "ceiling_area", "opening_width": "opening_metric_axes", "opening_height": "opening_metric_axes"}
 
@@ -158,6 +168,21 @@ def faces_left_out(zones, faces):
     return entries, answered, unsure
 
 
+def ceiling_allowance_m2(room) -> float:
+    """The owner's allowance for one room's ceiling: its perimeter, door and window gaps included, times 40 mm."""
+    return room.perimeter_m * OWNER_CEILING_ALLOWANCE_MM / 1000.0
+
+
+def building_ceiling_rooms(plan) -> dict[int, int]:
+    """{id(room): building outline index} of the rooms whose flat ceilings make one whole-building row.
+
+    Empty unless every room lies inside exactly one closed building outline. A room named GARAGE is left out: it keeps
+    its own row, as a garage ceiling is often not the house's ceiling."""
+    if len(plan.room_buildings) != len(plan.rooms) or any(b < 0 for b in plan.room_buildings):
+        return {}
+    return {id(r): b for r, b in zip(plan.rooms, plan.room_buildings) if not any("GARAGE" in n.upper().split() for n in r.names)}
+
+
 def _alone(word, words) -> bool:
     """The word is its whole line, so it labels a space; it is not part of a note."""
     return sum(1 for w in words if w[5] == word[5] and w[6] == word[6]) == 1
@@ -219,7 +244,8 @@ def _measure_pages(pdf_bytes: bytes) -> tuple:
     return tuple(m for m in (measure_layered_plan(pdf_bytes, n) for n in pages) if m.status == "measured")
 
 
-def publish_whole_project(pdf_bytes: bytes, *, project_id: str, workspace_id: int) -> LayeredPlanPublication:
+def publish_whole_project(pdf_bytes: bytes, *, project_id: str, workspace_id: int,
+                          building_ceiling_totals: bool = False) -> LayeredPlanPublication:
     """The customer list of the one page that measures, when the drawing itself confirms the measurement.
 
     Anything less keeps the caller's own result: no page or several pages that measure, a printed opening size without
@@ -240,11 +266,13 @@ def publish_whole_project(pdf_bytes: bytes, *, project_id: str, workspace_id: in
     if not any(check["agrees"] for check in plan.printed_area_checks):
         return LayeredPlanPublication("abstained", "no_printed_area_agrees", measurement=plan)
     return publish_layered_plan(pdf_bytes, plan.page_no, project_id=project_id, workspace_id=workspace_id,
-                                door_head_mm=document_door_head_mm(pdf_bytes))
+                                door_head_mm=document_door_head_mm(pdf_bytes),
+                                building_ceiling_totals=building_ceiling_totals)
 
 
 def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, workspace_id: int,
-                         door_head_mm: Optional[float] = None) -> LayeredPlanPublication:
+                         door_head_mm: Optional[float] = None,
+                         building_ceiling_totals: bool = False) -> LayeredPlanPublication:
     import fitz
     from shapely.geometry import box
 
@@ -326,6 +354,9 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
     detail_of = pair_detail_rooms([((r.box[2] - r.box[0]) * mm, (r.box[3] - r.box[1]) * mm) for r in tiled_plan],
                                   [(d.width_mm, d.depth_mm) for _n, d in tiled_details])
     page_rooms = [r for n, r in detail_rooms if n == page_no and r.status == "RESOLVED"]
+    in_building = building_ceiling_rooms(plan) if building_ceiling_totals else {}
+    if building_ceiling_totals and not in_building:
+        note("whole-building ceilings", "a room is not inside exactly one closed building outline, so each room keeps its own row")
     for r in plan.rooms:
         entity = ident("room", page_no, r.box)
         where = r.where
@@ -335,8 +366,16 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         if plan.ceiling_height_mm is None:
             note(f"{where}: ceiling, wall faces", "the set prints no single ceiling height")
         else:
-            issue("ceiling_lining", entity, r.area_m2, "m2", element="Flat ceiling area (frame)", section="Ceilings",
-                  semantic=f"ceiling_lining:{entity}", ceiling_height_mm=plan.ceiling_height_mm, **base)
+            if not building_ceiling_totals:
+                issue("ceiling_lining", entity, r.area_m2, "m2", element="Flat ceiling area (frame)", section="Ceilings",
+                      semantic=f"ceiling_lining:{entity}", ceiling_height_mm=plan.ceiling_height_mm, **base)
+            elif id(r) not in in_building:
+                extra = ceiling_allowance_m2(r)
+                issue("ceiling_lining", entity, round(r.area_m2 + extra, 3), "m2",
+                      element="Flat ceiling area (frame, plus allowance)", section="Ceilings",
+                      semantic=f"ceiling_lining:{entity}", ceiling_height_mm=plan.ceiling_height_mm,
+                      **{**base, "basis": FRAME_BASIS + ALLOWANCE_BASIS}, measured_area_m2=r.area_m2,
+                      owner_allowance_mm=OWNER_CEILING_ALLOWANCE_MM, allowance_m2=round(extra, 3), perimeter_m=r.perimeter_m)
             if r.wall_face_net_m2 is None:
                 note(f"{where}: net wall faces", "an opening in this room has no height")
             else:
@@ -392,6 +431,28 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
                + ("" if r.floor_finishes else f"; finish read from the floor pattern shared by every {code[0]} room"))
 
     spaces = open_spaces(table.rows if table.status == BALANCED else (), plan_words, [q.box for q in plan.rooms])
+    buildings = sorted(set(in_building.values()))
+    for number in buildings if plan.ceiling_height_mm is not None else ():
+        members = [r for r in plan.rooms if in_building.get(id(r)) == number]
+        own = sorted(ident("room", page_no, r.box) for r in members)
+        entity = stable_contract_id("layered_plan_building_ceiling", {"source": digest, "page": page_no, "rooms": own},
+                                    digest_chars=32)
+        where = (min(r.box[0] for r in members), min(r.box[1] for r in members),
+                 max(r.box[2] for r in members), max(r.box[3] for r in members))
+        kept = [r for r, b in zip(plan.rooms, plan.room_buildings) if b == number and id(r) not in in_building]
+        location = (f"Building {number + 1} of {len(plan.enclosed_m2)}, {len(members)} room{'' if len(members) == 1 else 's'}"
+                    + (", " + ", ".join(sorted(r.where for r in kept)) + " left out" if kept else ""))
+        measured = fsum(r.area_m2 for r in members)
+        extra = fsum(ceiling_allowance_m2(r) for r in members)
+        issue("ceiling_lining", entity, round(measured + extra, 3), "m2",
+              element="Flat ceiling area, whole building (frame, plus allowance)", section="Ceilings",
+              semantic=f"ceiling_lining:{entity}", page=page_no, where=where, location=location,
+              ceiling_height_mm=plan.ceiling_height_mm,
+              basis=FRAME_BASIS + "; the sum of the rooms inside one closed building outline" + ALLOWANCE_BASIS,
+              member_room_entity_ids=own, member_rooms=sorted(r.where for r in members), measured_area_m2=round(measured, 3),
+              owner_allowance_mm=OWNER_CEILING_ALLOWANCE_MM, allowance_m2=round(extra, 3),
+              perimeter_m=round(fsum(r.perimeter_m for r in members), 3))
+
     placed = {f"p{page_no}:b{int(w[5])}:l{int(w[6])}:w{int(w[7])}": w for w in plan_words}
     for row, word in spaces:
         own = [placed[i] for i in row.word_ids]
