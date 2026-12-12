@@ -2952,7 +2952,8 @@ def _parser() -> argparse.ArgumentParser:
         "--layered-building-ceiling-totals", action="store_true",
         help="Default off. In that customer list, the flat ceilings of the rooms of one closed building outline become one "
              "row for that building (a room named GARAGE keeps its own row). Every room keeps its own row when any room "
-             "is not inside exactly one building outline.")
+             "is not inside exactly one building outline. Every ceiling row then also carries the owner's 40 mm "
+             "allowance past each wall face (perimeter x 40 mm), with the measured area beside it.")
     parser.add_argument(
         "--opening-reconciliation", choices=("off", "report", "apply", "apply-with-dimensions"), default="off",
         help=(

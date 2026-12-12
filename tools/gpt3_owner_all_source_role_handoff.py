@@ -872,7 +872,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--layered-building-ceiling-totals", action="store_true",
-        help="Forward the opt-in whole-building ceiling rows to generic roles (default off)",
+        help="Forward the opt-in whole-building ceiling rows, with the owner's 40 mm allowance, to generic roles (default off)",
     )
     p.add_argument(
         "--source-role-abstention-receipts", action="store_true",

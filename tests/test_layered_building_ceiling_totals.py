@@ -2,14 +2,14 @@
 
 Off by default. When on, the flat ceiling rows of the rooms inside one closed building outline become one row, the sum
 of the same room areas; a room named GARAGE keeps its own row; any room not inside exactly one outline keeps every room
-on its own row."""
+on its own row. Every ceiling row then carries the owner's allowance of 40 mm past each wall face (perimeter x 40 mm)."""
 from dataclasses import fields, replace
 from math import fsum
 
 import pytest
 
 import pb_layered_plan_measurement_shadow as M
-from pb_layered_plan_publication import building_ceiling_rooms, publish_layered_plan
+from pb_layered_plan_publication import OWNER_CEILING_ALLOWANCE_MM, building_ceiling_rooms, publish_layered_plan
 from test_layered_plan_measurement_shadow import EXTERNAL, LABELS, NAMES, T, plan
 from test_layered_plan_publication import ROOMS
 
@@ -37,17 +37,31 @@ def test_off_by_default_every_room_keeps_its_own_ceiling_row():
     assert [name for name, _v in ceilings(default)] == ["BED", "LIVING", "STORE"]
 
 
-def test_each_building_gets_one_row_the_sum_of_its_rooms():
+def rooms_of(pdf):
+    m = M.measure_layered_plan(pdf, 1, door_head_mm=2100.0)
+    return {r.names[0]: r for r in m.rooms}
+
+
+def with_allowance(*rooms):
+    return round(fsum(r.area_m2 + r.perimeter_m * OWNER_CEILING_ALLOWANCE_MM / 1000.0 for r in rooms), 3)
+
+
+def test_each_building_gets_one_row_the_sum_of_its_rooms_plus_the_allowance():
     pdf = sheet()
-    off, on = publish(pdf), publish(pdf, building_ceiling_totals=True)
-    room = dict(ceilings(off))
-    assert ceilings(on) == [("Building 1 of 2, 2 rooms", round(fsum((room["LIVING"], room["BED"])), 3)),
-                            ("Building 2 of 2, 1 room", room["STORE"])]
-    assert ceilings(on, 1) == [("Building 1 of 2, 2 rooms", pytest.approx(21.0, abs=0.1)),
-                               ("Building 2 of 2, 1 room", pytest.approx(8.4, abs=0.1))]
+    off, on, room = publish(pdf), publish(pdf, building_ceiling_totals=True), rooms_of(pdf)
+    assert ceilings(on) == [("Building 1 of 2, 2 rooms", with_allowance(room["LIVING"], room["BED"])),
+                            ("Building 2 of 2, 1 room", with_allowance(room["STORE"]))]
+    # 4000 x 3000 and 3000 x 3000 clear, perimeters 14 m and 12 m; 2800 x 3000, perimeter 11.6 m
+    assert ceilings(on, 1) == [("Building 1 of 2, 2 rooms", pytest.approx(21.0 + 26 * 0.04, abs=0.15)),
+                               ("Building 2 of 2, 1 room", pytest.approx(8.4 + 11.6 * 0.04, abs=0.1))]
     total = next(q for q in on.quantities if q.family == "ceiling_lining" and q.metadata["location"].startswith("Building 1"))
     assert total.metadata["member_rooms"] == ["BED", "LIVING"] and len(total.metadata["member_room_entity_ids"]) == 2
+    assert total.metadata["measured_area_m2"] == round(fsum(dict(ceilings(off))[n] for n in ("BED", "LIVING")), 3)
+    assert total.metadata["owner_allowance_mm"] == 40.0
+    assert total.metadata["allowance_m2"] == pytest.approx(total.value - total.metadata["measured_area_m2"], abs=0.002)
     assert total.status == "corroborated" and "one closed building outline" in total.metadata["measurement_basis"]
+    assert "40 mm past every wall face" in total.metadata["measurement_basis"]
+    assert not any("owner_allowance_mm" in q.metadata for q in off.quantities)
     assert on.status == "published" and len(on.customer_rows) == len(on.quantities) == len(on.sealed_run.quantities)
     assert all(row["quantity_status"] == "To review" for row in on.customer_rows)
 
@@ -60,17 +74,22 @@ def test_nothing_but_the_room_ceiling_rows_changes():
 
 
 def test_a_garage_keeps_its_own_row_and_a_building_of_only_a_garage_adds_none():
-    on = publish(sheet("GARAGE"), building_ceiling_totals=True)
+    pdf = sheet("GARAGE")
+    on = publish(pdf, building_ceiling_totals=True)
     assert [name for name, _v in ceilings(on)] == ["Building 1 of 2, 2 rooms", "GARAGE"]
-    assert dict(ceilings(on))["GARAGE"] == pytest.approx(8.4, abs=0.1)
+    garage = rooms_of(pdf)["GARAGE"]
+    assert dict(ceilings(on))["GARAGE"] == with_allowance(garage) == pytest.approx(8.4 + 11.6 * 0.04, abs=0.1)
+    row = next(q for q in on.quantities if q.family == "ceiling_lining" and q.metadata["location"] == "GARAGE")
+    assert row.metadata["measured_area_m2"] == garage.area_m2 and row.metadata["owner_allowance_mm"] == 40.0
 
 
 def test_a_room_not_inside_exactly_one_building_keeps_every_room_on_its_own_row(monkeypatch):
     real = M.measure_layered_plan
     for unsure in ((0, 0, -1), (0, 0)):
         monkeypatch.setattr(M, "measure_layered_plan", lambda *a, unsure=unsure, **k: replace(real(*a, **k), room_buildings=unsure))
-        on = publish(sheet(), building_ceiling_totals=True)
-        assert [name for name, _v in ceilings(on)] == ["BED", "LIVING", "STORE"]
+        pdf = sheet()
+        on, room = publish(pdf, building_ceiling_totals=True), rooms_of(pdf)
+        assert ceilings(on) == [(n, with_allowance(room[n])) for n in ("BED", "LIVING", "STORE")]
         assert any(n["item"] == "whole-building ceilings" for n in on.not_published)
 
 
