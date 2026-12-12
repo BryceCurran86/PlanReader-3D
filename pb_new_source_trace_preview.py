@@ -904,7 +904,11 @@ def source_native_trace_preview(
             try:
                 staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
                                         rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
-                                        words=page.get_text("words"), source_sha256=sha, page_role=dimension_page_role)
+                                        words=page.get_text("words"), source_sha256=sha, page_role=dimension_page_role,
+                                        companion_plans="auto",
+                                        raster_segments=(raster_trace.candidate_axis_segments_pdf_pts
+                                            if source_modality.route == "tiled_raster_underlay"
+                                            and raster_trace.status == "CANDIDATE" else ()))
                 dimension_reference_block = staged.to_dict()
                 if progress_callback is not None:
                     for stage_name, fraction in ANIMATION_FRAMES:
