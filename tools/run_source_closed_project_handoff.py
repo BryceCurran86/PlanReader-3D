@@ -1181,7 +1181,7 @@ def _generate_project_handoff_locked(
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
     layered_building_ceiling_totals: bool = False,
-    chain_room_areas: bool = False,
+    chain_room_areas: bool = True,
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -2861,7 +2861,7 @@ def generate_project_handoff(
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
     layered_building_ceiling_totals: bool = False,
-    chain_room_areas: bool = False,
+    chain_room_areas: bool = True,
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2939,7 +2939,7 @@ def generate_project_handoff(
                 **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
                 **({} if layered_plan_publication else {"layered_plan_publication": False}),
                 **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
-                **({"chain_room_areas": True} if chain_room_areas else {}),
+                chain_room_areas=chain_room_areas,
             )
     finally:
         os.close(descriptor)
@@ -3016,8 +3016,8 @@ def _parser() -> argparse.ArgumentParser:
              "is not inside exactly one building outline. Every ceiling row then also carries the owner's 40 mm "
              "allowance past each wall face (perimeter x 40 mm), with the measured area beside it.")
     parser.add_argument(
-        "--chain-room-areas", action="store_true",
-        help="Default off. Rooms the run has not published, measured on the floor finish sheet's outside dimension "
+        "--chain-room-areas", action=argparse.BooleanOptionalAction, default=True,
+        help="Default on (owner approved 12 Dec 2026; --no-chain-room-areas turns it off). Rooms the run has not published, measured on the floor finish sheet's outside dimension "
              "chain from wall face to wall face (figures between the two ticks added together), get a floor area row, "
              "a ceiling row when one reflected ceiling region covers them, and a floor finish row when one floor finish "
              "code is printed inside them. Nothing already published changes.")
@@ -3059,7 +3059,7 @@ def main() -> int:
             **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
             **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
             **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
-            **({"chain_room_areas": True} if args.chain_room_areas else {}),
+            chain_room_areas=args.chain_room_areas,
         )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

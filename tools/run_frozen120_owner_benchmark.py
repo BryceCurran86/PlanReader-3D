@@ -676,8 +676,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--layered-building-ceiling-totals", action="store_true",
                         help="One ceiling row per building, with the owner's 40 mm allowance (default off)")
     parser.add_argument("--chain-room-areas", action="store_true",
-                        help="Rooms measured on the floor finish sheet's dimension chains get floor, ceiling and floor "
-                             "finish rows (default off)")
+                        help="Record a request for the chain-room rows. The handoff issues them by default (owner "
+                             "approved 12 Dec 2026); this flag only forwards the request explicitly")
     from tools.gpt3_owner_all_source_role_handoff import PROJECTS
     parser.add_argument("--project", choices=PROJECTS, help="Run one project and save verified receipts without scoring")
     parser.add_argument("--resume-from", type=Path, action="append", default=[],

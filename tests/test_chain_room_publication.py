@@ -59,22 +59,26 @@ def test_wall_rows_count_only_their_own_family():
     assert publication._locations(rows, "floor_area") == {"OFFICE"}
 
 
-def test_handoff_switch_defaults_off_everywhere():
+def test_handoff_issues_chain_rooms_by_default_and_runners_only_forward_requests():
     from tools import gpt3_owner_all_source_role_handoff as roles
     from tools import run_frozen120_owner_benchmark as bench
     from tools import run_source_closed_project_handoff as handoff
 
-    for function in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked,
-                     roles.produce_all_source_roles, bench._produce_project):
+    # owner approved switching the chain-room rows on (12 Dec 2026)
+    for function in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked):
+        assert inspect.signature(function).parameters["chain_room_areas"].default is True
+    # the outer runners forward an explicit request only; absent, the handoff's own default applies
+    for function in (roles.produce_all_source_roles, bench._produce_project):
         assert inspect.signature(function).parameters["chain_room_areas"].default is False
 
 
-def test_handoff_cli_switch_is_off_unless_named():
+def test_handoff_cli_switch_is_on_unless_turned_off():
     from tools import run_source_closed_project_handoff as handoff
 
     base = ["--pdf", "x.pdf", "--project-id", "p", "--output-dir", "o"]
-    assert handoff._parser().parse_args(base).chain_room_areas is False
+    assert handoff._parser().parse_args(base).chain_room_areas is True
     assert handoff._parser().parse_args(base + ["--chain-room-areas"]).chain_room_areas is True
+    assert handoff._parser().parse_args(base + ["--no-chain-room-areas"]).chain_room_areas is False
 
 
 def test_all_roles_runner_forwards_the_switch_as_a_requested_control():

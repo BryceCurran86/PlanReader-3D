@@ -881,7 +881,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--chain-room-areas", action="store_true",
-        help="Forward the opt-in rooms measured on the floor finish sheet's dimension chains to generic roles (default off)",
+        help="Forward --chain-room-areas to generic roles. The handoff now issues these rooms by default (owner approved 12 Dec 2026), so this flag only records the request",
     )
     p.add_argument(
         "--source-role-abstention-receipts", action="store_true",
