@@ -535,7 +535,7 @@ def test_source_dark_stroke_scope_does_not_change_original_length_or_path_id():
         include_source_neutral_dark_strokes((row,),())
 
 
-def test_new_modality_router_routes_tiled_raster_original_and_ignores_single_logo(tmp_path):
+def test_new_modality_router_routes_tiled_raster_original_and_ignores_single_logo(tmp_path, monkeypatch):
     import io
     from PIL import Image, ImageDraw
     from pb_new_source_modality_router import classify_source_page_modality
@@ -594,7 +594,22 @@ def test_new_modality_router_routes_tiled_raster_original_and_ignores_single_log
         )
         assert not attempt.exterior_wall_authenticated
         assert not attempt.commercial_publishable
+    import pb_dimension_referenced_room_stage as dimension_stage
+    from pb_source_floor_plan_page_scope import SourceFloorPlanPageDecision
+    import pb_source_floor_plan_page_scope as page_scope
+    from types import SimpleNamespace
+    decision = SourceFloorPlanPageDecision(0, page_scope.FLOOR_PLAN, "test_authenticated_plan")
+    monkeypatch.setattr(page_scope, "classify_source_floor_plan_pages", lambda *a, **k: SimpleNamespace(decisions=(decision,)))
+    calls = []
+    def capture_stage(*args, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(to_dict=lambda: {"status": "TEST", "diagnostic_only": True, "takeoff_eligible": False})
+    monkeypatch.setattr(dimension_stage, "stage_for_page", capture_stage)
     result,png=source_native_trace_preview(pdf,0)
+    assert len(calls) == 1
+    assert calls[0]["page_role"] is decision
+    assert calls[0]["companion_plans"] == "auto"
+    assert tuple(calls[0]["raster_segments"]) == tuple(attempt.candidate_axis_segments_pdf_pts)
     assert result["source_modality"]["route"]=="tiled_raster_underlay"
     assert result["raster_source_trace"]["status"]=="CANDIDATE"
     candidate = result["raster_source_trace"]["inside_face_candidate"]
