@@ -248,8 +248,22 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
     quantities, traces, authorities, missing = out
     location = " / ".join(room.names) or f"{room.tag} room"
     code, why = _floor_choice(floor)
+    pattern = floor[2] if len(floor)>2 and not floor[0] else None
     if code is None:
-        missing.append({"item": f"{location}: floor finish", "reason": why + "; its floor area is issued"})
+        diagnostic = {"item": f"{location}: floor finish", "reason": why + "; its floor area is issued"}
+        if pattern is not None:
+            from dataclasses import asdict
+            word, witnesses, references = pattern
+            # Preserve the unresolved source candidates for the coordinated
+            # authority review. They do not become finish quantity evidence.
+            diagnostic["source_floor_pattern_candidates"] = {
+                "source_sha256": digest, "source_page": str(page_no), "room_bbox": room.rect_pdf_pts,
+                "candidate_finish": word,
+                "room_grids": [asdict(w) for w in witnesses],
+                "labelled_grids": [{"label": label, "label_box": box, "grid": asdict(w)}
+                                    for label, box, w in references],
+            }
+        missing.append(diagnostic)
     box = [round(v, 2) for v in room.rect_pdf_pts]
     entity = stable_contract_id("chain_room_floor", {"source": digest, "page": page_no, "box": box}, digest_chars=32)
     figures = tuple(stable_contract_id("chain_room_figure", {"source": digest, "page": page_no,
@@ -281,7 +295,6 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
         shape_id = stable_contract_id("chain_floor_shape", shape_proof, digest_chars=32)
         meta.update(source_floor_shape=shape_proof, source_floor_shape_id=shape_id)
         evidence = (*evidence, shape_id)
-    pattern = floor[2] if len(floor)>2 and not floor[0] else None
     if code is not None and pattern is not None:
         from dataclasses import asdict
         word, witnesses, references = pattern
