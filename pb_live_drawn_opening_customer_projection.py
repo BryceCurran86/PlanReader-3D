@@ -10,7 +10,7 @@ from pathlib import Path
 
 def project_live_drawn_opening_rows(*, source_path, source_sha256, source_scope,
                                     selected_page_indices, claim, existing_rows,
-                                    workspace_id, project_id):
+                                    workspace_id, project_id, review_sink=None):
     from pb_drawn_opening_publication import publish_drawn_openings
     from pb_dimension_referenced_room_stage import (
         SCOPE_STRUCTURAL, dimension_page_scope, plan_view_isolation,
@@ -73,6 +73,8 @@ def project_live_drawn_opening_rows(*, source_path, source_sha256, source_scope,
     result = publish_drawn_openings(payload, project_id=project_id, workspace_id=workspace_id,
                                    existing_boxes=boxes, page_indices=tuple(scopes),
                                    page_view_scopes=scopes)
+    if review_sink is not None:
+        review_sink.extend(result.commercial_recovery_reviews)
     if result.status != "published":
         return ()
     if issued.intersection(q.quantity_id for q in result.quantities):
