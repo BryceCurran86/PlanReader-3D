@@ -485,3 +485,69 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert len(app._live_ceiling_takeoff_rows_by_workspace[1])==1
     assert not app._live_room_area_takeoff_rows_by_workspace[1]
     assert calls==[1,1,1]
+
+
+def test_flat_and_raked_ceiling_seals_keep_original_profile_and_section_witnesses():
+    import hashlib
+    from pb_migration_contracts import stable_contract_id
+    with fitz.open(stream=sheet(tag="[RAKED CEILING]"), filetype="pdf") as doc:
+        section = doc.new_page(width=600,height=500)
+        section.insert_text((200,120),"Raked ceiling over",fontsize=10)
+        section.insert_text((210,80),"12.00°",fontsize=10)
+        section.insert_text((420,80),"5.00°",fontsize=10)
+        payload = doc.tobytes()
+    result = publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                         room_page_indices=(0,),pitch_page_indices=(1,))
+    q, = [q for q in result.quantities if q.family=="ceiling_lining"]
+    assert q.metadata["roof_pitch_degrees"]==12
+    proof, = q.metadata["source_section_pitch_evidence"]
+    assert proof["source_page"]=="2"
+    assert proof["source_sha256"]==hashlib.sha256(payload).hexdigest()
+    assert proof["pitch_word"][4]=="12.00°"
+    pid, = q.metadata["source_section_pitch_evidence_ids"]
+    assert pid==stable_contract_id("chain_ceiling_section_pitch",proof,digest_chars=32)
+    assert pid in q.evidence_ids
+    profile=q.metadata["source_ceiling_profile_evidence"]
+    assert profile["source_page"]=="1" and profile["tag"]=="[RAKED CEILING]"
+    assert q.metadata["source_ceiling_profile_evidence_id"] in q.evidence_ids
+    assert not [q for q in publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                 room_page_indices=(0,),pitch_page_indices=()).quantities if q.family=="ceiling_lining"]
+    flat=publish_chain_room_ceilings(sheet(),project_id="p",workspace_id=1)
+    q, = [q for q in flat.quantities if q.family=="ceiling_lining"]
+    assert q.metadata["source_ceiling_profile_evidence"]["tag"]=="[FLAT CEILING]"
+    assert q.metadata["source_section_pitch_evidence"]==()
+    assert q.metadata["source_ceiling_profile_evidence_id"] in q.evidence_ids
+
+
+def test_nonphysical_pitch_is_not_a_ceiling_measurement():
+    note=((10,40,30,48,"Raked",1,0,0),(31,40,60,48,"ceiling",1,0,1))
+    for word in ("0°","90°","99°"):
+        assert C.raked_pitch_witnesses(((1,(*note,(15,20,32,28,word,2,0,0))),))==()
+
+
+def test_original_lot16_flat_and_raked_seals_have_independent_source_witnesses():
+    import os,hashlib
+    from pathlib import Path
+    path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF","documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
+    if not path.is_file():
+        if "PLANREADER_LOT16_ORIGINAL_PDF" in os.environ:
+            pytest.fail("explicit original source missing")
+        pytest.skip("original private source unavailable")
+    payload=path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest()=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
+    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                        room_page_indices=(2,),pitch_page_indices=(6,))
+    rows=[q for q in result.quantities if q.family=="ceiling_lining"]
+    assert {q.metadata["ceiling_profile"] for q in rows}=={"flat","raked"}
+    for q in rows:
+        p=q.metadata["source_ceiling_profile_evidence"]
+        assert p["source_page"]=="3" and p["source_sha256"]==hashlib.sha256(payload).hexdigest()
+        assert q.metadata["source_ceiling_profile_evidence_id"] in q.evidence_ids
+        if q.metadata["ceiling_profile"]=="raked":
+            assert q.metadata["roof_pitch_degrees"]==12
+            assert all(w["source_page"]=="7" and w["degrees"]==12 for w in q.metadata["source_section_pitch_evidence"])
+            assert q.metadata["source_section_pitch_evidence_ids"]
+        else:
+            assert q.metadata["source_section_pitch_evidence"]==()
+    ens,=[q for q in rows if q.metadata["location"]=="ENS"]
+    assert ens.value==pytest.approx(7.471)
