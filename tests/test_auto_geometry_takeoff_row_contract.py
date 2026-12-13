@@ -66,6 +66,57 @@ def _room_face_row(**changes):
     return row
 
 
+class CanonicalRecognitionSummaryTests(unittest.TestCase):
+    def test_summary_retains_only_lineage_bound_candidate_counts(self):
+        source_sha256 = "a" * 64
+        trace = SimpleNamespace(
+            source_sha256=source_sha256,
+            page_index=2,
+            model={"trace_model_id": "trace-1"},
+        )
+        claim = SimpleNamespace(canonical_source_traces=(trace,))
+        model = {
+            "trace_model_id": "trace-1",
+            "exterior": {
+                "status": "CANDIDATE",
+                "reason": "source_wall_loop_candidate",
+                "native_path_indices": [1, 2],
+            },
+            "walls": [{}, {}],
+            "openings": [{}],
+            "rooms": [{}, {}, {}],
+        }
+
+        with patch(
+            "pb_canonical_source_trace_runtime.validate_canonical_source_trace_model",
+            return_value=model,
+        ) as validate:
+            summary = auto._canonical_source_recognition_summary(
+                claim, source_sha256
+            )
+
+        validate.assert_called_once_with(
+            trace.model, source_sha256=source_sha256, page_index=2
+        )
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0]["exterior_candidate_path_count"], 2)
+        self.assertEqual(summary[0]["wall_candidate_count"], 2)
+        self.assertEqual(summary[0]["opening_candidate_count"], 1)
+        self.assertEqual(summary[0]["room_ring_candidate_count"], 3)
+        self.assertFalse(summary[0]["physical_authority"])
+        self.assertFalse(summary[0]["measurement_authorized"])
+        self.assertFalse(summary[0]["commercial_publishable"])
+
+    def test_summary_rejects_a_trace_from_another_source(self):
+        claim = SimpleNamespace(
+            canonical_source_traces=(
+                SimpleNamespace(source_sha256="b" * 64, page_index=0, model={}),
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "source SHA mismatch"):
+            auto._canonical_source_recognition_summary(claim, "a" * 64)
+
+
 class _Workspace:
     """Real app schema on a temporary database, with module patches restored."""
 

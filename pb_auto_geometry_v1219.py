@@ -1075,6 +1075,44 @@ def _physical_wall_claim_problem(claim: Any, source_sha256: str, page_indices: S
     return None
 
 
+def _canonical_source_recognition_summary(
+    claim: Any, source_sha256: str
+) -> List[Dict[str, Any]]:
+    """Retain candidate-only canonical recognition counts with exact source lineage."""
+    from pb_canonical_source_trace_runtime import validate_canonical_source_trace_model
+
+    summaries: List[Dict[str, Any]] = []
+    for trace in getattr(claim, "canonical_source_traces", ()):
+        if getattr(trace, "source_sha256", None) != source_sha256:
+            raise ValueError("canonical recognition source SHA mismatch")
+        page_index = getattr(trace, "page_index", None)
+        if type(page_index) is not int or page_index < 0:
+            raise ValueError("canonical recognition page index invalid")
+        model = validate_canonical_source_trace_model(
+            getattr(trace, "model", None),
+            source_sha256=source_sha256,
+            page_index=page_index,
+        )
+        exterior = model["exterior"]
+        summaries.append({
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "trace_model_id": str(model["trace_model_id"]),
+            "exterior_candidate_status": str(exterior.get("status") or "ABSTAINED"),
+            "exterior_candidate_reason": str(exterior.get("reason") or ""),
+            "exterior_candidate_path_count": len(
+                exterior.get("native_path_indices") or ()
+            ),
+            "wall_candidate_count": len(model["walls"]),
+            "opening_candidate_count": len(model["openings"]),
+            "room_ring_candidate_count": len(model["rooms"]),
+            "physical_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+    return summaries
+
+
 def _try_physical_net_wall_rows(
     app: Any, workspace_id: int, pages: Sequence[Dict[str, Any]], facades: Sequence[Dict[str, Any]]
 ) -> Optional[List[Tuple[Any, ...]]]:
@@ -1932,6 +1970,9 @@ def _try_physical_net_wall_rows(
             claim = collect_live_physical_net_wall_claim(
                 group["path"], retain_section_runtime=True, **claim_kwargs
             )
+            source_report["canonical_recognition"] = (
+                _canonical_source_recognition_summary(claim, sha256)
+            )
             from pb_takeoff_output_supersedence import blocked_commercial_claim_key
             for blocked_quantity in (
                 getattr(
@@ -2000,16 +2041,19 @@ def _try_physical_net_wall_rows(
                     f"{type(floor_finish_output_exc).__name__}"
                 )
             try:
-                ceiling_rows_by_workspace[int(workspace_id)].extend(
-                    ceiling_rows_for_source(
-                        group["path"],
-                        claim_pages,
-                        claim,
-                        topology_pages=claim_kwargs.get("topology_pages"),
-                        source_scope=page_scope, source_sha256=sha256, chain_rows=chain_rows,
-                    )
+                source_ceiling_rows = ceiling_rows_for_source(
+                    group["path"],
+                    claim_pages,
+                    claim,
+                    topology_pages=claim_kwargs.get("topology_pages"),
+                    source_scope=page_scope, source_sha256=sha256, chain_rows=chain_rows,
                 )
+                ceiling_rows_by_workspace[int(workspace_id)].extend(source_ceiling_rows)
+                source_report["ceiling_review_row_count"] = len(source_ceiling_rows)
             except Exception as ceiling_output_exc:
+                source_report["ceiling_review_error"] = (
+                    type(ceiling_output_exc).__name__
+                )
                 current_coverage["family_gaps"].setdefault(
                     "ceiling", []
                 ).append(
@@ -2714,6 +2758,22 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
                 retained_reviewed_source_closed_row_ids
             ),
             "semantic_conflicts": [c.to_dict() if hasattr(c, "to_dict") else dict(c) for c in conflicts],
+            "source_recognition": [
+                {
+                    "source_sha256": source_report["source_sha256"],
+                    "document_ids": source_report["document_ids"],
+                    "canonical_pages": source_report.get("canonical_recognition"),
+                    "ceiling_review_row_count": source_report.get(
+                        "ceiling_review_row_count"
+                    ),
+                    "ceiling_review_error": source_report.get(
+                        "ceiling_review_error"
+                    ),
+                    "status": source_report["status"],
+                    "reason_codes": source_report.get("reason_codes", []),
+                }
+                for source_report in coverage.get("source_reports", ())
+            ],
             "coverage_lifecycle": coverage_lifecycle,
             "auto_takeoff_rows": (
                 len(all_auto_rows)
@@ -2814,6 +2874,57 @@ def auto_geometry_panel(app: Any, workspace: Dict[str, Any]) -> None:
             )
             app.st.rerun()
         if report:
+            source_recognition = report.get("source_recognition") or []
+            if source_recognition:
+                with app.st.expander(
+                    "Canonical source recognition · review only",
+                    expanded=False,
+                ):
+                    app.st.caption(
+                        "Source-native exterior, wall, opening and room-ring "
+                        "recognition receipts are candidate evidence only. "
+                        "They do not authorize measurements or customer quantities."
+                    )
+                    for source in source_recognition:
+                        app.st.caption(
+                            f"Source SHA-256: {source['source_sha256']} · "
+                            f"documents: {', '.join(map(str, source['document_ids']))} · "
+                            f"physical claim: {source['status']}"
+                        )
+                        if source["reason_codes"]:
+                            app.st.caption(
+                                "Physical claim reasons: "
+                                + ", ".join(source["reason_codes"])
+                            )
+                        if source["canonical_pages"] is None:
+                            app.st.caption(
+                                "Canonical source trace recognition is unavailable "
+                                "for this source."
+                            )
+                        else:
+                            for trace in source["canonical_pages"]:
+                                app.st.write({
+                                    "Page index": trace["page_index"],
+                                    "Trace model": trace["trace_model_id"],
+                                    "Exterior candidate": trace["exterior_candidate_status"],
+                                    "Exterior source paths": trace["exterior_candidate_path_count"],
+                                    "Wall candidates": trace["wall_candidate_count"],
+                                    "Opening candidates": trace["opening_candidate_count"],
+                                    "Room-ring candidates": trace["room_ring_candidate_count"],
+                                })
+                        ceiling_count = source["ceiling_review_row_count"]
+                        ceiling_status = (
+                            str(ceiling_count)
+                            if ceiling_count is not None
+                            else "Unavailable"
+                        )
+                        if source["ceiling_review_error"]:
+                            ceiling_status += (
+                                f" ({source['ceiling_review_error']})"
+                            )
+                        app.st.caption(
+                            "Ceiling rows staged for review: " + ceiling_status
+                        )
             methods: Dict[str, int] = {}
             for item in report.get("calibrations") or []:
                 method = str(item.get("method") or "Other")
