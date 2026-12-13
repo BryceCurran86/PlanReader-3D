@@ -51,3 +51,28 @@ def test_flag_requires_native_stroke_pair_mode():
     with pytest.raises(ValueError,match="native stroke-pair"):
         preview.build_layered_wall_doorway_room_rings([],source_sha256="a"*64,page_index=0,
                                                      wall_outline_continuity=True)
+
+
+def test_unplaced_swing_requires_two_drawn_frames_and_distinct_hosts():
+    sheet=Sheet()
+    walls,door=_door_scene(sheet)
+    strips=tuple(NS(polygon=p,native_path_indices=lambda i=i:(i,))
+                 for i,p in enumerate(sorted(walls.geoms,key=lambda p:p.bounds),start=500))
+    arc=dict(arc=100,leaf=101,centre=(200.,100.),closed_tip=(252.,100.))
+    kw=dict(source_sha256="a"*64,page_index=0)
+    recovered=preview._recover_unplaced_framed_swings(sheet.rows,strips,(arc,),(),(),(),**kw)
+    assert len(recovered)==1
+    closure, barrier=recovered[0]
+    assert closure.gap_interval==(200.,252.)
+    assert closure.wall_path_indices==(500,501)
+    assert {100,101}.issubset(closure.native_path_indices)
+    assert barrier.bounds==(200.,99.4,252.,100.6)
+    # A previously closed or ambiguously located leaf never gets another closure.
+    assert not preview._recover_unplaced_framed_swings(sheet.rows,strips,(arc,),(),(closure,),((closure.closure_id,barrier),),**kw)
+    gap=preview._Gap(True,(100.,106.),199.,253.,(500,),(501,),True)
+    assert not preview._recover_unplaced_framed_swings(sheet.rows,strips,(arc,),(gap,),(),(),**kw)
+    broken=Sheet()
+    _door_scene(broken,low=False)
+    assert not preview._recover_unplaced_framed_swings(broken.rows,strips,(arc,),(),(),(),**kw)
+    shared=tuple(NS(polygon=s.polygon,native_path_indices=lambda:(500,)) for s in strips)
+    assert not preview._recover_unplaced_framed_swings(sheet.rows,shared,(arc,),(),(),(),**kw)

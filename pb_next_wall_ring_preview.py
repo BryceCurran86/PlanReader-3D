@@ -2911,6 +2911,17 @@ def _layered_passes(
         # pass. Neither a restored neutral overlay nor a raster-derived line
         # can authenticate a missing outline piece.
         native_rows = strict_indexed if strict_indexed is not None else indexed
+        # A truly unplaced native swing can be a source-drawn framed opening
+        # with no long-wall gap. Do not retry a contested or previously owned
+        # swing, or use neutral-restored geometry as its host evidence.
+        if unplaced and strict_indexed is None:
+            recovered_doors = _recover_unplaced_framed_swings(
+                native_rows, strips, arcs, gaps, closures, closure_rects,
+                source_sha256=source_sha256, page_index=page_index)
+            if recovered_doors:
+                closures.extend(c for c, _ in recovered_doors)
+                closure_rects.extend((c.closure_id, rect) for c, rect in recovered_doors)
+                unplaced -= len(recovered_doors)
         strips = list(strips) + list(_recover_native_outline_strips(
             native_rows, strips, arcs, closures, closure_rects))
     return [_LayeredPass(_LayeredPieces(
@@ -2918,6 +2929,92 @@ def _layered_passes(
         tuple(unresolved), domain, len(gaps), unsupported, unplaced, ambiguous,
         wall_outline_continuity,
     ))]
+
+
+def _recover_unplaced_framed_swings(drawings, strips, arcs, gaps, closures, closure_rects,
+                                    *, source_sha256, page_index):
+    """Recover a topology-only swing where its actual frame reaches two hosts.
+
+    Both ends of the leaf must be supported by drawn frame pieces. Never
+    retry an ambiguous gap, extrapolate a leaf, or compete with a closure.
+    The thin leaf barrier is not an authenticated wall or installed opening.
+    """
+    from pb_source_wall_outline_continuity_shadow import (
+        framed_leaf_doorways, wall_outline_continuity_pieces,
+    )
+    wall_ink = _closed_union([s.polygon for s in strips])
+    symbols = {i for arc in arcs for i in (arc["arc"], arc["leaf"])}
+    used = {i for c in closures for i in c.native_path_indices}
+    spans = []
+    for arc in arcs:
+        centre, tip = arc["centre"], arc["closed_tip"]
+        dx, dy = abs(centre[0]-tip[0]), abs(centre[1]-tip[1])
+        if min(dx,dy) > NOISE_PT or max(dx,dy) <= NOISE_PT:
+            continue
+        h = dx > dy
+        perp = centre[1] if h else centre[0]
+        lo, hi = sorted((centre[0],tip[0]) if h else (centre[1],tip[1]))
+        band = (perp-.6, perp+.6)  # topology thickness used by native frame proof
+        rect = box(lo,band[0],hi,band[1]) if h else box(band[0],lo,band[1],hi)
+        spans.append((arc, (h,perp,lo,hi), band, rect))
+    eligible = []
+    for arc, door, band, rect in spans:
+        if {arc["arc"],arc["leaf"]} & used:
+            continue
+        _, unplaced, ambiguous = _place_swings((arc,),gaps)
+        if unplaced != 1 or ambiguous:
+            continue
+        if any(other is not arc and rect.distance(other_rect) <= NOISE_PT
+               for other, _, _, other_rect in spans):
+            continue
+        if any(rect.distance(other_rect) <= NOISE_PT for _,other_rect in closure_rects):
+            continue
+        eligible.append((arc,door,band,rect))
+    frames = framed_leaf_doorways(drawings,wall_ink,
+                                 tuple(door for _,door,_,_ in eligible),symbols)
+    output = []
+    for (arc,door,band,rect), frame in zip(eligible,frames):
+        if frame is None or frame.is_empty:
+            continue
+        h,perp,lo,hi = door
+        # Split the native frame at the middle of the original leaf. Each
+        # side must reach one distinct existing wall strip, not just a
+        # bounding box or the other side's host.
+        x0,y0,x1,y1 = frame.bounds
+        mid = (lo+hi)/2
+        if h:
+            if not x0 < mid < x1:
+                continue
+            left,right = frame.intersection(box(x0,y0,mid,y1)),frame.intersection(box(mid,y0,x1,y1))
+        else:
+            if not y0 < mid < y1:
+                continue
+            left,right = frame.intersection(box(x0,y0,x1,mid)),frame.intersection(box(x0,mid,x1,y1))
+        if left.is_empty or right.is_empty:
+            continue
+        hosts = []
+        for side in (left,right):
+            hits = {tuple(s.native_path_indices()) for s in strips
+                    if side.distance(s.polygon) <= NOISE_PT and s.native_path_indices()}
+            if len(hits) != 1:
+                break
+            hosts.append(next(iter(hits)))
+        if len(hosts)!=2 or set(hosts[0]) & set(hosts[1]):
+            continue
+        frame_paths = {index for index,piece in wall_outline_continuity_pieces(
+            drawings,strips,wall_ink,(door,),symbols) if frame.covers(piece)}
+        if len(frame_paths)<2 or frame_paths & used:
+            continue
+        native = tuple(sorted({arc["arc"],arc["leaf"],*frame_paths}))
+        host_ids = tuple(sorted(set(hosts[0])|set(hosts[1])))
+        cid = stable_contract_id("layered_doorway_closure", {
+            "source_sha256":source_sha256,"page_index":page_index,
+            "kind":KIND_SWING,"horizontal":h,"band":[round(v,3) for v in band],
+            "gap":[round(lo,3),round(hi,3)],"native":list(native),
+            "frame_host_paths":list(host_ids)},digest_chars=24)
+        output.append((LayeredDoorwayClosure(cid,KIND_SWING,h,band,(lo,hi),native,host_ids),rect))
+        used.update(native)
+    return tuple(output)
 
 
 def _recover_native_outline_strips(drawings, strips, arcs, closures, closure_rects):
@@ -2947,8 +3044,8 @@ def _recover_native_outline_strips(drawings, strips, arcs, closures, closure_rec
                   and abs(c.gap_interval[1]-hi) <= NOISE_PT]
         if len(owners)==1:
             doors.append((horizontal,perp,lo,hi))
-    symbols.update(i for c in closures for i in c.native_path_indices
-                   if i not in c.wall_path_indices)
+    symbols.update(i for c in closures if c.kind != KIND_SWING
+                   for i in c.native_path_indices if i not in c.wall_path_indices)
     recovered = []
     for index, polygon in wall_outline_continuity_pieces(drawings, strips, wall_ink, doors, symbols):
         if not occupied.covers(polygon):
