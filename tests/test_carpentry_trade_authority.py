@@ -108,12 +108,27 @@ class TestCarpentryTradeAuthority(unittest.TestCase):
 
     def test_subfloor_and_roof_framing(self) -> None:
         """Verify structural sheet flooring, floor joists, roof trusses, and battens."""
-        # Subfloor: 80 m² floor
+        # Subfloor without joist spacing: sheet only (no invented 2.4 lm/m²).
+        sub_abstain = carpentry.CarpentryElementSpec(
+            element_type="subfloor",
+            element_id="FLOOR_L1",
+            description="First floor joists and subfloor",
+            area_m2=80.0,
+            length_m=10.0,
+            width_m=8.0,
+            source_page="Framing Plan A103",
+        )
+        self.assertEqual(len(carpentry.calculate_subfloor_framing_items(sub_abstain)), 1)
+
+        # Subfloor with source joist centres: ceil(10/0.45)+1 = 24 joists × 8m = 192 lm
         sub_spec = carpentry.CarpentryElementSpec(
             element_type="subfloor",
             element_id="FLOOR_L1",
             description="First floor joists and subfloor",
             area_m2=80.0,
+            length_m=10.0,
+            width_m=8.0,
+            joist_spacing_mm=450,
             source_page="Framing Plan A103",
         )
         sub_items = carpentry.calculate_subfloor_framing_items(sub_spec)
@@ -122,10 +137,10 @@ class TestCarpentryTradeAuthority(unittest.TestCase):
         self.assertEqual(sheet_floor.quantity, 80.0)
         self.assertEqual(sheet_floor.row_role, "floor_area")
         joists = sub_items[1]
-        self.assertEqual(joists.quantity, 192.0)  # 80 * 2.4 = 192 lm
+        self.assertEqual(joists.quantity, 192.0)
 
-        # Roof: 15m run, 8m span (120 m² roof plane)
-        roof_spec = carpentry.CarpentryElementSpec(
+        # Roof without source spacing/count: empty (no invented 900 mm / 1.25 lm/m²).
+        roof_abstain = carpentry.CarpentryElementSpec(
             element_type="roof_frame",
             element_id="ROOF_01",
             description="Truss roof layout",
@@ -133,14 +148,27 @@ class TestCarpentryTradeAuthority(unittest.TestCase):
             width_m=8.0,
             source_page="Roof Truss Layout S301",
         )
+        self.assertEqual(carpentry.calculate_roof_framing_items(roof_abstain), [])
+
+        # Roof with source-owned truss + batten spacing.
+        roof_spec = carpentry.CarpentryElementSpec(
+            element_type="roof_frame",
+            element_id="ROOF_01",
+            description="Truss roof layout",
+            length_m=15.0,
+            width_m=8.0,
+            truss_spacing_mm=900,
+            batten_spacing_mm=900,
+            source_page="Roof Truss Layout S301",
+        )
         roof_items = carpentry.calculate_roof_framing_items(roof_spec)
         self.assertEqual(len(roof_items), 2)
-        # 15 / 0.9 + 1 = 18 trusses
         trusses = roof_items[0]
         self.assertEqual(trusses.quantity, 18.0)
         self.assertEqual(trusses.unit, "No.")
         battens = roof_items[1]
-        self.assertEqual(battens.quantity, 150.0)  # 120 * 1.25 = 150 lm
+        # span 8 / 0.9 + 1 = 10 battens × 15 m run = 150 lm
+        self.assertEqual(battens.quantity, 150.0)
 
     def test_cladding_and_eaves(self) -> None:
         """Verify weatherboard cladding, eaves soffit lining, and timber fascia."""
@@ -188,12 +216,16 @@ class TestCarpentryTradeAuthority(unittest.TestCase):
                 section="Internal",
                 length_m=10.0,
                 height_m=2.7,
+                stud_spacing_mm=450,
             ),
             carpentry.CarpentryElementSpec(
                 element_type="subfloor",
                 element_id="SUBFLOOR_01",
                 description="First floor substrate",
                 area_m2=50.0,
+                length_m=10.0,
+                width_m=5.0,
+                joist_spacing_mm=450,
             ),
         ]
 
