@@ -585,6 +585,7 @@ def source_native_trace_preview(
         raster_boundary_evidence = {}
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
+        grouped_room_closure = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -878,6 +879,65 @@ def source_native_trace_preview(
             **tracer_kwargs,
             barrier_view=recorder,
         )
+        # Cursor CUR-B02: when ordinary rings stay open_to_exterior / empty,
+        # retry the same producer with wall_outline_continuity (acceptance
+        # contract). MAX retains ring-producer file edits; Cursor only calls.
+        grouped_room_closure = None
+        try:
+            from pb_cursor_grouped_physical_room_closure_shadow import (
+                needs_outline_continuity_retry,
+                public_summary_packet,
+                resolve_grouped_physical_room_closure,
+            )
+
+            outline_result = None
+            outline_recorder = None
+            if needs_outline_continuity_retry(result):
+                outline_recorder = BarrierRecorder()
+                outline_kwargs = dict(tracer_kwargs)
+                outline_kwargs["dark_painted_wall_source"] = True
+                outline_kwargs["wall_outline_continuity"] = True
+                outline_result = build_layered_wall_doorway_room_rings(
+                    wall_drawings,
+                    source_native_cs_jamb_closure=False,
+                    source_native_internal_swing_closure=False,
+                    **outline_kwargs,
+                    barrier_view=outline_recorder,
+                )
+            grouped_room_closure = resolve_grouped_physical_room_closure(
+                wall_drawings,
+                source_sha256=sha,
+                page_index=page_index,
+                native_words=(
+                    source_words
+                    if source_modality.route != "tiled_raster_underlay"
+                    else page.get_text("words")
+                ),
+                ordinary_result=result,
+                outline_ring_result=outline_result,
+                page=page,
+                family="floor",
+                viewport_pdf_pts=panes,
+                base_kwargs=tracer_kwargs,
+            )
+            if grouped_room_closure.get("adopt_ring_result_for_live_preview"):
+                adopted = grouped_room_closure.get("ring_result")
+                if adopted is not None:
+                    result = adopted
+                    if outline_recorder is not None:
+                        recorder = outline_recorder
+            grouped_room_closure = public_summary_packet(grouped_room_closure)
+        except Exception:
+            grouped_room_closure = {
+                "lane": "cursor_grouped_physical_room_closure",
+                "status": "ABSTAINED",
+                "reason": "grouped_physical_room_closure_unavailable",
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "invents_walls": False,
+                "invents_room_boundaries": False,
+            }
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
         doorway_chord_shadow = None
@@ -1441,6 +1501,9 @@ def source_native_trace_preview(
             **({
                 "cursor_fixture_restore_evidence": fixture_restore_evidence,
             } if fixture_restore_evidence is not None else {}),
+            **({
+                "cursor_grouped_physical_room_closure": grouped_room_closure,
+            } if grouped_room_closure is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",
