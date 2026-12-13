@@ -165,7 +165,7 @@ def test_the_handoff_passes_the_switch_only_when_asked(tmp_path, monkeypatch):
     assert seen == [dict(project_id="p", workspace_id=1), dict(project_id="p", workspace_id=1, building_ceiling_totals=True)]
 
 
-def test_the_all_roles_runner_forwards_the_switch_only_when_asked(tmp_path, monkeypatch):
+def test_the_all_roles_runner_forwards_both_effective_modes(tmp_path, monkeypatch):
     from test_gpt3_owner_all_source_role_handoff import _fake_sources, module
 
     project, root, _docs = _fake_sources(tmp_path, monkeypatch)
@@ -173,9 +173,16 @@ def test_the_all_roles_runner_forwards_the_switch_only_when_asked(tmp_path, monk
         calls = []
         monkeypatch.setattr(module, "run_logged", lambda command, *a, calls=calls, **k: (calls.append(command), (1, "failed", {}))[1])
         result = module.produce_all_source_roles(project_id=project, source_dir=root, output_dir=tmp_path / f"replay{on}",
-                                                 **({"layered_building_ceiling_totals": True} if on else {}))
+                                                 layered_building_ceiling_totals=on)
         assert len(calls) == 2 and all(("--layered-building-ceiling-totals" in c) is on for c in calls)
+        assert all(("--no-layered-building-ceiling-totals" in c) is (not on) for c in calls)
+        assert result["layered_building_ceiling_totals"] is on
         assert result.get("requested_source_controls", {}).get("layered_building_ceiling_totals", False) is on
+    calls=[]
+    monkeypatch.setattr(module,"run_logged",lambda command,*a,**k:(calls.append(command),(1,"failed",{}))[1])
+    result=module.produce_all_source_roles(project_id=project,source_dir=root,output_dir=tmp_path/"default")
+    assert result["layered_building_ceiling_totals"] is True
+    assert all("--layered-building-ceiling-totals" in cmd for cmd in calls)
     with pytest.raises(ValueError, match="layered_building_ceiling_totals"):
         module.produce_all_source_roles(project_id=module.PROJECTS[0], source_dir=tmp_path,
                                         output_dir=tmp_path / "not-created", layered_building_ceiling_totals=1)
@@ -191,7 +198,7 @@ def test_the_benchmark_runner_forwards_the_switch_only_when_asked(tmp_path, monk
     monkeypatch.setattr(handoff, "produce_all_source_roles", lambda **kwargs: (seen.append(kwargs), {"status": "COMPLETE"})[1])
     runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20,
                             **({"layered_building_ceiling_totals": True} if enabled else {}))
-    assert ("layered_building_ceiling_totals" in seen[0]) is enabled
+    assert "layered_building_ceiling_totals" in seen[0]
     assert seen[0].get("layered_building_ceiling_totals", False) is enabled
     maps = tmp_path / "maps"
     maps.mkdir()
@@ -293,3 +300,16 @@ def test_the_porch_ceiling_moves_with_the_drawing_and_replays_with_the_same_id(m
     here, moved = porch_sheet(), porch_sheet(shift=(160, 130))
     assert rows(here) == rows(moved) == [("Porch", 3.0)]
     assert ids(here) == ids(here)
+
+
+def test_the_handoff_switch_is_on_by_default_and_the_no_form_turns_it_off():
+    """Owner, 13 December 2026: default on once GPT MAX has verified; ``--no-layered-building-ceiling-totals`` is off."""
+    import inspect
+
+    from tools import run_source_closed_project_handoff as handoff
+
+    base = ["--pdf", "x.pdf", "--project-id", "p", "--output-dir", "out"]
+    assert handoff._parser().parse_args(base).layered_building_ceiling_totals is True
+    assert handoff._parser().parse_args(base + ["--no-layered-building-ceiling-totals"]).layered_building_ceiling_totals is False
+    for fn in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked):
+        assert inspect.signature(fn).parameters["layered_building_ceiling_totals"].default is True

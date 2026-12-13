@@ -344,7 +344,7 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
                                           if (root / "production" / project).exists()),
                 "source_role_index": source_role_index} if checkpoint_app_identity is not None else {}),
             **({"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}),
-            **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
+            layered_building_ceiling_totals=layered_building_ceiling_totals,
             **({"chain_room_areas": True} if chain_room_areas else {}),
         )
         outcome = {"project_id": project, "status": status["status"],
@@ -503,8 +503,7 @@ def run_benchmark(
         raise ValueError("layered_building_ceiling_totals must be an explicit boolean")
     if layered_building_ceiling_totals and saved_run_dir is not None:
         raise ValueError("whole-building ceiling rows require fresh extraction")
-    if layered_building_ceiling_totals:
-        worker_options["layered_building_ceiling_totals"] = True
+    worker_options["layered_building_ceiling_totals"] = layered_building_ceiling_totals
     if type(chain_room_areas) is not bool:
         raise ValueError("chain_room_areas must be an explicit boolean")
     if chain_room_areas and saved_run_dir is not None:
@@ -690,8 +689,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Verify and re-score an existing sealed/customer run without extracting PDFs")
     parser.add_argument("--viewport-wall-identity-links", action="store_true",
                         help="Test exact source-owned viewport-to-page wall links")
-    parser.add_argument("--layered-building-ceiling-totals", action="store_true",
-                        help="One ceiling row per building, with the owner's 40 mm allowance (default off)")
+    parser.add_argument("--layered-building-ceiling-totals", action=argparse.BooleanOptionalAction, default=None,
+                        help="Fresh extraction defaults on: one ceiling row per building with the owner's 10 mm allowance. Explicit --no-layered-building-ceiling-totals preserves the old mode.")
     parser.add_argument("--chain-room-areas", action="store_true",
                         help="Record a request for the chain-room rows. The handoff issues them by default (owner "
                              "approved 12 Dec 2026); this flag only forwards the request explicitly")
@@ -732,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("project checkpoints require fresh extraction mode")
     if args.viewport_wall_identity_links and (args.check_only or args.saved_run_dir is not None):
         parser.error("--viewport-wall-identity-links requires fresh extraction")
-    if args.layered_building_ceiling_totals and (args.check_only or args.saved_run_dir is not None):
+    if args.layered_building_ceiling_totals is not None and (args.check_only or args.saved_run_dir is not None):
         parser.error("--layered-building-ceiling-totals requires fresh extraction")
     if args.chain_room_areas and (args.check_only or args.saved_run_dir is not None):
         parser.error("--chain-room-areas requires fresh extraction")
@@ -815,7 +814,7 @@ def main(argv: list[str] | None = None) -> int:
                 role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
                 source_role_index=args.source_role,
                 **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
-                **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
+                layered_building_ceiling_totals=(args.layered_building_ceiling_totals is not False),
                 **({"chain_room_areas": True} if args.chain_room_areas else {}),
             )
     except (OSError, subprocess.SubprocessError) as exc:
