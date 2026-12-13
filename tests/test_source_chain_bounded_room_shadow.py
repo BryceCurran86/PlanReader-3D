@@ -485,6 +485,25 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert len(app._live_ceiling_takeoff_rows_by_workspace[1])==1
     assert not app._live_room_area_takeoff_rows_by_workspace[1]
     assert calls==[1,1,1]
+    assert "original_installation_claim_unavailable" in app._ag09_family_coverage_by_workspace[1]["floor_installation_costing_gaps"]
+    # Exercise the actual Analyse row insertion seam with a producer result.
+    # Geometry and independent source coverage are tested in the dedicated
+    # native-PDF tests, not manufactured by this caller.
+    import pb_live_floor_installation_costing as install
+    def priced(**kw):
+        assert kw["verified_native_rows"]==(native_finish,)
+        return ({"quantity":5.612,"location":"Existing room","finish_system":"Vinyl",
+                 "source_page":"1","receipt_id":"installation-test-receipt",
+                 "proof":{"clear_quantity_id":"retained-native-finish"}},),()
+    monkeypatch.setattr(install,"project_live_floor_installation_work",priced)
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    final=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert len(final)==2
+    assert final[0]["quantity"]==5.4 and final[0]["row_role"]=="floor_area"
+    assert final[1]["quantity"]==5.612 and final[1]["row_role"]==""
+    assert final[1]["quantity_status"]=="To review" and final[1]["rate_per_unit"]==0
+    assert final[1]["inclusion_status"]=="PROVISIONAL"
+    auto._validate_auto_rows(app._live_floor_finish_takeoff_rows_by_workspace[1],1)
 
 
 def test_flat_and_raked_ceiling_seals_keep_original_profile_and_section_witnesses():

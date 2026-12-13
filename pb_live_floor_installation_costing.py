@@ -188,6 +188,25 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
         if any(p.boundary.intersects(box(*b)) for p in faces.values()) and x.get("closed_leaf_source_evidence_id"):
             if x["closed_leaf_source_evidence_id"] not in used:
                 return None,"source_door_canonical_owner_unresolved"
+    # Preserve the canonical tracer's unresolved closure inventory as a
+    # negative gate. A missing physical opening cannot become a proof of
+    # absence merely because the commercial opening publisher abstained.
+    traces=[tr for tr in claim.canonical_source_traces if tr.source_sha256==sha
+            and tr.page_index==int(page)-1]
+    if len(traces)!=1 or not traces[0].model.get("rooms"):
+        return None,"original_closure_inventory_unavailable"
+    windows=[box(*b) for o in native if o.opening_kind=="window" and o.geometry_complete
+             and o.host_frame_record_id and o.host_binding_record_id
+             for raw in o.source_geometries if (b:=_bounds(raw)) is not None]
+    apertures=[Polygon(d["aperture_ring_pdf_pts"]) for d in doors]
+    for candidate in traces[0].model.get("openings",()):
+        b=_bounds(candidate.get("bounds_pdf_pts"))
+        if b is None:
+            return None,"canonical_closure_geometry_unresolved"
+        closure=box(*b)
+        if any(p.intersects(closure) for p in faces.values()):
+            if sum(p.buffer(1e-6).covers(closure) for p in (*apertures,*windows))!=1:
+                return None,"canonical_closure_without_exact_flooring_owner"
     return tuple(doors),"source_doorway_inventory_resolved"
 
 

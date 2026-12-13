@@ -1434,7 +1434,7 @@ def _try_physical_net_wall_rows(
                     opening_reviews=current_coverage.get("commercial_recovery_reviews",()),
                     workspace_id=int(workspace_id),project_id=f"customer-workspace:{int(workspace_id)}")
                 current_coverage.setdefault("floor_installation_costing_reviews",[]).extend(work)
-                current_coverage["family_gaps"].setdefault("floor_installation",[]).extend(diagnostics)
+                current_coverage.setdefault("floor_installation_costing_gaps",[]).extend(diagnostics)
                 for item in work:
                     rows.append(_takeoff_row(
                         workspace_id=int(workspace_id), section="Flooring",
@@ -1445,8 +1445,11 @@ def _try_physical_net_wall_rows(
                         confidence="Documented",notes=json.dumps(item["proof"],sort_keys=True),
                         row_role="",unit="m²",preserve_quantity=True,inclusion_status="PROVISIONAL"))
             except Exception as exc:
-                current_coverage["family_gaps"].setdefault("floor_installation",[]).append(
+                current_coverage.setdefault("floor_installation_costing_gaps",[]).append(
                     f"floor_installation_costing_projection_failed:{type(exc).__name__}")
+        elif projected:
+            current_coverage.setdefault("floor_installation_costing_gaps",[]).append(
+                "source_sealed_clear_finish_available_but_installation_finished_face_inventory_unavailable")
         return rows, chain_area_rows
 
     def ceiling_rows_for_source(

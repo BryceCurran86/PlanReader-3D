@@ -71,3 +71,21 @@ def test_clear_reference_remains_nonbillable_and_installation_work_is_review_onl
     assert a["row_role"]=="floor_area" and a["quantity"]==2.184
     assert b["row_role"]=="" and b["quantity"]==4.92 and b["rate_per_unit"]==0
     assert b["inclusion_status"]=="PROVISIONAL"
+
+
+def test_unmatched_canonical_closure_cannot_be_treated_as_no_door():
+    from types import SimpleNamespace as NS
+    from pb_live_floor_installation_costing import _source_doorways
+    floor=NS(canonical_floor_id="floor",polygon_pdf_pts=ring(20,20,80,80),
+             bounding_wall_ids=("wall",),canonical_bounding_wall_ids=("wall",))
+    wall=NS(canonical_wall_id="wall",plan_members=(),opening_identity_ids=())
+    trace=NS(source_sha256="a"*64,page_index=0,
+             model={"rooms":[{"trace_room_id":"room"}],
+                    "openings":[{"bounds_pdf_pts":(30,19,40,21)}]})
+    claim=NS(canonical_walls=(wall,),canonical_openings=(),canonical_source_traces=(trace,))
+    doors,reason=_source_doorways(claim,(floor,),(),"a"*64,"1","view")
+    assert doors is None and reason=="canonical_closure_without_exact_flooring_owner"
+    trace.model["openings"]=[]
+    assert _source_doorways(claim,(floor,),(),"a"*64,"1","view")[0]==()
+    claim.canonical_source_traces=()
+    assert _source_doorways(claim,(floor,),(),"a"*64,"1","view")[0] is None
