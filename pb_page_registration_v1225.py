@@ -884,6 +884,10 @@ def apply(app: Any) -> None:
 
     base_mapper = app.plan_mapper_page
     def _safe_mapper(workspace):
+        # The native mapper renders its chosen page after the picker. Do not
+        # eagerly render/re-register all selected sheets before it can open.
+        if callable(getattr(app, "ensure_mapper_page_image", None)):
+            return base_mapper(workspace)
         workspace_id = int(workspace["id"])
         with app.st.spinner("Checking selected drawing images…"):
             _rendered, remaining = mapper_preflight(app, workspace_id)

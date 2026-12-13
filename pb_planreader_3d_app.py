@@ -6382,6 +6382,34 @@ def overlay_image(page:dict[str,Any],zones:list[dict[str,Any]]) -> Image.Image |
     return img
 
 
+def ensure_mapper_page_image(page: dict[str, Any]) -> dict[str, Any]:
+    """Render one selected PDF page without reclassifying the document."""
+    from pb_memory_stability_v1220 import regular_file
+    if regular_file(page.get("image_path")) is not None:
+        return page
+    rows = lquery("SELECT path,sha256,workspace_id FROM documents WHERE id=?", (int(page["document_id"]),))
+    if not rows or int(rows[0]["workspace_id"]) != int(page["workspace_id"]):
+        return page
+    source = Path(str(rows[0].get("path") or ""))
+    if not source.is_file() or source.suffix.lower() != ".pdf":
+        return page
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if rows[0].get("sha256") and str(rows[0]["sha256"]).strip().lower() != digest:
+        return page
+    with fitz.open(source) as pdf:
+        zoom = _pdf_render_zoom(pdf[int(page["page_no"])-1])
+    target = workspace_path(int(page["workspace_id"])) / "pages" / f"doc_{int(page['document_id'])}_page_{int(page['page_no'])}.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    ok, width, height, _error = _render_pdf_page_safely(str(source), int(page["page_no"]), zoom, str(target))
+    if not ok or regular_file(str(target)) is None:
+        return page
+    if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+        return page
+    lexecute("UPDATE pages SET image_path=?,width_px=?,height_px=?,render_zoom=? WHERE id=? AND workspace_id=? AND document_id=?",
+             (str(target), width, height, zoom, int(page["id"]), int(page["workspace_id"]), int(page["document_id"])))
+    return dict(page, image_path=str(target), width_px=width, height_px=height, render_zoom=zoom)
+
+
 def plan_mapper_page(workspace:dict[str,Any]) -> None:
     # Canonical runtime owns the source_native_trace_preview( invocation and
     # validates its producer/model before this UI stores or displays it.
@@ -6389,7 +6417,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     target_page_id = st.session_state.pop("active_page_id", None)
     if target_page_id:
         st.info(f"🎯 Target drawing page #{target_page_id} selected from Review & QA workspace.")
-    pages=ldf("SELECT * FROM pages WHERE workspace_id=? ORDER BY id",(workspace["id"],))
+    pages=ldf("SELECT * FROM pages WHERE workspace_id=? AND COALESCE(selected,0)=1 ORDER BY id",(workspace["id"],))
     if pages.empty:
         st.info("Process drawings first.")
         return
@@ -6402,6 +6430,13 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 break
     chosen=st.selectbox("Drawing page",labels,index=default_page_index,key=f"plan_mapper_page_select_{workspace['id']}")
     page=pages.iloc[labels.index(chosen)].to_dict()
+    from pb_memory_stability_v1220 import regular_file
+    if regular_file(page.get("image_path")) is None:
+        with st.spinner("Rendering the selected drawing only..."):
+            page = ensure_mapper_page_image(page)
+    if regular_file(page.get("image_path")) is None:
+        st.error("The selected drawing image could not be rendered. Check its registered source.")
+        return
     # Live progress is drawn into bounded Streamlit placeholders while the
     # same source-native worker runs. This NEVER persists a wall/door/quantity.
     live_status=st.empty()

@@ -40,6 +40,7 @@ from pb_shared_native_vector_inventory import shared_native_drawings
 
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
+from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, field
 from enum import Enum
@@ -60,6 +61,10 @@ import pb_page_title_authority as _title_authority
 
 
 _PAGE_PARSE_CACHE_ATTR = "_pb_viewport_segmentation_page_parse_cache"
+# Only the synchronous read-only segmentation call retains a large inventory.
+# This avoids the shared page cache's 20k-path cap causing repeated decodes
+# without retaining huge inventories for an entire document.
+_ACTIVE_DRAWING_READ = ContextVar("viewport_native_drawing_read", default=None)
 
 
 def _page_parse_cache(page: Any) -> Optional[dict[str, Any]]:
@@ -81,6 +86,11 @@ def _page_drawings(page: Any) -> tuple:
     # Preserve the original per-reader contract for synthetic page adapters;
     # real PDF pages use the bounded shared inventory and its mutation guard.
     if isinstance(page, fitz.Page):
+        scoped = _ACTIVE_DRAWING_READ.get()
+        if scoped is not None and scoped[0] is page:
+            if scoped[1] is None:
+                scoped[1] = shared_native_drawings(page)
+            return scoped[1]
         return shared_native_drawings(page)
     cache = _page_parse_cache(page)
     if isinstance(cache, dict) and "drawings" in cache:
@@ -3574,13 +3584,17 @@ def segment_page_viewports(
         or source_connected_text_cell_plan_frame_shadow
     ) else _views_read_by_a_worker(page, page_number)
     if result is None:
-        result = _segment_page_viewports_uncached(
-            page,
-            page_number=page_number,
-            source_connected_table_cell_shadow=source_connected_table_cell_shadow,
-            source_native_multipath_semantic_frame_shadow=source_native_multipath_semantic_frame_shadow,
-            source_connected_text_cell_plan_frame_shadow=source_connected_text_cell_plan_frame_shadow,
-        )
+        token = _ACTIVE_DRAWING_READ.set([page, None])
+        try:
+            result = _segment_page_viewports_uncached(
+                page,
+                page_number=page_number,
+                source_connected_table_cell_shadow=source_connected_table_cell_shadow,
+                source_native_multipath_semantic_frame_shadow=source_native_multipath_semantic_frame_shadow,
+                source_connected_text_cell_plan_frame_shadow=source_connected_text_cell_plan_frame_shadow,
+            )
+        finally:
+            _ACTIVE_DRAWING_READ.reset(token)
     if cache_key is not None:
         _SEGMENT_PAGE_VIEWPORTS_CACHE[cache_key] = tuple(copy.deepcopy(result))
         _SEGMENT_PAGE_VIEWPORTS_CACHE.move_to_end(cache_key)
