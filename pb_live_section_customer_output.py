@@ -36,12 +36,10 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
     with SectionMaterialSession() as material_session:
         if cursor_apply_authenticated_parent_bounding_walls_to_claim is not None:
             claim = material_session.prepare_parent_walls(claim, cursor_apply_authenticated_parent_bounding_walls_to_claim)
-        runs=[]
-        output=[]
-        occupied=[]
-        occurrences=set()
-        quantity_ids=set()
-        surface_ids=set()
+        # Authenticate all parent batches before admitting any of them.
+        # An overlap discovered later must quarantine BOTH owners, not grant
+        # authority to whichever room happened to be enumerated first.
+        batches=[]
         diagnostics=[]
         allowed=set(families)
         if not allowed <= {"floor_finish_area", "ceiling_lining"}:
@@ -93,6 +91,7 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             for review in allowance_reviews:
                 diagnostics.append((entity_id,"COM07:"+str(review.get("reason"))))
             if not quantities:
+                diagnostics.append((entity_id,"no authenticated bounded section quantities"))
                 continue
             pending=[]
             marks=set()
@@ -107,19 +106,19 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
                 if (q.family != expected_family or q.family not in allowed
                         or type(q.quantity_id) is not str or not q.quantity_id.strip()
                         or q.quantity_id != q.quantity_id.strip()
-                        or q.quantity_id in quantity_ids or q.quantity_id in batch_ids
+                        or q.quantity_id in batch_ids
                         or type(surface_id) is not str or not surface_id.strip()
                         or surface_id != surface_id.strip()
                         or tuple(q.input_entity_ids) != (surface_id,)
-                        or surface_id in surface_ids or surface_id in batch_surfaces):
+                        or surface_id in batch_surfaces):
                     raise SourceClosedRunConflictError("competing section quantity or surface identity")
                 batch_ids.add(q.quantity_id)
                 batch_surfaces.add(surface_id)
                 scope=(q.family,meta["source_sha256"],meta["revision_id"],meta["page_id"],meta["viewport_id"])
                 shape=Polygon(meta["section_polygon_pdf_pts"])
                 row_marks = {(q.family, *mark) for mark in finish_metadata_marks(meta)}
-                if row_marks & occurrences or row_marks & marks or any(
-                        scope==s and shape.intersection(p).area>0 for s,p in (*occupied,*pending)):
+                if row_marks & marks or any(
+                        scope==s and shape.intersection(p).area>0 for s,p in pending):
                     raise SourceClosedRunConflictError("competing section material ownership")
                 marks.update(row_marks)
                 pending.append((scope,shape))
@@ -136,12 +135,27 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             rows=tuple(quantities_to_takeoff_output_rows(projected,
                 traces_by_quantity_id=traces,authorities_by_quantity_id=authorities))
             verify_sealed_customer_output(sealed,rows)
-            occupied.extend(pending)
-            occurrences.update(marks)
-            quantity_ids.update(batch_ids)
-            surface_ids.update(batch_surfaces)
-            output.extend(rows)
+            batches.append((entity_id,sealed,rows,batch_ids,batch_surfaces,marks,pending))
+    # A source-sealed batch may still compete with a second source-sealed
+    # parent. Reject every participant in each conflict, including transitive
+    # conflict chains. Independently verified and disjoint batches remain
+    # eligible for ordinary existing-row admission and customer verification.
+    conflicted=set()
+    for i, (entity,_,_,ids,surfaces,marks,regions) in enumerate(batches):
+        for j in range(i+1,len(batches)):
+            other,_,_,other_ids,other_surfaces,other_marks,other_regions=batches[j]
+            if (ids & other_ids or surfaces & other_surfaces or marks & other_marks
+                    or any(scope==other_scope and shape.intersection(other_shape).area>0
+                           for scope,shape in regions for other_scope,other_shape in other_regions)):
+                conflicted.update((i,j))
+                diagnostics.append((entity,"competing sealed section parent: "+other))
+                diagnostics.append((other,"competing sealed section parent: "+entity))
+    runs=[]
+    output=[]
+    for i, (_,sealed,rows,*_) in enumerate(batches):
+        if i not in conflicted:
             runs.append(sealed)
+            output.extend(rows)
     if not runs:
         return None,(),tuple(diagnostics)
     combined=combine_source_closed_runs(tuple(runs),project_id=project_id)
