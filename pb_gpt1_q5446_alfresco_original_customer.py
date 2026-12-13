@@ -29,6 +29,7 @@ from pb_gpt1_q5446_source_declared_area_firm_handoff import (
     issue_original_q5446_scheduled_area_handoff,
 )
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
+from pb_shared_native_vector_inventory import shared_native_drawings
 from pb_quantity_takeoff_adapter import (
     CommercialTakeoffSourceTrace, CommercialMeasurementAuthority,
     quantities_to_takeoff_output_rows,
@@ -109,7 +110,7 @@ def issue_original_q5446_alfresco_customer_area(
         with fitz.open(stream=data, filetype="pdf") as pdf:
             if len(pdf) != 10:
                 return _blocked("original_plan_page_roster_incomplete")
-            drawings = pdf[0].get_drawings()
+            drawings = list(shared_native_drawings(pdf[0]))
             figure = original_alfresco_figure_witness(drawings)
             footprint = (
                 corroborate_source_labeled_rectangular_footprint(

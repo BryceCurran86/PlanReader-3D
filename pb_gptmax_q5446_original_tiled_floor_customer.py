@@ -33,6 +33,7 @@ from pb_gptmax_q5446_finish_support_shadow import (
     inspect_q5446_finish_support, SOURCE_IDS, SOURCE_PAGE_COUNTS,
 )
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
+from pb_shared_native_vector_inventory import shared_native_drawings
 from pb_quantity_takeoff_adapter import (
     CommercialTakeoffSourceTrace, CommercialMeasurementAuthority,
     quantities_to_takeoff_output_rows,
@@ -354,7 +355,7 @@ def _issue_original_q5446_native_tiled_floor(
             if len(document) != 10:
                 return _blocked("source_plan_page_roster_unavailable")
             page1 = document[0]
-            drawings1 = page1.get_drawings()
+            drawings1 = list(shared_native_drawings(page1))
             if len(drawings1) > 20_000:
                 return _blocked("source_primitive_cap")
             # Existing accepted original source figure+physical scope on THIS
@@ -389,7 +390,10 @@ def _issue_original_q5446_native_tiled_floor(
             ):
                 return _blocked("original_source_figured_scale_conflict")
             target_page = document[page_number - 1]
-            target_drawings = target_page.get_drawings() if page_number != 1 else drawings1
+            target_drawings = (
+                list(shared_native_drawings(target_page))
+                if page_number != 1 else drawings1
+            )
             if page_number != 1:
                 if target_page.rect != page1.rect:
                     return _blocked("original_scale_invalid")
