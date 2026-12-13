@@ -21,6 +21,29 @@ confirm actual deployed/local app identity and test the production UI and output
 Never call donor tests, a healthy HTTP server, or a local receipt live completion.
 Record results in #4764/#5086. If a defect requires a different candidate, first
 record the reason, then `python -B -m tools.owner_release_control retire --head FULL_SHA --reason "concrete reason"`.
+For the GitHub signed-retention status, run
+`python -B -m tools.owner_release_control publish-retention --head FULL_SHA`
+from the frozen candidate after both signed retentions pass. Only a status is
+posted, never private receipts. Main branch protection requires both Python CI
+contexts and a PR; do not disable protection to avoid a check. The signed
+retention status is pinned to the candidate commit. During the transition use
+the control checkout with `--candidate-repo PATH` to freeze the existing
+candidate, and `adopt-retention --head FULL_SHA --candidate-repo PATH --project
+lot16|maryborough --pdf ORIGINAL --archived SIGNED_BASELINE --output COMPLETED_RUN`
+to verify and register an already completed exact-head original replay. It
+rejects stale SHA/tree, wrong source/archive or changed signed bytes. Do not
+replace a valid current release or repeat a completed run just to add tooling.
+
+After merge, open the actual v133 application in an authenticated admin tab of
+a local browser with loopback-only remote debugging. Run
+`python -B -m tools.owner_release_control verify-live --head FROZEN_SHA --url URL --debug-port PORT`.
+The gate checks current remote main's exact tree, the running app build SHA,
+and a fresh browser-triggered read-only synthetic floor/ceiling/Builder smoke.
+It fails if either signed retention is missing or the app is stale or fails.
+This does not certify full original drawing accuracy, real customer quotes or
+hosted deployment authority; original-source application acceptance remains
+separate and required. Never expose the browser debug port to a network.
+
 Retiring does not approve a release. Original receipts stay private. Never change
 benchmark truth or weaken authority to satisfy this gate.
 

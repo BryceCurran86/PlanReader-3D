@@ -218,26 +218,140 @@ def report(root, head):
     return {"head": head, "signed_original_retention": results,
             "signed_retention_gate": all(v == "VERIFIED" for v in results.values()),
             "release_ready": False, "live_verified": False,
+            "last_live_smoke": state.get("live_smoke"),
             "remaining_external_gates": ["required CI", "app/source acceptance", "actual deployment identity and functional verification"]}
+
+
+REPO_NAME = "BryceCurran86/PlanReader-3D"
+RETENTION_CONTEXT = "planreader/original-source-retention"
+
+
+def remote_main():
+    output = subprocess.check_output(
+        ["git", "-C", str(REPO), "ls-remote", "origin", "refs/heads/main"],
+        text=True, timeout=30).strip().split()
+    if len(output) != 2 or output[1] != "refs/heads/main":
+        raise ValueError("remote main identity unavailable")
+    return _head(output[0])
+
+
+def publish_retention_status(root, head, candidate_repo=REPO):
+    """Publish only the verified result, never private inputs or receipts."""
+    if checkout_identity(candidate_repo) != head:
+        raise ValueError("retention status requires exact clean candidate")
+    main = remote_main()
+    subprocess.check_call(["git", "-C", str(candidate_repo), "merge-base", "--is-ancestor", main, head])
+    if not report(root, head)["signed_retention_gate"]:
+        raise ValueError("original signed retention gate failed")
+    tree = _git(candidate_repo, "rev-parse", head + "^{tree}")
+    state = require_frozen(root, head)
+    for record in state["retention"].values():
+        receipt = verify_record(record, head=head, identity=record["identity"])
+        if receipt.get("producer_tree_sha") != tree:
+            raise ValueError("retention receipt does not own candidate tree")
+    subprocess.check_call(["gh", "api", "--method", "POST",
+        f"repos/{REPO_NAME}/statuses/{head}", "-f", "state=success",
+        "-f", "context=" + RETENTION_CONTEXT,
+        "-f", "description=Verified exact-head Lot16 and Maryborough signed retention"])
+    return {"head": head, "context": RETENTION_CONTEXT, "published": True}
+
+
+def adopt_retention(root, head, *, candidate_repo, project, pdf, archived, output):
+    """Register a completed exact-head legacy run during tooling transition."""
+    from tools.run_gptmax_original_retention_check import _environment
+    state = require_frozen(root, head)
+    if checkout_identity(candidate_repo) != head:
+        raise ValueError("retention adoption requires exact clean candidate")
+    if project not in PROJECTS or pdf is None or archived is None or output is None:
+        raise ValueError("project, original PDF, signed archive and completed output required")
+    pdf, archived, output = (Path(p).resolve() for p in (pdf, archived, output))
+    identity = receipt_identity(project, digest(pdf), archived, _environment(project))
+    record = {"identity": identity, "pdf": str(pdf), "archived": str(archived), "output": str(output),
+              "receipt_sha256": digest(output / "retention_receipt.json")}
+    receipt = verify_record(record, head=head, identity=identity)
+    if receipt.get("producer_tree_sha") != _git(candidate_repo, "rev-parse", head + "^{tree}"):
+        raise ValueError("retention receipt does not own candidate tree")
+    previous = state["retention"].get(project)
+    if previous is not None:
+        verify_record(previous, head=head, identity=identity)
+        return {"head": head, "project": project, "reused": True}
+    state["retention"][project] = record
+    _write(root, state)
+    return {"head": head, "project": project, "adopted": True}
+
+
+def validate_live_smoke(receipt, live_head):
+    from pb_live_release_acceptance import CHECKS
+    if (not isinstance(receipt, dict)
+            or receipt.get("schema") != "planreader-live-smoke-v1"
+            or receipt.get("head") != live_head or receipt.get("observed_head") != live_head
+            or receipt.get("passed") is not True
+            or not re.fullmatch(r"[0-9a-f]{32}", str(receipt.get("run_id", "")))
+            or not isinstance(receipt.get("checks"), dict)
+            or set(receipt["checks"]) != set(CHECKS)
+            or any(not isinstance(r, dict) or r.get("passed") is not True
+                   for r in receipt["checks"].values())):
+        raise ValueError("actual running app smoke missing, failed or stale")
+    return receipt
+
+
+def verify_live(root, head, url, debug_port):
+    """Post-merge gate: current remote main, exact verified tree, fresh browser test."""
+    state = require_frozen(root, head)
+    if not report(root, head)["signed_retention_gate"]:
+        raise ValueError("original signed retention gate failed")
+    if not url or not isinstance(debug_port, int) or not 1 <= debug_port <= 65535:
+        raise ValueError("authenticated target URL and local browser debug port required")
+    live_head = remote_main()
+    candidate_tree = _git(REPO, "rev-parse", head + "^{tree}")
+    if _git(REPO, "rev-parse", live_head + "^{tree}") != candidate_tree:
+        raise ValueError("current main tree differs from frozen verified candidate")
+    output = subprocess.check_output(
+        ["node", str(REPO / "tools/verify_live_release.mjs"), url, str(debug_port), live_head],
+        text=True, timeout=65)
+    receipt = validate_live_smoke(json.loads(output), live_head)
+    if remote_main() != live_head:
+        raise ValueError("main changed during live smoke")
+    state["live_smoke"] = {"release_head": head, "main_head": live_head,
+                           "tree": candidate_tree, "verified_at": _now(),
+                           "receipt": receipt}
+    _write(root, state)
+    return {"head": head, "main_head": live_head, "live_smoke_verified": True,
+            "original_source_application_acceptance": False,
+            "note": "Synthetic smoke verified in actual app; broader original-source app acceptance remains separate."}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("freeze", "status", "check-retention", "retire"))
+    parser.add_argument("action", choices=("freeze", "status", "check-retention", "retire", "publish-retention", "verify-live", "adopt-retention"))
     parser.add_argument("--head", required=True)
     parser.add_argument("--reason")
+    parser.add_argument("--url")
+    parser.add_argument("--debug-port", type=int)
+    parser.add_argument("--candidate-repo", type=Path, default=REPO)
+    parser.add_argument("--project", choices=PROJECTS)
+    parser.add_argument("--pdf", type=Path)
+    parser.add_argument("--archived", type=Path)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
         with release_lock() as root:
             if args.action == "freeze":
-                if checkout_identity() != args.head:
+                if checkout_identity(args.candidate_repo) != args.head:
                     raise ValueError("freeze must use the clean exact candidate checkout")
-                subprocess.check_call(["git", "-C", str(REPO), "merge-base", "--is-ancestor", "origin/main", args.head])
+                subprocess.check_call(["git", "-C", str(args.candidate_repo), "merge-base", "--is-ancestor", remote_main(), args.head])
                 freeze(root, args.head)
                 print("Frozen " + args.head)
             elif args.action == "retire":
                 retire(root, args.head, args.reason)
                 print("Retired (not a release approval) " + args.head)
+            elif args.action == "publish-retention":
+                print(json.dumps(publish_retention_status(root, args.head, args.candidate_repo), sort_keys=True))
+            elif args.action == "verify-live":
+                print(json.dumps(verify_live(root, args.head, args.url, args.debug_port), sort_keys=True))
+            elif args.action == "adopt-retention":
+                print(json.dumps(adopt_retention(root, args.head, candidate_repo=args.candidate_repo,
+                    project=args.project, pdf=args.pdf, archived=args.archived, output=args.output), sort_keys=True))
             else:
                 result = report(root, args.head)
                 print(json.dumps(result, sort_keys=True))

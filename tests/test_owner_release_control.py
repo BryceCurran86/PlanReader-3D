@@ -93,3 +93,63 @@ def test_managed_retention_reuses_exact_verified_receipt_and_rejects_tampering(t
         with pytest.raises(ValueError, match="output bytes changed"):
             control.run_managed_retention(root, **args)
         assert len(calls) == 1
+
+
+def test_live_smoke_gate_rejects_stale_or_failed_receipts():
+    from pb_live_release_acceptance import CHECKS
+    valid = {"schema": "planreader-live-smoke-v1", "head": A, "observed_head": A,
+             "run_id": "1"*32, "passed": True, "checks": {k: {"passed": True} for k in CHECKS}}
+    assert control.validate_live_smoke(valid, A) == valid
+    for bad in (dict(valid, head=B), dict(valid, observed_head=B), dict(valid, passed=False),
+                dict(valid, run_id=""), dict(valid, checks={}),
+                dict(valid, checks=dict(valid["checks"], builder_pricing={"passed": False}))):
+        with pytest.raises(ValueError, match="smoke"):
+            control.validate_live_smoke(bad, A)
+
+
+def test_live_gate_refuses_missing_original_retention(tmp_path):
+    with control.release_lock(tmp_path):
+        control.freeze(tmp_path, A)
+        with pytest.raises(ValueError, match="retention gate"):
+            control.verify_live(tmp_path, A, "http://localhost:8501/", 9337)
+
+
+def test_publish_gate_requires_verified_exact_tree(tmp_path, monkeypatch):
+    with control.release_lock(tmp_path):
+        control.freeze(tmp_path, A)
+        monkeypatch.setattr(control, "checkout_identity", lambda repo: A)
+        monkeypatch.setattr(control, "remote_main", lambda: B)
+        calls=[]
+        monkeypatch.setattr(control.subprocess, "check_call", lambda cmd: calls.append(cmd))
+        with pytest.raises(ValueError, match="retention gate"):
+            control.publish_retention_status(tmp_path, A, tmp_path)
+        assert len(calls)==1 and "merge-base" in calls[0]
+        state=control.require_frozen(tmp_path, A)
+        state["retention"]={p: {"identity": {}} for p in control.PROJECTS}
+        control._write(tmp_path,state)
+        monkeypatch.setattr(control, "report", lambda *a: {"signed_retention_gate": True})
+        monkeypatch.setattr(control, "_git", lambda *a: "c"*40)
+        monkeypatch.setattr(control, "verify_record", lambda *a,**k: {"producer_tree_sha": "d"*40})
+        with pytest.raises(ValueError, match="candidate tree"):
+            control.publish_retention_status(tmp_path, A, tmp_path)
+        assert not any(cmd[0]=="gh" for cmd in calls)
+        monkeypatch.setattr(control, "verify_record", lambda *a,**k: {"producer_tree_sha": "c"*40})
+        assert control.publish_retention_status(tmp_path, A, tmp_path)["published"]
+        assert calls[-1][0]=="gh" and any(A in part for part in calls[-1])
+
+
+def test_live_gate_requires_current_merged_tree_and_fresh_result(tmp_path, monkeypatch):
+    from pb_live_release_acceptance import CHECKS
+    with control.release_lock(tmp_path):
+        control.freeze(tmp_path, A)
+        monkeypatch.setattr(control, "report", lambda *a: {"signed_retention_gate": True})
+        monkeypatch.setattr(control, "remote_main", lambda: B)
+        monkeypatch.setattr(control, "_git", lambda repo, *args: "c"*40 if A in args[-1] else "d"*40)
+        with pytest.raises(ValueError, match="tree differs"):
+            control.verify_live(tmp_path, A, "http://127.0.0.1:8501/", 9337)
+        monkeypatch.setattr(control, "_git", lambda *a: "c"*40)
+        payload={"schema":"planreader-live-smoke-v1","head":B,"observed_head":B,"run_id":"2"*32,
+                 "passed":True,"checks":{k:{"passed":True} for k in CHECKS}}
+        monkeypatch.setattr(control.subprocess,"check_output",lambda *a,**k:json.dumps(payload))
+        assert control.verify_live(tmp_path,A,"http://127.0.0.1:8501/",9337)["live_smoke_verified"]
+        assert control.require_frozen(tmp_path,A)["live_smoke"]["main_head"]==B
