@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 
 from shapely.geometry import Polygon, box
+from pb_migration_contracts import EvidenceResolutionStatus
 
 from pb_cursor_mb_exclusion_net_openplan_shadow import (
     classify_internal_exclusion_rings_shadow,
@@ -26,7 +27,7 @@ def review_selected_grouped_room_net(*, parent, ownership, drawings, words,
     if (family not in ("floor", "ceiling")
             or getattr(parent, "source_sha256", None) != source_sha256
             or getattr(parent, "page_index", None) != page_index
-            or getattr(getattr(parent, "status", None), "value", None) != "CANDIDATE"
+            or getattr(parent, "status", None) is not EvidenceResolutionStatus.CANDIDATE
             or ownership.get("source_ring_id", ownership.get("physical_room_id")) != parent.record_id):
         return {**blocked, "reason": "original_parent_lineage_unresolved"}
     holes = tuple(getattr(parent, "interior_hole_rings_pdf_pts", ()))
