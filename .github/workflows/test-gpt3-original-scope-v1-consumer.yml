@@ -28,8 +28,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: gpt3-source-v1-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: gpt3-source-v1-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   focused:
@@ -45,6 +45,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ci-v1228.txt
       - run: pip install -r requirements.txt -r requirements-ci-v1228.txt ruff
       - name: Original-source V1 positive/negative regressions
         env:

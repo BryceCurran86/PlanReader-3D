@@ -13,8 +13,8 @@ on:
       - ".github/workflows/item19b_wall_equivalence_grid_shadow.yml"
 
 concurrency:
-  group: item19b-wall-equivalence-grid-shadow-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: item19b-wall-equivalence-grid-shadow-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   wall-authority-tests:
@@ -26,6 +26,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ci-v1228.txt
 
       - name: Install dependencies
         run: |

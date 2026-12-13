@@ -18,6 +18,11 @@ on:
       - pb_planreader_pdf_extractor.py
       - .github/workflows/docker-runtime-smoke.yml
 
+# Cancel only obsolete revisions of the same PR.
+concurrency:
+  group: ci-docker-runtime-smoke-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   production-image:
     runs-on: ubuntu-latest
