@@ -199,7 +199,7 @@ def _canonical_source_trace_model(
             # those producer-owned refs so every consumer can independently
             # reprove the closure id instead of trusting a transported id.
             "native_word_refs": [
-                str(value) for value in closure.native_word_refs
+                str(value) for value in getattr(closure, "native_word_refs", ()) or ()
             ],
             "wall_path_indices": [
                 int(value) for value in closure.wall_path_indices
@@ -970,6 +970,49 @@ def source_native_trace_preview(
                 if accepted:
                     result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
                     historical_wall_recovery["applies_to_canonical_barriers"] = True
+            # Next collector historically omitted the dark-painted face/jamb
+            # pathway. When jamb/painted retries still leave zero labelled
+            # rooms, transfer only labelled dark-painted candidates that keep
+            # every prior closure. Never bridge unresolved gaps or mint FIRM.
+            if not any(r.status.value == "candidate" for r in result.rings):
+                from pb_layered_wall_doorway_room_ring_shadow import (
+                    build_layered_wall_doorway_room_rings as build_dark_painted_rings,
+                )
+                from pb_source_historical_wall_recovery_review import (
+                    labelled_dark_painted_room_recovery,
+                )
+                dark = None
+                try:
+                    dark = build_dark_painted_rings(
+                        wall_drawings,
+                        source_sha256=sha,
+                        page_index=page_index,
+                        dark_painted_wall_source=True,
+                        door_jamb_returns=True,
+                    )
+                    recovered, why = labelled_dark_painted_room_recovery(
+                        result,
+                        dark,
+                        viewport=retry_viewport,
+                        source_words=source_words_for_retry,
+                    )
+                except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
+                    recovered, why = None, "dark_painted_room_recovery_unavailable"
+                historical_wall_recovery["dark_painted_room_recovery"] = {
+                    "accepted": recovered is not None,
+                    "reason": why,
+                    "wall_strip_count": getattr(dark, "wall_strip_count", None),
+                    "raw_ring_count": len(getattr(dark, "rings", ()) or ()),
+                    "labelled_room_candidate_count": (
+                        len(recovered.rings) if recovered is not None else 0
+                    ),
+                }
+                if recovered is not None:
+                    result = recovered
+                    historical_wall_recovery["applies_to_canonical_barriers"] = True
+                    historical_wall_recovery["canonical_room_source"] = (
+                        "labelled_dark_painted_face_jamb_pathway"
+                    )
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
         doorway_chord_shadow = None

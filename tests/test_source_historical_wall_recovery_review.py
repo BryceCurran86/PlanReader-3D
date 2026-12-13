@@ -57,6 +57,63 @@ def test_gap_side_proof_is_separate_from_historical_unsided_inventory():
     assert target.right_path_indices == ()
 
 
+def test_labelled_dark_painted_recovery_keeps_named_rooms_and_rejects_legend_pockets():
+    from types import SimpleNamespace as NS
+    from dataclasses import dataclass
+    from pb_migration_contracts import EvidenceResolutionStatus
+    import pb_source_historical_wall_recovery_review as review
+
+    @dataclass(frozen=True)
+    class Ring:
+        record_id: str
+        status: object
+        polygon_pdf_pts: tuple
+        interior_hole_rings_pdf_pts: tuple = ()
+        bounding_closure_ids: tuple = ()
+
+    before = NS(rings=(), closures=(NS(closure_id="keep"),))
+    office = Ring(
+        "office",
+        NS(value="candidate"),
+        ((2, 2), (20, 2), (20, 20), (2, 20)),
+        bounding_closure_ids=("keep", "door"),
+    )
+    legend = Ring(
+        "legend",
+        NS(value="candidate"),
+        ((80, 80), (95, 80), (95, 95), (80, 95)),
+        bounding_closure_ids=("keep",),
+    )
+    dark = NS(
+        rings=(office, legend),
+        closures=(NS(closure_id="keep"), NS(closure_id="door")),
+        wall_strip_count=2,
+        status=EvidenceResolutionStatus.CANDIDATE,
+        reason_codes=(),
+    )
+    words = [(5, 5, 10, 8, "OFFICE", 0, 0, 0)]
+    recovered, why = review.labelled_dark_painted_room_recovery(
+        before, dark, viewport=(0, 0, 30, 30), source_words=words
+    )
+    assert recovered is not None, why
+    assert why == "labelled_dark_painted_rooms_recovered_for_review"
+    assert [r.record_id for r in recovered.rings] == ["office"]
+    assert {c.closure_id for c in recovered.closures} == {"keep", "door"}
+    # Legend pocket outside the labelled filter must not be required for acceptance.
+    assert "legend" not in {r.record_id for r in recovered.rings}
+    none, reason = review.labelled_dark_painted_room_recovery(
+        before, dark, viewport=(0, 0, 30, 30), source_words=[]
+    )
+    assert none is None and reason == "original_room_label_inventory_empty"
+    # Independent Next closure ids are retained additively when Next had no rooms.
+    before_next = NS(rings=(), closures=(NS(closure_id="next-only"),))
+    recovered2, why2 = review.labelled_dark_painted_room_recovery(
+        before_next, dark, viewport=(0, 0, 30, 30), source_words=words
+    )
+    assert recovered2 is not None, why2
+    assert {c.closure_id for c in recovered2.closures} >= {"next-only", "keep", "door"}
+
+
 def test_retry_retains_baseline_and_refuses_unlabelled_new_room():
     from types import SimpleNamespace as NS
     def state(strips=(),rooms=(),closures=()):

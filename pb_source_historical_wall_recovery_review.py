@@ -256,6 +256,25 @@ def recover_historical_wall_candidate_review(source_bytes, rows, *, source_sha25
                 viewport_id=view.view_id, viewport_pdf_pts=list(view.bounding_box), **evidence)
 
 
+def _room_label_boxes(source_words):
+    """Whole literal original room-name lines only; never invents geometry."""
+    from collections import defaultdict
+    from shapely.geometry import box
+    from pb_source_room_label_authority import _normalized_room_line
+
+    lines = defaultdict(list)
+    for w in source_words:
+        if len(w) >= 8:
+            lines[w[5], w[6]].append(w)
+    labels = []
+    for words in lines.values():
+        words.sort(key=lambda w: w[7])
+        if _normalized_room_line(" ".join(str(w[4]) for w in words)):
+            labels.append(box(min(w[0] for w in words), min(w[1] for w in words),
+                              max(w[2] for w in words), max(w[3] for w in words)))
+    return tuple(labels)
+
+
 def accepts_paired_jamb_retry(before, after, original_barriers, retried_barriers,
                               *, viewport, source_words):
     """Monotonic candidate topology retry; no room/metric authentication.
@@ -266,9 +285,7 @@ def accepts_paired_jamb_retry(before, after, original_barriers, retried_barriers
     Existing abstentions may be resolved, but never at the cost of a
     previously retained enclosure or opening.
     """
-    from collections import defaultdict
     from shapely.geometry import Polygon, box
-    from pb_source_room_label_authority import _normalized_room_line
     if not all(set(getattr(original_barriers, k)) <= set(getattr(retried_barriers, k))
                for k in ("strips", "fills", "closures")):
         return False
@@ -282,16 +299,7 @@ def accepts_paired_jamb_retry(before, after, original_barriers, retried_barriers
         return False
     # A label is additional negative filtering only; it never creates a wall,
     # closes an opening, or grants physical/measurement authority.
-    lines = defaultdict(list)
-    for w in source_words:
-        if len(w) >= 8:
-            lines[w[5], w[6]].append(w)
-    labels = []
-    for words in lines.values():
-        words.sort(key=lambda w:w[7])
-        if _normalized_room_line(" ".join(str(w[4]) for w in words)):
-            labels.append(box(min(w[0] for w in words), min(w[1] for w in words),
-                              max(w[2] for w in words), max(w[3] for w in words)))
+    labels = _room_label_boxes(source_words)
     extent = box(*viewport)
     polygons = []
     for ring in after.rings:
@@ -307,3 +315,82 @@ def accepts_paired_jamb_retry(before, after, original_barriers, retried_barriers
             return False
         polygons.append(poly)
     return True
+
+
+def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words):
+    """Transfer labelled dark-painted room candidates without legend/title pockets.
+
+    The Next collector historically omitted the dark-painted face/jamb pathway.
+    When that pathway still recovers enclosed rings, keep only candidates that
+    wholly cover an original room-name line inside the source viewport, retain
+    every prior closure identity, and refuse overlapping ownership. Never marks
+    physical/measurement/commercial authority.
+    """
+    from dataclasses import replace
+    from shapely.geometry import Polygon, box
+
+    labels = _room_label_boxes(source_words)
+    if not labels:
+        return None, "original_room_label_inventory_empty"
+    extent = box(*viewport)
+    prior_closures = {c.closure_id: c for c in before.closures}
+    dark_closures = {c.closure_id: c for c in dark.closures}
+    old = {r.record_id for r in before.rings if r.status.value == "candidate"}
+    # Next and dark-painted builders mint independent closure identities.
+    # When the Next path already owns candidate rooms, dark recovery must
+    # retain every prior closure id. When Next left zero rooms, labelled
+    # dark-painted rooms may supply room topology while prior Next closures
+    # are retained additively for opening continuity.
+    if old and not set(prior_closures) <= set(dark_closures):
+        return None, "dark_painted_recovery_dropped_prior_closures"
+    kept = []
+    polygons = []
+    for ring in dark.rings:
+        if ring.status.value != "candidate":
+            continue
+        poly = Polygon(ring.polygon_pdf_pts, getattr(ring, "interior_hole_rings_pdf_pts", ()))
+        if not poly.is_valid or poly.is_empty or not extent.contains(poly):
+            continue
+        if ring.record_id in old:
+            kept.append(ring)
+            polygons.append(poly)
+            continue
+        if not any(poly.covers(label) for label in labels):
+            continue
+        if any(poly.intersection(other).area > 1e-6 for other in polygons):
+            return None, "labelled_dark_painted_rooms_overlap"
+        kept.append(ring)
+        polygons.append(poly)
+    if not kept or not {r.record_id for r in kept} - old:
+        return None, "labelled_dark_painted_room_candidates_unavailable"
+    if not old <= {r.record_id for r in kept}:
+        return None, "dark_painted_recovery_dropped_prior_rooms"
+    needed = set()
+    for ring in kept:
+        needed.update(str(v) for v in ring.bounding_closure_ids)
+    if not needed <= set(dark_closures):
+        return None, "labelled_room_closure_lineage_incomplete"
+    closures = list(dark_closures[i] for i in sorted(needed))
+    for cid, closure in prior_closures.items():
+        if cid not in needed:
+            closures.append(closure)
+            needed.add(cid)
+    closures = tuple(closures)
+    if hasattr(dark, "__dataclass_fields__"):
+        recovered = replace(dark, rings=tuple(kept), closures=closures)
+    else:
+        from types import SimpleNamespace
+
+        recovered = SimpleNamespace(
+            status=getattr(dark, "status", None),
+            reason_codes=getattr(dark, "reason_codes", ()),
+            rings=tuple(kept),
+            closures=closures,
+            wall_strip_count=getattr(dark, "wall_strip_count", 0),
+            wall_gap_count=getattr(dark, "wall_gap_count", 0),
+            unresolved_gap_count=getattr(dark, "unresolved_gap_count", 0),
+            non_strip_wall_fill_count=getattr(dark, "non_strip_wall_fill_count", 0),
+            unplaced_swing_count=getattr(dark, "unplaced_swing_count", 0),
+            ambiguous_swing_count=getattr(dark, "ambiguous_swing_count", 0),
+        )
+    return recovered, "labelled_dark_painted_rooms_recovered_for_review"
