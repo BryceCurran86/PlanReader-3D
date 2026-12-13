@@ -1,19 +1,73 @@
 import pb_source_grouped_trace_filter as m
 
 
+def _stroke(layer="", color=(0.0, 0.0, 0.0), width=0.4, a=(0, 0), b=(10, 0)):
+    return dict(
+        layer=layer,
+        type="s",
+        fill=None,
+        width=width,
+        color=color,
+        items=(("l", a, b),),
+    )
+
+
 def test_grouped_masks_preserve_source_and_named_wall(monkeypatch):
     def row(layer):
-        return dict(layer=layer,type="s",fill=None,width=.4,color=(0.,0.,0.),items=(("l",(0,0),(10,0)),))
-    original=(row("A-WALL"),row(""),row("A-EQUIPMENT"),row("A-DOOR-EQUIPMENT"))
-    monkeypatch.setattr(m,"recover_ticked_dimension_ink",lambda d:{0,1})
-    monkeypatch.setattr(m,"recover_native_annotation_leader_paths",lambda d,w:{3})
-    a,b,counts=m.blank_grouped_nonstructural_paths(original,original,original,[])
-    assert a==b and len(a)==len(original)
-    assert a[0]==original[0] and a[3]==original[3]
+        return dict(layer=layer, type="s", fill=None, width=.4, color=(0., 0., 0.), items=(("l", (0, 0), (10, 0)),))
+    original = (row("A-WALL"), row(""), row("A-EQUIPMENT"), row("A-DOOR-EQUIPMENT"))
+    monkeypatch.setattr(m, "recover_ticked_dimension_ink", lambda d: {0, 1})
+    monkeypatch.setattr(m, "recover_native_annotation_leader_paths", lambda d, w: {3})
+    a, b, counts = m.blank_grouped_nonstructural_paths(original, original, original, [])
+    assert a == b and len(a) == len(original)
+    assert a[0] == original[0] and a[3] == original[3]
     assert not a[1]["items"] and not a[2]["items"]
     assert all(r["items"] for r in original)
-    assert counts["dimension_ink"]==1 and counts["equipment_layer"]==1
+    assert counts["dimension_ink"] == 1 and counts["equipment_layer"] == 1
 
 
 def test_unaligned_masks_abstain():
-    assert m.blank_grouped_nonstructural_paths(({},),(),(),[])==((),(),{})
+    assert m.blank_grouped_nonstructural_paths(({},), (), (), []) == ((), (), {})
+
+
+def test_cur_b01_hatch_green_rcp_blanked_walls_openings_retained():
+    # 10 identical short anonymous hatch strokes (must blank as motif)
+    hatch = tuple(
+        _stroke(layer="", a=(10.0 + i, 10.0), b=(20.0 + i, 20.0), width=0.35)
+        for i in range(10)
+    )
+    green = _stroke(layer="", color=(0.05, 0.55, 0.05), a=(0, 0), b=(40, 0))
+    rcp = _stroke(layer="A-RCP-DOWNLIGHT", a=(5, 5), b=(8, 8))
+    hatch_layer = _stroke(layer="A-HATCH-PATTERN", a=(1, 1), b=(4, 4))
+    wall = _stroke(layer="A-WALL", a=(0, 0), b=(200, 0), width=1.2)
+    door = _stroke(layer="A-DOOR", a=(50, 0), b=(50, 20), width=0.8)
+    # Unique short return — not a hatch family member
+    unique_return = _stroke(layer="", a=(100, 100), b=(118, 100), width=0.5)
+
+    original = hatch + (green, rcp, hatch_layer, wall, door, unique_return)
+    out, _, counts = m.blank_grouped_nonstructural_paths(original, original, original, [])
+    assert len(out) == len(original)
+    # Hatch motif + green + rcp + hatch layer blanked
+    assert counts["repeated_hatch_motif"] == 10
+    assert counts["owner_excluded_green_ink"] >= 1
+    assert counts["rcp_equipment_layer"] >= 1
+    assert counts["explicit_hatch_layer"] >= 1
+    # Structural / opening retained
+    wall_i = len(hatch) + 3
+    door_i = len(hatch) + 4
+    ret_i = len(hatch) + 5
+    assert out[wall_i]["items"] and out[wall_i]["layer"] == "A-WALL"
+    assert out[door_i]["items"] and out[door_i]["layer"] == "A-DOOR"
+    assert out[ret_i]["items"], "unique short return must not be hatch-blanked"
+    # Original immutable
+    assert all(r["items"] for r in original)
+
+
+def test_cur_b01_never_blanks_wall_named_green_or_hatch_layer_mislabel():
+    # Explicit wall layer wins even if paint is green or name contains hatch token noise
+    wall_green = _stroke(layer="A-WALL", color=(0.05, 0.55, 0.05), a=(0, 0), b=(100, 0))
+    opening = _stroke(layer="A-WINDOW", a=(10, 0), b=(10, 30))
+    original = (wall_green, opening)
+    out, _, counts = m.blank_grouped_nonstructural_paths(original, original, original, [])
+    assert out[0]["items"] and out[1]["items"]
+    assert counts.get("owner_excluded_green_ink", 0) == 0
