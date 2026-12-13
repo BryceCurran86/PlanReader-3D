@@ -36,7 +36,7 @@ absent or False the output is unchanged.
 """
 from __future__ import annotations
 
-from pb_shared_native_vector_inventory import shared_native_drawings
+from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
 
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
@@ -106,7 +106,7 @@ def _page_text(page: Any, mode: str):
     key = f"text:{mode}"
     if isinstance(cache, dict) and key in cache:
         return cache[key]
-    value = page.get_text(mode)
+    value = list(shared_native_words(page)) if mode == "words" else page.get_text(mode)
     if isinstance(cache, dict):
         cache[key] = value
     return value

@@ -23,7 +23,7 @@ Important safety properties:
 """
 from __future__ import annotations
 
-from pb_shared_native_vector_inventory import shared_native_drawings
+from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
 
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
@@ -368,7 +368,7 @@ def _native_words(page: Any) -> tuple:
     cache = _page_native_parse_cache(page)
     if isinstance(cache, dict) and "words" in cache:
         return cache["words"]
-    words = tuple(page.get_text("words") or ())
+    words = shared_native_words(page)
     if isinstance(cache, dict):
         cache["words"] = words
     return words

@@ -57,6 +57,9 @@ from pb_next_wall_ring_preview import (
     build_layered_wall_doorway_room_rings,
 )
 from pb_source_ocr_glyph_fastpath import get_source_words_with_glyph_fastpath
+from pb_shared_native_vector_inventory import (
+    shared_native_drawings, shared_native_words, shared_native_inventory_scope,
+)
 from pb_user_assisted_review_topology import (
     BarrierRecorder,
     abstained_review_block,
@@ -463,6 +466,7 @@ def _source_scope_progress_canvas(document, page_index, frame, rows, *, excluded
     return output, canvas
 
 
+@shared_native_inventory_scope()
 def source_native_trace_preview(
     pdf_path: str | Path,
     page_index: int,
@@ -544,7 +548,7 @@ def source_native_trace_preview(
             frame = native_page_frame(page)
         except NativePageFrameUnresolved as exc:
             raise ValueError("new_trace_" + NATIVE_PAGE_FRAME_UNRESOLVED) from exc
-        drawings = page.get_drawings()
+        drawings = list(shared_native_drawings(page))
         rect = page.rect
         page_count = len(document)
         packet = None if review_packet is None else read_review_packet(
@@ -626,7 +630,7 @@ def source_native_trace_preview(
         )
         # Hairline frames hugging a text label (tags, callouts) are drafting
         # on whatever layer they were drawn: never exterior-wall boundary.
-        frame_words = page.get_text("words")
+        frame_words = list(shared_native_words(page))
         from pb_source_named_post_path_scope import mark_source_named_post_paths
         source_role_drawings, _ = mark_source_named_post_paths(
             drawings, drawings, frame_words,

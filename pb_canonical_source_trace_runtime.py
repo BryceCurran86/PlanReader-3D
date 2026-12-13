@@ -60,8 +60,10 @@ def canonical_trace_reuse_scope():
         return
     cache = SharedPdfGeometryCache(max_entries=4, max_bytes=32 * 1024 * 1024)
     token = _ACTIVE_TRACE_CACHE.set(cache)
+    from pb_shared_native_vector_inventory import shared_native_inventory_scope
     try:
-        yield
+        with shared_native_inventory_scope():
+            yield
     finally:
         cache.release_source_runtime_memory()
         _ACTIVE_TRACE_CACHE.reset(token)
