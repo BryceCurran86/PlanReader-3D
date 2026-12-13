@@ -335,19 +335,37 @@ def derive_flooring_installation_coverage(*, finished_face_rings_pdf_pts,
                 or any(aperture.intersection(p).area>1e-9 for p in used_apertures)):
             return fail("closed_door_line_or_ownership_unresolved")
         parts=tuple(split(aperture,line).geoms)
-        if len(parts)!=2 or any(p.geom_type!="Polygon" for p in parts):
-            return fail("closed_leaf_does_not_split_full_aperture")
-        # The correct piece is the one adjoining the corresponding original
-        # finished face, not the nearest centroid or an invented wall centre.
+        # A real door can close flush with one finished wall face.
+        # In that case the entire aperture belongs to the opposite finish.
+        # Prove both adjacent owners and the exact seam; do not invent a
+        # tiny artificial sliver to make an interior split possible.
+        boundary_leaf=aperture.boundary.covers(line)
         mapping={}
-        for part in parts:
-            hits=[i for i in owners if part.boundary.intersection(ref_by_id[i].boundary).length>1e-8
-                  or part.intersection(ref_by_id[i]).area>1e-9]
-            if len(hits)!=1 or hits[0] in mapping:
+        if boundary_leaf:
+            if len(parts)!=1:
+                return fail("closed_leaf_boundary_conflict")
+            flush=[i for i in owners if ref_by_id[i].boundary.covers(line)]
+            if len(flush)!=1:
+                return fail("closed_door_flush_face_unresolved")
+            other=next(i for i in owners if i!=flush[0])
+            if (ref_by_id[other].boundary.intersection(aperture.boundary.difference(line)).length<=1e-8
+                    or ref_by_id[other].intersection(line).length>1e-8
+                    or any(ref_by_id[i].intersection(aperture).area>1e-9 for i in owners)):
                 return fail("closed_door_adjacent_finished_face_unresolved")
-            mapping[hits[0]]=part
-        if set(mapping)!=set(owners):
-            return fail("closed_door_adjacent_finished_face_unresolved")
+            mapping={flush[0]:Polygon(),other:aperture}
+        else:
+            if len(parts)!=2 or any(p.geom_type!="Polygon" for p in parts):
+                return fail("closed_leaf_does_not_split_full_aperture")
+            # The correct piece is the one adjoining the corresponding
+            # original finished face, not a centroid or wall centre.
+            for part in parts:
+                hits=[i for i in owners if part.boundary.intersection(ref_by_id[i].boundary).length>1e-8
+                      or part.intersection(ref_by_id[i]).area>1e-9]
+                if len(hits)!=1 or hits[0] in mapping:
+                    return fail("closed_door_adjacent_finished_face_unresolved")
+                mapping[hits[0]]=part
+            if set(mapping)!=set(owners):
+                return fail("closed_door_adjacent_finished_face_unresolved")
         for owner in owners:
             installed[owner]=installed[owner].difference(aperture).union(mapping[owner])
         used_apertures.append(aperture);used_ids.add(opening_id)
@@ -371,8 +389,10 @@ def derive_flooring_installation_coverage(*, finished_face_rings_pdf_pts,
         # A seam continuing beneath the adjacent wall can touch the
         # jamb perimeter. Only the shared edge INSIDE the aperture must
         # coincide exactly with the independently proven closed leaf.
-        shared=a.boundary.intersection(b.boundary).intersection(aperture).difference(aperture.boundary)
         line=LineString(proof["closed_leaf_line_pdf_pts"])
+        common=a.boundary.intersection(b.boundary).intersection(aperture)
+        shared=(common.intersection(line) if aperture.boundary.covers(line)
+                else common.difference(aperture.boundary))
         if (not union.buffer(1e-9).covers(aperture)
                 or not shared.buffer(1e-9).covers(line)
                 or shared.difference(line.buffer(1e-9)).length>1e-8):
