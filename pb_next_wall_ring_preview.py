@@ -2531,6 +2531,7 @@ def _layered_passes(
     wall_end_stroke_closures: bool = False,
     wall_outline_continuity: bool = False,
     source_paired_jamb_returns: bool = False,
+    source_painted_body_recovery: bool = False,
     source_paired_jamb_viewport: tuple[float, float, float, float] | None = None,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
@@ -2556,6 +2557,9 @@ def _layered_passes(
         raise ValueError("wall_outline_continuity requires explicit native stroke-pair mode")
     if type(source_paired_jamb_returns) is not bool or (source_paired_jamb_returns and not stroke_pair_wall_faces):
         raise ValueError("source_paired_jamb_returns requires explicit native stroke-pair mode")
+    if type(source_painted_body_recovery) is not bool or (
+            source_painted_body_recovery and not source_paired_jamb_returns):
+        raise ValueError("painted body recovery requires bounded native jamb recovery")
     if source_paired_jamb_returns != (source_paired_jamb_viewport is not None):
         raise ValueError("source_paired_jamb_returns requires bounded native plan scope")
     if type(source_sha256) is not str or len(source_sha256) != 64 or any(c not in "0123456789abcdef" for c in source_sha256):
@@ -2581,6 +2585,7 @@ def _layered_passes(
                         wall_end_stroke_closures=wall_end_stroke_closures,
                         wall_outline_continuity=wall_outline_continuity,
                         source_paired_jamb_returns=source_paired_jamb_returns,
+                        source_painted_body_recovery=source_painted_body_recovery,
                         source_paired_jamb_viewport=source_paired_jamb_viewport,
                         source_pair_baseline_drawings=source_pair_baseline_drawings,
                         viewport_pdf_pts=box,
@@ -2648,7 +2653,7 @@ def _layered_passes(
             from pb_layered_wall_doorway_room_ring_shadow import _without_door_owned_paths
             native_wall_ink = _without_door_owned_paths(native, collect_source_black_segmented_door_swings(native))
             candidate_strips += recover_double_outline_junction_bands(native_wall_ink)
-            painted = recover_source_painted_body_strips(native_wall_ink)
+            painted = recover_source_painted_body_strips(native_wall_ink) if source_painted_body_recovery else []
             candidate_strips += painted
             # Recover native jamb returns with independently recognised
             # painted wall bodies as additional real host witnesses.
@@ -3316,6 +3321,7 @@ def build_layered_wall_doorway_room_rings(
     wall_end_stroke_closures: bool = False,
     wall_outline_continuity: bool = False,
     source_paired_jamb_returns: bool = False,
+    source_painted_body_recovery: bool = False,
     source_paired_jamb_viewport: tuple[float, float, float, float] | None = None,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
@@ -3345,6 +3351,7 @@ def build_layered_wall_doorway_room_rings(
         stroke_pair_wall_faces=stroke_pair_wall_faces, wall_end_stroke_closures=wall_end_stroke_closures,
         wall_outline_continuity=wall_outline_continuity,
         source_paired_jamb_returns=source_paired_jamb_returns,
+        source_painted_body_recovery=source_painted_body_recovery,
         source_paired_jamb_viewport=source_paired_jamb_viewport,
         source_pair_baseline_drawings=source_pair_baseline_drawings, viewport_pdf_pts=viewport_pdf_pts,
         source_owned_doorway_chords=source_owned_doorway_chords,

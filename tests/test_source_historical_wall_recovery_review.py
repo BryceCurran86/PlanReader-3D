@@ -112,3 +112,11 @@ def test_painted_body_adapter_requires_original_visible_owned_paths(monkeypatch)
     monkeypatch.setattr(painted,"stacked_band_wall_bodies",lambda r:(
         SourceWallBody(True,(10.,50.),(20.,26.),frozenset({0,1,2}),painted=False),))
     assert not review.recover_source_painted_body_strips(rows)
+
+
+def test_painted_retry_requires_bounded_independent_host_mode():
+    import pytest
+    from pb_next_wall_ring_preview import build_layered_wall_doorway_room_rings
+    with pytest.raises(ValueError,match="painted body recovery"):
+        build_layered_wall_doorway_room_rings([],source_sha256="a"*64,
+            page_index=0,stroke_pair_wall_faces=True,source_painted_body_recovery=True)

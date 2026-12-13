@@ -935,25 +935,34 @@ def source_native_trace_preview(
                      or historical_wall_recovery.get("source_painted_body_candidate_count", 0))):
             from pb_source_historical_wall_recovery_review import accepts_paired_jamb_retry
             retry_viewport = tuple(historical_wall_recovery["viewport_pdf_pts"])
-            retry_recorder = BarrierRecorder()
-            retry_options = dict(tracer_kwargs, source_paired_jamb_returns=True,
-                                 source_paired_jamb_viewport=retry_viewport)
-            retried = build_layered_wall_doorway_room_rings(
-                wall_drawings, source_native_cs_jamb_closure=False,
-                source_native_internal_swing_closure=False,
-                **retry_options, barrier_view=retry_recorder)
-            accepted = accepts_paired_jamb_retry(
-                result, retried, recorder, retry_recorder,
-                viewport=retry_viewport, source_words=page.get_text("words"))
-            historical_wall_recovery["paired_jamb_retry"] = {
-                "accepted": accepted,
-                "wall_strip_count": retried.wall_strip_count,
-                "unresolved_gap_count": retried.unresolved_gap_count,
-                "room_candidate_count": sum(r.status.value == "candidate" for r in retried.rings),
-            }
-            if accepted:
-                result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
-                historical_wall_recovery["applies_to_canonical_barriers"] = True
+            # Preserve the independently accepted narrow recovery even if a
+            # larger painted-body hypothesis competes with a retained opening.
+            # Each stage compares against the most recent accepted topology.
+            source_words_for_retry = page.get_text("words")
+            retry_stages = [("paired_jamb_retry", False)]
+            if historical_wall_recovery.get("source_painted_body_candidate_count", 0):
+                retry_stages.append(("painted_body_retry", True))
+            for retry_name, include_paint in retry_stages:
+                retry_recorder = BarrierRecorder()
+                retry_options = dict(tracer_kwargs, source_paired_jamb_returns=True,
+                                     source_painted_body_recovery=include_paint,
+                                     source_paired_jamb_viewport=retry_viewport)
+                retried = build_layered_wall_doorway_room_rings(
+                    wall_drawings, source_native_cs_jamb_closure=False,
+                    source_native_internal_swing_closure=False,
+                    **retry_options, barrier_view=retry_recorder)
+                accepted = accepts_paired_jamb_retry(
+                    result, retried, recorder, retry_recorder,
+                    viewport=retry_viewport, source_words=source_words_for_retry)
+                historical_wall_recovery[retry_name] = {
+                    "accepted": accepted,
+                    "wall_strip_count": retried.wall_strip_count,
+                    "unresolved_gap_count": retried.unresolved_gap_count,
+                    "room_candidate_count": sum(r.status.value == "candidate" for r in retried.rings),
+                }
+                if accepted:
+                    result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
+                    historical_wall_recovery["applies_to_canonical_barriers"] = True
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
         doorway_chord_shadow = None
