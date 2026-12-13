@@ -588,3 +588,16 @@ def test_accepted_resolved_title_reaches_both_page_type_writers(tmp_path, monkey
     assert [row["page_type"] for row in rows] == ["Floor Plan", "Other"]
     meta = json.loads(app.workspace_setting(1, registration._meta_key(1)))
     assert meta["evidence"].startswith("accepted title field:")
+
+
+@pytest.mark.parametrize("initial_index,expected", [(True, 1), (False, 0)])
+def test_first_index_recovers_ocr_selection_without_unlocking_existing_pages(tmp_path, monkeypatch, initial_index, expected):
+    import pb_page_registration_v1225 as registration
+    app = _app(tmp_path, _plans_pdf(tmp_path))
+    app.lexecute("UPDATE pages SET selected=0")
+    monkeypatch.setattr(registration, "weighted_page_type",
+                        lambda *args: ("Other", 0, "No reliable sheet-title evidence"))
+    registration._REGISTRATION_CACHE.clear()
+    registration.repair_document_registration(app, 1, initial_index=initial_index)
+    rows = app.lquery("SELECT selected FROM pages ORDER BY id")
+    assert [row["selected"] for row in rows] == [expected, 0]

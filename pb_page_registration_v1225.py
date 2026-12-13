@@ -604,7 +604,7 @@ def sync_drawing_register(app: Any, workspace_id: int) -> int:
     return changed
 
 
-def repair_document_registration(app: Any, document_id: int) -> Dict[str, Any]:
+def repair_document_registration(app: Any, document_id: int, *, initial_index: bool = False) -> Dict[str, Any]:
     docs = app.lquery("SELECT id,workspace_id,path,file_name FROM documents WHERE id=?", (int(document_id),))
     if not docs:
         return {"updated": 0, "pages": []}
@@ -681,6 +681,12 @@ def repair_document_registration(app: Any, document_id: int) -> Dict[str, Any]:
                 app.lexecute("UPDATE pages SET page_type=? WHERE id=?", (resolved_type, int(page["id"])))
                 page_type = resolved_type
                 meta.update(confidence=confidence, evidence=evidence)
+                # During first indexing only, the zero from preliminary native
+                # triage is not an estimator decision. Reconcile the accepted
+                # title before the normal selection lock sees it. Never unlock
+                # an already indexed document on repair/reprocess.
+                if initial_index and auto.page_relevance(resolved_type)[0]:
+                    app.lexecute("UPDATE pages SET selected=1 WHERE id=?", (int(page["id"]),))
             page_no = int(page.get("page_no") or 0)
             final_label = _authoritative_page_label(page.get("page_label"), page_no, result.sheet_number)
             if final_label != _norm(page.get("page_label")):
@@ -858,8 +864,9 @@ def apply(app: Any) -> None:
     base_process = app.process_document
 
     def _indexed(document_id: int, *args, **kwargs):
+        initial_index = not app.lquery("SELECT id FROM pages WHERE document_id=?", (int(document_id),))
         result = base_index(document_id, *args, **kwargs)
-        repair_document_registration(app, int(document_id))
+        repair_document_registration(app, int(document_id), initial_index=initial_index)
         return result
 
     def _processed(document_id: int, *args, **kwargs):
