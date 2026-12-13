@@ -1195,24 +1195,10 @@ def source_native_trace_preview(
                 cursor_mb05_mb06_mb07_packet,
             )
 
-            section_label_rows = []
-            for word in frame_words or ():
-                if (
-                    isinstance(word, (list, tuple))
-                    and len(word) >= 5
-                    and str(word[4]).strip()
-                ):
-                    section_label_rows.append(
-                        {
-                            "text": str(word[4]).strip(),
-                            "bbox": (
-                                float(word[0]),
-                                float(word[1]),
-                                float(word[2]),
-                                float(word[3]),
-                            ),
-                        }
-                    )
+            # Section labels must be typed open-plan evidence, not every page
+            # word. Preview leaves this empty unless a caller/sidecar supplies
+            # marked section rows; MB07 then ABSTAINS honestly without a parent.
+            section_label_rows: list[dict] = []
             wall_seg_boxes = []
             for strip in getattr(recorder, "strips", ()) or ():
                 box = getattr(strip, "bbox_pdf_pts", None) or getattr(strip, "bbox", None)

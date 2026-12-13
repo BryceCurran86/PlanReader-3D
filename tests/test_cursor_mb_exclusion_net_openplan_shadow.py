@@ -119,6 +119,33 @@ def test_mb07_does_not_use_job_names_as_authority_keys():
         assert banned not in src
 
 
+def test_composed_packet_without_rings_still_runs_mb07_labels():
+    labels = (
+        {"text": "ZONE A", "bbox": (40, 40, 80, 55), "finish_code": "FT3"},
+        {"text": "ZONE B", "bbox": (200, 40, 250, 55), "finish_code": "FT3"},
+    )
+    packet = cursor_mb05_mb06_mb07_packet(
+        rings=(),
+        section_labels=labels,
+        page_index=6,
+    )
+    assert packet["reason"] == "no_candidate_room_rings_mb07_label_assist_only"
+    assert packet["mb05"]["status"] == "ABSTAINED"
+    assert packet["mb06"]["status"] == "ABSTAINED"
+    assert packet["mb07"]["status"] == "CANDIDATE"
+    assert packet["mb07"]["section_count"] == 2
+    assert packet["first_failing_gate"] == (
+        "layered_room_rings_unavailable_open_to_exterior_or_empty"
+    )
+    # Raw unmarked page words must not mint section groups without a parent.
+    raw_words = (
+        {"text": "NOTE", "bbox": (40, 40, 80, 55)},
+        {"text": "SCALE", "bbox": (200, 40, 250, 55)},
+    )
+    raw_packet = cursor_mb05_mb06_mb07_packet(rings=(), section_labels=raw_words)
+    assert raw_packet["mb07"]["status"] == "ABSTAINED"
+
+
 def test_composed_packet_from_rings_and_fixture_evidence():
     ring = {
         "polygon_pdf_pts": _square(0, 0, 200),

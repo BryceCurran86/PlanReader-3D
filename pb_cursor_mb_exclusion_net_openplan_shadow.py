@@ -315,6 +315,14 @@ def grouped_open_plan_section_floor_evidence_shadow(
         text = str(raw.get("text") or raw.get("label") or "").strip()
         if not text:
             continue
+        # Without a parent ring, only accept rows already marked as open-plan
+        # section evidence (or carrying a finish code). Raw OCR/page words are
+        # not section authority by themselves.
+        if parent_box is None:
+            marked = bool(raw.get("open_plan_section") or raw.get("is_section_label"))
+            has_finish = bool(str(raw.get("finish_code") or raw.get("code") or "").strip())
+            if not (marked or has_finish):
+                continue
         labels_in.append(
             {
                 "text": text,
@@ -437,19 +445,31 @@ def cursor_mb05_mb06_mb07_packet(
     """Compose MB05→MB06→MB07 shadow packet from preview rings + fixture evidence."""
     ring_rows = list(rings or ())
     if not ring_rows:
+        # MB07 can still emit open-plan section grouping from labels alone.
+        # MB05/MB06 require a parent ring and correctly ABSTAIN without one.
+        mb07_only = grouped_open_plan_section_floor_evidence_shadow(
+            section_labels=section_labels,
+            parent_ring_pdf_pts=None,
+            wall_segment_bboxes=wall_segment_bboxes,
+            shared_finish_codes=shared_finish_codes,
+            page_index=page_index,
+            source_sha256=source_sha256,
+        )
         return _deny(
             lane="cursor_mb05_mb06_mb07",
-            status="ABSTAINED",
-            reason="no_candidate_room_rings",
+            status=mb07_only.get("status") or "ABSTAINED",
+            reason="no_candidate_room_rings_mb07_label_assist_only",
             mb05=classify_internal_exclusion_rings_shadow(
                 page_index=page_index, source_sha256=source_sha256
             ),
             mb06=net_physical_room_area_candidate_shadow(
                 page_index=page_index, source_sha256=source_sha256
             ),
-            mb07=grouped_open_plan_section_floor_evidence_shadow(
-                page_index=page_index, source_sha256=source_sha256
-            ),
+            mb07=mb07_only,
+            first_failing_gate="layered_room_rings_unavailable_open_to_exterior_or_empty",
+            parent_hole_count=0,
+            page_index=page_index,
+            source_sha256=source_sha256,
         )
 
     # Prefer the largest candidate ring as physical parent assist (not a winner
