@@ -1,0 +1,122 @@
+from types import SimpleNamespace
+from shapely.geometry import box
+import pb_source_historical_wall_recovery_review as review
+
+
+def test_review_keeps_native_lineage_and_separates_speculative_jamb_support(monkeypatch):
+    rows = [{} for _ in range(9)]
+    def strip(*ids):
+        return SimpleNamespace(native_path_indices=lambda: ids, polygon=box(0,0,10,2))
+    pair, merged, a, b = strip(1,2), strip(3,4), strip(5,6), strip(7,8)
+    monkeypatch.setattr(review, "_clip_drawing_items", lambda r,v:r)
+    monkeypatch.setattr(review, "_entry_primitive_count", lambda r:9)
+    monkeypatch.setattr(review, "collect_source_black_segmented_door_swings", lambda r:())
+    monkeypatch.setattr(review, "_collect_stroke_pair_strips", lambda r:[pair])
+    monkeypatch.setattr(review, "_collect_merged_collinear_dark_face_strips", lambda r:[merged])
+    monkeypatch.setattr(review, "recover_source_painted_body_strips", lambda r:[])
+    monkeypatch.setattr(review, "_collect_door_jamb_return_strips",
+                        lambda r,w,hosts: [a,b] if len(hosts)==2 else [a])
+    out=review.review_scoped_historical_wall_candidates(rows,viewport=(0,0,20,20))
+    assert out["merged_face_candidates"][0]["native_path_indices"] == [3,4]
+    assert out["independent_paired_jamb_candidate_count"] == 1
+    assert [r["independent_paired_jamb_support"] for r in out["door_jamb_candidates"]] == [True,False]
+    assert all(not r["physical_wall_authenticated"] and not r["measurement_authorized"]
+               for r in out["merged_face_candidates"]+out["door_jamb_candidates"])
+
+
+def test_review_cap_and_original_digest_fail_closed(monkeypatch):
+    monkeypatch.setattr(review, "_entry_primitive_count", lambda r:20001)
+    assert review.review_scoped_historical_wall_candidates([],viewport=(0,0,20,20)) is None
+    result=review.recover_historical_wall_candidate_review(b"x", [],source_sha256="a"*64,page_index=0)
+    assert result["status"] == "ABSTAINED"
+    assert not result["applies_to_canonical_barriers"]
+
+
+def test_paired_jamb_recovery_never_uses_merged_face_hosts(monkeypatch):
+    rows = [{}]
+    witness = {"native_source_path_indices": ()}
+    monkeypatch.setattr(review, "collect_source_black_segmented_door_swings", lambda r:(witness,))
+    monkeypatch.setattr(review, "_collect_stroke_pair_strips", lambda r:["pair"])
+    monkeypatch.setattr(review, "_collect_door_jamb_return_strips",
+                        lambda r,w,hosts: list(hosts))
+    assert review.source_paired_jamb_returns(rows) == ["pair"]
+
+
+def test_gap_side_proof_is_separate_from_historical_unsided_inventory():
+    from pb_next_wall_ring_preview import _Strip, _gaps
+    from shapely.ops import unary_union
+    left = _Strip(5,0,0,20,3,box(0,0,20,3))
+    right = _Strip(9,30,0,50,3,box(30,0,50,3))
+    walls = [left,right]
+    union=unary_union([s.polygon for s in walls])
+    gaps=_gaps(walls,union,box(-1,-1,51,4))
+    target=next(g for g in gaps if g.collinear)
+    assert target.source_left_run_path_indices == (5,)
+    assert target.source_right_run_path_indices == (9,)
+    assert target.left_path_indices == (5,9)
+    assert target.right_path_indices == ()
+
+
+def test_retry_retains_baseline_and_refuses_unlabelled_new_room():
+    from types import SimpleNamespace as NS
+    def state(strips=(),rooms=(),closures=()):
+        return NS(strips=dict.fromkeys(strips),fills={},closures=dict.fromkeys(closures)), NS(
+            rings=rooms,closures=[NS(closure_id=c) for c in closures])
+    old,before=state(("old",))
+    rec,after=state(("old","new"))
+    kw=dict(viewport=(0,0,30,30),source_words=[])
+    assert review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
+    removed,missing=state(("new",))
+    assert not review.accepts_paired_jamb_retry(before,missing,old,removed,**kw)
+    room=NS(record_id="r",status=NS(value="candidate"),
+            polygon_pdf_pts=((2,2),(20,2),(20,20),(2,20)),interior_hole_rings_pdf_pts=())
+    rec,after=state(("old","new"),(room,))
+    assert not review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
+    kw["source_words"]=[(5,5,10,8,"OFFICE",0,0,0)]
+    assert review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
+
+
+def test_double_outline_junction_recovers_native_core_not_hatch_or_fixture():
+    from fitz import Point
+    def line(a,b):
+        return {"color":(0.,0.,0.),"fill":None,"width":.48,
+                "items":[("l",Point(*a),Point(*b))],"dashes":"[] 0","layer":""}
+    rows=[line((x,10),(x,80)) for x in (10.,10.48,16.,16.48)]
+    returns=[line((0,10),(10,10)),line((0,80),(10,80)),
+             line((16.48,10),(30,10)),line((16.48,80),(30,80))]
+    assert not review.recover_double_outline_junction_bands(rows)
+    assert not review.recover_double_outline_junction_bands(rows+returns[:-1])
+    bands=review.recover_double_outline_junction_bands(rows+returns)
+    assert len(bands)==1
+    assert bands[0].polygon.bounds==(10.,10.,16.48,80.)
+    assert bands[0].native_path_indices()==tuple(range(8))
+    dashed=[dict(r,dashes="[3 2] 0") for r in rows]
+    assert not review.recover_double_outline_junction_bands(dashed+returns)
+    # A third inner face is ambiguous, not a licence to choose the widest.
+    assert not review.recover_double_outline_junction_bands(
+        rows+returns+[line((13,10),(13,80))])
+
+def test_painted_body_adapter_requires_original_visible_owned_paths(monkeypatch):
+    from pb_bounded_wall_equivalence_shadow import SourceWallBody
+    import pb_stacked_band_wall_body_shadow as painted
+    body=SourceWallBody(True,(10.,50.),(20.,26.),frozenset({0,1,2}),painted=True)
+    rows=[{"items":(("re",None),),"layer":""} for _ in range(3)]
+    monkeypatch.setattr(painted,"stacked_band_wall_bodies",lambda r:(body,))
+    strips=review.recover_source_painted_body_strips(rows)
+    assert len(strips)==1
+    assert strips[0].polygon.bounds==(10.,20.,50.,26.)
+    assert strips[0].native_path_indices()==(0,1,2)
+    assert not review.recover_source_painted_body_strips(rows[:2])
+    assert not review.recover_source_painted_body_strips(rows[:2]+[{"items":()}])
+    assert not review.recover_source_painted_body_strips(rows[:2]+[dict(rows[2],layer="furniture")])
+    monkeypatch.setattr(painted,"stacked_band_wall_bodies",lambda r:(
+        SourceWallBody(True,(10.,50.),(20.,26.),frozenset({0,1,2}),painted=False),))
+    assert not review.recover_source_painted_body_strips(rows)
+
+
+def test_painted_retry_requires_bounded_independent_host_mode():
+    import pytest
+    from pb_next_wall_ring_preview import build_layered_wall_doorway_room_rings
+    with pytest.raises(ValueError,match="painted body recovery"):
+        build_layered_wall_doorway_room_rings([],source_sha256="a"*64,
+            page_index=0,stroke_pair_wall_faces=True,source_painted_body_recovery=True)

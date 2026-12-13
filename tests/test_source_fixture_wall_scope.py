@@ -14,3 +14,32 @@ def test_fixture_paths_masked_without_erasing_mask_or_wall(monkeypatch):
 def test_unaligned_source_indices_never_mask_unrelated_paths():
     rows=({"items":("wall",)},)
     assert blank_legend_fixture_paths((),rows,(),())==(rows,())
+
+
+def test_nested_white_mask_cannot_borrow_fixture_label():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import classify_architectural_symbol_holes
+    def mask(x,y,X,Y):
+        r=fitz.Rect(x,y,X,Y)
+        return {"rect":r,"fill":(1.,1.,1.),"fill_opacity":1,"items":[("re",r,1)]}
+    def stroke(a,b):
+        return {"color":(0.,0.,0.),"fill":None,"rect":fitz.Rect(*a,*b),
+                "items":[("l",fitz.Point(*a),fitz.Point(*b))]}
+    def segmented_box(x,y,X,Y):
+        points=[(x,y),((x+X)/2,y),(X,y),(X,(y+Y)/2),(X,Y),
+                ((x+X)/2,Y),(x,Y),(x,(y+Y)/2),(x,y)]
+        return [stroke(a,b) for a,b in zip(points,points[1:])]
+    rows=[mask(0,0,100,100),mask(40,40,60,60)]
+    rows+=segmented_box(0,0,100,100)+segmented_box(40,40,60,60)
+    words=[(47,47,53,53,"BT")]
+    legend=["BT","BUCKET TRAP"]
+    receipts=classify_architectural_symbol_holes((),rows,words,legend,discover_fixture_masks=True)
+    assert len(receipts)==1 and receipts[0]["source_path_ids"][0]==1
+    out,ids=blank_legend_fixture_paths(rows,rows,words,legend)
+    assert set(ids)==set(range(10,18))
+    assert out[:10]==tuple(rows[:10])
+    assert len(out)==len(rows)
+    # Equal competing masks do not establish a unique local owner.
+    ambiguous=rows+[mask(40,40,60,60)]
+    assert not classify_architectural_symbol_holes((),ambiguous,words,legend,discover_fixture_masks=True)
+    assert blank_legend_fixture_paths(ambiguous,ambiguous,words,legend)[1]==()

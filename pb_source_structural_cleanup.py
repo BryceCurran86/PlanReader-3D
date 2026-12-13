@@ -46,7 +46,11 @@ def anonymous_drafting_path_groups(original, words):
                 and 0 < width <= .65 and len(row.get("items") or ()) == 1)
 
     if len(original) > 20_000:
-        return {}
+        # The dimension/leader graph remains bounded by its existing cap.
+        # Sheet-frame recognition now independently caps the eligible native
+        # rule inventory; do not suppress that source-owned exclusion merely
+        # because the sheet contains many unrelated drawing paths.
+        return {"sheet_frame": source_sheet_frame_nonwall_path_ids(original, words)}
     # Preserve the full path-index universe. Only anonymous thin strokes may
     # participate in either drafting graph; explicit structural paths cannot
     # supply a false tick/arrow witness. Filled and layered ink remains intact.
