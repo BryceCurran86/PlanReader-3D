@@ -297,3 +297,24 @@ def test_paired_opening_figures_require_own_swing(swing, expected):
     opening = next(o for o in m.openings if o.width_mm == 870)
     assert opening.kind == expected
     assert opening.height_mm == 2100
+
+@pytest.mark.parametrize("style, expected", [("paired", True), ("single", False),
+    ("offset", False), ("track", False), ("floor", False)])
+@pytest.mark.parametrize("flip", [False, True])
+def test_passage_head_requires_matching_native_wall_faces(style, expected, flip):
+    from pb_layered_plan_measurement_shadow import _paired_passage_head
+    doc = fitz.open()
+    page = doc.new_page()
+    layer = doc.add_ocg("Finish_Floor" if style == "floor" else "A-WALL-INTR")
+    def pt(x, y):
+        return (y, x) if flip else (x, y)
+    for y in ([10] if style == "single" else [10, 12]):
+        for n in range(5):
+            a, b = n * 6, min(n * 6 + 3, 27)
+            if y == 12 and style == "offset" and n == 2:
+                a += 1
+            page.draw_line(pt(a, y), pt(b, y), oc=layer)
+    if style == "track":
+        page.draw_line(pt(0, 11), pt(27, 11), oc=layer)
+    gap = (10, 0, 12, 27) if flip else (0, 10, 27, 12)
+    assert _paired_passage_head(gap, page.get_drawings()) is expected
