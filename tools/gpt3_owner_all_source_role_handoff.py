@@ -489,7 +489,7 @@ def produce_all_source_roles(
     source_glyph_ledger_text_trust: bool = False,
     source_role_abstention_receipts: bool = False,
     viewport_wall_identity_links: bool = False,
-    layered_building_ceiling_totals: bool = False,
+    layered_building_ceiling_totals: bool = True,
     chain_room_areas: bool = False,
     source_grid_local_lattice_shadow: bool = False,
     checkpoint_app_identity: str | None = None,
@@ -567,6 +567,7 @@ def produce_all_source_roles(
         "customer_bijection_verified": False,
         "benchmark_score_granted": False,
         "official_four_project_accuracy": None,
+        "layered_building_ceiling_totals": layered_building_ceiling_totals,
         "status": "INCOMPLETE",
     }
     if any(requested_controls.values()):
@@ -621,6 +622,10 @@ def produce_all_source_roles(
             "--family-group", family_group, "--output-dir", str(role_dir),
         ]
         forwarded_controls = None
+        # The child defaults to enabled. Always propagate the effective mode,
+        # including explicit OFF, instead of letting omission change behavior.
+        if producer_module == "tools.run_source_closed_project_handoff" and not layered_building_ceiling_totals:
+            command.append("--no-layered-building-ceiling-totals")
         if any(requested_controls.values()):
             if producer_module == "tools.run_source_closed_project_handoff":
                 for name, enabled in requested_controls.items():
@@ -885,8 +890,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Forward the shadow-only local floor-tile lattice rule to generic roles (default off)",
     )
     p.add_argument(
-        "--layered-building-ceiling-totals", action="store_true",
-        help="Forward the opt-in whole-building ceiling rows, with the owner's 40 mm allowance, to generic roles (default off)",
+        "--layered-building-ceiling-totals", action=argparse.BooleanOptionalAction, default=True,
+        help="Whole-building ceiling rows with the owner's 10 mm allowance (default on; --no-layered-building-ceiling-totals disables)",
     )
     p.add_argument(
         "--chain-room-areas", action="store_true",
@@ -911,8 +916,7 @@ def main(argv: list[str] | None = None) -> int:
            if args.source_glyph_ledger_text_trust else {}),
         **({"viewport_wall_identity_links": True}
            if args.viewport_wall_identity_links else {}),
-        **({"layered_building_ceiling_totals": True}
-           if args.layered_building_ceiling_totals else {}),
+        layered_building_ceiling_totals=args.layered_building_ceiling_totals,
         **({"chain_room_areas": True} if args.chain_room_areas else {}),
         **({"source_grid_local_lattice_shadow": True}
            if args.source_grid_local_lattice_shadow else {}),
