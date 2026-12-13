@@ -1804,6 +1804,17 @@ def _generate_project_handoff_locked(
             "official_benchmark_scored": False,
         }
 
+    # Local per-owner metric/publication receipts from the already collected
+    # claim, not another source extraction. An audit failure cannot change
+    # any existing source or commercial quantity.
+    try:
+        from pb_live_recovered_measurement_gate_audit import audit_live_recovered_measurement_gates
+        summary["recovered_measurement_gate_audit"] = audit_live_recovered_measurement_gates(claim)
+    except (TypeError, ValueError, RuntimeError, AttributeError) as audit_error:
+        summary["recovered_measurement_gate_audit"] = {
+            "diagnostic_only": True, "error_type": type(audit_error).__name__,
+        }
+
     stage_started = _runtime_checkpoint(stage_started, "claim_diagnostics")
     family_runs: list[tuple[str, SealedSourceClosedRun]] = []
 
