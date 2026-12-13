@@ -27,6 +27,7 @@ _COMPETING_TOKENS = (
     # pure service composites without discarding WallExternal mixes.
     "service", "storm", "gas", "roof", "finish",
 )
+_TYPED_POST_TOKENS = ("post", "column", "pier")
 
 REASON_NEAR_MISS = "near_miss_unauthenticated_no_elbow_jamb_or_opening"
 REASON_COMPETING = "competing_non_wall_source_role"
@@ -91,19 +92,27 @@ def classify_source_native_path_role(row: Mapping[str, Any] | object) -> str:
     """Unique-or-abstain source role. Raster hulls and snap joins are not roles."""
     if not isinstance(row, Mapping):
         return ROLE_UNKNOWN
+    if _layer_compact(str(row.get("source_typed_role") or "")) in _TYPED_POST_TOKENS:
+        return ROLE_EXCLUSION
     if _owner_excluded_green_ink(row.get("fill")) or _owner_excluded_green_ink(row.get("color")):
         return ROLE_EXCLUSION
     if _dashed(row):
         return ROLE_EXCLUSION
     layer = str(row.get("layer") or "")
+    compact = _layer_compact(layer)
+    if any(token in compact for token in _TYPED_POST_TOKENS):
+        return ROLE_EXCLUSION
     if _competing_non_wall_layer(layer):
         return ROLE_EXCLUSION
     if _is_diagonal_row(row):
         return ROLE_DIAGONAL_BRIDGE
-    # An isolated small square element (<= 6.0 pt, aspect ratio <= 1.8) on an external wall
-    # layer is a timber post / column (e.g. 140x140 post path 4102), NOT an exterior wall run.
+    # Legacy compatibility for untyped compact paths. The live source route
+    # now annotates source-proved POST/COLUMN/PIER paths before this fallback;
+    # remaining compact rows include jamb/corner pieces and must be censused
+    # before this geometry-only quarantine can be removed without changing the
+    # authenticated original candidate model.
     r = row.get("rect")
-    if r is not None:
+    if not row.get("source_typed_role") and r is not None:
         try:
             rx0, ry0, rx1, ry1 = float(r[0]), float(r[1]), float(r[2]), float(r[3])
             rw, rh = rx1 - rx0, ry1 - ry0
@@ -112,7 +121,6 @@ def classify_source_native_path_role(row: Mapping[str, Any] | object) -> str:
                 return ROLE_EXCLUSION
         except (TypeError, ValueError, IndexError):
             pass
-    compact = _layer_compact(layer)
     if "wall" in compact and "external" in compact:
         return ROLE_EXTERIOR_OUTER_FACE
     if is_explicit_wall_layer_name(layer):
