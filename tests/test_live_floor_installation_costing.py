@@ -166,6 +166,85 @@ def test_eleven_mm_allowance_is_required_before_installation_coverage_candidates
     assert sum(ok["installed_area_m2"]) == pytest.approx(0.01)
 
 
+def test_authenticated_closed_leaf_reviews_feed_flooring_doorway_engine():
+    """Drawn-opening closed-leaf receipts must reach flooring doorway auth."""
+    from types import SimpleNamespace as NS
+    from pb_migration_contracts import stable_contract_id
+    from pb_live_floor_installation_costing import _source_doorways
+
+    sha = "a" * 64
+    page = "1"
+    viewport = "view"
+    aperture = (30.0, 40.0, 50.0, 60.0)
+    leaf = ((40.0, 40.0), (40.0, 60.0))
+    proof = {
+        "source_sha256": sha,
+        "page_index": 0,
+        "opening_label": "D1",
+        "source_swing": {
+            "axis": "vertical",
+            "aperture_bbox_pdf_pts": aperture,
+            "closed_leaf_line_pdf_pts": leaf,
+        },
+    }
+    eid = stable_contract_id("source_drawn_closed_leaf", proof, digest_chars=32)
+    review = {
+        "source_sha256": sha,
+        "page_index": 0,
+        "recoverable_openings": ({
+            "status": "CANDIDATE",
+            "opening_box_pdf_pts": aperture,
+            "closed_leaf_line_pdf_pts": leaf,
+            "closed_leaf_source_evidence": proof,
+            "closed_leaf_source_evidence_id": eid,
+        },),
+        "unresolved_openings": (),
+    }
+    # Faces meet the aperture jambs (x=30 and x=50), not a mid-aperture seam.
+    left = NS(
+        canonical_floor_id="L",
+        polygon_pdf_pts=ring(10, 30, 30, 70),
+        bounding_wall_ids=("wall",),
+        canonical_bounding_wall_ids=("wall",),
+    )
+    right = NS(
+        canonical_floor_id="R",
+        polygon_pdf_pts=ring(50, 30, 70, 70),
+        bounding_wall_ids=("wall",),
+        canonical_bounding_wall_ids=("wall",),
+    )
+    opening = NS(
+        source_sha256=sha,
+        page_id=page,
+        viewport_id=viewport,
+        host_wall_id="wall",
+        canonical_opening_id="door-1",
+        physical_opening_id="phys-1",
+        opening_kind="door",
+        geometry_complete=True,
+        host_binding_record_id="bind",
+        host_frame_record_id="frame",
+        source_geometries=(aperture,),
+    )
+    wall = NS(canonical_wall_id="wall", plan_members=(), opening_identity_ids=("door-1",))
+    trace = NS(
+        source_sha256=sha,
+        page_index=0,
+        model={"rooms": [{"trace_room_id": "room"}], "openings": [{"bounds_pdf_pts": aperture}]},
+    )
+    claim = NS(
+        canonical_walls=(wall,),
+        canonical_openings=(opening,),
+        canonical_source_traces=(trace,),
+    )
+    doors, reason = _source_doorways(claim, (left, right), (review,), sha, page, viewport)
+    assert doors is not None, reason
+    assert len(doors) == 1
+    assert doors[0]["finish_ids"] == ("L", "R")
+    assert doors[0]["closed_leaf_line_pdf_pts"] == leaf
+    assert doors[0]["source_evidence_ids"][0] == eid
+
+
 def test_unmatched_canonical_closure_cannot_be_treated_as_no_door():
     from types import SimpleNamespace as NS
     from pb_live_floor_installation_costing import _source_doorways

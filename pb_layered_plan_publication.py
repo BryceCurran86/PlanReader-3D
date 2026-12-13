@@ -55,6 +55,8 @@ class LayeredPlanPublication:
     not_published: tuple[dict, ...] = ()
     measurement: Optional[object] = None
     family_runs: tuple[tuple[str, object], ...] = ()  # the same quantities, sealed per handoff family run
+    # Original producer recovery census, never a second source of quantities.
+    commercial_recovery_reviews: tuple[dict, ...] = ()
 
     def totals(self) -> dict:
         out: dict[str, dict] = {}
