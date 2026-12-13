@@ -83,6 +83,7 @@ class ChainRoom:
     alternatives: tuple[tuple[float, ...], ...] = field(default=())
     wall_pt: Optional[float] = None
     parts: tuple[Rect, ...] = ()        # an L-shaped room: its two printed rectangles (rect_pdf_pts is their bounding box)
+    source_area_annotation_boxes: tuple[Rect, ...] = ()
 
 
 def _inside(room: "ChainRoom", x: float, y: float) -> bool:
@@ -168,7 +169,7 @@ def chain_scale(words, directions) -> Optional[int]:
     return working[0] if len(working) == 1 else None
 
 
-def wall_mask(page, words, wall_mm: float, pt_per_mm: float):
+def wall_mask(page, words, wall_mm: float, pt_per_mm: float, *, finish_hatch_rect=None):
     """Pixels of drawn walls at ``_DPI``: text blanked, hollow walls closed, ink thinner than a wall removed."""
     import numpy as np
 
@@ -181,11 +182,129 @@ def wall_mask(page, words, wall_mm: float, pt_per_mm: float):
         x0, y0, x1, y1 = (int(round(v * k)) for v in w[:4])
         gray[max(0, y0 - 1):y1 + 2, max(0, x0 - 1):x1 + 2] = 255
     wall_px = wall_mm * pt_per_mm * k
+    if finish_hatch_rect is not None:
+        if not _remove_periodic_light_finish_hatch(gray, k, finish_hatch_rect, wall_px):
+            return None, k
     ink = gray < 200
     close = max(3, int(round(wall_px * 1.3)))
     closed = _square(_square(ink, close, "any"), close, "all")
     size = max(3, int(round(wall_px * 0.6)))
     return _square(_square(closed, size, "all"), size, "any"), k
+
+
+def _remove_periodic_light_finish_hatch(gray, k, rect, wall_px):
+    """Remove only narrow repeated light ink inside a corroborated finish region.
+
+    Detect the actual regularly spaced lines before morphology turns them
+    into wall-width strokes. Keep all dark ink, every boundary outside the
+    candidate rectangle, and any nonperiodic or wide light marks.
+    """
+    import numpy as np
+    x0,y0,x1,y1=(int(round(v*k)) for v in rect)
+    margin=max(2,int(round(wall_px)))
+    x0=max(0,x0+margin); y0=max(0,y0+margin)
+    x1=min(gray.shape[1],x1-margin); y1=min(gray.shape[0],y1-margin)
+    if x1-x0<10 or y1-y0<10:
+        return False
+    sample=gray[y0:y1,x0:x1]
+    accepted=[]
+    for transpose in (False,True):
+        a=sample.T if transpose else sample
+        light=(a>=100)&(a<200)
+        rows=np.flatnonzero(light.mean(axis=1)>=.45)
+        if len(rows)<5:
+            continue
+        groups=np.split(rows,np.where(np.diff(rows)>1)[0]+1)
+        if len(groups)<5 or any(len(g)>max(1,int(wall_px*.35)) for g in groups):
+            continue
+        centres=np.array([float(g.mean()) for g in groups])
+        gaps=np.diff(centres)
+        pitch=float(np.median(gaps))
+        if pitch<max(3.,wall_px*.8) or np.any(abs(gaps-pitch)>max(1.1,pitch*.12)):
+            continue
+        accepted.append((transpose,groups))
+    if not accepted:
+        return False
+    for transpose,groups in accepted:
+        a=sample.T if transpose else sample
+        for g in groups:
+            sub=a[g,:]
+            sub[(sub>=100)&(sub<200)]=255
+            a[g,:]=sub
+    return True
+
+
+def _printed_room_area(words, rect):
+    """Unique original area annotation, with an explicit square-metre unit."""
+    x0,y0,x1,y1=rect
+    lines={}
+    for w in words:
+        if x0<w[0]<w[2]<x1 and y0<w[1]<w[3]<y1:
+            lines.setdefault((w[5],w[6]),[]).append(w)
+    values=[]
+    for line in lines.values():
+        line=sorted(line,key=lambda w:w[7])
+        text=" ".join(str(w[4]) for w in line)
+        match=re.fullmatch(r"(\d+(?:\.\d+)?)\s*m(?:²|2|�)",text,re.IGNORECASE)
+        if match:
+            v=Decimal(match.group(1))
+            if v>0:
+                values.append((v,tuple(w[:4] for w in line)))
+    return values[0] if len(values)==1 else None
+
+
+def _recover_hatched_rectangle(page,words,tags,own_box,chains,cx,cy,wall_mm,pt_per_mm,band,*,allow_terminal_figures=False):
+    """An unresolved room may be corroborated by a native printed area.
+
+    The area annotation never supplies dimensions or substitutes for walls.
+    Retry only one exact printed dimension pair, retaining the old gap,
+    opening and divider requirements on the selectively cleaned source.
+    """
+    candidates={}
+    def figures(horizontal,at):
+        if not allow_terminal_figures:
+            return _clear_segments(chains,horizontal,at)
+        # A dimension chain can break at a robe, opening or text gap.
+        # Only the independent printed area and ALL four actual wall
+        # bands can corroborate its terminal figure as a room boundary.
+        return [s for c in chains if c.horizontal==horizontal for s in c.segments
+                if s.lo<=at<=s.hi and s.value_mm>=_ROOM_MIN_MM]
+    for w in figures(True,cx):
+        for d in figures(False,cy):
+            rect=(w.lo,d.lo,w.hi,d.hi)
+            if any(b is not own_box and rect[0]<(b[0]+b[2])/2<rect[2]
+                   and rect[1]<(b[1]+b[3])/2<rect[3] for _,b in tags):
+                continue
+            area=Decimal(str(w.value_mm))*Decimal(str(d.value_mm))/Decimal(1_000_000)
+            printed=_printed_room_area(words,rect)
+            if printed is None or area.quantize(Decimal("0.01"))!=printed[0].quantize(Decimal("0.01")):
+                continue
+            probe=ChainRoom(STATUS_RESOLVED,"", "",own_box,rect,w.value_mm,d.value_mm,area)
+            if len(room_finish_words(words,probe))!=1:
+                continue
+            candidates.setdefault((w.value_mm,d.value_mm),[]).append((rect,w,d,printed))
+    if len(candidates)!=1:
+        return None
+    variants=next(iter(candidates.values()))
+    # Different rails can print the same dimensions. Only one physical
+    # rectangle is acceptable; equivalent source placements may differ by
+    # representation noise, not a real wall displacement.
+    reference=variants[0][0]
+    if any(max(abs(a-b) for a,b in zip(reference,v[0]))>.25 for v in variants):
+        return None
+    rect,w,d,printed=variants[0]
+    cleaned,k=wall_mask(page,words,wall_mm,pt_per_mm,finish_hatch_rect=rect)
+    if cleaned is None:
+        return None
+    sides={s:_covered(cleaned,k,rect,s,band) for s in "LRTB"}
+    open_sides=[s for s,c in sides.items() if c<_SIDE_SHARE]
+    gaps=[g for s in "LRTB" for g in _gaps(cleaned,k,rect,s,band)
+          if g[1]-g[0]>_GAP_MAX_MM*pt_per_mm
+          and not _labelled_gap(words,rect,s,g,_LABEL_REACH_MM*pt_per_mm)]
+    if (len(open_sides)>1 or any(not _doorway(words,rect,s,band) for s in open_sides)
+            or gaps or _divided(cleaned,k,rect,wall_mm*pt_per_mm*2)):
+        return None
+    return rect,w,d,printed
 
 
 def _window(a, n: int, axis: int, mode: str):
@@ -389,29 +508,54 @@ def room_tags(words) -> list[tuple[str, Rect]]:
     return sorted(out, key=lambda tb: (tb[1][1], tb[1][0]))
 
 
-def raked_pitch_degrees(section_pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
-    """The one roof pitch printed over a section's ``Raked ceiling`` note (labels overlapping it across); ``None``
-    when no section gives one, or sections give different ones."""
-    found = set()
-    for words in section_pages_words:
+@dataclass(frozen=True)
+class RakedPitchWitness:
+    page_index: int
+    degrees: float
+    note_words: tuple
+    pitch_word: tuple
+
+
+def raked_pitch_witnesses(section_pages):
+    """Retain the actual source note and angle, not merely a numeric pitch.
+
+    Each input is (zero-based source page index, original native words).
+    Competing angles over any note, or different angles across notes,
+    invalidate the shared pitch. Never use unrelated roof-angle text.
+    """
+    found = []
+    for page_index, words in section_pages:
+        words = tuple(words)
         lines: dict[tuple, list] = {}
         for w in words:
             lines.setdefault((w[5], w[6]), []).append(w)
         for line in lines.values():
             line = sorted(line, key=lambda w: w[7])
             text = [str(w[4]).upper() for w in line]
-            if len(text) >= 2 and text[0] == "RAKED" and text[1].startswith("CEILING"):
-                x0, x1, top = min(w[0] for w in line), max(w[2] for w in line), min(w[1] for w in line)
-                over = set()
-                for w in words:
-                    m = _PITCH.match(str(w[4]))
-                    if m and w[3] <= top and min(x1, w[2]) - max(x0, w[0]) > 0:
-                        over.add(float(m.group(1) or m.group(2)))
-                if len(over) == 1:
-                    found |= over
-                elif over:
-                    return None
-    return found.pop() if len(found) == 1 else None
+            if len(text) < 2 or text[0] != "RAKED" or not text[1].startswith("CEILING"):
+                continue
+            x0, x1, top = min(w[0] for w in line), max(w[2] for w in line), min(w[1] for w in line)
+            over = []
+            for w in words:
+                m = _PITCH.match(str(w[4]))
+                if m and w[3] <= top and min(x1, w[2]) - max(x0, w[0]) > 0:
+                    angle = float(m.group(1) or m.group(2))
+                    if not math.isfinite(angle) or not 0 < angle < 90:
+                        return ()
+                    over.append((angle, tuple(w)))
+            if len({a for a, _ in over}) > 1:
+                return ()
+            for angle, word in over:
+                found.append(RakedPitchWitness(page_index, angle, tuple(tuple(w) for w in line), word))
+    if len({w.degrees for w in found}) != 1:
+        return ()
+    return tuple(sorted(set(found), key=lambda w: (w.page_index, w.note_words, w.pitch_word)))
+
+
+def raked_pitch_degrees(section_pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
+    """Compatibility numeric view of the source-owned section witnesses."""
+    witnesses = raked_pitch_witnesses(enumerate(section_pages_words))
+    return witnesses[0].degrees if witnesses else None
 
 
 def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[ChainRoom, ...]:
@@ -455,6 +599,17 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                                      alternatives=tuple(sorted((a, b, c, e) for a, b, _s, c, e in ls))))
                 continue
             if not ls:
+                recovered=_recover_hatched_rectangle(page,words,tags,box,chains,cx,cy,wall_mm,pt_per_mm,band)
+                if recovered is not None:
+                    rect,w,d,printed=recovered
+                    area=(Decimal(str(w.value_mm))*Decimal(str(d.value_mm))/Decimal(1_000_000)).quantize(Decimal("0.0001"))
+                    room=ChainRoom(STATUS_RESOLVED,"printed_chain_rectangle_with_corroborated_finish_hatch_removed",
+                        tag,box,rect,w.value_mm,d.value_mm,area,(),
+                        (w.word_box,d.word_box),wall_pt=wall_mm*pt_per_mm,
+                        source_area_annotation_boxes=printed[1])
+                    names=_room_names(words,box,room)
+                    out.append(replace(room,names=_exact_numbered_room_name(words,room,names)))
+                    continue
                 out.append(ChainRoom(STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls", tag, box))
                 continue
             (wv, dv, side, bv, ev), (r1, bay, w, d, b) = next(iter(ls.items()))
@@ -475,6 +630,107 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                          (), (w.word_box, d.word_box), wall_pt=wall_mm * pt_per_mm)
         out.append(replace(room, names=_room_names(words, box, room)))
     return tuple(out)
+
+
+def resolve_independent_printed_floor_rooms(page,*,words,existing_rooms):
+    """Recover floors with an original named room, finish and area annotation.
+
+    No ceiling profile is implied. The ordinary chain geometry, source
+    wall/gap checks and selectively cleaned finish hatch all remain required.
+    The printed area is independent corroboration, never the issued value.
+    """
+    from shapely.geometry import box as polygon_box
+    lines={}
+    for w in words:
+        lines.setdefault((w[5],w[6]),[]).append(w)
+    records=[]
+    for line in lines.values():
+        line=sorted(line,key=lambda w:w[7])
+        bounds=(min(w[0] for w in line),min(w[1] for w in line),
+                max(w[2] for w in line),max(w[3] for w in line))
+        records.append((" ".join(str(w[4]).upper() for w in line),bounds))
+    # Distinct room-name / finish / area lines, vertically adjacent and
+    # aligned. A schedule row or isolated area figure is not a room.
+    def above(a,b):
+        h=max(a[3]-a[1],b[3]-b[1])
+        # Native font bounding boxes can overlap by a fraction of a
+        # point although the two original baselines are separate.
+        return (a[1]<b[1] and a[3]<b[3] and -.05*h<=b[1]-a[3]<=h and
+                min(a[2],b[2])-max(a[0],b[0])>0)
+    anchors=[]
+    for text,area_box in records:
+        if not re.fullmatch(r"\d+(?:\.\d+)?\s*M(?:²|2|�)",text,re.IGNORECASE):
+            continue
+        finishes=[(f,b) for f,b in records if f in FLOOR_FINISH_WORDS and above(b,area_box)]
+        if len(finishes)!=1:
+            continue
+        finish,finish_box=finishes[0]
+        names=[(n,b) for n,b in records if re.fullmatch(r"[A-Z][A-Z'.]+(?:\s+[A-Z0-9]+){0,3}",n)
+               and n not in FLOOR_FINISH_WORDS and above(b,finish_box)]
+        if len(names)!=1:
+            continue
+        name,name_box=names[0]
+        anchors.append((name,name_box,area_box,finish))
+    if not anchors:
+        return ()
+    directions=word_directions(page.get_text("dict"),words)
+    scale=chain_scale(words,directions)
+    if scale is None:
+        return ()
+    pt_per_mm=72.0/25.4/scale
+    chains=dimension_chains(words,directions,pt_per_mm)
+    walls=[s.value_mm for c in chains for i,s in enumerate(c.segments) if s.value_mm<=_WALL_MAX_MM
+           and any(n.value_mm>=_ROOM_MIN_MM for n in c.segments[max(0,i-1):i+2])]
+    if not walls:
+        return ()
+    wall_mm=min(walls)
+    tags=room_tags(words)
+    occupied=[polygon_box(*part) for room in existing_rooms if room.status==STATUS_RESOLVED
+              for part in (room.parts or (room.rect_pdf_pts,))]
+    out=[]
+    for name,name_box,area_box,finish in anchors:
+        cx,cy=(area_box[0]+area_box[2])/2,(area_box[1]+area_box[3])/2
+        # Do not take another finish or profile tag's existing room.
+        if any(p.covers(polygon_box(*area_box)) for p in occupied):
+            continue
+        other_tags=tags+[("AREA",b) for n,nb,b,f in anchors if b is not area_box]
+        recovered=_recover_hatched_rectangle(page,words,other_tags,area_box,chains,cx,cy,
+            wall_mm,pt_per_mm,2*wall_mm*pt_per_mm,allow_terminal_figures=True)
+        if recovered is None:
+            continue
+        rect,w,d,printed=recovered
+        shape=polygon_box(*rect)
+        if (not shape.contains(polygon_box(*name_box))
+                or any(shape.intersection(p).area>1e-9 for p in occupied)):
+            continue
+        area=(Decimal(str(w.value_mm))*Decimal(str(d.value_mm))/Decimal(1_000_000)).quantize(Decimal("0.0001"))
+        room=ChainRoom(STATUS_RESOLVED,"independent_printed_room_area_and_wall_bounded_finish",
+            "[FLOOR ONLY]",name_box,rect,w.value_mm,d.value_mm,area,(name,),
+            (w.word_box,d.word_box),wall_pt=wall_mm*pt_per_mm,
+            source_area_annotation_boxes=printed[1])
+        if room_finish_words(words,room)!=(finish,):
+            continue
+        occupied.append(shape)
+        out.append(room)
+    return tuple(out)
+
+
+def _exact_numbered_room_name(words,room,names):
+    """Retain an actual numbered room label, not just its first word."""
+    if len(names)!=1:
+        return names
+    lines={}
+    for w in words:
+        if _inside(room,*_centre(w)):
+            lines.setdefault((w[5],w[6]),[]).append(w)
+    matches=[]
+    for line in lines.values():
+        line=sorted(line,key=lambda w:w[7])
+        if (len(line)==2 and str(line[0][4]).upper()==names[0]
+                and re.fullmatch(r"\d{1,3}[A-Z]?",str(line[1][4]).upper())
+                and abs(line[0][1]-line[1][1])<=.25):
+            matches.append(" ".join(str(w[4]).upper() for w in line))
+    return (matches[0],) if len(matches)==1 else names
 
 
 def _room_names(words, box: Rect, room: ChainRoom) -> tuple[str, ...]:

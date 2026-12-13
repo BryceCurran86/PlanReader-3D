@@ -1,0 +1,91 @@
+import fitz
+import pytest
+from shapely.geometry import box
+from pb_live_floor_installation_costing import _source_installation_geometry
+
+
+def ring(x0,y0,x1,y1):
+    return tuple(box(x0,y0,x1,y1).exterior.coords)
+
+
+def original_drawings(*,gap=False,overlap=False,omit_host=False,short=False):
+    # Two source styles: closed native painted installation paths and
+    # independently documented structural slab outline. Off-centre door.
+    # Explicit geometry in the PDF, not buffer output used as input.
+    with fitz.open() as doc:
+        p=doc.new_page(width=200,height=200)
+        slab=doc.add_ocg("Structure_Slab")
+        tiles=doc.add_ocg("Floor_Finish_Tiles")
+        vinyl=doc.add_ocg("A-FLOR-FIN-VINYL")
+        if not omit_host:
+            p.draw_rect(fitz.Rect(10,10,110,110),color=(0,0,0),width=.5,oc=slab)
+        a=[(10,10),(60,10),(60,50),(56,50),(56,70),(60,70),(60,110),(10,110),(10,10)]
+        b=[(60,10),(110,10),(110,110),(60,110),(60,70),(56,70),(56,50),(60,50),(60,10)]
+        if gap:b=[(x+1 if x==56 else x,y) for x,y in b]
+        if overlap:b=[(x-1 if x==56 else x,y) for x,y in b]
+        if short:a=[(x+1 if x==10 else x,y) for x,y in a]
+        p.draw_polyline(a,closePath=True,color=None,fill=(.9,.8,.8),oc=tiles)
+        p.draw_polyline(b,closePath=True,color=None,fill=(.8,.9,.8),oc=vinyl)
+        payload=doc.tobytes()
+    with fitz.open(stream=payload,filetype="pdf") as doc:
+        return doc[0].get_drawings()
+
+
+def geometry(**options):
+    return _source_installation_geometry(
+        drawings=original_drawings(**options),viewport=box(0,0,200,200),
+        faces={"tiles":ring(21,21,49,99),"vinyl":ring(71,21,99,99)},
+        mm_per_pt=1.,doorways=({"opening_id":"door","finish_ids":("tiles","vinyl"),
+            "aperture_ring_pdf_pts":ring(49,50,71,70),
+            "closed_leaf_line_pdf_pts":((56,50),(56,70)),
+            "source_evidence_ids":("source-leaf","source-frame")},))
+
+
+def test_original_native_installation_coverage_uses_exact_offcentre_leaf_and_host():
+    result,reason=geometry()
+    assert result is not None,reason
+    assert result["tiles"]["installed_area_m2"]==pytest.approx(.00492)
+    assert result["vinyl"]["installed_area_m2"]==pytest.approx(.00508)
+    assert result["tiles"]["clear_area_m2"]==pytest.approx(.002184)
+    assert result["tiles"]["native_finish_path_index"]!=result["vinyl"]["native_finish_path_index"]
+    assert result["tiles"]["native_host_path_index"]==result["vinyl"]["native_host_path_index"]
+
+
+@pytest.mark.parametrize("options",[{"gap":True},{"overlap":True},{"omit_host":True},{"short":True}])
+def test_installation_cost_geometry_rejects_bare_concrete_overlap_missing_host_short_allowance(options):
+    result,reason=geometry(**options)
+    assert result is None,reason
+
+
+def test_clear_reference_remains_nonbillable_and_installation_work_is_review_only():
+    from pb_auto_geometry_v1219 import _takeoff_row,TAKEOFF_ROW_FIELDS,_validate_auto_rows,SOURCE_PREFIX
+    common=dict(workspace_id=1,section="Flooring",location="Room",substrate="Floor",
+                finish_system="Tiles",status="To review",source_page="1",confidence="Documented",notes="source proof")
+    clear=_takeoff_row(**common,element="Floor area",quantity=2.184,source_reference=f"{SOURCE_PREFIX} · clear",
+                       row_role="floor_area",preserve_quantity=True)
+    install=_takeoff_row(**common,element="Floor finish installation",quantity=4.92,
+                          source_reference=f"{SOURCE_PREFIX} · installation",row_role="",preserve_quantity=True,
+                          inclusion_status="PROVISIONAL")
+    _validate_auto_rows((clear,install),1)
+    a,b=(dict(zip(TAKEOFF_ROW_FIELDS,x)) for x in (clear,install))
+    assert a["row_role"]=="floor_area" and a["quantity"]==2.184
+    assert b["row_role"]=="" and b["quantity"]==4.92 and b["rate_per_unit"]==0
+    assert b["inclusion_status"]=="PROVISIONAL"
+
+
+def test_unmatched_canonical_closure_cannot_be_treated_as_no_door():
+    from types import SimpleNamespace as NS
+    from pb_live_floor_installation_costing import _source_doorways
+    floor=NS(canonical_floor_id="floor",polygon_pdf_pts=ring(20,20,80,80),
+             bounding_wall_ids=("wall",),canonical_bounding_wall_ids=("wall",))
+    wall=NS(canonical_wall_id="wall",plan_members=(),opening_identity_ids=())
+    trace=NS(source_sha256="a"*64,page_index=0,
+             model={"rooms":[{"trace_room_id":"room"}],
+                    "openings":[{"bounds_pdf_pts":(30,19,40,21)}]})
+    claim=NS(canonical_walls=(wall,),canonical_openings=(),canonical_source_traces=(trace,))
+    doors,reason=_source_doorways(claim,(floor,),(),"a"*64,"1","view")
+    assert doors is None and reason=="canonical_closure_without_exact_flooring_owner"
+    trace.model["openings"]=[]
+    assert _source_doorways(claim,(floor,),(),"a"*64,"1","view")[0]==()
+    claim.canonical_source_traces=()
+    assert _source_doorways(claim,(floor,),(),"a"*64,"1","view")[0] is None

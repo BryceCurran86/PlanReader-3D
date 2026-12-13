@@ -89,7 +89,8 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
     return found[0] if len(found)==1 else None
 
 
-def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None,material_session=None):
+def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None,material_session=None,
+                               feature_review_sink=None):
     """Produce separate section rows without altering existing whole ceilings."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("live physical claim required")
@@ -124,6 +125,14 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
     if metric is None:
         raise SourceClosedRunConflictError("independent ceiling metric plane unavailable")
     upstream=quantities[0]
+    if feature_review_sink is not None:
+        from pb_live_ceiling_feature_source_review import review_original_rcp_features
+        from pb_section_figured_metric_connection import _same_view_record
+        record = get_authenticated_room_area_record(ceiling.snapshot_id,metric)
+        if record is None:
+            record = _same_view_record(claim.section_metric_runtime,metric)
+        feature_review_sink.append(review_original_rcp_features(
+            source=source, ceiling=ceiling, metric_record=record, metric_id=metric))
     parent=replace(upstream,quantity_id=stable_contract_id("section_ceiling_parent",{
         "ceiling":ceiling_id,"area":upstream.quantity_id,"metric":metric}),
         family="ceiling_area",semantic_key="ceiling_area:"+ceiling_id,

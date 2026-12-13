@@ -1159,6 +1159,7 @@ def _try_physical_net_wall_rows(
                 source_path=source_path, source_sha256=source_sha256, source_scope=source_scope,
                 selected_page_indices=selected_page_indices, claim=claim, existing_rows=projected,
                 workspace_id=int(workspace_id), project_id=f"customer-workspace:{int(workspace_id)}",
+                review_sink=current_coverage.setdefault("commercial_recovery_reviews", []),
             )
             projected = (*projected, *recovered)
         except Exception as exc:
@@ -1214,13 +1215,14 @@ def _try_physical_net_wall_rows(
             seen_opening_quantity_ids.add(quantity_id)
         return rows
 
-    def room_area_rows_for_claim(claim: Any) -> List[Tuple[Any, ...]]:
+    def room_area_rows_for_claim(claim: Any, *, chain_projected=None) -> List[Tuple[Any, ...]]:
         """Project final source-closed canonical floor areas into AI review rows."""
         from pb_live_floor_area_customer_projection import (
             project_live_floor_area_customer_rows,
         )
 
-        projected = project_live_floor_area_customer_rows(
+        is_chain = chain_projected is not None
+        projected = tuple(chain_projected) if is_chain else project_live_floor_area_customer_rows(
             claim,
             workspace_id=int(workspace_id),
             project_id=f"customer-workspace:{int(workspace_id)}",
@@ -1231,12 +1233,12 @@ def _try_physical_net_wall_rows(
         )
         final_floor_quantities = {
             str(quantity.quantity_id): quantity
-            for quantity in publish_live_floor_area_quantities(claim)
+            for quantity in (() if is_chain else publish_live_floor_area_quantities(claim))
         }
         canonical_room_quantities = {
             str(quantity.metadata.get("upstream_room_area_quantity_id") or ""):
             quantity
-            for quantity in publish_live_canonical_room_area_quantities(claim)
+            for quantity in (() if is_chain else publish_live_canonical_room_area_quantities(claim))
             if isinstance(quantity.metadata, Mapping)
         }
         rows: List[Tuple[Any, ...]] = []
@@ -1244,7 +1246,7 @@ def _try_physical_net_wall_rows(
             if (
                 str(item.get("origin") or "") != "AI"
                 or str(item.get("quantity_status") or "") != "To review"
-                or str(item.get("row_role") or "") != "floor_area"
+                or (not is_chain and str(item.get("row_role") or "") != "floor_area")
                 or str(item.get("quantity_family") or "") != "floor_area"
             ):
                 raise ValueError("floor-area projection bypassed customer review state")
@@ -1252,6 +1254,8 @@ def _try_physical_net_wall_rows(
                 name: str(item.get(name) or "").strip()
                 for name in ("section", "element", "location", "substrate")
             }
+            if is_chain and not required["substrate"]:
+                required["substrate"] = "Floor"  # display only; no material assertion
             if not all(required.values()):
                 raise ValueError("floor-area projection is missing customer row identity")
             quantity_id = str(item.get("quantity_id") or "").strip()
@@ -1310,7 +1314,7 @@ def _try_physical_net_wall_rows(
             )
         return rows
 
-    def floor_finish_rows_for_claim(claim: Any, *, chain_rows=None, allow_chain_floor=False) -> List[Tuple[Any, ...]]:
+    def floor_finish_rows_for_claim(claim: Any, *, chain_rows=None, allow_chain_floor=False) -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]]]:
         """Project final source-closed floor finishes into AI review rows."""
         from pb_live_floor_finish_customer_projection import (
             project_live_floor_finish_customer_rows,
@@ -1321,6 +1325,10 @@ def _try_physical_net_wall_rows(
             workspace_id=int(workspace_id),
             project_id=f"customer-workspace:{int(workspace_id)}",
         )
+        # Existing verified native finish rows are the clear-area references.
+        # The separate installation work path may only use original coverage
+        # and independent host/closed-door proof, never chain room estimates.
+        native_projected = tuple(projected)
         # Keep existing finish rows authoritative. Section recovery is a
         # separate source-verified append-only path, never a fallback estimate.
         if (getattr(claim, "section_source_runtime", None) is not None
@@ -1342,12 +1350,21 @@ def _try_physical_net_wall_rows(
                     f"section_customer_projection_failed:{type(exc).__name__}"
                 )
         chain_ids = set()
+        chain_area_rows = []
         # Do not add a second floor where any native or section floor authority
         # already issued a row, or where the native floor route failed.
         if not projected and allow_chain_floor and chain_rows is not None:
             try:
-                projected = tuple(r for r in chain_rows() if r.get("quantity_family")=="floor_finish_area")
+                recovered = tuple(chain_rows())
+                candidate_finishes = tuple(r for r in recovered if r.get("quantity_family") == "floor_finish_area")
+                candidate_areas = tuple(r for r in recovered if r.get("quantity_family") == "floor_area")
+                # One sealed surface inventory supplies both alternatives.
+                # An unresolved finish is not a reason to lose its proven
+                # geometric floor area. Preserve all-or-none native ownership.
+                candidate_area_rows = room_area_rows_for_claim(claim, chain_projected=candidate_areas)
+                projected = candidate_finishes
                 chain_ids = {r["quantity_id"] for r in projected}
+                chain_area_rows = candidate_area_rows
             except Exception as exc:
                 current_coverage["family_gaps"].setdefault("floor_finish", []).append(
                     f"chain_floor_customer_projection_failed:{type(exc).__name__}")
@@ -1408,7 +1425,32 @@ def _try_physical_net_wall_rows(
                     preserve_quantity=True,
                 )
             )
-        return rows
+        if native_projected:
+            try:
+                from pb_live_floor_installation_costing import project_live_floor_installation_work
+                import json
+                work, diagnostics = project_live_floor_installation_work(
+                    claim=claim, verified_native_rows=native_projected,
+                    opening_reviews=current_coverage.get("commercial_recovery_reviews",()),
+                    workspace_id=int(workspace_id),project_id=f"customer-workspace:{int(workspace_id)}")
+                current_coverage.setdefault("floor_installation_costing_reviews",[]).extend(work)
+                current_coverage.setdefault("floor_installation_costing_gaps",[]).extend(diagnostics)
+                for item in work:
+                    rows.append(_takeoff_row(
+                        workspace_id=int(workspace_id), section="Flooring",
+                        element="Floor finish installation", location=item["location"],
+                        substrate="Floor", finish_system=item["finish_system"],
+                        quantity=item["quantity"],status="To review",source_page=item["source_page"],
+                        source_reference=f"{SOURCE_PREFIX} · {item['receipt_id']}",
+                        confidence="Documented",notes=json.dumps(item["proof"],sort_keys=True),
+                        row_role="",unit="m²",preserve_quantity=True,inclusion_status="PROVISIONAL"))
+            except Exception as exc:
+                current_coverage.setdefault("floor_installation_costing_gaps",[]).append(
+                    f"floor_installation_costing_projection_failed:{type(exc).__name__}")
+        elif projected:
+            current_coverage.setdefault("floor_installation_costing_gaps",[]).append(
+                "source_sealed_clear_finish_available_but_installation_finished_face_inventory_unavailable")
+        return rows, chain_area_rows
 
     def ceiling_rows_for_source(
         source_path: Path,
@@ -1875,7 +1917,8 @@ def _try_physical_net_wall_rows(
                 from pb_chain_room_ceiling_publication import project_scoped_chain_surface_rows
                 return project_scoped_chain_surface_rows(group["path"], source_sha256=sha256,
                     source_scope=page_scope, selected_page_indices=claim_pages,
-                    project_id=f"customer-workspace:{int(workspace_id)}", workspace_id=int(workspace_id))
+                    project_id=f"customer-workspace:{int(workspace_id)}", workspace_id=int(workspace_id),
+                    review_sink=current_coverage.setdefault("commercial_recovery_reviews", []))
             source_floor_rows = None
             try:
                 source_floor_rows = room_area_rows_for_claim(claim)
@@ -1886,12 +1929,13 @@ def _try_physical_net_wall_rows(
                     f"{type(room_output_exc).__name__}"
                 )
             try:
-                floor_finish_rows_by_workspace[int(workspace_id)].extend(
-                    floor_finish_rows_for_claim(claim, chain_rows=chain_rows,
-                        allow_chain_floor=(source_floor_rows == [] and not any(
-                            not q.abstained for q in (*getattr(claim,"room_area_quantity_evidence",()),
-                                                       *getattr(claim,"floor_finish_quantity_evidence",())))))
-                )
+                finish_rows, recovered_area_rows = floor_finish_rows_for_claim(
+                    claim, chain_rows=chain_rows,
+                    allow_chain_floor=(source_floor_rows == [] and not any(
+                        not q.abstained for q in (*getattr(claim,"room_area_quantity_evidence",()),
+                                                   *getattr(claim,"floor_finish_quantity_evidence",())))))
+                floor_finish_rows_by_workspace[int(workspace_id)].extend(finish_rows)
+                room_area_rows_by_workspace[int(workspace_id)].extend(recovered_area_rows)
             except Exception as floor_finish_output_exc:
                 current_coverage["family_gaps"].setdefault(
                     "floor_finish", []
