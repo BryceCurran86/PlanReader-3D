@@ -323,8 +323,8 @@ def _project_role_diagnostics(status: dict) -> dict:
 
 
 def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int, *,
-                     viewport_wall_identity_links: bool = False, layered_building_ceiling_totals: bool = False,
-                     chain_room_areas: bool = False, checkpoint_app_identity: str | None = None,
+                     viewport_wall_identity_links: bool = False, layered_building_ceiling_totals: bool = True,
+                     chain_room_areas: bool = True, checkpoint_app_identity: str | None = None,
                      role_resume_from: tuple[Path, ...] = (), source_role_index: int | None = None) -> tuple[dict, dict]:
     """Run one isolated project; never publish benchmark evidence from a worker."""
     from tools.gpt3_owner_all_source_role_handoff import produce_all_source_roles
@@ -345,7 +345,7 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
                 "source_role_index": source_role_index} if checkpoint_app_identity is not None else {}),
             **({"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}),
             layered_building_ceiling_totals=layered_building_ceiling_totals,
-            **({"chain_room_areas": True} if chain_room_areas else {}),
+            chain_room_areas=chain_room_areas,
         )
         outcome = {"project_id": project, "status": status["status"],
                    **_project_role_diagnostics(status)}
@@ -372,11 +372,11 @@ def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tup
                         building_ceilings: bool = False, chain_rooms: bool = False) -> dict:
     return {
         "app_identity": app_identity,
+        "publication_controls_schema": 2,
         "identity_maps": {p: _receipt_digest(identity_map_dir / f"{p}.identity_map.json") for p in projects},
         "viewport_wall_identity_links": viewport_links,
-        # only when on, so checkpoints saved before this switch existed still match a run without it
-        **({"layered_building_ceiling_totals": True} if building_ceilings else {}),
-        **({"chain_room_areas": True} if chain_rooms else {}),
+        "layered_building_ceiling_totals": building_ceilings,
+        "chain_room_areas": chain_rooms,
     }
 
 
@@ -485,8 +485,8 @@ def run_benchmark(
     project_workers: int = 1,
     app_identity: str | None = None,
     viewport_wall_identity_links: bool = False,
-    layered_building_ceiling_totals: bool = False,
-    chain_room_areas: bool = False,
+    layered_building_ceiling_totals: bool | None = None,
+    chain_room_areas: bool | None = None,
     project: str | None = None,
     resume_from: tuple[Path, ...] = (),
     role_checkpoints: bool = False,
@@ -499,17 +499,18 @@ def run_benchmark(
     if viewport_wall_identity_links and saved_run_dir is not None:
         raise ValueError("viewport wall identity links require fresh extraction")
     worker_options = {"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}
-    if type(layered_building_ceiling_totals) is not bool:
-        raise ValueError("layered_building_ceiling_totals must be an explicit boolean")
-    if layered_building_ceiling_totals and saved_run_dir is not None:
-        raise ValueError("whole-building ceiling rows require fresh extraction")
+    for name, mode in (("layered_building_ceiling_totals", layered_building_ceiling_totals),
+                       ("chain_room_areas", chain_room_areas)):
+        if mode is not None and type(mode) is not bool:
+            raise ValueError(f"{name} must be a boolean or None")
+        if mode is not None and saved_run_dir is not None:
+            raise ValueError(f"{name} requires fresh extraction")
+    # Resolve once: worker arguments, project checkpoints and source-role
+    # checkpoints must describe the actual mode, not an omitted CLI switch.
+    layered_building_ceiling_totals = layered_building_ceiling_totals is not False
+    chain_room_areas = chain_room_areas is not False
     worker_options["layered_building_ceiling_totals"] = layered_building_ceiling_totals
-    if type(chain_room_areas) is not bool:
-        raise ValueError("chain_room_areas must be an explicit boolean")
-    if chain_room_areas and saved_run_dir is not None:
-        raise ValueError("chain room rows require fresh extraction")
-    if chain_room_areas:
-        worker_options["chain_room_areas"] = True
+    worker_options["chain_room_areas"] = chain_room_areas
     if type(role_checkpoints) is not bool:
         raise ValueError("role checkpoints require explicit boolean")
     if role_checkpoints or role_resume_from or source_role_index is not None:
@@ -691,9 +692,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="Test exact source-owned viewport-to-page wall links")
     parser.add_argument("--layered-building-ceiling-totals", action=argparse.BooleanOptionalAction, default=None,
                         help="Fresh extraction defaults on: one ceiling row per building with the owner's 10 mm allowance. Explicit --no-layered-building-ceiling-totals preserves the old mode.")
-    parser.add_argument("--chain-room-areas", action="store_true",
-                        help="Record a request for the chain-room rows. The handoff issues them by default (owner "
-                             "approved 12 Dec 2026); this flag only forwards the request explicitly")
+    parser.add_argument("--chain-room-areas", action=argparse.BooleanOptionalAction, default=None,
+                        help="Fresh extraction defaults on (owner approved 12 Dec 2026); "
+                             "--no-chain-room-areas explicitly disables this publication path.")
     from tools.gpt3_owner_all_source_role_handoff import PROJECTS
     parser.add_argument("--project", choices=PROJECTS, help="Run one project and save verified receipts without scoring")
     parser.add_argument("--resume-from", type=Path, action="append", default=[],
@@ -733,7 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--viewport-wall-identity-links requires fresh extraction")
     if args.layered_building_ceiling_totals is not None and (args.check_only or args.saved_run_dir is not None):
         parser.error("--layered-building-ceiling-totals requires fresh extraction")
-    if args.chain_room_areas and (args.check_only or args.saved_run_dir is not None):
+    if args.chain_room_areas is not None and (args.check_only or args.saved_run_dir is not None):
         parser.error("--chain-room-areas requires fresh extraction")
     if args.timeout_min < 1:
         parser.error("--timeout-min must be positive")
@@ -815,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_role_index=args.source_role,
                 **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
                 layered_building_ceiling_totals=(args.layered_building_ceiling_totals is not False),
-                **({"chain_room_areas": True} if args.chain_room_areas else {}),
+                chain_room_areas=(args.chain_room_areas is not False),
             )
     except (OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Local benchmark could not run ({type(exc).__name__}).\n")

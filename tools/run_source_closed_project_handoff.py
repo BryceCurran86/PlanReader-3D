@@ -1132,9 +1132,45 @@ def _issued_opening_boxes(claim, family_runs) -> dict[int, list[tuple[float, flo
     return boxes
 
 
+
+def _issued_layered_opening_boxes(family_runs, customer_rows, source_sha256):
+    import math
+
+    run = dict(family_runs or ()).get("opening_area")
+    if run is None:
+        return {}
+    issued = {q.quantity_id: q for q in run.quantities
+              if not q.abstained and q.quantity_id.startswith("layered_plan_opening_area_")}
+    if not issued:
+        return {}
+    rows = tuple(row for row in customer_rows or () if row.get("quantity_id") in issued)
+    # These producer-owned boxes are not accepted from an unverified row.
+    # Verify the entire opening family first, including any other producers.
+    family_ids = {q.quantity_id for q in run.quantities if not q.abstained}
+    family_rows = tuple(row for row in customer_rows or () if row.get("quantity_id") in family_ids)
+    verified = verify_sealed_customer_output(run, family_rows)
+    if (len(family_rows) != len(family_ids) or verified.customer_row_count != len(family_ids)
+            or set(verified.verified_quantity_ids) != family_ids):
+        raise ValueError("issued opening customer bijection unavailable")
+    boxes = {}
+    for row in rows:
+        q = issued[row["quantity_id"]]
+        page = q.source_page
+        box = row.get("source_bbox")
+        if (q.source_sha256 != source_sha256 or not page.isdecimal() or int(page) < 1
+                or q.viewport_id != f"page-{page}" or type(box) not in (tuple, list)
+                or len(box) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in box)
+                or box[0] > box[2] or box[1] > box[3]):
+            raise ValueError("issued layered opening source box unavailable")
+        boxes.setdefault(int(page), []).append(tuple(float(v) for v in box))
+    if len(rows) != len(issued):
+        raise ValueError("issued layered opening receipt missing")
+    return boxes
+
+
 def _add_drawn_openings(
     summary: dict[str, Any], *, claim, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
-    source_sha256: str, family_runs, customer_rows,
+    source_sha256: str, family_runs, customer_rows, existing_opening_boxes=None,
 ):
     """Opt-in (``--layered-building-ceiling-totals``; owner approval of 12 December 2026): opening area rows for
     openings drawn as plan symbols at a printed size that no issued opening covers (see pb_drawn_opening_publication).
@@ -1144,7 +1180,11 @@ def _add_drawn_openings(
     report: dict[str, Any] = {"added": False}
     summary["drawn_openings"] = report
     try:
-        existing = _issued_opening_boxes(claim, family_runs)
+        existing = (_issued_opening_boxes(claim, family_runs) if existing_opening_boxes is None
+                    else {page: list(boxes) for page, boxes in existing_opening_boxes.items()})
+        for page, boxes in _issued_layered_opening_boxes(family_runs, customer_rows, source_sha256).items():
+            existing.setdefault(page, []).extend(boxes)
+        existing = {page: list(dict.fromkeys(boxes)) for page, boxes in existing.items()}
         report["issued_openings_located"] = sum(len(v) for v in existing.values())
         report["issued_opening_boxes"] = {str(k): [[round(x, 1) for x in b] for b in v] for k, v in existing.items()}
         payload = pdf_path.read_bytes()
@@ -1507,8 +1547,14 @@ def _generate_project_handoff_locked(
     from pb_owner_verified_quantity_checkpoint import (
         quantity_checkpoint_scope, load_verified_quantity_checkpoint, save_verified_quantity_checkpoint,
     )
-    # A checkpoint does not record the review modes, so a run that uses one neither restores nor saves it.
-    # Layered-plan and chain-room rows are added after the checkpoint is saved and re-added on restore.
+    if type(source_grid_local_lattice_shadow) is not bool:
+        raise ValueError("source_grid_local_lattice_shadow must be an explicit boolean")
+    # Checkpoint scope pins the effective publication and source controls.
+    # Optional review modes still never restore or save a quantity checkpoint.
+    summary.update(layered_plan_publication_enabled=layered_plan_publication,
+                   layered_building_ceiling_totals_enabled=layered_building_ceiling_totals,
+                   chain_room_areas_enabled=chain_room_areas,
+                   source_grid_local_lattice_shadow=source_grid_local_lattice_shadow)
     quantity_checkpoint = (quantity_checkpoint_scope(summary)
                            if opening_reconciliation == "off" and not layered_plan_measurement else None)
     restored = load_verified_quantity_checkpoint(quantity_checkpoint)
@@ -1518,7 +1564,9 @@ def _generate_project_handoff_locked(
         # The parent still independently verifies native coverage and the seal.
         if _sha256(pdf_path) != source_sha256:
             raise RuntimeError("original source changed during quantity checkpoint restore")
-        if layered_plan_publication:
+        saved_opening_boxes = restored.pop("issued_opening_boxes")
+        if (layered_plan_publication and clean_family_group == "all"
+                and not restored["summary"].get("registered_source_family_failures")):
             adopted = _adopt_layered_plan_publication(
                 restored["summary"], pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
                 workspace_id=workspace_id, source_sha256=source_sha256, family_runs=restored["family_runs"],
@@ -1528,6 +1576,29 @@ def _generate_project_handoff_locked(
                 restored.update(
                     family_runs=adopted[0], combined=adopted[1], verified_partial_customer_rows=adopted[2],
                     **{f"verified_{name.removesuffix('_area')}_customer_rows": rows for name, rows in adopted[3].items()})
+                # The old canonical rows were superseded. The layered boxes
+                # are recovered from the newly verified producer rows instead.
+                saved_opening_boxes = {}
+            elif layered_building_ceiling_totals:
+                added = _add_chain_room_ceilings(
+                    restored["summary"], pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
+                    workspace_id=workspace_id, source_sha256=source_sha256, family_runs=restored["family_runs"],
+                    customer_rows=restored["verified_partial_customer_rows"])
+                if added is not None:
+                    restored.update(family_runs=added[0], combined=added[1],
+                                    verified_partial_customer_rows=added[2],
+                                    verified_ceiling_customer_rows=added[3])
+                    if added[4] is not None:
+                        restored["verified_floor_finish_customer_rows"] = added[4]
+        if (layered_building_ceiling_totals and clean_family_group in {"all", "core"}
+                and restored["combined"] is not None):
+            added = _add_drawn_openings(
+                restored["summary"], claim=None, pdf_path=pdf_path, output_dir=output_dir,
+                project_id=project_id, workspace_id=workspace_id, source_sha256=source_sha256,
+                family_runs=restored["family_runs"], customer_rows=restored["verified_partial_customer_rows"],
+                existing_opening_boxes=saved_opening_boxes)
+            if added is not None:
+                restored.update(family_runs=added[0], combined=added[1], verified_partial_customer_rows=added[2])
         if (chain_room_areas and restored["combined"] is not None
                 and not restored["summary"].get("registered_source_family_failures")):
             added = _adopt_chain_room_publication(
@@ -2682,9 +2753,17 @@ def _generate_project_handoff_locked(
 
     stage_started = _runtime_checkpoint(stage_started, "customer_verification")
     if quantity_checkpoint is not None:
+        try:
+            checkpoint_opening_boxes = (_issued_opening_boxes(claim, family_runs)
+                                        if layered_building_ceiling_totals else {})
+        except (TypeError, ValueError, AttributeError, OverflowError):
+            # Restart assistance must never interrupt normal publication.
+            quantity_checkpoint = None
+    if quantity_checkpoint is not None:
         save_verified_quantity_checkpoint(
             quantity_checkpoint, summary=summary, family_runs=family_runs, combined=combined,
             rows=verified_partial_customer_rows,
+            issued_opening_boxes=checkpoint_opening_boxes,
             family_rows={"verified_ceiling_customer_rows": verified_ceiling_customer_rows,
                          "verified_floor_finish_customer_rows": verified_floor_finish_customer_rows,
                          "verified_wall_finish_customer_rows": verified_wall_finish_customer_rows},
@@ -2714,7 +2793,8 @@ def _generate_project_handoff_locked(
         added = _add_drawn_openings(
             summary, claim=claim, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
             workspace_id=workspace_id, source_sha256=source_sha256, family_runs=family_runs,
-            customer_rows=verified_partial_customer_rows)
+            customer_rows=verified_partial_customer_rows,
+            existing_opening_boxes=({} if summary.get("layered_plan_publication", {}).get("adopted") else None))
         if added is not None:
             family_runs, combined, verified_partial_customer_rows = added
     if (chain_room_areas and clean_family_group == "all" and not floor_finish_family_abstained
