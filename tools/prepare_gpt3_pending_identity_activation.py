@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 from typing import Any, Mapping
 
+from scripts.report_full_plan_v2_readiness import _parse_evidence_json
 from pb_customer_output_verification import verify_sealed_customer_output
 from pb_source_closed_run_export import sealed_source_closed_run_from_dict
 # tests/benchmarks is also a top-level package named "benchmarks". Load the
@@ -48,14 +49,14 @@ SCHEMA_VERSION = "1.0.0"
 
 
 def _object(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = _parse_evidence_json(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
         raise TypeError(f"{path} must contain a JSON object")
     return value
 
 
 def _rows(path: Path) -> list[dict[str, Any]]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = _parse_evidence_json(path.read_text(encoding="utf-8"))
     if not isinstance(value, list) or any(
         not isinstance(row, dict) for row in value
     ):
