@@ -930,7 +930,8 @@ def source_native_trace_preview(
         # consumes them before gap/room construction.
         if (historical_wall_recovery is not None
                 and historical_wall_recovery.get("status") == "CANDIDATE"
-                and historical_wall_recovery.get("independent_paired_jamb_candidate_count", 0)):
+                and (historical_wall_recovery.get("independent_paired_jamb_candidate_count", 0)
+                     or historical_wall_recovery.get("double_outline_junction_candidate_count", 0))):
             from pb_source_historical_wall_recovery_review import accepts_paired_jamb_retry
             retry_viewport = tuple(historical_wall_recovery["viewport_pdf_pts"])
             retry_recorder = BarrierRecorder()

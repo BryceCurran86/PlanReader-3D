@@ -73,3 +73,24 @@ def test_retry_retains_baseline_and_refuses_unlabelled_new_room():
     assert not review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
     kw["source_words"]=[(5,5,10,8,"OFFICE",0,0,0)]
     assert review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
+
+
+def test_double_outline_junction_recovers_native_core_not_hatch_or_fixture():
+    from fitz import Point
+    def line(a,b):
+        return {"color":(0.,0.,0.),"fill":None,"width":.48,
+                "items":[("l",Point(*a),Point(*b))],"dashes":"[] 0","layer":""}
+    rows=[line((x,10),(x,80)) for x in (10.,10.48,16.,16.48)]
+    returns=[line((0,10),(10,10)),line((0,80),(10,80)),
+             line((16.48,10),(30,10)),line((16.48,80),(30,80))]
+    assert not review.recover_double_outline_junction_bands(rows)
+    assert not review.recover_double_outline_junction_bands(rows+returns[:-1])
+    bands=review.recover_double_outline_junction_bands(rows+returns)
+    assert len(bands)==1
+    assert bands[0].polygon.bounds==(10.,10.,16.48,80.)
+    assert bands[0].native_path_indices()==tuple(range(8))
+    dashed=[dict(r,dashes="[3 2] 0") for r in rows]
+    assert not review.recover_double_outline_junction_bands(dashed+returns)
+    # A third inner face is ambiguous, not a licence to choose the widest.
+    assert not review.recover_double_outline_junction_bands(
+        rows+returns+[line((13,10),(13,80))])

@@ -28,6 +28,98 @@ def _receipt(strip, rows, *, independent_jamb_support=False):
     }
 
 
+def recover_double_outline_junction_bands(rows):
+    """Recover drawn multi-line wall cores between two native T-junctions.
+
+    A complete duplicated face run must have independently drawn perpendicular
+    returns going away from the core at both ends on both sides. Equal-length
+    parallel grid, hatch, fixture and shelf strokes alone cannot qualify.
+    No line extension, inferred thickness, closure or role promotion.
+    """
+    from collections import defaultdict
+    from bisect import bisect_left, bisect_right
+    from math import isfinite
+    from shapely.geometry import box
+    from pb_next_wall_ring_preview import _Strip, _xy, NOISE_PT
+    from pb_layered_wall_doorway_room_ring_shadow import _is_black, _visible_source_stroke_paint
+    from pb_source_native_wall_role_and_junction_shadow import ROLE_EXCLUSION, ROLE_DIAGONAL_BRIDGE
+
+    lines = {True: [], False: []}
+    for idx, row in enumerate(rows):
+        if not row or row.get("fill") is not None or not _is_black(row.get("color")):
+            continue
+        if not _visible_source_stroke_paint(row):
+            continue
+        if classify_native_path_role(row, idx) in (ROLE_EXCLUSION, ROLE_DIAGONAL_BRIDGE):
+            continue
+        for item in row.get("items", ()):
+            if not item or item[0] != "l":
+                continue
+            (x,y),(X,Y) = _xy(item[1]),_xy(item[2])
+            if not all(isfinite(v) for v in (x,y,X,Y)):
+                continue
+            if abs(y-Y)<=NOISE_PT and abs(x-X)>NOISE_PT:
+                lines[True].append((idx,(y+Y)/2,min(x,X),max(x,X)))
+            elif abs(x-X)<=NOISE_PT and abs(y-Y)>NOISE_PT:
+                lines[False].append((idx,(x+X)/2,min(y,Y),max(y,Y)))
+
+    result = []
+    for horizontal in (True,False):
+        # Use the original per-line endpoints, not a merged invented run.
+        groups = defaultdict(list)
+        for row in lines[horizontal]:
+            if row[3]-row[2] >= 30.:
+                groups[round(row[2],3),round(row[3],3)].append(row)
+        transverse = sorted(lines[not horizontal],key=lambda r:r[1])
+        levels = [r[1] for r in transverse]
+
+        def return_ids(at, face, direction):
+            nearby=transverse[bisect_left(levels,at-NOISE_PT):bisect_right(levels,at+NOISE_PT)]
+            return {r[0] for r in nearby if (
+                (direction<0 and abs(r[3]-face)<=NOISE_PT and face-r[2]>=8.)
+                or (direction>0 and abs(r[2]-face)<=NOISE_PT and r[3]-face>=8.))}
+
+        for runs in groups.values():
+            # Collapse only duplicate geometry; keep every source ordinal.
+            perps=defaultdict(set)
+            for idx,perp,lo,hi in runs:
+                perps[round(perp,3)].add(idx)
+            positions=sorted(perps)
+            if len(positions)<4:
+                continue
+            twins=[]
+            for low,high in zip(positions,positions[1:]):
+                if .12 <= high-low <= .8:
+                    twins.append((low,high))
+            lo,hi=runs[0][2:]
+            candidates=[]
+            for a,b in twins:
+                for c,d in twins:
+                    if not (1.2<=c-b<=8. and d-a<=8.):
+                        continue
+                    # Reject another full-length face within the proposed core.
+                    if any(b<p<c for p in positions):
+                        continue
+                    # The outer two faces must meet true returns going away,
+                    # never a cross stroke connecting the two faces.
+                    ends=[return_ids(lo,a,-1),return_ids(hi,a,-1),
+                          return_ids(lo,d,1),return_ids(hi,d,1)]
+                    if not all(ends) or len(set.union(*ends))<4:
+                        continue
+                    ids=set.union(*(perps[p] for p in (a,b,c,d)),*ends)
+                    bounds=(lo,a,hi,d) if horizontal else (a,lo,d,hi)
+                    candidates.append((bounds,ids))
+            # Multiple competing assemblies on the same span must not elect
+            # a winner by source order. Preserve disjoint assemblies only.
+            for bounds,ids in candidates:
+                poly=box(*bounds)
+                if any(other!=bounds and poly.intersection(box(*other)).area>1e-6
+                       for other,_ in candidates):
+                    continue
+                result.append(_Strip(min(ids),*bounds,poly,path_indices=tuple(sorted(ids))))
+    return result
+
+
 def source_paired_jamb_returns(rows, *, paired=None):
     """Reuse the original source return producer with independent pair hosts.
 
@@ -59,6 +151,7 @@ def review_scoped_historical_wall_candidates(rows, *, viewport):
     merged = _collect_merged_collinear_dark_face_strips(wall_ink)
     jambs = _collect_door_jamb_return_strips(scoped, witnesses, paired + merged)
     independent = _collect_door_jamb_return_strips(scoped, witnesses, paired)
+    junction_bands = recover_double_outline_junction_bands(wall_ink)
     def key(strip):
         return strip.native_path_indices(), tuple(strip.polygon.bounds)
     independently_supported = {key(s) for s in independent}
@@ -68,6 +161,8 @@ def review_scoped_historical_wall_candidates(rows, *, viewport):
             _receipt(s, scoped, independent_jamb_support=key(s) in independently_supported)
             for s in jambs
         ],
+        "double_outline_junction_candidates": [_receipt(s, scoped) for s in junction_bands],
+        "double_outline_junction_candidate_count": len(junction_bands),
         "existing_paired_face_count": len(paired),
         "merged_face_candidate_count": len(merged),
         "door_jamb_candidate_count": len(jambs),

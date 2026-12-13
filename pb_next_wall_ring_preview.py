@@ -314,6 +314,8 @@ _PIECE_CODE_MODULES = (
     "pb_next_wall_ring_preview", "pb_layered_wall_doorway_room_ring_shadow", "pb_new_source_dark_ink_scope",
     "pb_wall_layer_evidence_shadow", "pb_migration_contracts", "pb_source_native_cavity_slider_jamb_shadow",
     "pb_source_internal_swing_room_barrier", "pb_source_wall_outline_continuity_shadow",
+    "pb_source_historical_wall_recovery_review", "pb_source_segmented_door_swing_shadow",
+    "pb_source_native_wall_role_and_junction_shadow",
 )
 
 
@@ -2629,11 +2631,21 @@ def _layered_passes(
             indexed, existing_supports=candidate_strips,
         )
         if source_paired_jamb_returns:
-            from pb_source_historical_wall_recovery_review import source_paired_jamb_returns as recover_returns
+            from pb_source_historical_wall_recovery_review import (
+                source_paired_jamb_returns as recover_returns,
+                recover_double_outline_junction_bands,
+            )
             # Only the original strict source rows may provide the jamb
             # itself and the independent paired-face support.
             native = strict_indexed if strict_indexed is not None else indexed
             native = _clip_drawing_items(native, source_paired_jamb_viewport)
+            # The double-outline proof requires original distinct source
+            # faces and four independent outward returns; it does not use
+            # unverified merged single-face bands as physical walls.
+            from pb_source_segmented_door_swing_shadow import collect_source_black_segmented_door_swings
+            from pb_layered_wall_doorway_room_ring_shadow import _without_door_owned_paths
+            native_wall_ink = _without_door_owned_paths(native, collect_source_black_segmented_door_swings(native))
+            candidate_strips += recover_double_outline_junction_bands(native_wall_ink)
             candidate_strips += recover_returns(native)
         keys: set[tuple] = set()
         unique = []
