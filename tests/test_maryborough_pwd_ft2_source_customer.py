@@ -85,7 +85,10 @@ def test_genuine_maryborough_pwd_ft2_complete_chain(maryborough_pdf_path):
     assert row["origin"] == "AI"
     assert row["row_role"] == "floor_area"
     assert row["finish_system"] == "tile"
-    assert row["location"] == authority.PWD_PHYSICAL_ROOM_ID
+    # The generic projector now displays an authenticated, unique native label;
+    # the physical owner is still verified by the canonical floor ID above
+    # and the exact sealed trace/customer bijection below.
+    assert row["location"] == "PWD"
 
     verify_sealed_customer_output(result.sealed_run, result.customer_rows)
 
@@ -445,3 +448,30 @@ def test_direct_doc_with_synthetic_geometry_stays_candidate():
     assert not record.commercial_projection_allowed
     assert not record.takeoff_eligible
     assert get_authenticated_floor_correspondence(snapshot_id, record.record_id) is None
+
+def test_registered_original_floor_review_and_handoff(maryborough_pdf_path):
+    from pb_source_registered_family_issuers import (
+        issue_registered_source_customer_review,
+        registered_source_family_slots, registered_slot,
+    )
+    from tools.run_source_closed_project_handoff import _registered_source_family_handoff
+    review = issue_registered_source_customer_review(maryborough_pdf_path, workspace_id=1)
+    assert review.status == "FIRM_SOURCE_CUSTOMER_TO_REVIEW"
+    assert review.expected_row_count == 2
+    expected = {"OFFICE": 9.05352, "PWD": 7.854}
+    assert {r["location"]: r["quantity"] for r in review.customer_rows} == expected
+    assert len({r["quantity_id"] for r in review.customer_rows}) == 2
+    verify_sealed_customer_output(review.sealed_run, review.customer_rows)
+    slot = registered_slot(registered_source_family_slots(authority.MARYBOROUGH_SOURCE_SHA256), "floor_finish_area")
+    result = _registered_source_family_handoff(
+        maryborough_pdf_path, slot, workspace_id=1,
+        source_sha256=authority.MARYBOROUGH_SOURCE_SHA256,
+        project_id=authority.MARYBOROUGH_PROJECT_ID,
+    )
+    assert result is not None
+    _, sealed, rows = result
+    assert {r["location"]: r["quantity"] for r in rows} == expected
+    verify_sealed_customer_output(sealed, rows)
+    assert {q.quantity_id: q.to_dict() for q in sealed.quantities} == {
+        q.quantity_id: q.to_dict() for q in review.sealed_run.quantities
+    }
