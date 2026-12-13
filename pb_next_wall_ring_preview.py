@@ -387,6 +387,36 @@ class LayeredPieceCache:
             self.stored_bytes -= self._entries.popitem(last=False)[1][2]
 
 
+class LayeredBaseStripCache:
+    """One preview's bounded, candidate-only common wall strips across recovery retries.
+
+    The complete source, exact clipped paths, strict mask, viewport and code
+    identify each entry. New recovery options still run their own admissions.
+    """
+    def __init__(self, max_entries=4, max_bytes=32 * 1024 * 1024):
+        self._entries = OrderedDict()
+        self._max_entries, self._max_bytes = max_entries, max_bytes
+        self._bytes = 0
+
+    def get_or_compute(self, drawings, options, compute):
+        key = _piece_key(drawings, options)
+        if key is not None and key in self._entries:
+            self._entries.move_to_end(key)
+            return self._entries[key][0]
+        value = compute()
+        if key is not None:
+            try:
+                size = len(pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL))
+            except Exception:
+                return value
+            if size <= self._max_bytes:
+                self._entries[key] = (value, size)
+                self._bytes += size
+                while len(self._entries) > self._max_entries or self._bytes > self._max_bytes:
+                    self._bytes -= self._entries.popitem(last=False)[1][1]
+        return value
+
+
 def _wall_rows(drawings: Sequence[Mapping[str, Any] | None]) -> Iterable[tuple[int, Mapping[str, Any]]]:
     for index, row in enumerate(drawings):
         if row is None:
@@ -2536,6 +2566,7 @@ def _layered_passes(
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
+    base_strip_cache: Optional[LayeredBaseStripCache] = None,
 ) -> list[_LayeredPass]:
     """The pieces of ``build_layered_wall_doorway_room_rings``, one pass per viewport tile when the page is over the cap."""
     chords = tuple(_validated_doorway_chord(item) for item in source_owned_doorway_chords)
@@ -2590,6 +2621,7 @@ def _layered_passes(
                         source_pair_baseline_drawings=source_pair_baseline_drawings,
                         viewport_pdf_pts=box,
                         source_owned_doorway_chords=source_owned_doorway_chords,
+                        base_strip_cache=base_strip_cache,
                     )
                 ]
             return [_LayeredPass(None, LayeredRoomRingResult(
@@ -2615,27 +2647,34 @@ def _layered_passes(
                 EvidenceResolutionStatus.ABSTAINED,
                 (REASON_PRIMITIVE_CAP,), (), (), 0, 0, 0, 0, 0, 0,
             ))]
-    strips, other_fills = _collect_strips(indexed)
+    def common_strips():
+        strips, other_fills = _collect_strips(indexed)
+        if stroke_pair_wall_faces:
+            recovered_dark = _original_source_dark_bars(indexed)
+            # Cavity and wide-face diagnostic bands are not room barriers.
+            candidate_strips = (
+                strips + _collect_monotonic_source_stroke_pairs(indexed, strict_indexed)
+                + _collect_dark_fill_strips(indexed) + recovered_dark
+            )
+            candidate_strips += _collect_source_heavy_stroke_strips(
+                indexed, existing_supports=candidate_strips,
+            )
+        else:
+            candidate_strips = strips
+        return tuple(candidate_strips), tuple(other_fills)
+
+    if base_strip_cache is None:
+        base_strips, base_other_fills = common_strips()
+    else:
+        base_strips, base_other_fills = base_strip_cache.get_or_compute(
+            indexed, {"stage": "common-native-strips", "source_sha256": source_sha256,
+                      "page_index": page_index, "strict": strict_indexed,
+                      "stroke_pair_wall_faces": stroke_pair_wall_faces,
+                      "viewport": viewport_pdf_pts}, common_strips,
+        )
+    strips, other_fills = list(base_strips), list(base_other_fills)
     if stroke_pair_wall_faces:
-        # The November 12 original PR #4300 did not exist in the donor
-        # snapshot. Recover anonymous BLACK bars as well as dark-grey bars,
-        # and deduplicate by exact source path + bar bounds.
-        recovered_dark = _original_source_dark_bars(indexed)
-        candidate_strips = (
-            strips
-            + _collect_monotonic_source_stroke_pairs(indexed, strict_indexed)
-            + _collect_dark_fill_strips(indexed)
-            + recovered_dark
-            # Cavity and >8pt wide-face candidates are SOURCE diagnostic
-            # overlays and exterior-graph evidence only. They do NOT join
-            # or split room barriers until their actual physical role and
-            # endpoint ownership is independently authenticated. The
-            # original 3Laurel suite regressed from 16 to 9 rings when
-            # these unverified bands were forced into room topology.
-        )
-        candidate_strips += _collect_source_heavy_stroke_strips(
-            indexed, existing_supports=candidate_strips,
-        )
+        candidate_strips = strips
         if source_paired_jamb_returns:
             from pb_source_historical_wall_recovery_review import (
                 source_paired_jamb_returns as recover_returns,
@@ -3328,6 +3367,7 @@ def build_layered_wall_doorway_room_rings(
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
     barrier_view: Callable[[LayeredBarrierView], LayeredBarrierView] | None = None,
     piece_cache: Optional[LayeredPieceCache] = None,
+    base_strip_cache: Optional[LayeredBaseStripCache] = None,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -3356,15 +3396,17 @@ def build_layered_wall_doorway_room_rings(
         source_pair_baseline_drawings=source_pair_baseline_drawings, viewport_pdf_pts=viewport_pdf_pts,
         source_owned_doorway_chords=source_owned_doorway_chords,
     )
+    if base_strip_cache is not None and not isinstance(base_strip_cache, LayeredBaseStripCache):
+        raise ValueError("base_strip_cache must be a LayeredBaseStripCache")
     if piece_cache is None:
-        return _rooms_from_passes(_layered_passes(drawings, **options), barrier_view)[0]
+        return _rooms_from_passes(_layered_passes(drawings, **options, base_strip_cache=base_strip_cache), barrier_view)[0]
     if not isinstance(piece_cache, LayeredPieceCache):
         raise ValueError("piece_cache must be a LayeredPieceCache")
     key = _piece_key(drawings, options)
     stored = None if key is None else piece_cache._get(key)
     if stored is not None:
         return _rooms_from_passes(stored, barrier_view)[0]
-    result, passes = _rooms_from_passes(_layered_passes(drawings, **options), barrier_view)
+    result, passes = _rooms_from_passes(_layered_passes(drawings, **options, base_strip_cache=base_strip_cache), barrier_view)
     if key is not None:
         piece_cache._put(key, source_sha256, passes)
     return result

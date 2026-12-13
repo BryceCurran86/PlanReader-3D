@@ -6485,6 +6485,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         # Default page viewing still traces only the selected drawing. A
         # bounded batch lets people WATCH each PDF page without retaining
         # large overlays for every page in session memory.
+        from pb_guided_review_recalculation import session_piece_cache
         batch_clicked=False
         try:
             import fitz as _live_fitz
@@ -6531,6 +6532,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     item_trace=trace_canonical_source_page(
                         doc_path,pdf_page_number-1,
                         progress_callback=_show_live_trace,
+                        expected_source_sha256=digest,
+                        piece_cache=session_piece_cache(st.session_state),
                         source_owned_doorway_chord_closures=True,
                     )
                     item_summary,item_png=(
@@ -6582,6 +6585,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     page_trace=trace_canonical_source_page(
                         doc_path,int(page["page_no"])-1,
                         progress_callback=_show_live_trace,
+                        expected_source_sha256=digest,
+                        piece_cache=session_piece_cache(st.session_state),
                         source_owned_doorway_chord_closures=True,
                     )
                     trace_summary,trace_png=(

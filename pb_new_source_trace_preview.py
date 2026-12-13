@@ -44,6 +44,7 @@ from pb_migration_contracts import stable_contract_id
 from pb_next_wall_ring_preview import (
     KIND_SOURCE_OWNED_CHORD,
     LayeredPieceCache,
+    LayeredBaseStripCache,
     REASON_PRIMITIVE_CAP,
     _clip_drawing_items,
     _collect_cavity_multi_face_strips,
@@ -894,7 +895,7 @@ def source_native_trace_preview(
                 for i, w in enumerate(
                     source_words
                     if source_modality.route != "tiled_raster_underlay"
-                    else page.get_text("words")
+                    else frame_words
                 )
             ),
             stroke_pair_wall_faces=True,
@@ -907,6 +908,11 @@ def source_native_trace_preview(
             # copies: the applied notes written into the block below must not change the tracer's inputs between traces
             source_owned_doorway_chords=() if doorway_chords is None else tuple(dict(c) for c in doorway_chords["chords"]),
         )
+        # Dense native source may use multiple monotonic recovery hypotheses.
+        # Their common source strips do not need re-extraction; each new
+        # recovery still reconstructs its own barriers and passes all gates.
+        if source_modality.route == "native_vector" and len(drawings) > 20000:
+            tracer_kwargs["base_strip_cache"] = LayeredBaseStripCache()
         if piece_cache is not None:
             tracer_kwargs["piece_cache"] = piece_cache  # both room traces below; keyed by every tracer input
         # Always retain the exact automatic barrier pieces. Plan Mapper,
@@ -949,7 +955,7 @@ def source_native_trace_preview(
             # Preserve the independently accepted narrow recovery even if a
             # larger painted-body hypothesis competes with a retained opening.
             # Each stage compares against the most recent accepted topology.
-            source_words_for_retry = page.get_text("words")
+            source_words_for_retry = frame_words
             retry_stages = [("paired_jamb_retry", False)]
             if historical_wall_recovery.get("source_painted_body_candidate_count", 0):
                 retry_stages.append(("painted_body_retry", True))
@@ -1076,7 +1082,7 @@ def source_native_trace_preview(
             try:
                 staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
                                         rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
-                                        words=page.get_text("words"), source_sha256=sha, page_role=dimension_page_role,
+                                        words=frame_words, source_sha256=sha, page_role=dimension_page_role,
                                         companion_plans="auto",
                                         raster_segments=(raster_trace.candidate_axis_segments_pdf_pts
                                             if source_modality.route == "tiled_raster_underlay"

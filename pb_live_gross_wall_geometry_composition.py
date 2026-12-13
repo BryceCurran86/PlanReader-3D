@@ -271,12 +271,13 @@ def compose_live_gross_wall_geometry(
             for group in equivalence.equivalence_groups
             if group
         )
+        group_by_member = {}
+        for group in groups:
+            for member_id in group:
+                group_by_member.setdefault(member_id, group)
         for representative_id in equivalence.representative_wall_ids:
             representative_id = str(representative_id)
-            wall_class = next(
-                (group for group in groups if representative_id in group),
-                frozenset((representative_id,)),
-            )
+            wall_class = group_by_member.get(representative_id, frozenset((representative_id,)))
             required_wall_classes.append(
                 (page_id, representative_id, wall_class)
             )
@@ -378,7 +379,7 @@ def compose_live_gross_wall_geometry(
     # completeness + every sealed opening host frame, then mint a producer-owned
     # source-space frame only for a genuinely unopened wall.
     zero_walls: dict[tuple[str, str, str], tuple[str, ...]] = {}
-    zero_frame_authorities = []
+    zero_producers = {}
     physical_opening_authority = (
         wall_opening_composition.physical_opening_authority
     )
@@ -394,14 +395,15 @@ def compose_live_gross_wall_geometry(
         ):
             continue
 
-        zero_producer = ZeroOpeningWallFrameProducer.from_authorities(
-            physical_wall_candidate_authority=wall_candidate_authority,
-            physical_opening_authority=physical_opening_authority,
-            opening_universe_completeness_authority=(
-                opening_completeness_authority
-            ),
-            opening_host_frame_authority=frame_authority,
-        )
+        zero_producer = zero_producers.get(page_id)
+        if zero_producer is None:
+            zero_producer = ZeroOpeningWallFrameProducer.from_authorities(
+                physical_wall_candidate_authority=wall_candidate_authority,
+                physical_opening_authority=physical_opening_authority,
+                opening_universe_completeness_authority=opening_completeness_authority,
+                opening_host_frame_authority=frame_authority,
+            )
+            zero_producers[page_id] = zero_producer
         zero_selector = ZeroOpeningWallFrameSelector(
             document_id=published_after.revision.document_id,
             revision_id=published_after.revision.revision_id,
@@ -412,7 +414,6 @@ def compose_live_gross_wall_geometry(
             physical_wall_id=representative_id,
         )
         zero_result = zero_producer.publish(zero_selector)
-        zero_frame_authorities.append(zero_producer.authority())
         zero_record = zero_result.record
         if (
             zero_result.status is EvidenceResolutionStatus.CORROBORATED
@@ -428,6 +429,7 @@ def compose_live_gross_wall_geometry(
                 )
             ] = tuple(zero_record.member_wall_candidate_ids)
 
+    zero_frame_authorities = [p.authority() for p in zero_producers.values()]
     zero_frame_authority = (
         combine_zero_opening_wall_frame_authorities(
             tuple(zero_frame_authorities)

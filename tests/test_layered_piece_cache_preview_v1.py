@@ -118,3 +118,25 @@ def test_anything_but_a_piece_cache_is_rejected(tmp_path, bad):
     path = _pdf(tmp_path / "missing.pdf", _missing_wall_room())
     with pytest.raises(ValueError, match="new_trace_piece_cache_must_be_a_layered_piece_cache"):
         canonical.source_native_trace_preview(path, 0, piece_cache=bad)
+
+
+def test_common_wall_strips_reused_across_recovery_options(tmp_path, monkeypatch):
+    import hashlib
+    from pb_next_wall_ring_preview import LayeredBaseStripCache, build_layered_wall_doorway_room_rings
+    path = _pdf(tmp_path / "base-recovery.pdf", _missing_wall_room())
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    with fitz.open(path) as d:
+        drawings = d[0].get_drawings()
+        viewport = tuple(d[0].rect)
+    base = dict(source_sha256=digest, page_index=0, stroke_pair_wall_faces=True,
+                viewport_pdf_pts=viewport)
+    options = [base, dict(base, source_paired_jamb_returns=True,
+                          source_paired_jamb_viewport=viewport),
+               dict(base, source_paired_jamb_returns=True, source_paired_jamb_viewport=viewport,
+                    source_painted_body_recovery=True)]
+    expected = [build_layered_wall_doorway_room_rings(drawings, **opt) for opt in options]
+    calls = _counted(monkeypatch)
+    cache = LayeredBaseStripCache()
+    actual = [build_layered_wall_doorway_room_rings(drawings, base_strip_cache=cache, **opt) for opt in options]
+    assert actual == expected
+    assert len(calls) == 1

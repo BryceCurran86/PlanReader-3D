@@ -244,6 +244,14 @@ class ZeroOpeningWallFrameProducer:
         self._opening_universe = opening_universe_completeness_authority
         self._host_frames = opening_host_frame_authority
         self._results: dict[_Key, ZeroOpeningWallFrameResult] = {}
+        # These are exact immutable upstream authority results. The cache is
+        # local to this producer; never share it across a source/snapshot.
+        self._indexed_scope = None
+        self._records_by_id = {}
+        self._members_by_id = {}
+        self._existence_cache = {}
+        self._frame_cache = {}
+
 
     @classmethod
     def from_authorities(
@@ -291,6 +299,39 @@ class ZeroOpeningWallFrameProducer:
             if representative_id in group:
                 return tuple(sorted(str(item) for item in group if str(item)))
         return (representative_id,)
+
+    def _index_scope(self, scope):
+        if scope is self._indexed_scope:
+            return
+        self._indexed_scope = scope
+        self._records_by_id = {r.wall_candidate_id: r for r in scope.records}
+        self._members_by_id = {}
+        eq = scope.equivalence
+        if eq is None:
+            return
+        permitted = set(eq.representative_wall_ids) - set(eq.ambiguous_wall_ids) - set(eq.abstained_wall_ids)
+        for group in eq.equivalence_groups:
+            members = tuple(sorted(str(item) for item in group if str(item)))
+            for rep in group:
+                if rep in permitted:
+                    self._members_by_id.setdefault(rep, members)
+        for rep in permitted:
+            self._members_by_id.setdefault(rep, (rep,))
+
+    def _prove_opening(self, selector):
+        key = (selector.document_id, selector.revision_id, selector.source_sha256,
+               selector.snapshot_id, selector.observation_id)
+        if key not in self._existence_cache:
+            self._existence_cache[key] = self._openings.prove_existence(selector)
+        return self._existence_cache[key]
+
+    def _resolve_frame(self, selector):
+        key = (selector.document_id, selector.revision_id, selector.source_sha256,
+               selector.snapshot_id, selector.page_id, selector.decision_scope_id,
+               selector.opening_identity_id)
+        if key not in self._frame_cache:
+            self._frame_cache[key] = self._host_frames.resolve(selector)
+        return self._frame_cache[key]
 
     @staticmethod
     def _straight_path(
@@ -372,10 +413,8 @@ class ZeroOpeningWallFrameProducer:
                 ),
             )
 
-        member_ids = self._wall_class_members(
-            wall_scope,
-            selector.physical_wall_id,
-        )
+        self._index_scope(wall_scope)
+        member_ids = self._members_by_id.get(selector.physical_wall_id)
         if not member_ids:
             return self._store(
                 selector,
@@ -385,11 +424,8 @@ class ZeroOpeningWallFrameProducer:
                 ),
             )
 
-        records_by_id = {
-            record.wall_candidate_id: record for record in wall_scope.records
-        }
         member_records = tuple(
-            records_by_id.get(member_id) for member_id in member_ids
+            self._records_by_id.get(member_id) for member_id in member_ids
         )
         if any(record is None for record in member_records):
             return self._store(
@@ -427,7 +463,7 @@ class ZeroOpeningWallFrameProducer:
 
         target_members = set(member_ids)
         for observation_id in complete_record.accounted_source_observation_ids:
-            existence = self._openings.prove_existence(
+            existence = self._prove_opening(
                 ObservationSelector(
                     document_id=selector.document_id,
                     revision_id=selector.revision_id,
@@ -464,7 +500,7 @@ class ZeroOpeningWallFrameProducer:
                     ),
                 )
 
-            frame_result = self._host_frames.resolve(
+            frame_result = self._resolve_frame(
                 OpeningHostFrameSelector(
                     document_id=selector.document_id,
                     revision_id=selector.revision_id,

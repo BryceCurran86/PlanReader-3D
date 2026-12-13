@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
+import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +42,38 @@ CANONICAL_SOURCE_TRACE_STAGE_ORDER = (
     "source_opening_closures",
     "physical_room_ring_candidates",
 )
+
+
+_ACTIVE_TRACE_CACHE = ContextVar("canonical_source_run_trace_cache", default=None)
+
+
+@contextmanager
+def canonical_trace_reuse_scope():
+    """Bounded candidate-only reuse inside one production/source run.
+
+    Never persist quantities, customer rows or source-authority objects.
+    Never share a scope across users, workspaces, processes or release runs.
+    """
+    from pb_shared_pdf_geometry_cache import SharedPdfGeometryCache
+    if _ACTIVE_TRACE_CACHE.get() is not None:
+        yield
+        return
+    cache = SharedPdfGeometryCache(max_entries=4, max_bytes=32 * 1024 * 1024)
+    token = _ACTIVE_TRACE_CACHE.set(cache)
+    try:
+        yield
+    finally:
+        cache.release_source_runtime_memory()
+        _ACTIVE_TRACE_CACHE.reset(token)
+
+
+def _automatic_reuse_key(source_sha256, page_index):
+    from pb_shared_pdf_geometry_cache import GeometryCacheKey
+    # Within a single pinned process, only exact unchanged runtime options
+    # may reuse the default automatic headless trace. No cross-run receipts.
+    options = hashlib.sha256(repr(sorted(os.environ.items())).encode()).hexdigest()
+    return GeometryCacheKey(source_sha256, page_index, "one-source-run", options,
+                            "automatic-headless-canonical-v1")
 
 
 class CanonicalSourceTraceRouteError(ValueError):
@@ -690,6 +726,23 @@ def trace_canonical_source_page(
     ):
         raise CanonicalSourceTraceRouteError("canonical_trace_expected_source_mismatch")
 
+    cache = _ACTIVE_TRACE_CACHE.get()
+    reuse_key = None
+    if (cache is not None and viewport_pdf_pts is None and progress_callback is None
+            and not include_preview_png and not source_owned_doorway_chord_shadow
+            and source_owned_doorway_chord_closures and review_packet is None
+            and piece_cache is None and preview_callable is None):
+        reuse_key = _automatic_reuse_key(source_sha256, page_index)
+        cached = cache.get(reuse_key)
+        if cached is not None:
+            summary = copy.deepcopy(cached)
+            model = _validate_trace(summary, source_sha256=source_sha256, page_index=page_index)
+            return CanonicalSourceTracePage(
+                source_sha256=source_sha256, page_index=page_index,
+                trace_model_id=str(model["trace_model_id"]), model=model,
+                summary=summary, preview_png=None,
+            )
+
     preview_kwargs = {
         "dimension_reference_stage": True,
         "viewport_pdf_pts": viewport_pdf_pts,
@@ -712,6 +765,9 @@ def trace_canonical_source_page(
         source_sha256=source_sha256,
         page_index=page_index,
     )
+    if reuse_key is not None:
+        # Caller mutations must never contaminate a later consumer.
+        cache.put(reuse_key, copy.deepcopy(summary))
     return CanonicalSourceTracePage(
         source_sha256=source_sha256,
         page_index=page_index,

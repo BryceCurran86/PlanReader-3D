@@ -338,3 +338,29 @@ def test_headless_trace_does_not_build_overlay_and_keeps_exact_summary(tmp_path,
     assert headless.preview_png is None
     assert headless.model == full.model
     assert headless.summary == full.summary
+
+
+def test_run_scoped_headless_candidate_cache_is_exact_and_private(tmp_path, monkeypatch):
+    import pb_new_source_trace_preview as preview
+    from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope
+    path = _plan(tmp_path / "reuse.pdf")
+    calls = []
+    real = preview.source_native_trace_preview
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(preview, "source_native_trace_preview", counted)
+    with canonical_trace_reuse_scope():
+        first = trace_canonical_source_page(path, 0, include_preview_png=False)
+        second = trace_canonical_source_page(path, 0, include_preview_png=False)
+        assert first.summary == second.summary and len(calls) == 1
+        second.summary["mutation"] = True
+        third = trace_canonical_source_page(path, 0, include_preview_png=False)
+        assert "mutation" not in third.summary
+        assert first.model == third.model and len(calls) == 1
+        monkeypatch.setenv("PB_TEST_CHANGED_RUNTIME_OPTION", "1")
+        assert trace_canonical_source_page(path, 0, include_preview_png=False).summary == first.summary
+        assert len(calls) == 2
+    with canonical_trace_reuse_scope():
+        assert trace_canonical_source_page(path, 0, include_preview_png=False).summary == first.summary
+    assert len(calls) == 3
