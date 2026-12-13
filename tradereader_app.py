@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 import pandas as pd
 
-# Keep TradeReader data physically separate from the Premier Brushworks instance.
+# Keep TradeReader data physically separate from the legacy instance.
 if not os.environ.get("PLANREADER_DATA_DIR"):
     os.environ["PLANREADER_DATA_DIR"] = os.environ.get(
         "TRADEREADER_DATA_DIR", str(Path.cwd() / "tradereader_data")
@@ -59,12 +59,12 @@ GENERIC_SYSTEMS = [
 GENERIC_UNITS = ["m²", "m³", "lm", "m", "No.", "item", "set", "point", "kg", "t", "L", "hr", "allowance"]
 
 # The base program is painting-oriented. Override the shared option lists for
-# this entry point only. Premier Brushworks launches a different process.
+# this entry point only. PlanReader launches a different process.
 app.SUBSTRATES = GENERIC_SUBSTRATES
 app.FINISH_SYSTEMS = GENERIC_SYSTEMS
 app.UNIT_OPTIONS = GENERIC_UNITS
 
-# Never leak Premier Brushworks paint rates into another trade. Rates stay zero
+# Never leak legacy paint rates into another trade. Rates stay zero
 # unless the estimator explicitly enters one or a source document supplies it.
 app.default_rate_for = lambda *_args, **_kwargs: 0.0
 app.paint_litres = lambda *_args, **_kwargs: 0.0
@@ -367,7 +367,7 @@ def trade_sidebar() -> Any:
             placeholder="e.g. Fire protection",
         )
     _trade_badge()
-    app.st.sidebar.caption("Independent app · no Premier Brushworks painting rules or JobHub writes.")
+    app.st.sidebar.caption("Independent app · no legacy painting rules or JobHub writes.")
 
     app.st.sidebar.markdown("### Project")
     workspaces = app.lquery("SELECT * FROM workspaces ORDER BY updated_at DESC,id DESC")
@@ -848,7 +848,7 @@ def trade_export_page(workspace: Dict[str, Any]) -> None:
         use_container_width=True,
     )
     app.st.info(
-        "This TradeReader deployment is intentionally independent of Premier Brushworks JobHub. Export the reviewed schedule for the target trade system."
+        "This TradeReader deployment is intentionally independent of JobHub. Export the reviewed schedule for the target trade system."
     )
 
 
@@ -867,7 +867,7 @@ def trade_settings_page(
         f"AI key: `{'configured' if app.resolve_ai_key(ai_provider, session_api_key) else 'not configured'}`"
     )
     app.st.info(
-        "TradeReader is a separate multi-trade app. It does not load the Premier Brushworks painting estimator overlay and does not connect to JobHub."
+        "TradeReader is a separate multi-trade app. It does not load the legacy painting estimator overlay and does not connect to JobHub."
     )
 
 

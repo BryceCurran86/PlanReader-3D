@@ -1,4 +1,4 @@
-"""Production entry point for Premier Brushworks PlanReader v1.2.5."""
+"""Production entry point for PlanReader v1.2.5."""
 import pb_planreader_3d_app as app
 from pb_takeoff_v11 import apply as apply_v11
 from pb_takeoff_v12 import apply as apply_v12
@@ -167,7 +167,7 @@ app.subscription_takeoff_page = _v124_subscription_takeoff_page
 
 def _v121_sidebar_workspace_selector(bridge):
     app.st.sidebar.markdown(
-        f"<div class='pb-v12-live'><strong>PB TAKE-OFF v{app.APP_VERSION} ACTIVE</strong><br>accuracy-gated measurements + stable JobHub connection + multi-line importer + take-off values</div>",
+        f"<div class='pb-v12-live'><strong>PLANREADER TAKE-OFF v{app.APP_VERSION} ACTIVE</strong><br>accuracy-gated measurements + stable JobHub connection + multi-line importer + take-off values</div>",
         unsafe_allow_html=True,
     )
 

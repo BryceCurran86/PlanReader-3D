@@ -173,7 +173,7 @@ def apply(app: Any) -> None:
                 expected_text = app.st.text_input("Verified text (for codes/classes)", key=f"truth_text_{workspace_id}")
                 expected_numeric = app.st.text_input("Verified number (for quantities)", placeholder="e.g. 152.4", key=f"truth_number_{workspace_id}")
                 unit = app.st.text_input("Unit", placeholder="m² / lm / No. / px/m", key=f"truth_unit_{workspace_id}")
-                source = app.st.text_input("Evidence/source", placeholder="Latest PB take-off / checked drawing", key=f"truth_source_{workspace_id}")
+                source = app.st.text_input("Evidence/source", placeholder="Latest PlanReader take-off / checked drawing", key=f"truth_source_{workspace_id}")
                 submitted_truth = app.st.form_submit_button("Save verified item", use_container_width=True)
             if submitted_truth:
                 if not str(item_key or "").strip():
