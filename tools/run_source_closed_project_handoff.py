@@ -2733,7 +2733,12 @@ def _generate_project_handoff_locked(
                     raise ValueError("ceiling family customer projection unverified")
                 project_rows.extend(verified_ceiling_customer_rows)
             if wall_surface_quantities:
-                raise ValueError("wall_net_area surfaces customer projector unavailable")
+                from pb_live_external_wall_surface_area_quantity_publication import (
+                    project_live_per_wall_surface_area_customer_rows,
+                )
+                project_rows.extend(project_live_per_wall_surface_area_customer_rows(
+                    wall_publication, workspace_id=workspace_id, project_id=project_id,
+                ))
             verified = verify_sealed_customer_output(combined, project_rows)
             project_ids = {q.quantity_id for q in combined.quantities}
             if (
