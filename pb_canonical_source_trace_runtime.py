@@ -71,7 +71,10 @@ def _automatic_reuse_key(source_sha256, page_index):
     from pb_shared_pdf_geometry_cache import GeometryCacheKey
     # Within a single pinned process, only exact unchanged runtime options
     # may reuse the default automatic headless trace. No cross-run receipts.
-    options = hashlib.sha256(repr(sorted(os.environ.items())).encode()).hexdigest()
+    from pb_portable_raster_ocr_authority import RapidOCRBackend
+    options = hashlib.sha256(repr((sorted(os.environ.items()),
+        id(RapidOCRBackend._engine_cache)
+    )).encode()).hexdigest()
     return GeometryCacheKey(source_sha256, page_index, "one-source-run", options,
                             "automatic-headless-canonical-v1")
 
@@ -767,7 +770,7 @@ def trace_canonical_source_page(
     )
     if reuse_key is not None:
         # Caller mutations must never contaminate a later consumer.
-        cache.put(reuse_key, copy.deepcopy(summary))
+        cache.put(_automatic_reuse_key(source_sha256, page_index), copy.deepcopy(summary))
     return CanonicalSourceTracePage(
         source_sha256=source_sha256,
         page_index=page_index,

@@ -1494,6 +1494,10 @@ def _gaps(strips: Sequence[_Strip], union: Any, domain: Any) -> list[_Gap]:
     """
     minx, miny, maxx, maxy = domain.bounds
     found: dict[tuple[bool, int, int, int, int], _Gap] = {}
+    # The exact same buffered source polygons were rebuilt for every gap.
+    # Build only on demand; the spatial index is a broad phase, never evidence.
+    buffered_strips = None
+    touching_tree = None
     for horizontal in (True, False):
         # Immutable run inventory for this orientation. Rebuilding it per
         # doorway was quadratic on original CAD sheets. Same grouped runs
@@ -1534,7 +1538,20 @@ def _gaps(strips: Sequence[_Strip], union: Any, domain: Any) -> list[_Gap]:
                 if key in found:
                     continue
                 rect = box(a, band[0], b, band[1]) if horizontal else box(band[0], a, band[1], b)
-                touching = tuple(sorted({index for s in strips if s.polygon.buffer(NOISE_PT).intersects(rect) for index in s.native_path_indices()}))
+                if buffered_strips is None:
+                    from shapely.strtree import STRtree
+                    buffered_strips = tuple(s.polygon.buffer(NOISE_PT) for s in strips)
+                    touching_tree = STRtree(buffered_strips)
+                candidates = touching_tree.query(rect)
+                # Shapely 2 returns indices. Keep an exact fallback on older
+                # releases, and preserve the original sorted source IDs.
+                import numbers
+                if len(candidates) and not isinstance(candidates[0], numbers.Integral):
+                    candidates = range(len(strips))
+                touching = tuple(sorted({
+                    index for i in candidates if buffered_strips[int(i)].intersects(rect)
+                    for index in strips[int(i)].native_path_indices()
+                }))
                 same_band = [
                     run for source_band, runs in band_runs.items()
                     if _close(source_band[0], band[0], 0.02) and _close(source_band[1], band[1], 0.02)
