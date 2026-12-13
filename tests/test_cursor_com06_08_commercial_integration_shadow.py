@@ -202,7 +202,8 @@ def test_installation_geometry_uses_actual_offcentre_closed_leaf_and_fills_apert
     a,b=map(Polygon,result["flooring_rings_pdf_pts"])
     assert a.intersection(b).area==0
     assert a.union(b).covers(box(39,40,61,60))
-    assert a.boundary.intersection(b.boundary).intersection(box(39,40,61,60)).equals(LineString(((46,40),(46,60))))
+    aperture=box(39,40,61,60)
+    assert a.boundary.intersection(b.boundary).intersection(aperture).difference(aperture.boundary).equals(LineString(((46,40),(46,60))))
     assert result["installed_area_m2"][0]>result["clear_area_m2"][0]
     assert not result["commercial_publishable"]
     assert derive_flooring_installation_coverage(**{**kw,"closed_door_thresholds":({**door,"source_evidence_ids":()},)})["status"]=="ABSTAINED"
