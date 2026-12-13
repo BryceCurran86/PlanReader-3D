@@ -693,7 +693,8 @@ def source_native_trace_preview(
 
             fixture_restore_evidence = cursor_fixture_restore_evidence_packet(
                 drawings,
-                fixture_path_ids=fixture_paths_blanked,
+                words=frame_words,
+                legend_lines=legend_lines,
                 page_index=page_index,
                 source_sha256=sha,
             )

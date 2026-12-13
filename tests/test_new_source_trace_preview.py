@@ -38,6 +38,10 @@ def test_new_source_preview_on_original_pdf_does_not_issue_quantities(tmp_path):
     assert result["commercial_publishable"] is False
     assert result["primitive_cap_per_tile"] == 20000
     assert result["source_tile_count"] > 0
+    receipt = result["cursor_fixture_restore_evidence"]
+    assert receipt["reason"] != "fixture_restore_evidence_unavailable"
+    assert receipt["introduces_fixture_into_wall_topology"] is False
+    assert receipt["measurement_authorized"] is False
 
 
 def test_new_preview_rejects_non_original_pdf_without_legacy_fallback(tmp_path):
