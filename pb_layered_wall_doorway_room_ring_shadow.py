@@ -3389,6 +3389,16 @@ def build_layered_wall_doorway_room_rings(
             piece = gap.rect()
             outline_strips.append(_Strip(ids[0], *piece.bounds, piece, path_indices=ids))
         unresolved = [g for g in unresolved if id(g) not in resolved_junction_ids]
+        from pb_source_wall_outline_continuity_shadow import source_painted_recess_bodies
+        recesses = source_painted_recess_bodies(
+            drawings, [g for g in unresolved if id(g) not in competing_gap_ids],
+            excluded_paths=door_symbols,
+        )
+        recess_gap_ids = set()
+        for piece, ids, gaps_in_body in recesses:
+            outline_strips.append(_Strip(ids[0], *piece.bounds, piece, path_indices=ids))
+            recess_gap_ids.update(id(g) for g in gaps_in_body)
+        unresolved = [g for g in unresolved if id(g) not in recess_gap_ids]
         wall_and_doors = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
         for index, piece in wall_outline_continuity_pieces(
             drawings, strips, _closed_union(polygons),

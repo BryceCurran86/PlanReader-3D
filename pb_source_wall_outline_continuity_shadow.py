@@ -366,6 +366,146 @@ def source_painted_t_junctions(drawings, gaps, *, excluded_paths=()):
     return tuple(out)
 
 
+def source_painted_recess_bodies(drawings, gaps, *, excluded_paths=()):
+    """Paired native U-shaped wall faces with fully drawn opaque wall paint.
+
+    A recess interrupts several parallel wall-face runs but is not a door.
+    Require exact native end ownership, a closed detour on the inner face,
+    a matching thicker outer detour, and continuous source paint over the
+    three *wall* sections. The open recess is never bridged. This is
+    topology evidence only; competing geometries are left unresolved.
+    """
+    from pb_stacked_band_wall_body_shadow import _fill_bands
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        _source_wall_ink_role, _ROLE_WALL_SUPPORT, _STRUCTURAL_ROLES,
+    )
+    if len(gaps) < 2:
+        return ()
+    excluded_paths = frozenset(excluded_paths)
+    lines = [line for line in _short_black_lines(drawings, excluded_paths)
+             if _source_wall_ink_role(drawings[line[0]]) == _ROLE_WALL_SUPPORT]
+    bands = [band for band in _fill_bands(drawings)
+             if band.path not in excluded_paths
+             and _source_wall_ink_role(drawings[band.path]) in _STRUCTURAL_ROLES]
+    # Stations remain original drawing coordinates; no nearest-line snapping.
+    grouped = defaultdict(list)
+    by_path = defaultdict(list)
+    for line in lines:
+        grouped[line[1], round(line[2], 1)].append(line)
+        by_path[line[0]].append(line)
+    visibility = {}
+    def visible(line):
+        if line not in visibility:
+            visibility[line] = _visible(drawings, line)
+        return visibility[line]
+    def at(axis, station):
+        for key in {round(station + shift, 1) for shift in (-.05, 0, .05)}:
+            for line in grouped.get((axis,key), ()):
+                if abs(line[2]-station)<=_EXACT_PT and visible(line):
+                    yield line
+    def cover(axis, station, low, high):
+        low,high=sorted((low,high))
+        selected=[]
+        for line in at(axis,station):
+            a,b=max(low,line[3]),min(high,line[4])
+            if b-a>_EXACT_PT:
+                selected.append((a,b,line[0]))
+        merged=[]
+        for a,b,_ in sorted(selected):
+            if merged and a<=merged[-1][1]+_EXACT_PT:
+                merged[-1][1]=max(merged[-1][1],b)
+            else:
+                merged.append([a,b])
+        ratio=sum(b-a for a,b in merged)/(high-low) if high>low else 0.
+        return ratio, {i for _,_,i in selected}
+    def end_faces(g):
+        if not g.collinear or not g.left_path_indices or not g.right_path_indices:
+            return []
+        left=[line for i in g.left_path_indices for line in by_path[i]
+              if line[1]==g.horizontal and g.band[0]-_EXACT_PT<=line[2]<=g.band[1]+_EXACT_PT
+              and abs(line[4]-g.lo)<=_EXACT_PT and visible(line)]
+        right=[line for i in g.right_path_indices for line in by_path[i]
+               if line[1]==g.horizontal and abs(line[3]-g.hi)<=_EXACT_PT and visible(line)]
+        return [(a[2],{a[0],b[0]}) for a in left for b in right
+                if a[0]!=b[0] and abs(a[2]-b[2])<=_EXACT_PT]
+    faces=[]
+    for gap in gaps:
+        if gap.hi-gap.lo<8:
+            continue
+        stations={}
+        for station,ids in end_faces(gap):
+            stations.setdefault(station,set()).update(ids)
+        for station,ids in stations.items():
+            faces.append((gap,station,ids))
+    if len(faces)<2:
+        return ()
+    def rect(horizontal,s0,t0,s1,t1):
+        s0,s1=sorted((s0,s1)); t0,t1=sorted((t0,t1))
+        return box(s0,t0,s1,t1) if horizontal else box(t0,s0,t1,s1)
+    proposals={}
+    for inner,a,inner_ids in faces:
+        axis=inner.horizontal
+        lo,hi=inner.lo,inner.hi
+        for outer,c,outer_ids in faces:
+            if inner is outer or outer.horizontal!=axis:
+                continue
+            thick=abs(c-a)
+            if not _PAIR_MIN_PT<=thick<=_WALL_THICK_MAX_PT:
+                continue
+            if abs(lo-outer.lo-thick)>_TOUCH_PT or abs(outer.hi-hi-thick)>_TOUCH_PT:
+                continue
+            direction=1 if c>a else -1
+            # The inner return itself supplies possible back-face stations.
+            backs={line[4] if direction==1 else line[3] for line in at(not axis,lo)
+                   if (line[3]<=a+_EXACT_PT<line[4] if direction==1
+                       else line[3]<a-_EXACT_PT<=line[4])}
+            for b in backs:
+                if direction*(b-a)<2*thick:
+                    continue
+                d=b+direction*thick
+                tests=[cover(not axis,lo,a,b),cover(not axis,hi,a,b),
+                       cover(axis,b,lo,hi),cover(axis,d,outer.lo,outer.hi),
+                       cover(not axis,outer.lo,c,d),cover(not axis,outer.hi,c,d)]
+                # Both inner returns/back and the outer back must be drawn end
+                # to end. At junctions a short part of the outer returns can
+                # be represented by the actual opaque paint instead of ink.
+                if any(v<.999 for v,_ in tests[:4]) or any(v<.70 for v,_ in tests[4:]):
+                    continue
+                source_ids=inner_ids|outer_ids|set().union(*(ids for _,ids in tests))
+                if len(source_ids)<8:
+                    continue
+                target=unary_union([rect(axis,outer.lo,a,lo,d),
+                                    rect(axis,lo,b,hi,d),
+                                    rect(axis,hi,a,outer.hi,d)])
+                painted=[]
+                for band in bands:
+                    if band.path in excluded_paths:
+                        continue
+                    p=rect(band.horizontal,band.along[0],band.across[0],band.along[1],band.across[1])
+                    if p.intersection(target).area>_EXACT_PT:
+                        painted.append((band.path,p))
+                if not painted or not unary_union([p for _,p in painted]).buffer(_EXACT_PT).covers(target):
+                    continue
+                source_ids|={i for i,_ in painted}
+                # Only gaps with independently owned native ends within this
+                # proved same-wall thickness and return stations are siblings.
+                resolved={id(inner):inner,id(outer):outer}
+                for g,t,ids in faces:
+                    if (g.horizontal==axis and min(a,c)-_EXACT_PT<=t<=max(a,c)+_EXACT_PT
+                            and outer.lo-_EXACT_PT<=g.lo<=lo+_EXACT_PT
+                            and hi-_EXACT_PT<=g.hi<=outer.hi+_EXACT_PT):
+                        resolved[id(g)]=g; source_ids.update(ids)
+                key=(axis,round(a,3),round(b,3),round(c,3),round(d,3),
+                     round(lo,3),round(hi,3),round(outer.lo,3),round(outer.hi,3))
+                proposals[key]=(target,tuple(sorted(source_ids)),tuple(resolved.values()))
+    counts=defaultdict(int)
+    for _,_,resolved in proposals.values():
+        for gap in resolved:
+            counts[id(gap)]+=1
+    return tuple((poly,ids,resolved) for poly,ids,resolved in proposals.values()
+                 if all(counts[id(g)]==1 for g in resolved))
+
+
 def wall_outline_continuity_pieces(
     drawings: Sequence[Any], strips: Sequence[Any], wall_ink: Any,
     doors: Iterable[Door], door_symbol_paths: Iterable[int],

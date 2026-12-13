@@ -474,3 +474,43 @@ def test_painted_t_junction_requires_exact_native_faces_and_stem_paint(turned, d
         assert set(results[0][1])==set(range(len(rows)))
     else:
         assert not results
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("defect", [None, "no_paint", "partial_paint", "broken_inner", "broken_outer", "wrong_depth", "excluded_back", "green_paint"])
+def test_painted_recess_requires_paired_native_u_and_full_paint(turned, defect):
+    from pb_layered_wall_doorway_room_ring_shadow import _Gap
+    from shapely.geometry import Point
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    def pt(s,t):
+        return (t,s) if turned else (s,t)
+    def line(a,b):
+        page.draw_line(pt(*a),pt(*b),color=(0,0,0),width=.48)
+    def paint(s0,t0,s1,t1):
+        page.draw_rect(fitz.Rect(*pt(s0,t0),*pt(s1,t1)),color=None,fill=(0,1,0) if defect=="green_paint" else (1,1,1))
+    if defect != "no_paint":
+        paint(34,20,40,56)
+        if defect != "partial_paint":
+            paint(40,50,80,56)
+        paint(80,20,86,56)
+    start=len(page.get_drawings())
+    for a,b in [((10,20),(40,20)),((80,20),(110,20)),((10,26),(34,26)),((86,26),(110,26)),
+                ((40,20),(40,50)),((80,20),(80,50)),((40,50),(65 if defect=="broken_inner" else 80,50)),
+                ((34,26),(34,56)),((86,26),(86,56)),
+                ((34,56),(65 if defect=="broken_outer" else 86,56))]:
+        line(a,b)
+    rows=page.get_drawings()
+    inner=_Gap(not turned,(19.4,20.6),40,80,(start,),(start+1,),True)
+    outer=_Gap(not turned,(25.4,26.6),34,85 if defect=="wrong_depth" else 86,(start+2,),(start+3,),True)
+    result=outline.source_painted_recess_bodies(rows,[inner,outer],excluded_paths=(start+6,) if defect=="excluded_back" else ())
+    if defect is None:
+        assert len(result)==1
+        poly,ids,resolved=result[0]
+        assert set(resolved)=={inner,outer}
+        assert set(ids)==set(range(len(rows)))
+        assert poly.covers(Point(pt(60,53)))
+        assert not poly.intersects(Point(pt(60,35))) # the actual recess is open
+        assert not poly.intersects(Point(pt(60,20))) # never close the original gap
+    else:
+        assert not result
