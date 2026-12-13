@@ -588,6 +588,7 @@ def source_native_trace_preview(
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
         cur_b01_review_census = None
+        com06_08_evidence = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -1317,6 +1318,29 @@ def source_native_trace_preview(
                 "commercial_publishable": False,
                 "mutates_canonical_walls_openings_rooms": False,
             }
+        # Cursor COM06/07/08: feature ceiling, flooring allowance, missing
+        # measurement recovery — commercial review envelopes only.
+        com06_08_evidence = None
+        try:
+            from pb_cursor_com06_08_commercial_integration_shadow import (
+                build_com06_08_commercial_integration_packet,
+            )
+            # Actual chain/drawn opening publishers own COM08 recovery
+            # records. Never run a second raster/door extractor here.
+            com06_08_evidence = build_com06_08_commercial_integration_packet(
+                source_sha256=sha,
+                page_index=page_index,
+                revision_id=f"preview:{sha[:12]}:p{page_index}",
+            )
+        except Exception:
+            com06_08_evidence = {
+                "lane": "cursor_com06_08_commercial_integration",
+                "status": "ABSTAINED",
+                "reason": "com06_08_commercial_integration_unavailable",
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "takeoff_eligible": False,
+            }
         summary = {
             "source_sha256": sha,
             "page_index": page_index,
@@ -1580,6 +1604,9 @@ def source_native_trace_preview(
             **({
                 "cursor_cur_b01_nonstructural_review_census": cur_b01_review_census,
             } if cur_b01_review_census is not None else {}),
+            **({
+                "cursor_com06_08_commercial_integration": com06_08_evidence,
+            } if com06_08_evidence is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",

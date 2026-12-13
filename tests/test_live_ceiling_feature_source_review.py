@@ -1,0 +1,77 @@
+import fitz
+from shapely.geometry import box
+from pb_live_ceiling_feature_source_review import discover_native_ceiling_features
+from pb_cursor_feature_ceiling_commercial_integration_shadow import integrate_feature_ceiling_measurement_for_commercial
+
+
+def read(label, *, duplicate=False, width=120):
+    with fitz.open() as doc:
+        p=doc.new_page(width=500,height=500)
+        p.draw_rect(fitz.Rect(100,100,100+width,160),color=(0,0,0),width=.5)
+        if duplicate:
+            p.draw_rect(fitz.Rect(100,100,100+width,160),color=(0,0,0),width=.5)
+        p.insert_text((103,130),label,fontsize=4)
+        return discover_native_ceiling_features(p.get_drawings(),p.get_text("words"),
+            host=box(50,50,300,300),sx=10.,sy=10.,source_sha256="a"*64,page_id="1",metric_id="metric")
+
+
+def test_original_native_feature_geometry_and_explicit_depth_reach_calculator():
+    specs,reason=read("COFFER 1200 X 600 MM DEPTH 200 MM")
+    assert reason=="native_feature_geometry_candidate"
+    assert len(specs)==1
+    result=integrate_feature_ceiling_measurement_for_commercial(
+        host_ceiling_id="c",source_sha256="a"*64,revision_id="r",
+        host_gross_area_m2=6.25,features=specs)
+    assert result["status"]=="CANDIDATE" and not result["measurement_authorized"]
+    assert result["feature_receipt"]["host_deducted_area_m2"]==.72
+    assert result["feature_receipt"]["total_vertical_fascia_and_shaft_m2"]==.72
+
+
+def test_feature_never_invents_depth_or_extent():
+    assert not read("COFFER 1200 X 600 MM")[0]
+    assert not read("COFFER 1200 X 600 MM DEPTH 200 MM",duplicate=True)[0]
+    assert not read("COFFER 1200 X 600 MM DEPTH 200 MM",width=125)[0]
+    assert not read("SENSOR")[0]
+
+
+def test_flat_chain_source_feature_composition_publishes_one_reconciled_quantity(monkeypatch):
+    from test_source_chain_bounded_room_shadow import sheet,PT
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+    # Original synthetic source: 2.89m x 1.9m room, coffer strictly inside it.
+    # Use a compact label at real 1:100 scale; avoid obscuring structural walls.
+    with fitz.open(stream=sheet(),filetype="pdf") as doc:
+        p=doc[0]
+        x,y=128.,128.
+        p.draw_rect(fitz.Rect(x,y,x+1200*PT,y+600*PT),color=(0,0,0),width=.1)
+        p.insert_text((x+1,y+5),"COFFER 1200 X 600 MM DEPTH 200 MM",fontsize=1.5)
+        payload=doc.tobytes()
+    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1)
+    q,=[q for q in result.quantities if q.family=="ceiling_lining"]
+    assert q.value==6.307, result.not_published
+    proof=q.metadata["source_flat_feature_lining"]
+    assert proof["host_net_m2"]==4.771
+    assert proof["feature_horizontal_m2"]==.72
+    assert proof["feature_vertical_m2"]==.72
+    assert q.metadata["source_flat_feature_lining_id"] in q.evidence_ids
+    assert len(result.quantities)==len(result.customer_rows)==2
+
+
+
+def test_explicit_skylight_shaft_and_hatch_void_are_sealed_without_guessing():
+    import fitz
+    from test_source_chain_bounded_room_shadow import sheet,PT
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+    for label,expected in [
+        ("SKYLIGHT 1200 X 600 MM LINED SHAFT DEPTH 200 MM",5.587),
+        ("ACCESS HATCH 1200 X 600 MM CEILING OPENING",4.867),
+    ]:
+        with fitz.open(stream=sheet(),filetype="pdf") as doc:
+            p=doc[0];x,y=128.,128.
+            p.draw_rect(fitz.Rect(x,y,x+1200*PT,y+600*PT),color=(0,0,0),width=.1)
+            p.insert_text((x+1,y+5),label,fontsize=1.1)
+            payload=doc.tobytes()
+        result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1)
+        q,=[q for q in result.quantities if q.family=="ceiling_lining"]
+        assert q.value==expected
+        assert q.metadata["source_flat_feature_lining_id"] in q.evidence_ids
+        assert len(result.customer_rows)==2
