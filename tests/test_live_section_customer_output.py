@@ -223,3 +223,64 @@ def test_additional_mark_reserves_disjoint_existing_customer_row(monkeypatch):
              canonical_entity_ids=[],commercial_projection_provenance={"quantity":{"metadata":{
                  "additional_finish_mark_pairs":[["occ-a","obs-other"]]}}})
     assert module.admit_nonoverlapping_section_rows(run,rows,(old,))==()
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("separate", True), ("overlap", False), ("touch", False),
+    ("missing", False), ("ambiguous", False), ("stale", False),
+    ("wrong_mark", False), ("footprint_only", False), ("wrong_support", False),
+])
+def test_registered_ceiling_cross_sheet_admission(monkeypatch, case, expected):
+    from shapely.geometry import box
+    from pb_migration_contracts import EvidenceResolutionStatus
+    import pb_source_cross_view_floor_correspondence_shadow as registry
+
+    rec = registry.SourceCrossViewCeilingCorrespondenceRecord(
+        record_id="receipt", canonical_ceiling_id="ceiling-old",
+        physical_room_id="room", canonical_room_id="canonical-room",
+        source_room_face_record_id="face", support_page_id="2",
+        support_viewport_id="source_rcp_page:2", target_page_id="1",
+        target_viewport_id="plan", support_dimension_box_pdf_pts=(0, 0, 10, 10),
+        target_box_pdf_pts=(20, 20, 30, 30),
+        registration_translation_pdf_pts=(-20, -20),
+        finish_code="GRID", semantic_finish="grid", ceiling_height_mm=2700,
+        area_m2=9.0, figured_dimension_ids=("horizontal", "vertical"),
+        status=EvidenceResolutionStatus.CORROBORATED,
+        reason_codes=("source_rcp_ceiling_correspondence_resolved", "figure_source:axis"),
+        authority_blockers=(), commercial_projection_allowed=True, takeoff_eligible=True,
+        definition_record_id="definition", occurrence_record_id="occurrence",
+        occurrence_evidence_id="observation", document_id="doc", revision_id="revision",
+        source_sha256="a"*64, snapshot_id="snapshot")
+    meta = dict(snapshot_id="snapshot", canonical_ceiling_id="ceiling-old",
+        support_page_id="2", support_viewport_id="source_rcp_page:2",
+        physical_room_id="room", canonical_room_id="canonical-room",
+        source_room_face_record_id="face", finish_occurrence_record_id="occurrence",
+        finish_occurrence_evidence_id="observation", finish_definition_record_id="definition",
+        finish_code="GRID")
+    old = dict(quantity_id="old", document_id="doc", revision_id="revision",
+        source_sha256="a"*64, source_page="1", viewport_id="plan",
+        source_bbox=(20,20,30,30), canonical_entity_ids=("ceiling-old",), quantity=9.0,
+        commercial_projection_provenance={"quantity":dict(quantity_id="old",
+            family="ceiling_lining", status="firm", abstained=False, blocking_reasons=(),
+            evidence_ids=("observation",), input_entity_ids=("ceiling-old",),
+            value=9.0, metadata=meta)})
+    incoming = dict(document_id="doc", revision_id="revision",
+                    source_sha256="a"*64, source_page="2")
+    shape = box(12, 0, 20, 10)
+    if case == "overlap":
+        shape = box(9, 0, 20, 10)
+    elif case == "touch":
+        shape = box(10, 0, 20, 10)
+    elif case == "stale":
+        incoming["revision_id"] = "foreign"
+    elif case == "wrong_mark":
+        meta["finish_occurrence_record_id"] = "different"
+    elif case == "footprint_only":
+        rec = replace(rec, reason_codes=(*rec.reason_codes, "ceiling_follows_authenticated_floor_footprint"))
+    elif case == "wrong_support":
+        incoming["source_page"] = "3"
+    receipts = {} if case == "missing" else {("snapshot", "receipt"): rec}
+    if case == "ambiguous":
+        receipts[("snapshot", "rival")] = replace(rec, record_id="rival")
+    monkeypatch.setattr(registry, "_REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT", receipts)
+    assert module._registered_rcp_disjoint(old, incoming, shape) is expected
