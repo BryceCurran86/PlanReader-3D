@@ -1,8 +1,8 @@
-"""PlanReader v1.2.25 Premier Brushworks commercial take-off builder.
+"""PlanReader v1.2.25 PlanReader commercial take-off builder.
 
 This is deliberately painting-estimator centric rather than a generic geometry dump.
 It reconciles the measured/reference data already in PlanReader into the same scope
-structure used in Premier Brushworks commercial take-offs: floor-area basis, ceilings,
+structure used in PlanReader commercial take-offs: floor-area basis, ceilings,
 internal walls, doors/frames/trim, external substrates, soffits/eaves and specialist
 finishes, with quantity basis, coating/preparation, drawing basis and confidence.
 
@@ -482,29 +482,29 @@ def pb_takeoff_panel(app: Any, workspace: Dict[str, Any]) -> None:
             state = refresh_pb_takeoff(app, workspace_id)
         except Exception:
             state = {}
-    app.st.markdown("### Premier Brushworks commercial take-off")
+    app.st.markdown("### PlanReader commercial take-off")
     app.st.caption(
         "PB estimator view: cross-references selected plans, partitions, RCPs, elevations, schedules and measured geometry. "
         "Unsupported quantities remain Pending rather than being invented. Rates are never generated here."
     )
     c1, c2, c3, c4 = app.st.columns(4)
-    c1.metric("PB take-off rows", len(state.get("rows") or []))
+    c1.metric("PlanReader take-off rows", len(state.get("rows") or []))
     c2.metric("Measured / quantified", int(state.get("measured_rows") or 0))
     c3.metric("Pending measure", int(state.get("pending_rows") or 0))
     c4.metric("Evidence completeness", f"{_num(state.get('evidence_completeness_pct')):.0f}%")
-    if app.st.button("Rebuild Premier Brushworks take-off", type="primary", use_container_width=True, key=f"pb_takeoff_rebuild_v1225_{workspace_id}"):
-        with app.st.spinner("Cross-referencing PB painting scope across the selected drawing set…"):
+    if app.st.button("Rebuild PlanReader take-off", type="primary", use_container_width=True, key=f"pb_takeoff_rebuild_v1225_{workspace_id}"):
+        with app.st.spinner("Cross-referencing painting scope across the selected drawing set…"):
             state = refresh_pb_takeoff(app, workspace_id)
-        app.st.success(f"PB take-off rebuilt: {len(state.get('rows') or [])} rows; {state.get('synced_rows', 0)} scope rows synced to the editable take-off schedule.")
+        app.st.success(f"PlanReader take-off rebuilt: {len(state.get('rows') or [])} rows; {state.get('synced_rows', 0)} scope rows synced to the editable take-off schedule.")
         app.st.rerun()
     rows = state.get("rows") or []
     if rows:
         app.st.dataframe(_display_frame(app, rows), hide_index=True, use_container_width=True, height=min(620, 80 + len(rows) * 34))
     else:
-        app.st.info("No PB take-off evidence has been generated yet. Check the Drawing Register and process the selected sheets.")
+        app.st.info("No PlanReader take-off evidence has been generated yet. Check the Drawing Register and process the selected sheets.")
     issues = state.get("issues") or []
     if issues:
-        with app.st.expander(f"PB take-off items needing attention ({len(issues)})", expanded=True):
+        with app.st.expander(f"PlanReader take-off items needing attention ({len(issues)})", expanded=True):
             app.st.dataframe(app.pd.DataFrame(issues), hide_index=True, use_container_width=True)
     app.st.caption(
         "Measurement rule: internal floor area is a pricing/reference basis where the project uses one; it is not silently converted into wall-face m². "
