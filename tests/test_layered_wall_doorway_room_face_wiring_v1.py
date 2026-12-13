@@ -1088,3 +1088,43 @@ def test_outline_pdf_wrapper_preserves_explicit_source_option(monkeypatch):
     assert module.build_from_pdf_bytes(data, source_sha256=sha, page_index=0,
         dark_painted_wall_source=True, wall_outline_continuity=True) is sentinel
     assert calls[-1]["wall_outline_continuity"] is True
+
+def test_partial_ordinary_recovery_retries_outline_against_retained_scope(monkeypatch):
+    from dataclasses import replace
+    from pb_source_room_face_authority import SourceRoomFaceAuthority
+    import pb_layered_wall_doorway_room_face_scope_shadow as scope_module
+    source, published, wall_opening, _ = _chain(layered_room_pdf(), rings=False)
+    original_resolve = SourceRoomFaceAuthority.resolve_scope
+    original_produce = scope_module.layered_ring_scope_overrides
+    original_reconcile = scope_module.reconcile_automatic_ring_scope
+    ordinary = original_produce(source, revision_id=published.revision.revision_id,
+                               page_ids=("1",), finished_face_gate=True)
+    assert ordinary
+    key, issued = next(iter(ordinary.items()))
+    assert not issued.scope.face_universe_complete
+    calls = []
+    def missing(self, selector):
+        result = original_resolve(self, selector)
+        if LAYERED_RING_SCOPE_REASON not in result.reason_codes:
+            return replace(result, records=(), scope_complete=False,
+                           status=EvidenceResolutionStatus.ABSTAINED)
+        return result
+    def produce(*args, **kwargs):
+        calls.append(bool(kwargs.get("wall_outline_continuity")))
+        # The same source scope on the retry is competing, not additive.
+        return ordinary
+    baselines = []
+    def reconcile(authority, selector, new):
+        baselines.append(tuple(r.record_id for r in authority.resolve_scope(selector).records))
+        return original_reconcile(authority, selector, new)
+    monkeypatch.setattr(SourceRoomFaceAuthority, "resolve_scope", missing)
+    monkeypatch.setattr(scope_module, "layered_ring_scope_overrides", produce)
+    monkeypatch.setattr(scope_module, "reconcile_automatic_ring_scope", reconcile)
+    result = compose_live_canonical_rooms(
+        source_visibility_producer=source, wall_opening_composition=wall_opening,
+        automatic_doorway_room_recovery=True)
+    assert calls == [False, True]
+    assert baselines == [(), tuple(r.record_id for r in issued.scope.records)]
+    assert result.rooms
+    assert {r.source_room_face_record_id for r in result.rooms} == {
+        r.record_id for r in issued.scope.records}
