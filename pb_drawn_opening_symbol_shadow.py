@@ -61,6 +61,8 @@ class DrawnOpening:
     opening_box: Optional[tuple[float, float, float, float]] = None   # page pt: the gap or the frame run
     leaf: Optional[str] = None             # "hinged" / "sliding" for a door
     candidates: tuple[tuple[float, float, float, float], ...] = field(default_factory=tuple)
+    closed_leaf_line_pdf_pts: tuple[tuple[float,float], ...] = ()
+    closed_leaf_source_evidence: Optional[dict] = None
 
 
 def _centre(box) -> tuple[float, float]:
@@ -233,6 +235,45 @@ def _frame_ends_closed(lines, wall, a: int, b: int, r0: int, r1: int, wall_px: f
     return True
 
 
+def _closed_leaf_source(dark, mask, k, axis, gap):
+    """Reuse the physical opening authority's unique quarter-swing solution.
+
+    The original resolved jamb band supplies the search bounds, not a guessed
+    centre line. A unique observed hinge-side face must have both a quarter
+    arc and a drawn radial leaf. Sliders and ambiguous arcs remain unresolved.
+    """
+    from pb_physical_opening_authority import _RasterBandPair, _raster_door_swing_solutions
+    from pb_migration_contracts import stable_contract_id
+    x0,y0,x1,y1=gap
+    a,b,c,d=(x0,y0,x1,y1) if axis=="horizontal" else (y0,x0,y1,x1)
+    lo,hi,r0,r1=(int(round(v*k)) for v in (a,c,b,d))
+    # gap boxes have an exclusive upper coordinate; the physical swing
+    # producer uses inclusive source pixel indices.
+    hi-=1;r1-=1
+    if hi<=lo or r1<=r0:
+        return (),None
+    pair=_RasterBandPair((0,0,0,0),(0,0,0,0),lo,hi,r0,r1,
+                         r1-r0+1,r1-r0+1,("drawn_source_gap",))
+    thin=dark & ~mask
+    if axis=="vertical":
+        thin=thin.T
+    solutions=_raster_door_swing_solutions(thin,pair,dpi=_DPI,
+        perpendicular_scale_ratio=1.)
+    if len(solutions)!=1:
+        return (),None
+    sol=solutions[0]
+    across=sol.face_y/k
+    # The closed leaf runs from the hinge-side jamb to the opposite
+    # jamb on that exact original face. It is not the open leaf tip.
+    line=((a,across),(c,across)) if axis=="horizontal" else ((across,a),(across,c))
+    proof={"axis":axis,"aperture_bbox_pdf_pts":gap,"closed_leaf_line_pdf_pts":line,
+           "hinge_end":sol.hinge_end,"hinge_pixel":sol.hinge_x,
+           "face_pixel":sol.face_y,"radius_px":sol.radius_px,
+           "arc_coverage":sol.arc_coverage,"leaf_coverage":sol.leaf_coverage,
+           "raster_dpi":_DPI}
+    return line,proof
+
+
 def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpening, ...]:
     """Every door width label and opening code label on the page, each resolved to its one drawn symbol or abstained."""
     from pb_source_chain_bounded_room_shadow import chain_scale, dimension_chains, word_directions
@@ -280,8 +321,10 @@ def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpeni
         drawn = [d for d in drawn if d[2] is not None]
         if len(drawn) == 1:
             axis, gap, leaf = drawn[0]
+            closed_line,closed_proof=_closed_leaf_source(dark,mask,k,axis,gap) if leaf=="hinged" else ((),None)
             out.append(DrawnOpening(DOOR, text, box, STATUS_RESOLVED, "one_drawn_door_gap_of_the_printed_width",
-                                    width_mm, axis=axis, opening_box=gap, leaf=leaf, candidates=(gap,)))
+                                    width_mm, axis=axis, opening_box=gap, leaf=leaf, candidates=(gap,),
+                                    closed_leaf_line_pdf_pts=closed_line,closed_leaf_source_evidence=closed_proof))
         else:
             reason = "no_drawn_door_gap_of_the_printed_width" if not drawn else "several_drawn_door_gaps_tie"
             out.append(DrawnOpening(DOOR, text, box, STATUS_ABSTAINED, reason, width_mm,
