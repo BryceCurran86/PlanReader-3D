@@ -134,3 +134,38 @@ def test_com06_08_packet_aggregates_lanes():
     assert packet["COM06_feature_ceiling"]["status"] == "CANDIDATE"
     assert packet["cu_overlays"]["CU77"]["status"] == "CANDIDATE"
     assert packet["cu_overlays"]["CU67"]["allowance_mm"] == 11.0
+
+
+
+def test_chain_publisher_connects_actual_original_room_recovery_once():
+    from test_source_chain_bounded_room_shadow import sheet
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+    result=publish_chain_room_ceilings(sheet(finishes=("TILES",)),project_id="p",workspace_id=1)
+    review,=result.commercial_recovery_reviews
+    assert review["recoverable_room_count"]==1
+    assert review["recoverable_rooms"][0]["plan_area_m2"]==5.491
+    ceiling,=[q for q in result.quantities if q.family=="ceiling_lining"]
+    assert review["recoverable_rooms"][0]["physical_room_id"]==ceiling.input_entity_ids[0]
+    assert len(result.customer_rows)==len(result.quantities)==2
+    assert not review["commercial_publishable"]
+
+
+def test_drawn_opening_publisher_connects_actual_detection_without_second_pass(monkeypatch):
+    from test_source_chain_bounded_room_shadow import sheet
+    import pb_drawn_opening_symbol_shadow as D
+    from pb_drawn_opening_publication import publish_drawn_openings
+    calls=[]
+    def find(page):
+        calls.append(1)
+        return (D.DrawnOpening(D.CODED,"1210",(15.,15.,20.,20.),D.STATUS_RESOLVED,
+                  "unique",1000.,1200.,opening_box=(10.,10.,40.,20.)),)
+    monkeypatch.setattr(D,"find_drawn_openings",find)
+    result=publish_drawn_openings(sheet(),project_id="p",workspace_id=1,page_indices=(0,))
+    assert calls==[1]
+    review,=result.commercial_recovery_reviews
+    assert review["recoverable_opening_count"]==1
+    assert len(result.quantities)==len(result.customer_rows)==1
+    assert result.quantities[0].value==1.2
+    kept=publish_drawn_openings(sheet(),project_id="p",workspace_id=1,page_indices=(0,),
+                                existing_boxes={1:((10.,10.,40.,20.),)})
+    assert not kept.quantities and kept.commercial_recovery_reviews[0]["recoverable_opening_count"]==0
