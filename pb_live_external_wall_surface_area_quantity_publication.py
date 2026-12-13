@@ -258,16 +258,8 @@ def publish_live_per_wall_surface_area_quantities(
     return tuple(sorted(output, key=lambda q:q.quantity_id))
 
 
-def seal_live_per_wall_surface_area_run(
-    publication: LiveExternalPhysicalNetWallPublication,
-    *,
-    workspace_id: int,
-    project_id: str,
-) -> SealedSourceClosedRun:
-    """Seal per-wall physical net m²; material/customer permission is separate."""
-    quantities = publish_live_per_wall_surface_area_quantities(publication)
-    if not quantities:
-        raise ValueError("no source-complete original external wall surfaces")
+def _original_wall_traces(publication, quantities, *, workspace_id, project_id):
+    """The source sealer and review adapter use the exact same wall trace."""
     walls = {w.canonical_wall_id:w for w in publication.canonical_walls}
     traces = {}
     for quantity in quantities:
@@ -289,6 +281,21 @@ def seal_live_per_wall_surface_area_run(
                 "commercial_finish_permission":False,
             },
         )
+    return traces
+
+
+def seal_live_per_wall_surface_area_run(
+    publication: LiveExternalPhysicalNetWallPublication,
+    *,
+    workspace_id: int,
+    project_id: str,
+) -> SealedSourceClosedRun:
+    """Seal per-wall physical net m²; material/customer permission is separate."""
+    quantities = publish_live_per_wall_surface_area_quantities(publication)
+    if not quantities:
+        raise ValueError("no source-complete original external wall surfaces")
+    traces = _original_wall_traces(publication, quantities,
+                                   workspace_id=workspace_id, project_id=project_id)
     run = seal_source_closed_run(
         quantities,project_id=project_id,traces_by_quantity_id=traces
     )
@@ -300,8 +307,47 @@ def seal_live_per_wall_surface_area_run(
     return run
 
 
+def project_live_per_wall_surface_review_rows(publication, *, workspace_id, project_id):
+    """Show the independently sealed net physical wall areas for review only.
+
+    These are one-face geometric measurements, not paint/plaster/cladding
+    items or priced work. The ordinary customer adapter and verifier keep
+    the original measurement IDs; exclusion prevents charging for the
+    engineering references, even if later a distinct finish row is approved.
+    """
+    from dataclasses import replace
+    from pb_customer_output_verification import verify_sealed_customer_output
+    from pb_quantity_takeoff_adapter import CommercialMeasurementAuthority, quantities_to_takeoff_output_rows
+
+    quantities = publish_live_per_wall_surface_area_quantities(publication)
+    if not quantities:
+        return ()
+    traces = _original_wall_traces(publication, quantities,
+                                   workspace_id=workspace_id, project_id=project_id)
+    sealed = seal_source_closed_run(quantities, project_id=project_id, traces_by_quantity_id=traces)
+    if len(sealed.quantities) != len(quantities) or any(not q.lineage_ok or q.abstained for q in sealed.quantities):
+        raise ValueError("original per-wall source lineage could not seal")
+    projected = tuple(replace(q, metadata={
+        **q.metadata, "section": "Walls", "element": "Net external wall area (physical reference)",
+        "location": q.input_entity_ids[0], "substrate": "Wall", "finish_system": "",
+        "inclusion_status": "EXCLUSION", "row_role": "reference_only",
+        "commercial_projection_allowed": True, "commercial_finish_permission": False,
+    }) for q in quantities)
+    authorities = {q.quantity_id: CommercialMeasurementAuthority(
+        method="direct_evidence", metadata={
+            "source": "original_external_physical_net_wall_union",
+            "gross_geometry_record_id": q.metadata["gross_geometry_record_id"],
+            "aggregate_quantity_id": q.metadata["aggregate_quantity_id"],
+        }) for q in projected}
+    rows = tuple(quantities_to_takeoff_output_rows(projected, traces_by_quantity_id=traces,
+                                                   authorities_by_quantity_id=authorities))
+    verify_sealed_customer_output(sealed, rows)
+    return rows
+
+
 __all__ = [
     "publish_live_per_wall_surface_area_quantities",
     "seal_live_per_wall_surface_area_run",
+    "project_live_per_wall_surface_review_rows",
 ]
 
