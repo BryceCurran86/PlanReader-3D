@@ -3132,6 +3132,18 @@ def build_layered_wall_doorway_room_rings(
         strips = strips + _collect_source_heavy_stroke_strips(wall_ink)
     if door_jamb_returns:
         strips = strips + _collect_door_jamb_return_strips(drawings, segmented_witnesses, strips)
+    if wall_outline_continuity:
+        # Reuse the source-painted wall-body producer. Its faces and fills
+        # carry original ordinals; do not substitute a generic morphological
+        # close for the real cavity/lining body.
+        from pb_stacked_band_wall_body_shadow import stacked_band_wall_bodies
+        for body in stacked_band_wall_bodies(drawings):
+            a, b = body.along
+            c, d = body.across
+            bounds = (a,c,b,d) if body.horizontal else (c,a,d,b)
+            ids = tuple(sorted(body.path_indices))
+            if body.painted and ids:
+                strips.append(_Strip(ids[0], *bounds, box(*bounds), path_indices=ids))
     unsupported = len(other_fills)
     if not strips:
         return LayeredRoomRingResult(EvidenceResolutionStatus.ABSTAINED, (REASON_NO_WALL_INK,), (), (), 0, 0, 0, unsupported, 0, 0)
@@ -3367,6 +3379,16 @@ def build_layered_wall_doorway_room_rings(
                             tuple(sorted({*arc.get("arc_source_ids", (arc["arc"],)), arc["leaf"]})))
             unresolved = [gap for gap in unresolved if id(gap) in competing_gap_ids or not same_framed_doorway(
                 (gap.horizontal, gap.band, gap.lo, gap.hi), (span[0], span[3], span[1], span[2]), frame)]
+        from pb_source_wall_outline_continuity_shadow import source_painted_t_junctions
+        junctions = source_painted_t_junctions(
+            drawings, [g for g in unresolved if id(g) not in competing_gap_ids],
+            excluded_paths=door_symbols,
+        )
+        resolved_junction_ids = {id(g) for g, _ in junctions}
+        for gap, ids in junctions:
+            piece = gap.rect()
+            outline_strips.append(_Strip(ids[0], *piece.bounds, piece, path_indices=ids))
+        unresolved = [g for g in unresolved if id(g) not in resolved_junction_ids]
         wall_and_doors = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
         for index, piece in wall_outline_continuity_pieces(
             drawings, strips, _closed_union(polygons),

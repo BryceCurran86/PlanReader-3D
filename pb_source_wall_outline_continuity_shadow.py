@@ -289,6 +289,83 @@ def _wall_step_chain(lines: Sequence[Line], strips: Sequence[Any], frames: Seque
     return admitted
 
 
+def source_painted_t_junctions(drawings, gaps, *, excluded_paths=()):
+    """Recover a wall-body junction, never a doorway or a guessed gap.
+
+    The far face must be one continuous shared native stroke. The other
+    face must terminate at both exact stem faces, which run outwards and
+    enclose original continuous wall-body paint. Only the small junction
+    rectangle inside those drawn faces is returned, with all native owners.
+    """
+    from pb_stacked_band_wall_body_shadow import _fill_bands
+    from pb_layered_wall_doorway_room_ring_shadow import _DARK_FILL_THICK_MAX
+    candidates = [g for g in gaps if g.collinear
+                  and g.left_path_indices and g.right_path_indices
+                  and set(g.left_path_indices) & set(g.right_path_indices)
+                  and _PAIR_MIN_PT <= g.hi-g.lo <= _DARK_FILL_THICK_MAX
+                  and _PAIR_MIN_PT <= g.band[1]-g.band[0] <= _DARK_FILL_THICK_MAX
+                  and .5 <= (g.hi-g.lo)/(g.band[1]-g.band[0]) <= 2]
+    if not candidates:
+        return ()
+    lines = _short_black_lines(drawings, frozenset(excluded_paths))
+    bands = _fill_bands(drawings)
+    out = []
+    for gap in candidates:
+        horizontal = gap.horizontal
+        lo, hi = gap.lo, gap.hi
+        left, right = set(gap.left_path_indices), set(gap.right_path_indices)
+        matches = []
+        for far, near, direction in ((gap.band[0],gap.band[1],1),
+                                     (gap.band[1],gap.band[0],-1)):
+            shared = {line for line in lines if line[0] in left & right
+                      and line[1] == horizontal and abs(line[2]-far)<=_EXACT_PT
+                      and line[3]<lo-_EXACT_PT and line[4]>hi+_EXACT_PT
+                      and _visible(drawings,line)}
+            if not shared:
+                continue
+            side_a = {line for line in lines if line[0] in left
+                      and line[1]==horizontal and abs(line[2]-near)<=_EXACT_PT
+                      and abs(line[4]-lo)<=_EXACT_PT and _visible(drawings,line)}
+            side_b = {line for line in lines if line[0] in right
+                      and line[1]==horizontal and abs(line[2]-near)<=_EXACT_PT
+                      and abs(line[3]-hi)<=_EXACT_PT and _visible(drawings,line)}
+            if not side_a or not side_b:
+                continue
+            depth = 2*(hi-lo)
+            stop = near+direction*depth
+            def stem(station):
+                return {line for line in lines if line[1]!=horizontal
+                        and abs(line[2]-station)<=_EXACT_PT
+                        and (abs(line[3]-near)<=_EXACT_PT and line[4]>=stop-_EXACT_PT
+                             if direction==1 else abs(line[4]-near)<=_EXACT_PT and line[3]<=stop+_EXACT_PT)
+                        and _visible(drawings,line)}
+            a,b=stem(lo),stem(hi)
+            if not a or not b:
+                continue
+            if any(station[0] in {x[0] for x in a} for station in b):
+                continue
+            p0,p1=sorted((near,stop))
+            target=box(lo,p0,hi,p1) if horizontal else box(p0,lo,p1,hi)
+            paint=[]
+            for band in bands:
+                if band.horizontal==horizontal or band.across[0]<lo-_EXACT_PT or band.across[1]>hi+_EXACT_PT:
+                    continue
+                u,v=max(p0,band.along[0]),min(p1,band.along[1])
+                if v<=u:
+                    continue
+                c,d=max(lo,band.across[0]),min(hi,band.across[1])
+                if d>c:
+                    paint.append((band.path,box(c,u,d,v) if horizontal else box(u,c,v,d)))
+            if not paint or not unary_union([rect for _,rect in paint]).buffer(_EXACT_PT).covers(target):
+                continue
+            owners=tuple(sorted({line[0] for line in shared|side_a|side_b|a|b}
+                                | {index for index,_ in paint}))
+            matches.append(owners)
+        if len(matches)==1:
+            out.append((gap,matches[0]))
+    return tuple(out)
+
+
 def wall_outline_continuity_pieces(
     drawings: Sequence[Any], strips: Sequence[Any], wall_ink: Any,
     doors: Iterable[Door], door_symbol_paths: Iterable[int],

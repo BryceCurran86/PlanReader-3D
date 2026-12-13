@@ -441,3 +441,36 @@ def test_a_directed_review_never_reaches_the_new_reading(monkeypatch):
 def test_two_possible_parent_rooms_abstain(monkeypatch):
     result, _switched = _review(monkeypatch, label_in_ordinary_build=False, outlined_rooms=2)
     assert result["status"] == "ABSTAINED" and result["reason"] == "section_parent_ring_unresolved_or_ambiguous"
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("defect", [None, "no_paint", "broken_far_face", "missing_stem", "unshared_face", "excluded_stem"])
+def test_painted_t_junction_requires_exact_native_faces_and_stem_paint(turned, defect):
+    import fitz
+    from pb_layered_wall_doorway_room_ring_shadow import _Gap
+    doc = fitz.open()
+    page = doc.new_page(width=100, height=100)
+    def pt(x,y):
+        return (y,x) if turned else (x,y)
+    def line(a,b):
+        page.draw_line(pt(*a),pt(*b),color=(0,0,0),width=.48)
+    if defect != "no_paint":
+        page.draw_rect(fitz.Rect(*pt(40,16),*pt(46,40)),color=None,fill=(1,1,1))
+    offset=len(page.get_drawings())
+    line((10,10),(43 if defect=="broken_far_face" else 90,10))
+    line((10,16),(40,16))
+    line((46,16),(90,16))
+    line((40,16),(40,40))
+    if defect!="missing_stem":
+        line((46,16),(46,40))
+    rows=page.get_drawings()
+    left=(offset,offset+1)
+    right=(offset+2,) if defect=="unshared_face" else (offset,offset+2)
+    gap=_Gap(not turned,(10,16),40,46,left,right,True)
+    results=outline.source_painted_t_junctions(rows,[gap],excluded_paths=(offset+3,) if defect=="excluded_stem" else ())
+    if defect is None:
+        assert len(results)==1
+        assert results[0][0]==gap
+        assert set(results[0][1])==set(range(len(rows)))
+    else:
+        assert not results
