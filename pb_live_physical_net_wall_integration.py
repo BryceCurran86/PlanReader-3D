@@ -831,6 +831,9 @@ def _collect_live_physical_net_wall_claim(
             source=source,
             rooms=canonical_rooms,
         ).publish(
+            # Distinct physical rooms can repeat a native label. Reuse the
+            # existing one-to-one observation owner and dimension gates.
+            repeated_label_source_ownership_shadow=True,
             canonical_source_traces=canonical_source_traces,
             **({"layered_ring_box_selection_shadow": True}
                if layered_doorway_room_rings or automatic_doorway_room_recovery else {}),
@@ -1238,6 +1241,7 @@ def _collect_live_physical_net_wall_claim(
                         source=source, rooms=canonical_rooms,
                     ).publish(
                         layered_ring_box_selection_shadow=True,
+                        repeated_label_source_ownership_shadow=True,
                         canonical_source_traces=canonical_source_traces,
                         finished_face_polygons_by_source_record_id=finished_polygons,
                     )
