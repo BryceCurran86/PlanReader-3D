@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sys
 from collections import defaultdict
@@ -18,52 +19,64 @@ def digest(ids: list[str]) -> str:
 
 # Conservative lower bounds (milliseconds per file) from Python 3.13
 # shard logs of successful runs 45807089738 (2026-11-26) and
-# 49065396533 (2026-12-13, all four 3.13 shards). These affect only
+# 49065396533, 49071432504 and 49071432516 (2026-12-13). These affect only
 # scheduling, never collection, selection eligibility or release criteria.
 _FILE_TIME_FLOORS_MS = {
-    "tests/test_three_laurel_source_scope_negative_audit.py": 62830,
-    "tests/test_migration_control_plane.py": 54450,
+    "tests/test_three_laurel_source_scope_negative_audit.py": 84950,
+    "tests/test_migration_control_plane.py": 66020,
     "tests/test_automatic_rerun_stress.py": 29310,
     "tests/test_workspace_state_matrix.py": 18280,
-    "tests/test_three_laurel_open_bottom_fifth_generation_negative.py": 14430,
+    "tests/test_three_laurel_open_bottom_fifth_generation_negative.py": 16330,
     "tests/test_migration_control_plane_seven_blockers.py": 36000,
     "tests/test_preview_entry_cap_evidence_v1.py": 10720,
     "tests/test_autopilot_model_rerun_stability.py": 11810,
     "tests/test_page_frame_wall_boundary_shadow_diff_v1.py": 10040,
     "tests/test_u1_lineage_architecture_review.py": 8140,
-    "tests/test_composition_smoke.py": 6390,
-    "tests/test_legacy_workspace_compat.py": 6470,
-    "tests/test_takeoff_row_contract_drift.py": 9980,
-    "tests/test_page_frame_shadow_v1.py": 9470,
+    "tests/test_composition_smoke.py": 8000,
+    "tests/test_legacy_workspace_compat.py": 7550,
+    "tests/test_takeoff_row_contract_drift.py": 10880,
+    "tests/test_page_frame_shadow_v1.py": 10330,
     "tests/test_opening_quantity_first_fail_shadow.py": 9480,
-    "tests/test_physical_opening_viewport_scope_shadow_adversarial.py": 8300,
-    "tests/test_physical_opening_seeded_existence_v1.py": 5930,
+    "tests/test_physical_opening_viewport_scope_shadow_adversarial.py": 10660,
+    "tests/test_physical_opening_seeded_existence_v1.py": 9450,
     "tests/test_review_merge_survives_auto_rerun.py": 8140,
-    "tests/test_source_join_readiness_shadow.py": 5310,
+    "tests/test_source_join_readiness_shadow.py": 7690,
     "tests/test_annotation_cycle_shadow.py": 9220,
     "tests/test_layered_finished_face_gate_v1.py": 11680,
-    "tests/test_sliding_door_far_wall_index.py": 4200,
-    "tests/test_auto_geometry_takeoff_row_contract.py": 6620,
+    "tests/test_sliding_door_far_wall_index.py": 5480,
+    "tests/test_auto_geometry_takeoff_row_contract.py": 6660,
     "tests/test_typed_floor_finish_bounding_wall_abstention.py": 9480,
-    "tests/test_live_ceiling_feature_source_review.py": 58740,
-    "tests/test_document_batch_analysis.py": 14450,
-    "tests/test_signed_output_gate_path_coverage.py": 8760,
+    "tests/test_live_ceiling_feature_source_review.py": 81150,
+    "tests/test_document_batch_analysis.py": 15220,
+    "tests/test_signed_output_gate_path_coverage.py": 9300,
     "tests/test_source_closed_project_handoff.py": 15350,
     "tests/test_live_physical_opening_void_composition.py": 6450,
     "tests/test_layered_plan_publication.py": 4950,
     "tests/test_ceiling_lining_review_promotion_v1.py": 4120,
-    "tests/test_source_run_speed_paths.py": 3070,
-    "tests/test_physical_opening_seeded_candidate_structures_v1.py": 8350,
+    "tests/test_source_run_speed_paths.py": 3980,
+    "tests/test_physical_opening_seeded_candidate_structures_v1.py": 9000,
     "tests/test_physical_opening_candidate_structure_v1.py": 7680,
     "tests/test_c15_ceiling_lining_shadow_provider_v2.py": 4840,
     "tests/test_owner_verified_quantity_checkpoint.py": 4830,
     "tests/test_floor_grid_cell_veto_shadow.py": 4670,
-    "tests/test_source_chain_bounded_room_shadow.py": 8180,
-    "tests/test_gpt3_strict_json_import_safety.py": 5210,
-    "tests/test_source_ceiling_lining_shadow_pipeline_v1.py": 3820,
+    "tests/test_source_chain_bounded_room_shadow.py": 19960,
+    "tests/test_gpt3_strict_json_import_safety.py": 7020,
+    "tests/test_source_ceiling_lining_shadow_pipeline_v1.py": 5670,
     "tests/test_layered_dark_painted_collector_forwarding_v1.py": 8000,
     "tests/test_live_physical_net_wall_integration.py": 9920,
-    "tests/test_drawn_opening_symbol_shadow.py": 2620,
+    "tests/test_drawn_opening_symbol_shadow.py": 15080,
+    "tests/test_semantic_conflict_diagnostic_v1.py": 4790,
+    "tests/test_source_closed_project_handoff_cross_view_ceiling.py": 6780,
+    "tests/test_gpt1_live_ceiling_exact_original_page_universe_20261030.py": 4730,
+    "tests/test_validator_replay_harness.py": 4280,
+    "tests/test_auto_geometry_publication_transactions.py": 3080,
+    "tests/test_page_title_raster_recovery.py": 3020,
+    "tests/test_migration_control_plane_five_remaining.py": 4460,
+    "tests/test_gpt1_source_complexity_handoff_status.py": 4340,
+    "tests/test_c15_ceiling_lining_source_room_provider_v3.py": 5530,
+    "tests/test_glazing_anatomy_inventory_shadow_core.py": 2830,
+    "tests/test_perf_geometry_engine_optimisations.py": 2670,
+    "tests/test_plan_callout_glazing_strip_shadow_cases.py": 2400,
 }
 
 
@@ -130,9 +143,29 @@ def verify_receipts(rows: list[dict], count: int) -> int:
 
 _RECORD: dict | None = None
 _COMPLETED: list[str] = []
+_FILE_TIMINGS_MS: dict[str, float] = defaultdict(float)
+
+
+def collect_file_timing(timings, nodeid, duration):
+    """Aggregate public test file durations, never test parameters or output."""
+    path = nodeid.split("::", 1)[0]
+    if (path.startswith("tests/") and path.endswith(".py")
+            and not any(part in ("", ".", "..") for part in path.split("/"))
+            and math.isfinite(duration) and duration >= 0):
+        timings[path] += duration * 1000
+
+
+def pytest_terminal_summary(terminalreporter):
+    if (os.environ.get("PLANREADER_CI_FILE_TIMINGS") == "1"
+            and os.environ.get("PLANREADER_PRIVATE_ORIGINAL_POLICY") == "skip_missing_in_public_ci"):
+        terminalreporter.write_line("CI_FILE_TIMINGS_MS " + json.dumps(
+            {path: round(value) for path, value in _FILE_TIMINGS_MS.items()},
+            sort_keys=True, separators=(",", ":")))
 
 
 def pytest_runtest_logreport(report):
+    if os.environ.get("PLANREADER_CI_FILE_TIMINGS") == "1":
+        collect_file_timing(_FILE_TIMINGS_MS, report.nodeid, report.duration)
     # Teardown runs even for setup skips/xfails; count every item exactly once.
     if report.when == "teardown":
         _COMPLETED.append(report.nodeid)

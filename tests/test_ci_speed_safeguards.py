@@ -58,3 +58,40 @@ def test_recent_timing_floors_do_not_change_collection():
     parts = partition(ids, 4)
     assert sorted(x for part in parts for x in part) == sorted(ids)
     assert parts == partition(ids[::-1], 4)
+
+
+def test_duplicate_full_pilot_is_manual_only():
+    pilot = yaml.safe_load((WORKFLOWS / "ci-shard-pilot.yml").read_text(encoding="utf-8"))
+    triggers = pilot.get("on", pilot.get(True))
+    assert set(triggers) == {"workflow_dispatch"}
+    assert set(pilot["jobs"]) == {"shard", "verify"}
+
+
+def test_parallel_application_checks_gate_required_receipts_on_both_versions():
+    ci = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    shard, final = ci["jobs"]["shard"], ci["jobs"]["test"]
+    step = next(s for s in shard["steps"] if s.get("name") == "Parallel application route and smoke checks")
+    assert step["if"] == "matrix.index == 3"
+    assert "tests/test_canonical_trace_route_guard.py tests/test_verified_private_sources.py" in step["run"]
+    assert "python tests/ci_smoke.py" in step["run"]
+    assert shard["strategy"]["matrix"]["python-version"] == ["3.13", "3.14"]
+    assert final["needs"] == "shard"
+    assert "always()" in final["if"]
+    steps = {s.get("name"): s for s in final["steps"] if s.get("name")}
+    assert steps["Require every automatic shard to succeed"]["run"] == 'test "$SHARD_RESULT" = success'
+    assert steps["Install dependencies"]["if"] == "github.event_name == 'workflow_dispatch'"
+    assert steps["Install receipt and lint tools only"]["if"] == "github.event_name != 'workflow_dispatch'"
+    assert steps["Smoke test (envelope, quotes, copy, reconcile, publish)"]["if"] == "github.event_name == 'workflow_dispatch'"
+    assert "Verify every collected test executed exactly once across four shards" in steps
+
+
+def test_timing_telemetry_aggregates_only_public_test_file_names():
+    from collections import defaultdict
+    from scripts.ci_pytest_shard import collect_file_timing
+    durations = defaultdict(float)
+    collect_file_timing(durations, "tests/test_example.py::test_case[private-param]", 0.125)
+    collect_file_timing(durations, "tests/test_example.py::test_other", 0.250)
+    collect_file_timing(durations, "tests/../private.py::test_case", 8.0)
+    collect_file_timing(durations, "C:/private.py::test_case", 8.0)
+    collect_file_timing(durations, "tests/test_example.py::test_bad", float("nan"))
+    assert dict(durations) == {"tests/test_example.py": 375.0}

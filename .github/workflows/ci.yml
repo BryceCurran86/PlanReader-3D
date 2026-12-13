@@ -122,11 +122,21 @@ jobs:
           PYTHONPATH: .
         run: |
           python -m pytest -q tests/test_ci_coordinated_entrypoint.py tests/test_ci_v2_truth_workflow.py tests/test_gpt3_private_original_type_change_ci_guard.py tests/test_gpt3_v2_truth_nul_quoted_paths_separation.py tests/test_gpt3_v2_truth_rename_diff_separation.py tests/test_ci_compare_worker_runs.py
+      # Run application-dependent checks on an already provisioned runner,
+      # in parallel with other shards; their failure blocks the required verdict.
+      - name: Parallel application route and smoke checks
+        if: matrix.index == 3
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -m pytest -q tests/test_canonical_trace_route_guard.py tests/test_verified_private_sources.py
+          python tests/ci_smoke.py
       - name: Execute one isolated complete-collection shard
         env:
           PYTHONPATH: .
           PYTHONDONTWRITEBYTECODE: '1'
           PLANREADER_PRIVATE_ORIGINAL_POLICY: skip_missing_in_public_ci
+          PLANREADER_CI_FILE_TIMINGS: '1'
           PLANREADER_CI_SHARDS: '4'
           PLANREADER_CI_SHARD_INDEX: ${{ matrix.index }}
           PLANREADER_CI_SHARD_RECEIPT: ${{ runner.temp }}/receipt.json
@@ -204,11 +214,16 @@ jobs:
             requirements-ci-v1228.txt
 
       - name: Install dependencies
+        if: github.event_name == 'workflow_dispatch'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-ci-v1228.txt ruff
+      - name: Install receipt and lint tools only
+        if: github.event_name != 'workflow_dispatch'
+        run: python -m pip install -r requirements-ci-v1228.txt ruff
 
       - name: Fast-fail on wrong tracing route and missing-source behaviour
+        if: github.event_name == 'workflow_dispatch'
         run: python -m pytest -q tests/test_canonical_trace_route_guard.py tests/test_verified_private_sources.py
 
       - name: Enforce Full Plan V2 truth / production separation (pull request)
@@ -293,6 +308,7 @@ jobs:
         run: PYTHONPATH=. pytest -q -rs tests/
 
       - name: Smoke test (envelope, quotes, copy, reconcile, publish)
+        if: github.event_name == 'workflow_dispatch'
         run: python tests/ci_smoke.py
 
 
