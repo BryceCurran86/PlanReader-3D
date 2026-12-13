@@ -93,6 +93,18 @@ def recover_missing_measurements_for_commercial(
             "commercial_publishable": False,
         }
         if status.lower() in {"resolved", "status_resolved"} and box is not None:
+            # Preserve original closed leaf source witnesses even where an
+            # existing opening already owns the commercial opening area.
+            line=getattr(item,"closed_leaf_line_pdf_pts",())
+            proof=getattr(item,"closed_leaf_source_evidence",None)
+            if line and isinstance(proof,Mapping):
+                from pb_migration_contracts import stable_contract_id
+                leaf_proof={"source_sha256":source_sha256,"page_index":page_index,
+                            "opening_label":label,"source_swing":dict(proof)}
+                row["closed_leaf_line_pdf_pts"]=tuple(line)
+                row["closed_leaf_source_evidence"]=leaf_proof
+                row["closed_leaf_source_evidence_id"]=stable_contract_id(
+                    "source_drawn_closed_leaf",leaf_proof,digest_chars=32)
             if any(_overlaps(box, other) for other in existing):
                 unresolved_openings.append(
                     {**row, "status": "KEPT", "reason": "issued_opening_already_covers_drawn_symbol"}
