@@ -1273,6 +1273,11 @@ def layered_ring_room_face_scope(
             )
             for ring_record_id in group.ring_record_ids:
                 partition_of[ring_record_id] = (group.ring_record_ids, corroborated_group)
+    # The legacy SourceRoomFaceRecord schema is a simple exterior ring.
+    # Interior wall islands cannot be discarded or billed as clear floor.
+    # A partition group with any such member cannot be partially promoted.
+    excluded_rings = {r.record_id for r in ring_result.rings
+                      if r.hole_count != 0 or r.interior_hole_rings_pdf_pts}
     for ring in ring_result.rings:
         polygon = _canonical_polygon(ring.polygon_pdf_pts)
         if not polygon:
@@ -1300,7 +1305,9 @@ def layered_ring_room_face_scope(
                     ring.bbox_pdf_pts, corroborating_dimensions, face_polygon=polygon,
                 ) == 1
             )
-        if ring.status is EvidenceResolutionStatus.CANDIDATE and corroborated:
+        if (ring.status is EvidenceResolutionStatus.CANDIDATE and corroborated
+                and ring.record_id not in excluded_rings
+                and (group_of is None or excluded_rings.isdisjoint(group_of[0]))):
             record_payload = {
                 **payload, "owners": owner_ids, "ring_record_id": ring.record_id,
                 "closure_ids": list(ring.bounding_closure_ids),
@@ -1353,6 +1360,7 @@ def layered_ring_scope_overrides(
     wall_mounted_symbol_exclusion: bool = False,
     door_jamb_returns: bool = False,
     aperture_complete_closures: bool = False,
+    wall_outline_continuity: bool = False,
 ) -> Mapping[tuple[str, str, str, str, str, str], SourceRoomFaceScopeOverride]:
     """Issued ring scopes keyed like the room-face authority, read from the SHA-pinned native bytes.
 
@@ -1362,6 +1370,10 @@ def layered_ring_scope_overrides(
     ``partition_witness`` (default False; requires ``sliding_leaf_frame_closure`` and ``require_figured_box``)
     additionally judges sliding-leaf partition groups by their union envelope (see the converter).
     """
+    if type(wall_outline_continuity) is not bool:
+        raise ValueError("wall_outline_continuity must be an explicit boolean")
+    if wall_outline_continuity and not (dark_painted_wall_source and require_figured_box and finished_face_gate):
+        raise ValueError("wall_outline_continuity requires dark wall, figured-box and finished-face gates")
     if type(aperture_complete_closures) is not bool:
         raise ValueError("aperture_complete_closures must be an explicit boolean")
     if aperture_complete_closures and not (require_figured_box is True and finished_face_gate is True):
@@ -1409,6 +1421,9 @@ def layered_ring_scope_overrides(
             **({"wall_mounted_symbol_exclusion": True} if wall_mounted_symbol_exclusion else {}),
             **({"door_jamb_returns": True} if door_jamb_returns else {}),
             **({"aperture_complete_closures": True} if aperture_complete_closures else {}),
+            **({"wall_outline_continuity": True} if wall_outline_continuity else {}),
+            **({"read_source_opening_text": True} if wall_outline_continuity else {}),
+            **({"jamb_caps_must_be_wall_ends": True} if wall_outline_continuity else {}),
         )
         decision_scope_id = _PAGE_DECISION_SCOPE.format(page_id=page)
         dimensions = None

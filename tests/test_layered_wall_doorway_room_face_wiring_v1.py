@@ -1026,3 +1026,46 @@ def test_registered_companion_recovers_owned_room_area_from_original_pdf(tmp_pat
     bad["companion_registrations"][0]["linework"]["corroborated"]=False
     assert recover(bad).records==()
     assert _retain_reference_room_areas(result, SimpleNamespace(records=(record,))).records==()
+
+
+def test_ring_with_interior_exclusion_cannot_become_simple_room_face():
+    from dataclasses import replace
+    data = layered_room_pdf(vertical_pairs="full_only")
+    sha = hashlib.sha256(data).hexdigest()
+    result = build_from_pdf_bytes(data, source_sha256=sha, page_index=0)
+    candidate = next(r for r in result.rings if r.status is EvidenceResolutionStatus.CANDIDATE)
+    kwargs = dict(document_id="d", revision_id="r", source_sha256=sha, snapshot_id="s",
+                  page_id="1", decision_scope_id="wall-source:page-1")
+    assert layered_ring_room_face_scope(replace(result, rings=(candidate,)), **kwargs).records
+    hole = ((130., 100.), (140., 100.), (140., 110.), (130., 110.))
+    for changed in (replace(candidate, hole_count=1, interior_hole_rings_pdf_pts=(hole,)),
+                    replace(candidate, hole_count=1),
+                    replace(candidate, interior_hole_rings_pdf_pts=(hole,))):
+        scope = layered_ring_room_face_scope(replace(result, rings=(changed,)), **kwargs)
+        assert scope is None or not scope.records
+
+
+def test_outline_recovery_requires_existing_metric_and_finished_face_gates():
+    with pytest.raises(ValueError, match="figured-box and finished-face gates"):
+        layered_ring_scope_overrides(object(), revision_id="r", page_ids=("1",),
+                                     wall_outline_continuity=True)
+    with pytest.raises(ValueError, match="explicit boolean"):
+        layered_ring_scope_overrides(object(), revision_id="r", page_ids=("1",),
+                                     wall_outline_continuity=1)
+
+
+def test_outline_pdf_wrapper_preserves_explicit_source_option(monkeypatch):
+    import pb_layered_wall_doorway_room_ring_shadow as module
+    data = layered_room_pdf()
+    sha = hashlib.sha256(data).hexdigest()
+    calls = []
+    sentinel = object()
+    def capture(drawings, **kwargs):
+        calls.append(kwargs)
+        return sentinel
+    monkeypatch.setattr(module, "build_layered_wall_doorway_room_rings", capture)
+    assert module.build_from_pdf_bytes(data, source_sha256=sha, page_index=0) is sentinel
+    assert "wall_outline_continuity" not in calls[-1]
+    assert module.build_from_pdf_bytes(data, source_sha256=sha, page_index=0,
+        dark_painted_wall_source=True, wall_outline_continuity=True) is sentinel
+    assert calls[-1]["wall_outline_continuity"] is True

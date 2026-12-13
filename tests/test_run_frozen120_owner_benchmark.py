@@ -361,7 +361,8 @@ def test_parallel_pool_does_not_wait_for_slow_batch_partner(tmp_path, monkeypatc
     third_started = Event()
     first, _, third, _ = handoff.PROJECTS
 
-    def produce(project, source_dir, role_dir, timeout_min):
+    def produce(project, source_dir, role_dir, timeout_min, *, layered_building_ceiling_totals):
+        assert layered_building_ceiling_totals is False  # explicit legacy API mode
         if project == first:
             assert third_started.wait(5), "idle worker did not advance the queue"
         elif project == third:

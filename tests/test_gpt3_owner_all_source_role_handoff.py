@@ -466,7 +466,8 @@ def test_source_text_controls_reach_each_generic_role_without_granting_seals(tmp
     project, root, _docs = _fake_sources(tmp_path, monkeypatch)
     called = []
     monkeypatch.setattr(module, "run_logged", _no_quantity_runner(called))
-    requested = {"source_native_finish_text_shadow": native, "source_glyph_ledger_text_trust": glyph}
+    requested = {"source_native_finish_text_shadow": native, "source_glyph_ledger_text_trust": glyph,
+                 "layered_building_ceiling_totals": True}
     out = tmp_path / "controlled-output"
     result = module.produce_all_source_roles(
         project_id=project, source_dir=root, output_dir=out, **requested,
@@ -500,7 +501,7 @@ def test_legacy_source_text_controls_do_not_change_commands_or_report(tmp_path, 
     project, root, _docs = _fake_sources(tmp_path, monkeypatch)
     called = []
     monkeypatch.setattr(module, "run_logged", _no_quantity_runner(called))
-    result = module.produce_all_source_roles(project_id=project, source_dir=root, output_dir=tmp_path / "legacy")
+    result = module.produce_all_source_roles(project_id=project, source_dir=root, output_dir=tmp_path / "legacy",layered_building_ceiling_totals=False)
     assert "requested_source_controls" not in result
     assert all("source_controls" not in row for row in result["roles"])
     assert all("--source-native-finish-text-shadow" not in cmd and "--source-glyph-ledger-text-trust" not in cmd for cmd in called)
@@ -519,6 +520,7 @@ def test_source_owned_issuer_gets_no_unsupported_generic_parser_flags(tmp_path, 
         assert not any(arg in command for arg in ("--source-native-finish-text-shadow", "--source-glyph-ledger-text-trust"))
         assert row["source_controls"] == {"status": "NOT_APPLICABLE_SOURCE_OWNED_ISSUER", "forwarded": {
             "source_native_finish_text_shadow": False, "source_glyph_ledger_text_trust": False,
+            "layered_building_ceiling_totals": False,
         }}
     assert result["source_role_coverage_verified"] is False
 

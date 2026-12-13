@@ -16,6 +16,7 @@ from pb_live_section_ceiling_connection import seal_live_ceiling_sections
 from pb_quantity_takeoff_adapter import quantities_to_takeoff_output_rows
 from pb_source_closed_run_export import SourceClosedRunConflictError, combine_source_closed_runs
 from pb_customer_output_verification import verify_sealed_customer_output
+from pb_commercial_section_quantity import finish_metadata_marks
 
 
 def project_live_section_customer_output(*,claim,workspace_id,project_id,source=None,
@@ -107,11 +108,11 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
                 batch_surfaces.add(surface_id)
                 scope=(q.family,meta["source_sha256"],meta["revision_id"],meta["page_id"],meta["viewport_id"])
                 shape=Polygon(meta["section_polygon_pdf_pts"])
-                mark=(q.family,meta["finish_occurrence_record_id"])
-                if mark in occurrences or mark in marks or any(
+                row_marks = {(q.family, *mark) for mark in finish_metadata_marks(meta)}
+                if row_marks & occurrences or row_marks & marks or any(
                         scope==s and shape.intersection(p).area>0 for s,p in (*occupied,*pending)):
                     raise SourceClosedRunConflictError("competing section material ownership")
-                marks.add(mark)
+                marks.update(row_marks)
                 pending.append((scope,shape))
                 is_floor=q.family=="floor_finish_area"
                 meta.update(section="Internal",
@@ -164,8 +165,7 @@ def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
                 continue
             old_meta=old.get("commercial_projection_provenance",{}).get("quantity",{}).get("metadata",{})
             if (meta.get("parent_surface_id") in old.get("canonical_entity_ids",())
-                    or any(meta.get(k) and meta.get(k)==old_meta.get(k) for k in
-                           ("finish_occurrence_record_id","finish_occurrence_evidence_id"))):
+                    or finish_metadata_marks(meta) & finish_metadata_marks(old_meta)):
                 conflict=True; break
             if str(old.get("source_page")) != str(row.get("source_page")):
                 # Cross-view whole-ceiling rows may own the same physical room.

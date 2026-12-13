@@ -585,6 +585,7 @@ def source_native_trace_preview(
         raster_boundary_evidence = {}
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
+        cur_b01_review_census = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -641,9 +642,34 @@ def source_native_trace_preview(
         wall_drawings, drafting_paths_blanked = blank_anonymous_drafting_paths(
             drawings, wall_drawings, drafting_groups,
         )
-        from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
+        from pb_source_grouped_trace_filter import (
+            blank_grouped_nonstructural_paths,
+            grouped_nonstructural_review_census,
+        )
+        # CUR-B01: blank only source-authenticated nonstructural paths.
+        # Uncorroborated hatch/color hints stay out of the live wall mask.
+        # GPT owns physical room closure — this step never invents rings.
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
-            drawings, strict_wall_drawings, wall_drawings, frame_words)
+            drawings, strict_wall_drawings, wall_drawings, frame_words,
+        )
+        try:
+            cur_b01_review_census = grouped_nonstructural_review_census(
+                drawings,
+                fixture_path_ids=fixture_paths_blanked,
+                page_index=page_index,
+                source_sha256=sha,
+            )
+        except Exception:
+            cur_b01_review_census = {
+                "lane": "cursor_cur_b01_nonstructural_review_census",
+                "status": "ABSTAINED",
+                "reason": "nonstructural_review_census_unavailable",
+                "applies_to_live_wall_mask": False,
+                "review_hints_apply_to_live_wall_mask": False,
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
         # Exact diagonal-box wall-mounted symbols are source annotation ink,
         # not a second wall face.  The existing generic recognizer requires a
         # complete, uncontested motif backed by one wall face and preserves
@@ -1187,6 +1213,45 @@ def source_native_trace_preview(
         zoom = min(1.2, 1800 / max(float(rect.width), float(rect.height)))
         png = canvas.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
         preview.close()
+        # Cursor MB05/MB06/MB07: exclusion classification + net-area candidate +
+        # open-plan section grouping. Additive summary only — never FIRM.
+        mb05_mb07_evidence = None
+        try:
+            from pb_cursor_mb_exclusion_net_openplan_shadow import (
+                cursor_mb05_mb06_mb07_packet,
+            )
+
+            # Section labels must be typed open-plan evidence, not every page
+            # word. Preview leaves this empty unless a caller/sidecar supplies
+            # marked section rows; MB07 then ABSTAINS honestly without a parent.
+            section_label_rows: list[dict] = []
+            wall_seg_boxes = []
+            for strip in getattr(recorder, "strips", ()) or ():
+                box = getattr(strip, "bbox_pdf_pts", None) or getattr(strip, "bbox", None)
+                if box is not None and len(box) >= 4:
+                    wall_seg_boxes.append(tuple(float(v) for v in box[:4]))
+            mb05_mb07_evidence = cursor_mb05_mb06_mb07_packet(
+                rings=result.rings,
+                fixture_restore_evidence=(
+                    fixture_restore_evidence
+                    if isinstance(fixture_restore_evidence, dict)
+                    else None
+                ),
+                section_labels=section_label_rows,
+                wall_segment_bboxes=wall_seg_boxes,
+                page_index=page_index,
+                source_sha256=sha,
+            )
+        except Exception:
+            mb05_mb07_evidence = {
+                "lane": "cursor_mb05_mb06_mb07",
+                "status": "ABSTAINED",
+                "reason": "mb05_mb06_mb07_evidence_unavailable",
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "mutates_canonical_walls_openings_rooms": False,
+            }
         summary = {
             "source_sha256": sha,
             "page_index": page_index,
@@ -1437,10 +1502,17 @@ def source_native_trace_preview(
             "exterior_physical_wall_authenticated": False,
             "quantity_authorized": False,
             "commercial_publishable": False,
-            # Cursor FX01/FX02: before chord/review additives so those keys stay last.
+            # Cursor FX01/FX02 + MB05/MB06/MB07: before chord/review additives
+            # so those keys stay last.
             **({
                 "cursor_fixture_restore_evidence": fixture_restore_evidence,
             } if fixture_restore_evidence is not None else {}),
+            **({
+                "cursor_mb05_mb06_mb07_evidence": mb05_mb07_evidence,
+            } if mb05_mb07_evidence is not None else {}),
+            **({
+                "cursor_cur_b01_nonstructural_review_census": cur_b01_review_census,
+            } if cur_b01_review_census is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",

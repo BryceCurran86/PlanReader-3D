@@ -109,3 +109,69 @@ def test_projection_clears_session_on_unexpected_export_failure(monkeypatch):
                                                     project_id="p", source=Source())
     assert len(sessions) == 1
     assert sessions[0]._source is sessions[0]._producer is None
+
+
+def test_rcp_material_producer_cache_is_page_and_mode_scoped(monkeypatch):
+    class ScopedSource(Source):
+        def published_snapshot_for_revision(self, rev):
+            return NS(snapshot=NS(snapshot_id="snapshot:"+rev),
+                      coverage=NS(decoded_pages=("1", "2")))
+
+    class Producer:
+        @classmethod
+        def from_source_visibility_producer(cls, source):
+            return cls()
+
+        @classmethod
+        def for_source_connected_original_rcp_plan_shadow(cls, source, *, page_ids):
+            result = cls()
+            result.page_ids = page_ids
+            return result
+
+        @classmethod
+        def for_physical_plan_view_shadow(cls, source, *, page_ids):
+            result = cls()
+            result.floor_pages = page_ids
+            return result
+
+        def publish(self, revision):
+            pass
+
+    monkeypatch.setattr(module, "SourceMaterialSemanticProducer", Producer)
+    source = ScopedSource()
+    with module.SectionMaterialSession() as session:
+        ordinary = session.producer_for(source, "r", "snapshot:r")
+        first = session.producer_for(source, "r", "snapshot:r", rcp_page_id="1")
+        assert first is not ordinary and first.page_ids == ("1",)
+        assert session.producer_for(source, "r", "snapshot:r", rcp_page_id="1") is first
+        second = session.producer_for(source, "r", "snapshot:r", rcp_page_id="2")
+        assert second is not first and second.page_ids == ("2",)
+        assert session.producer_for(source, "r", "snapshot:r") is not second
+        floor = session.producer_for(source, "r", "snapshot:r", floor_page_id="2")
+        assert floor.floor_pages == ("2",) and floor is not second
+        assert session.producer_for(source, "r", "snapshot:r", floor_page_id="2") is floor
+        with pytest.raises(ValueError, match="one original section plane"):
+            session.producer_for(source, "r", "snapshot:r", floor_page_id="2", rcp_page_id="2")
+        with pytest.raises(ValueError, match="floor section page scope mismatch"):
+            session.producer_for(source, "r", "snapshot:r", floor_page_id="3")
+        for invalid in ("0", "01", "3", 1):
+            with pytest.raises(ValueError, match="RCP section page scope mismatch"):
+                session.producer_for(source, "r", "snapshot:r", rcp_page_id=invalid)
+            assert session._producer is None
+
+
+def test_parent_wall_recovery_reuses_original_claim_identity_and_clears_on_exit():
+    calls = []
+    a, b = object(), object()
+    def recover(claim):
+        calls.append(claim)
+        return object()
+    with module.SectionMaterialSession() as session:
+        first = session.prepare_parent_walls(a, recover)
+        assert session.prepare_parent_walls(a, recover) is first
+        assert session.prepare_parent_walls(first, recover) is first
+        second = session.prepare_parent_walls(b, recover)
+        assert second is not first
+        assert session.prepare_parent_walls(b, recover) is second
+        assert calls == [a, b]
+    assert session._prepared_input_claim is session._prepared_claim is None
