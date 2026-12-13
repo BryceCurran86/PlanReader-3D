@@ -694,7 +694,7 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
             places = [next(iter(votes))] if len(votes) == 1 else []
         if not places:
             continue
-        if kind is None and len(figures) == 1 and _door_swings_across(gaps[j][0], figures[0] / mm, thickness, swings):
+        if kind is None and _door_swings_across(gaps[j][0], figures[places[0]] / mm, thickness, swings):
             kind = "door"
         strip = box(*gaps[j][0]).buffer(2 * _JOIN_PT, join_style=2)
         touching = {role for role, shape in role_shapes.items() if shape.intersects(strip)}

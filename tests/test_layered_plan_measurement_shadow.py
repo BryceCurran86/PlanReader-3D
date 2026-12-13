@@ -283,3 +283,17 @@ def test_handoff_report_answers_every_unresolved_candidate_and_publishes_nothing
     assert report["unresolved_wall_candidates_without_geometry"] == ["gone"]
     assert summary["layered_plan_measurement"]["published"] is False
     assert report["document_joinery_head_mm"] is None
+
+@pytest.mark.parametrize("swing, expected", [(870, "door"), (600, None), (None, None)])
+def test_paired_opening_figures_require_own_swing(swing, expected):
+    doc = fitz.open(stream=plan(swing=swing), filetype="pdf")
+    page = doc[0]
+    word = next(w for w in page.get_text("words") if w[4] == "870")
+    rect = fitz.Rect(word[:4])
+    page.add_redact_annot(rect, fill=False)
+    page.apply_redactions(images=0, graphics=0)
+    page.insert_text((rect.x0 - 8, rect.y1 - 1), "2,100 x 870", fontsize=5)
+    m = measure_layered_plan(doc.tobytes(), 1)
+    opening = next(o for o in m.openings if o.width_mm == 870)
+    assert opening.kind == expected
+    assert opening.height_mm == 2100
