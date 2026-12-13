@@ -914,7 +914,7 @@ def source_native_trace_preview(
             source_pair_baseline_drawings=(
                 strict_wall_drawings if neutral_dark_added else None
             ),
-            wall_end_stroke_closures=False,
+            wall_end_stroke_closures=source_modality.route == "native_vector",
             wall_outline_continuity=source_modality.route == "native_vector",
             viewport_pdf_pts=panes,
             # copies: the applied notes written into the block below must not change the tracer's inputs between traces
@@ -932,7 +932,7 @@ def source_native_trace_preview(
         # entry point reconstructing the page with different tracer options.
         recorder = BarrierRecorder()
         result = build_layered_wall_doorway_room_rings(
-            wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False,
+            wall_drawings, source_native_cs_jamb_closure=source_modality.route == "native_vector", source_native_internal_swing_closure=source_modality.route == "native_vector",
             **tracer_kwargs,
             barrier_view=recorder,
         )
@@ -977,8 +977,8 @@ def source_native_trace_preview(
                                      source_painted_body_recovery=include_paint,
                                      source_paired_jamb_viewport=retry_viewport)
                 retried = build_layered_wall_doorway_room_rings(
-                    wall_drawings, source_native_cs_jamb_closure=False,
-                    source_native_internal_swing_closure=False,
+                    wall_drawings, source_native_cs_jamb_closure=source_modality.route == "native_vector",
+                    source_native_internal_swing_closure=source_modality.route == "native_vector",
                     **retry_options, barrier_view=retry_recorder)
                 accepted = accepts_paired_jamb_retry(
                     result, retried, recorder, retry_recorder,
@@ -1065,7 +1065,7 @@ def source_native_trace_preview(
                 if (plan.removed_strips or plan.removed_fills
                         or plan.removed_closures or plan.extra_rects):
                     assisted = build_layered_wall_doorway_room_rings(
-                        wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False,
+                        wall_drawings, source_native_cs_jamb_closure=source_modality.route == "native_vector", source_native_internal_swing_closure=source_modality.route == "native_vector",
                         **tracer_kwargs, barrier_view=plan,
                     )
                 review_block = build_review_block(
