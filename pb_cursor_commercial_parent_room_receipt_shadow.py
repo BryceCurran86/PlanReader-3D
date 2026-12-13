@@ -36,6 +36,19 @@ def build_commercial_parent_room_receipt_shadow(
         if isinstance(row, Mapping)
         and str(row.get("classification") or "") == "removable_fixture"
     ]
+    structural = [
+        row for row in exclusions
+        if isinstance(row, Mapping)
+        and row.get("classification") == "structural_wall_cavity"
+        and isinstance(row.get("native_structural_review"), Mapping)
+        and row["native_structural_review"].get("status") == "NATIVE_WALL_FILL_REVIEW_CORROBORATED"
+        and row["native_structural_review"].get("commercial_publishable") is False
+        and row["native_structural_review"].get("source_sha256") == review.get("source_sha256")
+        and row["native_structural_review"].get("page_index") == review.get("page_index")
+        and row["native_structural_review"].get("family") == review.get("family") == "floor"
+        and bool(row["native_structural_review"].get("record_id"))
+        and row["native_structural_review"].get("polygon_pdf_pts") == row.get("polygon_pdf_pts")
+    ]
     ambiguous = [
         row for row in exclusions
         if isinstance(row, Mapping)
@@ -50,7 +63,7 @@ def build_commercial_parent_room_receipt_shadow(
         and review["page_index"] >= 0
         and review.get("family") in {"floor", "ceiling"}
         and "native_exclusion_classifications" in review
-        and len(owned) == len(exclusions)
+        and len(owned) + len(structural) == len(exclusions)
         and bool(review.get("source_ring_id"))
         and bool(review.get("physical_room_id"))
         and not ambiguous
@@ -74,6 +87,9 @@ def build_commercial_parent_room_receipt_shadow(
             "source_ring_id": review.get("source_ring_id"),
             "physical_room_id": review.get("physical_room_id"),
             "removable_fixture_exclusions": tuple(owned),
+            "reviewed_structural_exclusions": tuple(structural),
+            "reviewed_structural_hole_rings_pdf_pts": tuple(
+                row["polygon_pdf_pts"] for row in structural),
             "ambiguous_exclusions": tuple(ambiguous),
             "net_review": review.get("net_review"),
             "section_group_review": review.get("section_group_review"),
