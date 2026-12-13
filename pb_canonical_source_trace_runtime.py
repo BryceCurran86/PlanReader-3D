@@ -703,7 +703,7 @@ def trace_canonical_source_page(
     }
     if preview_callable is None:
         summary, png = canonical_preview.source_native_trace_preview(
-            path, page_index, **preview_kwargs,
+            path, page_index, include_preview_png=include_preview_png, **preview_kwargs,
         )
     else:
         summary, png = preview_callable(path, page_index, **preview_kwargs)

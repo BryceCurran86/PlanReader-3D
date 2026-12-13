@@ -324,3 +324,17 @@ def test_canonical_room_preserves_native_interior_wall_island(tmp_path):
     polygon = Polygon(canonical["polygon_pdf_pts"], canonical["interior_hole_rings_pdf_pts"])
     assert polygon.area == pytest.approx(canonical["area_pt2"])
     assert not canonical["measurement_authorized"] and not canonical["commercial_publishable"]
+
+
+def test_headless_trace_does_not_build_overlay_and_keeps_exact_summary(tmp_path, monkeypatch):
+    import pb_new_source_trace_preview as preview
+    path = _plan(tmp_path / "headless.pdf")
+    full = trace_canonical_source_page(path, 0, include_preview_png=True)
+    assert full.preview_png
+    def no_canvas(*args, **kwargs):
+        raise AssertionError("headless trace must not construct an overlay canvas")
+    monkeypatch.setattr(preview, "_new_native_frame_canvas", no_canvas)
+    headless = trace_canonical_source_page(path, 0, include_preview_png=False)
+    assert headless.preview_png is None
+    assert headless.model == full.model
+    assert headless.summary == full.summary

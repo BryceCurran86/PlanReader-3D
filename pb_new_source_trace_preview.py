@@ -466,7 +466,8 @@ def source_native_trace_preview(
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
     dimension_reference_stage: bool = True,
-) -> tuple[dict, bytes]:
+    include_preview_png: bool = True,
+) -> tuple[dict, bytes | None]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
     The function DOES NOT call legacy auto_detect_building_envelope or generate
@@ -521,6 +522,9 @@ def source_native_trace_preview(
         raise ValueError("new_trace_admit_wall_joint_paint_must_be_bool")
     if piece_cache is not None and not isinstance(piece_cache, LayeredPieceCache):
         raise ValueError("new_trace_piece_cache_must_be_a_layered_piece_cache")
+    if type(include_preview_png) is not bool:
+        raise ValueError("new_trace_include_preview_png_must_be_bool")
+    render_overlay = include_preview_png or progress_callback is not None
     source_bytes = pdf_path.read_bytes()
     sha = hashlib.sha256(source_bytes).hexdigest()
     with fitz.open(stream=source_bytes, filetype="pdf") as document:
@@ -1090,8 +1094,8 @@ def source_native_trace_preview(
             except Exception as exc:   # the stage is diagnostic; a failure must not change the trace
                 dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
                                              "diagnostic_only": True, "takeoff_eligible": False}
-        preview = fitz.open()
-        canvas = _new_native_frame_canvas(preview, document, page_index, frame)
+        preview = fitz.open() if render_overlay else None
+        canvas = _new_native_frame_canvas(preview, document, page_index, frame) if preview is not None else None
         clean_doc = fitz.open() if progress_callback is not None else None
         clean_canvas = None
         if clean_doc is not None:
@@ -1146,6 +1150,8 @@ def source_native_trace_preview(
                         continue
                     seen.add(key)
                     native_wall_counts[kind] = native_wall_counts.get(kind, 0) + 1
+                    if canvas is None:
+                        continue
                     try:
                         points = [fitz.Point(float(x), float(y)) for x, y in polygon.exterior.coords]
                         canvas.draw_polyline(points, color=color, width=1.7, stroke_opacity=0.78)
@@ -1175,153 +1181,155 @@ def source_native_trace_preview(
                     clean_canvas.draw_rect(rect_gap,color=(.85,.65,.02),width=1.4)
             _report("clean_wall_opening_evidence", .81, snapshot=clean_canvas if clean_canvas is not None and clean_canvas.get_contents() else None, wall_candidates=sum(native_wall_counts.values()))
             clean_doc.close()
-        # Raster branch shows actual source image line-candidate geometry,
-        # not any native-vector page furniture or old envelope contour.
-        # The render is a diagnostic: magenta may include dimension lines.
-        for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts[:1200]:
-            canvas.draw_line(
-                fitz.Point(x0,y0),fitz.Point(x1,y1),
-                color=(.88,.07,.55),width=.75,stroke_opacity=.68,
-            )
-        if raster_inside_face:
-            points = [fitz.Point(*point) for point in raster_inside_face]
-            canvas.draw_polyline(points + [points[0]], color=(.95,.40,.05), width=2.4, dashes="[5 2] 0")
-        # Show an outer boundary ONLY if the source actually traces a joined
-        # wall-band perimeter. A boxed drawing/landscape hull is never shown.
-        if outer_wall.polygon_pdf_pts:
-            outer_pts = [
-                fitz.Point(float(x), float(y))
-                for x, y in outer_wall.polygon_pdf_pts
-            ]
-            canvas.draw_polyline(
-                outer_pts + [outer_pts[0]],
-                color=(0.95, 0.07, 0.13),
-                width=2.8,
-            )
-        _report("drawing_outer_boundary", .83, snapshot=canvas,
-                wall_candidates=sum(native_wall_counts.values()))
-        # Blue spans are native window aperture CONTINUITY of the footprint,
-        # not solid walls or customer-measurable material.
-        for bridge in outer_wall.window_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.0, 0.43, 0.95), fill=(0.15, 0.7, 1.0),
-                fill_opacity=0.25, width=2.2,
-            )
-        # Orange denotes a hosted garage panel-lift aperture. Its 2D
-        # boundary continues across the door, but it is never wall material.
-        for bridge in outer_wall.garage_door_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.96, 0.48, 0.02), fill=(1., 0.64, 0.08),
-                fill_opacity=0.17, width=2.2,
-            )
-        # Magenta is a native hosted swing DOOR aperture between real
-        # exterior wall ends. Its arc and both jamb caps are source-owned.
-        # It is not a full-depth physical wall or a billable wall face.
-        for bridge in outer_wall.swing_door_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.74, 0.05, 0.56), fill=(0.95, 0.31, 0.72),
-                fill_opacity=0.20, width=2.2,
-            )
-        # Indigo denotes native ASD/SGD SLIDING doors: verified jamb
-        # caps + track path receipts, never billable wall/door quantities.
-        for bridge in outer_wall.sliding_door_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.30, 0.23, 0.87), fill=(0.48, 0.43, 0.99),
-                fill_opacity=0.19, width=2.2,
-            )
-        # Gold = actual original neutral-grey wall seam paint between
-        # source-owned black exterior host faces; this is NOT a blind snap
-        # or an authenticated/billable physical wall quantity.
-        for seam in outer_wall.neutral_wall_seams:
-            canvas.draw_rect(
-                fitz.Rect(*seam.bounds_pdf_pts),
-                color=(0.77, 0.50, 0.03), fill=(0.99, 0.79, 0.21),
-                fill_opacity=0.22, width=2.2,
-            )
-        # Purple identifies an original annotated PARTY wall candidate.
-        # This can separate two dwelling rooms INSIDE ONE building envelope;
-        # its inside-face loop MUST NOT become the outside footprint.
-        # Native wall ink + nearby PARTY WALL annotation + occupied zones
-        # on BOTH sides are required; still no authoritative building ring.
-        for divider in outer_wall.shared_dwelling_divider_candidates:
-            canvas.draw_rect(
-                fitz.Rect(*divider.wall_bounds_pdf_pts),
-                color=(0.55, 0.11, 0.77),
-                fill=(0.68, 0.34, 0.91),
-                fill_opacity=0.13,
-                width=2.8,
-            )
-        # The TRUE outside-facing walk can enclose multiple dwellings while
-        # the internally shared PARTY wall remains purple. Draw blue only
-        # after both source dwelling regions are demonstrably enclosed.
-        outside_walk = outer_wall.source_outside_face_walk
-        if outside_walk is not None and outside_walk.status == "CANDIDATE":
-            polyline = [
-                fitz.Point(float(x), float(y))
-                for x, y in outside_walk.clockwise_pdf_pts
-            ]
-            if len(polyline) >= 5:
+        png = None
+        if canvas is not None:
+            # Raster branch shows actual source image line-candidate geometry,
+            # not any native-vector page furniture or old envelope contour.
+            # The render is a diagnostic: magenta may include dimension lines.
+            for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts[:1200]:
+                canvas.draw_line(
+                    fitz.Point(x0,y0),fitz.Point(x1,y1),
+                    color=(.88,.07,.55),width=.75,stroke_opacity=.68,
+                )
+            if raster_inside_face:
+                points = [fitz.Point(*point) for point in raster_inside_face]
+                canvas.draw_polyline(points + [points[0]], color=(.95,.40,.05), width=2.4, dashes="[5 2] 0")
+            # Show an outer boundary ONLY if the source actually traces a joined
+            # wall-band perimeter. A boxed drawing/landscape hull is never shown.
+            if outer_wall.polygon_pdf_pts:
+                outer_pts = [
+                    fitz.Point(float(x), float(y))
+                    for x, y in outer_wall.polygon_pdf_pts
+                ]
                 canvas.draw_polyline(
-                    polyline, color=(0.02, 0.42, 0.97), width=3.0,
+                    outer_pts + [outer_pts[0]],
+                    color=(0.95, 0.07, 0.13),
+                    width=2.8,
                 )
-        # Do NOT turn unresolved components into a blue/firm footprint.
-        # Amber dashed tracing is the exact-source unsealed review receipt.
-        if not _draw_unsealed_source_ring_preview(canvas, outside_walk):
-            _draw_unsealed_preflight_ring(canvas, outer_wall)
-        # Proposed 0.5pt joins are SMALL CYAN dots/segments only; never
-        # applied to native geometry and never counted as physical walls.
-        for ax,ay,bx,by,distance in (
-            outer_wall.graph.second_stage_05pt_join_proposals[:128]
-        ):
-            canvas.draw_line(
-                fitz.Point(ax,ay),fitz.Point(bx,by),
-                color=(0.,.95,.95),width=1.8,
-            )
-        # Native source-backed FREE ENDPOINTS from the connected wall network
-        # are diagnostic only, not authenticated openings or outside walls.
-        # Do NOT render a bounding rectangle as the external wall footprint.
-        for x, y in outer_wall.graph.largest_component_open_endpoints_pdf_pts[:300]:
-            canvas.draw_circle(
-                fitz.Point(x,y), radius=2.4,
-                color=(.98,.12,.17), fill=(1.,.88,.07), width=0.8,
-            )
-        # Magenta: separate native wall components whose ORIGINAL endpoints
-        # are near each other; NEVER an inferred physical wall or doorway.
-        for hit in outer_wall.graph.endpoint_near_misses:
-            canvas.draw_circle(
-                fitz.Point(*hit.tip_pdf_pts), radius=4.0,
-                color=(0.70, 0.08, 0.72), width=1.5,
-            )
-        _report("drawing_openings_and_wall_ends", .91, snapshot=canvas,
-                wall_candidates=sum(native_wall_counts.values()))
-        for closure in result.closures:
-            lo, hi = closure.gap_interval
-            a, b = closure.band
-            box = fitz.Rect(lo, a, hi, b) if closure.horizontal else fitz.Rect(a, lo, b, hi)
-            if not box.is_empty:
-                canvas.draw_rect(box, color=(1.0, 0.45, 0.0), fill=(1.0, 0.58, 0.0),
-                                 fill_opacity=0.30, width=1.4)
-        for ring in result.rings:
-            if len(ring.polygon_pdf_pts) >= 3:
-                points = [fitz.Point(float(x), float(y)) for x, y in ring.polygon_pdf_pts]
-                canvas.draw_polyline(points + [points[0]], color=(0.01, 0.70, 0.15), width=3.0)
-        if outer_wall.viewport_pdf_pts:
-            for vp_box in outer_wall.viewport_pdf_pts:
+            _report("drawing_outer_boundary", .83, snapshot=canvas,
+                    wall_candidates=sum(native_wall_counts.values()))
+            # Blue spans are native window aperture CONTINUITY of the footprint,
+            # not solid walls or customer-measurable material.
+            for bridge in outer_wall.window_footprint_bridges:
                 canvas.draw_rect(
-                    fitz.Rect(*vp_box),
-                    color=(0.10, 0.75, 0.75),
-                    dashes="[5 3] 0",
-                    width=1.5,
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.0, 0.43, 0.95), fill=(0.15, 0.7, 1.0),
+                    fill_opacity=0.25, width=2.2,
                 )
-        _report("drawing_enclosed_room_candidates", .97, snapshot=canvas,
-                wall_candidates=sum(native_wall_counts.values()))
-        zoom = min(1.2, 1800 / max(float(rect.width), float(rect.height)))
-        png = canvas.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
-        preview.close()
+            # Orange denotes a hosted garage panel-lift aperture. Its 2D
+            # boundary continues across the door, but it is never wall material.
+            for bridge in outer_wall.garage_door_footprint_bridges:
+                canvas.draw_rect(
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.96, 0.48, 0.02), fill=(1., 0.64, 0.08),
+                    fill_opacity=0.17, width=2.2,
+                )
+            # Magenta is a native hosted swing DOOR aperture between real
+            # exterior wall ends. Its arc and both jamb caps are source-owned.
+            # It is not a full-depth physical wall or a billable wall face.
+            for bridge in outer_wall.swing_door_footprint_bridges:
+                canvas.draw_rect(
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.74, 0.05, 0.56), fill=(0.95, 0.31, 0.72),
+                    fill_opacity=0.20, width=2.2,
+                )
+            # Indigo denotes native ASD/SGD SLIDING doors: verified jamb
+            # caps + track path receipts, never billable wall/door quantities.
+            for bridge in outer_wall.sliding_door_footprint_bridges:
+                canvas.draw_rect(
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.30, 0.23, 0.87), fill=(0.48, 0.43, 0.99),
+                    fill_opacity=0.19, width=2.2,
+                )
+            # Gold = actual original neutral-grey wall seam paint between
+            # source-owned black exterior host faces; this is NOT a blind snap
+            # or an authenticated/billable physical wall quantity.
+            for seam in outer_wall.neutral_wall_seams:
+                canvas.draw_rect(
+                    fitz.Rect(*seam.bounds_pdf_pts),
+                    color=(0.77, 0.50, 0.03), fill=(0.99, 0.79, 0.21),
+                    fill_opacity=0.22, width=2.2,
+                )
+            # Purple identifies an original annotated PARTY wall candidate.
+            # This can separate two dwelling rooms INSIDE ONE building envelope;
+            # its inside-face loop MUST NOT become the outside footprint.
+            # Native wall ink + nearby PARTY WALL annotation + occupied zones
+            # on BOTH sides are required; still no authoritative building ring.
+            for divider in outer_wall.shared_dwelling_divider_candidates:
+                canvas.draw_rect(
+                    fitz.Rect(*divider.wall_bounds_pdf_pts),
+                    color=(0.55, 0.11, 0.77),
+                    fill=(0.68, 0.34, 0.91),
+                    fill_opacity=0.13,
+                    width=2.8,
+                )
+            # The TRUE outside-facing walk can enclose multiple dwellings while
+            # the internally shared PARTY wall remains purple. Draw blue only
+            # after both source dwelling regions are demonstrably enclosed.
+            outside_walk = outer_wall.source_outside_face_walk
+            if outside_walk is not None and outside_walk.status == "CANDIDATE":
+                polyline = [
+                    fitz.Point(float(x), float(y))
+                    for x, y in outside_walk.clockwise_pdf_pts
+                ]
+                if len(polyline) >= 5:
+                    canvas.draw_polyline(
+                        polyline, color=(0.02, 0.42, 0.97), width=3.0,
+                    )
+            # Do NOT turn unresolved components into a blue/firm footprint.
+            # Amber dashed tracing is the exact-source unsealed review receipt.
+            if not _draw_unsealed_source_ring_preview(canvas, outside_walk):
+                _draw_unsealed_preflight_ring(canvas, outer_wall)
+            # Proposed 0.5pt joins are SMALL CYAN dots/segments only; never
+            # applied to native geometry and never counted as physical walls.
+            for ax,ay,bx,by,distance in (
+                outer_wall.graph.second_stage_05pt_join_proposals[:128]
+            ):
+                canvas.draw_line(
+                    fitz.Point(ax,ay),fitz.Point(bx,by),
+                    color=(0.,.95,.95),width=1.8,
+                )
+            # Native source-backed FREE ENDPOINTS from the connected wall network
+            # are diagnostic only, not authenticated openings or outside walls.
+            # Do NOT render a bounding rectangle as the external wall footprint.
+            for x, y in outer_wall.graph.largest_component_open_endpoints_pdf_pts[:300]:
+                canvas.draw_circle(
+                    fitz.Point(x,y), radius=2.4,
+                    color=(.98,.12,.17), fill=(1.,.88,.07), width=0.8,
+                )
+            # Magenta: separate native wall components whose ORIGINAL endpoints
+            # are near each other; NEVER an inferred physical wall or doorway.
+            for hit in outer_wall.graph.endpoint_near_misses:
+                canvas.draw_circle(
+                    fitz.Point(*hit.tip_pdf_pts), radius=4.0,
+                    color=(0.70, 0.08, 0.72), width=1.5,
+                )
+            _report("drawing_openings_and_wall_ends", .91, snapshot=canvas,
+                    wall_candidates=sum(native_wall_counts.values()))
+            for closure in result.closures:
+                lo, hi = closure.gap_interval
+                a, b = closure.band
+                box = fitz.Rect(lo, a, hi, b) if closure.horizontal else fitz.Rect(a, lo, b, hi)
+                if not box.is_empty:
+                    canvas.draw_rect(box, color=(1.0, 0.45, 0.0), fill=(1.0, 0.58, 0.0),
+                                     fill_opacity=0.30, width=1.4)
+            for ring in result.rings:
+                if len(ring.polygon_pdf_pts) >= 3:
+                    points = [fitz.Point(float(x), float(y)) for x, y in ring.polygon_pdf_pts]
+                    canvas.draw_polyline(points + [points[0]], color=(0.01, 0.70, 0.15), width=3.0)
+            if outer_wall.viewport_pdf_pts:
+                for vp_box in outer_wall.viewport_pdf_pts:
+                    canvas.draw_rect(
+                        fitz.Rect(*vp_box),
+                        color=(0.10, 0.75, 0.75),
+                        dashes="[5 3] 0",
+                        width=1.5,
+                    )
+            _report("drawing_enclosed_room_candidates", .97, snapshot=canvas,
+                    wall_candidates=sum(native_wall_counts.values()))
+            zoom = min(1.2, 1800 / max(float(rect.width), float(rect.height)))
+            png = canvas.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png") if include_preview_png else None
+            preview.close()
         # Cursor MB05/MB06/MB07: exclusion classification + net-area candidate +
         # open-plan section grouping. Additive summary only — never FIRM.
         mb05_mb07_evidence = None
