@@ -1222,6 +1222,47 @@ def _fills_its_bounding_rectangle(polygon: Sequence[Sequence[float]]) -> bool:
     return rectangle.difference(face.buffer(NOISE_PT, join_style=2)).area <= 1e-9
 
 
+def _review_interior_exclusions(ring, polygon):
+    """Carry original exclusion geometry through abstention, never promote it.
+
+    The native builder owns the candidate coordinates, not the structural
+    classification of the islands. A separately authenticated exclusion
+    owner is still required before any net floor or RCP area can be issued.
+    """
+    import math
+    from shapely.errors import GEOSException
+
+    count = ring.hole_count
+    review = {
+        "source_ring_record_id": ring.record_id,
+        "candidate_interior_hole_count": count if type(count) is int and count >= 0 else 0,
+    }
+    try:
+        holes = tuple(tuple(tuple(p) for p in h) for h in ring.interior_hole_rings_pdf_pts)
+        if (type(count) is not int or count <= 0 or len(holes) != count
+                or any(len(h) < 3 for h in holes)
+                or any(len(p) != 2 or any(type(v) not in (int, float)
+                                         or not math.isfinite(v) for v in p)
+                       for h in holes for p in h)):
+            return review
+        # Preserve the original vertices even when the polygon fails its
+        # geometry check. Never repair, dissolve or fill competing islands.
+        review["interior_hole_rings_pdf_pts"] = holes
+        shape = Polygon(polygon, holes=holes)
+        if shape.is_empty or not shape.is_valid or shape.area <= 0:
+            return review
+        area = ring.area_pt2
+        # The builder rounds exterior coordinates and its candidate area to
+        # four decimals. Bound only that representation error; no fitted scale.
+        tolerance = 0.0001 * (shape.length + 1.0)
+        if (type(area) in (int, float) and math.isfinite(area)
+                and math.isclose(shape.area, area, rel_tol=0.0, abs_tol=tolerance)):
+            review["candidate_net_area_page_pts2"] = float(shape.area)
+    except (GEOSException, TypeError, ValueError, OverflowError):
+        pass
+    return review
+
+
 def layered_ring_room_face_scope(
     ring_result: LayeredRoomRingResult,
     *,
@@ -1323,7 +1364,11 @@ def layered_ring_room_face_scope(
             if not _fills_its_bounding_rectangle(polygon):
                 not_rectangle_tokens.append(f"{RING_NOT_A_RECTANGLE_PREFIX}{record_id}")
         else:
-            abstained.append(SourceRoomFaceAbstention(reason=SOURCE_ROOM_FACE_BOUNDARY_UNRESOLVED, **common))
+            exclusion_review = (_review_interior_exclusions(ring, polygon)
+                                if ring.record_id in excluded_rings else {})
+            abstained.append(SourceRoomFaceAbstention(
+                reason=SOURCE_ROOM_FACE_BOUNDARY_UNRESOLVED,
+                **common, **exclusion_review))
     if not records:
         return None
     records.sort(key=lambda r: r.record_id)
