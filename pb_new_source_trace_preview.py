@@ -585,6 +585,7 @@ def source_native_trace_preview(
         raster_boundary_evidence = {}
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
+        cur_b01_review_census = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -641,9 +642,28 @@ def source_native_trace_preview(
         wall_drawings, drafting_paths_blanked = blank_anonymous_drafting_paths(
             drawings, wall_drawings, drafting_groups,
         )
-        from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
+        from pb_source_grouped_trace_filter import (
+            blank_grouped_nonstructural_paths,
+            grouped_nonstructural_review_census,
+        )
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
             drawings, strict_wall_drawings, wall_drawings, frame_words)
+        # CUR-B01: hatch/green/RCP hints stay review-only (owner safety repair).
+        # Never applied to the live wall mask here.
+        try:
+            cur_b01_review_census = grouped_nonstructural_review_census(
+                drawings, page_index=page_index, source_sha256=sha,
+            )
+        except Exception:
+            cur_b01_review_census = {
+                "lane": "cursor_cur_b01_nonstructural_review_census",
+                "status": "ABSTAINED",
+                "reason": "nonstructural_review_census_unavailable",
+                "applies_to_live_wall_mask": False,
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
         # Exact diagonal-box wall-mounted symbols are source annotation ink,
         # not a second wall face.  The existing generic recognizer requires a
         # complete, uncontested motif backed by one wall face and preserves
@@ -1484,6 +1504,9 @@ def source_native_trace_preview(
             **({
                 "cursor_mb05_mb06_mb07_evidence": mb05_mb07_evidence,
             } if mb05_mb07_evidence is not None else {}),
+            **({
+                "cursor_cur_b01_nonstructural_review_census": cur_b01_review_census,
+            } if cur_b01_review_census is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",

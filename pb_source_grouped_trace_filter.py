@@ -36,6 +36,21 @@ _STRUCTURAL_LAYER_TOKENS = frozenset({
     "structural", "bearing", "column", "columns", "pier", "core",
 })
 
+# Only these groups may blank the live wall mask. Color/hatch/RCP review
+# hints are deliberately excluded until independently source-owned.
+_LIVE_BLANK_GROUP_ALLOWLIST = frozenset({
+    "equipment_layer",
+    "dimension_ink",
+    "annotation_leader",
+    "sheet_rules",
+})
+_REVIEW_ONLY_GROUP_NAMES = frozenset({
+    "owner_excluded_green_ink",
+    "explicit_hatch_layer",
+    "repeated_hatch_motif",
+    "rcp_equipment_layer",
+})
+
 
 def _layer_tokens(layer: Any) -> set[str]:
     if not isinstance(layer, str):
@@ -245,14 +260,47 @@ def grouped_nonstructural_review_path_ids(drawings):
     }
 
 
+def grouped_nonstructural_review_census(
+    drawings: Sequence[Mapping[str, Any]],
+    *,
+    page_index: int | None = None,
+    source_sha256: str | None = None,
+) -> dict[str, Any]:
+    """CUR-B01 review census only — never blanks, never wall/commercial authority."""
+    hints = grouped_nonstructural_review_path_ids(drawings)
+    counts = {name: len(ids) for name, ids in hints.items()}
+    total = sum(counts.values())
+    return {
+        "lane": "cursor_cur_b01_nonstructural_review_census",
+        "status": "CANDIDATE" if total else "ABSTAINED",
+        "reason": (
+            "nonstructural_review_hints_only"
+            if total
+            else "no_nonstructural_review_hints"
+        ),
+        "counts": counts,
+        "path_index_universe_length": len(drawings),
+        "applies_to_live_wall_mask": False,
+        "wall_authority": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mutates_canonical_walls_openings_rooms": False,
+        "prediction_input": False,
+        "page_index": page_index,
+        "source_sha256": source_sha256,
+    }
+
+
 def apply_grouped_trace_filter(candidates, groups):
+    """Blank only allowlisted live groups. Review-only keys are ignored."""
     blank = {"layer": "", "fill": None, "color": None, "items": ()}
     out = list(candidates)
     counts = {}
     for name, ids in groups.items():
         counts[name] = 0
-        if name not in {"equipment_layer", "dimension_ink", "annotation_leader", "sheet_rules"}:
-            continue  # No new destructive rule without independent native authority.
+        if name not in _LIVE_BLANK_GROUP_ALLOWLIST:
+            # Fail closed: color/hatch/RCP (and any unknown key) never blank.
+            continue
         for i in sorted(ids):
             if not 0 <= i < len(out):
                 raise ValueError("source_native_path_identity_length_mismatch")
@@ -267,12 +315,19 @@ def apply_grouped_trace_filter(candidates, groups):
 
 
 def blank_grouped_nonstructural_paths(original, strict, expanded, words):
-    """Apply one original-source classification to both offset-preserving masks."""
+    """Apply one original-source classification to both offset-preserving masks.
+
+    Review-only hatch/green/RCP hints are never merged into the live blanking
+    groups, even if a caller attempts to inject them.
+    """
     if len(original) != len(strict) or len(original) != len(expanded):
         return tuple(strict), tuple(expanded), {}
     from pb_source_sheet_frame_roles_shadow import source_sheet_frame_nonwall_path_ids
-    groups = grouped_nonstructural_path_ids(original, words)
+    groups = dict(grouped_nonstructural_path_ids(original, words))
     groups["sheet_rules"] = source_sheet_frame_nonwall_path_ids(original, words)
+    # Defense in depth: strip any review-only keys before live blanking.
+    for name in _REVIEW_ONLY_GROUP_NAMES:
+        groups.pop(name, None)
     strict, _ = apply_grouped_trace_filter(strict, groups)
     expanded, counts = apply_grouped_trace_filter(expanded, groups)
     return strict, expanded, counts

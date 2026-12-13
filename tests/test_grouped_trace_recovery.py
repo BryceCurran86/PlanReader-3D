@@ -88,3 +88,37 @@ def test_cur_b01_ambiguous_structural_paths_retained(monkeypatch):
     assert hints["owner_excluded_green_ink"] == {0,1}
     assert not hints["repeated_hatch_motif"]
     assert not hints["rcp_equipment_layer"]
+
+
+def test_review_only_keys_cannot_blank_even_if_injected():
+    hatch = tuple(
+        _stroke(layer="", a=(10.0 + i, 10.0), b=(20.0 + i, 20.0), width=0.35)
+        for i in range(10)
+    )
+    wall = _stroke(layer="A-WALL", a=(0, 0), b=(200, 0), width=1.2)
+    original = hatch + (wall,)
+    hints = m.grouped_nonstructural_review_path_ids(original)
+    # Even if a caller merges review hints into apply_grouped_trace_filter,
+    # nothing is blanked.
+    out, counts = m.apply_grouped_trace_filter(original, hints)
+    assert out == original
+    assert all(v == 0 for v in counts.values())
+    assert m._REVIEW_ONLY_GROUP_NAMES <= set(hints)
+    assert not (m._REVIEW_ONLY_GROUP_NAMES & m._LIVE_BLANK_GROUP_ALLOWLIST)
+
+
+def test_review_census_never_authorizes_live_mask():
+    hatch = tuple(
+        _stroke(layer="", a=(10.0 + i, 10.0), b=(20.0 + i, 20.0), width=0.35)
+        for i in range(10)
+    )
+    census = m.grouped_nonstructural_review_census(
+        hatch, page_index=6, source_sha256="a" * 64,
+    )
+    assert census["applies_to_live_wall_mask"] is False
+    assert census["wall_authority"] is False
+    assert census["measurement_authorized"] is False
+    assert census["commercial_publishable"] is False
+    assert census["mutates_canonical_walls_openings_rooms"] is False
+    assert census["counts"]["repeated_hatch_motif"] == 10
+    assert census["status"] == "CANDIDATE"
