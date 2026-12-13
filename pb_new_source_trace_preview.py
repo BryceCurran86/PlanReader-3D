@@ -420,11 +420,19 @@ def _source_scope_progress_canvas(document, page_index, frame, rows, *, excluded
     # A single PDF content stream avoids quadratic wrap_contents scans.
     batch = canvas.new_shape()
     contents = []
+    # Shape construction re-reads the PDF page coordinate matrices. The
+    # canvas/frame never changes here; reuse its Shape with fresh per-path
+    # state, preserving separate paint operators and their original order.
+    shape = canvas.new_shape()
     for row in rows:
         items = row.get("items") or ()
         if not items:
             continue
-        shape = canvas.new_shape()
+        shape.draw_cont = ""
+        shape.text_cont = ""
+        shape.totalcont = ""
+        shape.last_point = None
+        shape.rect = None
         try:
             for item in items:
                 if item[0] == "l": shape.draw_line(*item[1:3])
