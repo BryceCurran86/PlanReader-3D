@@ -50,11 +50,25 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         if "floor_finish_area" in allowed and getattr(claim, "floor_finish_scope_recoveries", ()):
             from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
             floor_claim = plain_floor_recovery_scope_view(claim)
+        # Independently measured RCP parents may not yet have a canonical
+        # ceiling object, since the existing whole-room finish publisher
+        # requires a unique whole-room finish. Only source-owned grouped
+        # physical rooms enter this narrower recovery; existing ceiling
+        # owners, including abstentions, are never replaced.
+        independent_rcp_parents = ()
+        if "ceiling_lining" in allowed:
+            from pb_live_independent_rcp_section_parent import (
+                grouped_rcp_parent_candidates, seal_independent_rcp_sections,
+            )
+            independent_rcp_parents = tuple(
+                (r.canonical_room_id, seal_independent_rcp_sections, "rcp_room_id", r)
+                for r in grouped_rcp_parent_candidates(claim))
         candidates=(
             *((f.canonical_floor_id,seal_live_floor_sections,"floor_id",f) for f in floor_claim.canonical_floors
               if "floor_finish_area" in allowed),
             *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id",c) for c in claim.canonical_ceilings
               if "ceiling_lining" in allowed),
+            *independent_rcp_parents,
         )
         for entity_id,export,key,parent in candidates:
             selected_source=source
@@ -82,8 +96,8 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
                 quantities,traces,sealed,_=export(source=selected_source,
                     claim=floor_claim if key == "floor_id" else claim,
                     workspace_id=workspace_id,project_id=project_id,material_session=material_session,
-                    **({"feature_review_sink":feature_reviews} if key=="ceiling_id"
-                       else {"allowance_review_sink":allowance_reviews}),**{key:entity_id})
+                    **({"allowance_review_sink":allowance_reviews} if key=="floor_id"
+                       else {"feature_review_sink":feature_reviews}),**{key:entity_id})
             except (SourceClosedRunConflictError, ValueError) as exc:
                 diagnostics.append((entity_id,str(exc)))
                 continue
