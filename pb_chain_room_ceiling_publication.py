@@ -72,6 +72,22 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                     pattern = None if own else room_pattern_finish(page, words, room)
                     floor = (own, () if own or pattern else doorway_neighbour_finish_words(page, words, room), pattern)
                 found.append((i + 1, room, floor))
+    # Reuse the exact chain room resolution already performed above. The
+    # candidate census identifies recoverable objects; publication still
+    # requires the independent producer's existing geometry and seal.
+    from pb_cursor_missing_measurement_recovery_shadow import recover_missing_measurements_for_commercial
+    reviews = []
+    for page_no in sorted({n for n,_,_ in found}):
+        chain_rows = tuple({
+            "physical_room_id": stable_contract_id("chain_room", {
+                "source":digest,"page":page_no,
+                "box":[round(v,2) for v in room.rect_pdf_pts]},digest_chars=32),
+            "location":" / ".join(room.names) or room.tag,
+            "printed_width_mm":room.width_mm,"printed_depth_mm":room.depth_mm,
+            "plan_area_m2":float(room.area_m2),
+        } for n,room,_ in found if n==page_no and room.status==STATUS_RESOLVED)
+        reviews.append(recover_missing_measurements_for_commercial(
+            source_sha256=digest,page_index=page_no-1,chain_room_rows=chain_rows))
     for page_no, room, floor in found:
         raked = room.tag.startswith("[RAKED")
         if room.status != STATUS_RESOLVED:
@@ -134,7 +150,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
         authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
     if not quantities:
-        return LayeredPlanPublication("abstained", "no_chain_bounded_room", not_published=tuple(missing))
+        return LayeredPlanPublication("abstained", "no_chain_bounded_room", not_published=tuple(missing),
+                                      commercial_recovery_reviews=tuple(reviews))
     runs = tuple((run_name, seal_source_closed_run(tuple(q for q in quantities if q.family == family),
                                                    project_id=project_id, traces_by_quantity_id=traces))
                  for family, run_name in (("ceiling_lining", "ceiling_area"), ("floor_finish_area", "floor_finish_area"),
@@ -147,7 +164,7 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
     if set(checked.verified_quantity_ids) != {q.quantity_id for q in quantities} or len(rows) != len(quantities):
         raise RuntimeError("sealed quantities and customer rows do not match one to one")
     return LayeredPlanPublication("published", "chain_bounded_room_ceilings", tuple(quantities), sealed, rows,
-                                  tuple(missing), None, runs)
+                                  tuple(missing), None, runs, tuple(reviews))
 
 
 def _floor_choice(floor) -> tuple:

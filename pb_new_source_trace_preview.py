@@ -1260,18 +1260,12 @@ def source_native_trace_preview(
             from pb_cursor_com06_08_commercial_integration_shadow import (
                 build_com06_08_commercial_integration_packet,
             )
-            from pb_drawn_opening_symbol_shadow import find_drawn_openings
-
-            drawn = ()
-            try:
-                drawn = find_drawn_openings(page, words=source_words)
-            except Exception:
-                drawn = ()
+            # Actual chain/drawn opening publishers own COM08 recovery
+            # records. Never run a second raster/door extractor here.
             com06_08_evidence = build_com06_08_commercial_integration_packet(
                 source_sha256=sha,
                 page_index=page_index,
                 revision_id=f"preview:{sha[:12]}:p{page_index}",
-                drawn_openings=drawn,
             )
         except Exception:
             com06_08_evidence = {

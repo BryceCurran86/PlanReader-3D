@@ -35,6 +35,7 @@ def recover_missing_measurements_for_commercial(
     existing_room_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Package unresolved vs recoverable measurement candidates for Commercial."""
+    import math
     import re
 
     if not isinstance(source_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", source_sha256) is None:
@@ -55,7 +56,7 @@ def recover_missing_measurements_for_commercial(
             box = tuple(float(v) for v in value)
         except (TypeError, ValueError):
             return None
-        if len(box) != 4 or not (box[0] < box[2] and box[1] < box[3]):
+        if len(box) != 4 or not all(map(math.isfinite,box)) or not (box[0] < box[2] and box[1] < box[3]):
             return None
         return box
 
@@ -121,7 +122,7 @@ def recover_missing_measurements_for_commercial(
                 }
             )
             continue
-        rid = str(row.get("physical_room_id") or row.get("room_id") or row.get("location") or "")
+        rid = str(row.get("physical_room_id") or row.get("room_id") or "")
         packet = {
             "physical_room_id": rid,
             "location": row.get("location"),
@@ -133,7 +134,8 @@ def recover_missing_measurements_for_commercial(
         }
         if rid and rid in owned_rooms:
             unresolved_rooms.append({**packet, "status": "KEPT", "reason": "room_already_issued"})
-        elif rid and packet["printed_width_mm"] and packet["printed_depth_mm"]:
+        elif rid and all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in
+                         (packet["printed_width_mm"],packet["printed_depth_mm"],packet["plan_area_m2"])):
             recoverable_rooms.append(
                 {**packet, "status": "CANDIDATE", "reason": "chain_room_ready_for_commercial_review"}
             )
