@@ -461,6 +461,10 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert floor["quantity"]==pytest.approx(5.491)
     assert floor["quantity_status"]=="To review" and floor["row_role"]=="floor_area"
     assert ceilings[0]["quantity"]==pytest.approx(5.587) and ceilings[0]["row_role"]=="ceiling_area"
+    assert ceilings[0]["inclusion_status"]=="PROVISIONAL"
+    auto._validate_auto_rows((*app._live_room_area_takeoff_rows_by_workspace[1],
+                              *app._live_floor_finish_takeoff_rows_by_workspace[1],
+                              *app._live_ceiling_takeoff_rows_by_workspace[1]),1)
     assert not coverage["family_gaps"].get("floor_finish") and not coverage["family_gaps"].get("ceiling")
     # Native floor evidence takes precedence: no duplicate chain floor output.
     native_floor={"origin":"AI","quantity_status":"To review","row_role":"floor_area",

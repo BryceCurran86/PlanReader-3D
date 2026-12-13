@@ -1650,9 +1650,9 @@ def _try_physical_net_wall_rows(
                         status="To review",
                         source_page=str(item.get("source_page") or ""),
                         source_reference=f"{SOURCE_PREFIX} · {source_reference}",
-                        inclusion_status=str(
-                            item.get("inclusion_status") or "INCLUSION"
-                        ),
+                        # The sealed source row may use INCLUSION; the workspace
+                        # ceiling_area adapter is review-only by row contract.
+                        inclusion_status="PROVISIONAL",
                         confidence="Documented",
                         notes=str(item.get("notes") or ""),
                         row_role="ceiling_area",
