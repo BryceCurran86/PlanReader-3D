@@ -118,7 +118,7 @@ def _canonical_rooms_by_id(
 
 
 def publish_live_floor_area_quantities(
-    claim: LivePhysicalNetWallClaim,
+    claim: LivePhysicalNetWallClaim, *, diagnostics: list | None = None,
 ) -> tuple[QuantityEvidence, ...]:
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("claim must be LivePhysicalNetWallClaim")
@@ -129,10 +129,12 @@ def publish_live_floor_area_quantities(
 
     source_quantities: dict[str, QuantityEvidence] = {}
     conflicting_quantity_ids: set[str] = set()
+    source_failures: dict[str, str] = {}
     for quantity in claim.room_area_quantity_evidence:
         if not isinstance(quantity, QuantityEvidence):
             raise TypeError("room_area_quantity_evidence must contain QuantityEvidence")
         if not _valid_source_room_area_quantity(quantity):
+            source_failures[_clean(quantity.quantity_id)] = "source_room_area_not_firm_or_invalid"
             continue
         qid = _clean(quantity.quantity_id)
         if not qid:
@@ -144,6 +146,7 @@ def publish_live_floor_area_quantities(
         if isinstance(metadata, Mapping) and metadata.get("commercial_projection_allowed") is False:
             source_quantities.pop(qid, None)
             conflicting_quantity_ids.add(qid)
+            source_failures[qid] = "source_room_area_commercial_veto"
             continue
         if qid in conflicting_quantity_ids:
             continue
@@ -155,6 +158,7 @@ def publish_live_floor_area_quantities(
                 # later replay of either claim must not restore publication.
                 source_quantities.pop(qid, None)
                 conflicting_quantity_ids.add(qid)
+                source_failures[qid] = "conflicting_source_room_area_receipts"
             # Exact producer-owned replays are idempotent.
             continue
         source_quantities[qid] = quantity
@@ -213,11 +217,20 @@ def publish_live_floor_area_quantities(
     )
 
     out: list[QuantityEvidence] = []
+    floor_gates: dict[int, str] = {}
+
+    def reject(floors, reason):
+        if diagnostics is not None:
+            for item in floors:
+                floor_gates.setdefault(id(item), reason)
+
     for source_id, quantity in sorted(source_quantities.items()):
-        if mapped_source_owner_counts[quantity.input_entity_ids[0]] != 1:
-            continue
         floors = floors_by_quantity.get(source_id, ())
+        if mapped_source_owner_counts[quantity.input_entity_ids[0]] != 1:
+            reject(floors, "competing_source_room_area_owners")
+            continue
         if len(floors) != 1:
+            reject(floors, "nonunique_floor_for_room_area_receipt")
             continue
         floor = floors[0]
         # A numeric match cannot be transferred by coercing or trimming an
@@ -234,14 +247,18 @@ def publish_live_floor_area_quantities(
                 floor.metric_area_quantity_id,
             )
         ):
+            reject((floor,), "invalid_floor_owner_identity")
             continue
         if not _valid_original_source_sha(floor.source_sha256):
             # Never authorize a copied malformed SHA pair as a source-owning
             # physical floor, even when its nominal area and receipts agree.
+            reject((floor,), "invalid_original_source_digest")
             continue
         if getattr(floor, "geometry_complete", True) is not True or not floor.physical_floor_surface_identity_resolved:
+            reject((floor,), "incomplete_physical_floor_geometry")
             continue
         if not floor.physical_floor_surface_id or not floor.canonical_floor_id:
+            reject((floor,), "missing_floor_identity")
             continue
         if (
             canonical_ids[_clean(floor.canonical_floor_id)] != 1
@@ -251,8 +268,10 @@ def publish_live_floor_area_quantities(
             or canonical_room_ids[_clean(floor.room_entity_id)] != 1
             or source_face_ids[_clean(floor.source_room_face_record_id)] != 1
         ):
+            reject((floor,), "competing_canonical_physical_room_or_face_owner")
             continue
         if len(physical_floor_claim_ids.get(_clean(floor.physical_floor_surface_id), ())) != 1:
+            reject((floor,), "competing_physical_floor_area_receipts")
             continue
         # A source-derived canonical floor may carry PDF-point geometry but
         # cannot borrow an untyped metric from a replayed floor snapshot.
@@ -261,14 +280,17 @@ def publish_live_floor_area_quantities(
             or type(quantity.value) not in (int, float)
             or type(quantity.confidence) not in (int, float)
         ):
+            reject((floor,), "untyped_metric_area_or_confidence")
             continue
         try:
             qvalue = float(quantity.value)
             fvalue = float(floor.metric_area_m2)
             confidence = float(quantity.confidence)
         except (TypeError, ValueError, OverflowError):
+            reject((floor,), "invalid_metric_numeric_value")
             continue
         if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+            reject((floor,), "invalid_metric_confidence")
             continue
         if (
             not math.isfinite(qvalue)
@@ -276,8 +298,10 @@ def publish_live_floor_area_quantities(
             or not math.isfinite(fvalue)
             or abs(qvalue - fvalue) > 1e-9
         ):
+            reject((floor,), "metric_area_disagrees_with_room")
             continue
         if _clean(floor.metric_area_authority) != _clean(quantity.authority):
+            reject((floor,), "metric_authority_mismatch")
             continue
 
         metadata = quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
@@ -301,16 +325,20 @@ def publish_live_floor_area_quantities(
                    for value in floor.evidence_ids)
             or len(set(floor.evidence_ids)) != len(floor.evidence_ids)
         ):
+            reject((floor,), "invalid_source_lineage_receipts")
             continue
         # Some upstream source-area producers retain the original document
         # identity in metadata. When present it cannot be replayed onto a
         # different canonical-floor document.
         source_document_id = metadata.get("document_id")
         if source_document_id is not None and _clean(source_document_id) != floor.document_id:
+            reject((floor,), "source_document_mismatch")
             continue
         if _clean(metadata.get("source_sha256")).lower() != floor.source_sha256.lower():
+            reject((floor,), "source_digest_mismatch")
             continue
         if _clean(metadata.get("revision_id")) != floor.revision_id:
+            reject((floor,), "source_revision_mismatch")
             continue
         # Figured same/cross-view room-area claims carry the identity of the
         # source ROOM snapshot, which must agree with the canonical floor's
@@ -319,6 +347,7 @@ def publish_live_floor_area_quantities(
         # its revision, quantity value and viewport happen to match.
         room_snapshot_id = _clean(metadata.get("room_snapshot_id"))
         if room_snapshot_id and room_snapshot_id != floor.snapshot_id:
+            reject((floor,), "source_room_snapshot_mismatch")
             continue
         source_room_face_id = _clean(
             metadata.get("source_room_face_record_id")
@@ -327,6 +356,7 @@ def publish_live_floor_area_quantities(
             source_room_face_id
             and source_room_face_id != floor.source_room_face_record_id
         ):
+            reject((floor,), "source_room_face_mismatch")
             continue
         # The room-area producer's original page is a physical source ID,
         # not a number to cast or trim until it matches the canonical floor.
@@ -334,21 +364,28 @@ def publish_live_floor_area_quantities(
         # to look like the floor's page.
         area_page_id = metadata.get("page_no")
         if not _exact_original_page_match(area_page_id, floor.page_id):
+            reject((floor,), "source_page_mismatch")
             continue
         q_viewport = metadata.get("viewport_id")
         if type(q_viewport) is not str or not q_viewport or q_viewport != q_viewport.strip():
+            reject((floor,), "source_metric_viewport_invalid")
             continue
         if floor.viewport_id is not None and floor.viewport_id != q_viewport:
+            reject((floor,), "source_floor_viewport_mismatch")
             continue
         if floor.metric_viewport_id is not None and floor.metric_viewport_id != q_viewport:
+            reject((floor,), "source_metric_viewport_mismatch")
             continue
         if floor.viewport_id is None and floor.metric_viewport_id != q_viewport:
+            reject((floor,), "missing_matching_metric_viewport")
             continue
         # Empty receipts must not vacuously pass the source lineage subset
         # test and become commercially publishable metric quantities.
         if not quantity.evidence_ids or not floor.evidence_ids:
+            reject((floor,), "source_lineage_receipts_missing")
             continue
         if not set(quantity.evidence_ids).issubset(set(floor.evidence_ids)):
+            reject((floor,), "source_metric_receipts_not_retained")
             continue
 
         # A PDF-scaled FIRM room area alone does not carry commercial scale
@@ -418,6 +455,28 @@ def publish_live_floor_area_quantities(
                 },
             )
         )
+    if diagnostics is not None:
+        published = {q.metadata["canonical_floor_id"]: q.quantity_id for q in out}
+        for floor in claim.canonical_floors:
+            source_id = _clean(floor.metric_area_quantity_id)
+            quantity_id = published.get(floor.canonical_floor_id)
+            reason = floor_gates.get(id(floor))
+            if reason is None and quantity_id is None:
+                if not floor.geometry_complete or not floor.physical_floor_surface_identity_resolved:
+                    reason = "incomplete_physical_floor_geometry"
+                elif not source_id:
+                    reason = "no_authenticated_room_area_metric_attached"
+                else:
+                    reason = source_failures.get(source_id, "original_room_area_receipt_unavailable")
+            diagnostics.append({
+                "canonical_floor_id": floor.canonical_floor_id,
+                "physical_floor_surface_id": floor.physical_floor_surface_id,
+                "source_room_face_record_id": floor.source_room_face_record_id,
+                "source_page": floor.page_id,
+                "upstream_room_area_quantity_id": source_id or None,
+                "published_floor_quantity_id": quantity_id,
+                "first_gate": reason or "floor_metric_quantity_issued",
+            })
     return tuple(sorted(out, key=lambda item: item.quantity_id))
 
 
