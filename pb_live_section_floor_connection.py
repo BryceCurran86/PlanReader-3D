@@ -57,7 +57,8 @@ def _discover_floor_sections(*, source, floor, room, trace, shape, material_sess
         source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
         page_id=floor.page_id, viewport_id=trace.viewport_id,
         physical_room_id=room.physical_room_id, parent_ring=floor.polygon_pdf_pts,
-        material_producer=producer, family="floor")
+        material_producer=producer, family="floor",
+        interior_holes=getattr(room, "interior_hole_rings_pdf_pts", ()))
     return ownership, producer
 
 
@@ -107,11 +108,20 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
                 if q.quantity_id == floor.metric_area_quantity_id]
     if len(upstream)!=1:
         raise SourceClosedRunConflictError("section parent metric quantity unavailable")
-    # No hole-blind allocation: reject unsupported parent interior exclusions.
-    holes = getattr(rooms[0], "interior_hole_rings_pdf_pts", ())
-    if holes:
+    # Preserve original interior exclusions. Only a separately authenticated
+    # net metric can allocate sections around them; rectangular figured area
+    # remains insufficient and is rejected below.
+    room = rooms[0]
+    holes = getattr(room, "interior_hole_rings_pdf_pts", ())
+    if holes and (
+            floor.metric_area_authority != MeasurementAuthorityType.PDF_SCALED.value
+            or room.geometry_complete is not True
+            or (room.document_id, room.source_sha256, room.revision_id,
+                room.snapshot_id, room.page_id, room.viewport_id)
+            != (floor.document_id, floor.source_sha256, floor.revision_id,
+                floor.snapshot_id, floor.page_id, floor.viewport_id)):
         raise SourceClosedRunConflictError("section parent exclusions require metric proof")
-    shape = Polygon(floor.polygon_pdf_pts)
+    shape = Polygon(floor.polygon_pdf_pts, holes=holes)
     if not shape.is_valid or shape.area <= 0:
         raise SourceClosedRunConflictError("section parent native ring invalid")
     parents = [q for q in publish_live_floor_area_quantities(claim)
@@ -129,9 +139,19 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         if scale_meta is None:
             raise SourceClosedRunConflictError("section parent native scale receipt rejected")
         allowance_mm_per_pt = receipt.physical_scale_evidence.mm_per_point
-        measured = shape.area * allowance_mm_per_pt ** 2 / 1e6
-        if not math.isclose(measured, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
-            raise SourceClosedRunConflictError("section parent metric plane disagrees with published area")
+        if holes:
+            from pb_authenticated_section_metric import validated_scaled_parent_polygon
+            if not math.isclose(room.area_page_pts2, floor.area_page_pts2,
+                                rel_tol=1e-9, abs_tol=1e-9):
+                raise SourceClosedRunConflictError("section parent net source geometry disagrees")
+            shape = validated_scaled_parent_polygon(
+                parent_ring=floor.polygon_pdf_pts, interior_holes=holes,
+                source_area_pts2=room.area_page_pts2, mm_per_point=allowance_mm_per_pt,
+                parent_area_m2=parents[0].value)
+        else:
+            measured = shape.area * allowance_mm_per_pt ** 2 / 1e6
+            if not math.isclose(measured, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
+                raise SourceClosedRunConflictError("section parent metric plane disagrees with published area")
         evidence = receipt.physical_scale_evidence.record_id
         metric_viewport = receipt.viewport_id
     elif floor.metric_area_authority == MeasurementAuthorityType.DOCUMENTED_DIMENSION.value:
@@ -192,15 +212,15 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         parent_ring=floor.polygon_pdf_pts,ownership=ownership,
         parent_metric_receipt_id=evidence,
         existing_finish_quantities=claim.floor_finish_quantity_evidence,
-        material_producer=producer)
+        interior_holes=holes, material_producer=producer)
     if allowance_review_sink is not None:
         allowance_review_sink.append(review_sealed_floor_allowance(
             floor=floor, metric_id=evidence, mm_per_pt=allowance_mm_per_pt,
-            quantities=result[0]))
+            quantities=result[0], interior_holes=holes))
     return result
 
 
-def review_sealed_floor_allowance(*, floor, metric_id, mm_per_pt, quantities):
+def review_sealed_floor_allowance(*, floor, metric_id, mm_per_pt, quantities, interior_holes=()):
     """Audit actual measured coverage against the independent finished face.
 
     Section polygons represent measured coverage, not proof of additional
@@ -211,7 +231,9 @@ def review_sealed_floor_allowance(*, floor, metric_id, mm_per_pt, quantities):
     from pb_cursor_flooring_allowance_boundary_shadow import verify_flooring_allowance_boundaries
     from shapely.ops import unary_union
     rings = ()
-    if quantities:
+    # The current installation coverage verifier accepts only simple rings.
+    # Do not claim the 11 mm installation allowance around excluded islands.
+    if quantities and not interior_holes:
         try:
             parts = [Polygon(q.metadata["section_polygon_pdf_pts"]) for q in quantities
                      if q.family == "floor_finish_area"]

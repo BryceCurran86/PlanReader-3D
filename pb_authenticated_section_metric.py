@@ -48,6 +48,26 @@ def _ring(points, holes=()):
     return polygon
 
 
+def validated_scaled_parent_polygon(*, parent_ring, interior_holes, source_area_pts2,
+                                    mm_per_point, parent_area_m2):
+    """Validate a net parent against its existing source polygon area and scale.
+
+    The caller must first authenticate the room identity and independently
+    producer-owned scale. Never use the expected metric area to fit a scale,
+    fill a hole, or synthesize an interior exclusion.
+    """
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+           for v in (source_area_pts2, mm_per_point, parent_area_m2)):
+        raise ValueError("invalid scaled section parent metric")
+    shape = _ring(parent_ring, interior_holes)
+    if not math.isclose(shape.area, source_area_pts2, rel_tol=1e-9, abs_tol=1e-9):
+        raise ValueError("section parent net source geometry disagrees")
+    measured = shape.area * (mm_per_point / 1000.0) ** 2
+    if not math.isclose(measured, parent_area_m2, rel_tol=1e-9, abs_tol=1e-9):
+        raise ValueError("section parent metric plane disagrees with published area")
+    return shape
+
+
 def allocate_authenticated_section_metrics(*, parent_ring, parent_area_m2,
                                            sections, interior_holes=(),
                                            allow_shared_divider_receipts: bool = False):
