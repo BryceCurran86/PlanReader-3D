@@ -3620,6 +3620,9 @@ def build_from_pdf_bytes(
     try:
         page = document[page_index]
         drawings = page.get_drawings()
+        if wall_outline_continuity and dark_painted_wall_source:
+            from pb_source_site_wheel_stop_scope import blank_wheel_stop_outline_paths
+            drawings, _site_path_ids = blank_wheel_stop_outline_paths(drawings, page.get_text("words"))
         words = (source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
                  if read_source_opening_text else ())
     finally:
