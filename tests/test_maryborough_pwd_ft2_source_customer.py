@@ -85,7 +85,10 @@ def test_genuine_maryborough_pwd_ft2_complete_chain(maryborough_pdf_path):
     assert row["origin"] == "AI"
     assert row["row_role"] == "floor_area"
     assert row["finish_system"] == "tile"
-    assert row["location"] == authority.PWD_PHYSICAL_ROOM_ID
+    # The generic projector now displays an authenticated, unique native label;
+    # the physical owner is still verified by the canonical floor ID above
+    # and the exact sealed trace/customer bijection below.
+    assert row["location"] == "PWD"
 
     verify_sealed_customer_output(result.sealed_run, result.customer_rows)
 
