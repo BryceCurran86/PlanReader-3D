@@ -95,3 +95,22 @@ def test_timing_telemetry_aggregates_only_public_test_file_names():
     collect_file_timing(durations, "C:/private.py::test_case", 8.0)
     collect_file_timing(durations, "tests/test_example.py::test_bad", float("nan"))
     assert dict(durations) == {"tests/test_example.py": 375.0}
+
+
+def test_full_public_timing_snapshot_used_without_changing_test_membership():
+    from scripts.ci_pytest_shard import _observed_file_timings
+    timings = _observed_file_timings()
+    assert len(timings) >= 2500
+    assert timings["tests/test_live_ceiling_feature_source_review.py"] >= 58740
+    ids = [f"{path}::test_case_{i}" for path in timings for i in range(3)]
+    ids += ["tests/test_brand_new_file.py::test_new"]
+    parts = partition(ids, 4)
+    assert sorted(n for part in parts for n in part) == sorted(ids)
+    assert parts == partition(ids[::-1], 4)
+    owners = {}
+    for index, part in enumerate(parts):
+        for nodeid in part:
+            assert owners.setdefault(nodeid.split("::")[0], index) == index
+    loads = [sum(timings.get(path, 25) for path, owner in owners.items() if owner == i)
+             for i in range(4)]
+    assert max(loads) <= min(loads) * 1.10

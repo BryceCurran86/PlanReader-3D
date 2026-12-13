@@ -80,9 +80,23 @@ _FILE_TIME_FLOORS_MS = {
 }
 
 
+def _observed_file_timings() -> dict[str, int]:
+    """Pinned public CI observations; scheduling hints only, never test selection."""
+    path = Path(__file__).with_name("ci_pytest_file_timings.json")
+    snapshot = json.loads(path.read_text(encoding="utf-8"))
+    weights = snapshot["weights_ms"]
+    if (snapshot["schema"] != 1 or snapshot["file_count"] != len(weights)
+            or not weights or any(not p.startswith("tests/") or not p.endswith(".py")
+                                  or type(v) is not int or v < 0
+                                  for p, v in weights.items())):
+        raise ValueError("invalid observed test duration snapshot")
+    return weights
+
+
 def partition(nodeids: list[str], count: int, *,
               time_floors_ms: dict[str, int] | None = None) -> list[list[str]]:
     """Keep file fixtures together; balance estimated execution cost."""
+    observed = _observed_file_timings() if time_floors_ms is None else {}
     if time_floors_ms is None:
         time_floors_ms = _FILE_TIME_FLOORS_MS
     if any(type(v) is not int or v < 0 for v in time_floors_ms.values()):
@@ -93,8 +107,14 @@ def partition(nodeids: list[str], count: int, *,
     for nodeid in nodeids:
         groups[nodeid.split("::", 1)[0]].append(nodeid)
     bins: list[list[str]] = [[] for _ in range(count)]
-    weights = {path: max(25 * len(group), time_floors_ms.get(path, 0))
-               for path, group in groups.items()}
+    # Measured complete file durations include setup/call/teardown. A small
+    # per-item runner overhead is added; unknown files retain the old estimate.
+    # Historical slow-file floors still protect against over-optimistic samples.
+    weights = {
+        path: (max(observed[path], time_floors_ms.get(path, 0)) + 4 * len(group)
+               if path in observed else max(25 * len(group), time_floors_ms.get(path, 0)))
+        for path, group in groups.items()
+    }
     loads = [0] * count
     for path, group in sorted(groups.items(), key=lambda pair: (-weights[pair[0]], pair[0])):
         target = min(range(count), key=lambda i: (loads[i], len(bins[i]), i))
