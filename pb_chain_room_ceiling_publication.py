@@ -347,6 +347,69 @@ def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scop
     return tuple(result.customer_rows)
 
 
+def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
+    """Admit independently sealed chain floors only outside existing floor ownership.
+
+    The caller supplies already verified projection rows from one source run.
+    Bounds are an overlap veto, never a new measurement or material authority.
+    Unprojected numeric native evidence and unknown source scope fail closed.
+    """
+    import math
+    from shapely.geometry import box
+
+    existing = tuple(existing)
+    represented = set()
+    for row in existing:
+        represented.add(row.get("quantity_id"))
+        represented.update(row.get("canonical_entity_ids") or ())
+        meta = row.get("commercial_projection_provenance", {}).get("quantity", {}).get("metadata", {})
+        represented.add(meta.get("upstream_room_area_quantity_id"))
+        represented.add(meta.get("canonical_room_id"))
+        represented.add(meta.get("canonical_floor_id"))
+    represented.discard(None)
+    for q in source_evidence:
+        if q.abstained:
+            continue
+        if q.blocking_reasons:
+            return ()
+        if q.quantity_id not in represented and not set(q.input_entity_ids) & represented:
+            return ()
+
+    def bounds(row):
+        raw = row.get("source_bbox")
+        if not isinstance(raw, (tuple, list)) or len(raw) != 4:
+            return None
+        try:
+            a, b, c, d = (float(v) for v in raw)
+        except (TypeError, ValueError):
+            return None
+        if not all(math.isfinite(v) for v in (a,b,c,d)) or a >= c or b >= d:
+            return None
+        return box(a,b,c,d)
+
+    accepted = []
+    for row in recovered:
+        if row.get("quantity_family") not in {"floor_area", "floor_finish_area"}:
+            continue
+        candidate_box = bounds(row)
+        if candidate_box is None or not row.get("source_sha256") or not row.get("source_page"):
+            continue
+        conflict = False
+        for old in (*existing, *accepted):
+            old_box = bounds(old)
+            if (old.get("quantity_id") == row.get("quantity_id")
+                    or set(old.get("canonical_entity_ids") or ()) & set(row.get("canonical_entity_ids") or ())
+                    or old.get("source_sha256") != row.get("source_sha256")
+                    or str(old.get("source_page")) != str(row.get("source_page"))
+                    or old_box is None
+                    or old_box.intersection(candidate_box).area > 0):
+                conflict = True
+                break
+        if not conflict:
+            accepted.append(row)
+    return tuple(accepted)
+
+
 def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,
                                        selected_page_indices, existing_rows, project_id, workspace_id):
     if existing_rows:

@@ -473,6 +473,19 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert len(app._live_room_area_takeoff_rows_by_workspace[1])==1
     assert len(app._live_ceiling_takeoff_rows_by_workspace[1])==1
     assert calls==[1,1]
+    # Valid same-page disjoint native coverage must not suppress another
+    # independently sealed chain floor. Keep the old row exactly.
+    import hashlib
+    native_scoped = {**native_floor, "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                     "source_bbox": (1, 1, 2, 2)}
+    monkeypatch.setattr(floor_customer,"project_live_floor_area_customer_rows",lambda *a,**k:(native_scoped,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    restored_areas=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_room_area_takeoff_rows_by_workspace[1]]
+    restored_finishes=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert restored_areas[0]["quantity"]==5.4
+    assert len(restored_areas)+len(restored_finishes)==2
+    assert (restored_finishes if finish=="TILES" else restored_areas[1:])[0]["quantity"]==pytest.approx(5.491)
+    assert calls==[1,1,1]
     # A retained native finish also wins, and the ordinary row builder retains
     # its original finish system and inclusion status instead of raising TypeError.
     monkeypatch.setattr(floor_customer,"project_live_floor_area_customer_rows",lambda *a,**k:())
@@ -484,7 +497,7 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert len(retained)==1 and retained[0]["finish_system"]=="Vinyl" and retained[0]["quantity"]==5.4
     assert len(app._live_ceiling_takeoff_rows_by_workspace[1])==1
     assert not app._live_room_area_takeoff_rows_by_workspace[1]
-    assert calls==[1,1,1]
+    assert calls==[1,1,1,1]
     assert "original_installation_claim_unavailable" in app._ag09_family_coverage_by_workspace[1]["floor_installation_costing_gaps"]
     # Exercise the actual Analyse row insertion seam with a producer result.
     # Geometry and independent source coverage are tested in the dedicated
@@ -570,3 +583,23 @@ def test_original_lot16_flat_and_raked_seals_have_independent_source_witnesses()
             assert q.metadata["source_section_pitch_evidence"]==()
     ens,=[q for q in rows if q.metadata["location"]=="ENS"]
     assert ens.value==pytest.approx(7.471)
+
+def test_chain_partial_floor_overlap_unknown_scope_and_unrepresented_evidence_veto():
+    from types import SimpleNamespace
+    from pb_chain_room_ceiling_publication import admit_disjoint_chain_floor_rows
+    old = dict(quantity_id="old", quantity_family="floor_area", source_sha256="a"*64,
+               source_page="1", source_bbox=(0,0,10,10), canonical_entity_ids=("old-room",))
+    candidate = dict(old, quantity_id="new", quantity_family="floor_finish_area",
+                     source_bbox=(10,0,20,10), canonical_entity_ids=("new-room",))
+    assert admit_disjoint_chain_floor_rows((candidate,), (old,)) == (candidate,)
+    for bad in (dict(old,source_bbox=None), dict(old,source_page="2"),
+                dict(old,source_sha256="b"*64), dict(old,source_bbox=(9,0,11,10)),
+                dict(old,canonical_entity_ids=("new-room",))):
+        assert not admit_disjoint_chain_floor_rows((candidate,), (bad,))
+    q = SimpleNamespace(abstained=False, blocking_reasons=(), quantity_id="unrepresented",
+                        input_entity_ids=("unknown",))
+    assert not admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,))
+    q.input_entity_ids=("old-room",)
+    assert admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,)) == (candidate,)
+    q.blocking_reasons=("conflict",)
+    assert not admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,))

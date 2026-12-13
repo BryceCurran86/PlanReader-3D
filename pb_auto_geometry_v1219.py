@@ -1215,7 +1215,7 @@ def _try_physical_net_wall_rows(
             seen_opening_quantity_ids.add(quantity_id)
         return rows
 
-    def room_area_rows_for_claim(claim: Any, *, chain_projected=None) -> List[Tuple[Any, ...]]:
+    def room_area_rows_for_claim(claim: Any, *, chain_projected=None, projection_sink=None) -> List[Tuple[Any, ...]]:
         """Project final source-closed canonical floor areas into AI review rows."""
         from pb_live_floor_area_customer_projection import (
             project_live_floor_area_customer_rows,
@@ -1227,6 +1227,8 @@ def _try_physical_net_wall_rows(
             workspace_id=int(workspace_id),
             project_id=f"customer-workspace:{int(workspace_id)}",
         )
+        if projection_sink is not None:
+            projection_sink.extend(projected)
         from pb_live_floor_area_quantity_publication import (
             publish_live_canonical_room_area_quantities,
             publish_live_floor_area_quantities,
@@ -1314,7 +1316,7 @@ def _try_physical_net_wall_rows(
             )
         return rows
 
-    def floor_finish_rows_for_claim(claim: Any, *, chain_rows=None, allow_chain_floor=False) -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]]]:
+    def floor_finish_rows_for_claim(claim: Any, *, chain_rows=None, allow_chain_floor=False, native_area_rows=()) -> Tuple[List[Tuple[Any, ...]], List[Tuple[Any, ...]]]:
         """Project final source-closed floor finishes into AI review rows."""
         from pb_live_floor_finish_customer_projection import (
             project_live_floor_finish_customer_rows,
@@ -1351,19 +1353,23 @@ def _try_physical_net_wall_rows(
                 )
         chain_ids = set()
         chain_area_rows = []
-        # Do not add a second floor where any native or section floor authority
-        # already issued a row, or where the native floor route failed.
-        if not projected and allow_chain_floor and chain_rows is not None:
+        # Retain all native/section rows; recover only disjoint sealed floor
+        # surfaces. A failed native area projection still blocks this path.
+        if allow_chain_floor and chain_rows is not None:
             try:
-                recovered = tuple(chain_rows())
+                from pb_chain_room_ceiling_publication import admit_disjoint_chain_floor_rows
+                recovered = admit_disjoint_chain_floor_rows(
+                    chain_rows(), (*native_area_rows, *projected),
+                    source_evidence=(*getattr(claim, "room_area_quantity_evidence", ()),
+                                     *getattr(claim, "floor_finish_quantity_evidence", ())))
                 candidate_finishes = tuple(r for r in recovered if r.get("quantity_family") == "floor_finish_area")
                 candidate_areas = tuple(r for r in recovered if r.get("quantity_family") == "floor_area")
                 # One sealed surface inventory supplies both alternatives.
                 # An unresolved finish is not a reason to lose its proven
-                # geometric floor area. Preserve all-or-none native ownership.
+                # geometric floor area. Preserve existing native ownership.
                 candidate_area_rows = room_area_rows_for_claim(claim, chain_projected=candidate_areas)
-                projected = candidate_finishes
-                chain_ids = {r["quantity_id"] for r in projected}
+                projected = (*projected, *candidate_finishes)
+                chain_ids = {r["quantity_id"] for r in candidate_finishes}
                 chain_area_rows = candidate_area_rows
             except Exception as exc:
                 current_coverage["family_gaps"].setdefault("floor_finish", []).append(
@@ -1920,8 +1926,9 @@ def _try_physical_net_wall_rows(
                     project_id=f"customer-workspace:{int(workspace_id)}", workspace_id=int(workspace_id),
                     review_sink=current_coverage.setdefault("commercial_recovery_reviews", []))
             source_floor_rows = None
+            native_area_rows = []
             try:
-                source_floor_rows = room_area_rows_for_claim(claim)
+                source_floor_rows = room_area_rows_for_claim(claim, projection_sink=native_area_rows)
                 room_area_rows_by_workspace[int(workspace_id)].extend(source_floor_rows)
             except Exception as room_output_exc:
                 current_coverage["family_gaps"].setdefault("floor", []).append(
@@ -1931,9 +1938,8 @@ def _try_physical_net_wall_rows(
             try:
                 finish_rows, recovered_area_rows = floor_finish_rows_for_claim(
                     claim, chain_rows=chain_rows,
-                    allow_chain_floor=(source_floor_rows == [] and not any(
-                        not q.abstained for q in (*getattr(claim,"room_area_quantity_evidence",()),
-                                                   *getattr(claim,"floor_finish_quantity_evidence",())))))
+                    allow_chain_floor=(source_floor_rows is not None),
+                    native_area_rows=native_area_rows)
                 floor_finish_rows_by_workspace[int(workspace_id)].extend(finish_rows)
                 room_area_rows_by_workspace[int(workspace_id)].extend(recovered_area_rows)
             except Exception as floor_finish_output_exc:
