@@ -184,7 +184,7 @@
     },
     {
       "benchmark_item_id": "lot16-floor-ensuite-area",
-      "production_family": "floor_area",
+      "production_family": "floor_finish_area",
       "production_object_identity_refs": [
         "chain_room_floor_669bb0d5405317ebf0dccb428f4c0af0"
       ]
