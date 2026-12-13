@@ -149,6 +149,85 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
     return combined,tuple(output),tuple(diagnostics)
 
 
+def _registered_rcp_disjoint(old, incoming, section_shape):
+    """Compare an existing registered figured ceiling on the incoming RCP.
+
+    Distinct room IDs on different sheets are not sufficient. Only an exact
+    producer-owned figured correspondence with native support geometry can
+    establish separation. Shared-footprint/display-space receipts, missing
+    registries, ambiguous matches and overlaps retain the original veto.
+    """
+    from math import isfinite, isclose
+    from shapely.geometry import box
+    from pb_migration_contracts import EvidenceResolutionStatus
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        SourceCrossViewCeilingCorrespondenceRecord,
+        _REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT,
+        get_authenticated_ceiling_correspondence,
+    )
+    try:
+        q = old["commercial_projection_provenance"]["quantity"]
+        meta = q["metadata"]
+        snapshot = meta["snapshot_id"]
+        if (q["quantity_id"] != old["quantity_id"]
+                or q["family"] != "ceiling_lining"
+                or q["status"] != "firm" or q["abstained"] or q["blocking_reasons"]
+                or old["document_id"] != incoming["document_id"]
+                or old["revision_id"] != incoming["revision_id"]
+                or old["source_sha256"] != incoming["source_sha256"]):
+            return False
+        matches = {}
+        for (key_snapshot, _), rec in tuple(_REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT.items()):
+            if (key_snapshot == snapshot
+                    and type(rec) is SourceCrossViewCeilingCorrespondenceRecord
+                    and rec.canonical_ceiling_id == meta["canonical_ceiling_id"]):
+                matches[id(rec)] = rec
+        if len(matches) != 1:
+            return False
+        rec = next(iter(matches.values()))
+        if (get_authenticated_ceiling_correspondence(snapshot, rec.record_id) is not rec
+                or rec.status is not EvidenceResolutionStatus.CORROBORATED
+                or rec.commercial_projection_allowed is not True
+                or rec.takeoff_eligible is not True or rec.authority_blockers
+                or not rec.figured_dimension_ids
+                or "source_rcp_ceiling_correspondence_resolved" not in rec.reason_codes
+                or not any(reason.startswith("figure_source:") for reason in rec.reason_codes)
+                or "ceiling_follows_authenticated_floor_footprint" in rec.reason_codes
+                or rec.snapshot_id != snapshot
+                or rec.document_id != old["document_id"]
+                or rec.revision_id != old["revision_id"]
+                or rec.source_sha256 != old["source_sha256"]
+                or rec.target_page_id != str(old["source_page"])
+                or rec.target_viewport_id != old["viewport_id"]
+                or rec.support_page_id != str(incoming["source_page"])
+                or rec.support_page_id != str(meta["support_page_id"])
+                or rec.support_viewport_id != meta["support_viewport_id"]
+                or rec.physical_room_id != meta["physical_room_id"]
+                or rec.canonical_room_id != meta["canonical_room_id"]
+                or rec.source_room_face_record_id != meta["source_room_face_record_id"]
+                or rec.occurrence_record_id != meta["finish_occurrence_record_id"]
+                or rec.occurrence_evidence_id != meta["finish_occurrence_evidence_id"]
+                or rec.definition_record_id != meta["finish_definition_record_id"]
+                or rec.finish_code != meta["finish_code"]
+                or rec.occurrence_evidence_id not in q["evidence_ids"]
+                or tuple(q["input_entity_ids"]) != (rec.canonical_ceiling_id,)
+                or tuple(old["canonical_entity_ids"]) != (rec.canonical_ceiling_id,)
+                or not isclose(float(q["value"]), rec.area_m2, rel_tol=0, abs_tol=1e-6)
+                or not isclose(float(old["quantity"]), rec.area_m2, rel_tol=0, abs_tol=1e-6)):
+            return False
+        target = tuple(float(v) for v in rec.target_box_pdf_pts)
+        prior = tuple(float(v) for v in old["source_bbox"])
+        support = tuple(float(v) for v in rec.support_dimension_box_pdf_pts)
+        if (len(target) != 4 or len(support) != 4 or prior != target
+                or not all(isfinite(v) for v in (*target, *support))
+                or support[0] >= support[2] or support[1] >= support[3]):
+            return False
+        # Require strictly separated geometry, not just touching bounds.
+        return box(*support).disjoint(section_shape)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
     """Preserve all existing rows; only admit independently sealed, disjoint finishes.
 
@@ -198,7 +277,8 @@ def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
                 # Cross-view whole-ceiling rows may own the same physical room.
                 # Without a common plane or independent room proof, keep the old row.
                 if row.get("quantity_family")=="ceiling_lining":
-                    conflict=True; break
+                    if not _registered_rcp_disjoint(old, row, section_shape):
+                        conflict=True; break
                 continue
             a,b=old.get("source_bbox"),row.get("source_bbox")
             if not a or not b or len(a)!=4 or len(b)!=4:
