@@ -64,7 +64,7 @@ def test_mb06_net_subtracts_classified_only_and_blocks_on_ambiguous():
     )
     assert ok["status"] == "CANDIDATE"
     assert ok["gross_area_pt2"] == 10000.0
-    assert ok["net_area_pt2"] == 9500.0
+    assert ok["net_area_pt2"] == 9600.0
     assert ok["measurement_authorized"] is False
     assert ok["scale_authority"] is False
     assert ok["bound_mm_per_pt_supplied"] is True
@@ -78,7 +78,7 @@ def test_mb06_net_subtracts_classified_only_and_blocks_on_ambiguous():
     assert blocked["status"] == "ABSTAINED"
     assert blocked["ambiguous_exclusion_pt2"] == 50.0
     # Ambiguous not subtracted from candidate net figure
-    assert blocked["net_area_pt2"] == 9500.0
+    assert blocked["net_area_pt2"] == 9600.0
 
 
 def test_mb07_groups_labels_without_partition_and_blocks_with_wall():

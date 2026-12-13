@@ -134,9 +134,9 @@ def classify_internal_exclusion_rings_shadow(
         if fixture_overlap:
             fixture_votes += 1
             reasons.append("overlaps_typed_or_blanked_fixture_bbox")
-        if area > 0.0 and area < _COMPACT_FIXTURE_AREA_PT2 and len(hits) < _WALL_PATH_HIT_MIN:
+        if area > 0.0 and area < _COMPACT_FIXTURE_AREA_PT2 and fixture_overlap and len(hits) < _WALL_PATH_HIT_MIN:
             fixture_votes += 1
-            reasons.append("compact_island_without_wall_thickness_support")
+            reasons.append("compact_island_with_local_fixture_evidence")
         if fixture_typed_count > 0 and fixture_overlap:
             fixture_votes += 1
             reasons.append("fixture_type_evidence_present")
@@ -237,10 +237,10 @@ def net_physical_room_area_candidate_shadow(
         else:
             ambiguous_pt2 += area
 
-    # Net physical floor candidate subtracts structural cavities and removable
-    # fixture footprints. Ambiguous exclusions are NOT subtracted (fail closed
-    # on over-deduction); they keep the packet ABSTAINED if any remain.
-    net_pt2 = max(0.0, gross - structural_pt2 - fixture_pt2)
+    # Removable fixture ink is not a void in the physical room. Restore
+    # those footprints to the net surface; only structural exclusions deduct.
+    # Unresolved holes prevent authorization, not an invented deduction.
+    net_pt2 = max(0.0, gross - structural_pt2)
     has_ambiguous = ambiguous_pt2 > 0.0
     status = "ABSTAINED" if has_ambiguous else "CANDIDATE"
     reason = (
@@ -255,7 +255,8 @@ def net_physical_room_area_candidate_shadow(
             value = float(bound_mm_per_pt)
         except (TypeError, ValueError):
             value = float("nan")
-        if value > 0.0 and value == value:
+        import math
+        if value > 0.0 and math.isfinite(value):
             mm_per_pt = value
 
     net_m2 = None
@@ -499,10 +500,16 @@ def cursor_mb05_mb06_mb07_packet(
             raw = ring.get("bounding_wall_path_indices") or ()
         else:
             raw = getattr(ring, "bounding_wall_path_indices", ()) or ()
-        # One shared boundary path list applied to each hole when per-hole
-        # hits are unavailable — still only a vote, never authority.
-        shared = tuple(int(x) for x in raw if type(x) is int or str(x).lstrip("-").isdigit())
-        return tuple(shared for _ in holes)
+        # The exterior boundary inventory says nothing about any particular
+        # interior hole. Only explicitly per-hole evidence is admissible.
+        if isinstance(ring, Mapping):
+            local = ring.get("bounding_wall_path_indices_per_hole") or ()
+        else:
+            local = getattr(ring, "bounding_wall_path_indices_per_hole", ()) or ()
+        if len(local) != len(holes):
+            return tuple(() for _ in holes)
+        return tuple(tuple(int(x) for x in hit if type(x) is int and x >= 0)
+                     for hit in local)
 
     ranked = sorted(ring_rows, key=lambda r: _poly_area(_ring_poly(r)), reverse=True)
     parent = ranked[0]

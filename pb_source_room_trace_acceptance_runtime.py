@@ -1834,6 +1834,14 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         holes = getattr(parent, "interior_hole_rings_pdf_pts", ())
         result["parent_polygon_pdf_pts"] = parent.polygon_pdf_pts
         result["interior_holes_pdf_pts"] = holes
+        # Only the original-byte review path can use the selected native
+        # parent to reconcile Cursor's exclusion and grouping candidates.
+        if own_ring and source_bytes is not None:
+            from pb_source_grouped_room_net_review import review_selected_grouped_room_net
+            result["grouped_net_source_review"] = review_selected_grouped_room_net(
+                parent=parent, ownership=matches[0], drawings=drawings, words=words,
+                legend_lines=page.get_text().splitlines(), source_sha256=source_sha256,
+                page_index=int(page_id)-1, family=family)
         # A section disjoint from structural exclusions is still valid.
         # Reject any simple section polygon covering a hole; the section
         # receipt cannot yet encode interior rings.
