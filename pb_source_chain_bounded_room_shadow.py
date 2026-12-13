@@ -502,6 +502,151 @@ def room_finish_words(words, room: ChainRoom) -> tuple[str, ...]:
     return tuple(sorted({str(w[4]).strip(".,:").upper() for w in _label_words(words) if _inside(room, *_centre(w))}))
 
 
+@dataclass(frozen=True)
+class FinishGridWitness:
+    pitch_pt: float
+    angle_degrees: int
+    offsets: tuple[tuple[float, ...], tuple[float, ...]]
+    sample_box: Rect
+
+
+def _finish_grid_witness(page, words, bounds, pt_per_mm, *, anchor=None):
+    """Repeated light perpendicular source lines, not a semantic guess from a room name.
+
+    Read only bounded original rasterized ink. Mask native text and dark wall/fixture
+    strokes, require at least three evenly spaced lines on each axis, and reject
+    competing grids. A witness alone does not establish a material.
+    """
+    import fitz
+    import cv2
+    import numpy as np
+    if not math.isfinite(pt_per_mm) or pt_per_mm <= 0:
+        return None
+    clip = fitz.Rect(bounds) & page.rect
+    if clip.is_empty or clip.width < 12 or clip.height < 12 or clip.get_area() > 40000:
+        return None
+    k = 4.0
+    pix = page.get_pixmap(matrix=fitz.Matrix(k,k), clip=clip, colorspace=fitz.csGRAY)
+    gray = np.frombuffer(pix.samples,np.uint8).reshape(pix.height,pix.width).copy()
+    h,w=gray.shape
+    bg=cv2.morphologyEx(gray,cv2.MORPH_CLOSE,np.ones((7,7),np.uint8))
+    diff=bg.astype(np.int16)-gray
+    ink=((gray>=110)&(diff>=9)&(diff<=135)&
+         (cv2.dilate((gray<85).astype(np.uint8),np.ones((3,3),np.uint8))==0)).astype(np.uint8)*255
+    for word in words:
+        a,b,c,d=(round(float(v)*k) for v in word[:4])
+        a-=pix.x;c-=pix.x;b-=pix.y;d-=pix.y
+        if c>0 and d>0 and a<w and b<h:
+            ink[max(0,b-1):min(h,d+2),max(0,a-1):min(w,c+2)]=0
+    lines=cv2.HoughLinesP(ink,1,np.pi/180,threshold=12,minLineLength=18,maxLineGap=8)
+    if lines is None:
+        return None
+    min_pitch=max(5.,150*pt_per_mm);max_pitch=min(40.,1200*pt_per_mm)
+    def runs(deg):
+        theta=math.radians(deg);nx,ny=-math.sin(theta),math.cos(theta)
+        groups=[]
+        for x1,y1,x2,y2 in lines.reshape(-1,4):
+            dx,dy=float(x2-x1),float(y2-y1)
+            angle=math.degrees(math.atan2(dy,dx))%180
+            if min(abs(angle-deg),180-abs(angle-deg))>2 or math.hypot(dx,dy)/k<7:
+                continue
+            off=(nx*(x1+x2)+ny*(y1+y2))/(2*k)
+            groups.append((off,math.hypot(dx,dy)/k))
+        merged=[]
+        for off,length in sorted(groups):
+            if merged and off-merged[-1][0]<=.85:
+                merged[-1][1]=max(merged[-1][1],length)
+            else:
+                merged.append([off,length])
+        out=[]
+        for i,(a,_) in enumerate(merged):
+            for j in range(i+1,len(merged)):
+                b=merged[j][0];pitch=b-a
+                if not min_pitch<=pitch<=max_pitch:
+                    continue
+                tol=max(.8,pitch*.065)
+                seq=[(a,merged[i][1]),(b,merged[j][1])]
+                for pos,length in merged[j+1:]:
+                    n=round((pos-a)/pitch)
+                    if n>=2 and abs(pos-(a+n*pitch))<=tol:
+                        if n<=round((seq[-1][0]-a)/pitch):
+                            continue
+                        seq.append((pos,length))
+                if len(seq)<3 or not any(abs(y[0]-x[0]-pitch)<=tol for x,y in zip(seq[1:],seq[2:])):
+                    continue
+                # Long, repeated support, not three tiny disconnected glyph strokes.
+                if sum(length for _,length in seq)<max(28.,min(clip.width,clip.height)*.7):
+                    continue
+                if anchor is not None:
+                    ax,ay=anchor;offset=nx*(ax-pix.x/k)+ny*(ay-pix.y/k)
+                    if not seq[0][0]-tol<=offset<=seq[-1][0]+tol:
+                        continue
+                out.append((pitch,tuple(v for v,_ in seq),sum(l for _,l in seq)))
+        return out
+    winners=[]
+    for angle in (0,45):
+        for p,a,sa in runs(angle):
+            for q,b,sb in runs(angle+90):
+                if abs(p-q)<=max(.9,.08*max(p,q)):
+                    winners.append((len(a)+len(b),sa+sb,(p+q)/2,angle,a,b))
+    if not winners:
+        return None
+    winners.sort(reverse=True)
+    _,_,pitch,angle,a,b=winners[0]
+    # A materially different lattice with comparable support is ambiguous.
+    if any((other[3]!=angle or abs(other[2]-pitch)>max(1.,pitch*.1))
+           and other[0]>=winners[0][0] and other[1]>=winners[0][1]*.85 for other in winners[1:]):
+        return None
+    return FinishGridWitness(float(pitch),angle,(tuple(map(float,a)),tuple(map(float,b))),tuple(clip))
+
+
+def room_pattern_finish(page, words, room):
+    """Match a room's native drawn grid to a printed finish on the same sheet.
+
+    The large part of an L must match a labelled grid in spacing. Every added
+    part must independently display a square grid (rotated or smaller tile sizes
+    allowed); missing or competing material evidence abstains. No name lookup.
+    """
+    if room.status!=STATUS_RESOLVED or not room.rect_pdf_pts or not room.width_mm:
+        return None
+    pt=(room.rect_pdf_pts[2]-room.rect_pdf_pts[0])/room.width_mm
+    parts=sorted(room.parts or (room.rect_pdf_pts,),key=lambda b:(b[2]-b[0])*(b[3]-b[1]),reverse=True)
+    witnesses=[]
+    for a,b,c,d in parts:
+        inset=min(room.wall_pt/2 if room.wall_pt else 1.,1.5)
+        witness=_finish_grid_witness(page,words,(a+inset,b+inset,c-inset,d-inset),pt)
+        if witness is None:
+            return ("",tuple(witnesses),()) if witnesses else None
+        witnesses.append(witness)
+    primary=witnesses[0]
+    matches=[]
+    labels=_label_words(words)
+    for word in labels:
+        x,y=_centre(word)
+        if _inside(room,x,y):
+            continue
+        # Bounded neighbourhood centred on the printed mark. A different finish
+        # mark anywhere in this sample invalidates the reference.
+        radius=min(55.,max(24.,primary.pitch_pt*2.8))
+        bounds=(x-radius,y-radius,x+radius,y+radius)
+        code=str(word[4]).strip(".,:").upper()
+        if any(other is not word and bounds[0]<=_centre(other)[0]<=bounds[2]
+               and bounds[1]<=_centre(other)[1]<=bounds[3]
+               and str(other[4]).strip(".,:").upper()!=code for other in labels):
+            continue
+        ref=_finish_grid_witness(page,words,bounds,pt,anchor=(x,y))
+        if ref and abs(ref.pitch_pt-primary.pitch_pt)<=max(.9,primary.pitch_pt*.08):
+            matches.append((code,tuple(float(v) for v in word[:4]),ref))
+    codes={code for code,_,_ in matches}
+    if len(codes)!=1 or len(matches)<2:
+        return ("",tuple(witnesses),tuple(matches))
+    # Two independently located printed marks, not duplicates of one label.
+    if not any(math.dist(_centre(a[1]),_centre(b[1]))>2*radius
+               for i,a in enumerate(matches) for b in matches[i+1:]):
+        return ("",tuple(witnesses),tuple(matches))
+    return (next(iter(codes)),tuple(witnesses),tuple(matches))
+
+
 def doorway_neighbour_finish_words(page, words, room: ChainRoom) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """For each labelled doorway of a resolved room: the floor finish labels of the space it opens into.
 

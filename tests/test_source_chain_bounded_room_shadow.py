@@ -356,3 +356,56 @@ def test_live_chain_ceiling_fallback_scopes_rows_and_preserves_existing(tmp_path
     assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_scope": legend_scope}) == rows
     mixed_scope = replace(scope, decisions=(replace(floor, view_types=("floor_plan", "elevation"), is_mixed_sheet=True), detail))
     assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_scope": mixed_scope}) == ()
+
+
+def test_pattern_finish_requires_independent_labelled_grids_and_never_inherits_conflicting_vinyl():
+    from pb_chain_room_ceiling_publication import _floor_choice
+    def sample(labels):
+        with fitz.open(stream=sheet(neighbour=("VINYL",)),filetype="pdf") as doc:
+            page=doc[0]
+            room=C.resolve_chain_bounded_rooms(page)[0]
+            def grid(bounds,pitch):
+                a,b,c,d=bounds
+                for x in range(1,int((c-a)/pitch)):
+                    page.draw_line((a+x*pitch,b),(a+x*pitch,d),color=(.65,.65,.65),width=.35)
+                for y in range(1,int((d-b)/pitch)):
+                    page.draw_line((a,b+y*pitch),(c,b+y*pitch),color=(.65,.65,.65),width=.35)
+            a,b,c,d=room.rect_pdf_pts
+            grid((a+2,b+2,c-2,d-2),12)
+            for (x,y),label in zip(((360,100),(360,290),(510,390)),labels):
+                grid((x-44,y-44,x+44,y+44),12)
+                page.insert_text((x-8,y+2),label,fontsize=6)
+            words=page.get_text("words")
+            return C.room_pattern_finish(page,words,room)
+    actual=sample(("TILES","TILES"))
+    assert actual and actual[0]=="TILES",actual
+    assert len(actual[2])==2
+    assert _floor_choice(((),(("R",("VINYL",)),),actual))[0][0]=="TILES"
+    for labels in (("TILES",),("TILES","VINYL"),("TILES","TILES","VINYL")):
+        ambiguous=sample(labels)
+        assert ambiguous and ambiguous[0]=="",(labels,ambiguous)
+        assert _floor_choice(((),(("R",("VINYL",)),),ambiguous))[0] is None
+    # Existing explicitly printed finish still takes precedence.
+    assert _floor_choice((("VINYL",),(),actual))[0][0]=="VINYL"
+
+
+def test_original_lot16_ensuite_pattern_seals_once_without_changing_wir():
+    import os,hashlib
+    from pathlib import Path
+    path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF", "documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
+    if not path.is_file():
+        if "PLANREADER_LOT16_ORIGINAL_PDF" in os.environ:
+            pytest.fail("explicit original source missing")
+        pytest.skip("original private PDF unavailable; not a source acceptance pass")
+    payload=path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest()=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
+    r=publish_chain_room_ceilings(payload,project_id="lot16-finish-source",workspace_id=1,
+                                  room_page_indices=(2,),pitch_page_indices=(6,))
+    ens=[q for q in r.quantities if q.metadata.get("location")=="ENS" and q.family in ("floor_area","floor_finish_area")]
+    assert len(ens)==1 and ens[0].family=="floor_finish_area" and ens[0].metadata["finish_code"]=="TILES"
+    assert ens[0].value==pytest.approx(7.181)
+    proof=ens[0].metadata["source_floor_pattern_evidence"]
+    assert len(proof["room_grids"])==2 and len(proof["labelled_grids"])>=2
+    assert ens[0].metadata["source_floor_pattern_evidence_id"] in ens[0].evidence_ids
+    assert [(q.value,q.metadata["finish_code"]) for q in r.quantities if q.family=="floor_finish_area" and q.metadata.get("location")=="WIR"]==[(2.948,"VINYL")]
+    assert len([q for q in r.customer_rows if q["quantity_id"]==ens[0].quantity_id])==1

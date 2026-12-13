@@ -41,7 +41,7 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
     )
     from pb_source_chain_bounded_room_shadow import (
         STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_degrees, resolve_chain_bounded_rooms,
-        room_finish_words,
+        room_finish_words, room_pattern_finish,
     )
     from pb_source_closed_run_export import seal_source_closed_run
 
@@ -67,7 +67,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 floor = None
                 if room.status == STATUS_RESOLVED:
                     own = room_finish_words(words, room)
-                    floor = (own, () if own else doorway_neighbour_finish_words(page, words, room))
+                    pattern = None if own else room_pattern_finish(page, words, room)
+                    floor = (own, () if own or pattern else doorway_neighbour_finish_words(page, words, room), pattern)
                 found.append((i + 1, room, floor))
     for page_no, room, floor in found:
         raked = room.tag.startswith("[RAKED")
@@ -133,11 +134,18 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
 
 def _floor_choice(floor) -> tuple:
     """``(finish code or None, basis or reason)`` from the room's own labels and its doorway neighbours' labels."""
-    own, neighbours = floor
+    own, neighbours = floor[:2]
+    pattern = floor[2] if len(floor)>2 else None
     if own:
         if len(own) == 1 and own[0] in _PLAN_FINISH:
             return _PLAN_FINISH[own[0]], f"finish {own[0]} printed inside the room"
         return None, (f"{' and '.join(own)} printed in the room" + (" (no customer finish row)" if len(own) == 1 else ""))
+    if pattern is not None:
+        word, _, _ = pattern
+        if word in _PLAN_FINISH:
+            return _PLAN_FINISH[word], f"finish {word} corroborated by repeated native room grid and two independently labelled same-sheet grids"
+        return None, (f"source grid matches {word} (no customer finish row)" if word else
+                      "room has a drawn floor grid but its material or full coverage is unproven; doorway inheritance refused")
     seen = {word for side, words in neighbours if side != "leaked" for word in words}
     if any(side == "leaked" for side, _words in neighbours):
         return None, "no finish printed in the room, and a doorway opens into a space that could not be closed off"
@@ -179,16 +187,27 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
     else:
         family, semantic = "floor_area", f"floor_area:{entity}"
         meta = {"section": "Floors", "element": "Floor area (printed sizes)", "measurement_basis": CHAIN_BASIS}
+    evidence = figures
+    pattern = floor[2] if len(floor)>2 and not floor[0] else None
+    if code is not None and pattern is not None:
+        from dataclasses import asdict
+        word, witnesses, references = pattern
+        proof = {"source_sha256":digest,"source_page":str(page_no),"finish_word":word,
+                 "room_grids":[asdict(w) for w in witnesses],
+                 "labelled_grids":[{"label_box":b,"grid":asdict(w)} for _,b,w in references]}
+        proof_id = stable_contract_id("chain_room_floor_pattern",proof,digest_chars=32)
+        meta.update({"source_floor_pattern_evidence":proof,"source_floor_pattern_evidence_id":proof_id})
+        evidence = (*figures,proof_id)
     qid = stable_contract_id(f"chain_room_{family}", {"entity": entity, "semantic": semantic, "value": value},
                              digest_chars=32)
     quantities.append(QuantityEvidence(
         quantity_id=qid, family=family, semantic_key=semantic, value=value, unit="m2",
-        input_entity_ids=(entity,), evidence_ids=figures, authority="figured_dimension", status="corroborated",
+        input_entity_ids=(entity,), evidence_ids=evidence, authority="figured_dimension", status="corroborated",
         confidence=1.0, abstained=False, metadata={**common, **meta}))
     traces[qid] = CommercialTakeoffSourceTrace(
         workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
         source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
-        current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=figures,
+        current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=evidence,
         source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
     authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
 
