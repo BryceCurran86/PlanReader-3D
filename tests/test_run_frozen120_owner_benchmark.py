@@ -159,6 +159,7 @@ def test_local_launcher_checks_configured_inputs_without_starting_extraction(
         return {"source_files_verified": 10, "identity_maps_present": 4}
 
     monkeypatch.setattr(runner, "_check_local_inputs", verified)
+    monkeypatch.setattr(runner, "_check_local_ocr_runtime", lambda: None)
     monkeypatch.setattr(runner, "run_benchmark", lambda **kw: pytest.fail("extraction started"))
     assert runner.main(["benchmark", "--config", str(config), "--check-only"]) == 0
     assert json.loads(capsys.readouterr().out)["source_files_verified"] == 10
@@ -261,6 +262,7 @@ def test_portable_input_bundle(tmp_path, monkeypatch, capsys):
         assert maps == bundle / 'identity-maps'
         return {'source_files_verified': 10, 'identity_maps_present': 4}
     monkeypatch.setattr(runner, '_check_local_inputs', verified)
+    monkeypatch.setattr(runner, '_check_local_ocr_runtime', lambda: None)
     assert runner.main(['--input-bundle', str(bundle), '--check-only']) == 0
 
 
@@ -596,3 +598,30 @@ def test_local_preflight_validates_map_contents_and_reports_partial_coverage(tmp
     target.write_text("not json", encoding="utf-8")
     with pytest.raises(ValueError, match="identity-map preflight rejected"):
         runner._check_local_inputs(tmp_path, maps)
+
+
+@pytest.mark.parametrize("returncode", (0, 2))
+def test_local_ocr_preflight_subprocess_gate(monkeypatch, returncode):
+    from types import SimpleNamespace
+    def probe(command, **kwargs):
+        assert command[1:] == ["-B", "-m", "tools.check_frozen120_ocr_runtime"]
+        assert kwargs["timeout"] == 120
+        return SimpleNamespace(returncode=returncode)
+    monkeypatch.setattr(runner.subprocess, "run", probe)
+    if returncode:
+        with pytest.raises(ValueError, match="local OCR runtime not ready"):
+            runner._check_local_ocr_runtime()
+    else:
+        runner._check_local_ocr_runtime()
+
+
+def test_check_only_cannot_pass_when_ocr_is_missing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runner, "_check_local_inputs", lambda *a: {"source_files_verified": 10})
+    def unavailable():
+        raise ValueError("local OCR runtime not ready")
+    monkeypatch.setattr(runner, "_check_local_ocr_runtime", unavailable)
+    monkeypatch.setattr(runner, "run_benchmark", lambda **kw: pytest.fail("extraction started"))
+    with pytest.raises(SystemExit) as stopped:
+        runner.main(["--source-dir", str(tmp_path), "--identity-map-dir", str(tmp_path), "--check-only"])
+    assert stopped.value.code == 2
+    assert "local OCR runtime not ready" in capsys.readouterr().err
