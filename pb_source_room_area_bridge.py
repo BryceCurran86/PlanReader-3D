@@ -182,7 +182,8 @@ def build_source_room_area_bridge(
     A face the authenticated scope marks as lacking an established finished
     face (its finished-face token) is withheld here, whatever the caller passes,
     unless ``established_finished_face_ids`` names that face after a lining
-    inset has been applied. withheld_room_refs can only ADD removals to that
+    inset has been applied AND the corresponding finished-polygon metric is
+    available. withheld_room_refs can only ADD removals to that
     set; omitting it never reactivates a gated face. Neither carries geometry,
     value or authority, and neither adds or changes a room. Documented-area
     evidence for a withheld face is dropped before it can reach the document
@@ -243,12 +244,30 @@ def build_source_room_area_bridge(
     from pb_layered_wall_doorway_room_face_scope_shadow import RING_FINISHED_FACE_REQUIRED_PREFIX
 
     gated_scope = room_face_authority.resolve_scope(selector)
-    withheld = (
-        frozenset(withheld_room_refs) | frozenset(
-            record.face_id for record in gated_scope.records
-            if f"{RING_FINISHED_FACE_REQUIRED_PREFIX}{record.record_id}" in gated_scope.reason_codes
-        )
-    ) - frozenset(established_finished_face_ids)
+    # A lining receipt establishes the geometric face, not a metric by itself.
+    # Do not let a resolved face ID unlock the graphic-scale route on the
+    # original (unlined) ring, or override a separate explicit withholding.
+    established = frozenset(established_finished_face_ids)
+    supplied = dict(explicit_area_evidence_by_room_id or {})
+    gated = tuple(record for record in gated_scope.records
+                  if f"{RING_FINISHED_FACE_REQUIRED_PREFIX}{record.record_id}" in gated_scope.reason_codes)
+    def has_finished_metric(record):
+        atom = supplied.get(record.face_id)
+        if record.face_id not in established or type(atom) is not EvidenceAtom:
+            return False
+        meta = atom.metadata
+        return (atom.status is EvidenceResolutionStatus.CORROBORATED
+                and atom.document_id == record.document_id
+                and atom.page_id == record.page_id
+                and atom.method == "authenticated_same_view_figured_dimensions"
+                and meta.get("face_polygon_area") is True
+                and meta.get("source_room_face_record_id") == record.record_id
+                and meta.get("room_snapshot_id") == record.snapshot_id
+                and meta.get("room_revision_id") == record.revision_id
+                and meta.get("source_sha256") == record.source_sha256)
+    withheld = frozenset(withheld_room_refs) | frozenset(
+        record.face_id for record in gated if not has_finished_metric(record)
+    )
     explicit_area_evidence = {
         room_ref: evidence
         for room_ref, evidence in dict(explicit_area_evidence_by_room_id or {}).items()
