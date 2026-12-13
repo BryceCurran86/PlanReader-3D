@@ -411,18 +411,36 @@ def _admit_disjoint_chain_rows(recovered, existing, *, source_evidence, families
             return None
         envelope = box(a,b,c,d)
         meta = row.get("commercial_projection_provenance", {}).get("quantity", {}).get("metadata", {})
-        proof = meta.get("source_floor_shape")
+        # The independently sealed ceiling profile already names the exact
+        # orthogonal parts, just as the floor shape receipt does. A ceiling's
+        # L envelope must not veto its neighbour in the unoccupied notch.
+        is_ceiling = row.get("quantity_family") == "ceiling_lining"
+        proof_key = "source_ceiling_profile_evidence" if is_ceiling else "source_floor_shape"
+        id_key = proof_key + "_id"
+        contract = "chain_ceiling_profile_witness" if is_ceiling else "chain_floor_shape"
+        proof = meta.get(proof_key)
         if proof is None:
-            return envelope
+            return None if meta.get(id_key) else envelope
         try:
             if (proof["source_sha256"] != row["source_sha256"]
                     or str(proof["source_page"]) != str(row["source_page"])
-                    or tuple(proof["source_bbox"]) != tuple(raw)
-                    or meta["source_floor_shape_id"] != stable_contract_id("chain_floor_shape", proof, digest_chars=32)
-                    or meta["source_floor_shape_id"] not in row.get("evidence_ids", ())):
+                    or meta[id_key] != stable_contract_id(contract, proof, digest_chars=32)
+                    or meta[id_key] not in row.get("evidence_ids", ())):
                 return None
+            if is_ceiling:
+                if proof["tag"] not in ("[FLAT CEILING]", "[RAKED CEILING]"):
+                    return None
+                if meta.get("ceiling_profile") != ("raked" if proof["tag"].startswith("[RAKED") else "flat"):
+                    return None
+                raw_parts = proof["room_parts"]
+                minimum_parts = 1
+            else:
+                if tuple(proof["source_bbox"]) != tuple(raw):
+                    return None
+                raw_parts = proof["parts"]
+                minimum_parts = 2
             parts = []
-            for part in proof["parts"]:
+            for part in raw_parts:
                 x0,y0,x1,y1 = map(float, part)
                 if not all(math.isfinite(v) for v in (x0,y0,x1,y1)) or x0 >= x1 or y0 >= y1:
                     return None
@@ -431,35 +449,40 @@ def _admit_disjoint_chain_rows(recovered, existing, *, source_evidence, families
                     return None
                 parts.append(piece)
             shape = unary_union(parts)
-            if (len(parts) < 2 or shape.is_empty or not shape.is_valid
+            if (len(parts) < minimum_parts or shape.is_empty or not shape.is_valid
                     or shape.geom_type != "Polygon" or shape.bounds != envelope.bounds
+                    or shape.interiors
                     or abs(shape.area - sum(p.area for p in parts)) > 1e-6):
                 return None
             return shape
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
 
-    accepted = []
+    def conflicts(row, candidate_box, other, other_box):
+        return (other.get("quantity_id") == row.get("quantity_id")
+                or bool(set(other.get("canonical_entity_ids") or ()) & set(row.get("canonical_entity_ids") or ()))
+                or other.get("source_sha256") != row.get("source_sha256")
+                or str(other.get("source_page")) != str(row.get("source_page"))
+                or other_box is None
+                or other_box.intersection(candidate_box).area > 0)
+
+    viable = []
+    previous = tuple((row, bounds(row)) for row in existing)
     for row in recovered:
         if row.get("quantity_family") not in families:
             continue
         candidate_box = bounds(row)
-        if candidate_box is None or not row.get("source_sha256") or not row.get("source_page"):
+        if (candidate_box is None or not row.get("source_sha256") or not row.get("source_page")
+                or not row.get("quantity_id") or not row.get("canonical_entity_ids")):
             continue
-        conflict = False
-        for old in (*existing, *accepted):
-            old_box = bounds(old)
-            if (old.get("quantity_id") == row.get("quantity_id")
-                    or set(old.get("canonical_entity_ids") or ()) & set(row.get("canonical_entity_ids") or ())
-                    or old.get("source_sha256") != row.get("source_sha256")
-                    or str(old.get("source_page")) != str(row.get("source_page"))
-                    or old_box is None
-                    or old_box.intersection(candidate_box).area > 0):
-                conflict = True
-                break
-        if not conflict:
-            accepted.append(row)
-    return tuple(accepted)
+        if not any(conflicts(row, candidate_box, old, old_box) for old, old_box in previous):
+            viable.append((row, candidate_box))
+    # Do not elect the first of two new competing measurements. Both stay
+    # unprojected, while unrelated viable rows and all earlier authority
+    # remain intact. The acceptance set is invariant to the input ordering.
+    return tuple(row for i, (row, candidate_box) in enumerate(viable)
+                 if not any(i != j and conflicts(row, candidate_box, other, other_box)
+                            for j, (other, other_box) in enumerate(viable)))
 
 
 def quarantine_invalid_legacy_floor_rows(unit_rows, units, sealed_rows, invalid_rows, coverage, fields):
