@@ -3571,9 +3571,12 @@ def build_from_pdf_bytes(
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
     read_source_opening_text: bool = False,
+    wall_outline_continuity: bool = False,
 ) -> LayeredRoomRingResult:
     """Convenience: verify the declared digest against the bytes, then read the page's native drawings (and, when
     asked, its own printed opening notes, so an open passage can rest on source text bound to this exact page)."""
+    if type(wall_outline_continuity) is not bool:
+        raise ValueError("wall_outline_continuity must be an explicit boolean")
     if hashlib.sha256(source_bytes).hexdigest() != source_sha256:
         return LayeredRoomRingResult(EvidenceResolutionStatus.ABSTAINED, (REASON_SOURCE_HASH,), (), (), 0, 0, 0, 0, 0, 0)
     import fitz
@@ -3597,6 +3600,7 @@ def build_from_pdf_bytes(
         source_heavy_stroke_wall_bands=source_heavy_stroke_wall_bands,
         wall_mounted_symbol_exclusion=wall_mounted_symbol_exclusion,
         aperture_complete_closures=aperture_complete_closures,
+        **({"wall_outline_continuity": True} if wall_outline_continuity else {}),
     )
 
 
