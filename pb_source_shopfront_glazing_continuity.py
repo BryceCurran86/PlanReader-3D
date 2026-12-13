@@ -195,9 +195,34 @@ def detect_exterior_shopfront_glazing_bridges(
     bar_polys = [bar.polygon for bar in bars]
     bar_tree = STRtree(bar_polys)
 
-    def bar_hit(x: float, y: float) -> bool:
+    def is_pane(i: int, axis: str, glass) -> bool:
+        """A "wall band" that is really one glazed pane: two glass lines run along it from end to end, at least one
+        of them strictly inside, and both stop with it at a panel break at each end. A solid wall has no such line inside."""
+        bx0, by0, bx1, by1 = bar_polys[i].bounds
+        lo, hi, c0, c1 = (bx0, bx1, by0, by1) if axis == "h" else (by0, by1, bx0, bx1)
+        matched = inside = 0
+        for c, raw in glass:
+            if not c0 - BREAK_MATCH_PT <= c <= c1 + BREAK_MATCH_PT:
+                continue
+            for k, (a, b) in enumerate(raw):
+                if abs(a - lo) <= BREAK_MATCH_PT and abs(b - hi) <= BREAK_MATCH_PT:
+                    before = k > 0 and a - raw[k - 1][1] <= MULLION_GAP_PT
+                    after = k + 1 < len(raw) and raw[k + 1][0] - b <= MULLION_GAP_PT
+                    if before and after:
+                        matched += 1
+                        inside += c0 + 2 * TRACK_KEY_PT < c < c1 - 2 * TRACK_KEY_PT
+        return matched >= 2 and inside >= 1
+
+    def bar_hit(x: float, y: float, axis: str, glass, panes: dict) -> bool:
         pt = Point(x, y)
-        return any(bar_polys[i].covers(pt) for i in bar_tree.query(pt))
+        for i in bar_tree.query(pt):
+            i = int(i)
+            if bar_polys[i].covers(pt):
+                if i not in panes:
+                    panes[i] = is_pane(i, axis, glass)
+                if not panes[i]:
+                    return True
+        return False
 
     candidates: list[tuple[tuple[str, float, float], WindowFootprintBridge]] = []
     claims: dict[tuple[str, float, float], set[tuple[str, int]]] = defaultdict(set)
@@ -222,10 +247,12 @@ def detect_exterior_shopfront_glazing_bridges(
                 c: _merge([(s[0], s[1]) for s in tracks[(axis, c)]], MULLION_GAP_PT)
                 for c in cluster
             }
+            glass = [(c, _merge([(s[0], s[1]) for s in tracks[(axis, c)]], 0.2)) for c in cluster]
+            panes: dict[int, bool] = {}
             for run_lo, run_hi in _runs_outside_bars(
                 axis, 0.5 * (lo_c + hi_c), width,
                 [tuple(iv) for c in cluster for iv in per_track[c]],
-                bar_hit,
+                lambda x, y: bar_hit(x, y, axis, glass, panes),
             ):
                 length = run_hi - run_lo
                 if length < MIN_RUN_PT:
