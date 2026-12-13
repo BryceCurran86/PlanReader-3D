@@ -94,3 +94,24 @@ def test_parent_blocker_rejected():
 
 def test_unallocated_area_not_issued():
     assert issue()==((),20)
+
+
+@pytest.mark.parametrize("family,parent_family", [("floor_finish_area","floor_area"),("ceiling_lining","ceiling_area")])
+def test_repeated_material_marks_reserve_all_evidence_without_extra_area(family,parent_family):
+    a=replace(binding(family=family),additional_mark_pairs=(("second-mark","second-observation"),))
+    rows,remaining=issue(a,p=parent(parent_family))
+    assert len(rows)==1 and rows[0].value==8 and remaining==12
+    assert rows[0].metadata["additional_finish_mark_pairs"]==a.additional_mark_pairs
+    assert "second-observation" in rows[0].evidence_ids
+    assert rows[0].quantity_id==issue(binding(family=family),p=parent(parent_family))[0][0].quantity_id
+    b=replace(binding("b",(4,0,10,10),family),occurrence_id="second-mark")
+    with pytest.raises(ValueError,match="reused original"):
+        issue(a,b,p=parent(parent_family))
+    b=replace(b,occurrence_id="different",observation_id="second-observation")
+    with pytest.raises(ValueError,match="reused original"):
+        issue(a,b,p=parent(parent_family))
+
+
+def test_additional_mark_pair_duplicate_rejected():
+    with pytest.raises(ValueError,match="reused"):
+        issue(replace(binding(),additional_mark_pairs=(("occ-a","different"),)))

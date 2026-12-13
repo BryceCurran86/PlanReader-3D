@@ -261,7 +261,10 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         if (len({o.record_id for o in intersecting}) != len(intersecting)
                 or len({(o.code, o.definition_record_id, o.semantic_finish) for o in intersecting}) != 1):
             continue
-        occurrence = sorted(intersecting, key=lambda o: o.record_id)[0]
+        ordered_marks = sorted(intersecting, key=lambda o: o.record_id)
+        occurrence = ordered_marks[0]
+        if len({o.source_evidence_id for o in ordered_marks}) != len(ordered_marks):
+            continue
         definition = definitions_by_occ[occurrence.record_id]
         out.append(SectionFinishBinding(
             metric=SectionMetric(section.source_section_id,
@@ -271,5 +274,7 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             viewport_id=viewport,family=family,occurrence_id=occurrence.record_id,
             observation_id=occurrence.source_evidence_id,
             definition_id=definition.record_id,finish_code=occurrence.code,
-            semantic_finish=occurrence.semantic_finish))
+            semantic_finish=occurrence.semantic_finish,
+            additional_mark_pairs=tuple((o.record_id, o.source_evidence_id)
+                                        for o in ordered_marks[1:])))
     return tuple(out)
