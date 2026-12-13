@@ -48,7 +48,8 @@ def test_complete_global_paint_is_not_proof_of_exact_adjacent_finish_ownership(c
 
 
 @pytest.mark.parametrize("foreign", [False,True])
-def test_rehashed_leaf_receipt_cannot_bind_another_aperture(foreign):
+@pytest.mark.parametrize("host_mode", ["canonical", "native_member", "ambiguous_member"])
+def test_rehashed_leaf_receipt_cannot_bind_another_aperture(foreign, host_mode):
     sha="a"*64
     aperture=(30.,40.,50.,60.)
     leaf=((40.,40.),(40.,60.))
@@ -73,8 +74,21 @@ def test_rehashed_leaf_receipt_cannot_bind_another_aperture(foreign):
     trace=NS(source_sha256=sha,page_index=0,model={"rooms":[{"trace_room_id":"room"}],
              "openings":[{"bounds_pdf_pts":aperture}]})
     claim=NS(canonical_walls=(wall,),canonical_openings=(opening,),canonical_source_traces=(trace,))
+    if host_mode != "canonical":
+        left.bounding_wall_ids=("member-left",)
+        right.bounding_wall_ids=("member-right",)
+        opening.host_wall_id="member-left"
+        wall.plan_members=(NS(wall_candidate_id="member-left"),
+                           NS(wall_candidate_id="member-right"))
+        if host_mode == "ambiguous_member":
+            rival=NS(canonical_wall_id="rival",
+                     plan_members=(NS(wall_candidate_id="member-left"),),
+                     opening_identity_ids=())
+            claim.canonical_walls=(wall,rival)
     doors,reason=_source_doorways(claim,(left,right),(review,),sha,"1","v")
-    if foreign:
+    if host_mode == "ambiguous_member":
+        assert doors is None and reason=="source_door_wall_ownership_conflict"
+    elif foreign:
         assert doors is None and reason=="source_closed_leaf_receipt_conflict"
     else:
         assert doors is not None and len(doors)==1,reason
