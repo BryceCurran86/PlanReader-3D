@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 # CU67 owner flooring allowance (mm past inside plasterboard finished face).
@@ -186,6 +186,11 @@ def verify_flooring_allowance_boundaries(
                                "reason": "flooring_covers_outward_finished_face_allowance"})
     meeting_rows = []
     for doorway in shared_doorway_boxes_pdf_pts:
+        # A touching edge somewhere inside the aperture is insufficient.
+        # The entire doorway must be covered, including its wall depth.
+        if not coverage.buffer(1e-9).covers(box(*doorway)):
+            return _deny(lane="cursor_com07_flooring_allowance",status="ABSTAINED",
+                         reason="bare_floor_within_closed_door_aperture")
         if doorway is None or len(doorway) != 4:
             return _deny(
                 lane="cursor_com07_flooring_allowance",
@@ -271,3 +276,108 @@ def verify_flooring_allowance_boundaries(
         clearance_rows=tuple(clearance_rows),
         meeting_rows=tuple(meeting_rows),
     )
+
+
+def derive_flooring_installation_coverage(*, finished_face_rings_pdf_pts,
+        finish_ids, mm_per_pt, allowed_installation_rings_pdf_pts,
+        closed_door_thresholds=(), allowance_mm=OWNER_FLOORING_ALLOWANCE_MM):
+    """Owner-rule installation geometry, separate from clear room measurements.
+
+    Requires independently resolved finished faces, the complete permissible
+    installation envelope, and exact closed-door threshold geometry. A threshold
+    includes the actual aperture polygon, the independently authenticated
+    closed leaf line, and the two surface IDs. No wall-centre assumption,
+    clipping away of the mandatory allowance, or unallocated doorway is allowed.
+    Caller must resolve the source evidence; this geometry helper cannot certify
+    that supplied rings are original source observations.
+    """
+    from shapely.ops import split
+    def fail(reason):
+        return _deny(lane="cursor_com07_flooring_installation",status="ABSTAINED",reason=reason)
+    if (type(mm_per_pt) not in (int,float) or not math.isfinite(mm_per_pt) or mm_per_pt<=0
+            or type(allowance_mm) not in (int,float) or not math.isfinite(allowance_mm)
+            or allowance_mm<OWNER_FLOORING_ALLOWANCE_MM):
+        return fail("independent_scale_or_owner_allowance_unavailable")
+    ids=tuple(finish_ids)
+    refs=tuple(_poly(r) for r in finished_face_rings_pdf_pts)
+    hosts=tuple(_poly(r) for r in allowed_installation_rings_pdf_pts)
+    if (not refs or len(ids)!=len(refs) or len(set(ids))!=len(ids)
+            or any(type(i) is not str or not i.strip() for i in ids)
+            or not hosts or any(p is None for p in (*refs,*hosts))):
+        return fail("independent_finished_faces_or_installation_host_unavailable")
+    if any(a.intersection(b).area>1e-9 for i,a in enumerate(refs) for b in refs[i+1:]):
+        return fail("finished_face_ownership_overlap")
+    host=unary_union(hosts)
+    offset=allowance_mm/mm_per_pt
+    required={i:p.buffer(offset,join_style=2) for i,p in zip(ids,refs)}
+    ref_by_id=dict(zip(ids,refs))
+    installed=dict(required)
+    used_apertures=[]
+    used_ids=set()
+    door_proofs=[]
+    for door in closed_door_thresholds:
+        try:
+            opening_id=door["opening_id"]
+            owners=tuple(door["finish_ids"])
+            aperture=_poly(door["aperture_ring_pdf_pts"])
+            endpoints=tuple(tuple(float(v) for v in pt) for pt in door["closed_leaf_line_pdf_pts"])
+            evidence=tuple(door["source_evidence_ids"])
+            line=LineString(endpoints)
+        except (KeyError,TypeError,ValueError):
+            return fail("invalid_closed_door_source_geometry")
+        if (type(opening_id) is not str or not opening_id or opening_id in used_ids
+                or len(owners)!=2 or owners[0]==owners[1] or not set(owners)<=set(ids)
+                or not evidence or any(type(e) is not str or not e for e in evidence)
+                or aperture is None or len(endpoints)!=2 or not line.is_valid
+                or line.length<=0 or not host.covers(aperture)
+                or not aperture.covers(line) or not all(aperture.boundary.distance(
+                    Point(pt))<=1e-8 for pt in endpoints)
+                or any(aperture.intersection(p).area>1e-9 for p in used_apertures)):
+            return fail("closed_door_line_or_ownership_unresolved")
+        parts=tuple(split(aperture,line).geoms)
+        if len(parts)!=2 or any(p.geom_type!="Polygon" for p in parts):
+            return fail("closed_leaf_does_not_split_full_aperture")
+        # The correct piece is the one adjoining the corresponding original
+        # finished face, not the nearest centroid or an invented wall centre.
+        mapping={}
+        for part in parts:
+            hits=[i for i in owners if part.boundary.intersection(ref_by_id[i].boundary).length>1e-8
+                  or part.intersection(ref_by_id[i]).area>1e-9]
+            if len(hits)!=1 or hits[0] in mapping:
+                return fail("closed_door_adjacent_finished_face_unresolved")
+            mapping[hits[0]]=part
+        if set(mapping)!=set(owners):
+            return fail("closed_door_adjacent_finished_face_unresolved")
+        for owner in owners:
+            installed[owner]=installed[owner].difference(aperture).union(mapping[owner])
+        used_apertures.append(aperture);used_ids.add(opening_id)
+        door_proofs.append({"opening_id":opening_id,"finish_ids":owners,
+                            "closed_leaf_line_pdf_pts":endpoints,
+                            "aperture_ring_pdf_pts":tuple(aperture.exterior.coords),
+                            "source_evidence_ids":evidence})
+    union=unary_union(tuple(installed.values()))
+    if not host.buffer(1e-9).covers(union):
+        return fail("required_outward_allowance_exceeds_proven_host")
+    for i,owner in enumerate(ids):
+        shape=installed[owner]
+        if (shape.geom_type!="Polygon" or shape.interiors or not shape.is_valid
+                or any(shape.intersection(installed[other]).area>1e-9 for other in ids[i+1:])):
+            return fail("installation_overlap_or_unresolved_shape")
+        applicable=required[owner].difference(unary_union(used_apertures))
+        if not shape.buffer(1e-9).covers(applicable):
+            return fail("required_outward_allowance_uncovered")
+    for proof,aperture in zip(door_proofs,used_apertures):
+        a,b=(installed[i] for i in proof["finish_ids"])
+        shared=a.boundary.intersection(b.boundary).intersection(aperture)
+        line=LineString(proof["closed_leaf_line_pdf_pts"])
+        if (not union.buffer(1e-9).covers(aperture)
+                or not shared.buffer(1e-9).covers(line)
+                or shared.difference(line.buffer(1e-9)).length>1e-8):
+            return fail("closed_door_gap_overlap_or_inexact_leaf_line")
+    return _deny(lane="cursor_com07_flooring_installation",status="CANDIDATE",
+        reason="owner_allowance_installation_geometry_resolved",
+        allowance_mm=allowance_mm,mm_per_pt=mm_per_pt,
+        finish_ids=ids,door_proofs=tuple(door_proofs),
+        flooring_rings_pdf_pts=tuple(tuple(installed[i].exterior.coords) for i in ids),
+        installed_area_m2=tuple(installed[i].area*mm_per_pt**2/1e6 for i in ids),
+        clear_area_m2=tuple(ref_by_id[i].area*mm_per_pt**2/1e6 for i in ids))
