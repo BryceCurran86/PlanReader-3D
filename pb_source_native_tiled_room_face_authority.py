@@ -308,6 +308,117 @@ def _source_ocr_label(page: fitz.Page, polygon, bbox, room_label: str, ocr):
     return tuple(dpi for dpi, _, _ in observed)
 
 
+def _fixture_backed_full_face(drawings, bbox, support):
+    """Extend a hatch face over a built-in fixture only with original wall/frame ink.
+
+    The known hatch-front line is not a room wall. A unique perpendicular
+    continuation on both exact inner faces, a complete rear edge with native
+    wall returns and a fully framed gap, plus nested fixture outlines within
+    the added band must agree. No expected area or room name is consulted.
+    """
+    if (not support.supported
+            or support.support_mode != "three_structural_walls_plus_coincident_fixture_edge"):
+        return None
+    side = support.coincident_fixture_side
+    if side not in {"L", "R", "T", "B"}:
+        return None
+    x0,y0,x1,y1 = bbox
+    across = (y0,y1) if side in {"L","R"} else (x0,x1)
+    origin = {"L":x0,"R":x1,"T":y0,"B":y1}[side]
+    sign = -1 if side in {"L","T"} else 1
+    span = across[1]-across[0]
+    if not all(math.isfinite(v) for v in bbox) or x1<=x0 or y1<=y0:
+        return None
+    eps = .02  # native coordinate precision, not a wall search/snap distance
+    def uv(x,y):
+        u,v = (y,x) if side in {"L","R"} else (x,y)
+        return u-across[0], sign*(v-origin)
+    def xy(u,v):
+        a,b = u+across[0], origin+sign*v
+        return (b,a) if side in {"L","R"} else (a,b)
+    segments = []
+    fixture_boxes = []
+    for idx,path in enumerate(drawings):
+        width = path.get("width")
+        if (path.get("type") != "s" or tuple(path.get("color") or ()) != (0.,0.,0.)
+                or not isinstance(width,(int,float)) or not .12 <= width <= 2.4):
+            continue
+        for a,b,c,d in _segments(path):
+            u,v = uv(a,b); U,V = uv(c,d)
+            if abs(u-U)<=eps or abs(v-V)<=eps:
+                segments.append((u,v,U,V,idx,width))
+        # A native rectangular/quadrilateral fixture symbol, not a guessed
+        # hatch continuation. Two nested outlines independently corroborate it.
+        items=path.get("items",())
+        if (len(items)==1 and items[0][0] in {"qu","re"} and width < .72
+                and path.get("rect") is not None):
+            r=path["rect"]
+            if items[0][0]=="qu":
+                q=items[0][1]
+                corners=((r.x0,r.y0),(r.x0,r.y1),(r.x1,r.y0),(r.x1,r.y1))
+                if any(not any(math.dist(tuple(point),c)<=eps for c in corners) for point in q):
+                    continue
+            a,b=uv(r.x0,r.y0); c,d=uv(r.x1,r.y1)
+            fixture_boxes.append((min(a,c),min(b,d),max(a,c),max(b,d),idx))
+    # Two existing inner-wall strokes must extend beyond the hatch front and
+    # terminate at precisely the same transverse coordinate.
+    ends=[]
+    for at in (0.,span):
+        ends.append([(max(v,V),i) for u,v,U,V,i,w in segments
+                     if w>=.72 and abs(u-at)<=eps and abs(U-at)<=eps
+                     and min(v,V)<=eps and 2.5<max(v,V)<=35.])
+    depths={round((a+b)/2,3) for a,_ in ends[0] for b,_ in ends[1] if abs(a-b)<=eps}
+    matches=[]
+    for depth in depths:
+        left=[i for a,i in ends[0] if abs(a-depth)<=eps]
+        right=[i for a,i in ends[1] if abs(a-depth)<=eps]
+        rear=[]
+        for u,v,U,V,i,w in segments:
+            if abs(v-depth)<=eps and abs(V-depth)<=eps:
+                lo,hi=sorted((u,U))
+                if lo>=-eps and hi<=span+eps and hi-lo>eps:
+                    rear.append((max(0.,lo),min(span,hi),i,w))
+        # No independently drawn structural divider may cross the added strip.
+        if any(w>=.72 and (
+            (abs(v-V)<=eps and eps<v<depth-eps and min(u,U)<span-eps and max(u,U)>eps)
+            or (abs(u-U)<=eps and eps<u<span-eps and min(v,V)<depth-eps and max(v,V)>eps)
+        ) for u,v,U,V,i,w in segments):
+            continue
+        # Genuine wall returns at both jamb ends and one gap with a thin
+        # original inner frame, a parallel outer frame, and both end caps.
+        ls=[x for x in rear if x[3]>=.72 and x[0]<=eps]
+        rs=[x for x in rear if x[3]>=.72 and x[1]>=span-eps]
+        if not ls or not rs: continue
+        l=max(x[1] for x in ls); r=min(x[0] for x in rs)
+        if l<=eps or r>=span-eps or r-l<=eps: continue
+        frames=[i for a,b,i,w in rear if w<.72 and abs(a-l)<=eps and abs(b-r)<=eps]
+        if not frames: continue
+        outers=[((v+V)/2,i) for u,v,U,V,i,w in segments
+                if w<.72 and abs(v-V)<=eps and depth+eps<v<=depth+12.
+                and abs(min(u,U)-l)<=eps and abs(max(u,U)-r)<=eps]
+        frame_ids=[]
+        for outer,oid in outers:
+            caps=[[i for u,v,U,V,i,w in segments if w<.72
+                   and abs(u-at)<=eps and abs(U-at)<=eps
+                   and abs(min(v,V)-depth)<=eps and abs(max(v,V)-outer)<=eps]
+                  for at in (l,r)]
+            if all(caps): frame_ids.extend([oid,*caps[0],*caps[1]])
+        if not frame_ids: continue
+        fixtures=[x for x in fixture_boxes if x[0]>eps and x[1]>eps
+                  and x[2]<span-eps and x[3]<depth-eps]
+        nested=[(a[4],b[4]) for a in fixtures for b in fixtures
+                if a[0]<b[0] and a[1]<b[1] and a[2]>b[2] and a[3]>b[3]
+                and (a[2]-a[0])>=.5*span and (a[3]-a[1])>=.5*depth
+                and all(abs(v-w)<2.5 for v,w in zip(a[:4],b[:4]))]
+        if len(nested)!=1: continue
+        p,q=xy(0.,depth),xy(span,depth)
+        full=(min(x0,p[0],q[0]),min(y0,p[1],q[1]),max(x1,p[0],q[0]),max(y1,p[1],q[1]))
+        ids=tuple(sorted(set((*left,*right,*frames,*frame_ids,*nested[0],
+                              *(x[2] for x in (*ls,*rs))))))
+        matches.append((full,ids))
+    return matches[0] if len(matches)==1 else None
+
+
 def find_unique_native_tiled_room_face(
     *,
     page: fitz.Page,
@@ -355,6 +466,7 @@ def find_unique_native_tiled_room_face(
         hatch_ids = _tiled_hatch_ids(drawings, box)
         if not hatch_ids:
             continue
+        fixture_support = None
         if not supports and allow_coincident_fixture_boundary:
             fixture_support = evaluate_coincident_fixture_boundary_support_shadow(
                 drawings=drawings,
@@ -371,6 +483,26 @@ def find_unique_native_tiled_room_face(
             continue
         accepted_dpis = _source_ocr_label(page, polygon, polygon.bounds, label, ocr)
         if accepted_dpis is None:
+            continue
+        extension = (_fixture_backed_full_face(drawings, box, fixture_support)
+                     if fixture_support is not None and fixture_support.supported else None)
+        if extension is not None:
+            full, extension_ids = extension
+            x0,y0,x1,y1 = full
+            # Keep the independently read hatch-room label and all original
+            # support IDs. The added band is proven by wall/frame and fixture
+            # ink, not by a second OCR read of the fixture's own label.
+            ids = tuple(sorted(set((*supports, *extension_ids, path_id))))
+            matches.append(NativeTiledRoomFace(
+                page_number=page_number, source_boundary_path_id=path_id,
+                room_label=label, source_bbox_pts=full,
+                finished_width_pts=x1-x0, finished_depth_pts=y1-y0,
+                wall_support_source_path_ids=ids,
+                hatch_support_source_path_ids=hatch_ids,
+                raster_ocr_render_dpis=accepted_dpis,
+                polygon_pdf_pts=((x0,y0),(x1,y0),(x1,y1),(x0,y1)),
+                boundary_source_path_ids=ids,
+            ))
             continue
         matches.append(NativeTiledRoomFace(
             page_number=page_number, source_boundary_path_id=path_id,
