@@ -79,6 +79,36 @@ def _registered_companion_target_bounds(record, *, floor, same_view):
     return target
 
 
+def _native_figured_polygon_metric(record, same_view, shape, bounds, w, h, page_id):
+    """Recompute only an exact same-view producer-owned measured face.
+
+    A bounding rectangle is insufficient for a nonrectangular face. The
+    original sealed metric must retain the actual polygon used by its
+    area kernel and the two source dimension spans; no inferred shape or
+    transported cross-sheet metric can enter this branch.
+    """
+    atom = record.area_evidence
+    meta = atom.metadata
+    if shape.equals(box(*bounds)) and meta.get("metric_face_polygon_pdf_pts") is None:
+        # Keep the previously authenticated exact rectangular path unchanged.
+        return w*h/1e6
+    if (same_view is None or record is not same_view
+            or record.source_dimension_page_id != page_id
+            or getattr(atom, "method", None) != "authenticated_same_view_figured_dimensions"
+            or meta.get("face_polygon_area") is not True
+            or meta.get("registered_dimension_transform") is not None):
+        return None
+    try:
+        original = Polygon(meta["metric_face_polygon_pdf_pts"])
+        dx, dy = bounds[2]-bounds[0], bounds[3]-bounds[1]
+        if (not original.is_valid or original.area <= 0
+                or not original.equals(shape) or dx <= 0 or dy <= 0):
+            return None
+        return original.area * (w/dx) * (h/dy) / 1e6
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def resolve_figured_section_metric_receipt(*, floor, room, quantity, runtime_results=()):
     if (quantity.authority != MeasurementAuthorityType.DOCUMENTED_DIMENSION.value
             or quantity.abstained or quantity.blocking_reasons
@@ -131,11 +161,11 @@ def resolve_figured_section_metric_receipt(*, floor, room, quantity, runtime_res
                 or type(w) not in (float,int) or type(h) not in (float,int)
                 or not math.isfinite(w) or not math.isfinite(h) or w<=0 or h<=0):
             continue
-        if not shape.equals(box(*bounds)):
-            continue
-        area = w*h/1e6
-        if (not math.isclose(area,quantity.value,rel_tol=1e-9,abs_tol=1e-9)
-                or not math.isclose(area,atom.normalized_value,rel_tol=1e-9,abs_tol=1e-9)):
+        area = _native_figured_polygon_metric(
+            record, same_view, shape, bounds, w, h, floor.page_id)
+        from pb_authenticated_section_metric import published_metric_area_agrees
+        if (area is None or not published_metric_area_agrees(area, quantity.value)
+                or not published_metric_area_agrees(area, atom.normalized_value)):
             continue
         matches.append(evidence_id)
     return matches[0] if len(matches)==1 else None
