@@ -25,7 +25,10 @@ from decimal import Decimal
 from hashlib import sha256
 from math import cos, radians
 
-from pb_layered_plan_publication import _PLAN_FINISH, ALLOWANCE_BASIS, OWNER_CEILING_ALLOWANCE_MM, LayeredPlanPublication
+from pb_layered_plan_publication import (
+    _PLAN_FINISH, ALLOWANCE_BASIS, OWNER_CEILING_ALLOWANCE_MM, LayeredPlanPublication,
+    ceiling_allowance_from_perimeter_m,
+)
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
 
 CHAIN_BASIS = "printed clear width x printed clear depth from the plan's dimension chains, walls drawn on all sides"
@@ -121,7 +124,7 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         if feature_composition is not None:
             measured=Decimal(str(feature_composition[0]))
         perimeter_m = 2.0 * (room.width_mm + room.depth_mm) / 1000.0
-        allowance = perimeter_m * OWNER_CEILING_ALLOWANCE_MM / 1000.0
+        allowance = ceiling_allowance_from_perimeter_m(perimeter_m)
         value = round(float(measured) + allowance, 3)
         box = [round(v, 2) for v in room.rect_pdf_pts]
         entity = stable_contract_id("chain_room", {"source": digest, "page": page_no, "box": box}, digest_chars=32)
