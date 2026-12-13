@@ -1,5 +1,29 @@
 # PlanReader-3D agent contract
 
+## Owner 13 December 2026 ? single release / original-source replay (mandatory)
+
+MAX consolidates and freezes one clean release SHA containing current main before
+expensive acceptance. Run `python -B -m tools.owner_release_control freeze --head FULL_SHA`
+from that checkout. Queue unrelated changes; do not move the frozen branch during
+OSR. Both official Git checkout benchmark and signed original retention CLIs
+enforce a shared per-user OS lock and the frozen head. The signed retention CLI
+reuses an exact-head successful receipt only after rechecking source, archive,
+environment and output files. Do not launch legacy bypass commands or simultaneous
+expensive source runs. Portable archive benchmark is serialized and separately
+identified; it does not certify a Git release. Existing source-free CI and
+private-source security requirements remain unchanged.
+
+Before merge, use `python -B -m tools.owner_release_control check-retention --head FULL_SHA`
+to reverify both original signed retention receipts. This is only one gate:
+required exact-head CI, applicable original-source application acceptance and
+protected broader retention still apply. Merge the verified head only, then
+confirm actual deployed/local app identity and test the production UI and outputs.
+Never call donor tests, a healthy HTTP server, or a local receipt live completion.
+Record results in #4764/#5086. If a defect requires a different candidate, first
+record the reason, then `python -B -m tools.owner_release_control retire --head FULL_SHA --reason "concrete reason"`.
+Retiring does not approve a release. Original receipts stay private. Never change
+benchmark truth or weaken authority to satisfy this gate.
+
 ## Owner 24 November 2026 — active PlanReader team
 
 - **GPT MAX** owns the remaining GPT1, GPT2 and GPT3 lanes, including Acacia

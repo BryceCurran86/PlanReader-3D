@@ -780,7 +780,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Local benchmark app {expected_head}", flush=True)
         from pb_owner_native_page_checkpoint import native_page_checkpoint_scope, prewarm_native_pages
         from pb_private_ocr_checkpoint import ocr_checkpoint_scope
-        with native_page_checkpoint_scope(
+        from tools.owner_release_control import release_lock, require_frozen
+        with release_lock() as release_root, native_page_checkpoint_scope(
             args.native_page_cache, expected_head,
             protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
                              *args.resume_from, *args.role_resume_from),
@@ -790,6 +791,10 @@ def main(argv: list[str] | None = None) -> int:
             protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
                              args.native_page_cache, *args.resume_from, *args.role_resume_from),
         ):
+            # ZIP execution retains its independent archive identity contract.
+            # It is serialized but never counted as a frozen Git-head receipt.
+            if args.app_archive is None:
+                require_frozen(release_root, expected_head)
             if args.prewarm_native_page:
                 from tools.gpt3_owner_all_source_role_handoff import original_roster
                 roster = original_roster(args.project, source_dir)
