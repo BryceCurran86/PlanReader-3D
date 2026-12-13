@@ -1019,6 +1019,25 @@ def test_registered_companion_recovers_owned_room_area_from_original_pdf(tmp_pat
     assert record.source_dimension_page_id=="2"
     assert record.area_evidence.metadata["source_dimension_box_pdf_pts"]==pytest.approx([500,280,650,380],abs=.5)
     assert record.area_evidence.metadata["registered_dimension_target_box_pdf_pts"]==pytest.approx([100,80,250,180])
+    # Reprove the actual sealed PDF producer's source-to-target transform.
+    # This fixture has no authenticated viewport, so the final production
+    # section metric consumer must still withhold rather than invent a view.
+    from pb_section_figured_metric_connection import (
+        resolve_figured_section_metric_receipt, _registered_companion_target_bounds,
+    )
+    from pb_geometry_takeoff_model import MeasurementAuthorityType
+    room = next(r for r in rooms.rooms if r.physical_room_id == record.physical_room_id)
+    atom = record.area_evidence
+    floor = SimpleNamespace(metric_area_quantity_id="test-parent", polygon_pdf_pts=room.polygon_pdf_pts,
+        source_room_face_record_id=room.source_room_face_record_id, snapshot_id=room.snapshot_id,
+        document_id=room.document_id, page_id=room.page_id, viewport_id=room.viewport_id,
+        revision_id=room.revision_id, source_sha256=room.source_sha256)
+    quantity = SimpleNamespace(quantity_id="test-parent", authority=MeasurementAuthorityType.DOCUMENTED_DIMENSION.value,
+        abstained=False, blocking_reasons=(), evidence_ids=(atom.evidence_id,), value=atom.normalized_value)
+    assert _registered_companion_target_bounds(record, floor=floor, same_view=record) == [100,80,250,180]
+    assert floor.viewport_id is None and atom.viewport_id is None
+    assert resolve_figured_section_metric_receipt(
+        floor=floor, room=room, quantity=quantity, runtime_results=(result,)) is None
     bad=deepcopy(stage)
     bad["companion_registrations"][0]["translation_pt"][0]+=24
     assert recover(bad).records==()
