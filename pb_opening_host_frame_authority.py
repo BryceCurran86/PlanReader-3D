@@ -38,6 +38,7 @@ from pb_physical_opening_authority import (
     PhysicalOpeningAuthority,
 )
 from pb_physical_wall_candidate_authority import (
+    BOUNDARY_EVALUATION_EVALUATED,
     PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
     PhysicalWallCandidateAuthority,
     PhysicalWallCandidateRecord,
@@ -76,6 +77,45 @@ def _require_nonempty(value: object, field_name: str) -> str:
     if type(value) is not str or not value or value != value.strip():
         raise ValueError(f"{field_name} must be a non-empty canonical string")
     return value
+
+
+def _host_frame_scope_base_ready(wall_scope) -> bool:
+    """Corroborated sealed wall scope with equivalence; completeness separate."""
+    return (
+        wall_scope.status is EvidenceResolutionStatus.CORROBORATED
+        and wall_scope.proposition == PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
+        and wall_scope.equivalence is not None
+    )
+
+
+def _host_frame_incomplete_scope_boundary_ready(wall_scope) -> bool:
+    """Incomplete page/viewport scopes need evaluated boundary evidence first.
+
+    ``scope_complete`` is page-wide: one cropped dangling end marks the whole
+    sheet incomplete. Host-frame extent only needs the selected connected
+    component to be free of that same boundary cut. The producer-owned
+    boundary evaluation already classifies each candidate; without it an
+    incomplete scope remains unusable.
+    """
+    boundary_eval = getattr(wall_scope, "boundary_evaluation", None)
+    return (
+        boundary_eval is not None
+        and boundary_eval.status == BOUNDARY_EVALUATION_EVALUATED
+    )
+
+
+def _host_frame_component_boundary_clean(wall_scope, component_ids) -> bool:
+    """Every selected whole-wall member must be evaluated and untainted."""
+    if wall_scope.scope_complete:
+        return True
+    boundary_eval = getattr(wall_scope, "boundary_evaluation", None)
+    if (
+        boundary_eval is None
+        or boundary_eval.status != BOUNDARY_EVALUATION_EVALUATED
+        or not component_ids
+    ):
+        return False
+    return all(boundary_eval.is_boundary_clean(wall_id) for wall_id in component_ids)
 
 
 def _dot(point: _Point, axis: _Point) -> float:
@@ -838,7 +878,11 @@ class OpeningHostFrameProducer:
                 or binding_result.record is None
                 or OPENING_HOST_BINDING_RESOLVED not in binding_result.reason_codes
             ):
-                return fail("opening_host_frame_aligned_opening_binding_unavailable")
+                # Whole-wall frames are built from corroborated same-wall host
+                # bindings only. An aligned physical opening that still lacks a
+                # host is not a frame-graph edge and must not poison unrelated
+                # hosted openings on the same centreline.
+                continue
             candidate_binding = binding_result.record
             nodes = self._binding_nodes(
                 candidate_binding,
@@ -852,7 +896,12 @@ class OpeningHostFrameProducer:
                     geometry=geometry, wall_scope=wall_scope,
                 )
             if nodes is None:
-                return fail("opening_host_frame_connected_edge_unproven")
+                if candidate_binding.record_id == selected_binding.record_id:
+                    return fail("opening_host_frame_connected_edge_unproven")
+                # Another hosted opening on this centreline that cannot form
+                # left/right nodes is omitted from the graph; it does not
+                # retract the selected opening's own corroborated host edge.
+                continue
             left_node, right_node = nodes
             contexts.append(
                 _ScopeBinding(
@@ -1120,10 +1169,11 @@ class OpeningHostFrameProducer:
             )
         )
         if (
-            wall_scope.status is not EvidenceResolutionStatus.CORROBORATED
-            or not wall_scope.scope_complete
-            or wall_scope.proposition != PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
-            or wall_scope.equivalence is None
+            not _host_frame_scope_base_ready(wall_scope)
+            or (
+                not wall_scope.scope_complete
+                and not _host_frame_incomplete_scope_boundary_ready(wall_scope)
+            )
             # Query success is not a substitute for returned source identity.
             # This single-wall raster path must enforce the same six keys as
             # the shared connected-wall frame source reader.
@@ -1135,6 +1185,11 @@ class OpeningHostFrameProducer:
                 )
             )
         ):
+            return None
+        single_wall_ids = tuple(
+            str(wall_id) for wall_id in binding.member_wall_candidate_ids
+        )
+        if not _host_frame_component_boundary_clean(wall_scope, single_wall_ids):
             return None
 
         # A complete W4 wall scope cannot grant an opening frame from an
@@ -1280,11 +1335,11 @@ class OpeningHostFrameProducer:
                 decision_scope_id=binding.decision_scope_id,
             )
         )
+        if not _host_frame_scope_base_ready(wall_scope):
+            return fail("opening_host_frame_complete_wall_scope_unavailable")
         if (
-            wall_scope.status is not EvidenceResolutionStatus.CORROBORATED
-            or not wall_scope.scope_complete
-            or wall_scope.proposition != PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
-            or wall_scope.equivalence is None
+            not wall_scope.scope_complete
+            and not _host_frame_incomplete_scope_boundary_ready(wall_scope)
         ):
             return fail("opening_host_frame_complete_wall_scope_unavailable")
 
@@ -1327,6 +1382,10 @@ class OpeningHostFrameProducer:
         )
         if not component_ids or any(wall_id not in records_by_id for wall_id in component_ids):
             return None
+        if not _host_frame_component_boundary_clean(wall_scope, component_ids):
+            # Unrelated cropped walls may incomplete the page scope; a selected
+            # component that itself touches the crop still cannot publish.
+            return fail("opening_host_frame_complete_wall_scope_unavailable")
         if any(
             wall_id in _source_equivalence_group_overlap_members(
                 wall_scope.equivalence
@@ -1867,8 +1926,21 @@ class OpeningHostFrameProducer:
             source_sha256=binding.source_sha256, snapshot_id=binding.snapshot_id,
             page_id=binding.page_id, decision_scope_id=binding.decision_scope_id)
         ordinary = self._walls.resolve_scope(selector)
-        if (ordinary.status is not EvidenceResolutionStatus.CORROBORATED
-                or not ordinary.scope_complete or ordinary.equivalence is None):
+        if (
+            not _host_frame_scope_base_ready(ordinary)
+            or (
+                not ordinary.scope_complete
+                and not _host_frame_incomplete_scope_boundary_ready(ordinary)
+            )
+        ):
+            return _blocked(EvidenceResolutionStatus.ABSTAINED,
+                            "opening_host_frame_complete_wall_scope_unavailable")
+        if (
+            not ordinary.scope_complete
+            and not _host_frame_component_boundary_clean(
+                ordinary, tuple(str(w) for w in binding.member_wall_candidate_ids)
+            )
+        ):
             return _blocked(EvidenceResolutionStatus.ABSTAINED,
                             "opening_host_frame_complete_wall_scope_unavailable")
         proof = host_geometry._resolve_raster_source_band_host(self._opening, opening,

@@ -423,8 +423,10 @@ def test_customer_bridge_forwards_only_source_classified_evidence_pages_for_room
     assert collect.call_args.kwargs == {
         "pages": (0, 1, 2, 3),
         "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "source_native_finish_text_shadow": True,
         "topology_pages": (0, 1),
         "room_area_support_pages": (2,),
+        "surface_semantic_pages": (0, 1, 2, 3),
     }
 
 
@@ -456,6 +458,8 @@ def test_customer_bridge_passes_only_proven_floor_plan_pages_as_topology(tmp_pat
     assert collect.call_args.kwargs == {
         "pages": (0, 1, 2), "topology_pages": (2,),
         "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "source_native_finish_text_shadow": True,
+        "surface_semantic_pages": (0, 1, 2),
     }
     report = app._ag09_family_coverage_by_workspace[1]["source_reports"][0]
     assert report["page_scope"]["floor_plan_page_indices"] == [2]
@@ -469,6 +473,8 @@ def test_customer_bridge_does_not_narrow_when_scope_is_unproven(tmp_path: Path, 
         auto._try_physical_net_wall_rows(app, 1, _pages(1, 2), [])
     assert collect.call_args.kwargs == {
         "pages": (0, 1), "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "source_native_finish_text_shadow": True,
+        "surface_semantic_pages": (0, 1),
     }
 
 
@@ -478,6 +484,8 @@ def test_customer_bridge_survives_a_failing_scope_classifier(tmp_path: Path) -> 
         auto._try_physical_net_wall_rows(app, 1, _pages(1, 2), [])
     assert collect.call_args.kwargs == {
         "pages": (0, 1), "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "source_native_finish_text_shadow": True,
+        "surface_semantic_pages": (0, 1),
     }
 
 

@@ -362,7 +362,20 @@ class ScheduleRowVerticalPlacementProducer:
                     ROW_VERTICAL_SOURCE_SCOPE_UNAVAILABLE,
                 ),
             )
-        if published.coverage.state != "complete" or published.coverage.failed_pages:
+        # Intentional page-scoped ingest is coverage.state == "partial" with an
+        # empty failed_pages tuple. Refuse only when a requested page failed
+        # decode or the schedule page itself was never ingested.
+        decoded_pages = tuple(published.coverage.decoded_pages or ())
+        failed_pages = tuple(published.coverage.failed_pages or ())
+        try:
+            schedule_page_no = int(str(selector.schedule_page_id).strip())
+        except (TypeError, ValueError):
+            schedule_page_no = None
+        if (
+            failed_pages
+            or schedule_page_no is None
+            or schedule_page_no not in decoded_pages
+        ):
             return self._store(
                 key,
                 _row_blocked(
