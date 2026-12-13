@@ -193,6 +193,8 @@ class _Gap:
     left_path_indices: tuple[int, ...]
     right_path_indices: tuple[int, ...]
     collinear: bool = False  # both ends are wall runs of this very band (an interruption of one wall)
+    source_left_run_path_indices: tuple[int, ...] = ()
+    source_right_run_path_indices: tuple[int, ...] = ()
 
     def rect(self) -> Polygon:
         if self.horizontal:
@@ -1506,7 +1508,18 @@ def _gaps(strips: Sequence[_Strip], union: Any, domain: Any) -> list[_Gap]:
                     for run in runs
                 ]
                 collinear = any(_close(r[2], a) for r in same_band) and any(_close(r[1], b) for r in same_band)
-                found[key] = _Gap(horizontal, band, a, b, touching, (), collinear)
+                # The historical touching inventory is intentionally unsided;
+                # preserve it for existing closure IDs. A unique run on each
+                # end supplies a separate source-side witness only.
+                first = [r for r in same_band if _close(r[2], a)]
+                last = [r for r in same_band if _close(r[1], b)]
+                left_ids, right_ids = (), ()
+                if len(first) == len(last) == 1:
+                    l_ids, r_ids = set(first[0][3]), set(last[0][3])
+                    if l_ids and r_ids and l_ids.isdisjoint(r_ids):
+                        left_ids, right_ids = tuple(sorted(l_ids)), tuple(sorted(r_ids))
+                found[key] = _Gap(horizontal, band, a, b, touching, (), collinear,
+                                  left_ids, right_ids)
     return list(found.values())
 
 
@@ -2514,6 +2527,8 @@ def _layered_passes(
     stroke_pair_wall_faces: bool = False,
     wall_end_stroke_closures: bool = False,
     wall_outline_continuity: bool = False,
+    source_paired_jamb_returns: bool = False,
+    source_paired_jamb_viewport: tuple[float, float, float, float] | None = None,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
@@ -2536,6 +2551,10 @@ def _layered_passes(
         raise ValueError("wall_end_stroke_closures must be an explicit boolean")
     if type(wall_outline_continuity) is not bool or (wall_outline_continuity and not stroke_pair_wall_faces):
         raise ValueError("wall_outline_continuity requires explicit native stroke-pair mode")
+    if type(source_paired_jamb_returns) is not bool or (source_paired_jamb_returns and not stroke_pair_wall_faces):
+        raise ValueError("source_paired_jamb_returns requires explicit native stroke-pair mode")
+    if source_paired_jamb_returns != (source_paired_jamb_viewport is not None):
+        raise ValueError("source_paired_jamb_returns requires bounded native plan scope")
     if type(source_sha256) is not str or len(source_sha256) != 64 or any(c not in "0123456789abcdef" for c in source_sha256):
         raise ValueError("source_sha256 must be a 64-char lowercase hex digest")
     if type(page_index) is not int or page_index < 0:
@@ -2558,6 +2577,8 @@ def _layered_passes(
                         stroke_pair_wall_faces=True,
                         wall_end_stroke_closures=wall_end_stroke_closures,
                         wall_outline_continuity=wall_outline_continuity,
+                        source_paired_jamb_returns=source_paired_jamb_returns,
+                        source_paired_jamb_viewport=source_paired_jamb_viewport,
                         source_pair_baseline_drawings=source_pair_baseline_drawings,
                         viewport_pdf_pts=box,
                         source_owned_doorway_chords=source_owned_doorway_chords,
@@ -2607,6 +2628,13 @@ def _layered_passes(
         candidate_strips += _collect_source_heavy_stroke_strips(
             indexed, existing_supports=candidate_strips,
         )
+        if source_paired_jamb_returns:
+            from pb_source_historical_wall_recovery_review import source_paired_jamb_returns as recover_returns
+            # Only the original strict source rows may provide the jamb
+            # itself and the independent paired-face support.
+            native = strict_indexed if strict_indexed is not None else indexed
+            native = _clip_drawing_items(native, source_paired_jamb_viewport)
+            candidate_strips += recover_returns(native)
         keys: set[tuple] = set()
         unique = []
         for strip in candidate_strips:
@@ -3268,6 +3296,8 @@ def build_layered_wall_doorway_room_rings(
     stroke_pair_wall_faces: bool = False,
     wall_end_stroke_closures: bool = False,
     wall_outline_continuity: bool = False,
+    source_paired_jamb_returns: bool = False,
+    source_paired_jamb_viewport: tuple[float, float, float, float] | None = None,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
@@ -3295,6 +3325,8 @@ def build_layered_wall_doorway_room_rings(
         source_native_internal_swing_closure=source_native_internal_swing_closure, source_words=source_words,
         stroke_pair_wall_faces=stroke_pair_wall_faces, wall_end_stroke_closures=wall_end_stroke_closures,
         wall_outline_continuity=wall_outline_continuity,
+        source_paired_jamb_returns=source_paired_jamb_returns,
+        source_paired_jamb_viewport=source_paired_jamb_viewport,
         source_pair_baseline_drawings=source_pair_baseline_drawings, viewport_pdf_pts=viewport_pdf_pts,
         source_owned_doorway_chords=source_owned_doorway_chords,
     )

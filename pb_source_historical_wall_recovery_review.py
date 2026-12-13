@@ -28,6 +28,20 @@ def _receipt(strip, rows, *, independent_jamb_support=False):
     }
 
 
+def source_paired_jamb_returns(rows, *, paired=None):
+    """Reuse the original source return producer with independent pair hosts.
+
+    No speculative merged single-face band can act as a supporting wall.
+    Original swing-owned strokes are inert for the pair search.
+    """
+    witnesses = collect_source_black_segmented_door_swings(rows)
+    if not witnesses:
+        return []
+    wall_ink = _without_door_owned_paths(rows, witnesses)
+    hosts = _collect_stroke_pair_strips(wall_ink) if paired is None else paired
+    return _collect_door_jamb_return_strips(rows, witnesses, hosts)
+
+
 def review_scoped_historical_wall_candidates(rows, *, viewport):
     """Original filtered rows in an independently resolved native plan extent.
 
@@ -103,3 +117,56 @@ def recover_historical_wall_candidate_review(source_bytes, rows, *, source_sha25
         return dict(packet, reason="source_structural_primitive_cap")
     return dict(packet, status="CANDIDATE", reason="historical_source_candidates_recovered_for_review",
                 viewport_id=view.view_id, viewport_pdf_pts=list(view.bounding_box), **evidence)
+
+
+def accepts_paired_jamb_retry(before, after, original_barriers, retried_barriers,
+                              *, viewport, source_words):
+    """Monotonic candidate topology retry; no room/metric authentication.
+
+    A retry must retain every prior candidate, wall/fill and closure; newly
+    enclosed regions must contain a whole literal original room-name line,
+    stay within the source-owned extent, and not overlap a competing ring.
+    Existing abstentions may be resolved, but never at the cost of a
+    previously retained enclosure or opening.
+    """
+    from collections import defaultdict
+    from shapely.geometry import Polygon, box
+    from pb_source_room_label_authority import _normalized_room_line
+    if not all(set(getattr(original_barriers, k)) <= set(getattr(retried_barriers, k))
+               for k in ("strips", "fills", "closures")):
+        return False
+    if not {c.closure_id for c in before.closures} <= {c.closure_id for c in after.closures}:
+        return False
+    old = {r.record_id for r in before.rings if r.status.value == "candidate"}
+    new = {r.record_id for r in after.rings if r.status.value == "candidate"}
+    if not old <= new:
+        return False
+    if not (new - old or set(retried_barriers.strips) - set(original_barriers.strips)):
+        return False
+    # A label is additional negative filtering only; it never creates a wall,
+    # closes an opening, or grants physical/measurement authority.
+    lines = defaultdict(list)
+    for w in source_words:
+        if len(w) >= 8:
+            lines[w[5], w[6]].append(w)
+    labels = []
+    for words in lines.values():
+        words.sort(key=lambda w:w[7])
+        if _normalized_room_line(" ".join(str(w[4]) for w in words)):
+            labels.append(box(min(w[0] for w in words), min(w[1] for w in words),
+                              max(w[2] for w in words), max(w[3] for w in words)))
+    extent = box(*viewport)
+    polygons = []
+    for ring in after.rings:
+        if ring.status.value != "candidate":
+            continue
+        poly = Polygon(ring.polygon_pdf_pts, ring.interior_hole_rings_pdf_pts)
+        if not poly.is_valid or poly.is_empty:
+            return False
+        if ring.record_id not in old and (
+            not extent.contains(poly) or not any(poly.covers(label) for label in labels)):
+            return False
+        if any(poly.intersection(other).area > 1e-6 for other in polygons):
+            return False
+        polygons.append(poly)
+    return True

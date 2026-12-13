@@ -907,6 +907,51 @@ def source_native_trace_preview(
             **tracer_kwargs,
             barrier_view=recorder,
         )
+        # Recover historical face/jamb source evidence only when a dense
+        # native plan has no canonical enclosed-room candidate. Never
+        # substitute speculative bands for the canonical barrier model.
+        historical_wall_recovery = None
+        if (source_modality.route == "native_vector" and len(drawings) > 20000
+                and not any(r.status.value == "candidate" for r in result.rings)):
+            from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
+            try:
+                historical_wall_recovery = recover_historical_wall_candidate_review(
+                    source_bytes, strict_wall_drawings, source_sha256=sha,
+                    page_index=page_index)
+            except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
+                historical_wall_recovery = {
+                    "status": "ABSTAINED", "reason": "historical_source_recovery_unavailable",
+                    "applies_to_canonical_barriers": False,
+                    "physical_wall_authenticated": False,
+                    "measurement_authorized": False, "commercial_publishable": False,
+                }
+        # Try only independently paired jamb returns, never the entire
+        # speculative merged-face inventory. The same canonical builder
+        # consumes them before gap/room construction.
+        if (historical_wall_recovery is not None
+                and historical_wall_recovery.get("status") == "CANDIDATE"
+                and historical_wall_recovery.get("independent_paired_jamb_candidate_count", 0)):
+            from pb_source_historical_wall_recovery_review import accepts_paired_jamb_retry
+            retry_viewport = tuple(historical_wall_recovery["viewport_pdf_pts"])
+            retry_recorder = BarrierRecorder()
+            retry_options = dict(tracer_kwargs, source_paired_jamb_returns=True,
+                                 source_paired_jamb_viewport=retry_viewport)
+            retried = build_layered_wall_doorway_room_rings(
+                wall_drawings, source_native_cs_jamb_closure=False,
+                source_native_internal_swing_closure=False,
+                **retry_options, barrier_view=retry_recorder)
+            accepted = accepts_paired_jamb_retry(
+                result, retried, recorder, retry_recorder,
+                viewport=retry_viewport, source_words=page.get_text("words"))
+            historical_wall_recovery["paired_jamb_retry"] = {
+                "accepted": accepted,
+                "wall_strip_count": retried.wall_strip_count,
+                "unresolved_gap_count": retried.unresolved_gap_count,
+                "room_candidate_count": sum(r.status.value == "candidate" for r in retried.rings),
+            }
+            if accepted:
+                result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
+                historical_wall_recovery["applies_to_canonical_barriers"] = True
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
         doorway_chord_shadow = None
@@ -945,24 +990,6 @@ def source_native_trace_preview(
                     automatic_rings=result.rings, user_rings=assisted.rings,
                     endpoint_reviews=outer_wall.source_wall_endpoint_aperture_review.to_dict().get("endpoint_reviews", ()),
                 )
-        # Recover historical face/jamb source evidence only when a dense
-        # native plan has no canonical enclosed-room candidate. Never
-        # substitute speculative bands for the canonical barrier model.
-        historical_wall_recovery = None
-        if (source_modality.route == "native_vector" and len(drawings) > 20000
-                and not any(r.status.value == "candidate" for r in result.rings)):
-            from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
-            try:
-                historical_wall_recovery = recover_historical_wall_candidate_review(
-                    source_bytes, strict_wall_drawings, source_sha256=sha,
-                    page_index=page_index)
-            except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
-                historical_wall_recovery = {
-                    "status": "ABSTAINED", "reason": "historical_source_recovery_unavailable",
-                    "applies_to_canonical_barriers": False,
-                    "physical_wall_authenticated": False,
-                    "measurement_authorized": False, "commercial_publishable": False,
-                }
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
         dimension_page_role = None

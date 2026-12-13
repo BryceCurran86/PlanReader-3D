@@ -29,3 +29,47 @@ def test_review_cap_and_original_digest_fail_closed(monkeypatch):
     result=review.recover_historical_wall_candidate_review(b"x", [],source_sha256="a"*64,page_index=0)
     assert result["status"] == "ABSTAINED"
     assert not result["applies_to_canonical_barriers"]
+
+
+def test_paired_jamb_recovery_never_uses_merged_face_hosts(monkeypatch):
+    rows = [{}]
+    witness = {"native_source_path_indices": ()}
+    monkeypatch.setattr(review, "collect_source_black_segmented_door_swings", lambda r:(witness,))
+    monkeypatch.setattr(review, "_collect_stroke_pair_strips", lambda r:["pair"])
+    monkeypatch.setattr(review, "_collect_door_jamb_return_strips",
+                        lambda r,w,hosts: list(hosts))
+    assert review.source_paired_jamb_returns(rows) == ["pair"]
+
+
+def test_gap_side_proof_is_separate_from_historical_unsided_inventory():
+    from pb_next_wall_ring_preview import _Strip, _gaps
+    from shapely.ops import unary_union
+    left = _Strip(5,0,0,20,3,box(0,0,20,3))
+    right = _Strip(9,30,0,50,3,box(30,0,50,3))
+    walls = [left,right]
+    union=unary_union([s.polygon for s in walls])
+    gaps=_gaps(walls,union,box(-1,-1,51,4))
+    target=next(g for g in gaps if g.collinear)
+    assert target.source_left_run_path_indices == (5,)
+    assert target.source_right_run_path_indices == (9,)
+    assert target.left_path_indices == (5,9)
+    assert target.right_path_indices == ()
+
+
+def test_retry_retains_baseline_and_refuses_unlabelled_new_room():
+    from types import SimpleNamespace as NS
+    def state(strips=(),rooms=(),closures=()):
+        return NS(strips=dict.fromkeys(strips),fills={},closures=dict.fromkeys(closures)), NS(
+            rings=rooms,closures=[NS(closure_id=c) for c in closures])
+    old,before=state(("old",))
+    rec,after=state(("old","new"))
+    kw=dict(viewport=(0,0,30,30),source_words=[])
+    assert review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
+    removed,missing=state(("new",))
+    assert not review.accepts_paired_jamb_retry(before,missing,old,removed,**kw)
+    room=NS(record_id="r",status=NS(value="candidate"),
+            polygon_pdf_pts=((2,2),(20,2),(20,20),(2,20)),interior_hole_rings_pdf_pts=())
+    rec,after=state(("old","new"),(room,))
+    assert not review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
+    kw["source_words"]=[(5,5,10,8,"OFFICE",0,0,0)]
+    assert review.accepts_paired_jamb_retry(before,after,old,rec,**kw)
