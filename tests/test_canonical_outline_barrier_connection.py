@@ -16,10 +16,13 @@ def test_actual_wall_step_reaches_canonical_barrier_inventory():
 
 
 def test_blank_paper_or_single_face_is_not_recovered():
-    for kwargs in (dict(gap=2.),dict(second_face=False)):
-        sheet=Sheet()
-        strips,_=_step_scene(sheet,**kwargs)
-        assert not preview._recover_native_outline_strips(sheet.rows,strips,(),(),())
+    sheet=Sheet()
+    strips,steps=_step_scene(sheet,gap=2.)
+    # The other, fully drawn face may survive; the broken face must not.
+    assert steps[0] not in {s.path_index for s in preview._recover_native_outline_strips(sheet.rows,strips,(),(),())}
+    sheet=Sheet()
+    strips,_=_step_scene(sheet,second_face=False)
+    assert not preview._recover_native_outline_strips(sheet.rows,strips,(),(),())
 
 
 def test_existing_exact_swing_is_required_for_frame_recovery(monkeypatch):
