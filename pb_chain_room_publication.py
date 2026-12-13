@@ -162,7 +162,10 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
     """Net wall faces of every measured room the run has no wall row for."""
     records, sheet_of, doors, faces = evidence
     by_box = {tuple(r.general_ring_bbox): r for r in records}
-    door_by_mark = {d.mark: d for d in doors if d.status is EvidenceResolutionStatus.CANDIDATE}
+    # A schedule mark can occur at several physical doorways. Resolve the
+    # exact opening roster for this room, not the last occurrence of a mark.
+    import math
+    door_by_id = {d.record_id: d for d in doors if d.status is EvidenceResolutionStatus.CANDIDATE}
     for face in faces:
         if face.room_name in walled:
             continue
@@ -171,6 +174,16 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
                             "unresolved": list(face.unresolved_closure_ids)})
             continue
         record = by_box[face.general_ring_bbox]
+        owned = [door_by_id.get(key) for key in getattr(face, "door_record_ids", ())]
+        if (not owned or any(d is None for d in owned)
+                or len({d.record_id for d in owned}) != len(owned)
+                or tuple(sorted(d.mark for d in owned)) != face.door_marks
+                or not math.isclose(sum(float(d.width_mm)*float(d.height_mm) for d in owned)/1e6,
+                                    face.deduction_m2, abs_tol=0.000051, rel_tol=0)
+                or not math.isfinite(face.net_area_m2) or face.net_area_m2 <= 0):
+            missing.append({"item": f"{face.room_name}: wall faces",
+                            "reason": "exact_room_opening_roster_unresolved"})
+            continue
         entity = entity_of(face.general_ring_bbox)
         issue("wall_net_area", entity, float(face.net_area_m2), page=general_page_no, where=face.general_ring_bbox,
               element="Net wall faces inside room", location=face.room_name, section="Walls",
@@ -179,8 +192,8 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
               width_mm=record.width_mm, depth_mm=record.depth_mm, perimeter_mm=face.perimeter_mm,
               ceiling_height_mm=face.height_mm, gross_area_m2=face.gross_area_m2, deduction_m2=face.deduction_m2,
               door_marks=list(face.door_marks),
-              doors=[{"mark": m, "width_mm": door_by_mark[m].width_mm, "height_mm": door_by_mark[m].height_mm,
-                      "gap_mm": door_by_mark[m].gap_mm} for m in face.door_marks if m in door_by_mark],
+              doors=[{"mark": d.mark, "record_id": d.record_id, "width_mm": d.width_mm,
+                      "height_mm": d.height_mm, "gap_mm": d.gap_mm} for d in owned],
               finish_sheet_page=str(sheet_of[record.record_id] + 1), chain_record_id=record.record_id,
               wall_face_record_id=face.record_id)
 
