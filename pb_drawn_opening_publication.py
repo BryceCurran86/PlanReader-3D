@@ -89,6 +89,12 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
                 items = tuple(item for item in items if permitted(item.label_box)
                               and (item.status != STATUS_RESOLVED or permitted(item.opening_box)))
             found.extend((i + 1, item) for item in items)
+    from pb_cursor_missing_measurement_recovery_shadow import recover_missing_measurements_for_commercial
+    reviews = tuple(recover_missing_measurements_for_commercial(
+        source_sha256=digest,page_index=page_no-1,
+        drawn_openings=tuple(item for n,item in found if n==page_no),
+        existing_opening_boxes_pdf_pts=tuple(existing.get(page_no,())))
+        for page_no in sorted({n for n,_ in found}))
     quantities, traces, authorities, missing, kept = [], {}, {}, [], []
     resolved = [(p, o) for p, o in found if o.status == STATUS_RESOLVED]
     for page_no, item in found:
@@ -142,7 +148,8 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
             source_bbox=tuple(float(v) for v in box))
         authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=(label_id,))
     if not quantities:
-        return LayeredPlanPublication("abstained", "no_new_drawn_opening", not_published=tuple(missing + kept))
+        return LayeredPlanPublication("abstained", "no_new_drawn_opening", not_published=tuple(missing + kept),
+                                      commercial_recovery_reviews=reviews)
     run = seal_source_closed_run(tuple(quantities), project_id=project_id, traces_by_quantity_id=traces)
     rows = tuple(quantities_to_takeoff_output_rows(
         tuple(quantities), traces_by_quantity_id=traces, authorities_by_quantity_id=authorities))
@@ -150,7 +157,7 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
     if set(checked.verified_quantity_ids) != {q.quantity_id for q in quantities} or len(rows) != len(quantities):
         raise RuntimeError("sealed quantities and customer rows do not match one to one")
     return LayeredPlanPublication("published", "drawn_openings", tuple(quantities), run, rows,
-                                  tuple(missing + kept), None, (("opening_area", run),))
+                                  tuple(missing + kept), None, (("opening_area", run),), reviews)
 
 
 __all__ = ["CODED_BASIS", "DOOR_BASIS", "document_head_height", "publish_drawn_openings"]
