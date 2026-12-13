@@ -16,12 +16,12 @@ import hashlib
 import math
 import threading
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from operator import is_
 from types import MappingProxyType
-from typing import Any
+from typing import Any, TypeVar
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_opening_schedule_v171 import ScheduleEntry, detect_header, parse_schedule_rows
@@ -58,6 +58,8 @@ Point = tuple[float, float]
 Line = tuple[float, float, float, float]
 BBox = tuple[float, float, float, float]
 _RecordKey = tuple[str, str, str, str, str, str]
+_SourceIdentityKey = tuple[str, str, str, str]
+_ResultKey = TypeVar("_ResultKey")
 
 
 def _require_nonempty(value: object, field_name: str) -> str:
@@ -142,6 +144,26 @@ def _tag_observation_ids(
         if type(value) is str and value and value == value.strip()
     }
     return frozenset(values)
+
+
+def _shared_tag_observation_keys(
+    results: Mapping[_ResultKey, ScheduleOpeningInstanceBindingResult],
+    *,
+    source_key_for: Callable[[_ResultKey], _SourceIdentityKey],
+    opening_key_for: Callable[[_ResultKey], str],
+) -> frozenset[tuple[_SourceIdentityKey, str]]:
+    owners: dict[tuple[_SourceIdentityKey, str], set[str]] = {}
+    inconsistent: set[tuple[_SourceIdentityKey, str]] = set()
+    for key, result in results.items():
+        source_key = source_key_for(key)
+        tag_ids = _tag_observation_ids(result)
+        if len(tag_ids) > 1:
+            inconsistent.update((source_key, tag_id) for tag_id in tag_ids)
+        for tag_id in tag_ids:
+            owners.setdefault((source_key, tag_id), set()).add(opening_key_for(key))
+    return frozenset(
+        key for key, opening_ids in owners.items() if len(opening_ids) > 1
+    ) | frozenset(inconsistent)
 
 
 @dataclass(frozen=True)
@@ -1091,18 +1113,11 @@ class ScheduleOpeningInstanceBindingAuthority:
         if _seal is not _AUTHORITY_SEAL:
             raise ValueError("ScheduleOpeningInstanceBindingAuthority is producer-owned")
         self._results = MappingProxyType(dict(results))
-        owners: dict[tuple[tuple[str, str, str, str], str], set[str]] = {}
-        inconsistent: set[tuple[tuple[str, str, str, str], str]] = set()
-        for key, result in self._results.items():
-            tag_ids = _tag_observation_ids(result)
-            source_key = (key[0], key[1], key[2], key[3])
-            if len(tag_ids) > 1:
-                inconsistent.update((source_key, tag_id) for tag_id in tag_ids)
-            for tag_id in tag_ids:
-                owners.setdefault((source_key, tag_id), set()).add(key[5])
-        self._shared_tag_observation_keys = frozenset(
-            key for key, opening_ids in owners.items() if len(opening_ids) > 1
-        ) | frozenset(inconsistent)
+        self._shared_tag_observation_keys = _shared_tag_observation_keys(
+            self._results,
+            source_key_for=lambda key: (key[0], key[1], key[2], key[3]),
+            opening_key_for=lambda key: key[5],
+        )
 
     def shared_tag_observation_ids(self) -> frozenset[str]:
         """Return source tag observations claimed by more than one opening."""

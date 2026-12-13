@@ -337,6 +337,20 @@ def _canonical_provenance_ids(values) -> tuple[str, ...]:
     )
 
 
+def _competing_plan_tag_observation_ids(schedule_results) -> frozenset[str]:
+    """Compatibility seam for the producer-owned shared-tag census."""
+    from pb_schedule_opening_instance_binding_authority import (
+        _shared_tag_observation_keys,
+    )
+
+    keys = _shared_tag_observation_keys(
+        schedule_results,
+        source_key_for=lambda _opening_id: ("", "", "", ""),
+        opening_key_for=lambda opening_id: opening_id,
+    )
+    return frozenset(tag_id for _source_key, tag_id in keys)
+
+
 def _figured_single_axis_mm(figured_label_evidence) -> Optional[float]:
     """Retain a one-figure printed callout as a width input, never as area."""
     if figured_label_evidence is None:
