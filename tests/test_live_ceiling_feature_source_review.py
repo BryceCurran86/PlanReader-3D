@@ -1,0 +1,34 @@
+import fitz
+from shapely.geometry import box
+from pb_live_ceiling_feature_source_review import discover_native_ceiling_features
+from pb_cursor_feature_ceiling_commercial_integration_shadow import integrate_feature_ceiling_measurement_for_commercial
+
+
+def read(label, *, duplicate=False, width=120):
+    with fitz.open() as doc:
+        p=doc.new_page(width=500,height=500)
+        p.draw_rect(fitz.Rect(100,100,100+width,160),color=(0,0,0),width=.5)
+        if duplicate:
+            p.draw_rect(fitz.Rect(100,100,100+width,160),color=(0,0,0),width=.5)
+        p.insert_text((103,130),label,fontsize=4)
+        return discover_native_ceiling_features(p.get_drawings(),p.get_text("words"),
+            host=box(50,50,300,300),sx=10.,sy=10.,source_sha256="a"*64,page_id="1",metric_id="metric")
+
+
+def test_original_native_feature_geometry_and_explicit_depth_reach_calculator():
+    specs,reason=read("COFFER 1200 X 600 MM DEPTH 200 MM")
+    assert reason=="native_feature_geometry_candidate"
+    assert len(specs)==1
+    result=integrate_feature_ceiling_measurement_for_commercial(
+        host_ceiling_id="c",source_sha256="a"*64,revision_id="r",
+        host_gross_area_m2=6.25,features=specs)
+    assert result["status"]=="CANDIDATE" and not result["measurement_authorized"]
+    assert result["feature_receipt"]["host_deducted_area_m2"]==.72
+    assert result["feature_receipt"]["total_vertical_fascia_and_shaft_m2"]==.72
+
+
+def test_feature_never_invents_depth_or_extent():
+    assert not read("COFFER 1200 X 600 MM")[0]
+    assert not read("COFFER 1200 X 600 MM DEPTH 200 MM",duplicate=True)[0]
+    assert not read("COFFER 1200 X 600 MM DEPTH 200 MM",width=125)[0]
+    assert not read("SENSOR")[0]

@@ -1159,6 +1159,7 @@ def _try_physical_net_wall_rows(
                 source_path=source_path, source_sha256=source_sha256, source_scope=source_scope,
                 selected_page_indices=selected_page_indices, claim=claim, existing_rows=projected,
                 workspace_id=int(workspace_id), project_id=f"customer-workspace:{int(workspace_id)}",
+                review_sink=current_coverage.setdefault("commercial_recovery_reviews", []),
             )
             projected = (*projected, *recovered)
         except Exception as exc:
@@ -1875,7 +1876,8 @@ def _try_physical_net_wall_rows(
                 from pb_chain_room_ceiling_publication import project_scoped_chain_surface_rows
                 return project_scoped_chain_surface_rows(group["path"], source_sha256=sha256,
                     source_scope=page_scope, selected_page_indices=claim_pages,
-                    project_id=f"customer-workspace:{int(workspace_id)}", workspace_id=int(workspace_id))
+                    project_id=f"customer-workspace:{int(workspace_id)}", workspace_id=int(workspace_id),
+                    review_sink=current_coverage.setdefault("commercial_recovery_reviews", []))
             source_floor_rows = None
             try:
                 source_floor_rows = room_area_rows_for_claim(claim)

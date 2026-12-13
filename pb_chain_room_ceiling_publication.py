@@ -230,7 +230,7 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
 
 
 def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scope,
-                                       selected_page_indices, project_id, workspace_id):
+                                       selected_page_indices, project_id, workspace_id, review_sink=None):
     """Append-only application fallback; never replace an existing ceiling.
 
     Only one positively classified floor plan with no competing drawing view is measured.
@@ -265,6 +265,8 @@ def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scop
         return ()
     result = publish_chain_room_ceilings(payload, project_id=project_id, workspace_id=workspace_id,
                                         room_page_indices=floors, pitch_page_indices=sections)
+    if review_sink is not None:
+        review_sink.extend(result.commercial_recovery_reviews)
     if result.status != "published" or result.sealed_run is None:
         return ()
     checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)
