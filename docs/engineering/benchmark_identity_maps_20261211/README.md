@@ -92,6 +92,28 @@ off unless the plan says otherwise). Lot16 switch-on run: 19 / 1 / 7. The one it
 The measured 3.014 m2 equals the corrected truth; the owner's 40 mm allowance makes the row 3.289 m2. Whether the
 allowance applies to rooms sized by printed clear dimensions is still the owner's call.
 
+## 3Laurel living ceilings: why the printed areas differ (owner ruling of 12 December 2026)
+
+The two living-ceiling entries used the p3 area table's floor-region figures: GF living 60 m2 and main living 168.1 m2.
+The owner asked why these differ from the measured ceilings, to be documented before the benchmark is corrected. The
+measurements, from the original p3 vector drawing with the layered builder (production code, nothing fitted to these figures):
+
+| Region | Printed (area table) | Engine's outline at outside face of external walls | Rooms at inside wall faces | Room perimeters | Inside face + 10 mm allowance |
+|---|---|---|---|---|---|
+| GF (granny flat) | 60 | 59.632 | 55.480 (4 rooms) | 61.36 m | **56.094** |
+| Main living + garage | 168.1 + 36.4 = 204.5 | 204.48 | 156.792 (20 rooms) + garage 35.16 | 213.26 m (living) | **158.925** (living) |
+
+Each printed figure agrees with the engine's outline taken at the outside face of the external walls: within 0.6 % for
+the GF and 0.01 % for main plus garage. The area table is a gross floor area, so it includes the plan area of the external
+and internal walls. A ceiling is lined between the wall faces, so the ceiling is smaller by that wall footprint (about
+4.2 m2 in the GF and 9.7 m2 in the main living). The 40 mm allowance used earlier had hidden part of this gap; it was not
+a measuring error.
+
+Correction: the two entries become the inside-face area plus the owner's 10 mm allowance past every wall face (perimeter
+x 10 mm): 56.094 and 158.925. The printed figures stay in the benchmark as independent references: the closure check
+keeps `declared_reference_plan_area_m2` 297.5 and records the -13.081 m2 difference instead of hiding it. The two
+3Laurel floor-region entries (60 / 168.1) are floor areas and are unchanged. 3Laurel switch-on run at 10 mm: 63 / 0 / 0.
+
 ## Lot16 openings recovered by drawn symbols (production #5280, owner-approved review of 12 December 2026)
 
 The five Lot16 opening items are bound to the drawn-opening rows of #5280 (switch on). Each production id is the stable id
@@ -107,3 +129,13 @@ of its drawn symbol on p3: `drawn_opening_*`, keyed by source, page and the symb
 
 Lot16 switch-on run with this map: 24 / 1 / 2. The one outside is the WIR ceiling at main's 40 mm allowance, which is
 within at 10 mm (#5268). The two missed items are the L-shaped ensuite's ceiling and floor.
+
+## Lot16 ensuite: the whole L (owner ruling of 13 December 2026)
+
+The ensuite on p3 is the 2890 x 1900 rectangle (chains 70 | 2890 | 70 and 1900 | 70) plus the 1000 mm shower bay beside the
+WIR (inner chain 70 | 1820 | 70 | 1000 | 70), running 70 + 1620 down (left chain 1900 | 70 | 1620 | 90). The bay was in no
+other item. Floor is 7.181 m2, and the raked ceiling 7.341428 m2 (/ cos 12). Both are bound to the L-shaped chain room of
+production #5285 (`chain_room_669bb0d5405317ebf0dccb428f4c0af0`). The floor binding now targets the existing
+`chain_room_floor_669bb0d5405317ebf0dccb428f4c0af0` in `floor_finish_area`, verified as TILES by original same-sheet
+pattern evidence in #5300. No second floor row is added. The original clear area is unchanged; #5300 must be merged
+before using this revised map. The earlier 27 / 0 / 0 switch-on development result is not an official Frozen120 result.
