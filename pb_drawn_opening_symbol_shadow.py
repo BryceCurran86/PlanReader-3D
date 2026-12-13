@@ -274,6 +274,86 @@ def _closed_leaf_source(dark, mask, k, axis, gap):
     return line,proof
 
 
+def _closed_cavity_leaf_source(dark, mask, k, axis, gap, width_px, mm_per_px):
+    """A partial cavity-slider leaf with paired rails, visible cap and pocket.
+
+    Resolve the travel centre from the original two panel edges, not from
+    the wall centre or a single threshold stroke. Require continuous rail
+    evidence into the independently drawn cavity and an unambiguous open
+    slot between the rails. An isolated track or double line is insufficient.
+    """
+    import math
+    import numpy as np
+    if not math.isfinite(mm_per_px) or mm_per_px<=0:
+        return (),None
+    if axis=="vertical":
+        dark,mask=dark.T,mask.T
+    x0,y0,x1,y1=gap
+    a,b,c,d=(x0,y0,x1,y1) if axis=="horizontal" else (y0,x0,y1,x1)
+    lo,hi,r0,r1=(int(round(v*k)) for v in (a,c,b,d))
+    if hi-lo<12 or r1-r0<3:
+        return (),None
+    span=hi-lo
+    if not .9*width_px<=span<=1.35*width_px:
+        return (),None
+    margin=max(2,int(round(span*.05)))
+    extension=max(4,int(round(span*.20)))
+    if lo-extension<0 or hi+extension>=dark.shape[1] or r0<0 or r1>=dark.shape[0]:
+        return (),None
+    # Standardize pocket on the high end. Only a partial leaf whose
+    # inner tip is capped and whose two lines continue into the pocket
+    # can identify the closed panel travel axis.
+    hits=[]
+    for reverse in (False,True):
+        raw=dark if not reverse else dark[:,::-1]
+        wall=mask if not reverse else mask[:,::-1]
+        start,end=(lo,hi) if not reverse else (dark.shape[1]-hi,dark.shape[1]-lo)
+        thin=raw & ~wall
+        rails=[]
+        for row in range(r0,r1):
+            for aa,bb in _runs(thin[row,start:end+margin]):
+                x,z=aa+start,bb+start
+                if .25*span<=z-x<=.85*span and abs(z-end)<=margin and x>start+margin:
+                    if raw[row,x:end+extension].mean()>=.92:
+                        rails.append((row,x,z))
+        # Collapse thick strokes, but never merge distinct parallel rails.
+        groups=[]
+        for rail in rails:
+            if groups and rail[0]==groups[-1][-1][0]+1 and abs(rail[1]-groups[-1][-1][1])<=2:
+                groups[-1].append(rail)
+            else:
+                groups.append([rail])
+        for i,g in enumerate(groups):
+            u=g[-1][0]
+            for h in groups[i+1:]:
+                v=h[0][0]
+                thick=(v-u)*mm_per_px
+                if not 20<=thick<=80 or v-u<3:
+                    continue
+                tip1=round(sum(q[1] for q in g)/len(g));tip2=round(sum(q[1] for q in h)/len(h))
+                if abs(tip1-tip2)>2:
+                    continue
+                tip=min(tip1,tip2)
+                if not any(raw[u:v+1,x].mean()>=.70 for x in range(max(start,tip-2),tip+3)):
+                    continue
+                slot=raw[u+1:v,tip+3:end+extension]
+                # A white pocket slot, bounded by the original rail ink,
+                # must persist across the frame into the wall.
+                if slot.size==0 or slot.mean()>.25:
+                    continue
+                if raw[max(r0,u-3):u,end+2:end+extension].mean()<.65 or raw[v+1:min(r1,v+4),end+2:end+extension].mean()<.65:
+                    continue
+                across=(u+v)/2/k
+                line=((a,across),(c,across)) if axis=="horizontal" else ((across,a),(across,c))
+                proof={"axis":axis,"aperture_bbox_pdf_pts":gap,"closed_leaf_line_pdf_pts":line,
+                       "pocket_end":"low" if reverse else "high","leaf_edge_rows_px":(u,v),
+                       "exposed_tip_px":dark.shape[1]-1-tip if reverse else tip,
+                       "leaf_thickness_mm":thick,"pocket_continuation_px":extension,"raster_dpi":_DPI,
+                       "source_kind":"paired_capped_cavity_leaf_and_pocket"}
+                hits.append((line,proof))
+    return hits[0] if len(hits)==1 else ((),None)
+
+
 def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpening, ...]:
     """Every door width label and opening code label on the page, each resolved to its one drawn symbol or abstained."""
     from pb_source_chain_bounded_room_shadow import chain_scale, dimension_chains, word_directions
@@ -321,7 +401,13 @@ def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpeni
         drawn = [d for d in drawn if d[2] is not None]
         if len(drawn) == 1:
             axis, gap, leaf = drawn[0]
-            closed_line,closed_proof=_closed_leaf_source(dark,mask,k,axis,gap) if leaf=="hinged" else ((),None)
+            if leaf=="hinged":
+                closed_line,closed_proof=_closed_leaf_source(dark,mask,k,axis,gap)
+            elif set(text.split()) & {"CSD","CAVITY"}:
+                closed_line,closed_proof=_closed_cavity_leaf_source(
+                    dark,mask,k,axis,gap,width_px,1/(pt_per_mm*k))
+            else:
+                closed_line,closed_proof=(),None
             out.append(DrawnOpening(DOOR, text, box, STATUS_RESOLVED, "one_drawn_door_gap_of_the_printed_width",
                                     width_mm, axis=axis, opening_box=gap, leaf=leaf, candidates=(gap,),
                                     closed_leaf_line_pdf_pts=closed_line,closed_leaf_source_evidence=closed_proof))
