@@ -664,6 +664,7 @@ class SourceRoomFaceAbstention:
     candidate_interior_hole_count: int = 0
     interior_hole_rings_pdf_pts: tuple[tuple[Point, ...], ...] = ()
     candidate_net_area_page_pts2: Optional[float] = None
+    candidate_wall_path_indices_per_hole: tuple[tuple[int, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1799,7 +1800,8 @@ def scope_override_digest(scope: "SourceRoomFaceScopeResult") -> str:
                 [
                     (a.face_id, a.source_ring_record_id or "",
                      a.candidate_interior_hole_count, a.polygon_pdf_pts,
-                     a.interior_hole_rings_pdf_pts, a.candidate_net_area_page_pts2)
+                     a.interior_hole_rings_pdf_pts, a.candidate_net_area_page_pts2,
+                     a.candidate_wall_path_indices_per_hole)
                     for a in scope.abstained_faces
                     if a.source_ring_record_id is not None
                 ], key=lambda row: (row[0], row[1]))

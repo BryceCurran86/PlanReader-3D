@@ -128,9 +128,15 @@ def review_selected_grouped_room_net(*, parent, ownership, drawings, words,
     native = classify_architectural_symbol_holes(holes, drawings, words, legend_lines) if holes else ()
     # Cursor's hints are constrained to this exact ring; neither a compact
     # shape nor a shared exterior wall ID is structural evidence.
+    # The builder's complete per-hole strip coverage is a stronger review
+    # input than exterior-wall proximity. It is NOT a W4 structural receipt.
+    local_paths = getattr(parent, "bounding_wall_path_indices_per_hole", ())
+    if len(local_paths) != len(holes):
+        local_paths = tuple(() for _ in holes)
     hints = classify_internal_exclusion_rings_shadow(
         parent_ring_pdf_pts=parent.polygon_pdf_pts,
         interior_hole_rings_pdf_pts=holes,
+        bounding_wall_path_indices_per_hole=local_paths,
         source_sha256=source_sha256, page_index=page_index)
     classes = []
     for i, hole in enumerate(holes):
@@ -139,10 +145,15 @@ def review_selected_grouped_room_net(*, parent, ownership, drawings, words,
                          ("nonstructural_fixture", "nonstructural_door_leaf")
                          and bool(evidence.get("source_path_ids"))
                          and evidence.get("structural_deduction_authorized") is False)
+        # Competing native wall support and a fixture proof must be
+        # reviewed together; neither automatically overrides the other.
+        wall_support = tuple(local_paths[i])
         classes.append({
             "exclusion_index": i, "area_pt2": Polygon(hole).area,
-            "classification": "removable_fixture" if proven_symbol else "ambiguous_exclusion",
+            "classification": ("removable_fixture" if proven_symbol and not wall_support
+                               else "ambiguous_exclusion"),
             "native_evidence": evidence, "polygon_pdf_pts": hole,
+            "candidate_wall_path_indices": wall_support,
         })
     area = net_physical_room_area_candidate_shadow(
         parent_ring_pdf_pts=parent.polygon_pdf_pts,

@@ -1248,6 +1248,11 @@ def _review_interior_exclusions(ring, polygon):
         # Preserve the original vertices even when the polygon fails its
         # geometry check. Never repair, dissolve or fill competing islands.
         review["interior_hole_rings_pdf_pts"] = holes
+        local_paths = getattr(ring, "bounding_wall_path_indices_per_hole", ())
+        if (len(local_paths) == len(holes)
+                and all(all(type(i) is int and i >= 0 for i in ids) for ids in local_paths)):
+            review["candidate_wall_path_indices_per_hole"] = tuple(
+                tuple(sorted(set(ids))) for ids in local_paths)
         shape = Polygon(polygon, holes=holes)
         if shape.is_empty or not shape.is_valid or shape.area <= 0:
             return review
