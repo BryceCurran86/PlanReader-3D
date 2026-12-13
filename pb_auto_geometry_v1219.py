@@ -1325,6 +1325,10 @@ def _try_physical_net_wall_rows(
             workspace_id=int(workspace_id),
             project_id=f"customer-workspace:{int(workspace_id)}",
         )
+        # Existing verified native finish rows are the clear-area references.
+        # The separate installation work path may only use original coverage
+        # and independent host/closed-door proof, never chain room estimates.
+        native_projected = tuple(projected)
         # Keep existing finish rows authoritative. Section recovery is a
         # separate source-verified append-only path, never a fallback estimate.
         if (getattr(claim, "section_source_runtime", None) is not None
@@ -1421,6 +1425,28 @@ def _try_physical_net_wall_rows(
                     preserve_quantity=True,
                 )
             )
+        if native_projected:
+            try:
+                from pb_live_floor_installation_costing import project_live_floor_installation_work
+                import json
+                work, diagnostics = project_live_floor_installation_work(
+                    claim=claim, verified_native_rows=native_projected,
+                    opening_reviews=current_coverage.get("commercial_recovery_reviews",()),
+                    workspace_id=int(workspace_id),project_id=f"customer-workspace:{int(workspace_id)}")
+                current_coverage.setdefault("floor_installation_costing_reviews",[]).extend(work)
+                current_coverage["family_gaps"].setdefault("floor_installation",[]).extend(diagnostics)
+                for item in work:
+                    rows.append(_takeoff_row(
+                        workspace_id=int(workspace_id), section="Flooring",
+                        element="Floor finish installation", location=item["location"],
+                        substrate="Floor", finish_system=item["finish_system"],
+                        quantity=item["quantity"],status="To review",source_page=item["source_page"],
+                        source_reference=f"{SOURCE_PREFIX} · {item['receipt_id']}",
+                        confidence="Documented",notes=json.dumps(item["proof"],sort_keys=True),
+                        row_role="",unit="m²",preserve_quantity=True,inclusion_status="PROVISIONAL"))
+            except Exception as exc:
+                current_coverage["family_gaps"].setdefault("floor_installation",[]).append(
+                    f"floor_installation_costing_projection_failed:{type(exc).__name__}")
         return rows, chain_area_rows
 
     def ceiling_rows_for_source(
