@@ -182,6 +182,36 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
     return tuple(output)
 
 
+def _admit_disjoint_recovered_sections(existing, recovered):
+    """Preserve established boundary owners; admit only disjoint native extras."""
+    def describe(section):
+        shape = Polygon(section.source_pdf_ring)
+        receipts = frozenset(section.source_section_boundary_ids)
+        marks = frozenset(section.source_section_mark_receipts)
+        if not shape.is_valid or shape.is_empty or shape.area <= 0 or not receipts:
+            raise ValueError("invalid native section boundary")
+        return (section.source_section_id, shape, receipts, marks)
+
+    def conflicts(a, b):
+        return (a[0] == b[0] or bool(a[2] & b[2]) or bool(a[3] & b[3])
+                or a[1].intersection(b[1]).area > 0)
+
+    existing = tuple(existing)
+    original = tuple(describe(s) for s in existing)
+    eligible = []
+    for section in recovered:
+        description = describe(section)
+        if not any(conflicts(description, old) for old in original):
+            eligible.append((section, description))
+    contested = set()
+    for i, (_, left) in enumerate(eligible):
+        for j in range(i + 1, len(eligible)):
+            if conflicts(left, eligible[j][1]):
+                contested.update((i, j))
+    return existing + tuple(section for i, (section, _) in enumerate(eligible)
+                            if i not in contested)
+
+
 def authenticate_section_finish_bindings(*, source, parent, parent_ring,
                                          ownership, interior_holes=(), material_producer=None):
     """Recompute explicit native boundaries and bind unique original marks.
@@ -307,9 +337,13 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             continue
         role_candidates.append(occurrence)
         definitions_by_occ[occurrence.record_id] = definition
-    if not sections:
-        sections = _recover_closed_material_regions(drawings, words, ownership, parent_ring,
+    # A mixed-layer drawing can have independent painted native regions
+    # even when one explicitly layered section was already established.
+    # Reuse the existing outline/paint/mark proof, never a guessed divider.
+    if role_candidates:
+        recovered = _recover_closed_material_regions(drawings, words, ownership, parent_ring,
             role=role, occurrences=role_candidates, interior_holes=interior_holes)
+        sections = _admit_disjoint_recovered_sections(sections, recovered) if sections else recovered
     out = []
     for section in sections:
         shape = Polygon(section.source_pdf_ring)
