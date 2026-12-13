@@ -35,12 +35,17 @@ def source():
             source_native_multipath_semantic_frame_shadow=True,
             source_connected_text_cell_plan_frame_shadow=True,
         )
-        by_id={v.view_id:v for v in selected}
-        assert by_id["view_p9_5"].status == f07.ViewportSegmentationStatus.RESOLVED.value
-        assert by_id["view_p9_4"].status == f07.ViewportSegmentationStatus.RESOLVED.value
+        # The viewport ordinal can change when a previously duplicated title
+        # is deduplicated. Preserve the original role, extent and ink proof.
+        resolved = [v for v in selected if v.status == f07.ViewportSegmentationStatus.RESOLVED.value]
+        plans = [v for v in resolved if v.view_type == "reflected_ceiling_plan"]
+        schedules = [v for v in resolved if v.view_type == "schedule"]
+        assert len(plans) == len(schedules) == 1
+        assert plans[0].bounding_box == pytest.approx((279.84,470.72,1219.44,1926.80),abs=0.02)
+        assert schedules[0].bounding_box == pytest.approx((1393.68,416.0,1496.4,991.04),abs=0.02)
         assert f07.validate_non_overlapping_viewports(selected)
         # Positive source view EXTENT only; never a structural wall.
-        ink=by_id["view_p9_5"].provenance.get(
+        ink=plans[0].provenance.get(
             "source_connected_text_cell_plan_frame_shadow"
         )
         assert ink is not None
