@@ -131,3 +131,12 @@ def test_interrupted_margin_grid_refuses_ambiguous_or_incomplete_proof():
     changed = deepcopy(rows)
     changed[4]["layer"] = "A-WALL"
     assert not detect(changed, words)
+
+
+def test_dense_nonrule_ink_does_not_hide_original_sheet_frame():
+    rows, words = source()
+    unrelated = {"layer": "EQUIPMENT", "items": (("l", (0, 0), (1, 1)),)}
+    dense = [unrelated] * 20001 + rows
+    assert detect(dense, words) == frozenset(range(20001, 20007))
+    # A genuinely excessive rule universe still fails closed.
+    assert not detect(rows + [line((30,30),(40,30))] * 20001, words)
