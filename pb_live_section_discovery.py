@@ -17,7 +17,7 @@ from pb_source_material_semantic_authority import (
 
 def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
                                       viewport_id,physical_room_id,parent_ring,
-                                      material_producer=None,family=None):
+                                      material_producer=None,family=None,interior_holes=()):
     if family is not None and family not in ("floor", "ceiling"):
         raise ValueError("unsupported section discovery family")
     # Confirm that the source snapshot really owns the requested parent.
@@ -27,7 +27,7 @@ def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
     if (published is None or published.snapshot.snapshot_id!=snapshot_id
             or page_id not in {str(p) for p in published.coverage.decoded_pages}):
         return {"physical_room_id":physical_room_id,"sections":()}
-    shape=Polygon(parent_ring)
+    shape=Polygon(parent_ring, holes=interior_holes)
     if not shape.is_valid or shape.area<=0:
         return {"physical_room_id":physical_room_id,"sections":()}
     # A caller must not provide an arbitrary material result. Reuse is limited

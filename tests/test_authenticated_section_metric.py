@@ -69,3 +69,18 @@ def test_invalid_parent_metric(area):
 
 def test_unbounded_section_is_not_issued():
     assert allocate()==((),20)
+
+
+def test_scaled_grouped_parent_net_geometry_excludes_island():
+    from pb_authenticated_section_metric import validated_scaled_parent_polygon
+    exterior = ((0,0),(10,0),(10,10),(0,10))
+    island = ((4,4),(6,4),(6,6),(4,6))
+    args = dict(parent_ring=exterior, interior_holes=(island,),
+                source_area_pts2=96, mm_per_point=100, parent_area_m2=.96)
+    assert validated_scaled_parent_polygon(**args).area == 96
+    import pytest
+    for wrong in ({"source_area_pts2":100}, {"parent_area_m2":1},
+                  {"mm_per_point":0}, {"interior_holes":(island,island)},
+                  {"interior_holes":(((9,9),(11,9),(11,11),(9,11)),)}):
+        with pytest.raises(ValueError):
+            validated_scaled_parent_polygon(**{**args, **wrong})
