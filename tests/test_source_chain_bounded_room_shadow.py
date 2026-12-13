@@ -411,7 +411,8 @@ def test_original_lot16_ensuite_pattern_seals_once_without_changing_wir():
     assert len([q for q in r.customer_rows if q["quantity_id"]==ens[0].quantity_id])==1
 
 
-def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_path, monkeypatch):
+@pytest.mark.parametrize("finish", ["TILES", "CARPET"])
+def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_path, monkeypatch, finish):
     from types import SimpleNamespace
     from pb_migration_contracts import EvidenceResolutionStatus as Status
     from pb_source_floor_plan_page_scope import SourceFloorPlanPageScope, SourceFloorPlanPageDecision, FLOOR_PLAN
@@ -424,7 +425,7 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     import pb_live_ceiling_customer_projection as ceiling_customer
     import pb_live_ceiling_lining_integration as legacy
     import pb_source_floor_plan_page_scope as scopes
-    path=tmp_path/'plan.pdf';path.write_bytes(sheet(finishes=("TILES",)))
+    path=tmp_path/'plan.pdf';path.write_bytes(sheet(finishes=(finish,)))
     scope=SourceFloorPlanPageScope((SourceFloorPlanPageDecision(0,FLOOR_PLAN,"bound",sheet_role="floor_plan"),),(0,),(0,),())
     claim=SimpleNamespace(status=Status.ABSTAINED,quantity_id=None,quantity_m2=None,source_pages=(),confidence=0.,reason_codes=("unresolved",))
     monkeypatch.setattr(scopes,"source_floor_plan_topology_scope",lambda *a,**k:scope)
@@ -445,12 +446,21 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     coverage=app._ag09_family_coverage_by_workspace[1]
     floors=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
     ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
-    assert len(floors)==len(ceilings)==1,coverage
+    areas=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_room_area_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==1,coverage
     assert calls==[1]
-    assert floors[0]["quantity"]==pytest.approx(5.491) and floors[0]["finish_system"]=="Tiles"
-    assert floors[0]["quantity_status"]=="To review" and floors[0]["row_role"]=="floor_area"
+    if finish=="TILES":
+        assert len(floors)==1 and not areas,coverage
+        assert floors[0]["finish_system"]=="Tiles"
+        assert "chain_room_floor_finish_area_" in floors[0]["source_reference"]
+        floor=floors[0]
+    else:
+        assert len(areas)==1 and not floors,coverage
+        assert "chain_room_floor_area_" in areas[0]["source_reference"]
+        floor=areas[0]
+    assert floor["quantity"]==pytest.approx(5.491)
+    assert floor["quantity_status"]=="To review" and floor["row_role"]=="floor_area"
     assert ceilings[0]["quantity"]==pytest.approx(5.587) and ceilings[0]["row_role"]=="ceiling_area"
-    assert "chain_room_floor_finish_area_" in floors[0]["source_reference"]
     assert not coverage["family_gaps"].get("floor_finish") and not coverage["family_gaps"].get("ceiling")
     # Native floor evidence takes precedence: no duplicate chain floor output.
     native_floor={"origin":"AI","quantity_status":"To review","row_role":"floor_area",
@@ -473,4 +483,5 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     retained=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
     assert len(retained)==1 and retained[0]["finish_system"]=="Vinyl" and retained[0]["quantity"]==5.4
     assert len(app._live_ceiling_takeoff_rows_by_workspace[1])==1
+    assert not app._live_room_area_takeoff_rows_by_workspace[1]
     assert calls==[1,1,1]
