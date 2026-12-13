@@ -3078,7 +3078,8 @@ def generate_project_handoff(
         lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600,
     )
     try:
-        with _bulk_source_gc_regime(), _profile_source_handoff():
+        from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope
+        with _bulk_source_gc_regime(), _profile_source_handoff(), canonical_trace_reuse_scope():
             return _generate_project_handoff_locked(
                 pdf_path=pdf_path,
                 project_id=project_id,

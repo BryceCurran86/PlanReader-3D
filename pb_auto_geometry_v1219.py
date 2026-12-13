@@ -2490,6 +2490,10 @@ def _build_bound_wall_finish_rows(
         return [], []
 
 
+from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope as _canonical_trace_reuse_scope
+
+
+@_canonical_trace_reuse_scope()
 def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
     """Run the automatic non-AI geometry pipeline on selected, rendered sheets."""
     pages = app.lquery(

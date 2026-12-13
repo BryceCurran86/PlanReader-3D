@@ -668,7 +668,38 @@ def run_benchmark(
     return _score_run(source_dir, identity_map_dir, output_dir, output_dir)
 
 
+def _performance_acceptance(output_dir: Path, elapsed_seconds: float, score_rc: int) -> int:
+    score_path = output_dir / "frozen120_score.json"
+    score = json.loads(score_path.read_text(encoding="utf-8")) if score_path.is_file() else {}
+    status_path = output_dir / "attempt_status.json"
+    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.is_file() else {}
+    projects = status.get("projects", ())
+    from tools.gpt3_owner_all_source_role_handoff import PROJECTS
+    roles = sum(p.get("reported_role_count", 0) for p in projects)
+    complete = (score_rc == 0 and score.get("publication_status") == "PUBLISHED"
+                and score.get("frozen_denominator") == 120
+                and score.get("independently_verified_execution_count") == len(PROJECTS)
+                and len(projects) == len(PROJECTS)
+                and {p.get("project_id") for p in projects} == set(PROJECTS)
+                and roles == 10 and all(not p.get("first_failed_role") for p in projects))
+    concurrency = status.get("project_concurrency", {})
+    fresh = concurrency.get("fresh_project_count") == len(PROJECTS)
+    within = 0 <= elapsed_seconds <= 900
+    result = {"schema": "frozen120-performance-acceptance-v1",
+              "elapsed_seconds": round(elapsed_seconds, 3), "maximum_seconds": 900,
+              "complete_official_score": complete, "fresh_projects": fresh,
+              "source_role_count": roles, "within_budget": within,
+              "passed": bool(complete and fresh and within),
+              "original_retention_and_live_acceptance_separate": True}
+    with (output_dir / "performance_acceptance.json").open("x", encoding="utf-8") as f:
+        json.dump(result, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print(json.dumps(result, sort_keys=True), flush=True)
+    return 0 if result["passed"] else 2
+
+
 def main(argv: list[str] | None = None) -> int:
+    acceptance_started = perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", nargs="?", choices=("benchmark",), help=argparse.SUPPRESS)
     parser.add_argument("--config", type=Path, help="Local JSON settings file")
@@ -711,7 +742,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Prepare one original page (one-based), repeatable; no scoring")
     parser.add_argument("--prewarm-source-visibility", action="store_true",
                         help="Also prepare exact source visibility classifications for selected original pages")
+    parser.add_argument("--acceptance-900s", action="store_true",
+                        help="Require one fresh full official score in at most 900 seconds (including preflight and scoring)")
     args = parser.parse_args(argv)
+    if args.acceptance_900s and (args.check_only or args.saved_run_dir or args.project
+                                or args.resume_from or args.role_resume_from
+                                or args.source_role is not None or args.prewarm_native_page):
+        parser.error("900-second acceptance requires a fresh complete benchmark")
     ocr_options = (args.ocr_cache, args.ocr_model_manifest, args.ocr_model_manifest_sha256)
     if any(value is not None for value in ocr_options) and not all(value is not None for value in ocr_options):
         parser.error("--ocr-cache, --ocr-model-manifest and --ocr-model-manifest-sha256 must be supplied together")
@@ -805,11 +842,19 @@ def main(argv: list[str] | None = None) -> int:
                 check_execution()
                 print(json.dumps(receipt, sort_keys=True), flush=True)
                 return 0
-            return run_benchmark(
+            effective_workers = args.project_workers
+            if args.acceptance_900s:
+                from pb_source_memory_budget import available_physical_bytes, admissible_project_workers
+                available = available_physical_bytes()
+                effective_workers = admissible_project_workers(args.project_workers, available, os.cpu_count())
+                print(json.dumps({"requested_project_workers": args.project_workers,
+                                  "admitted_project_workers": effective_workers,
+                                  "available_physical_bytes": available}), flush=True)
+            result = run_benchmark(
                 source_dir=source_dir, identity_map_dir=identity_map_dir,
                 output_dir=output_dir, timeout_min=args.timeout_min,
                 check_execution=check_execution, app_identity=expected_head,
-                project_workers=args.project_workers,
+                project_workers=effective_workers,
                 project=args.project, resume_from=tuple(args.resume_from),
                 role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
                 source_role_index=args.source_role,
@@ -817,6 +862,9 @@ def main(argv: list[str] | None = None) -> int:
                 layered_building_ceiling_totals=(args.layered_building_ceiling_totals is not False),
                 **({"chain_room_areas": True} if args.chain_room_areas else {}),
             )
+            if args.acceptance_900s:
+                return _performance_acceptance(output_dir, perf_counter() - acceptance_started, result)
+            return result
     except (OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Local benchmark could not run ({type(exc).__name__}).\n")
     except (TypeError, ValueError) as exc:
