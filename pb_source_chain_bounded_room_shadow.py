@@ -83,6 +83,7 @@ class ChainRoom:
     alternatives: tuple[tuple[float, ...], ...] = field(default=())
     wall_pt: Optional[float] = None
     parts: tuple[Rect, ...] = ()        # an L-shaped room: its two printed rectangles (rect_pdf_pts is their bounding box)
+    source_area_annotation_boxes: tuple[Rect, ...] = ()
 
 
 def _inside(room: "ChainRoom", x: float, y: float) -> bool:
@@ -571,8 +572,10 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                     area=(Decimal(str(w.value_mm))*Decimal(str(d.value_mm))/Decimal(1_000_000)).quantize(Decimal("0.0001"))
                     room=ChainRoom(STATUS_RESOLVED,"printed_chain_rectangle_with_corroborated_finish_hatch_removed",
                         tag,box,rect,w.value_mm,d.value_mm,area,(),
-                        (w.word_box,d.word_box),wall_pt=wall_mm*pt_per_mm)
-                    out.append(replace(room,names=_room_names(words,box,room)))
+                        (w.word_box,d.word_box),wall_pt=wall_mm*pt_per_mm,
+                        source_area_annotation_boxes=printed[1])
+                    names=_room_names(words,box,room)
+                    out.append(replace(room,names=_exact_numbered_room_name(words,room,names)))
                     continue
                 out.append(ChainRoom(STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls", tag, box))
                 continue
@@ -594,6 +597,24 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                          (), (w.word_box, d.word_box), wall_pt=wall_mm * pt_per_mm)
         out.append(replace(room, names=_room_names(words, box, room)))
     return tuple(out)
+
+
+def _exact_numbered_room_name(words,room,names):
+    """Retain an actual numbered room label, not just its first word."""
+    if len(names)!=1:
+        return names
+    lines={}
+    for w in words:
+        if _inside(room,*_centre(w)):
+            lines.setdefault((w[5],w[6]),[]).append(w)
+    matches=[]
+    for line in lines.values():
+        line=sorted(line,key=lambda w:w[7])
+        if (len(line)==2 and str(line[0][4]).upper()==names[0]
+                and re.fullmatch(r"\d{1,3}[A-Z]?",str(line[1][4]).upper())
+                and abs(line[0][1]-line[1][1])<=.25):
+            matches.append(" ".join(str(w[4]).upper() for w in line))
+    return (matches[0],) if len(matches)==1 else names
 
 
 def _room_names(words, box: Rect, room: ChainRoom) -> tuple[str, ...]:
