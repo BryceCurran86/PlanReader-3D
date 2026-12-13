@@ -1115,6 +1115,28 @@ def test_multi_storey_discovery_deduplicates_electrical_overlays_and_exports_bui
     with pytest.raises(ValueError, match="canonical_building_source_contract_mismatch"):
         build_building_editable_vr_design_copy(incomplete_review, building)
 
+    # Reject foreign levels, malformed rows, extra keys and both identical
+    # and mismatched duplicates, even when every valid row is also present.
+    first = review["canonicalSourceTraces"][0]
+    forged = copy.deepcopy(first)
+    forged["contract"]["traceModelId"] = "forged"
+    for extra in (
+        first,
+        forged,
+        {**first, "levelId": "foreign"},
+        {**first, "levelId": []},
+        {**first, "extra": True},
+        {"levelId": first["levelId"]},
+        None,
+    ):
+        tampered = copy.deepcopy(review)
+        tampered["canonicalSourceTraces"].append(copy.deepcopy(extra))
+        with pytest.raises(ValueError, match="canonical_building_source_contract_mismatch"):
+            build_building_editable_vr_design_copy(tampered, building)
+    reordered = copy.deepcopy(review)
+    reordered["canonicalSourceTraces"].reverse()
+    build_building_editable_vr_design_copy(reordered, building)
+
     design = build_building_editable_vr_design_copy(review, building)
     design["source"]["canonicalSourceTraces"][0]["contract"]["traceModelId"] = "local-edit"
     assert review["canonicalSourceTraces"][0]["contract"]["traceModelId"] != "local-edit"

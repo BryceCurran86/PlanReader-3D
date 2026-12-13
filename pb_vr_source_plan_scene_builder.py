@@ -4983,27 +4983,32 @@ def build_building_editable_vr_design_copy(
     review_contracts = review_scene.get("canonicalSourceTraces")
     if review_contracts is not None and not isinstance(review_contracts, list):
         raise ValueError("canonical_building_source_contracts_invalid")
+    # Authenticate the complete roster before constructing any editable geometry.
+    expected_by_level: dict[str, dict[str, Any] | None] = {}
+    for storey in building.storeys:
+        if storey.level_id in expected_by_level:
+            raise ValueError("canonical_building_source_contract_mismatch")
+        expected_by_level[storey.level_id] = _canonical_scene_source_contract(storey)
+    expected_roster = {level: contract for level, contract in expected_by_level.items()
+                       if contract is not None}
+    seen: set[str] = set()
+    for row in review_contracts or []:
+        if not isinstance(row, Mapping) or set(row) != {"levelId", "contract"}:
+            raise ValueError("canonical_building_source_contract_mismatch")
+        level = row["levelId"]
+        if (not isinstance(level, str) or level in seen or level not in expected_roster
+                or row["contract"] != expected_roster[level]):
+            raise ValueError("canonical_building_source_contract_mismatch")
+        seen.add(level)
+    if seen != set(expected_roster):
+        raise ValueError("canonical_building_source_contract_mismatch")
     elev_m = 0.0
     for s_idx, storey in enumerate(building.storeys):
-        expected_contract = _canonical_scene_source_contract(storey)
+        expected_contract = expected_by_level[storey.level_id]
         level_review = dict(review_scene)
         level_review.pop("canonicalSourceTraces", None)
         if expected_contract is not None:
-            matches = [
-                row for row in (review_contracts or [])
-                if isinstance(row, Mapping)
-                and row.get("levelId") == storey.level_id
-                and row.get("contract") == expected_contract
-            ]
-            if len(matches) != 1:
-                raise ValueError("canonical_building_source_contract_mismatch")
             level_review["canonicalSourceTrace"] = expected_contract
-        elif review_contracts:
-            if any(
-                isinstance(row, Mapping) and row.get("levelId") == storey.level_id
-                for row in review_contracts
-            ):
-                raise ValueError("canonical_building_source_contract_unexpected")
         lvl_design = build_editable_vr_design_copy(
             level_review,
             storey,
