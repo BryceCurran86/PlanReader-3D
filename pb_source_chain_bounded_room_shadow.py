@@ -871,9 +871,16 @@ def room_pattern_finish(page, words, room):
     for a,b,c,d in parts:
         inset=min(room.wall_pt/2 if room.wall_pt else 1.,1.5)
         witness=_finish_grid_witness(page,words,(a+inset,b+inset,c-inset,d-inset),pt)
-        if witness is None:
-            return ("",tuple(witnesses),()) if witnesses else None
-        witnesses.append(witness)
+        if witness is not None:
+            witnesses.append(witness)
+    # Inspect all original parts, even if the largest has no grid witness.
+    # Partial hatch evidence is a material conflict, not permission to inherit
+    # a neighbouring finish. The existing explicit-label and fully proved
+    # grid rules remain unchanged; no missing part is filled synthetically.
+    if not witnesses:
+        return None
+    if len(witnesses)!=len(parts):
+        return ("",tuple(witnesses),())
     primary=witnesses[0]
     matches=[]
     labels=_label_words(words)
