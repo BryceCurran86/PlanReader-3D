@@ -483,7 +483,13 @@ def _l_shaped_fits(mask, k, chains, words, tags, own_box, cx, cy, band, pt_per_m
                             and not _divided(mask, k, r1, wall_mm * pt_per_mm * 2)
                             and not _divided(mask, k, bay, wall_mm * pt_per_mm * 2)):
                         depth_mm = gap.value_mm + deep.value_mm
-                        fits.setdefault((w.value_mm, d.value_mm, side, b.value_mm, depth_mm), (r1, bay, w, d, b))
+                        # Two sets of equal printed sizes can describe different
+                        # bays. Only co-located parts are the same candidate.
+                        # Keep the actual gap AND deep figures used in the
+                        # second part's calculation, not just its width.
+                        key = (w.value_mm, d.value_mm, side, b.value_mm, depth_mm, r1, bay)
+                        boxes = (w.word_box, d.word_box, b.word_box, gap.word_box, deep.word_box)
+                        fits[key] = tuple(sorted(set((*fits.get(key, ()), *boxes))))
     return fits
 
 
@@ -596,7 +602,8 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
             ls = _l_shaped_fits(mask, k, chains, words, tags, box, cx, cy, band, pt_per_mm, wall_mm)
             if len(ls) > 1:
                 out.append(ChainRoom(STATUS_ABSTAINED, "several_chain_l_shapes_fit", tag, box,
-                                     alternatives=tuple(sorted((a, b, c, e) for a, b, _s, c, e in ls))))
+                                     alternatives=tuple(sorted((a, b, c, e, *primary, *bay)
+                                                               for a, b, _s, c, e, primary, bay in ls))))
                 continue
             if not ls:
                 recovered=_recover_hatched_rectangle(page,words,tags,box,chains,cx,cy,wall_mm,pt_per_mm,band)
@@ -612,13 +619,13 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                     continue
                 out.append(ChainRoom(STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls", tag, box))
                 continue
-            (wv, dv, side, bv, ev), (r1, bay, w, d, b) = next(iter(ls.items()))
+            (wv, dv, side, bv, ev, r1, bay), figure_boxes = next(iter(ls.items()))
             bound = (min(r1[0], bay[0]), min(r1[1], bay[1]), max(r1[2], bay[2]), max(r1[3], bay[3]))
             width, depth = (wv, dv + ev) if side in "TB" else (wv + ev, dv)
             area = ((Decimal(str(wv)) * Decimal(str(dv)) + Decimal(str(bv)) * Decimal(str(ev))) / Decimal(1_000_000)
                     ).quantize(Decimal("0.0001"))
             room = ChainRoom(STATUS_RESOLVED, "printed_chain_l_shape_bounded_by_walls", tag, box, bound, width, depth,
-                             area, (), (w.word_box, d.word_box, b.word_box), wall_pt=wall_mm * pt_per_mm, parts=(r1, bay))
+                             area, (), figure_boxes, wall_pt=wall_mm * pt_per_mm, parts=(r1, bay))
             out.append(replace(room, names=_room_names(words, box, room)))
             continue
         if len(fits) > 1:

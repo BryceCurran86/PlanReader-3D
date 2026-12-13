@@ -73,7 +73,13 @@ def test_an_l_shaped_room_is_its_rectangle_and_its_bay():
     (room,) = rooms(sheet())
     assert (room.status, room.reason) == (C.STATUS_RESOLVED, "printed_chain_l_shape_bounded_by_walls")
     assert (room.width_mm, room.depth_mm, room.area_m2) == (2890.0, 3590.0, L_AREA)
-    assert len(room.parts) == 2 and len(room.figure_boxes) == 3
+    assert len(room.parts) == 2 and len(room.figure_boxes) == 5
+    # Every multiplicative/additive figure in both parts has a source
+    # witness, including the wall-thickness span removed by the open join.
+    with fitz.open(stream=sheet(), filetype="pdf") as doc:
+        words = doc[0].get_text("words")
+        figures = sorted(int(w[4]) for w in words if tuple(w[:4]) in room.figure_boxes)
+    assert figures == [70, 1000, 1620, 1900, 2890]
 
 
 def test_a_wall_across_the_join_leaves_the_plain_rectangle():
@@ -99,6 +105,26 @@ def test_moving_the_drawing_or_reordering_its_text_keeps_the_same_l():
                                                                              base.area_m2)
 
 
+def test_equal_dimension_l_candidates_with_different_source_bays_are_not_one_room(monkeypatch):
+    original = C._l_shaped_fits
+
+    def competing(*args, **kwargs):
+        fits = original(*args, **kwargs)
+        assert len(fits) == 1
+        key, boxes = next(iter(fits.items()))
+        a, b, side, c, d, primary, bay = key
+        other_bay = (bay[0] + 1, bay[1], bay[2] + 1, bay[3])
+        return {key: boxes, (a, b, side, c, d, primary, other_bay): boxes}
+
+    monkeypatch.setattr(C, "_l_shaped_fits", competing)
+    room, = rooms(sheet())
+    assert room.status == C.STATUS_ABSTAINED
+    assert room.reason == "several_chain_l_shapes_fit"
+    assert len(room.alternatives) == 2
+    assert room.alternatives[0][:4] == room.alternatives[1][:4]
+    assert room.alternatives[0] != room.alternatives[1]
+
+
 def test_the_l_s_ceiling_and_floor_rows_carry_its_whole_area():
     from pb_layered_plan_publication import OWNER_CEILING_ALLOWANCE_MM
 
@@ -107,6 +133,9 @@ def test_the_l_s_ceiling_and_floor_rows_carry_its_whole_area():
     rows = {q.family: q for q in once.quantities}
     assert rows["floor_finish_area"].value == float(L_AREA)
     ceiling = rows["ceiling_lining"]
+    profile = ceiling.metadata["source_ceiling_profile_evidence"]
+    assert len(profile["figure_boxes"]) == 5
+    assert len(profile["room_parts"]) == 2
     perimeter = 2 * (2.890 + 3.590)
     assert ceiling.metadata["perimeter_m"] == round(perimeter, 3)
     assert abs(ceiling.value - (float(L_AREA) + perimeter * OWNER_CEILING_ALLOWANCE_MM / 1000.0)) < 0.002
