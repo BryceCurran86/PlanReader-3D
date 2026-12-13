@@ -30,6 +30,35 @@ class SectionFinishBinding:
     definition_id: str
     finish_code: str
     semantic_finish: str
+    # Additional corroborating marks, not additional billable regions.
+    additional_mark_pairs: tuple[tuple[str, str], ...] = ()
+
+
+def section_binding_marks(binding):
+    pairs = ((binding.occurrence_id, binding.observation_id), *binding.additional_mark_pairs)
+    if (type(binding.additional_mark_pairs) is not tuple
+            or any(type(pair) is not tuple or len(pair) != 2
+                   or not all(_valid_id(v) for v in pair) for pair in pairs)
+            or len({pair[0] for pair in pairs}) != len(pairs)
+            or len({pair[1] for pair in pairs}) != len(pairs)):
+        raise ValueError("invalid or reused section finish mark")
+    return pairs
+
+
+def finish_metadata_marks(meta):
+    """Read primary and additional marks in both new and historical rows."""
+    result = set()
+    for key, kind in (("finish_occurrence_record_id", "occurrence"),
+                      ("finish_occurrence_evidence_id", "observation")):
+        value = meta.get(key)
+        if _valid_id(value):
+            result.add((kind, value))
+    for pair in meta.get("additional_finish_mark_pairs", ()) or ():
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            for kind, value in zip(("occurrence", "observation"), pair):
+                if _valid_id(value):
+                    result.add((kind, value))
+    return result
 
 
 def _valid_id(value):
@@ -80,10 +109,11 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                     "occurrence_id","observation_id","definition_id","finish_code","semantic_finish"))
                 or resolve_binding(binding.metric.section_id) is not binding):
             raise ValueError("unresolved or mismatched original section binding")
-        if binding.occurrence_id in marks or binding.observation_id in observations:
-            raise ValueError("reused original finish mark")
-        marks.add(binding.occurrence_id)
-        observations.add(binding.observation_id)
+        for mark, observation in section_binding_marks(binding):
+            if mark in marks or observation in observations:
+                raise ValueError("reused original finish mark")
+            marks.add(mark)
+            observations.add(observation)
     areas, remainder = allocate_authenticated_section_metrics(
         parent_ring=parent_ring,parent_area_m2=parent.value,
         sections=tuple(b.metric for b in bindings),interior_holes=interior_holes,
@@ -115,8 +145,11 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                         finish_definition_record_id=binding.definition_id,
                         finish_code=binding.finish_code,semantic_finish=binding.semantic_finish)
         metadata["canonical_floor_id" if family == "floor_finish_area" else "canonical_ceiling_id"] = identity
+        if binding.additional_mark_pairs:
+            metadata["additional_finish_mark_pairs"] = binding.additional_mark_pairs
         evidence = tuple(dict.fromkeys((*parent.evidence_ids,
-            *binding.metric.boundary_receipt_ids,binding.observation_id,binding.definition_id)))
+            *binding.metric.boundary_receipt_ids,binding.observation_id,binding.definition_id,
+            *(observation for _, observation in binding.additional_mark_pairs))))
         rows.append(QuantityEvidence(
             quantity_id=stable_contract_id("qty_section_finish",{
                 "surface":identity,"occurrence":binding.occurrence_id,

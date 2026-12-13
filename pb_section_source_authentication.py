@@ -119,6 +119,66 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
             output.append(OriginalInternalSourceSection(section.source_section_id,
                 (*section.source_section_boundary_ids,receipt),section.source_pdf_ring,
                 section.source_section_mark_receipts))
+    # The original polygonizer requires exactly one printed material glyph
+    # per region. Repeated marks of the SAME finish are corroboration, not
+    # separate surfaces. Recover only an explicit closed native path with
+    # one coincident paint path; never infer a region from label positions.
+    for index, poly in strokes:
+        if any(poly.intersection(Polygon(s.source_pdf_ring)).area > 0 for s in output):
+            continue
+        marks = [o for o in occurrences if poly.intersects(box(*o.bbox_pdf_pts))]
+        if len(marks) < 2 or any(not poly.contains(box(*o.bbox_pdf_pts)) for o in marks):
+            continue
+        if (len({o.record_id for o in marks}) != len(marks)
+                or len({(o.code, getattr(o,"definition_record_id",o.code),
+                         getattr(o,"semantic_finish",o.code)) for o in marks}) != 1):
+            continue
+        code = marks[0].code
+        # Every native code glyph within the region must resolve to exactly
+        # one retained occurrence and vice versa. Reject crossing glyphs.
+        native = [w for w in words if len(w) >= 8
+                  and str(w[4]).strip().upper() == str(code).strip().upper()
+                  and poly.intersects(box(*w[:4]))]
+        if (len(native) != len(marks)
+                or len({tuple(w[5:8]) for w in native}) != len(native)
+                or any(not poly.contains(box(*w[:4])) for w in native)):
+            continue
+        if any(sum(box(*w[:4]).equals_exact(box(*o.bbox_pdf_pts), .001)
+                   for w in native) != 1 for o in marks):
+            continue
+        if any(sum(box(*w[:4]).equals_exact(box(*o.bbox_pdf_pts), .001)
+                   for o in marks) != 1 for w in native):
+            continue
+        outlines = [i for i,p in strokes if p.equals(poly)]
+        paints = [i for i,p in fills if p.equals(poly)]
+        if len(outlines) != 1 or len(paints) != 1:
+            continue
+        if any(p.intersection(poly).area > 0 and not p.equals(poly)
+               for _,p in (*strokes,*fills)):
+            continue
+        drawing = drawings[index]
+        try:
+            opacity = float(drawing.get("stroke_opacity") or 0)
+            width = float(drawing.get("width") or 0)
+            color = tuple(float(v) for v in drawing.get("color") or ())
+        except (TypeError, ValueError):
+            continue
+        if (not 0 < opacity <= 1 or not math.isfinite(width) or width <= 0
+                or not color or not all(math.isfinite(v) and 0 <= v <= 1 for v in color)
+                or "".join(str(drawing.get("dashes") or "").split()) not in ("", "[]0")):
+            continue
+        ring = tuple(poly.exterior.coords)[:-1]
+        addresses = tuple(sorted(tuple(w[5:8]) for w in native))
+        identity = stable_contract_id("native_repeated_material_section", {
+            "parent": ownership["physical_room_id"], "family": role,
+            "stroke": index, "fill": paints[0], "polygon": ring, "code": code})
+        receipt = stable_contract_id("native_repeated_material_outline_paint", {
+            "section": identity, "words": addresses,
+            "occurrences": tuple(sorted(o.record_id for o in marks))})
+        output.append(OriginalInternalSourceSection(identity, (receipt,), ring,
+            tuple(stable_contract_id("native_section_finish_occurrence", {
+                "parent": ownership["physical_room_id"], "family": role, "word": address})
+                for address in addresses)))
     return tuple(output)
 
 
@@ -133,10 +193,10 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
     if type(source) is not SourceVisibilityProducer:
         raise TypeError("original source producer required")
     from pb_cross_view_ceiling_finish_authority import (
-        _source_bytes, _rcp_viewports, _definition_is_ceiling_finish,
+        _source_bytes, _definition_is_ceiling_finish,
     )
     from pb_cross_view_floor_finish_authority import (
-        _definition_is_floor_finish, _floor_finish_viewports,
+        _definition_is_floor_finish,
     )
     import fitz
 
@@ -164,9 +224,15 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             or not page_id.isdecimal() or page_id.startswith("0")
             or int(page_id) not in {int(p) for p in published.coverage.decoded_pages}):
         raise ValueError("invalid source page")
-    viewports = (_rcp_viewports if role == "ceiling" else _floor_finish_viewports)(
-        source, revision_id=revision)
-    viewport_bbox = viewports.get((page_id, viewport))
+    connected_rcp = connected_floor = False
+    if role == "ceiling":
+        from pb_section_material_session import resolve_section_rcp_viewport
+        viewport_bbox, connected_rcp = resolve_section_rcp_viewport(
+            source, revision_id=revision, page_id=page_id, viewport_id=viewport)
+    else:
+        from pb_section_material_session import resolve_section_floor_viewport
+        viewport_bbox, connected_floor = resolve_section_floor_viewport(
+            source, revision_id=revision, page_id=page_id, viewport_id=viewport)
     shape = Polygon(parent_ring, holes=interior_holes)
     if viewport_bbox is None or not shape.is_valid or not box(*viewport_bbox).covers(shape):
         raise ValueError("parent outside authenticated finish viewport")
@@ -195,9 +261,20 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             family=role, interior_holes=interior_holes)
     producer = material_producer
     if producer is None:
-        producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
+        if connected_rcp:
+            producer = SourceMaterialSemanticProducer.for_source_connected_original_rcp_plan_shadow(
+                source, page_ids=(page_id,))
+        elif connected_floor:
+            producer = SourceMaterialSemanticProducer.for_physical_plan_view_shadow(
+                source, page_ids=(page_id,))
+        else:
+            producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
     elif type(producer) is not SourceMaterialSemanticProducer or producer._source is not source:
         raise ValueError("original material producer required")
+    if connected_rcp and page_id not in producer._source_connected_rcp_plan_page_ids:
+        raise ValueError("original connected RCP material scope required")
+    if connected_floor and page_id not in producer._physical_plan_page_ids:
+        raise ValueError("original bounded floor material scope required")
     authority = producer.publish(revision)
     results = producer.published_occurrence_results()
     candidates = []
@@ -206,6 +283,10 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
                   if o.page_id == page_id and o.viewport_id == viewport]
         if scoped and (result.status is not Status.CORROBORATED or not result.scope_complete):
             raise ValueError("section material scope incomplete")
+        if scoped and connected_floor and (
+                not result.source_viewport_ownership_id
+                or result.unresolved_source_text_observation_ids):
+            raise ValueError("bounded floor material ownership incomplete")
         candidates.extend(scoped)
     role_gate = _definition_is_ceiling_finish if role == "ceiling" else _definition_is_floor_finish
     role_candidates = []
@@ -240,7 +321,10 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         if (len({o.record_id for o in intersecting}) != len(intersecting)
                 or len({(o.code, o.definition_record_id, o.semantic_finish) for o in intersecting}) != 1):
             continue
-        occurrence = sorted(intersecting, key=lambda o: o.record_id)[0]
+        ordered_marks = sorted(intersecting, key=lambda o: o.record_id)
+        occurrence = ordered_marks[0]
+        if len({o.source_evidence_id for o in ordered_marks}) != len(ordered_marks):
+            continue
         definition = definitions_by_occ[occurrence.record_id]
         out.append(SectionFinishBinding(
             metric=SectionMetric(section.source_section_id,
@@ -250,5 +334,7 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             viewport_id=viewport,family=family,occurrence_id=occurrence.record_id,
             observation_id=occurrence.source_evidence_id,
             definition_id=definition.record_id,finish_code=occurrence.code,
-            semantic_finish=occurrence.semantic_finish))
+            semantic_finish=occurrence.semantic_finish,
+            additional_mark_pairs=tuple((o.record_id, o.source_evidence_id)
+                                        for o in ordered_marks[1:])))
     return tuple(out)

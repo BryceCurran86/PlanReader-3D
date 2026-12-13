@@ -13,7 +13,8 @@ from types import MappingProxyType
 
 from shapely.geometry import Polygon
 
-from pb_commercial_section_quantity import build_commercial_section_quantities
+from pb_commercial_section_quantity import (build_commercial_section_quantities,
+    section_binding_marks, finish_metadata_marks)
 from pb_section_source_authentication import authenticate_section_finish_bindings
 from pb_quantity_takeoff_adapter import CommercialTakeoffSourceTrace
 from pb_source_closed_run_export import (
@@ -68,9 +69,9 @@ def seal_authenticated_section_finishes(*, source, parent, parent_trace,
     if len(by_id)!=len(bindings):
         raise SourceClosedRunConflictError("duplicate native section identity")
     for binding in bindings:
-        if any(q.metadata.get("finish_occurrence_record_id")==binding.occurrence_id
-               or q.metadata.get("finish_occurrence_evidence_id")==binding.observation_id
-               for q in existing):
+        owned_marks = {(kind, value) for pair in section_binding_marks(binding)
+                       for kind, value in zip(("occurrence", "observation"), pair)}
+        if any(owned_marks & finish_metadata_marks(q.metadata) for q in existing):
             raise SourceClosedRunConflictError("existing material occurrence contests section issuance")
     from pb_open_plan_finish_group_authority import resolve_open_plan_finish_groups
     groups, group_remainder = resolve_open_plan_finish_groups(
