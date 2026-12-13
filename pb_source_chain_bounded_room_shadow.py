@@ -253,7 +253,7 @@ def _printed_room_area(words, rect):
     return values[0] if len(values)==1 else None
 
 
-def _recover_hatched_rectangle(page,words,tags,own_box,chains,cx,cy,wall_mm,pt_per_mm,band):
+def _recover_hatched_rectangle(page,words,tags,own_box,chains,cx,cy,wall_mm,pt_per_mm,band,*,allow_terminal_figures=False):
     """An unresolved room may be corroborated by a native printed area.
 
     The area annotation never supplies dimensions or substitutes for walls.
@@ -261,8 +261,16 @@ def _recover_hatched_rectangle(page,words,tags,own_box,chains,cx,cy,wall_mm,pt_p
     opening and divider requirements on the selectively cleaned source.
     """
     candidates={}
-    for w in _clear_segments(chains,True,cx):
-        for d in _clear_segments(chains,False,cy):
+    def figures(horizontal,at):
+        if not allow_terminal_figures:
+            return _clear_segments(chains,horizontal,at)
+        # A dimension chain can break at a robe, opening or text gap.
+        # Only the independent printed area and ALL four actual wall
+        # bands can corroborate its terminal figure as a room boundary.
+        return [s for c in chains if c.horizontal==horizontal for s in c.segments
+                if s.lo<=at<=s.hi and s.value_mm>=_ROOM_MIN_MM]
+    for w in figures(True,cx):
+        for d in figures(False,cy):
             rect=(w.lo,d.lo,w.hi,d.hi)
             if any(b is not own_box and rect[0]<(b[0]+b[2])/2<rect[2]
                    and rect[1]<(b[1]+b[3])/2<rect[3] for _,b in tags):
@@ -596,6 +604,87 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
         room = ChainRoom(STATUS_RESOLVED, "printed_chain_rectangle_bounded_by_walls", tag, box, rect, wv, dv, area,
                          (), (w.word_box, d.word_box), wall_pt=wall_mm * pt_per_mm)
         out.append(replace(room, names=_room_names(words, box, room)))
+    return tuple(out)
+
+
+def resolve_independent_printed_floor_rooms(page,*,words,existing_rooms):
+    """Recover floors with an original named room, finish and area annotation.
+
+    No ceiling profile is implied. The ordinary chain geometry, source
+    wall/gap checks and selectively cleaned finish hatch all remain required.
+    The printed area is independent corroboration, never the issued value.
+    """
+    from shapely.geometry import box as polygon_box
+    lines={}
+    for w in words:
+        lines.setdefault((w[5],w[6]),[]).append(w)
+    records=[]
+    for line in lines.values():
+        line=sorted(line,key=lambda w:w[7])
+        bounds=(min(w[0] for w in line),min(w[1] for w in line),
+                max(w[2] for w in line),max(w[3] for w in line))
+        records.append((" ".join(str(w[4]).upper() for w in line),bounds))
+    # Distinct room-name / finish / area lines, vertically adjacent and
+    # aligned. A schedule row or isolated area figure is not a room.
+    def above(a,b):
+        h=max(a[3]-a[1],b[3]-b[1])
+        return (0<=b[1]-a[3]<=h and
+                min(a[2],b[2])-max(a[0],b[0])>0)
+    anchors=[]
+    for text,area_box in records:
+        if not re.fullmatch(r"\d+(?:\.\d+)?\s*M(?:²|2|�)",text,re.IGNORECASE):
+            continue
+        finishes=[(f,b) for f,b in records if f in FLOOR_FINISH_WORDS and above(b,area_box)]
+        if len(finishes)!=1:
+            continue
+        finish,finish_box=finishes[0]
+        names=[(n,b) for n,b in records if re.fullmatch(r"[A-Z][A-Z'.]+(?:\s+[A-Z0-9]+){0,3}",n)
+               and n not in FLOOR_FINISH_WORDS and above(b,finish_box)]
+        if len(names)!=1:
+            continue
+        name,name_box=names[0]
+        anchors.append((name,name_box,area_box,finish))
+    if not anchors:
+        return ()
+    directions=word_directions(page.get_text("dict"),words)
+    scale=chain_scale(words,directions)
+    if scale is None:
+        return ()
+    pt_per_mm=72.0/25.4/scale
+    chains=dimension_chains(words,directions,pt_per_mm)
+    walls=[s.value_mm for c in chains for i,s in enumerate(c.segments) if s.value_mm<=_WALL_MAX_MM
+           and any(n.value_mm>=_ROOM_MIN_MM for n in c.segments[max(0,i-1):i+2])]
+    if not walls:
+        return ()
+    wall_mm=min(walls)
+    tags=room_tags(words)
+    occupied=[polygon_box(*part) for room in existing_rooms if room.status==STATUS_RESOLVED
+              for part in (room.parts or (room.rect_pdf_pts,))]
+    out=[]
+    for name,name_box,area_box,finish in anchors:
+        cx,cy=(area_box[0]+area_box[2])/2,(area_box[1]+area_box[3])/2
+        # Do not take another finish or profile tag's existing room.
+        if any(p.covers(polygon_box(*area_box)) for p in occupied):
+            continue
+        other_tags=tags+[("AREA",b) for n,nb,b,f in anchors if b is not area_box]
+        recovered=_recover_hatched_rectangle(page,words,other_tags,area_box,chains,cx,cy,
+            wall_mm,pt_per_mm,2*wall_mm*pt_per_mm,allow_terminal_figures=True)
+        if recovered is None:
+            continue
+        rect,w,d,printed=recovered
+        shape=polygon_box(*rect)
+        if (not shape.contains(polygon_box(*name_box))
+                or any(shape.intersection(p).area>1e-9 for p in occupied)):
+            continue
+        area=(Decimal(str(w.value_mm))*Decimal(str(d.value_mm))/Decimal(1_000_000)).quantize(Decimal("0.0001"))
+        room=ChainRoom(STATUS_RESOLVED,"independent_printed_room_area_and_wall_bounded_finish",
+            "[FLOOR ONLY]",name_box,rect,w.value_mm,d.value_mm,area,(name,),
+            (w.word_box,d.word_box),wall_pt=wall_mm*pt_per_mm,
+            source_area_annotation_boxes=printed[1])
+        if room_finish_words(words,room)!=(finish,):
+            continue
+        occupied.append(shape)
+        out.append(room)
     return tuple(out)
 
 

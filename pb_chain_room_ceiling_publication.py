@@ -41,7 +41,7 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
     )
     from pb_source_chain_bounded_room_shadow import (
         STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_degrees, resolve_chain_bounded_rooms,
-        room_finish_words, room_pattern_finish,
+        room_finish_words, room_pattern_finish, resolve_independent_printed_floor_rooms,
     )
     from pb_source_closed_run_export import seal_source_closed_run
 
@@ -65,7 +65,9 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         for i in scope(room_page_indices):
             page = doc[i]
             words = page.get_text("words")
-            for room in resolve_chain_bounded_rooms(page, words=words):
+            tagged=resolve_chain_bounded_rooms(page, words=words)
+            independent=resolve_independent_printed_floor_rooms(page,words=words,existing_rooms=tagged)
+            for room in (*tagged,*independent):
                 floor = None
                 if room.status == STATUS_RESOLVED:
                     own = room_finish_words(words, room)
@@ -104,6 +106,10 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             continue
         _floor_finish(room, page_no, floor, digest=digest, document_id=document_id, revision_id=revision_id,
                       project_id=project_id, workspace_id=workspace_id, out=(quantities, traces, authorities, missing))
+        if room.tag=="[FLOOR ONLY]":
+            # This source establishes floor area and material, not the
+            # ceiling's independently measured profile or coverage.
+            continue
         if raked and pitch is None:
             missing.append({"item": f"{room.tag} on page {page_no}", "reason": "no single roof pitch over a raked ceiling note"})
             continue
