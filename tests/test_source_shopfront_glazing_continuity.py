@@ -198,3 +198,44 @@ def test_a_real_wall_between_two_windows_still_cuts_the_run():
     apart = [r for r in rows if r["items"][0][1][0] == 167] + [
         _line(lo, y, hi, y) for y in (102.0, 104.0) for lo, hi in ((100, 160), (239, 300))]
     assert detect_exterior_shopfront_glazing_bridges(apart, words, wall_bars=bars) == ()
+
+
+def test_nonfinite_glazing_stroke_metadata_is_not_evidence():
+    rows, bars = _horizontal_scene()
+    for field, value in (("width", float("nan")), ("width", None),
+                         ("width", 10 ** 10000),
+                         ("color", (float("nan"), 0, 0)),
+                         ("color", (10 ** 10000, 0, 0))):
+        corrupt = [dict(row, **{field: value}) for row in rows]
+        assert not detect_exterior_shopfront_glazing_bridges(
+            corrupt, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_equidistant_competing_structural_hosts_abstain():
+    rows, bars = _horizontal_scene()
+    bars.append(_bar(0, 98, 100, 106, 3))
+    for candidates in (bars, bars[::-1]):
+        assert not detect_exterior_shopfront_glazing_bridges(
+            rows, [_word("W01", 250, 120)], wall_bars=candidates)
+
+
+def test_same_source_path_cannot_own_both_glazing_hosts():
+    rows, bars = _horizontal_scene()
+    bars[1].path_index = bars[0].path_index
+    assert not detect_exterior_shopfront_glazing_bridges(
+        rows, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_overlapping_composite_host_path_ownership_abstains():
+    rows, bars = _horizontal_scene()
+    bars[0].native_path_indices = lambda: (1, 7)
+    bars[1].native_path_indices = lambda: (2, 7)
+    assert not detect_exterior_shopfront_glazing_bridges(
+        rows, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_invalid_composite_host_path_abstains():
+    rows, bars = _horizontal_scene()
+    bars[0].native_path_indices = lambda: (1, -1)
+    assert not detect_exterior_shopfront_glazing_bridges(
+        rows, [_word("W01", 250, 120)], wall_bars=bars)
