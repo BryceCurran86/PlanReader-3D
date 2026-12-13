@@ -186,3 +186,24 @@ def test_live_floor_allowance_audits_actual_sealed_coverage_without_expanding():
     assert quantity.metadata["section_polygon_pdf_pts"]==ring
     unknown=review_sealed_floor_allowance(floor=floor,metric_id="figures",mm_per_pt=None,quantities=(quantity,))
     assert unknown["reason"]=="independent_scale_mm_per_pt_unavailable"
+
+
+def test_installation_geometry_uses_actual_offcentre_closed_leaf_and_fills_aperture():
+    from pb_cursor_flooring_allowance_boundary_shadow import derive_flooring_installation_coverage
+    from shapely.geometry import Polygon,box,LineString
+    def ring(x0,y0,x1,y1):return tuple(box(x0,y0,x1,y1).exterior.coords)
+    refs=(ring(11,11,39,89),ring(61,11,89,89))
+    door=dict(opening_id="d",finish_ids=("a","b"),aperture_ring_pdf_pts=ring(39,40,61,60),
+              closed_leaf_line_pdf_pts=((46,40),(46,60)),source_evidence_ids=("source-leaf","source-frame"))
+    kw=dict(finished_face_rings_pdf_pts=refs,finish_ids=("a","b"),mm_per_pt=1.,
+            allowed_installation_rings_pdf_pts=(ring(0,0,100,100),),closed_door_thresholds=(door,))
+    result=derive_flooring_installation_coverage(**kw)
+    assert result["status"]=="CANDIDATE",result
+    a,b=map(Polygon,result["flooring_rings_pdf_pts"])
+    assert a.intersection(b).area==0
+    assert a.union(b).covers(box(39,40,61,60))
+    assert a.boundary.intersection(b.boundary).intersection(box(39,40,61,60)).equals(LineString(((46,40),(46,60))))
+    assert result["installed_area_m2"][0]>result["clear_area_m2"][0]
+    assert not result["commercial_publishable"]
+    assert derive_flooring_installation_coverage(**{**kw,"closed_door_thresholds":({**door,"source_evidence_ids":()},)})["status"]=="ABSTAINED"
+    assert derive_flooring_installation_coverage(**{**kw,"allowed_installation_rings_pdf_pts":refs})["status"]=="ABSTAINED"
