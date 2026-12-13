@@ -175,18 +175,60 @@ def _rows(words: Sequence[Sequence[Any]]) -> list[list[Sequence[Any]]]:
     return out
 
 
+def _same_block_wrapped_ceiling_description(row, native_lines, *, heading_x):
+    """A native same-block wrapped description, not independent metric authority."""
+    if len(row) != 1 or len(row[0]) < 8:
+        return None
+    word = row[0]
+    code = str(word[4]).strip().upper()
+    if (not _CODE.fullmatch(code) or code in {
+            "CODE", "TYPE", "ROOM", "WALL", "FLOOR", "DOOR", "NOTE",
+            "FIRE", "LEGEND", "HEIGHT"}):
+        return None
+    block, line = word[5], word[6]
+    if type(block) is not int or type(line) is not int:
+        return None
+    if tuple(native_lines.get((block, line), ())) != (word,):
+        return None
+    members = native_lines.get((block, line+1), ())
+    if not 2 <= len(members) <= 64:
+        return None
+    ordered = sorted(members, key=lambda w: w[7])
+    ordinals = [w[7] for w in ordered]
+    if (any(type(n) is not int for n in ordinals)
+            or ordinals != list(range(ordinals[0], ordinals[0]+len(ordinals)))):
+        return None
+    y0 = min(float(w[1]) for w in ordered)
+    x0 = min(float(w[0]) for w in ordered)
+    if (abs(x0-heading_x) > 120.0 or y0 <= float(word[1])
+            or y0-float(word[3]) > _LEGEND_ROW_GAP_PT):
+        return None
+    description = " ".join(str(w[4]) for w in ordered).strip().upper()
+    if (sum(any(c.isalpha() for c in str(w[4])) for w in ordered) < 2
+            or not re.search(r"\b(?:PLASTERBOARD|PLASTER BOARD|GYPSUM BOARD|FIBRE CEMENT|FIBER CEMENT|CEILING GRID|SUSPENDED CEILING)\b",
+                             description)
+            or _is_external(description)):
+        return None
+    return description
+
+
 def defined_codes(words: Sequence[Sequence[Any]]) -> dict[str, str]:
     """Material codes the sheet defines: printed rows (display space) under a legend / material / schedule heading,
     left-aligned with it (within 120 pt) and running on from it without a break (each row within
     ``_LEGEND_ROW_GAP_PT`` of the previous one), that start with a code token and go on with at least two
     descriptive words."""
     rows = sorted(_rows(words), key=lambda r: (float(r[0][1]), float(r[0][0])))
+    native_lines: dict[tuple[int, int], list[Sequence[Any]]] = {}
+    for word in words:
+        if len(word) >= 8 and type(word[5]) is int and type(word[6]) is int:
+            native_lines.setdefault((word[5], word[6]), []).append(word)
     out: dict[str, str] = {}
     conflicting: set[str] = set()
     for heading in rows:
         if not any(word in _LEGEND_WORDS for w in heading for word in str(w[4]).upper().replace(":", " ").split()):
             continue
         hx, last_y = float(heading[0][0]), float(heading[0][3])
+        consumed_description_lines = set()
         for row in rows:
             x0, y0 = float(row[0][0]), float(row[0][1])
             if y0 <= float(heading[0][1]) or abs(x0 - hx) > 120.0:
@@ -194,16 +236,26 @@ def defined_codes(words: Sequence[Sequence[Any]]) -> dict[str, str]:
             if y0 - last_y > _LEGEND_ROW_GAP_PT:
                 break
             last_y = max(last_y, float(row[0][3]))
-            tokens = [str(w[4]) for w in row]
-            if len(tokens) < 3 or not _CODE.fullmatch(tokens[0].upper()) or tokens[0].isdigit():
+            if any(len(w) >= 8 and (w[5], w[6]) in consumed_description_lines for w in row):
+                # The same native description cannot also be a second code.
                 continue
-            if sum(1 for t in tokens[1:] if any(ch.isalpha() for ch in t)) >= 2:
-                code_key = tokens[0].upper()
+            tokens = [str(w[4]) for w in row]
+            if not tokens or not _CODE.fullmatch(tokens[0].upper()) or tokens[0].isdigit():
+                continue
+            if len(tokens) == 1:
+                desc = _same_block_wrapped_ceiling_description(row, native_lines, heading_x=hx)
+                if desc is None:
+                    continue
+                consumed_description_lines.add((row[0][5], row[0][6] + 1))
+            elif len(tokens) >= 3 and sum(1 for t in tokens[1:] if any(ch.isalpha() for ch in t)) >= 2:
                 desc = " ".join(tokens[1:]).upper()
-                if code_key in out and out[code_key] != desc:
-                    conflicting.add(code_key)
-                else:
-                    out[code_key] = desc
+            else:
+                continue
+            code_key = tokens[0].upper()
+            if code_key in out and out[code_key] != desc:
+                conflicting.add(code_key)
+            else:
+                out[code_key] = desc
     for code_key in conflicting:
         out.pop(code_key, None)
     return out

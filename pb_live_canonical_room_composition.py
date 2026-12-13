@@ -977,7 +977,10 @@ def _needs_automatic_room_recovery(result, wall_ids, unresolved_ids):
         return True
     if not result.face_universe_complete:
         return True
-    return not any(_source_room_geometry_complete_diagnostic_only(record)
+    # One complete room cannot establish the remaining page faces. Request
+    # source-owned recovery for incomplete scopes; reconciliation retains
+    # every accepted face and refuses overlapping additions.
+    return not all(_source_room_geometry_complete_diagnostic_only(record)
                    and record.bounding_wall_ids
                    and all(wall_ids.get(w) and w not in unresolved_ids
                            for w in record.bounding_wall_ids)
@@ -1116,7 +1119,9 @@ def compose_live_canonical_rooms(
             # so outline recovery may add disjoint authenticated rooms without
             # replacing any accepted source face or metric identity.
             complete_pages = {key[4] for key, issued in reconciled.items()
-                              if issued.scope.face_universe_complete}
+                              if not _needs_automatic_room_recovery(
+                                  issued.scope, canonical_wall_ids_by_candidate or {},
+                                  unresolved_wall_candidate_ids)}
             retry_pages = tuple(page for page in missing if page not in complete_pages)
             if retry_pages:
                 outlined = layered_ring_scope_overrides(
