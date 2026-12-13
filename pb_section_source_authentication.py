@@ -119,6 +119,66 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
             output.append(OriginalInternalSourceSection(section.source_section_id,
                 (*section.source_section_boundary_ids,receipt),section.source_pdf_ring,
                 section.source_section_mark_receipts))
+    # The original polygonizer requires exactly one printed material glyph
+    # per region. Repeated marks of the SAME finish are corroboration, not
+    # separate surfaces. Recover only an explicit closed native path with
+    # one coincident paint path; never infer a region from label positions.
+    for index, poly in strokes:
+        if any(poly.intersection(Polygon(s.source_pdf_ring)).area > 0 for s in output):
+            continue
+        marks = [o for o in occurrences if poly.intersects(box(*o.bbox_pdf_pts))]
+        if len(marks) < 2 or any(not poly.contains(box(*o.bbox_pdf_pts)) for o in marks):
+            continue
+        if (len({o.record_id for o in marks}) != len(marks)
+                or len({(o.code, getattr(o,"definition_record_id",o.code),
+                         getattr(o,"semantic_finish",o.code)) for o in marks}) != 1):
+            continue
+        code = marks[0].code
+        # Every native code glyph within the region must resolve to exactly
+        # one retained occurrence and vice versa. Reject crossing glyphs.
+        native = [w for w in words if len(w) >= 8
+                  and str(w[4]).strip().upper() == str(code).strip().upper()
+                  and poly.intersects(box(*w[:4]))]
+        if (len(native) != len(marks)
+                or len({tuple(w[5:8]) for w in native}) != len(native)
+                or any(not poly.contains(box(*w[:4])) for w in native)):
+            continue
+        if any(sum(box(*w[:4]).equals_exact(box(*o.bbox_pdf_pts), .001)
+                   for w in native) != 1 for o in marks):
+            continue
+        if any(sum(box(*w[:4]).equals_exact(box(*o.bbox_pdf_pts), .001)
+                   for o in marks) != 1 for w in native):
+            continue
+        outlines = [i for i,p in strokes if p.equals(poly)]
+        paints = [i for i,p in fills if p.equals(poly)]
+        if len(outlines) != 1 or len(paints) != 1:
+            continue
+        if any(p.intersection(poly).area > 0 and not p.equals(poly)
+               for _,p in (*strokes,*fills)):
+            continue
+        drawing = drawings[index]
+        try:
+            opacity = float(drawing.get("stroke_opacity") or 0)
+            width = float(drawing.get("width") or 0)
+            color = tuple(float(v) for v in drawing.get("color") or ())
+        except (TypeError, ValueError):
+            continue
+        if (not 0 < opacity <= 1 or not math.isfinite(width) or width <= 0
+                or not color or not all(math.isfinite(v) and 0 <= v <= 1 for v in color)
+                or "".join(str(drawing.get("dashes") or "").split()) not in ("", "[]0")):
+            continue
+        ring = tuple(poly.exterior.coords)[:-1]
+        addresses = tuple(sorted(tuple(w[5:8]) for w in native))
+        identity = stable_contract_id("native_repeated_material_section", {
+            "parent": ownership["physical_room_id"], "family": role,
+            "stroke": index, "fill": paints[0], "polygon": ring, "code": code})
+        receipt = stable_contract_id("native_repeated_material_outline_paint", {
+            "section": identity, "words": addresses,
+            "occurrences": tuple(sorted(o.record_id for o in marks))})
+        output.append(OriginalInternalSourceSection(identity, (receipt,), ring,
+            tuple(stable_contract_id("native_section_finish_occurrence", {
+                "parent": ownership["physical_room_id"], "family": role, "word": address})
+                for address in addresses)))
     return tuple(output)
 
 
