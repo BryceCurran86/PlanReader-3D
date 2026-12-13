@@ -76,6 +76,13 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     }
   }
 
+  // The control is a separate moving group; static fixture batching must not bake it.
+  function tapControl(part:THREE.Mesh,pivot:THREE.Vector3,axis:"x"|"y"|"z",angle:number){
+    const control=new THREE.Group();control.name="Operable tap control";
+    control.position.copy(pivot);control.userData.tapMotion={axis,angle,open:false};
+    group.add(control);group.updateMatrixWorld(true);control.attach(part);
+    return control;
+  }
   switch (shape) {
     case "shower-recess":
     case "shower-corner": {
@@ -93,8 +100,24 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const pane=add(length-.014,h-.025,.008,x,h/2,0,glass);pane.name=door?"Shower hinged glass door (closed)":"Fixed shower glass";pane.castShadow=false;
         if(!door){add(.018,h,.022,a+.009,h/2,0,metal).name="Wall channel";add(length,.012,.023,x,.006,0,metal).name="Fixed glass bottom channel";}
         else {
-          for(const y of [h*.22,h*.78])add(.045,.045,.027,leftHinge?a+.026:b-.026,y,0,metal).name="Glass door hinge";
-          add(.024,.18,.035,leftHinge?b-.065:a+.065,h*.54,0,metal).name="Glass door pull";
+          const hingeX=leftHinge?a+.026:b-.026;
+          const pullX=leftHinge?b-.065:a+.065;
+          for(const y of [h*.22,h*.78]){
+            add(.045,.045,.027,hingeX,y,0,metal).name="Glass door hinge";
+            for(const face of [-1,1]){
+              add(.032,.032,.003,hingeX,y,face*.015,metal).name="Hinge cover plate";
+              add(.006,.006,.002,hingeX,y,face*.017,detail).name="Hinge fastening recess";
+            }
+          }
+          for(const face of [-1,1]){
+            add(.018,.16,.018,pullX,h*.54,face*.035,metal).name="Glass door pull grip";
+            for(const dy of [-.06,.06]){
+              add(.018,.018,.034,pullX,h*.54+dy,face*.019,metal).name="Glass pull mounting post";
+              add(.024,.024,.003,pullX,h*.54+dy,face*.006,detail).name="Glass isolation washer";
+            }
+          }
+          const seal=new THREE.MeshStandardMaterial({color:0xbed0d0,roughness:.3,transparent:true,opacity:.55,depthWrite:false});
+          add(length-.022,.012,.012,x,.016,0,seal).name="Flexible shower door sweep";
           const hinge=leftHinge?a:b,moving=new THREE.Group();
           moving.name="Operable shower glass door";moving.position.set(rotate?z:hinge,0,rotate?hinge:z);
           moving.userData.cabinetMotion={kind:"door",closed:moving.position.toArray(),travel:0,angle:-Math.PI/2,open:false};
@@ -129,7 +152,20 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       box(w*.78,.021,.027,0,h*.765,d*.486).name="Oven handle";
       for(let i=0;i<4;i++)disk(Math.min(.017,w*.04,h*.027),.013,(i-1.5)*w*.18,h*.87,d*.47).name="Oven control knob";
       box(w*.19,h*.026,.004,0,h*.92,d*.464,lens).name="Oven display";
-      box(w*.72,h*.012,.006,0,h*.135,d*.482,detail).name="Oven ventilation slot";
+      const ventParts:THREE.Mesh[]=[];
+      for(let i=0;i<12;i++){
+        const vent=softBox(w*.049,h*.012,.005,(i-5.5)*w*.061,h*.135,d*.482,detail);
+        vent.name="Oven ventilation opening";ventParts.push(vent);
+      }
+      const vents=batchParts(ventParts,"Oven ventilation grille",detail);if(vents)vents.castShadow=false;
+      const trim=new THREE.MeshStandardMaterial({color:0xa5adb0,metalness:.78,roughness:.32});
+      const trimParts:THREE.Mesh[]=[];
+      for(const sign of [-1,1]){
+        trimParts.push(box(w*.84,.005,.004,0,h*.47+sign*h*.28,d*.486,trim));
+        trimParts.push(box(.005,h*.56,.004,sign*w*.42,h*.47,d*.486,trim));
+        trimParts.push(softBox(.023,.025,.018,sign*w*.34,h*.765,d*.477,trim));
+      }
+      batchParts(trimParts,"Oven glazing edge and handle mounts",trim);
       break;
     }
     case "fridge":
@@ -141,6 +177,22 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       const fasciaY=h-Math.min(.055,h*.07);
       box(w*.84,Math.min(.028,h*.035),.008,0,fasciaY,d*.49,detail).name="Appliance control fascia";
       box(w*.17,Math.min(.012,h*.018),.005,-w*.23,fasciaY,d*.496,lens).name="Appliance status display";
+      const buttons:THREE.Mesh[]=[];
+      for(let i=0;i<4;i++){
+        const button=softBox(w*.045,Math.min(.013,h*.018),.004,w*(.08+i*.075),fasciaY,d*.497,white);
+        button.name="Appliance control button";buttons.push(button);
+      }
+      const buttonBatch=batchParts(buttons,"Appliance control buttons",white);if(buttonBatch){buttonBatch.castShadow=false;buttonBatch.userData.microDetailWidthM=.004;}
+      const gasketParts:THREE.Mesh[]=[];let gasketBottom=.035;
+      for(const fraction of divisions){
+        const height=(h-.065)*fraction,cy=gasketBottom+height/2;
+        for(const sign of [-1,1]){
+          gasketParts.push(box(.004,height-.014,.004,sign*w*.478,cy,d*.435,detail));
+          gasketParts.push(box(w*.95,.004,.004,0,cy+sign*(height-.014)/2,d*.435,detail));
+        }
+        gasketBottom+=height;
+      }
+      const gaskets=batchParts(gasketParts,"Appliance door perimeter seals",detail);if(gaskets)gaskets.castShadow=false;
       break;
     }
     case "cooktop": {
@@ -169,13 +221,19 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       if (target === "wall") {
         disk(w / 2, 0.012, 0, 0, 0.008);
         disk(w * 0.22, d * 0.65, 0, 0, d * 0.42);
-        box(w * 0.13, h * 0.45, 0.01, 0, h * 0.12, d * 0.78);
+        const lever=softBox(w*.13,h*.45,.01,0,h*.12,d*.78);
+        lever.name="Wall mixer control lever";
+        tapControl(lever,new THREE.Vector3(0,0,d*.78),"z",Math.PI/5);
         break;
       }
       cylinder(w * 0.53, 0.008, 0, 0.004, 0);
       cylinder(w * 0.31, h, 0, h / 2, 0);
       pipe([[0, h * 0.8, 0], [0, h * 0.8, d * 0.85], [0, h * 0.7, d]], w * 0.16);
-      box(w * 0.2, 0.008, d * 0.4, 0, h, d * 0.09);
+      const mixerLever=softBox(w*.2,.008,d*.4,0,h,d*.09);
+      mixerLever.name="Radiused mixer lever";
+      tapControl(mixerLever,new THREE.Vector3(0,h,0),"x",-Math.PI/7);
+      cylinder(w*.315,.003,0,h*.88,0,detail).name="Cartridge seam";
+      cylinder(w*.325,.005,0,.009,0).name="Escutcheon collar";
       cylinder(w*.12,.004,0,h*.7-.005,d,detail).name="Tap aerator";
       cylinder(w*.19,.004,0,h*.7-.001,d).name="Aerator retaining collar";
       break;
@@ -186,7 +244,10 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       pipe([[0, h * 0.28, 0], [0, h * 0.9, 0], [0, h, d * 0.47],
         [0, h * 0.86, d * 0.91], [0, h * 0.72, d]], w * 0.19, shape === "gooseneck");
       cylinder(w * (count > 1 ? 0.27 : 0.18), 0.025, 0, h * 0.72, d, count > 1 ? detail : body);
-      box(w * 0.19, h * 0.16, 0.012, w * 0.47, h * 0.31, 0);
+      const sideLever=softBox(w*.19,h*.16,.012,w*.47,h*.31,0);
+      sideLever.name="Mixer control lever";
+      tapControl(sideLever,new THREE.Vector3(w*.47,h*.24,0),"x",Math.PI/5);
+      cylinder(w*.365,.003,0,h*.4,0,detail).name="Swivel joint seam";
       cylinder(w*.12,.004,0,h*.72-.014,d,detail).name="Tap aerator";
       cylinder(w*.19,.004,0,h*.72-.01,d).name="Aerator retaining collar";
       break;
@@ -194,9 +255,22 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "outdoor-tap":
       disk(w / 2, 0.01, 0, 0, 0.007);
       pipe([[0, 0, 0.01], [0, 0, d * 0.83], [0, -h * 0.3, d]], w * 0.17);
+      const outletY=-h*.3;
+      const collar=cylinder(w*.19,.006,0,outletY,d);collar.name="Spout outlet collar";
+      cylinder(w*.12,.003,0,outletY-.004,d,detail).name="Recessed outlet screen";
       if (shape === "outdoor-tap") {
         cylinder(w * 0.13, h * 0.52, 0, h * 0.25, d * 0.35);
-        box(w * 0.8, 0.013, w * 0.17, 0, h * 0.51, d * 0.35);
+        const outdoorHandle=softBox(w*.8,.013,w*.17,0,h*.51,d*.35);
+        outdoorHandle.name="Radiused tap handle";
+        tapControl(outdoorHandle,new THREE.Vector3(0,h*.51,d*.35),"y",Math.PI/2);
+        cylinder(w*.16,.006,0,h*.52,d*.35).name="Handle retaining cap";
+        const thread:THREE.Mesh[]=[];
+        for(let i=0;i<4;i++){
+          const ring=mesh(new THREE.TorusGeometry(w*.17,.0012,5,16),0,outletY-.008-i*.003,d);
+          ring.rotation.x=Math.PI/2;ring.name="Hose connector thread ring";thread.push(ring);
+        }
+        const threads=batchParts(thread,"Nominal hose connector threads",body);
+        if(threads){threads.userData.microDetailWidthM=.0024;threads.castShadow=false;}
       }
       break;
     case "shower":
@@ -209,12 +283,24 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         pipe([[0, 0, 0.01], [0, h * 0.3, d * 0.6], [0, -h * 0.11, d]], 0.012);
         cylinder(w / 2, 0.026, 0, -h * 0.13, d);
       }
+      // Nominal shower spray face: dark inset and small rubber nozzles.
+      if(count<=1){
+        const radius=w*.5, y=-h*.13-.014;
+        cylinder(radius*.91,.003,0,y,d,detail).name="Recessed spray face";
+        for(const ring of [0,.38,.72]){
+          const n=ring===0?1:ring<.5?8:14;
+          for(let i=0;i<n;i++){const a=i*2*Math.PI/n;const nozzle=cylinder(Math.min(.0025,radius*.045),.004,Math.cos(a)*radius*ring,y-.003,d+Math.sin(a)*radius*ring,white);nozzle.name="Rubber spray nozzle";nozzle.userData.microDetailWidthM=.004;}
+        }
+      }
       break;
     case "socket":
     case "switch":
     case "port":
     case "isolator":
       softBox(w, h, d, 0, 0, d / 2);
+      const faceInset=Math.min(.002,w*.025,h*.025);
+      softBox(w-2*faceInset,h-2*faceInset,.002,0,0,d+.0005,detail).name="Faceplate perimeter reveal";
+      softBox(w-4*faceInset,h-4*faceInset,.003,0,0,d+.002,body).name="Clip-on faceplate";
       for (let index = 0; index < count; index++) {
         const horizontal = shape !== "switch" || w > h;
         const position = (index + 0.5) / count - 0.5;
@@ -223,18 +309,18 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const componentWidth = w * (horizontal ? 0.72 / count : 0.6);
         const componentHeight = h * (horizontal ? 0.52 : 0.76 / count);
         if (shape === "socket") {
-          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x - componentWidth * 0.22, y + h * 0.07, d, detail).rotation.z=-Math.PI/6;
-          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x + componentWidth * 0.22, y + h * 0.07, d, detail).rotation.z=Math.PI/6;
-          box(componentWidth * 0.11, componentHeight * 0.21, 0.003, x, y - h * 0.14, d, detail);
+          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x - componentWidth * 0.22, y + h * 0.07, d+.004, detail).rotation.z=-Math.PI/6;
+          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x + componentWidth * 0.22, y + h * 0.07, d+.004, detail).rotation.z=Math.PI/6;
+          box(componentWidth * 0.11, componentHeight * 0.21, 0.003, x, y - h * 0.14, d+.004, detail);
         } else if (shape === "isolator") {
-          disk(Math.min(componentWidth, componentHeight) * 0.4, 0.009, x, y, d, detail);
+          disk(Math.min(componentWidth, componentHeight) * 0.4, 0.009, x, y, d+.004, detail);
         } else {
-          const rocker=box(componentWidth,componentHeight,.005,x,y,d,shape==="port"?detail:body);
+          const rocker=box(componentWidth,componentHeight,.005,x,y,d+.005,shape==="port"?detail:body);
           rocker.name=shape==="port"?"Data port insert":"Switch rocker";
           if(shape==="switch"){
             rocker.rotation.x=-.075;
-            box(componentWidth*.58,.002,.002,x,y-componentHeight*.3,d+.003,detail).name="Switch rocker reveal";
-          }else box(componentWidth*.55,componentHeight*.40,.003,x,y,d+.003,white).name="Data port shutter";
+            box(componentWidth*.58,.002,.002,x,y-componentHeight*.3,d+.008,detail).name="Switch rocker reveal";
+          }else box(componentWidth*.55,componentHeight*.40,.003,x,y,d+.008,white).name="Data port shutter";
         }
       }
       break;
@@ -290,6 +376,14 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         collar.rotation.x=-Math.PI/2;collar.name="Waste flange";
         const plug=cylinder(Math.min(.017,span*.04),.004,x,h*.19+.004,0,white);
         plug.name="Waste plug";
+        const strainerParts:THREE.Mesh[]=[];
+        for(let j=0;j<6;j++){
+          const a=j*Math.PI/3,r=wasteRadius*.57;
+          const slot=cylinder(Math.min(.0017,wasteRadius*.1),.001,x+r*Math.cos(a),h*.19+.006,r*Math.sin(a),detail);
+          slot.name="Waste strainer recess";strainerParts.push(slot);
+        }
+        const strainer=batchParts(strainerParts,"Batched waste strainer recesses",detail);
+        if(strainer){strainer.userData.microDetailWidthM=.0034;strainer.castShadow=false;}
       }
       break;
     }
@@ -300,7 +394,11 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       const cistern=softBox(w*.89,h*.43,d*.31,0,h*.78,-d*.27);cistern.name="Toilet cistern";
       const hinges=[-1,1].map(sign=>{const m=box(w*.09,h*.024,d*.045,sign*w*.25,h*.63,-d*.14);m.name="Seat hinge cover";return m;});
       batchParts([cistern,...hinges],"Toilet cistern",body);
-      const flush=cylinder(Math.min(.018,w*.05),.004,0,h,-d*.27,detail);flush.name="Flush button";
+      const flushRadius=Math.min(.023,w*.065);
+      const flush=cylinder(flushRadius,.004,0,h,-d*.27,detail);flush.name="Flush button base";
+      const chrome=new THREE.MeshStandardMaterial({color:0xc6cbd0,metalness:.85,roughness:.23});
+      cylinder(flushRadius*.94,.003,0,h+.003,-d*.27,chrome).name="Chrome dual flush button";
+      box(flushRadius*1.65,.001,.0012,0,h+.005,-d*.27,detail).name="Dual flush button division";
       const drain=cylinder(Math.min(.028,w*.065),.003,0,h*.25+h*.38*.19+.003,d*.10,detail);drain.name="Toilet water trap";
       batchParts([flush,drain],"Flush button",detail);
       break;
@@ -320,9 +418,21 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const g=new RoundedBoxGeometry(sx,sy,sz,4,Math.min(sx,sy,sz)*.34);
         const m=mesh(g,x,y,z);m.name="Soft upholstered cushion";return m;
       };
+      const pipingMaterial=body.clone();pipingMaterial.color.multiplyScalar(.76);pipingMaterial.roughness=.96;
+      const piping:THREE.Mesh[]=[];
+      function cushionPiping(sx:number,sz:number,x:number,y:number,z:number){
+        const rx=sx/2-.004,rz=sz/2-.004,r=Math.min(rx,rz)*.23;
+        if(r<=.002)return;
+        const pts:THREE.Vector3[]=[];
+        for(const [cx,cz,a] of [[rx-r,rz-r,0],[-rx+r,rz-r,Math.PI/2],[-rx+r,-rz+r,Math.PI],[rx-r,-rz+r,Math.PI*1.5]])
+          for(let j=0;j<=5;j++){const t=a+j*Math.PI/10;pts.push(new THREE.Vector3(cx+r*Math.cos(t),0,cz+r*Math.sin(t)));}
+        const seam=mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts,true),40,.0018,5,true),x,y,z,pipingMaterial);
+        seam.name="Upholstery welt seam";seam.castShadow=false;piping.push(seam);
+      }
       for(let i=0;i<3;i++){
         const x=(i-1)*w*.276;
         cushion(w*.27,h*.205,d*.675,x,h*.402,d*.045);
+        cushionPiping(w*.27,d*.675,x,h*.402,d*.045);
         const back=cushion(w*.27,h*.40,d*.19,x,h*.69,-d*.29);back.rotation.x=-.12;
       }
       for(const sign of [-1,1]){
@@ -330,6 +440,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const pillow=cushion(w*.19,h*.37,d*.16,sign*w*.29,h*.65,-d*.12);pillow.rotation.z=sign*.19;pillow.rotation.x=-.24;
         for(const z of [-1,1])softBox(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);
       }
+      const weltBatch=batchParts(piping,"Batched upholstery welt seams",pipingMaterial);
+      if(weltBatch){weltBatch.userData.microDetailWidthM=.0036;weltBatch.castShadow=false;}
+      if(!piping.length)pipingMaterial.dispose();
       break;
     }
     case "bed": {
@@ -338,6 +451,20 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       for(const x of [-1,1])for(const z of [-1,1])softBox(.055,h*.065,.055,x*w*.41,h*.0325,z*d*.40,detail).name="Recessed bed leg";
       softBox(w,h*.26,d,0,h*.19,0,body).name="Upholstered bed base";
       mesh(new RoundedBoxGeometry(w*.98,h*.27,d*.98,4,.045),0,h*.45,0,white).name="Rounded mattress";
+      const binding=new THREE.MeshStandardMaterial({color:0xbcb9b0,roughness:.95});
+      const mattressSeams:THREE.Mesh[]=[];
+      for(const y of [h*.36,h*.54]){
+        const rx=w*.49-.003,rz=d*.49-.003,r=Math.min(.045,rx*.3,rz*.3);
+        if(r<=0)continue;
+        const pts:THREE.Vector3[]=[];
+        for(const [cx,cz,a] of [[rx-r,rz-r,0],[-rx+r,rz-r,Math.PI/2],[-rx+r,-rz+r,Math.PI],[rx-r,-rz+r,Math.PI*1.5]])
+          for(let j=0;j<=5;j++){const t=a+j*Math.PI/10;pts.push(new THREE.Vector3(cx+r*Math.cos(t),0,cz+r*Math.sin(t)));}
+        const seam=mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts,true),48,.002,5,true),0,y,0,binding);
+        seam.name="Mattress edge binding";mattressSeams.push(seam);
+      }
+      const mattressBatch=batchParts(mattressSeams,"Mattress binding seams",binding);
+      if(mattressBatch){mattressBatch.userData.microDetailWidthM=.004;mattressBatch.castShadow=false;}
+      if(!mattressSeams.length)binding.dispose();
       const quilt=new RoundedBoxGeometry(w*.98,h*.10,d*.71,4,.035),positions=quilt.getAttribute("position");
       for(let i=0;i<positions.count;i++){
         const x=positions.getX(i),z=positions.getZ(i),y=positions.getY(i);
@@ -415,7 +542,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       frontMaterial.normalMap=frontMaps.normalMap;frontMaterial.roughnessMap=frontMaps.roughnessMap;
       frontMaterial.normalScale.setScalar(.065);frontMaterial.roughness=.55;
       frontMaps.map.dispose();frontMaps.bumpMap.dispose();
-      const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
+      const hardware=new THREE.MeshStandardMaterial({color:cabinet?.handleColor??0x9b9fa2,roughness:.34,metalness:.8});
       worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,topMaterial);worktop.name="Bevelled benchtop";
       if(h<1.3){
         // Finish only: keep the worktop dimensions and fitting host unchanged.
@@ -453,6 +580,28 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
           trayPiece(trayWidth,thickness,trayDepth,0,-panelHeight*.4,-trayDepth/2,"Drawer bottom");
           for(const sign of [-1,1])trayPiece(thickness,sideHeight,trayDepth,sign*(trayWidth-thickness)/2,-panelHeight*.4+sideHeight/2,-trayDepth/2,"Drawer side");
           trayPiece(trayWidth-2*thickness,sideHeight,thickness,0,-panelHeight*.4+sideHeight/2,-trayDepth+thickness/2,"Drawer back");
+          // Separate telescopic slide members: fixed outer track and moving inner rail.
+          const railLength=trayDepth*.88, railY=-panelHeight*.22;
+          for(const sign of [-1,1]){
+            const railX=sign*(trayWidth/2+.003);
+            const innerRail=new THREE.Mesh(new THREE.BoxGeometry(.008,.024,railLength),hardware);
+            innerRail.name="Moving drawer slide rail";innerRail.position.set(railX,railY,-trayDepth/2);moving.add(innerRail);
+            const outerRail=box(.008,.034,railLength,x+railX+sign*.008,y+railY,d*.5-trayDepth/2,hardware);
+            outerRail.name="Fixed drawer slide channel";
+          }
+        }else if(panelWidth>=.22&&panelHeight>=.28&&d>=.12){
+          // Concealed nominal European cup hinges. Cup and arm follow door;
+          // the mounting plate remains on the fixed carcass.
+          const hingeX=Math.min(.025,panelWidth*.12),hingeOffset=Math.min(.09,panelHeight*.25);
+          for(const sign of [-1,1]){
+            const hy=sign*(panelHeight/2-hingeOffset);
+            const cup=new THREE.Mesh(new THREE.CylinderGeometry(.0175,.0175,.004,16),hardware);
+            cup.rotation.x=Math.PI/2;cup.position.set(hingeX,hy,-.011);cup.name="Concealed hinge cup flange";moving.add(cup);
+            const arm=new THREE.Mesh(new RoundedBoxGeometry(.026,.018,.026,2,.003),hardware);
+            arm.position.set(hingeX*.55,hy,-.025);arm.name="Concealed hinge arm";moving.add(arm);
+            const mount=box(.018,.045,.032,x-panelWidth/2+.009,y+hy,d*.5-.042,hardware);
+            mount.name="Fixed hinge mounting plate";
+          }
         }
         // A recessed shadow-line behind the face, not a painted fake drawer.
         box(panelWidth*.88,.004,.003,x,drawers?y-panelHeight/2-.003:hi-.002,d*.485,detail).name="Joinery reveal";
@@ -480,5 +629,7 @@ export function ceramicBowlGeometry(w:number,h:number,d:number){
 
 /** Toggle a selected front without moving the carcass or benchtop. */
 export function toggleCabinetFront(object:THREE.Object3D):boolean{
- for(let node:THREE.Object3D|null=object;node;node=node.parent){const m=node.userData.cabinetMotion;if(!m)continue;m.open=!m.open;node.position.fromArray(m.closed);if(m.kind==="drawer")node.position.z+=m.open?m.travel:0;else node.rotation.y=m.open?(m.angle??-Math.PI*.55):0;node.updateMatrixWorld(true);return true;}return false;
+ for(let node:THREE.Object3D|null=object;node;node=node.parent){const tap=node.userData.tapMotion;
+  if(tap){tap.open=!tap.open;node.rotation[tap.axis as "x"|"y"|"z"]=tap.open?tap.angle:0;node.updateMatrixWorld(true);return true;}
+  const m=node.userData.cabinetMotion;if(!m)continue;m.open=!m.open;node.position.fromArray(m.closed);if(m.kind==="drawer")node.position.z+=m.open?m.travel:0;else node.rotation.y=m.open?(m.angle??-Math.PI*.55):0;node.updateMatrixWorld(true);return true;}return false;
 }
