@@ -56,6 +56,12 @@ def test_original_native_installation_coverage_uses_exact_offcentre_leaf_and_hos
     assert result["tiles"]["installed_area_m2"]==pytest.approx(.00492)
     assert result["vinyl"]["installed_area_m2"]==pytest.approx(.00508)
     assert result["tiles"]["clear_area_m2"]==pytest.approx(.002184)
+    # Host 100×100 pt at 1 mm/pt = 0.01 m²: doorway seam allocates without gap
+    # or double-count across adjacent finished faces.
+    assert (result["tiles"]["installed_area_m2"]
+            + result["vinyl"]["installed_area_m2"]) == pytest.approx(.01)
+    assert result["tiles"]["allowance_mm"] == 11.0
+    assert result["tiles"]["installed_area_m2"] > result["tiles"]["clear_area_m2"]
     assert result["tiles"]["native_finish_path_index"]!=result["vinyl"]["native_finish_path_index"]
     assert result["tiles"]["native_host_path_index"]==result["vinyl"]["native_host_path_index"]
     assert result["tiles"]["finished_face_authenticated"] is True
@@ -113,8 +119,51 @@ def test_clear_reference_remains_nonbillable_and_installation_work_is_review_onl
     _validate_auto_rows((clear,install),1)
     a,b=(dict(zip(TAKEOFF_ROW_FIELDS,x)) for x in (clear,install))
     assert a["row_role"]=="floor_area" and a["quantity"]==2.184
+    assert a["inclusion_status"]=="INCLUSION"
+    assert b["element"]=="Floor finish installation"
     assert b["row_role"]=="" and b["quantity"]==4.92 and b["rate_per_unit"]==0
     assert b["inclusion_status"]=="PROVISIONAL"
+    # Clear reference and installation work stay distinct identities so Analyse
+    # cannot bill the same finished face twice under one customer line.
+    assert a["element"] != b["element"]
+    assert a["source_reference"] != b["source_reference"]
+    assert a["row_role"] != b["row_role"]
+
+
+def test_eleven_mm_allowance_is_required_before_installation_coverage_candidates():
+    from pb_cursor_flooring_allowance_boundary_shadow import (
+        OWNER_FLOORING_ALLOWANCE_MM,
+        derive_flooring_installation_coverage,
+    )
+    assert OWNER_FLOORING_ALLOWANCE_MM == 11.0
+    faces = (ring(21, 21, 49, 99), ring(71, 21, 99, 99))
+    denied = derive_flooring_installation_coverage(
+        finished_face_rings_pdf_pts=faces,
+        finish_ids=("tiles", "vinyl"),
+        mm_per_pt=1.0,
+        allowed_installation_rings_pdf_pts=(ring(10, 10, 110, 110),),
+        closed_door_thresholds=(),
+        allowance_mm=10.0,
+    )
+    assert denied["status"] == "ABSTAINED"
+    assert denied["reason"] == "independent_scale_or_owner_allowance_unavailable"
+    ok = derive_flooring_installation_coverage(
+        finished_face_rings_pdf_pts=faces,
+        finish_ids=("tiles", "vinyl"),
+        mm_per_pt=1.0,
+        allowed_installation_rings_pdf_pts=(ring(10, 10, 110, 110),),
+        closed_door_thresholds=({
+            "opening_id": "door",
+            "finish_ids": ("tiles", "vinyl"),
+            "aperture_ring_pdf_pts": ring(49, 50, 71, 70),
+            "closed_leaf_line_pdf_pts": ((56, 50), (56, 70)),
+            "source_evidence_ids": ("source-leaf", "source-frame"),
+        },),
+        allowance_mm=11.0,
+    )
+    assert ok["status"] == "CANDIDATE", ok.get("reason")
+    assert ok["allowance_mm"] == 11.0
+    assert sum(ok["installed_area_m2"]) == pytest.approx(0.01)
 
 
 def test_unmatched_canonical_closure_cannot_be_treated_as_no_door():
