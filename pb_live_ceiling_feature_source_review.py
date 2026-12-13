@@ -96,7 +96,7 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
                       "horizontal_area_m2":a*b/1e6,
                       "exposed_perimeter_m":2*(a+b)/1000,
                       "vertical_drop_or_depth_m":float(depth or 0)/1000,
-                      "evidence_ids":(metric_id,fid)})
+                      "evidence_ids":(metric_id,fid),"original_feature_proof":proof})
     return tuple(specs), "native_feature_geometry_candidate"
 
 
@@ -133,6 +133,8 @@ def review_original_rcp_features(*,source,ceiling,metric_record,metric_id):
     # A projected plan host is not proof of a flat finished ceiling. Keep
     # feature quantities candidate until independent profile and complete
     # feature ownership permit a single reconciled host seal.
-    return integrate_feature_ceiling_measurement_for_commercial(
+    result = integrate_feature_ceiling_measurement_for_commercial(
         host_ceiling_id=ceiling.canonical_ceiling_id,source_sha256=ceiling.source_sha256,
         revision_id=ceiling.revision_id,host_gross_area_m2=ceiling.area_m2,features=specs)
+    return {**result,"native_feature_proofs":tuple(s["original_feature_proof"] for s in specs),
+            "independent_host_profile_authenticated":False}

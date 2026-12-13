@@ -77,17 +77,21 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
                     continue
                 selected_source=matching[0]
             feature_reviews=[]
+            allowance_reviews=[]
             try:
                 quantities,traces,sealed,_=export(source=selected_source,
                     claim=floor_claim if key == "floor_id" else claim,
                     workspace_id=workspace_id,project_id=project_id,material_session=material_session,
-                    **({"feature_review_sink":feature_reviews} if key=="ceiling_id" else {}),**{key:entity_id})
+                    **({"feature_review_sink":feature_reviews} if key=="ceiling_id"
+                       else {"allowance_review_sink":allowance_reviews}),**{key:entity_id})
             except (SourceClosedRunConflictError, ValueError) as exc:
                 diagnostics.append((entity_id,str(exc)))
                 continue
             for review in feature_reviews:
                 if review.get("reason")!="no_explicit_native_feature":
                     diagnostics.append((entity_id,"COM06:"+str(review.get("reason"))))
+            for review in allowance_reviews:
+                diagnostics.append((entity_id,"COM07:"+str(review.get("reason"))))
             if not quantities:
                 continue
             pending=[]

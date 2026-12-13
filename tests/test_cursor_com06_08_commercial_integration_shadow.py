@@ -169,3 +169,20 @@ def test_drawn_opening_publisher_connects_actual_detection_without_second_pass(m
     kept=publish_drawn_openings(sheet(),project_id="p",workspace_id=1,page_indices=(0,),
                                 existing_boxes={1:((10.,10.,40.,20.),)})
     assert not kept.quantities and kept.commercial_recovery_reviews[0]["recoverable_opening_count"]==0
+
+
+
+def test_live_floor_allowance_audits_actual_sealed_coverage_without_expanding():
+    from types import SimpleNamespace as NS
+    from pb_live_section_floor_connection import review_sealed_floor_allowance
+    ring=((0.,0.),(100.,0.),(100.,100.),(0.,100.))
+    floor=NS(polygon_pdf_pts=ring,canonical_floor_id="floor",source_sha256="a"*64,page_id="1")
+    quantity=NS(family="floor_finish_area",metadata={"section_polygon_pdf_pts":ring})
+    result=review_sealed_floor_allowance(floor=floor,metric_id="scale",mm_per_pt=1.,quantities=(quantity,))
+    assert result["status"]=="ABSTAINED"
+    assert result["reason"]=="flooring_outward_allowance_unresolved"
+    assert result["metric_receipt_id"]=="scale"
+    assert result["closed_door_finish_meetings_authenticated"] is False
+    assert quantity.metadata["section_polygon_pdf_pts"]==ring
+    unknown=review_sealed_floor_allowance(floor=floor,metric_id="figures",mm_per_pt=None,quantities=(quantity,))
+    assert unknown["reason"]=="independent_scale_mm_per_pt_unavailable"
