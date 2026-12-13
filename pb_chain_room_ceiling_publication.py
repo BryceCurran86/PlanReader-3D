@@ -40,7 +40,7 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         CommercialMeasurementAuthority, CommercialTakeoffSourceTrace, quantities_to_takeoff_output_rows,
     )
     from pb_source_chain_bounded_room_shadow import (
-        STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_degrees, resolve_chain_bounded_rooms,
+        STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_witnesses, resolve_chain_bounded_rooms,
         room_finish_words, room_pattern_finish,
     )
     from pb_source_closed_run_export import seal_source_closed_run
@@ -58,7 +58,9 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 raise ValueError("invalid chain room source page scope")
             return tuple(sorted(set(indices)))
 
-        pitch = raked_pitch_degrees([doc[i].get_text("words") for i in scope(pitch_page_indices)])
+        pitch_witnesses = raked_pitch_witnesses(
+            (i, doc[i].get_text("words")) for i in scope(pitch_page_indices))
+        pitch = pitch_witnesses[0].degrees if pitch_witnesses else None
         found = []
         for i in scope(room_page_indices):
             page = doc[i]
@@ -91,6 +93,18 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                                                                  "box": [round(v, 2) for v in b]}, digest_chars=32)
                         for b in room.figure_boxes)
         kind = "raked" if raked else "flat"
+        profile_proof = {"source_sha256": digest, "source_page": str(page_no),
+                         "tag": room.tag, "tag_box": tuple(room.tag_box),
+                         "room_boundary_reason": room.reason,
+                         "room_parts": room.parts or (room.rect_pdf_pts,),
+                         "figure_boxes": room.figure_boxes}
+        profile_id = stable_contract_id("chain_ceiling_profile_witness", profile_proof, digest_chars=32)
+        pitch_proof = tuple({"source_sha256": digest, "source_page": str(w.page_index + 1),
+                             "degrees": w.degrees, "note_words": w.note_words,
+                             "pitch_word": w.pitch_word} for w in pitch_witnesses) if raked else ()
+        pitch_ids = tuple(stable_contract_id("chain_ceiling_section_pitch", proof, digest_chars=32)
+                          for proof in pitch_proof)
+        ceiling_evidence = (*figures, profile_id, *pitch_ids)
         semantic = f"ceiling_lining:{entity}:{kind}"
         qid = stable_contract_id("chain_room_ceiling_lining", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)
@@ -99,7 +113,7 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                                if raked else "") + ALLOWANCE_BASIS
         quantities.append(QuantityEvidence(
             quantity_id=qid, family="ceiling_lining", semantic_key=semantic, value=value, unit="m2",
-            input_entity_ids=(entity,), evidence_ids=figures, authority="figured_dimension", status="corroborated",
+            input_entity_ids=(entity,), evidence_ids=ceiling_evidence, authority="figured_dimension", status="corroborated",
             confidence=1.0, abstained=False, metadata={
                 "document_id": document_id, "revision_id": revision_id, "project_id": project_id, "source_sha256": digest,
                 "workspace_id": workspace_id, "source_page": str(page_no), "commercial_projection_allowed": True,
@@ -107,12 +121,16 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 "location": location, "measurement_basis": basis, "ceiling_profile": kind,
                 "printed_width_mm": room.width_mm, "printed_depth_mm": room.depth_mm, "plan_area_m2": float(plan_m2),
                 "roof_pitch_degrees": pitch if raked else None, "measured_area_m2": round(float(measured), 3),
+                "source_ceiling_profile_evidence": profile_proof,
+                "source_ceiling_profile_evidence_id": profile_id,
+                "source_section_pitch_evidence": pitch_proof,
+                "source_section_pitch_evidence_ids": pitch_ids,
                 "owner_allowance_mm": OWNER_CEILING_ALLOWANCE_MM, "allowance_m2": round(allowance, 3),
                 "perimeter_m": round(perimeter_m, 3)}))
         traces[qid] = CommercialTakeoffSourceTrace(
             workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
             source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
-            current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=figures,
+            current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=ceiling_evidence,
             source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
         authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
     if not quantities:

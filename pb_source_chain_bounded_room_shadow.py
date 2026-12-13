@@ -389,29 +389,54 @@ def room_tags(words) -> list[tuple[str, Rect]]:
     return sorted(out, key=lambda tb: (tb[1][1], tb[1][0]))
 
 
-def raked_pitch_degrees(section_pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
-    """The one roof pitch printed over a section's ``Raked ceiling`` note (labels overlapping it across); ``None``
-    when no section gives one, or sections give different ones."""
-    found = set()
-    for words in section_pages_words:
+@dataclass(frozen=True)
+class RakedPitchWitness:
+    page_index: int
+    degrees: float
+    note_words: tuple
+    pitch_word: tuple
+
+
+def raked_pitch_witnesses(section_pages):
+    """Retain the actual source note and angle, not merely a numeric pitch.
+
+    Each input is (zero-based source page index, original native words).
+    Competing angles over any note, or different angles across notes,
+    invalidate the shared pitch. Never use unrelated roof-angle text.
+    """
+    found = []
+    for page_index, words in section_pages:
+        words = tuple(words)
         lines: dict[tuple, list] = {}
         for w in words:
             lines.setdefault((w[5], w[6]), []).append(w)
         for line in lines.values():
             line = sorted(line, key=lambda w: w[7])
             text = [str(w[4]).upper() for w in line]
-            if len(text) >= 2 and text[0] == "RAKED" and text[1].startswith("CEILING"):
-                x0, x1, top = min(w[0] for w in line), max(w[2] for w in line), min(w[1] for w in line)
-                over = set()
-                for w in words:
-                    m = _PITCH.match(str(w[4]))
-                    if m and w[3] <= top and min(x1, w[2]) - max(x0, w[0]) > 0:
-                        over.add(float(m.group(1) or m.group(2)))
-                if len(over) == 1:
-                    found |= over
-                elif over:
-                    return None
-    return found.pop() if len(found) == 1 else None
+            if len(text) < 2 or text[0] != "RAKED" or not text[1].startswith("CEILING"):
+                continue
+            x0, x1, top = min(w[0] for w in line), max(w[2] for w in line), min(w[1] for w in line)
+            over = []
+            for w in words:
+                m = _PITCH.match(str(w[4]))
+                if m and w[3] <= top and min(x1, w[2]) - max(x0, w[0]) > 0:
+                    angle = float(m.group(1) or m.group(2))
+                    if not math.isfinite(angle) or not 0 < angle < 90:
+                        return ()
+                    over.append((angle, tuple(w)))
+            if len({a for a, _ in over}) > 1:
+                return ()
+            for angle, word in over:
+                found.append(RakedPitchWitness(page_index, angle, tuple(tuple(w) for w in line), word))
+    if len({w.degrees for w in found}) != 1:
+        return ()
+    return tuple(sorted(set(found), key=lambda w: (w.page_index, w.note_words, w.pitch_word)))
+
+
+def raked_pitch_degrees(section_pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
+    """Compatibility numeric view of the source-owned section witnesses."""
+    witnesses = raked_pitch_witnesses(enumerate(section_pages_words))
+    return witnesses[0].degrees if witnesses else None
 
 
 def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[ChainRoom, ...]:
