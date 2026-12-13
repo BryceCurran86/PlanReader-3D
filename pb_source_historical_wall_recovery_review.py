@@ -12,7 +12,8 @@ from pb_next_wall_ring_preview import (
     _clip_drawing_items, _entry_primitive_count, _collect_stroke_pair_strips,
 )
 from pb_source_segmented_door_swing_shadow import collect_source_black_segmented_door_swings
-from pb_source_native_wall_role_and_junction_shadow import classify_native_path_role
+from pb_source_structural_cleanup import explicitly_nonwall_layer
+from pb_source_layer_roles import source_wall_layer_role
 
 
 def _receipt(strip, rows, *, independent_jamb_support=False):
@@ -20,7 +21,11 @@ def _receipt(strip, rows, *, independent_jamb_support=False):
     return {
         "native_path_indices": list(ids),
         "bounds_pdf_pts": [float(v) for v in strip.polygon.bounds],
-        "source_path_roles": [classify_native_path_role(rows[i], i) for i in ids],
+        "source_path_roles": [
+            "explicit_nonwall_layer" if explicitly_nonwall_layer(rows[i].get("layer"))
+            else "explicit_wall_layer" if source_wall_layer_role(rows[i].get("layer")) is not None
+            else "unknown" for i in ids
+        ],
         "independent_paired_jamb_support": independent_jamb_support,
         "physical_wall_authenticated": False,
         "measurement_authorized": False,
@@ -42,7 +47,6 @@ def recover_double_outline_junction_bands(rows):
     from shapely.geometry import box
     from pb_next_wall_ring_preview import _Strip, _xy, NOISE_PT
     from pb_layered_wall_doorway_room_ring_shadow import _is_black, _visible_source_stroke_paint
-    from pb_source_native_wall_role_and_junction_shadow import ROLE_EXCLUSION, ROLE_DIAGONAL_BRIDGE
 
     lines = {True: [], False: []}
     for idx, row in enumerate(rows):
@@ -50,7 +54,16 @@ def recover_double_outline_junction_bands(rows):
             continue
         if not _visible_source_stroke_paint(row):
             continue
-        if classify_native_path_role(row, idx) in (ROLE_EXCLUSION, ROLE_DIAGONAL_BRIDGE):
+        if explicitly_nonwall_layer(row.get("layer")):
+            continue
+        if "".join(str(row.get("dashes") or "").split()) not in {"", "[]0"}:
+            continue
+        # Refuse mixed diagonal/axis paths; never consume the diagnostic
+        # path-role module as production evidence.
+        if any(item and item[0] == "l"
+               and abs(_xy(item[1])[0]-_xy(item[2])[0]) > NOISE_PT
+               and abs(_xy(item[1])[1]-_xy(item[2])[1]) > NOISE_PT
+               for item in row.get("items", ())):
             continue
         for item in row.get("items", ()):
             if not item or item[0] != "l":

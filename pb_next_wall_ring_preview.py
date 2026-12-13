@@ -315,7 +315,7 @@ _PIECE_CODE_MODULES = (
     "pb_wall_layer_evidence_shadow", "pb_migration_contracts", "pb_source_native_cavity_slider_jamb_shadow",
     "pb_source_internal_swing_room_barrier", "pb_source_wall_outline_continuity_shadow",
     "pb_source_historical_wall_recovery_review", "pb_source_segmented_door_swing_shadow",
-    "pb_source_native_wall_role_and_junction_shadow",
+    "pb_source_structural_cleanup", "pb_source_layer_roles",
 )
 
 
