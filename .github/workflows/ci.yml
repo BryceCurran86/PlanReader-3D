@@ -116,6 +116,7 @@ jobs:
       - name: Verify pinned checkout
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Fast-fail workflow and source integrity contract assertions
+        if: matrix.index == 0
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONPATH: .

@@ -6,6 +6,10 @@ on:
       - "vr-editor/src/**"
       - "vr-editor/package*.json"
       - "vr-editor/vite.config.ts"
+      - "vr-editor/index.html"
+      - "vr-editor/tsconfig*.json"
+      - "vr-editor/public/**"
+      - "vr-editor/tests/**"
       - ".github/workflows/vr-desktop-windows.yml"
   workflow_dispatch:
 permissions:
@@ -33,6 +37,11 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+      - name: Cache NuGet package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-dotnet8-win-x64-${{ hashFiles('vr-editor/windows/**/*.csproj', 'vr-editor/windows/**/*.props', 'vr-editor/windows/**/*.targets', 'vr-editor/windows/**/packages.lock.json') }}
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --yes --no-progress --limit-output
