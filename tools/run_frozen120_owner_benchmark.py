@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile
 from time import perf_counter
 from typing import Callable
@@ -163,6 +164,23 @@ def _local_paths(args: argparse.Namespace) -> tuple[Path, Path, Path | None]:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         output_dir = root / timestamp
     return Path(source_dir).expanduser(), Path(identity_map_dir).expanduser(), output_dir
+
+
+def _check_local_ocr_runtime() -> None:
+    """Fail before original extraction if the required local OCR is absent."""
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-B", "-m", "tools.check_frozen120_ocr_runtime"],
+            cwd=_REPO, capture_output=True, text=True, timeout=120, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("local OCR readiness probe failed; check RapidOCR/ONNX Runtime") from exc
+    if completed.returncode != 0:
+        raise ValueError(
+            "local OCR runtime not ready; while online install rapidocr and onnxruntime "
+            "in this benchmark Python environment, run tools.check_frozen120_ocr_runtime, "
+            "then disconnect before extraction"
+        )
 
 
 def _check_local_inputs(source_dir: Path, identity_map_dir: Path) -> dict:
@@ -786,7 +804,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.check_only:
             if args.app_archive is not None:
                 _archive_identity(args.app_archive, args.archive_sha256)
-            print(json.dumps(_check_local_inputs(source_dir, identity_map_dir), sort_keys=True))
+            receipt = _check_local_inputs(source_dir, identity_map_dir)
+            _check_local_ocr_runtime()
+            print(json.dumps({**receipt, "local_ocr_runtime_verified": True}, sort_keys=True))
             return 0
         assert output_dir is not None
         if args.saved_run_dir is not None:
@@ -815,6 +835,12 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("benchmark app changed during execution")
 
         _check_local_inputs(source_dir, identity_map_dir)
+        # Full Frozen120 includes source-owned OCR-dependent floor issuers.
+        # Q5446-only execution must meet the same capability gate. Preserve
+        # other focused diagnostic and saved-evidence workflows unchanged.
+        if args.project is None or args.project == "au_qld_q5446_armstrong32_harlequin":
+            _check_local_ocr_runtime()
+            check_execution()
         print(f"Local benchmark app {expected_head}", flush=True)
         from pb_owner_native_page_checkpoint import native_page_checkpoint_scope, prewarm_native_pages
         from pb_private_ocr_checkpoint import ocr_checkpoint_scope
