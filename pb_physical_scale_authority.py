@@ -1055,8 +1055,22 @@ class PhysicalScaleProducer:
                 and view.bounding_box is not None
             )
             if len(signed) != 1:
-                return None, PHYSICAL_SCALE_VIEWPORT_UNAVAILABLE
-            bounds = tuple(float(v) for v in signed[0].bounding_box)
+                if signed or any(v.view_id == selector.viewport_id for v in source_views):
+                    return None, PHYSICAL_SCALE_VIEWPORT_UNAVAILABLE
+                # The independent RCP section producer uses a source-connected
+                # native viewport, not the floor-plan fallback above. Resolve
+                # that same exact original ID, with the same sibling veto.
+                # This only supplies bounds: the normal authenticated graphic
+                # bar and label checks below still own physical scale.
+                from pb_section_material_session import resolve_section_rcp_viewport
+                rcp_bounds, connected = resolve_section_rcp_viewport(
+                    self._source, revision_id=selector.revision_id,
+                    page_id=selector.page_id, viewport_id=selector.viewport_id)
+                if not connected or rcp_bounds is None:
+                    return None, PHYSICAL_SCALE_VIEWPORT_UNAVAILABLE
+                bounds = tuple(float(v) for v in rcp_bounds)
+            else:
+                bounds = tuple(float(v) for v in signed[0].bounding_box)
             if any(not math.isfinite(v) for v in bounds) or (
                 bounds[2] <= bounds[0] or bounds[3] <= bounds[1]
             ):

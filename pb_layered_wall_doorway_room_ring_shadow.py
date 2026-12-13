@@ -441,6 +441,9 @@ class LayeredRoomRingRecord:
     # exclusions, not partitions or additional room owners.
     interior_hole_rings_pdf_pts: tuple[tuple[tuple[float, float], ...], ...] = ()
     _seal: object = None
+    # Native wall-strip support per interior boundary, never inferred from
+    # the exterior wall inventory. Empty means incomplete support.
+    bounding_wall_path_indices_per_hole: tuple[tuple[int, ...], ...] = ()
 
     def __post_init__(self) -> None:
         if self._seal is not _RECORD_SEAL:
@@ -3538,10 +3541,14 @@ def build_layered_wall_doorway_room_rings(
         status = EvidenceResolutionStatus.ABSTAINED if reasons else EvidenceResolutionStatus.CANDIDATE
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
+        hole_wall_paths = _interior_wall_path_inventory(part, strips, strip_polygons)
         record_id = stable_contract_id(
             "layered_wall_doorway_room_ring",
             {"source_sha256": source_sha256, "page_index": page_index, "polygon": coords,
-             "closures": sorted(bounding_closures), "reasons": reasons, "owners": [list(o) for o in edge_owners]},
+             "closures": sorted(bounding_closures), "reasons": reasons, "owners": [list(o) for o in edge_owners],
+             **({"interior_hole_rings": [tuple(tuple(p) for p in list(h.coords)[:-1])
+                                       for h in part.interiors],
+                 "interior_wall_paths": hole_wall_paths} if part.interiors else {})},
             digest_chars=32,
         )
         rings.append(LayeredRoomRingRecord(
@@ -3554,6 +3561,7 @@ def build_layered_wall_doorway_room_rings(
             interior_hole_rings_pdf_pts=tuple(
                 tuple((float(x),float(y)) for x,y in list(hole.coords)[:-1])
                 for hole in part.interiors), _seal=_RECORD_SEAL,
+            bounding_wall_path_indices_per_hole=hole_wall_paths,
         ))
     rings.sort(key=lambda r: r.record_id)
     closures.sort(key=lambda c: c.closure_id)
@@ -3595,6 +3603,43 @@ def build_layered_wall_doorway_room_rings(
     )
 
 
+def _interior_wall_path_inventory(part, strips, strip_polygons):
+    """Retain complete per-hole native strip support, not structural authority.
+
+    A midpoint hit or exterior wall ID cannot authenticate an interior island.
+    Require coverage of the whole hole boundary by original retained strip
+    boundaries within the builder's representation noise. No doorway chord,
+    other fill or inferred wall is sufficient on its own.
+    """
+    from shapely.errors import GEOSException
+
+    tolerance = NOISE_PT * 2
+    rows = []
+    for hole in part.interiors:
+        try:
+            nearby = np.flatnonzero(shapely.intersects(strip_polygons, hole.buffer(tolerance)))
+            owners = set()
+            supported = []
+            for position in nearby:
+                strip = strips[int(position)]
+                ids = strip.native_path_indices()
+                if not ids or any(type(i) is not int or i < 0 for i in ids):
+                    continue
+                boundary = strip.polygon.boundary
+                if hole.intersection(boundary.buffer(tolerance)).length <= tolerance * 2:
+                    continue
+                supported.append(boundary)
+                owners.update(ids)
+            if (supported and hole.difference(
+                    unary_union(supported).buffer(tolerance)).length <= 1e-8):
+                rows.append(tuple(sorted(owners)))
+            else:
+                rows.append(())
+        except (GEOSException, TypeError, ValueError, OverflowError):
+            rows.append(())
+    return tuple(rows)
+
+
 def build_from_pdf_bytes(
     source_bytes: bytes, *,     source_sha256: str, page_index: int, sliding_leaf_frame_closure: bool = False,
     stacker_leaf_frame_closure: bool = False,
@@ -3622,7 +3667,35 @@ def build_from_pdf_bytes(
         drawings = page.get_drawings()
         if wall_outline_continuity and dark_painted_wall_source:
             from pb_source_site_wheel_stop_scope import blank_wheel_stop_outline_paths
-            drawings, _site_path_ids = blank_wheel_stop_outline_paths(drawings, page.get_text("words"))
+            from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+            from pb_source_grouped_trace_filter import (
+                blank_grouped_nonstructural_paths,
+                _is_protected_structural_or_opening_layer,
+            )
+            # The canonical preview already uses these original-source masks.
+            # Reuse them for the production outline fallback, which previously
+            # reopened the raw PDF and reinstated rejected fixture/drafting ink.
+            # Keep the ordinary ring pass unchanged, and preserve native path
+            # ordinals, opaque paint, explicit structural/opening ownership.
+            original = drawings
+            native_words = page.get_text("words")
+            site_filtered, _site_path_ids = blank_wheel_stop_outline_paths(original, native_words)
+            fixtures_filtered, _fixture_path_ids = blank_legend_fixture_paths(
+                original, site_filtered, native_words, page.get_text("text").splitlines(),
+            )
+            if len(fixtures_filtered) != len(original) or len(site_filtered) != len(original):
+                drawings = site_filtered if len(site_filtered) == len(original) else original
+            else:
+                fixtures_filtered = tuple(
+                    prior if _is_protected_structural_or_opening_layer(raw.get("layer"))
+                    else masked
+                    for raw, prior, masked in zip(original, site_filtered, fixtures_filtered)
+                )
+                _, drawings, _grouped_counts = blank_grouped_nonstructural_paths(
+                    original, fixtures_filtered, fixtures_filtered, native_words,
+                )
+                if len(drawings) != len(original):
+                    drawings = site_filtered
         words = (source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
                  if read_source_opening_text else ())
     finally:
