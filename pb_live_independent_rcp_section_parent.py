@@ -132,6 +132,50 @@ def _unique_rcp_view(source, revision, page, native_shape):
     return next(iter(matches.items())) if len(matches)==1 else None
 
 
+def _rcp_page_source(*, original, claim, room, page_id, payload):
+    """Keep geometry ownership and independent semantic snapshot ownership distinct.
+
+    The live collector can decode RCP support sheets in a second producer.
+    That producer may own a different snapshot of the SAME original revision.
+    Never relabel its scale, section marks or quantity trace with the floor
+    snapshot, and never accept a foreign document or failed page.
+    """
+    from pb_cross_view_ceiling_finish_authority import _source_bytes
+    from pb_source_visibility_authority import SourceVisibilityProducer
+
+    def eligible(candidate):
+        if type(candidate) is not SourceVisibilityProducer:
+            return None
+        published = candidate.published_snapshot_for_revision(room.revision_id)
+        if (published is None
+                or (published.revision.document_id, published.revision.revision_id,
+                    published.revision.source_sha256) !=
+                   (room.document_id, room.revision_id, room.source_sha256)
+                or page_id not in {str(p) for p in published.coverage.decoded_pages}
+                or page_id in {str(p) for p in published.coverage.failed_pages}
+                or candidate._producer.current_revision_id(room.document_id) != room.revision_id
+                or _source_bytes(candidate, room.revision_id) != payload):
+            return None
+        return published.snapshot.snapshot_id
+
+    # Retain the original room's producer when it independently covers the
+    # target RCP. Otherwise require exactly one retained support producer.
+    snapshot = eligible(original)
+    if snapshot is not None:
+        return original, snapshot
+    candidates = []
+    seen = {id(original)}
+    for candidate in (getattr(claim, "section_source_runtime", None),
+                      getattr(claim, "section_geometry_source_runtime", None)):
+        if id(candidate) in seen:
+            continue
+        seen.add(id(candidate))
+        snapshot = eligible(candidate)
+        if snapshot is not None:
+            candidates.append((candidate, snapshot))
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
                                   project_id, material_session, feature_review_sink=None):
     """Seal independently measured RCP sections through the existing issuer."""
@@ -169,7 +213,10 @@ def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
             or published.snapshot.snapshot_id != room.snapshot_id
             or published.revision.document_id != room.document_id
             or published.revision.source_sha256 != room.source_sha256
-            or published.revision.revision_id != room.revision_id):
+            or published.revision.revision_id != room.revision_id
+            or str(room.page_id) not in {str(p) for p in published.coverage.decoded_pages}
+            or str(room.page_id) in {str(p) for p in published.coverage.failed_pages}
+            or source._producer.current_revision_id(room.document_id) != room.revision_id):
         raise SourceClosedRunConflictError("independent RCP original lineage unavailable")
 
     evidence = rcp_set_evidence(payload)
@@ -180,10 +227,13 @@ def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
         raise SourceClosedRunConflictError("independent RCP registration ambiguous")
     registration = registrations[0]
     page_id = str(registration.rcp_page_no)
-    if (page_id == str(room.page_id)
-            or page_id not in {str(p) for p in published.coverage.decoded_pages}
-            or page_id in {str(p) for p in published.coverage.failed_pages}):
-        raise SourceClosedRunConflictError("independent RCP page not owned by original snapshot")
+    if page_id == str(room.page_id):
+        raise SourceClosedRunConflictError("independent RCP cannot reuse the floor page")
+    rcp_owner = _rcp_page_source(original=source, claim=claim, room=room,
+                                 page_id=page_id, payload=payload)
+    if rcp_owner is None:
+        raise SourceClosedRunConflictError("independent RCP page not owned by retained source")
+    source, rcp_snapshot = rcp_owner
     mapped = _to_rcp(registration, room.polygon_pdf_pts)
     regions = [r for r in registration.regions if _same_native_region(mapped,r)]
     if len(regions) != 1 or not regions[0].marks:
@@ -206,7 +256,7 @@ def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
     viewport, connected = view
     selector = PhysicalScaleSelector(
         document_id=room.document_id, revision_id=room.revision_id,
-        source_sha256=room.source_sha256, snapshot_id=room.snapshot_id,
+        source_sha256=room.source_sha256, snapshot_id=rcp_snapshot,
         page_id=page_id, viewport_id=viewport)
     scales = PhysicalScaleProducer.from_source_visibility_producer(source)
     result = scales.publish_scope(selector)
@@ -221,7 +271,8 @@ def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
     if not math.isfinite(value) or value <= 0:
         raise SourceClosedRunConflictError("independent RCP metric invalid")
     receipt_id = stable_contract_id("independent_rcp_grouped_parent",{
-        "source_sha256":room.source_sha256,"snapshot":room.snapshot_id,
+        "source_sha256":room.source_sha256,"snapshot":rcp_snapshot,
+        "geometry_snapshot":room.snapshot_id,
         "room":room.physical_room_id,"face":room.source_room_face_record_id,
         "page":page_id,"viewport":viewport,"native_ring":native_ring,
         "native_boundary_paths":support,"scale":scale.record_id},digest_chars=32)
@@ -238,7 +289,8 @@ def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
         status=AuthorityStatus.FIRM.value,confidence=1.0,
         metadata=MappingProxyType({
             "document_id":room.document_id,"source_sha256":room.source_sha256,
-            "revision_id":room.revision_id,"snapshot_id":room.snapshot_id,
+            "revision_id":room.revision_id,"snapshot_id":rcp_snapshot,
+            "geometry_snapshot_id":room.snapshot_id,
             "page_id":page_id,"viewport_id":viewport,
             "resolved_scale_id":scale.record_id,"scale_status":"resolved","scale_conflicts":(),
             "physical_room_id":room.physical_room_id,
@@ -250,11 +302,11 @@ def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
         revision_id=room.revision_id,current_revision_id=room.revision_id,
         evidence_ids=evidence_ids,canonical_entity_ids=(ceiling_id,),
         source_bbox=tuple(native_shape.bounds),
-        metadata={"snapshot_id":room.snapshot_id,"family":"ceiling_area"})
-    producer = material_session.producer_for(source,room.revision_id,room.snapshot_id,
+        metadata={"snapshot_id":rcp_snapshot,"family":"ceiling_area"})
+    producer = material_session.producer_for(source,room.revision_id,rcp_snapshot,
         **({"rcp_page_id":page_id} if connected else {}))
     ownership = discover_native_section_ownership(source=source,
-        revision_id=room.revision_id,snapshot_id=room.snapshot_id,
+        revision_id=room.revision_id,snapshot_id=rcp_snapshot,
         page_id=page_id,viewport_id=viewport,physical_room_id=room.physical_room_id,
         parent_ring=native_ring,material_producer=producer,family="ceiling")
     return seal_authenticated_section_finishes(source=source,parent=parent,parent_trace=trace,
