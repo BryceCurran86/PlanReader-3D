@@ -158,7 +158,10 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
                                       digest_chars=32)
         evidence = (label_id,) + ((height_id,) if height_id else ())
         kind = "door" if item.kind != CODED else "window or door (coded)"
-        semantic = f"opening_area:{entity}"
+        # Only a source-proven door leaf owns a door semantic. A coded frame
+        # alone does not distinguish a door from a window; retain its generic
+        # identity rather than infer trade from a benchmark binding.
+        semantic = f"door_area:{entity}" if item.kind == "door" else f"opening_area:{entity}"
         qid = stable_contract_id("drawn_opening_area", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)
         quantities.append(QuantityEvidence(
