@@ -152,3 +152,17 @@ def test_zero_opening_wall_frame_public_writer_has_no_truth_shaped_inputs() -> N
 
     signature = inspect.signature(ZeroOpeningWallFrameProducer.publish)
     assert tuple(signature.parameters) == ("self", "selector")
+
+
+def test_reused_page_producer_preserves_independent_per_wall_results():
+    published, composition = _chain()
+    for page_id in ("1", "2"):
+        scope = _scope(composition, published, page_id)
+        ids = [*scope.equivalence.representative_wall_ids, "unknown-wall"]
+        shared = _producer(composition, page_id)
+        for rep in ids:
+            selector = _selector(published, page_id, rep)
+            assert shared.publish(selector) == _producer(composition, page_id).publish(selector)
+        for rep in ids:
+            selector = _selector(published, page_id, rep)
+            assert shared.authority().resolve(selector) == _producer(composition, page_id).publish(selector)
