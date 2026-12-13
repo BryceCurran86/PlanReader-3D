@@ -1,11 +1,13 @@
 """Q5446 source-only vertical review cannot alter source-closed customer seal."""
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 
 from tests.test_q5446_source_role_two_family_bridge import (
     _original_fixture, _produce,
+)
+from pb_gptmax_q5446_original_tiled_floor_customer import (
+    OriginalQ5446TiledFloorCustomerResult,
 )
 from tools import q5446_source_role_customer_runtime as runtime
 from pb_q5446_original_vertical_scope_authority import Q5446VerticalScopeReview
@@ -18,9 +20,21 @@ def test_source_role_attaches_abstained_scope_with_no_synthetic_promotion(
         tmp_path, monkeypatch,
     )
     monkeypatch.setattr(
-        runtime, "issue_original_q5446_alfresco_plus_ensuite_customer",
-        lambda *_args, **_kw: two,
+        runtime, "issue_original_q5446_ground_ensuite_tiled_floor",
+        lambda *_args, **_kw: two.original_tiled_room,
     )
+    for name in (
+        "issue_original_q5446_ground_laundry_tiled_floor",
+        "issue_original_q5446_first_ensuite_tiled_floor",
+        "issue_original_q5446_first_bathroom_tiled_floor",
+        "issue_original_q5446_ground_living_porcelain_floor",
+    ):
+        monkeypatch.setattr(
+            runtime, name,
+            lambda *_args, **_kwargs: OriginalQ5446TiledFloorCustomerResult(
+                "ABSTAIN", ("synthetic-no-independent-evidence",),
+            ),
+        )
     calls = []
     def source_review(*paths):
         calls.append(paths)
@@ -63,12 +77,8 @@ def test_missing_companion_sources_do_not_attach_vertical_scope(
 def test_claimed_vertical_review_cannot_grant_unsourced_commercial_quantity(
     tmp_path, monkeypatch,
 ):
-    plan, _sha, project, _prior, two, _incl, _sales = _original_fixture(
+    plan, _sha, project, _prior, _two, _incl, _sales = _original_fixture(
         tmp_path, monkeypatch,
-    )
-    monkeypatch.setattr(
-        runtime, "issue_original_q5446_alfresco_plus_ensuite_customer",
-        lambda *_args, **_kw: two,
     )
     malicious = Q5446VerticalScopeReview(
         "SOURCE_CORROBORATED_VERTICAL_SCOPE_REVIEW", (),

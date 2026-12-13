@@ -36,10 +36,6 @@ from pb_gptmax_q5446_finish_support_shadow import SOURCE_IDS
 from pb_q5446_original_vertical_scope_authority import (
     inspect_original_q5446_vertical_scope,
 )
-from pb_gptmax_q5446_original_family_customer_append import (
-    Q5446TwoFamilyCustomerResult,
-    issue_original_q5446_alfresco_plus_ensuite_customer,
-)
 from pb_gptmax_q5446_original_tiled_floor_customer import (
     OriginalQ5446TiledFloorCustomerResult,
     issue_original_q5446_ground_laundry_tiled_floor,
@@ -323,62 +319,15 @@ def produce_q5446_source_role(
                     or vertical.installed_opening_height_authorized):
                 raise ValueError("source_only_vertical_review_claims_commercial_authority")
             result["source_vertical_scope_review"] = vertical.to_dict()
-            supplemental = issue_original_q5446_alfresco_plus_ensuite_customer(
-                pdf_path, *companion_roles, workspace_id=workspace_id,
-            )
-            if type(supplemental) is not Q5446TwoFamilyCustomerResult:
-                raise TypeError("supplemental source family contract unavailable")
-            if supplemental.status == "TWO_INDEPENDENT_SOURCE_FAMILIES_CUSTOMER_VERIFIED":
-                combined = supplemental.combined_sealed_run
-                if (
-                    supplemental.source_role_coverage_verified is not False
-                    or supplemental.original_alfresco is None
-                    or supplemental.original_tiled_room is None
-                    or combined is None
-                    or combined.project_id != project_id
-                    or set(combined.source_sha256s) != {SOURCE_SHA256}
-                    or len(combined.quantities) != 2
-                    or {q.family for q in combined.quantities}
-                       != {"floor_area", "floor_finish_area"}
-                    or any(q.abstained or not q.lineage_ok for q in combined.quantities)
-                    or len(supplemental.customer_rows) != 2
-                    or supplemental.original_alfresco.sealed_run is None
-                    or supplemental.original_alfresco.sealed_run.quantities[0].to_dict()
-                       != sealed.quantities[0].to_dict()
-                    or supplemental.original_alfresco.customer_rows
-                       != tuple(receipt.customer_rows)
-                    or not any(q.to_dict() == sealed.quantities[0].to_dict()
-                               for q in combined.quantities)
-                    or tuple(supplemental.customer_rows[:1])
-                       != tuple(receipt.customer_rows)
-                ):
-                    raise ValueError("supplemental family cannot retain original source customer")
-                corroborated = verify_sealed_customer_output(
-                    combined, supplemental.customer_rows,
-                )
-                if (
-                    corroborated.customer_row_count != 2
-                    or set(corroborated.verified_quantity_ids)
-                       != {q.quantity_id for q in combined.quantities}
-                ):
-                    raise ValueError("supplemental customer verification unavailable")
-                sealed = combined
-                customer_rows = tuple(supplemental.customer_rows)
-                family_counts = {"floor_area": 1, "floor_finish_area": 1}
-            elif supplemental.status != "ABSTAIN":
-                raise ValueError("supplemental family status unsupported")
-
-            # A verified two-family receipt already owns the ground ensuite.
-            # Keep its signed body and only try the independent issuer if no
-            # ground ensuite was appended by the two-family path.
+            # Use the already-authenticated ALFRESCO receipt as the base;
+            # each independent floor issuer owns only its own finished face.
             independent_issuers = (
+                issue_original_q5446_ground_ensuite_tiled_floor,
                 issue_original_q5446_ground_laundry_tiled_floor,
                 issue_original_q5446_first_ensuite_tiled_floor,
                 issue_original_q5446_first_bathroom_tiled_floor,
                 issue_original_q5446_ground_living_porcelain_floor,
             )
-            if supplemental.status == "ABSTAIN":
-                independent_issuers += (issue_original_q5446_ground_ensuite_tiled_floor,)
             for issuer in independent_issuers:
                 sealed, customer_rows, appended = _append_independent_source_tiled_floor(
                     original_plan=pdf_path, companions=companion_roles,

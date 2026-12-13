@@ -11,7 +11,6 @@ import pytest
 
 from pb_combine_source_closed_runs import load_verified_sealed_run
 from pb_customer_output_verification import verify_sealed_customer_output
-from pb_gptmax_q5446_original_family_customer_append import Q5446TwoFamilyCustomerResult
 from pb_gptmax_q5446_original_tiled_floor_customer import OriginalQ5446TiledFloorCustomerResult
 from pb_quantity_takeoff_adapter import (
     CommercialMeasurementAuthority, quantity_evidence_to_takeoff_output_row,
@@ -60,12 +59,6 @@ def _independent_result(prior, project, source_sha, suffix, physical_id):
 def _setup_producer(tmp_path, monkeypatch):
     plan, sha, project, prior, _two, *_ = _original_fixture(
         tmp_path, monkeypatch,
-    )
-    monkeypatch.setattr(
-        runtime, "issue_original_q5446_alfresco_plus_ensuite_customer",
-        lambda *_a, **_kw: Q5446TwoFamilyCustomerResult(
-            "ABSTAIN", ("third-room-unverified",),
-        ),
     )
     laundry = _independent_result(
         prior, project, sha, "synthetic-laundry", "verified-laundry-face",

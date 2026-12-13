@@ -94,23 +94,46 @@ def _produce(tmp_path, plan, project):
     ), output
 
 
-def test_companion_sources_use_sha_not_filename_and_preserve_full_prior(tmp_path, monkeypatch):
+def test_authenticated_companions_append_floors_without_reissuing_alfresco(
+    tmp_path, monkeypatch,
+):
     plan, source_sha, project, prior, two, inclusions, sales = _original_fixture(
         tmp_path, monkeypatch,
     )
-    calls = []
-    def valid_two(*paths, **_kwargs):
-        calls.append(tuple(paths))
-        return two
-    monkeypatch.setattr(runtime, "issue_original_q5446_alfresco_plus_ensuite_customer", valid_two)
-    def unexpected_ground_ensuite(*_paths, **_kwargs):
-        pytest.fail("the verified ground ensuite must only be issued once")
-    monkeypatch.setattr(
-        runtime, "issue_original_q5446_ground_ensuite_tiled_floor", unexpected_ground_ensuite,
+    alfresco_issuer = runtime.issue_original_q5446_alfresco_customer_area
+    alfresco_calls = []
+
+    def count_alfresco(*args, **kwargs):
+        alfresco_calls.append(args[0])
+        return alfresco_issuer(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "issue_original_q5446_alfresco_customer_area",
+                        count_alfresco)
+    issuer_calls = []
+    independent_issuers = (
+        "issue_original_q5446_ground_ensuite_tiled_floor",
+        "issue_original_q5446_ground_laundry_tiled_floor",
+        "issue_original_q5446_first_ensuite_tiled_floor",
+        "issue_original_q5446_first_bathroom_tiled_floor",
+        "issue_original_q5446_ground_living_porcelain_floor",
     )
+    for name in independent_issuers:
+        candidate = two.original_tiled_room if name == independent_issuers[0] else None
+
+        def issue_independent(*_paths, _name=name, _candidate=candidate, **_kwargs):
+            issuer_calls.append(_name)
+            if _candidate is not None:
+                return _candidate
+            return OriginalQ5446TiledFloorCustomerResult(
+                "ABSTAIN", ("synthetic-no-independent-evidence",),
+            )
+
+        monkeypatch.setattr(runtime, name, issue_independent)
+
     assert runtime._authenticated_companion_roles(plan) == (inclusions, sales)
     result, output = _produce(tmp_path, plan, project)
-    assert calls == [(plan, inclusions, sales)]
+    assert alfresco_calls == [str(plan)]
+    assert issuer_calls == list(independent_issuers)
     assert result["status"] == "sealed"
     assert result["verified_customer_row_count"] == 2
     assert result["family_counts"] == {"floor_area": 1, "floor_finish_area": 1}
@@ -127,8 +150,11 @@ def test_companion_sources_use_sha_not_filename_and_preserve_full_prior(tmp_path
     assert verify_sealed_customer_output(signed, rows).customer_row_count == 2
 
 
-@pytest.mark.parametrize("companion_failure", ("missing", "tampered", "duplicate", "absent_result"))
-def test_missing_untrusted_or_abstaining_second_family_retains_alfresco(
+@pytest.mark.parametrize(
+    "companion_failure",
+    ("missing", "tampered", "duplicate", "individual_issuers_abstain"),
+)
+def test_unavailable_or_abstaining_companions_retain_alfresco(
     tmp_path, monkeypatch, companion_failure,
 ):
     plan, _sha, project, prior, _two, inclusions, sales = _original_fixture(
@@ -140,13 +166,34 @@ def test_missing_untrusted_or_abstaining_second_family_retains_alfresco(
         sales.write_bytes(sales.read_bytes() + b"tampered")
     if companion_failure == "duplicate":
         (sales.parent / "same-sha-copy.PDF").write_bytes(sales.read_bytes())
-    calls = []
-    def abstain(*_args, **_kwargs):
-        calls.append(1)
-        return Q5446TwoFamilyCustomerResult("ABSTAIN", ("source-unavailable",))
-    monkeypatch.setattr(runtime, "issue_original_q5446_alfresco_plus_ensuite_customer", abstain)
+    issuer_calls = []
+    for name in (
+        "issue_original_q5446_ground_ensuite_tiled_floor",
+        "issue_original_q5446_ground_laundry_tiled_floor",
+        "issue_original_q5446_first_ensuite_tiled_floor",
+        "issue_original_q5446_first_bathroom_tiled_floor",
+        "issue_original_q5446_ground_living_porcelain_floor",
+    ):
+        def abstain(*_args, _name=name, **_kwargs):
+            issuer_calls.append(_name)
+            return OriginalQ5446TiledFloorCustomerResult(
+                "ABSTAIN", ("source-unavailable",),
+            )
+
+        monkeypatch.setattr(runtime, name, abstain)
+
     result, output = _produce(tmp_path, plan, project)
-    assert len(calls) == (1 if companion_failure == "absent_result" else 0)
+    expected_calls = (
+        list() if companion_failure in ("missing", "tampered", "duplicate")
+        else [
+            "issue_original_q5446_ground_ensuite_tiled_floor",
+            "issue_original_q5446_ground_laundry_tiled_floor",
+            "issue_original_q5446_first_ensuite_tiled_floor",
+            "issue_original_q5446_first_bathroom_tiled_floor",
+            "issue_original_q5446_ground_living_porcelain_floor",
+        ]
+    )
+    assert issuer_calls == expected_calls
     assert result["status"] == "sealed"
     assert result["verified_customer_row_count"] == 1
     assert result["family_counts"] == {"floor_area": 1}
@@ -156,33 +203,3 @@ def test_missing_untrusted_or_abstaining_second_family_retains_alfresco(
     assert len(signed.quantities) == len(rows) == 1
     assert signed.quantities[0].to_dict() == prior.sealed_run.quantities[0].to_dict()
     assert rows[0] == prior.customer_rows[0]
-
-
-@pytest.mark.parametrize("forged", ("changed_prior", "changed_customer", "fake_coverage", "invalid_count"))
-def test_forged_extra_family_cannot_publish_even_one_combined_row(
-    tmp_path, monkeypatch, forged,
-):
-    plan, _sha, project, prior, two, _incl, _sales = _original_fixture(
-        tmp_path, monkeypatch,
-    )
-    if forged == "changed_prior":
-        bad_prior = replace(prior, customer_rows=({
-            **prior.customer_rows[0], "quantity": 12345,
-        },))
-        two = replace(two, original_alfresco=bad_prior)
-    elif forged == "changed_customer":
-        two = replace(two, customer_rows=(two.customer_rows[0], {
-            **two.customer_rows[1], "quantity": 12345,
-        }))
-    elif forged == "fake_coverage":
-        two = replace(two, source_role_coverage_verified=True)
-    else:
-        two = replace(two, customer_rows=two.customer_rows[:1])
-    monkeypatch.setattr(runtime, "issue_original_q5446_alfresco_plus_ensuite_customer",
-                        lambda *_a, **_k: two)
-    result, output = _produce(tmp_path, plan, project)
-    assert result["status"] == "no_sealable_quantities"
-    assert result["customer_rows_verified"] is False
-    assert result["benchmark_score_granted"] is False
-    assert not (output / (project + ".json")).exists()
-    assert not (output / "verified_customer_rows.json").exists()
