@@ -204,6 +204,8 @@ def _canonical_source_trace_model(
             "wall_path_indices": [
                 int(value) for value in closure.wall_path_indices
             ],
+            **({"frame_host_paths": list(closure.frame_host_paths)}
+               if getattr(closure, "frame_host_paths", ()) else {}),
             "physical_opening_authenticated": False,
             "measurement_authorized": False,
             "commercial_publishable": False,

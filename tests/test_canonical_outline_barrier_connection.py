@@ -76,3 +76,24 @@ def test_unplaced_swing_requires_two_drawn_frames_and_distinct_hosts():
     assert not preview._recover_unplaced_framed_swings(broken.rows,strips,(arc,),(),(),(),**kw)
     shared=tuple(NS(polygon=s.polygon,native_path_indices=lambda:(500,)) for s in strips)
     assert not preview._recover_unplaced_framed_swings(sheet.rows,shared,(arc,),(),(),(),**kw)
+
+
+def test_framed_swing_identity_survives_canonical_consumer_and_rejects_changed_host():
+    from pb_canonical_source_trace_runtime import _require_opening_identity, CanonicalSourceTraceRouteError
+    sheet=Sheet()
+    walls,door=_door_scene(sheet)
+    strips=tuple(NS(polygon=p,native_path_indices=lambda i=i:(i,))
+                 for i,p in enumerate(sorted(walls.geoms,key=lambda p:p.bounds),start=500))
+    arc=dict(arc=100,leaf=101,centre=(200.,100.),closed_tip=(252.,100.))
+    ((closure,barrier),)=preview._recover_unplaced_framed_swings(sheet.rows,strips,(arc,),(),(),(),source_sha256="a"*64,page_index=0)
+    row=dict(trace_opening_id=closure.closure_id,source_sha256="a"*64,page_index=0,kind=closure.kind,
+             horizontal=closure.horizontal,bounds_pdf_pts=list(barrier.bounds),native_path_indices=list(closure.native_path_indices),
+             native_word_refs=[],wall_path_indices=list(closure.wall_path_indices),frame_host_paths=list(closure.frame_host_paths))
+    _require_opening_identity(row)
+    with pytest.raises(CanonicalSourceTraceRouteError,match="frame_host_lineage"):
+        _require_opening_identity(dict(row,frame_host_paths=[500,502]))
+    with pytest.raises(CanonicalSourceTraceRouteError,match="identity_mismatch"):
+        _require_opening_identity(dict(row,frame_host_paths=[500,502],wall_path_indices=[500,502]))
+    without=dict(row); del without["frame_host_paths"]
+    with pytest.raises(CanonicalSourceTraceRouteError,match="identity_mismatch"):
+        _require_opening_identity(without)

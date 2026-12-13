@@ -227,6 +227,8 @@ class LayeredDoorwayClosure:
     wall_path_indices: tuple[int, ...]
     # Original native text witnesses for a panel door; these are not wall geometry.
     native_word_refs: tuple[str, ...] = ()
+    # Only present for the native framed-leaf recovery; part of its identity.
+    frame_host_paths: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -3012,7 +3014,8 @@ def _recover_unplaced_framed_swings(drawings, strips, arcs, gaps, closures, clos
             "kind":KIND_SWING,"horizontal":h,"band":[round(v,3) for v in band],
             "gap":[round(lo,3),round(hi,3)],"native":list(native),
             "frame_host_paths":list(host_ids)},digest_chars=24)
-        output.append((LayeredDoorwayClosure(cid,KIND_SWING,h,band,(lo,hi),native,host_ids),rect))
+        output.append((LayeredDoorwayClosure(cid,KIND_SWING,h,band,(lo,hi),native,host_ids,
+                                             frame_host_paths=host_ids),rect))
         used.update(native)
     return tuple(output)
 
