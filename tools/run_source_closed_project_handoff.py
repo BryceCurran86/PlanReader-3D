@@ -1804,6 +1804,17 @@ def _generate_project_handoff_locked(
             "official_benchmark_scored": False,
         }
 
+    # Local per-owner metric/publication receipts from the already collected
+    # claim, not another source extraction. An audit failure cannot change
+    # any existing source or commercial quantity.
+    try:
+        from pb_live_recovered_measurement_gate_audit import audit_live_recovered_measurement_gates
+        summary["recovered_measurement_gate_audit"] = audit_live_recovered_measurement_gates(claim)
+    except (TypeError, ValueError, RuntimeError, AttributeError) as audit_error:
+        summary["recovered_measurement_gate_audit"] = {
+            "diagnostic_only": True, "error_type": type(audit_error).__name__,
+        }
+
     stage_started = _runtime_checkpoint(stage_started, "claim_diagnostics")
     family_runs: list[tuple[str, SealedSourceClosedRun]] = []
 
@@ -2697,7 +2708,7 @@ def _generate_project_handoff_locked(
     if (
         combined is not None
         and clean_family_group == "surfaces"
-        and registered_source_slots
+        and (registered_source_slots or wall_surface_quantities)
         and verified_partial_customer_rows is None
     ):
         try:
@@ -2733,7 +2744,10 @@ def _generate_project_handoff_locked(
                     raise ValueError("ceiling family customer projection unverified")
                 project_rows.extend(verified_ceiling_customer_rows)
             if wall_surface_quantities:
-                raise ValueError("wall_net_area surfaces customer projector unavailable")
+                from pb_live_external_wall_surface_area_quantity_publication import project_live_per_wall_surface_review_rows
+                project_rows.extend(project_live_per_wall_surface_review_rows(
+                    wall_publication, workspace_id=workspace_id, project_id=project_id,
+                ))
             verified = verify_sealed_customer_output(combined, project_rows)
             project_ids = {q.quantity_id for q in combined.quantities}
             if (

@@ -782,3 +782,20 @@ def test_plain_floor_trace_retains_unproven_or_shared_material_receipts():
     for finishes in ((), (foreign,), (finish, foreign), (finish, finish)):
         trace, = build_live_floor_area_source_traces(replace(claim, floor_finish_quantity_evidence=finishes), **kw).values()
         assert trace.evidence_ids == tuple(sorted(floor.evidence_ids))
+
+
+def test_floor_measurement_diagnostic_reports_the_actual_rejection_gate():
+    source = _source_area()
+    for claim, reason in (
+        (_claim_with(source), "floor_metric_quantity_issued"),
+        (_claim_with(replace(source, unit="ft2")), "source_room_area_not_firm_or_invalid"),
+        (_claim_with(replace(source, metadata={**source.metadata,"page_no":"2"})), "source_page_mismatch"),
+        (_claim_with(replace(source, value=9.0)), "metric_area_disagrees_with_room"),
+        (_claim_with(source,replace(source,value=9.0)), "conflicting_source_room_area_receipts"),
+        (replace(_claim_with(source),canonical_floors=(replace(_floor(),metric_area_quantity_id=None),)),
+         "no_authenticated_room_area_metric_attached"),
+    ):
+        receipts=[]
+        assert publish_live_floor_area_quantities(claim,diagnostics=receipts)==publish_live_floor_area_quantities(claim)
+        assert len(receipts)==1 and receipts[0]["first_gate"]==reason
+        assert bool(receipts[0]["published_floor_quantity_id"]) == (reason=="floor_metric_quantity_issued")
