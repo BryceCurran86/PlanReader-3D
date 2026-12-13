@@ -5,6 +5,11 @@ on:
       - pb_live_canonical_room_composition.py
       - tests/test_gpt2_source_room_identity_eight_fixes.py
       - .github/workflows/test-gpt2-source-room-identity-eight.yml
+# Cancel only obsolete revisions of the same PR.
+concurrency:
+  group: ci-test-gpt2-source-room-identity-eight-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   focused:
     runs-on: ubuntu-latest
@@ -20,6 +25,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ci-v1228.txt
       - run: python -m pip install -r requirements.txt -r requirements-ci-v1228.txt
       - name: Source identity and exact label receipt regressions
         run: |
