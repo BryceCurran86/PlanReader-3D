@@ -22,7 +22,9 @@ only with positive evidence on both sides: at least one selected page is
 positively a floor plan AND at least one other selected page is positively
 titled as a different drawing (that page is then evidence-only). A page with no
 title or viewport evidence is never removed, and an unreadable source is never
-narrowed, so the default remains the CURRENT behaviour.
+narrowed, so the default remains the CURRENT behaviour. A separately proven
+engineering detail sheet can be routed to evidence-only when at least one
+other page remains available for topology, even in a structural-only set.
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ NOT_FLOOR_PLAN_PAGE_BOUND_TITLE = "not_floor_plan_bound_title"
 NOT_FLOOR_PLAN_PAGE_CORROBORATED_OCR_TITLE = "not_floor_plan_corroborated_ocr_title"
 NOT_FLOOR_PLAN_PAGE_DOCUMENT_HEADER = "not_floor_plan_document_header"
 NOT_FLOOR_PLAN_PAGE_SCHEDULE_VIEWPORT = "not_floor_plan_schedule_viewport"
+NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL = "not_floor_plan_engineering_detail"
 UNPROVEN_FLOOR_PLAN_PAGE = "floor_plan_page_unproven"
 UNREADABLE_FLOOR_PLAN_PAGE = "floor_plan_page_unreadable"
 
@@ -171,16 +174,27 @@ class SourceFloorPlanPageScope:
     def restricts(self) -> bool:
         """True only with positive evidence on both sides.
 
-        At least one page must be positively a floor plan, and at least one page
-        must positively be titled as a different drawing. A page with no title
-        or viewport evidence is never removed.
+        Ordinary architectural sets require a positive floor/non-floor split.
+        Engineering detail sheets require their own positive report and body
+        evidence, and at least one remaining possible topology page.
+        Unknown and unreadable pages are never removed.
         """
-        return bool(self.floor_plan_page_indices) and bool(self.other_drawing_page_indices)
+        return bool(self._topology_exclusions())
+
+    def _topology_exclusions(self) -> tuple[int, ...]:
+        if self.floor_plan_page_indices:
+            return self.other_drawing_page_indices
+        # Engineering-only drawing sets have detail sheets alongside possible
+        # structural layouts. Remove only the independently proven detail
+        # sheets, never the unknown pages or a whole document.
+        details = tuple(d.page_index for d in self.decisions
+                        if d.reason_code == NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL)
+        return details if len(details) < len(self.selected_page_indices) else ()
 
     @property
     def evidence_page_indices(self) -> tuple[int, ...]:
         """Pages that only supply cross-sheet evidence (empty unless ``restricts``)."""
-        return self.other_drawing_page_indices if self.restricts else ()
+        return self._topology_exclusions()
 
     @property
     def room_area_support_page_indices(self) -> tuple[int, ...]:
@@ -193,7 +207,7 @@ class SourceFloorPlanPageScope:
         """
         if not self.restricts:
             return ()
-        other = set(self.other_drawing_page_indices)
+        other = set(self._topology_exclusions())
         return tuple(
             decision.page_index
             for decision in self.decisions
@@ -206,7 +220,7 @@ class SourceFloorPlanPageScope:
         """Pages to use as topology scope, or ``None`` meaning "no restriction"."""
         if not self.restricts:
             return None
-        other = set(self.other_drawing_page_indices)
+        other = set(self._topology_exclusions())
         return tuple(index for index in self.selected_page_indices if index not in other)
 
     def build_source_set_admission_packet(self) -> SourceSetAdmissionPacket:
@@ -410,6 +424,56 @@ def _document_header_non_plan_role(page: Any) -> Optional[tuple[str, str]]:
     return None
 
 
+# These are generic source-document phrases, never job identifiers or
+# sheet numbers. Report metadata alone is insufficient to exclude a page.
+_ENGINEERING_REPORT = re.compile(
+    r"^(?:WIND LOADING|STRUCTURAL ENGINEERING|STRUCTURAL DESIGN|STRUCTURAL NOTES(?: AND DETAILS)?)$", re.I)
+_ENGINEERING_CAPTION = re.compile(
+    r"\b(?:BRACING|TIE[ -]?DOWN|BEAM|COLUMN|JOIST|RAFTER|TRUSS|FRAMING|"
+    r"PLATE|LINTEL|FOOTING|STRUCTURAL STEELWORK|TIMBER)\b", re.I)
+_DETAIL_CAPTION = re.compile(r"\b(?:DETAILS?|CONNECTIONS?|FIXINGS?|NOTES|SCHEDULE|SUPPORT)\b", re.I)
+# A structural layout is not a connection detail. Preserve every page with a
+# plan heading, not just architectural floor plans.
+_PLAN_CAPTION = re.compile(r"^(?:[A-Z0-9][A-Z0-9 .&/()'-]{0,65}\s+)?PLAN(?:\s+\d+)?$", re.I)
+
+
+def _engineering_detail_role(page: Any) -> Optional[str]:
+    """Positive native report title block AND independent technical captions.
+
+    Called only after the existing explicit-title and floor-plan viewport
+    paths fail. Unknown or mixed evidence stays in the topology universe.
+    The relative footer boundary locates metadata, not wall geometry.
+    """
+    height = float(getattr(getattr(page, "rect", None), "height", 0.0) or 0.0)
+    if height <= 0 or int(getattr(page, "rotation", 0)) != 0:
+        return None
+    footer, body = [], []
+    for block in page.get_text("blocks") or ():
+        if len(block) < 5 or (len(block) >= 7 and block[6] != 0):
+            continue
+        lines = [" ".join(line.upper().split()) for line in str(block[4]).splitlines()]
+        (footer if float(block[1]) >= .85 * height else body).extend(line for line in lines if line)
+    fields = set(footer)
+    if not (("REPORT NAME" in fields or "REPORT TITLE" in fields)
+            and any(re.fullmatch(r"(?:DRG|DRAWING|SHEET)\s+(?:NO\.?|NUMBER)", item) for item in fields)
+            and ("SCALE" in fields or "DATE" in fields)
+            and any(_ENGINEERING_REPORT.fullmatch(item) for item in fields)):
+        return None
+    # An amendment note is not an actual view title; never ignore body plan
+    # titles, including bracing, slab, framing, and mixed architectural plans.
+    if any(_PLAN_CAPTION.fullmatch(line) and not re.search(r"\b(?:KEY|ABBREVIATION|AMENDMENT)\b", line)
+           for line in body):
+        return None
+    captions = {line for line in body if len(line) <= 120
+                and _ENGINEERING_CAPTION.search(line) and _DETAIL_CAPTION.search(line)
+                and not re.match(r"^\d+[.)]\s", line)}
+    if len(captions) < 2:
+        return None
+    # Independent drawing metadata: a notes/connection sheet has repeated
+    # detail captions, explicit NTS notation, or independently titled notes.
+    return next(item for item in footer if _ENGINEERING_REPORT.fullmatch(item))
+
+
 def _infer_sheet_role(
     classification: str,
     view_types: tuple[str, ...],
@@ -536,6 +600,20 @@ def _classify_page(page: Any, page_index: int) -> SourceFloorPlanPageDecision:
             viewport_types=vp_types,
             is_mixed_sheet=is_mixed,
         )
+    # No positive floor-plan viewport exists here. Do not override an
+    # independently authenticated plan or a mixed/unknown viewport inventory.
+    if not vp_types or set(vp_types) <= {DrawingViewType.DETAIL.value, DrawingViewType.SCHEDULE.value,
+                                        DrawingViewType.SPECIFICATION.value, DrawingViewType.LEGEND.value}:
+        try:
+            engineering_report = _engineering_detail_role(page)
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            engineering_report = None
+        if engineering_report is not None:
+            return SourceFloorPlanPageDecision(
+                page_index, NOT_FLOOR_PLAN, NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL,
+                title=engineering_report, view_types=(DrawingViewType.DETAIL.value,),
+                sheet_role=DrawingViewType.DETAIL.value, viewport_types=vp_types,
+            )
     try:
         header_hit = _document_header_non_plan_role(page)
     except Exception:  # noqa: BLE001
@@ -743,6 +821,7 @@ __all__ = [
     "NOT_FLOOR_PLAN_PAGE_CORROBORATED_OCR_TITLE",
     "NOT_FLOOR_PLAN_PAGE_DOCUMENT_HEADER",
     "NOT_FLOOR_PLAN_PAGE_SCHEDULE_VIEWPORT",
+    "NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL",
     "SOURCE_FLOOR_PLAN_PAGE_SCOPE_SCHEMA_VERSION",
     "SourceFloorPlanPageDecision",
     "SourceFloorPlanPageScope",

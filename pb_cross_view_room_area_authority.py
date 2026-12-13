@@ -931,6 +931,9 @@ def _trusted_native_dimensions_for_page(
         if key is not None:
             needed_bbox_keys.add(key)
 
+    if not needed_bbox_keys:
+        return ()
+
     visibility = source.authority()
     try:
         # Authenticate the complete source-owned page universe once rather
@@ -977,6 +980,9 @@ def _trusted_native_dimensions_for_page(
         for segment in bundle.observed_geometry
     }
 
+    from functools import lru_cache
+
+    @lru_cache(maxsize=None)
     def source_ids_for_segment(segment_id: str) -> tuple[str, ...]:
         parts = tuple(
             part
@@ -1037,6 +1043,8 @@ def _trusted_native_dimensions_for_page(
             continue
         source_bound_bbox_keys.add(key)
     needed_bbox_keys.intersection_update(source_bound_bbox_keys)
+    if not needed_bbox_keys:
+        return ()
 
     text_authority = source.text_integrity_authority()
     dimension_ocr_backend, _ocr_selection_reason = (
@@ -1056,12 +1064,15 @@ def _trusted_native_dimensions_for_page(
             ]
         ],
     ] = {}
-    page_text_ids = text_authority.observation_ids_for_page(
-        published.snapshot.snapshot_id,
-        str(page_id),
+    page_text_ids = text_authority.observation_ids_with_receipt_page(
+        published.snapshot.snapshot_id, published.text_observation_ids, str(page_id),
     )
-    for observation_id in published.text_observation_ids:
-        if str(observation_id) not in page_text_ids:
+    # Addressing-only prefilter. The old loop would discard these exact
+    # receipt bboxes after resolve_text anyway. Retain all coincident receipts
+    # and their order; ambiguity and every actual proof remain unchanged.
+    receipts = text_authority.receipt_objects(published.snapshot.snapshot_id, page_text_ids)
+    for observation_id, addressed_receipt in zip(page_text_ids, receipts):
+        if addressed_receipt is None or _bbox_key(addressed_receipt.geometry) not in needed_bbox_keys:
             continue
         selector = ObservationSelector(
             document_id=published.revision.document_id,
