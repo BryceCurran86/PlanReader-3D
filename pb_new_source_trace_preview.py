@@ -612,6 +612,9 @@ def source_native_trace_preview(
         # on whatever layer they were drawn: never exterior-wall boundary.
         frame_words = page.get_text("words")
         from pb_source_named_post_path_scope import mark_source_named_post_paths
+        source_role_drawings, _ = mark_source_named_post_paths(
+            drawings, drawings, frame_words,
+        )
         strict_wall_drawings, _ = mark_source_named_post_paths(
             drawings, strict_wall_drawings, frame_words,
         )
@@ -766,7 +769,10 @@ def source_native_trace_preview(
                 ),
                 source_ink_already_scoped=True,
                 source_words=source_words,
-                window_source_drawings=drawings,
+                # Keep every original native path and its ink for opening
+                # evidence, while transporting source-proved semantic roles
+                # to the exterior role audit as well as the cleaned wall set.
+                window_source_drawings=source_role_drawings,
                 source_page_index=page_index,
                 viewport_pdf_pts=viewport_pdf_pts,
                 admit_wall_joint_paint=admit_wall_joint_paint,

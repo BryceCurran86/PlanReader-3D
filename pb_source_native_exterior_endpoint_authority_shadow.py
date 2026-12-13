@@ -106,21 +106,10 @@ def classify_source_native_path_role(row: Mapping[str, Any] | object) -> str:
         return ROLE_EXCLUSION
     if _is_diagonal_row(row):
         return ROLE_DIAGONAL_BRIDGE
-    # Legacy compatibility for untyped compact paths. The live source route
-    # now annotates source-proved POST/COLUMN/PIER paths before this fallback;
-    # remaining compact rows include jamb/corner pieces and must be censused
-    # before this geometry-only quarantine can be removed without changing the
-    # authenticated original candidate model.
-    r = row.get("rect")
-    if not row.get("source_typed_role") and r is not None:
-        try:
-            rx0, ry0, rx1, ry1 = float(r[0]), float(r[1]), float(r[2]), float(r[3])
-            rw, rh = rx1 - rx0, ry1 - ry0
-            r_span, r_girth = max(rw, rh), min(rw, rh)
-            if 0.5 <= r_girth and r_span <= 6.0 and (r_span / max(r_girth, 0.01)) <= 1.8:
-                return ROLE_EXCLUSION
-        except (TypeError, ValueError, IndexError):
-            pass
+    # Shape and size cannot override a native structural layer.  Compact
+    # jamb/corner fragments remain wall evidence unless the source itself
+    # proves an exclusion above (typed role/layer, colour, dash or competing
+    # non-wall layer).
     if "wall" in compact and "external" in compact:
         return ROLE_EXTERIOR_OUTER_FACE
     if is_explicit_wall_layer_name(layer):
