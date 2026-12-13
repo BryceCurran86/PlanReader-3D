@@ -213,6 +213,44 @@ def test_owner_allowance_cannot_be_applied_to_unknown_perimeter():
             ceiling_allowance_from_perimeter_m(value)
 
 
+def test_scoped_workspace_ceiling_reuses_one_plan_and_the_same_sealed_issuer(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import pb_layered_plan_publication as P
+    from pb_source_floor_plan_page_scope import (
+        FLOOR_PLAN, NOT_FLOOR_PLAN, SourceFloorPlanPageDecision, SourceFloorPlanPageScope,
+    )
+    from test_layered_plan_publication import confirmed
+
+    pdf = sheet()
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(pdf)
+    confirmed(monkeypatch)
+    expected = tuple(r for r in publish(pdf, building_ceiling_totals=True).customer_rows
+                     if r["quantity_family"] == "ceiling_lining")
+    floor = SourceFloorPlanPageDecision(0, FLOOR_PLAN, "bound", view_types=("floor_plan",), sheet_role="floor_plan")
+    section = SourceFloorPlanPageDecision(1, NOT_FLOOR_PLAN, "bound", view_types=("section",), sheet_role="section")
+    scope = SourceFloorPlanPageScope((floor, section), (0, 1), (0,), (1,))
+    args = dict(source_sha256=sha256(pdf).hexdigest(), source_scope=scope, selected_page_indices=(0, 1),
+                project_id="p", workspace_id=1)
+    original = M.measure_layered_plan
+    calls = []
+
+    def measured(*a, **kw):
+        calls.append(a[1])
+        return original(*a, **kw)
+
+    monkeypatch.setattr(M, "measure_layered_plan", measured)
+    monkeypatch.setattr(P, "_detail_readings", lambda *_: pytest.fail("ceiling-only route read unrelated details"))
+    recovered = P.project_scoped_layered_ceiling_rows(path, **args)
+    assert recovered == expected and len(recovered) == 2
+    assert calls == [1]
+    assert P.project_scoped_layered_ceiling_rows(path, **{**args, "source_sha256": "b" * 64}) == ()
+    mixed = replace(scope, decisions=(replace(floor, view_types=("floor_plan", "elevation")), section))
+    assert P.project_scoped_layered_ceiling_rows(path, **{**args, "source_scope": mixed}) == ()
+    wrong_height = replace(scope, decisions=(floor, replace(section, sheet_role="detail", view_types=("detail",))))
+    assert P.project_scoped_layered_ceiling_rows(path, **{**args, "source_scope": wrong_height}) == ()
+
+
 def test_the_handoff_passes_the_switch_only_when_asked(tmp_path, monkeypatch):
     import pb_layered_plan_publication as P
     from tools.run_source_closed_project_handoff import _adopt_layered_plan_publication

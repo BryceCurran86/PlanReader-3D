@@ -1481,6 +1481,7 @@ def _try_physical_net_wall_rows(
     ) -> List[Tuple[Any, ...]]:
         """Project every final sealed ceiling; use review replay only as fallback."""
         from dataclasses import replace
+        from pb_migration_contracts import EvidenceResolutionStatus
 
         from pb_live_ceiling_area_customer_projection import (
             project_live_ceiling_area_customer_rows,
@@ -1579,6 +1580,7 @@ def _try_physical_net_wall_rows(
 
         # Independently sealed sections can coexist with disjoint existing finishes.
         # Preserve legacy and current ceiling rows through the common overlap gate.
+        section_ceiling_clear = True
         if (getattr(claim, "section_source_runtime", None) is not None
                 or getattr(claim, "section_geometry_source_runtime", None) is not None):
             try:
@@ -1587,12 +1589,14 @@ def _try_physical_net_wall_rows(
                     claim=claim, workspace_id=int(workspace_id), project_id=project_id,
                     families=("ceiling_lining",),
                 )
+                section_ceiling_clear = not section_rows and not getattr(section_run, "quantities", ()) and not section_diagnostics
                 from pb_live_section_customer_output import admit_nonoverlapping_section_rows
                 projected.extend(admit_nonoverlapping_section_rows(section_run, section_rows, projected))
                 current_coverage["family_gaps"].setdefault("ceiling", []).extend(
                     f"section_recovery:{code}" for _, code in section_diagnostics
                 )
             except Exception as exc:
+                section_ceiling_clear = False
                 current_coverage["family_gaps"].setdefault("ceiling", []).append(
                     f"section_customer_projection_failed:{type(exc).__name__}"
                 )
@@ -1600,21 +1604,46 @@ def _try_physical_net_wall_rows(
         # Preserve existing ceiling authority and recover additional independently
         # documented, same-plane disjoint ceiling coverage. Unknown cross-view
         # ownership or unrepresented evidence blocks the additional rows.
-        chain_ids = set()
+        review_fallback_ids = set()
+        chain_ceiling_clear = False
+        ceiling_source_evidence = (
+            *(getattr(claim, "ceiling_lining_quantity_evidence", ()) or ()),
+            *(getattr(legacy_result, "quantity_evidence", ()) or ()),
+        )
         if source_scope is not None and source_sha256 and chain_rows is not None:
             try:
                 from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
+                chain_source_rows = tuple(chain_rows())
+                chain_ceiling_clear = not any(row.get("quantity_family") == "ceiling_lining"
+                                              for row in chain_source_rows)
                 recovered = admit_disjoint_chain_ceiling_rows(
-                    chain_rows(), projected,
-                    source_evidence=(
-                        *getattr(claim, "ceiling_lining_quantity_evidence", ()),
-                        *getattr(legacy_result, "quantity_evidence", ()),
-                    ))
-                chain_ids = {r["quantity_id"] for r in recovered}
+                    chain_source_rows, projected, source_evidence=ceiling_source_evidence)
+                review_fallback_ids = {r["quantity_id"] for r in recovered}
+                projected.extend(recovered)
+            except Exception as exc:
+                chain_ceiling_clear = False
+                current_coverage["family_gaps"].setdefault("ceiling", []).append(
+                    f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
+                )
+
+        # The layered whole-building ceiling issuer was previously reachable
+        # only from the source-closed handoff. Invoke the same scoped issuer
+        # here only on an empty, conflict-free ceiling route. Never use a
+        # building total to replace native, section or chain review rows.
+        if (not projected and section_ceiling_clear and chain_ceiling_clear
+                and not any(not q.abstained or getattr(q, "status", None) == EvidenceResolutionStatus.CONFLICT.value
+                            for q in ceiling_source_evidence)):
+            try:
+                from pb_layered_plan_publication import project_scoped_layered_ceiling_rows
+                recovered = project_scoped_layered_ceiling_rows(
+                    source_path, source_sha256=source_sha256, source_scope=source_scope,
+                    selected_page_indices=claim_pages, project_id=project_id,
+                    workspace_id=int(workspace_id))
+                review_fallback_ids.update(row["quantity_id"] for row in recovered)
                 projected.extend(recovered)
             except Exception as exc:
                 current_coverage["family_gaps"].setdefault("ceiling", []).append(
-                    f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
+                    f"layered_ceiling_customer_projection_failed:{type(exc).__name__}"
                 )
 
         if projected:
@@ -1626,7 +1655,7 @@ def _try_physical_net_wall_rows(
                     or str(item.get("quantity_status") or "") != "To review"
                     or str(item.get("quantity_family") or "") != "ceiling_lining"
                     or (str(item.get("row_role") or "") != "ceiling_area"
-                        and item.get("quantity_id") not in chain_ids)
+                        and item.get("quantity_id") not in review_fallback_ids)
                 ):
                     raise ValueError(
                         "ceiling projection bypassed customer review state"
@@ -1635,7 +1664,7 @@ def _try_physical_net_wall_rows(
                     name: str(item.get(name) or "").strip()
                     for name in ("section", "element", "location", "substrate")
                 }
-                if item.get("quantity_id") in chain_ids and not required["substrate"]:
+                if item.get("quantity_id") in review_fallback_ids and not required["substrate"]:
                     required["substrate"] = "Ceiling"  # display element only
                 if not all(required.values()):
                     raise ValueError(

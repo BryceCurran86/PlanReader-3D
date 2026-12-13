@@ -404,22 +404,34 @@ def publish_whole_project(pdf_bytes: bytes, *, project_id: str, workspace_id: in
 def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, workspace_id: int,
                          door_head_mm: Optional[float] = None,
                          building_ceiling_totals: bool = False) -> LayeredPlanPublication:
+    from pb_layered_plan_measurement_shadow import measure_layered_plan
+
+    plan = measure_layered_plan(pdf_bytes, page_no, door_head_mm=door_head_mm)
+    return _publish_measured_layered_plan(pdf_bytes, plan, project_id=project_id, workspace_id=workspace_id,
+                                         building_ceiling_totals=building_ceiling_totals)
+
+
+def _publish_measured_layered_plan(pdf_bytes, plan, *, project_id, workspace_id,
+                                   building_ceiling_totals, ceiling_only=False):
+    """One issuer for the full handoff and the scoped ceiling-only fallback."""
     import fitz
     from shapely.geometry import box
 
     from pb_customer_output_verification import verify_sealed_customer_output
-    from pb_layered_plan_measurement_shadow import measure_layered_plan
     from pb_native_balanced_area_table import BALANCED, read_balanced_area_table
     from pb_quantity_takeoff_adapter import (
         CommercialMeasurementAuthority, CommercialTakeoffSourceTrace, quantities_to_takeoff_output_rows,
     )
     from pb_source_closed_run_export import seal_source_closed_run
 
-    plan = measure_layered_plan(pdf_bytes, page_no, door_head_mm=door_head_mm)
     if plan.status != "measured":
         return LayeredPlanPublication("abstained", plan.reason, measurement=plan)
+    page_no = plan.page_no
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        detail_rooms, zones, faces, unnamed_splashbacks = _detail_readings(doc, plan.ceiling_height_mm)
+        # The workspace needs only ceiling quantities here. Avoid running
+        # every elevation tile/detail reader or a second plan measurement.
+        detail_rooms, zones, faces, unnamed_splashbacks = (
+            ((), (), (), ()) if ceiling_only else _detail_readings(doc, plan.ceiling_height_mm))
         plan_words = doc[page_no - 1].get_text("words")
         finish_words = [(str(w[4]).upper(), (w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in plan_words
                         if str(w[4]).upper() in _PLAN_FINISH and _alone(w, plan_words)]
@@ -460,7 +472,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         missing.append({"item": item, "reason": why})
 
     # ---- openings
-    for o in plan.openings:
+    for o in plan.openings if not ceiling_only else ():
         entity = ident("opening", page_no, o.box)
         label = ident("opening_label", page_no, (*o.box, o.width_mm, o.height_mm or 0))
         kind = o.kind or "opening"
@@ -476,7 +488,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         issue("opening_height", entity, o.height_mm / 1000.0, "m", element=f"{name} height", semantic=f"{kind}_height:{entity}", **base)
         issue("opening_area", entity, round(o.width_mm * o.height_mm / 1e6, 4), "m2", element=f"{name} area",
               semantic=f"{kind}_area:{entity}", **base)
-    for text in plan.unmatched_labels:
+    for text in plan.unmatched_labels if not ceiling_only else ():
         note(f"opening {text}", "printed size not found at exactly one gap")
 
     # ---- regions: floor, flat ceiling, wall faces
@@ -535,11 +547,12 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         entity = ident("room", page_no, r.box)
         where = r.where
         base = dict(page=page_no, where=r.box, location=where, basis=FRAME_BASIS)
-        if not building_ceiling_totals:
+        if not building_ceiling_totals and not ceiling_only:
             issue("floor_area", entity, r.area_m2, "m2", element="Floor area (frame)", section="Floors",
                   semantic=f"floor_area:{entity}", **base)
         if plan.ceiling_height_mm is None:
-            note(f"{where}: ceiling, wall faces", "the set prints no single ceiling height")
+            note(f"{where}: ceiling" if ceiling_only else f"{where}: ceiling, wall faces",
+                 "the set prints no single ceiling height")
         else:
             if not building_ceiling_totals:
                 issue("ceiling_lining", entity, r.area_m2, "m2", element="Flat ceiling area (frame)", section="Ceilings",
@@ -557,6 +570,8 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
                       **{**base, "basis": FRAME_BASIS + ALLOWANCE_BASIS}, measured_area_m2=r.area_m2,
                       owner_allowance_mm=OWNER_CEILING_ALLOWANCE_MM, allowance_m2=round(extra, 3), perimeter_m=r.perimeter_m,
                       source_layered_ceiling_scope=proof, source_layered_ceiling_scope_id=proof_id, extra_evidence=(proof_id,))
+            if ceiling_only:
+                continue
             if r.wall_face_net_m2 is None:
                 note(f"{where}: net wall faces", "an opening in this room has no height")
             else:
@@ -596,7 +611,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
             finish(ident("floor_finish", page_no, named[0].box), float(d.area_m2), _PLAN_FINISH[named[0].floor_finish],
                    page=page_no, where=d.room_rect_pdf_pts, location=f"{named[0].where} (robe or cupboard included)",
                    figured=(ident("figured_room", page_no, d.room_rect_pdf_pts),), basis="printed room size, cupboards included")
-    for r in plan.rooms:
+    for r in plan.rooms if not ceiling_only else ():
         if r.box in covered:
             continue
         code = _PLAN_FINISH.get(r.floor_finish)
@@ -616,7 +631,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         floor_in_finish.add(r.box)
     # one row per measured surface (with the switch on): a room's floor area is issued on its own only when no floor
     # finish row already carries the same measurement of the same room
-    for r in plan.rooms if building_ceiling_totals else ():
+    for r in plan.rooms if building_ceiling_totals and not ceiling_only else ():
         # The detail and combined-room branches have already issued the
         # finished surface for their exact plan-room membership in covered.
         # The original frame remains in plan.rooms for geometry and wall/
@@ -652,7 +667,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
               source_layered_ceiling_scope=proof, source_layered_ceiling_scope_id=proof_id, extra_evidence=(proof_id,))
 
     placed = {f"p{page_no}:b{int(w[5])}:l{int(w[6])}:w{int(w[7])}": w for w in plan_words}
-    for row, word in spaces:
+    for row, word in spaces if not ceiling_only else ():
         own = [placed[i] for i in row.word_ids]
         where = (min(w[0] for w in own), min(w[1] for w in own), max(w[2] for w in own), max(w[3] for w in own))
         finish(ident("open_floor", page_no, where), float(row.amount_m2), _PLAN_FINISH[word], page=page_no, where=where,
@@ -677,7 +692,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
                     "allowance, as no walls enclose the space")
     outside = sorted(word for word, x, y in finish_words
                      if not any(q.box[0] <= x <= q.box[2] and q.box[1] <= y <= q.box[3] for q in plan.rooms))
-    if len(outside) > len(spaces):
+    if not ceiling_only and len(outside) > len(spaces):
         note(f"{len(outside)} floor finish words outside every enclosed room ({', '.join(sorted(set(outside))).lower()}), "
              f"{len(spaces)} of them measured",
              "open areas such as porches have no enclosing walls to measure to, and the plan's area table does not settle them")
@@ -716,6 +731,9 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
               semantic_finish="TILED", finish_system="Tiles",
               deductions_mm=[list(d) for d in z.deduction_mm])
 
+    if not quantities:
+        return LayeredPlanPublication("abstained", "no_measured_layered_quantities",
+                                      not_published=tuple(missing), measurement=plan)
     sealed = seal_source_closed_run(tuple(quantities), project_id=project_id, traces_by_quantity_id=traces)
     by_run: dict[str, list[QuantityEvidence]] = {}
     for quantity in quantities:
@@ -731,4 +749,60 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
                                   tuple(missing), plan, family_runs)
 
 
-__all__ = ["FRAME_BASIS", "LayeredPlanPublication", "pair_tiled_floors", "publish_layered_plan", "publish_whole_project"]
+def project_scoped_layered_ceiling_rows(source_path, *, source_sha256, source_scope,
+                                        selected_page_indices, project_id, workspace_id):
+    """Recover the same automatic building ceiling totals for workspace review.
+
+    Only the positively admitted floor-plan page is measured. The caller must
+    be the empty-ceiling fallback; this function cannot replace another source
+    authority. Every returned row is from the same existing sealed issuer.
+    """
+    from pathlib import Path
+    from pb_customer_output_verification import verify_sealed_customer_output
+    from pb_document_door_head import document_door_head_mm
+    from pb_layered_plan_measurement_shadow import measure_layered_plan
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, NOT_FLOOR_PLAN, SourceFloorPlanPageScope
+
+    if not isinstance(source_scope, SourceFloorPlanPageScope):
+        return ()
+    selected = tuple(selected_page_indices)
+    if selected != source_scope.selected_page_indices:
+        return ()
+    floors = tuple(d for d in source_scope.decisions if d.classification == FLOOR_PLAN)
+    if len(floors) != 1 or tuple(source_scope.floor_plan_page_indices) != (floors[0].page_index,):
+        return ()
+    floor = floors[0]
+    views = set(floor.view_types) | set(floor.viewport_types)
+    if (floor.page_index not in selected or views - {"floor_plan", "legend"}
+            or (floor.is_mixed_sheet and "legend" not in views)):
+        return ()
+    payload = Path(source_path).read_bytes()
+    if sha256(payload).hexdigest() != source_sha256:
+        return ()
+    plan = measure_layered_plan(payload, floor.page_index + 1, door_head_mm=document_door_head_mm(payload))
+    vertical_pages = {d.page_index + 1 for d in source_scope.decisions
+                      if d.classification == NOT_FLOOR_PLAN and d.page_index in selected
+                      and d.sheet_role in {"elevation", "section"}
+                      and not ((set(d.view_types) | set(d.viewport_types)) - {"elevation", "section", "legend"})}
+    if (plan.status != "measured" or plan.page_no != floor.page_index + 1 or plan.unmatched_labels
+            or not any(c["agrees"] for c in plan.printed_area_checks) or not plan.ceiling_height_witnesses
+            or not set(plan.ceiling_height_pages) <= vertical_pages):
+        return ()
+    result = _publish_measured_layered_plan(payload, plan, project_id=project_id, workspace_id=workspace_id,
+                                           building_ceiling_totals=True, ceiling_only=True)
+    if (result.status != "published" or result.sealed_run is None
+            or any(n.get("code") in (_RAKED_SCOPE_REASON, _CEILING_SCOPE_REASON) for n in result.not_published)):
+        return ()
+    checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)
+    if (set(result.sealed_run.source_sha256s) != {source_sha256}
+            or set(checked.verified_quantity_ids) != {q.quantity_id for q in result.quantities}
+            or checked.customer_row_count != len(result.quantities)
+            or any(q.family != "ceiling_lining" for q in result.quantities)
+            or any(row.get("quantity_status") != "To review" or row.get("quantity_family") != "ceiling_lining"
+                   or str(row.get("source_page")) != str(floor.page_index + 1) for row in result.customer_rows)):
+        raise RuntimeError("layered ceiling application review scope mismatch")
+    return tuple(result.customer_rows)
+
+
+__all__ = ["FRAME_BASIS", "LayeredPlanPublication", "pair_tiled_floors", "publish_layered_plan",
+           "publish_whole_project", "project_scoped_layered_ceiling_rows"]
