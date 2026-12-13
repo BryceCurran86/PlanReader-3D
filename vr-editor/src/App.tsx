@@ -47,6 +47,7 @@ import {commitLocalFootprint} from "./localFootprintEdit";
 import { footprintBounds, footprintDepth, footprintWidth, originalPlacement, previewFootprint, sameFootprint, projectWall, projectCeiling } from "./footprintResize";
 import type { FootprintBounds } from "./footprintResize";
 import { CataloguePricingPanel } from "./CataloguePricingPanel";
+import { HardwareDesignPanel } from "./HardwareDesignPanel";
 import { isRoughIn } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
 import { ItemCataloguePanel } from "./ItemCataloguePanel";
@@ -1379,6 +1380,7 @@ export function App() {
               onRemove={id => { setLastEdit("place"); changeCatalogue(current => ({ ...current, draft: removeItem(current.draft, id) })); }} />
           </div>
           <div className="section-block">
+            <HardwareDesignPanel key={scopeKey(manifest)} items={placedItems} walls={buildState.walls.filter(w=>w.scopeKey===scopeKey(manifest)&&w.levelId===buildLevel)} disabled={!!projection||resizeEnabled||mode!=="inspect"} onItem={onItemAction} onBuild={onBuildAction} />
             <CataloguePricingPanel scene={manifest} items={placedItems} authenticated={sourceCommandsEnabled} />
           </div>
         </section>}

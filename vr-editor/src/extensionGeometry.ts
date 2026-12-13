@@ -10,7 +10,7 @@ export function markOpeningPanel(group:THREE.Group,start:number,pivot:THREE.Vect
  const parts=group.children.slice(start);group.add(moving);group.updateMatrixWorld(true);for(const part of parts)moving.attach(part);return moving;
 }
 export function toggleOpeningPanel(object:THREE.Object3D){
- for(let p:THREE.Object3D|null=object;p;p=p.parent){const m=p.userData.openingMotion as OpeningMotion|undefined;if(!m)continue;const open=!m.open;const linked=(p.userData.linkedOpeningPanels as THREE.Group[]|undefined)??[p];for(const node of linked){const motion=node.userData.openingMotion as OpeningMotion;motion.open=open;node.position.fromArray(motion.closed);node.rotation.set(0,0,0);const v=open?motion.travel:0;if(motion.kind==="slide-x")node.position.x+=v;else if(motion.kind==="slide-y")node.position.y+=v;else if(motion.kind==="hinge-x")node.rotation.x=v;else node.rotation.y=v;node.updateMatrixWorld(true);}return true;}return false;
+ for(let p:THREE.Object3D|null=object;p;p=p.parent){if(p.userData.windowDriveTarget instanceof THREE.Group)return toggleOpeningPanel(p.userData.windowDriveTarget);const m=p.userData.openingMotion as OpeningMotion|undefined;if(!m)continue;const open=!m.open;const linked=(p.userData.linkedOpeningPanels as THREE.Group[]|undefined)??[p];for(const node of linked){const motion=node.userData.openingMotion as OpeningMotion;motion.open=open;node.position.fromArray(motion.closed);node.rotation.set(0,0,0);const v=open?motion.travel:0;if(motion.kind==="slide-x")node.position.x+=v;else if(motion.kind==="slide-y")node.position.y+=v;else if(motion.kind==="hinge-x")node.rotation.x=v;else node.rotation.y=v;const crank=node.userData.windowCrank as THREE.Group|undefined;if(crank){crank.rotation.z=open?Math.PI*.75:0;crank.updateMatrixWorld(true);}node.updateMatrixWorld(true);}return true;}return false;
 }
 export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number,glassFinish:ArchitecturalGlazing="clear") {
   const group = new THREE.Group();
@@ -68,7 +68,19 @@ export function createOpeningStyle(spec: OpeningStyle, width: number, height: nu
     else if(spec.style==="barn"||spec.style==="cavity")markOpeningPanel(group,first,new THREE.Vector3(x,0,track),"slide-x",panelWidth+.01);
     else if(spec.style==="casement")markOpeningPanel(group,first,new THREE.Vector3(x+(index===0?-1:1)*panelWidth/2,0,track),"hinge-y",(index===0?-1:1)*Math.PI*.48);
     else if(spec.style==="bifold")movers.push(markOpeningPanel(group,first,new THREE.Vector3(x-panelWidth/2,0,track),"hinge-y",(index%2===0?-1:1)*Math.PI*.48));
-    else if(spec.style==="awning")markOpeningPanel(group,first,new THREE.Vector3(x,height-bar,track),"hinge-x",Math.PI/5);
+    else if(spec.style==="awning"){
+      const sash=markOpeningPanel(group,first,new THREE.Vector3(x,height-bar,track),"hinge-x",Math.PI/5);
+      const hw=new THREE.MeshStandardMaterial({color:0x9fa7aa,metalness:.75,roughness:.34});
+      const scale=Math.min(1,width/.45,height/.35);
+      const y=bar/2,z=.052;
+      const housing=box(.095*scale,.028*scale,.035*scale,x,y,z,hw);
+      housing.name="Awning winder housing";housing.userData.windowDriveTarget=sash;
+      const crank=new THREE.Group();crank.name="Operable window winder";crank.position.set(x,y,z+.025*scale);
+      crank.userData.windowDriveTarget=sash;
+      const arm=new THREE.Mesh(new THREE.BoxGeometry(.055*scale,.012*scale,.012*scale),hw);arm.position.x=.023*scale;crank.add(arm);
+      const knob=new THREE.Mesh(new THREE.CylinderGeometry(.012*scale,.012*scale,.024*scale,12),hw);knob.rotation.x=Math.PI/2;knob.position.set(.05*scale,0,.013*scale);crank.add(knob);
+      group.add(crank);sash.userData.windowCrank=crank;
+    }
   }
   if(spec.style==="stacker"||spec.style==="wide-stacker")for(const mover of movers)mover.userData.linkedOpeningPanels=movers;
   if(spec.style==="bifold"&&movers.length===4){
