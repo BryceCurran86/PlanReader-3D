@@ -45,6 +45,7 @@ class ChainRoomWallFace:
     height_mm: Optional[float] = None
     gross_area_m2: Optional[float] = None
     door_marks: tuple[str, ...] = ()
+    door_record_ids: tuple[str, ...] = ()
     deduction_m2: Optional[float] = None
     net_area_m2: Optional[float] = None
     unresolved_closure_ids: tuple[str, ...] = ()
@@ -135,6 +136,7 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
             open_ids += tuple(f"tag:{mark}" for mark in stray)
             perimeter = 2.0 * (float(room.width_mm) + float(room.depth_mm))
             fields.update(perimeter_mm=perimeter, door_marks=tuple(sorted(d.mark for d in mine)),
+                          door_record_ids=tuple(sorted(d.record_id for d in mine)),
                           unresolved_closure_ids=open_ids)
             if not ring.bounding_closure_ids:
                 reason = REASON_NO_DOORWAY
