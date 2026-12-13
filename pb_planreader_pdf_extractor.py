@@ -1308,6 +1308,56 @@ class GenericPlanReaderExtractor:
                     pass
             return bool(cached)
 
+        _production_floor_plan_scope_by_pages: Dict[
+            tuple[int, ...], Any
+        ] = {}
+
+        def _production_floor_plan_scope(page_indices):
+            selected = tuple(
+                sorted(
+                    {
+                        int(i)
+                        for i in page_indices
+                        if isinstance(i, int) and 0 <= int(i) < len(doc)
+                    }
+                )
+            )
+            if selected not in _production_floor_plan_scope_by_pages:
+                try:
+                    from pb_source_floor_plan_page_scope import (
+                        classify_source_floor_plan_pages,
+                    )
+
+                    _production_floor_plan_scope_by_pages[selected] = (
+                        classify_source_floor_plan_pages(
+                            doc,
+                            selected,
+                            allow_corroborated_ocr_titles=True,
+                        )
+                    )
+                except Exception:
+                    _production_floor_plan_scope_by_pages[selected] = None
+            return selected, _production_floor_plan_scope_by_pages[selected]
+
+        def _physical_topology_pages(page_indices) -> tuple[int, ...]:
+            """Admit topology pages via the proven production floor-plan scope.
+
+            Matches closed-project handoff and customer net-wall bridge:
+            corroborated OCR titles restrict outlined-vector drawing sets in
+            Analyse/live extraction. Unrestricted scope keeps the positive
+            Floor Plan gate. Never invents geometry or grants FIRM authority.
+            """
+            selected, scope = _production_floor_plan_scope(page_indices)
+            topology = (
+                scope.topology_page_indices() if scope is not None else None
+            )
+            if topology is not None:
+                allowed = set(selected)
+                return tuple(i for i in topology if i in allowed)
+            return tuple(
+                i for i in selected if _is_physical_floor_plan_page(i)
+            )
+
         # The physical claim below owns the one canonical source-native trace
         # for every admitted floor-plan page. Do not invoke the supplementary
         # footprint/inside-face diagnostics here and then retrace during the
@@ -1329,10 +1379,7 @@ class GenericPlanReaderExtractor:
             "measurement_authorized": False,
             "commercial_publishable": False,
         }
-        first_plan_pages = tuple(
-            sorted({i for i in target_pages if 0 <= i < len(doc)
-                    and _is_physical_floor_plan_page(i)})
-        )
+        first_plan_pages = _physical_topology_pages(target_pages)
         if first_plan_pages:
             # Native words and drawings share the unrotated page frame.
             native_plan_bounds: dict[int, tuple[float, float, float, float]] = {}
@@ -3845,14 +3892,7 @@ class GenericPlanReaderExtractor:
             )
 
             _level_source_sha = _source_sha256()
-            _level_pages = [
-                page_index
-                for page_index in target_pages
-                if (
-                    0 <= page_index < len(doc)
-                    and _is_physical_floor_plan_page(page_index)
-                )
-            ]
+            _level_pages = list(_physical_topology_pages(target_pages))
             _live_level_records = collect_source_owned_floor_plan_levels(
                 doc,
                 page_indices=_level_pages,
@@ -3905,14 +3945,7 @@ class GenericPlanReaderExtractor:
                 collect_live_physical_net_wall_claim,
             )
 
-            physical_net_pages = [
-                page_index
-                for page_index in target_pages
-                if (
-                    0 <= page_index < len(doc)
-                    and _is_physical_floor_plan_page(page_index)
-                )
-            ]
+            physical_net_pages = list(_physical_topology_pages(target_pages))
 
             # Opening frame-area authority may need a same-document marked
             # WINDOW/DOOR ELEVATIONS sheet even when that sheet is not one of
@@ -4065,13 +4098,27 @@ class GenericPlanReaderExtractor:
                 }
                 self.extraction_status["physical_net_wall_live"] = "abstained"
             elif physical_net_pages:
+                # Prefer source-scoped support pages when OCR/title scope
+                # restricts (handoff/customer-bridge parity). Unrestricted
+                # keeps the caller's extraction universe as decode-only support.
+                room_area_support_pages: tuple[int, ...] = tuple(target_pages)
+                _selected_pages, _support_scope = _production_floor_plan_scope(
+                    target_pages
+                )
+                if _support_scope is not None and _support_scope.restricts:
+                    room_area_support_pages = tuple(
+                        getattr(
+                            _support_scope,
+                            "room_area_support_page_indices",
+                            (),
+                        )
+                        or ()
+                    )
                 physical_claim_kwargs: dict[str, object] = {
                     "pages": physical_claim_pages,
                     "recover_supported_opening_areas": True,
-                    # Decode the caller's existing extraction universe for
-                    # cross-view room-area evidence, but do not add these pages
-                    # to wall topology or opening evidence authority.
-                    "room_area_support_pages": tuple(target_pages),
+                    # Decode-only room-area support; never wall topology.
+                    "room_area_support_pages": room_area_support_pages,
                     # Always restrict wall topology to positively classified
                     # floor-plan pages. Elevation/support sheets stay evidence
                     # only even when the support set is empty.
