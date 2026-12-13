@@ -134,6 +134,39 @@ _REGISTRY: tuple[RegisteredSourceFamilySlot, ...] = (
 )
 
 
+# Exact-source retention only. These existing issuers independently re-prove
+# their original source and return sealed Office rows. No grouped room, PWD
+# or other unverified issuer is registered; the generic empty-family fallback
+# remains unchanged and does not override a live family.
+_MARYBOROUGH_ORIGINAL_SHA256 = "b1be53531412005f42937c89d0cfce66fbbe608315016bbb56731029ffc9e007"
+_REGISTRY += (
+    RegisteredSourceFamilySlot(
+        source_sha256=_MARYBOROUGH_ORIGINAL_SHA256, slot="floor_finish_area",
+        issuers=(SourceFamilyIssuerRef(
+            module="pb_maryborough_customer_authority",
+            function="issue_all_original_maryborough_customer_quantities",
+            quantity_family="floor_finish_area", expected_count=1,
+            document_id_attr="MARYBOROUGH_DOCUMENT_ID",
+            source_sha256_attr="MARYBOROUGH_SOURCE_SHA256",
+            revision_id_attr="MARYBOROUGH_CANONICAL_REVISION_ID",
+        ),),
+        handoff_reason_code="registered_original_floor_finish_retention",
+    ),
+    RegisteredSourceFamilySlot(
+        source_sha256=_MARYBOROUGH_ORIGINAL_SHA256, slot="ceiling_area",
+        issuers=(SourceFamilyIssuerRef(
+            module="pb_maryborough_ceiling_customer",
+            function="issue_original_maryborough_ceiling_customer_quantities",
+            quantity_family="ceiling_lining", expected_count=1,
+            document_id_attr="MARYBOROUGH_DOCUMENT_ID",
+            source_sha256_attr="MARYBOROUGH_SOURCE_SHA256",
+            revision_id_attr="MARYBOROUGH_CANONICAL_REVISION_ID",
+        ),),
+        handoff_reason_code="registered_original_ceiling_retention",
+    ),
+)
+
+
 @dataclass(frozen=True)
 class RegisteredSourceCustomerReview:
     """One combined customer review over registered issuers of ONE immutable original source.

@@ -100,12 +100,12 @@ def reconstruct_short_wall_stubs(
     for i, a in enumerate(walls):
         for b in walls[i + 1 :]:
             pairs = (
-                (a.end_pdf_pts, b.start_pdf_pts, a, b),
-                (a.end_pdf_pts, b.end_pdf_pts, a, b),
-                (a.start_pdf_pts, b.start_pdf_pts, a, b),
-                (a.start_pdf_pts, b.end_pdf_pts, a, b),
+                ("end", a.end_pdf_pts, "start", b.start_pdf_pts, a, b),
+                ("end", a.end_pdf_pts, "end", b.end_pdf_pts, a, b),
+                ("start", a.start_pdf_pts, "start", b.start_pdf_pts, a, b),
+                ("start", a.start_pdf_pts, "end", b.end_pdf_pts, a, b),
             )
-            for tip_a, tip_b, left, right in pairs:
+            for left_tip, tip_a, right_tip, tip_b, left, right in pairs:
                 gap = math.hypot(tip_a[0] - tip_b[0], tip_a[1] - tip_b[1])
                 if gap <= 0.05 or gap > max_gap_pt:
                     continue
@@ -120,27 +120,33 @@ def reconstruct_short_wall_stubs(
                 if ua is None or ub is None:
                     continue
                 # Collinear continuation or unique perpendicular stub join.
-                collinear = abs(ua[0] * ub[1] - ua[1] * ub[0]) <= 0.08 and (
-                    ua[0] * ub[0] + ua[1] * ub[1]
-                ) > 0.9
-                perpendicular = abs(ua[0] * ub[0] + ua[1] * ub[1]) <= 0.12
+                dot = ua[0] * ub[0] + ua[1] * ub[1]
+                collinear = abs(ua[0] * ub[1] - ua[1] * ub[0]) <= 0.08 and abs(dot) > 0.9
+                perpendicular = abs(dot) <= 0.12
                 if not (collinear or perpendicular):
                     continue
                 proposals.append(
                     {
                         "left_id": left.primitive_id,
                         "right_id": right.primitive_id,
+                        "left_tip": left_tip,
+                        "right_tip": right_tip,
                         "gap_pt": round(gap, 4),
                         "join": "collinear" if collinear else "perpendicular",
                         "physical_wall_authenticated": False,
                     }
                 )
-    # Ambiguous multi-join on the same tip abstains that tip.
-    tip_use: dict[tuple[int, int], int] = {}
+    # Ambiguous multi-join on the same physical endpoint abstains every
+    # proposal using that endpoint. Counting the wall pair here would make
+    # every pair unique and silently admit a fork from one source tip.
+    tip_use: dict[tuple[int, str], int] = {}
     for p in proposals:
-        key = (int(p["left_id"]), int(p["right_id"]))
-        tip_use[key] = tip_use.get(key, 0) + 1
-    accepted = [p for p in proposals if tip_use[(int(p["left_id"]), int(p["right_id"]))] == 1]
+        for key in ((int(p["left_id"]), str(p["left_tip"])),
+                    (int(p["right_id"]), str(p["right_tip"]))):
+            tip_use[key] = tip_use.get(key, 0) + 1
+    accepted = [p for p in proposals
+                if tip_use[(int(p["left_id"]), str(p["left_tip"]))] == 1
+                and tip_use[(int(p["right_id"]), str(p["right_tip"]))] == 1]
     return {
         "status": "CANDIDATE" if accepted else "ABSTAINED",
         "reason": (

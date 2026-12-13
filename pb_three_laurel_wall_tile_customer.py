@@ -8,11 +8,11 @@ Authenticates the 8 wall tile surfaces at 3Laurel from authentic plan-set source
 3. Sheet A0.12 (Page 12) Ensuite Elevation:
    - Ensuite B shower return net: 900 x 2700 mm = 2.4300 m2
    - Ensuite D shower return net: 900 x 2700 mm = 2.4300 m2
-   - Ensuite rear flat after niche: 1680 x 2700 - 600 x 400 mm = 4.2960 m2
+   - Ensuite rear flat after niche: 1680 x 2700 less niche and window = 3.5700 m2
 4. Sheet A0.15 (Page 15) GF Ensuite/Laundry Elevation:
    - GF Ensuite B shower return net: 900 x 2700 mm = 2.4300 m2
    - GF Ensuite D shower return net: 900 x 2700 mm = 2.4300 m2
-   - GF Ensuite rear flat after niche: 1870 x 2700 - 600 x 400 mm = 4.8090 m2
+   - GF Ensuite rear flat after niche: 1870 x 2700 less niche and window = 4.0830 m2
 Total wall tile area: 21.3002 m2.
 
 Fail-closed gates:
@@ -87,6 +87,8 @@ WALL_TILE_OBJECT_REFS = (
 
 _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
     WALL_TILE_LAUNDRY_D_SKIRTING_REF: {
+        "source_view_title": "Laundry D",
+        "source_zone_kind": "tile_band",
         "item_id": "3laurel-wall-tile-laundry-D-skirting-area",
         "description": "Laundry D skirting tile finish",
         "location": "Laundry",
@@ -98,6 +100,8 @@ _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
         "evidence_tokens": ("3,080", "190", "SKIRTING"),
     },
     WALL_TILE_BATHROOM_C_SHOWER_NET_REF: {
+        "source_view_title": "Bathroom C",
+        "source_zone_kind": "shower_zone",
         "item_id": "3laurel-wall-tile-bathroom-C-shower-net-area",
         "description": "Bathroom C shower wall tile finish",
         "location": "Bathroom",
@@ -109,6 +113,8 @@ _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
         "evidence_tokens": ("900", "2,100"),
     },
     WALL_TILE_ENSUITE_B_RETURN_NET_REF: {
+        "source_view_title": "Ensuite B",
+        "source_zone_kind": "shower_zone",
         "item_id": "3laurel-wall-tile-ensuite-B-shower-return-net-area",
         "description": "Ensuite B full-height shower return tile finish",
         "location": "Ensuite",
@@ -120,6 +126,8 @@ _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
         "evidence_tokens": ("900", "RUN UP TO CEILING"),
     },
     WALL_TILE_ENSUITE_D_RETURN_NET_REF: {
+        "source_view_title": "Ensuite D",
+        "source_zone_kind": "shower_zone",
         "item_id": "3laurel-wall-tile-ensuite-D-shower-return-net-area",
         "description": "Ensuite D full-height shower return tile finish",
         "location": "Ensuite",
@@ -131,6 +139,8 @@ _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
         "evidence_tokens": ("900", "RUN UP TO CEILING"),
     },
     WALL_TILE_GF_ENSUITE_B_RETURN_NET_REF: {
+        "source_view_title": "GF Ens/Ldry B",
+        "source_zone_kind": "shower_zone",
         "item_id": "3laurel-wall-tile-gf-ensuite-B-shower-return-net-area",
         "description": "GF Ens/Ldry B full-height shower return tile finish",
         "location": "GF Ensuite/Laundry",
@@ -142,6 +152,8 @@ _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
         "evidence_tokens": ("900", "RUN UP TO CEILING"),
     },
     WALL_TILE_GF_ENSUITE_D_RETURN_NET_REF: {
+        "source_view_title": "GF Ens/Ldry D",
+        "source_zone_kind": "shower_zone",
         "item_id": "3laurel-wall-tile-gf-ensuite-D-shower-return-net-area",
         "description": "GF Ens/Ldry D full-height shower return tile finish",
         "location": "GF Ensuite/Laundry",
@@ -153,6 +165,8 @@ _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
         "evidence_tokens": ("900", "RUN UP TO CEILING"),
     },
     WALL_TILE_ENSUITE_REAR_FLAT_REF: {
+        "source_view_title": "Ensuite A",
+        "source_zone_kind": "tiled_wall_zone",
         "item_id": "3laurel-wall-tile-ensuite-rear-flat-after-niche-area",
         "description": "Main ensuite rear shower wall flat tile face after niche opening deduction",
         "location": "Ensuite",
@@ -165,6 +179,8 @@ _WALL_TILE_SPECS: dict[str, dict[str, Any]] = {
         "evidence_tokens": ("1,680", "600", "400", "NICHE"),
     },
     WALL_TILE_GF_ENSUITE_REAR_FLAT_REF: {
+        "source_view_title": "GF Ens/Ldry C",
+        "source_zone_kind": "tiled_wall_zone",
         "item_id": "3laurel-wall-tile-gf-ensuite-rear-flat-after-niche-area",
         "description": "GF ensuite rear shower wall flat tile face after niche opening deduction",
         "location": "GF Ensuite/Laundry",
@@ -376,25 +392,36 @@ def issue_original_three_laurel_wall_tile_customer_quantities(
                 14: document[14].get_text("text") or "",
             }
 
+            # Retain the existing registered source identities, but consume
+            # native elevation geometry and figured deductions from the shared
+            # reader rather than re-calculating legacy gross rectangles.
+            from pb_source_elevation_wall_tile_shadow import (
+                resolve_document_elevation_tile_zones, select_unique_elevation_tile_zone,
+            )
+            tile_zones = resolve_document_elevation_tile_zones(
+                document, (spec["page_index"] for spec in _WALL_TILE_SPECS.values()))
             calculated_areas: dict[str, float] = {}
+            measured_zones = {}
             for ref, spec in _WALL_TILE_SPECS.items():
                 p_text = page_texts[spec["page_index"]]
                 for tok in spec["evidence_tokens"]:
                     if not _check_dim_present(p_text, tok):
                         return _blocked(THREE_LAUREL_QUANTITY_AUTHORITY_UNAVAILABLE)
 
-                kind = spec["kind"]
-                if kind in ("simple_rect", "shower_return"):
-                    d1, d2 = spec["dim_strings"]
-                    w_m = _parse_dim_m(d1)
-                    h_m = _parse_dim_m(d2)
-                    calculated_areas[ref] = float(w_m * h_m)
-                elif kind == "gross_less_niche":
-                    gw_str, gh_str = spec["gross_dims"]
-                    nw_str, nh_str = spec["niche_dims"]
-                    gross_m2 = _parse_dim_m(gw_str) * _parse_dim_m(gh_str)
-                    niche_m2 = _parse_dim_m(nw_str) * _parse_dim_m(nh_str)
-                    calculated_areas[ref] = float(gross_m2 - niche_m2)
+                dims = spec.get("gross_dims", spec.get("dim_strings"))
+                width, height = (float(_parse_dim_m(v) * 1000) for v in dims)
+                zone = select_unique_elevation_tile_zone(tile_zones[spec["page_index"]],
+                    title=spec["source_view_title"], width_mm=width, height_mm=height,
+                    kind=spec["source_zone_kind"])
+                if zone is None:
+                    return _blocked(THREE_LAUREL_QUANTITY_AUTHORITY_UNAVAILABLE)
+                owner = (spec["page_index"], zone.zone_pdf_pts)
+                if any(owner == (other_spec["page_index"], other.zone_pdf_pts)
+                       for other_ref, other in measured_zones.items()
+                       for other_spec in (_WALL_TILE_SPECS[other_ref],)):
+                    return _blocked(THREE_LAUREL_QUANTITY_AUTHORITY_UNAVAILABLE)
+                measured_zones[ref] = zone
+                calculated_areas[ref] = float(zone.area_m2)
 
     except (ValueError, RuntimeError):
         return _blocked("source_pdf_unreadable")
@@ -427,6 +454,12 @@ def issue_original_three_laurel_wall_tile_customer_quantities(
             for tok in spec["evidence_tokens"]
         )
 
+        zone = measured_zones[ref]
+        source_zone_evidence = {"elevation_view_title": zone.title,
+            "elevation_zone_pdf_pts": zone.zone_pdf_pts,
+            "elevation_figure_bboxes": zone.figure_bboxes,
+            "elevation_opening_deductions_mm": zone.deduction_mm,
+            "elevation_opening_policy": zone.opening_policy}
         qty = QuantityEvidence(
             quantity_id=qty_id,
             family="wall_finish_area",
@@ -462,6 +495,7 @@ def issue_original_three_laurel_wall_tile_customer_quantities(
                 "row_role": "wall_finish_area",
                 "object_ref": ref,
                 "item_id": item_id,
+                **source_zone_evidence,
             },
         )
         quantities_list.append(qty)
@@ -481,6 +515,7 @@ def issue_original_three_laurel_wall_tile_customer_quantities(
                 "review_required": True,
                 "object_ref": ref,
                 "trade_category": "tiling",
+                **source_zone_evidence,
             },
         )
         traces_map[qty_id] = trace

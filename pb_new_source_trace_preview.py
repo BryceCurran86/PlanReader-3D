@@ -584,6 +584,7 @@ def source_native_trace_preview(
         raster_inside_face = ()
         raster_boundary_evidence = {}
         raster_inside_face_reason = "not_raster_source_page"
+        fixture_restore_evidence = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -609,6 +610,13 @@ def source_native_trace_preview(
         # Hairline frames hugging a text label (tags, callouts) are drafting
         # on whatever layer they were drawn: never exterior-wall boundary.
         frame_words = page.get_text("words")
+        from pb_source_named_post_path_scope import mark_source_named_post_paths
+        strict_wall_drawings, _ = mark_source_named_post_paths(
+            drawings, strict_wall_drawings, frame_words,
+        )
+        wall_drawings, source_named_post_paths_typed = mark_source_named_post_paths(
+            drawings, wall_drawings, frame_words,
+        )
         strict_wall_drawings, _ = blank_text_frame_strokes(
             vector_scope.drawings, strict_wall_drawings, frame_words,
         )
@@ -649,6 +657,31 @@ def source_native_trace_preview(
         strict_wall_drawings = without_wall_mounted_diagonal_boxes(
             strict_wall_drawings
         )
+        # FX01/FX02: retain blanked fixture identities for later reattach.
+        # Additive summary only — never wall topology, host, or commercial.
+        fixture_restore_evidence = None
+        try:
+            from pb_cursor_fixture_restore_evidence_shadow import (
+                cursor_fixture_restore_evidence_packet,
+            )
+
+            fixture_restore_evidence = cursor_fixture_restore_evidence_packet(
+                drawings,
+                words=frame_words,
+                legend_lines=legend_lines,
+                page_index=page_index,
+                source_sha256=sha,
+            )
+        except Exception:
+            fixture_restore_evidence = {
+                "lane": "cursor_fixture_restore_evidence",
+                "status": "ABSTAINED",
+                "reason": "fixture_restore_evidence_unavailable",
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "introduces_fixture_into_wall_topology": False,
+            }
         if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
             # Actual path-index difference, not an invented fixture animation.
             removed = tuple(row for row, kept in zip(drawings, wall_drawings)
@@ -885,40 +918,40 @@ def source_native_trace_preview(
                 )
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
-        dimension_floor_plan = False
+        dimension_page_role = None
         if dimension_reference_stage is True:
-            # Positive source classification, not the topology fallback (which
-            # deliberately retains unknown pages). Mixed sheets need a scoped
-            # dimension reader before their companion views can be excluded.
-            from pb_source_floor_plan_page_scope import FLOOR_PLAN, classify_source_floor_plan_pages
+            from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
+            from pb_dimension_referenced_room_stage import SCOPE_STRUCTURAL, dimension_page_scope
             try:
                 scope = classify_source_floor_plan_pages(
                     document, (page_index,), allow_corroborated_ocr_titles=True,
                 )
-                dimension_floor_plan = any(
-                    d.page_index == page_index and d.classification == FLOOR_PLAN
-                    and not d.is_mixed_sheet for d in scope.decisions
-                )
+                dimension_page_role = next((d for d in scope.decisions
+                                            if d.page_index == page_index), None)
             except Exception:
-                dimension_floor_plan = False
-        if dimension_floor_plan:
-            # Additive floor-plan-only stage: reads the page's figured dimensions and checks the rings and strips
-            # above against them. Nothing it returns is read back by the tracer, the preview or the summary's
-            # other keys, so the rings, closures, strips and PNG cannot depend on it.
-            from pb_dimension_referenced_room_stage import draw_stage, stage_for_page
+                dimension_page_role = None
+        if dimension_page_role is not None and dimension_page_scope(dimension_page_role) == SCOPE_STRUCTURAL:
+            # The stage isolates horizontal viewports and registers companion evidence.
+            # Diagnostic evidence never changes the canonical trace or quantity authority.
+            from pb_dimension_referenced_room_stage import ANIMATION_FRAMES, draw_stage_frame, stage_for_page
             try:
                 staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
                                         rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
-                                        words=page.get_text("words"), source_sha256=sha)
+                                        words=page.get_text("words"), source_sha256=sha, page_role=dimension_page_role,
+                                        companion_plans="auto",
+                                        raster_segments=(raster_trace.candidate_axis_segments_pdf_pts
+                                            if source_modality.route == "tiled_raster_underlay"
+                                            and raster_trace.status == "CANDIDATE" else ()))
                 dimension_reference_block = staged.to_dict()
                 if progress_callback is not None:
-                    stage_doc = fitz.open()
-                    try:
-                        stage_canvas = _new_native_frame_canvas(stage_doc, document, page_index, frame)
-                        draw_stage(stage_canvas, staged)
-                        _report("dimension_reference_lines", .57, snapshot=stage_canvas)
-                    finally:
-                        stage_doc.close()
+                    for stage_name, fraction in ANIMATION_FRAMES:
+                        stage_doc = fitz.open()
+                        try:
+                            stage_canvas = _new_native_frame_canvas(stage_doc, document, page_index, frame)
+                            draw_stage_frame(stage_canvas, staged, stage_name)
+                            _report(stage_name, fraction, snapshot=stage_canvas)
+                        finally:
+                            stage_doc.close()
             except Exception as exc:   # the stage is diagnostic; a failure must not change the trace
                 dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
                                              "diagnostic_only": True, "takeoff_eligible": False}
@@ -1355,6 +1388,7 @@ def source_native_trace_preview(
             "source_neutral_dark_stroke_paths_added": neutral_dark_added,
             "source_annotation_layer_paths_blanked": annotation_layer_paths_blanked,
             "source_text_frame_paths_blanked": text_frame_paths_blanked,
+            "source_named_post_paths_typed": source_named_post_paths_typed,
             "source_stroke_pair_strict_count": (
                 len(_collect_stroke_pair_strips(strict_wall_drawings))
                 if neutral_dark_added else None
@@ -1403,6 +1437,10 @@ def source_native_trace_preview(
             "exterior_physical_wall_authenticated": False,
             "quantity_authorized": False,
             "commercial_publishable": False,
+            # Cursor FX01/FX02: before chord/review additives so those keys stay last.
+            **({
+                "cursor_fixture_restore_evidence": fixture_restore_evidence,
+            } if fixture_restore_evidence is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",

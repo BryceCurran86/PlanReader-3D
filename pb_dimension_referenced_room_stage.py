@@ -152,6 +152,7 @@ class AcceptedFigure:
     dimension_line_id: Optional[str]
     small: bool
     recovered: bool = False   # CL03: read off a rail gap between two ticks, not bound by the extractor
+    source_page_index: Optional[int] = None   # set only on a companion sheet's figure registered onto this page
 
 
 @dataclass(frozen=True)
@@ -164,12 +165,14 @@ class ReferenceLine:
     status: str = STATUS_PROJECTED
     bound_strip_keys: tuple = ()
     outer_bound: bool = False
+    companion_page_indices: tuple = ()   # companion sheets whose registered figures also place this line
 
     def to_dict(self) -> dict:
         return {"line_id": self.line_id, "point": _pt(self.point), "direction": [_r(self.direction[0], 6),
                 _r(self.direction[1], 6)], "role": self.role, "observation_ids": list(self.observation_ids),
                 "status": self.status, "bound_strip_keys": [str(k) for k in self.bound_strip_keys],
-                "outer_bound": self.outer_bound, "physical_wall_authenticated": False}
+                "outer_bound": self.outer_bound, "companion_page_indices": list(self.companion_page_indices),
+                "physical_wall_authenticated": False}
 
 
 @dataclass
@@ -189,6 +192,7 @@ class DimensionReferenceStageResult:
     page_role: dict = field(default_factory=dict)
     doorway_links: list = field(default_factory=list)
     open_plan_rooms: list = field(default_factory=list)
+    companion_registrations: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -200,6 +204,7 @@ class DimensionReferenceStageResult:
             "named_dimensions": self.named_dimensions, "exterior_role_witness": self.exterior_role_witness,
             "shared_walls": self.shared_walls, "boundary_gaps": self.boundary_gaps, "page_role": self.page_role,
             "doorway_links": self.doorway_links, "open_plan_rooms": self.open_plan_rooms,
+            "companion_registrations": self.companion_registrations,
             "diagnostic_only": True, "takeoff_eligible": False, "commercial_projection_allowed": False,
             "physical_room_identity_issued": False, "tracer_geometry_changed": False,
         }
@@ -370,10 +375,12 @@ def recover_rail_points(figures: Sequence[AcceptedFigure], observations: Sequenc
     return unlabelled, recovered
 
 
-def reference_lines_from_figures(figures: Sequence[AcceptedFigure], unlabelled_points: Sequence[tuple] = ()
-                                 ) -> list[ReferenceLine]:
+def reference_lines_from_figures(figures: Sequence[AcceptedFigure], unlabelled_points: Sequence[tuple] = (),
+                                 companion_pages: Optional[Mapping[str, int]] = None) -> list[ReferenceLine]:
     """Labelled endpoints, then unlabelled ticks, merged where they coincide."""
     raw: list[tuple] = []   # (point, direction, role, observation_id)
+    companion_page = dict(companion_pages or {})
+    companion_page.update({f.observation_id: f.source_page_index for f in figures if f.source_page_index is not None})
     for f in figures:
         a, b = f.endpoints
         u = _unit(_sub(b, a))
@@ -399,8 +406,9 @@ def reference_lines_from_figures(figures: Sequence[AcceptedFigure], unlabelled_p
         key = (round(line["direction"][0], 4), round(line["direction"][1], 4), _r(line["point"][0], 2),
                _r(line["point"][1], 2))
         lid = "ref_" + hashlib.sha256(repr(key).encode()).hexdigest()[:12]
+        pages = tuple(sorted({companion_page[o] for o in line["observation_ids"] if o in companion_page}))
         out.append(ReferenceLine(lid, line["point"], line["direction"], line["role"],
-                                 tuple(sorted(line["observation_ids"]))))
+                                 tuple(sorted(line["observation_ids"])), companion_page_indices=pages))
     return out
 
 
@@ -443,7 +451,7 @@ def bind_reference_lines(lines: Sequence[ReferenceLine], strips: Mapping[Any, Se
         outer = any(_line_on_face(line.point, line.direction, f) for f in outer_faces)
         status = STATUS_FACE_BOUND if keys or outer else STATUS_PROJECTED
         out.append(ReferenceLine(line.line_id, line.point, line.direction, line.role, line.observation_ids,
-                                 status, keys, outer))
+                                 status, keys, outer, line.companion_page_indices))
     return out
 
 
@@ -521,6 +529,37 @@ def exterior_role_witness(lines: Sequence[ReferenceLine], figures: Sequence[Acce
 
 
 # ---------------------------------------------------------------- CL07 wall thickness ------------------------------------
+def _face_span(face, axis) -> tuple:
+    t0, t1 = _dot(face[1], axis), _dot(face[2], axis)
+    return min(t0, t1), max(t0, t1)
+
+
+def _opposite_face_pairs(on_a: Sequence[tuple], on_b: Sequence[tuple], face_dir, drawn_pt: float) -> list[tuple]:
+    """Two distinct faces, one under each end of a small figure, the figure's length apart and side by side.
+
+    Both faces must belong to one traced strip, or each be a raster line candidate (an image-backed page draws a wall
+    as two separate lines). One face under both ends (a hairline, or a line midway between them) is not a thickness.
+    """
+    across = (-face_dir[1], face_dir[0])
+    tolerance = max(0.5, 0.25 * drawn_pt)
+    pairs = []
+    for fa in on_a:
+        for fb in on_b:
+            if fa is fb or (fa[1], fa[2]) == (fb[1], fb[2]):
+                continue
+            ka, kb = str(fa[0]), str(fb[0])
+            if ka != kb and not (ka.startswith(RASTER_STRIP_PREFIX) and kb.startswith(RASTER_STRIP_PREFIX)):
+                continue
+            separation = abs(_dot(_sub(fb[1], fa[1]), across))
+            if abs(separation - drawn_pt) > tolerance:
+                continue
+            (a0, a1), (b0, b1) = _face_span(fa, face_dir), _face_span(fb, face_dir)
+            if min(a1, b1) - max(a0, b0) <= 0:
+                continue
+            pairs.append((ka, kb))
+    return pairs
+
+
 def wall_thickness_evidence(figures: Sequence[AcceptedFigure], lines: Sequence[ReferenceLine],
                             strips: Mapping[Any, Sequence], mm_per_pt: float) -> list[dict]:
     """Small figures whose two reference lines meet two opposite faces of the same strip."""
@@ -535,9 +574,9 @@ def wall_thickness_evidence(figures: Sequence[AcceptedFigure], lines: Sequence[R
         a, b = f.endpoints
         u = _unit(_sub(b, a))
         n = _canonical_direction((-u[1], u[0]))
-        on_a = {str(face[0]) for face in faces if _line_on_face(a, n, face)}
-        on_b = {str(face[0]) for face in faces if _line_on_face(b, n, face)}
-        shared = sorted(on_a & on_b)
+        on_a = [face for face in faces if _line_on_face(a, n, face)]
+        on_b = [face for face in faces if _line_on_face(b, n, face)]
+        shared = sorted({key for pair in _opposite_face_pairs(on_a, on_b, n, f.drawn_pt) for key in pair})
         measured = f.drawn_pt * mm_per_pt
         out.append({
             "observation_id": f.observation_id, "value_mm": f.value_mm, "measured_mm": _r(measured, 1),
@@ -935,7 +974,8 @@ def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[Accepted
 # ---------------------------------------------------------------- stage entry -------------------------------------------
 def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segments: Sequence[Any] = (),
               strips: Mapping[Any, Sequence], rings: Sequence[Any], outer_polygon: Sequence = (),
-              words: Sequence[Sequence[Any]] = (), source_sha256: str = "", page_index: int = 0
+              words: Sequence[Sequence[Any]] = (), source_sha256: str = "", page_index: int = 0,
+              companions: Sequence[CompanionPlan] = (), structural_linework: Sequence = ()
               ) -> DimensionReferenceStageResult:
     scale, accepted = consensus_scale(observations)
     if scale["status"] != SCALE_CONSENSUS:
@@ -944,7 +984,20 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
     figures = _attach_dimension_lines(accepted, bindings)
     unlabelled, recovered = recover_rail_points(figures, observations, segments, mm_per_pt)
     figures = figures + recovered
-    lines = bind_reference_lines(reference_lines_from_figures(figures, unlabelled), strips, outer_polygon)
+    registrations, companion_pages = [], {}
+    for companion in companions:
+        row = register_companion(companion, strips, mm_per_pt, structural_linework)
+        if row["status"] == "REGISTERED":
+            c_figures, c_ticks, pages = transform_companion(companion, row, strips)
+            figures = figures + c_figures
+            unlabelled = list(unlabelled) + c_ticks
+            companion_pages.update(pages)
+            row["figures_on_traced_faces"] = len(c_figures)
+            row["figures_read"] = len(companion.figures)
+            row["ticks_on_traced_faces"] = len(c_ticks)
+        registrations.append(row)
+    lines = bind_reference_lines(reference_lines_from_figures(figures, unlabelled, companion_pages), strips,
+                                 outer_polygon)
     names_by_ring: dict[str, list] = {}
     if words:
         from pb_layered_ring_room_label_binding_shadow import bind_ring_room_names, source_room_names
@@ -983,7 +1036,7 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
         "CANDIDATE" if not reasons else "ABSTAINED", reasons, scale,
         figures=[{"observation_id": f.observation_id, "text": f.raw_text, "value_mm": f.value_mm,
                   "endpoints": [_pt(f.endpoints[0]), _pt(f.endpoints[1])], "small_figure": f.small,
-                  "recovered_from_rail_gap": f.recovered}
+                  "recovered_from_rail_gap": f.recovered, "companion_page_index": f.source_page_index}
                  for f in figures],
         reference_lines=lines,
         perimeter_registration=perimeter_registration(lines, figures, outer_polygon, mm_per_pt),
@@ -991,55 +1044,514 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
         rings=ring_rows, named_dimensions=named,
         exterior_role_witness=exterior_role_witness(lines, figures, outer_polygon, mm_per_pt),
         shared_walls=shared_wall_identities(rings, names_by_ring, thickness),
-        boundary_gaps=gaps, doorway_links=links, open_plan_rooms=open_plan_rooms(ring_rows, gaps, links))
+        boundary_gaps=gaps, doorway_links=links, open_plan_rooms=open_plan_rooms(ring_rows, gaps, links),
+        companion_registrations=registrations)
 
 
+# ---------------------------------------------------------------- page scope and companion plans (owner, 12 Dec) -------
 REASON_NOT_FLOOR_PLAN = "not_a_floor_plan_page"
+REASON_COMPANION_PAGE = "companion_plan_consumed_by_its_floor_plan"
+REASON_MIXED_UNISOLATED = "mixed_sheet_plan_viewport_unresolved"
+
+SCOPE_STRUCTURAL = "structural_floor_plan"
+SCOPE_COMPANION = "companion_dimension_plan"
+SCOPE_EXCLUDED = "not_a_horizontal_plan"
+SCOPE_UNPROVEN = "page_role_unproven"
+
+# Views that print no plan dimension rails of their own: sharing a sheet with them needs no viewport isolation.
+_NON_DRAWING_VIEWS = frozenset({"legend", "schedule", "specification", "register", "notes", "unknown"})
+# Horizontal plan views a companion dimension sheet may be (existing page-role vocabulary). Elevations, sections,
+# details, schedules, legends, roof and site sheets are not: their figures are vertical or of another level.
+_COMPANION_ROLES = frozenset({"other_drawing", "setout", "floor_finish_plan", "reflected_ceiling_plan", "slab_plan",
+                              "structural_plan"})
+_HORIZONTAL_PLAN_VIEWS = frozenset({"floor_plan", "floor_finish_plan", "reflected_ceiling_plan"})
+
+REG_BIN_PT = 0.5               # translation votes are binned to half a point
+REG_MIN_AXIS_SUPPORT = 3       # at least three companion reference lines agree on each axis's offset
+REG_RIVAL_SEPARATION_PT = 36.0 # a rival offset nearer than this is one wall face sliding onto its twin
+REG_MIN_MARGIN = 2             # the winning offset beats the best rival by at least this many lines ...
+REG_MIN_RATIO = 1.5            # ... and by this factor
+MAX_COMPANION_PAGES = 8
+LINEWORK_MIN_PT = 20.0         # straight drawn lines at least this long take part in linework corroboration
+LINEWORK_MIN_HITS = 12         # a registration is corroborated by at least this many coinciding drawn lines ...
+LINEWORK_MIN_FRACTION = 0.15   # ... and this share of the companion's lines ...
+LINEWORK_NULL_FACTOR = 2.0     # ... and at least twice as many as at the identity or a nudged transform
+LINEWORK_NUDGE_PT = 24.0
+
+
+def page_role_decision(page: Any, page_index: int) -> Any:
+    """The existing source page-role decision for one page (``pb_source_floor_plan_page_scope``), or None."""
+    from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
+
+    try:
+        (decision,) = classify_source_floor_plan_pages(page.parent, [int(page_index)],
+                                                       allow_corroborated_ocr_titles=True).decisions
+    except Exception:  # unreadable role evidence never runs the stage
+        return None
+    return decision
 
 
 def floor_plan_page_decision(page: Any, page_index: int) -> tuple[bool, str, str]:
-    """(is_floor_plan, classification, reason) from the existing source floor-plan page scope.
+    """(is_floor_plan, classification, reason) from the existing source floor-plan page scope."""
+    decision = page_role_decision(page, page_index)
+    if decision is None:
+        return False, "unproven", "page_role_unreadable"
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN
 
-    Only a page the scope classifies as a floor plan runs the stage; a page proven to be another drawing (site,
-    elevation, roof, slab, ceiling, finishes) and a page whose role is unproven do not.
+    return decision.classification == FLOOR_PLAN, str(decision.classification), str(decision.reason_code)
+
+
+def dimension_page_scope(decision: Any) -> str:
+    """Which part a page plays in dimension evidence, from the existing page-role decision.
+
+    A positively classified floor plan is the structural plan the tracer's walls belong to. A horizontal plan of
+    another role (partitions and finishes, set-out, enlarged layouts, reflected ceiling, slab) is a companion whose
+    figures may be registered onto a structural plan. Elevations, sections, details, schedules, legends, roof and site
+    sheets, and unproven pages, supply no horizontal plan dimension.
     """
-    from pb_source_floor_plan_page_scope import FLOOR_PLAN, classify_source_floor_plan_pages
+    if decision is None:
+        return SCOPE_UNPROVEN
+    classification = str(getattr(decision, "classification", ""))
+    if classification == "floor_plan":
+        return SCOPE_STRUCTURAL
+    if classification != "not_floor_plan":
+        return SCOPE_UNPROVEN
+    return SCOPE_COMPANION if str(getattr(decision, "sheet_role", "")) in _COMPANION_ROLES else SCOPE_EXCLUDED
+
+
+def plan_view_isolation(page: Any, page_index: int, decision: Any, scope: str) -> tuple[bool, Optional[tuple], list]:
+    """(usable, plan bbox or None, excluded bboxes) for reading a sheet's plan dimensions.
+
+    A sheet whose other views are only legends, schedules and notes needs no isolation; their resolved boxes are
+    still excluded. A sheet that also carries another drawing view (an elevation beside the plan) is read only inside
+    a resolved plan viewport; without one it is not read at all.
+    """
+    if not bool(getattr(decision, "is_mixed_sheet", False)):
+        return True, None, []
+    others = {str(v) for v in getattr(decision, "viewport_types", ())} - _NON_DRAWING_VIEWS - _HORIZONTAL_PLAN_VIEWS
+    from pb_source_floor_plan_page_scope import segment_page_viewports
 
     try:
-        scope = classify_source_floor_plan_pages(page.parent, [int(page_index)])
-        (decision,) = scope.decisions
-    except Exception as exc:  # unreadable role evidence never runs the stage
-        return False, "unproven", f"page_role_unreadable:{type(exc).__name__}"
-    return decision.classification == FLOOR_PLAN, str(decision.classification), str(decision.reason_code)
+        viewports = list(segment_page_viewports(page, page_number=int(page_index) + 1))
+    except Exception:
+        viewports = []
+    resolved = [v for v in viewports if getattr(v, "bounding_box", None) is not None
+                and str(getattr(v, "status", "")) in ("resolved", "derived")]
+    excluded = [tuple(map(float, v.bounding_box)) for v in resolved if str(v.view_type) in _NON_DRAWING_VIEWS]
+    if not others:
+        return True, None, excluded
+    wanted = {"floor_plan"} if scope == SCOPE_STRUCTURAL else set(_HORIZONTAL_PLAN_VIEWS)
+    plans = [tuple(map(float, v.bounding_box)) for v in resolved if str(v.view_type) in wanted]
+    if len(plans) != 1:
+        return False, None, excluded
+    return True, plans[0], excluded
+
+
+def _in_box(p, box) -> bool:
+    return box[0] <= p[0] <= box[2] and box[1] <= p[1] <= box[3]
+
+
+def isolate_observations(observations: Sequence[Any], plan_box: Optional[tuple], excluded: Sequence[tuple]) -> list:
+    """Observations whose drawn endpoints both lie in the plan view and in no excluded (legend/schedule) box."""
+    out = []
+    for o in observations:
+        ends = getattr(o, "endpoints", None)
+        if ends:
+            pts = [(float(e[0]), float(e[1])) for e in ends]
+            if plan_box is not None and not all(_in_box(p, plan_box) for p in pts):
+                continue
+            if any(_in_box(p, box) for box in excluded for p in pts):
+                continue
+        out.append(o)
+    return out
+
+
+@dataclass(frozen=True)
+class CompanionPlan:
+    """A companion sheet's accepted figures and unlabelled ticks in its own native frame; nothing bound yet."""
+    page_index: int
+    title: str
+    sheet_role: str
+    scale: dict
+    figures: tuple
+    unlabelled: tuple
+    linework: tuple = ()   # the sheet's long straight drawn lines, ((x0, y0), (x1, y1)), for corroboration
+
+
+def companion_plan_evidence(page: Any, page_index: int, decision: Any) -> Optional[CompanionPlan]:
+    """Read one companion sheet's plan dimensions with the existing extractor: scale, figures and rail ticks."""
+    from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
+
+    if dimension_page_scope(decision) != SCOPE_COMPANION:
+        return None
+    usable, plan_box, excluded = plan_view_isolation(page, page_index, decision, SCOPE_COMPANION)
+    if not usable:
+        return None
+    bundle = extract_dimension_evidence_bundle(page, page_num=page_index + 1)
+    observations = isolate_observations(bundle.observations, plan_box, excluded)
+    scale, accepted = consensus_scale(observations)
+    if scale["status"] != SCALE_CONSENSUS:
+        return None
+    figures = _attach_dimension_lines(accepted, bundle.bindings)
+    unlabelled, recovered = recover_rail_points(figures, observations, bundle.observed_geometry,
+                                                float(scale["mm_per_pt"]))
+    figures = [AcceptedFigure(f.observation_id, f.raw_text, f.value_mm, f.endpoints, f.drawn_pt, f.dimension_line_id,
+                              f.small, f.recovered, int(page_index)) for f in figures + recovered]
+    return CompanionPlan(int(page_index), str(getattr(decision, "title", "") or ""),
+                         str(getattr(decision, "sheet_role", "")), scale, tuple(figures), tuple(unlabelled),
+                         page_linework(page))
+
+
+_COMPANION_CACHE: dict = {}
+
+
+def discover_companion_plans(document: Any, structural_page_index: int, *, cache_key: str = "",
+                             decisions: Optional[Sequence[Any]] = None) -> list:
+    """Companion plan sheets of one document, ranked by accepted figures; discovered once per document.
+
+    Every page is classified with the existing page-role scope (native titles); only companion-role pages are read
+    for dimensions, and each is read once per document.
+    """
+    from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
+
+    key = (cache_key or id(document), int(getattr(document, "page_count", 0)))
+    if key not in _COMPANION_CACHE:
+        found = []
+        if decisions is None:   # a caller that already holds the document's page roles passes them
+            try:
+                # native titles only: a sheet whose role needs OCR stays unproven and is never a companion
+                decisions = classify_source_floor_plan_pages(document, list(range(document.page_count))).decisions
+            except Exception:
+                decisions = ()
+        for decision in decisions:
+            if dimension_page_scope(decision) != SCOPE_COMPANION:
+                continue
+            try:
+                plan = companion_plan_evidence(document[decision.page_index], decision.page_index, decision)
+            except Exception:  # an unreadable companion contributes nothing
+                plan = None
+            if plan is not None:
+                found.append(plan)
+        found.sort(key=lambda c: (-len(c.figures), c.page_index))
+        if len(_COMPANION_CACHE) >= 4:
+            _COMPANION_CACHE.pop(next(iter(_COMPANION_CACHE)))
+        _COMPANION_CACHE[key] = found[:MAX_COMPANION_PAGES]
+    return [c for c in _COMPANION_CACHE[key] if c.page_index != int(structural_page_index)]
+
+
+def page_linework(page: Any, *, limit: int = 20000) -> tuple:
+    """The page's straight drawn line items at least ``LINEWORK_MIN_PT`` long, in the drawing frame."""
+    out = []
+    try:
+        from pb_shared_native_vector_inventory import shared_native_drawings
+
+        drawings = shared_native_drawings(page)
+    except Exception:
+        return ()
+    for d in drawings:
+        for item in d.get("items", ()):
+            if item and item[0] == "l":
+                a, b = (float(item[1].x), float(item[1].y)), (float(item[2].x), float(item[2].y))
+                if _len(_sub(b, a)) >= LINEWORK_MIN_PT:
+                    out.append((a, b))
+                    if len(out) >= limit:
+                        return tuple(out)
+    return tuple(out)
+
+
+def _linework_index(linework: Sequence) -> dict:
+    index: dict = {}
+    for a, b in linework:
+        if abs(a[0] - b[0]) <= 0.2:
+            index.setdefault(("v", round(a[0] / REG_BIN_PT)), []).append((min(a[1], b[1]), max(a[1], b[1])))
+        elif abs(a[1] - b[1]) <= 0.2:
+            index.setdefault(("h", round(a[1] / REG_BIN_PT)), []).append((min(a[0], b[0]), max(a[0], b[0])))
+    return index
+
+
+def _linework_hits(linework: Sequence, index: Mapping, xf) -> int:
+    """Companion lines that, transformed, lie within a drawn line of this page on the same axis."""
+    hits = 0
+    for a, b in linework:
+        p, q = xf(a), xf(b)
+        if abs(p[0] - q[0]) <= 0.2:
+            key, c, lo, hi = "v", p[0], min(p[1], q[1]), max(p[1], q[1])
+        elif abs(p[1] - q[1]) <= 0.2:
+            key, c, lo, hi = "h", p[1], min(p[0], q[0]), max(p[0], q[0])
+        else:
+            continue
+        b0 = round(c / REG_BIN_PT)
+        if any(l - 1.0 <= lo and hi <= h + 1.0 for kb in (b0 - 1, b0, b0 + 1) for l, h in index.get((key, kb), ())):
+            hits += 1
+    return hits
+
+
+def linework_corroboration(companion: CompanionPlan, structural_linework: Sequence, k: int, ratio: float,
+                           tx: float, ty: float) -> dict:
+    """Independent check of a registration: the companion's own drawn lines coincide with this page's drawn lines.
+
+    The same drawing on two sheets shares its linework. The hit count at the registration is compared with the
+    identity transform (shared sheet borders and title blocks) and with the registration nudged on each axis.
+    """
+    index = _linework_index(structural_linework)
+
+    def _xf_at(dx, dy):
+        return lambda p: (lambda q: (q[0] + dx, q[1] + dy))(_rotate((p[0] * ratio, p[1] * ratio), k))
+    hits = _linework_hits(companion.linework, index, _xf_at(tx, ty))
+    nulls = [_linework_hits(companion.linework, index, lambda p: (float(p[0]), float(p[1])))]
+    for dx, dy in ((LINEWORK_NUDGE_PT, 0), (-LINEWORK_NUDGE_PT, 0), (0, LINEWORK_NUDGE_PT), (0, -LINEWORK_NUDGE_PT)):
+        nulls.append(_linework_hits(companion.linework, index, _xf_at(tx + dx, ty + dy)))
+    n = len(companion.linework)
+    ok = (hits >= LINEWORK_MIN_HITS and hits >= LINEWORK_MIN_FRACTION * n and
+          hits >= LINEWORK_NULL_FACTOR * max(nulls))
+    return {"companion_lines": n, "coinciding_lines": hits, "null_max": max(nulls), "corroborated": ok}
+
+
+def _rotate(p, k: int):
+    x, y = p
+    for _ in range(k % 4):
+        x, y = -y, x
+    return (x, y)
+
+
+def _figure_offsets(pairs: Sequence[tuple], targets: Sequence[float]) -> list:
+    """Offset bins ranked by how many figures they carry wholly onto targets: both reference lines on faces at once.
+
+    A single line lands on some face at almost any offset on a dense plan; a figure's two lines, a fixed printed
+    distance apart, land on two faces together only at the true offset (or a twin of it).
+    """
+    tbins = {round(t / REG_BIN_PT) for t in targets}
+    near = tbins | {b + 1 for b in tbins} | {b - 1 for b in tbins}
+    votes: dict[int, set] = {}
+    for i, (a, b) in enumerate(pairs):
+        ba, bb = round(a / REG_BIN_PT), round(b / REG_BIN_PT)
+        for tb in tbins:
+            off = tb - ba
+            if bb + off in near:
+                votes.setdefault(off, set()).add(i)
+    merged = [(len(votes[o] | votes.get(o - 1, set()) | votes.get(o + 1, set())), o) for o in votes]
+    merged.sort(key=lambda t: (-t[0], t[1]))
+    return merged
+
+
+def register_companion(companion: CompanionPlan, strips: Mapping[Any, Sequence], mm_per_pt: float,
+                       structural_linework: Sequence = ()) -> dict:
+    """Register a companion sheet onto this page's traced wall faces: quarter-turn, scale ratio and translation.
+
+    The scale ratio comes from the two consensus scales. For each quarter-turn, every axis-aligned companion figure
+    votes for the offsets that put both its reference lines on parallel traced wall faces at once. The winning offset
+    on each axis must carry at least ``REG_MIN_AXIS_SUPPORT`` figures and beat every rival further than
+    ``REG_RIVAL_SEPARATION_PT`` away by a clear margin, and one quarter-turn must win outright. The winner must then be
+    corroborated independently by the two sheets' own drawn linework (``linework_corroboration``). Anything less
+    abstains.
+    """
+    den_c = companion.scale.get("drawing_scale_denominator")
+    if companion.scale.get("status") != SCALE_CONSENSUS or not mm_per_pt:
+        return {"companion_page_index": companion.page_index, "companion_title": companion.title,
+                "companion_sheet_role": companion.sheet_role, "companion_scale_denominator": den_c,
+                "status": "ABSTAINED", "reason": "companion_scale_not_consensus"}
+    ratio = float(companion.scale["mm_per_pt"]) / float(mm_per_pt)
+    faces = _faces_of(strips)
+    face_x = [((f[1][0] + f[2][0]) / 2.0) for f in faces if _parallel(f[3], (0.0, 1.0))]
+    face_y = [((f[1][1] + f[2][1]) / 2.0) for f in faces if _parallel(f[3], (1.0, 0.0))]
+    trials = []
+    for k in range(4):
+        xs, ys = [], []
+        for f in companion.figures:
+            a = _rotate((f.endpoints[0][0] * ratio, f.endpoints[0][1] * ratio), k)
+            b = _rotate((f.endpoints[1][0] * ratio, f.endpoints[1][1] * ratio), k)
+            u = _canonical_direction(_unit(_sub(b, a)))
+            if _parallel(u, (1.0, 0.0)):        # a horizontal figure: its reference lines are vertical (x = const)
+                xs.append((a[0], b[0]))
+            elif _parallel(u, (0.0, 1.0)):
+                ys.append((a[1], b[1]))
+        rx, ry = _figure_offsets(xs, face_x), _figure_offsets(ys, face_y)
+        if not rx or not ry:
+            continue
+
+        def _best(ranked):
+            support, b = ranked[0]
+            rival = max((s for s, o in ranked[1:] if abs(o - b) * REG_BIN_PT > REG_RIVAL_SEPARATION_PT), default=0)
+            return support, b * REG_BIN_PT, rival
+        trials.append((k, _best(rx), _best(ry), len(xs), len(ys)))
+    row = {"companion_page_index": companion.page_index, "companion_title": companion.title,
+           "companion_sheet_role": companion.sheet_role, "companion_scale_denominator": den_c,
+           "scale_ratio": _r(ratio, 6), "status": "ABSTAINED", "quarter_turns": None, "translation_pt": None,
+           "support": None, "rival_support": None}
+    if not trials:
+        row["reason"] = "no_axis_aligned_companion_figures_on_traced_faces"
+        return row
+
+    def _clear(s, rival):
+        return s >= REG_MIN_AXIS_SUPPORT and s >= rival + REG_MIN_MARGIN and s >= REG_MIN_RATIO * rival
+    trials.sort(key=lambda t: (-(t[1][0] + t[2][0]), t[0]))
+    k, (sx, tx, rvx), (sy, ty, rvy), nx, ny = trials[0]
+    row.update(quarter_turns=k, translation_pt=[_r(tx), _r(ty)], support={"x": sx, "y": sy, "x_figures": nx,
+               "y_figures": ny}, rival_support={"x": rvx, "y": rvy})
+    # every quarter-turn whose figures fix a unique offset on both axes is a candidate; a symmetric plan can leave
+    # several, and only the sheets' own linework then tells them apart
+    best_votes = sx + sy
+    candidates = [t for t in trials if _clear(t[1][0], t[1][2]) and _clear(t[2][0], t[2][2])
+                  and (t[1][0] + t[2][0]) * REG_MIN_RATIO > best_votes]
+    if not candidates:
+        row["reason"] = "registration_offset_not_unique"
+        return row
+    checked = []
+    for t in candidates:
+        check = linework_corroboration(companion, structural_linework, t[0], ratio, t[1][1], t[2][1])
+        checked.append((check["coinciding_lines"], t, check))
+    checked.sort(key=lambda c: (-c[0], c[1][0]))
+    hits, (k, (sx, tx, rvx), (sy, ty, rvy), nx, ny), check = checked[0]
+    other = max((c[0] for c in checked[1:]), default=0)
+    check["other_rotation_max"] = other
+    row.update(quarter_turns=k, translation_pt=[_r(tx), _r(ty)], support={"x": sx, "y": sy, "x_figures": nx,
+               "y_figures": ny}, rival_support={"x": rvx, "y": rvy,
+                                                "other_rotations": [c[1][0] for c in checked[1:]]},
+               linework=check)
+    if check["corroborated"] and hits >= LINEWORK_NULL_FACTOR * other:
+        row["status"] = "REGISTERED"
+        row["reason"] = None
+    elif check["corroborated"]:
+        row["reason"] = "registration_rotation_not_unique"
+    else:
+        row["reason"] = "registration_not_corroborated_by_linework"
+    return row
+
+
+def transform_companion(companion: CompanionPlan, registration: Mapping[str, Any], strips: Mapping[Any, Sequence]
+                        ) -> tuple[list, list, dict]:
+    """A registered companion's figures and ticks in this page's frame, kept only where they land on traced faces.
+
+    A figure is kept only when both its reference lines lie on a parallel traced wall face here; a tick only when
+    its own line does. Projected companion lines are never kept, so a companion's other views, notes and finish
+    annotations cannot place a reference line on this page.
+    """
+    k = int(registration["quarter_turns"])
+    ratio = float(registration["scale_ratio"])
+    tx, ty = registration["translation_pt"]
+
+    def _xf(p):
+        q = _rotate((float(p[0]) * ratio, float(p[1]) * ratio), k)
+        return (q[0] + tx, q[1] + ty)
+    faces = _faces_of(strips)
+
+    def _on_face(point, direction) -> bool:
+        return any(_line_on_face(point, direction, f) for f in faces)
+    figures, ticks, pages = [], [], {}
+    for f in companion.figures:
+        a, b = _xf(f.endpoints[0]), _xf(f.endpoints[1])
+        u = _unit(_sub(b, a))
+        n = _canonical_direction((-u[1], u[0]))
+        pages[f.observation_id] = companion.page_index
+        if _on_face(a, n) and _on_face(b, n):
+            figures.append(AcceptedFigure(f.observation_id, f.raw_text, f.value_mm, (a, b), _len(_sub(b, a)),
+                                          f.dimension_line_id, f.small, f.recovered, companion.page_index))
+    for point, direction, oid in companion.unlabelled:
+        p = _xf(point)
+        d = _canonical_direction(_rotate(direction, k))
+        if _on_face(p, d):
+            ticks.append((p, d, oid))
+    return figures, ticks, pages
+
+
+RASTER_SEGMENT_MIN_MM = 600.0   # a raster line candidate shorter than this is too short to carry a wall face
+RASTER_STRIP_PREFIX = "raster_line:"
+
+
+def raster_segment_strips(segments: Sequence[Sequence[float]], mm_per_pt: Optional[float] = None,
+                          *, min_mm: float = RASTER_SEGMENT_MIN_MM) -> dict:
+    """Owner item 6: on an image-backed plan the tracer's raster line candidates stand in for traced wall faces.
+
+    Each axis-aligned candidate ``(x0, y0, x1, y1)`` in PDF points becomes a two-point strip keyed
+    ``raster_line:<index>``, so ``bind_reference_lines`` can test whether a figured reference line lies on it. Binding
+    is evidence only: a raster candidate stays "not wall or exterior" in the tracer, and a bound line stays
+    ``physical_wall_authenticated: False``. Candidates shorter than ``min_mm`` (or 600 mm at an unknown scale, taken
+    as 1:100) are dropped, as are slanted or zero-length rows.
+    """
+    scale = float(mm_per_pt) if mm_per_pt else 25.4 * 100 / 72
+    out = {}
+    for index, row in enumerate(segments or ()):
+        try:
+            x0, y0, x1, y1 = (float(v) for v in row[:4])
+        except (TypeError, ValueError):
+            continue
+        if abs(x0 - x1) > 0.01 and abs(y0 - y1) > 0.01:
+            continue
+        if math.hypot(x1 - x0, y1 - y0) * scale < min_mm:
+            continue
+        out[f"{RASTER_STRIP_PREFIX}{index}"] = [(x0, y0), (x1, y1)]
+    return out
+
+
+def _bundle_scale(observations: Sequence[Any]) -> Optional[float]:
+    scale, _ = consensus_scale(observations)
+    return float(scale["mm_per_pt"]) if scale.get("status") == SCALE_CONSENSUS else None
 
 
 def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence], rings: Sequence[Any],
                    outer_polygon: Sequence = (), words: Sequence[Sequence[Any]] = (),
-                   source_sha256: str = "", floor_plan_page: Optional[bool] = None) -> DimensionReferenceStageResult:
-    """Read the page's figured dimensions with the existing extractor, then run the stage: floor-plan pages only.
+                   source_sha256: str = "", floor_plan_page: Optional[bool] = None,
+                   page_role: Any = None, companion_plans: Any = "auto",
+                   raster_segments: Sequence[Sequence[float]] = ()) -> DimensionReferenceStageResult:
+    """Read the page's figured dimensions with the existing extractor, then run the stage on a structural floor plan.
 
-    ``floor_plan_page`` lets a caller that already holds the page-role decision pass it; otherwise the existing
-    source floor-plan page scope decides. Any other page returns ABSTAINED without reading its dimensions.
+    ``page_role`` takes the caller's existing page-role decision (``SourceFloorPlanPageDecision``); without it the
+    existing scope classifies the page. ``floor_plan_page`` is the older bool form: False skips the page, True marks
+    it a floor plan. A mixed sheet is read only where ``plan_view_isolation`` allows. A companion plan page (finishes
+    and partitions, set-out, enlarged layout) abstains here: its figures are registered onto its document's floor plan
+    instead. ``companion_plans`` is "auto" (discovered once per document), a sequence of ``CompanionPlan`` or ().
+    ``raster_segments`` takes an image-backed page's raster line candidates (``raster_segment_strips``); figured lines
+    may then bind to them as well as to traced strips.
     """
     from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
 
-    if floor_plan_page is None:
-        is_plan, classification, reason = floor_plan_page_decision(page, page_index)
+    if floor_plan_page is not None and type(floor_plan_page) is not bool:
+        raise TypeError("floor_plan_page must be a bool or None")
+    decision = page_role if page_role is not None else (None if floor_plan_page is False
+                                                         else page_role_decision(page, page_index))
+    if floor_plan_page is False:
+        scope = SCOPE_EXCLUDED
+    elif floor_plan_page is True:
+        scope = SCOPE_STRUCTURAL
     else:
-        if type(floor_plan_page) is not bool:
-            raise TypeError("floor_plan_page must be a bool or None")
-        is_plan, classification, reason = floor_plan_page, ("floor_plan" if floor_plan_page else
-                                                             "not_floor_plan"), "caller_page_role"
-    page_role = {"classification": classification, "reason_code": reason}
-    if not is_plan:
-        result = DimensionReferenceStageResult("ABSTAINED", [REASON_NOT_FLOOR_PLAN], {})
-        result.page_role = page_role
+        scope = dimension_page_scope(decision)
+    role = {"classification": str(getattr(decision, "classification", "not_floor_plan" if floor_plan_page is False
+                                          else "unproven")) if decision is not None or floor_plan_page is False
+            else "unproven",
+            "reason_code": str(getattr(decision, "reason_code", "caller_page_role")),
+            "sheet_role": str(getattr(decision, "sheet_role", "")), "is_mixed_sheet":
+            bool(getattr(decision, "is_mixed_sheet", False)), "dimension_scope": scope}
+    if floor_plan_page is True and decision is None:
+        role["classification"] = "floor_plan"
+
+    def _abstain(reason):
+        result = DimensionReferenceStageResult("ABSTAINED", [reason], {})
+        result.page_role = role
         return result
+    if scope == SCOPE_COMPANION:
+        return _abstain(REASON_COMPANION_PAGE)
+    if scope != SCOPE_STRUCTURAL:
+        return _abstain(REASON_NOT_FLOOR_PLAN)
+    usable, plan_box, excluded = plan_view_isolation(page, page_index, decision, SCOPE_STRUCTURAL)
+    if not usable:
+        return _abstain(REASON_MIXED_UNISOLATED)
+    role["plan_viewport_isolated"] = plan_box is not None
     bundle = extract_dimension_evidence_bundle(page, page_num=page_index + 1)
-    result = run_stage(observations=bundle.observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
+    observations = isolate_observations(bundle.observations, plan_box, excluded)
+    if companion_plans == "auto":
+        try:
+            companions = discover_companion_plans(page.parent, page_index, cache_key=source_sha256)
+        except Exception:  # discovery is evidence only; its failure leaves this page's own figures
+            companions = []
+    else:
+        companions = list(companion_plans or ())
+    if raster_segments:
+        strips = {**dict(strips), **raster_segment_strips(raster_segments, _bundle_scale(observations))}
+    result = run_stage(observations=observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
                        strips=strips, rings=rings, outer_polygon=outer_polygon, words=words,
-                       source_sha256=source_sha256, page_index=page_index)
-    result.page_role = page_role
+                       source_sha256=source_sha256, page_index=page_index, companions=companions,
+                       structural_linework=page_linework(page) if companions else ())
+    result.page_role = role
     return result
 
 
