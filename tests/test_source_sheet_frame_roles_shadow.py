@@ -140,3 +140,16 @@ def test_dense_nonrule_ink_does_not_hide_original_sheet_frame():
     assert detect(dense, words) == frozenset(range(20001, 20007))
     # A genuinely excessive rule universe still fails closed.
     assert not detect(rows + [line((30,30),(40,30))] * 20001, words)
+
+
+def test_dense_sheet_frame_recovery_reaches_canonical_cleanup():
+    from pb_source_structural_cleanup import anonymous_drafting_path_groups, blank_anonymous_drafting_paths
+    rows,words=source()
+    unrelated={"layer":"EQUIPMENT","items":(("l",(0,0),(1,1)),)}
+    dense=[unrelated]*20001+rows
+    groups=anonymous_drafting_path_groups(dense,words)
+    assert groups=={"sheet_frame":frozenset(range(20001,20007))}
+    filtered,counts=blank_anonymous_drafting_paths(dense,dense,groups)
+    assert counts=={"sheet_frame":6}
+    assert filtered[:20001]==tuple(dense[:20001])
+    assert all(not row["items"] for row in filtered[20001:20007])
