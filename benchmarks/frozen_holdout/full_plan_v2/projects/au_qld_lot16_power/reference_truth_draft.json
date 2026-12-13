@@ -1596,15 +1596,16 @@
       "object_family": "ceiling_plane",
       "physical_kind": "surface",
       "description": "Ensuite raked ceiling plane following 12 degree roof pitch",
-      "expected_quantity": 5.613672,
+      "expected_quantity": 7.341428,
       "unit": "m2",
       "source_location": "architectural:p3:floor_plan:ENS_[RAKED_CEILING]:2890x1900_figured_dimensions; architectural:p7:Section_1:raked_ceiling_beneath_12deg_roof",
       "attributes": {
         "plan_width_m": 2.89,
         "plan_length_m": 1.9,
-        "plan_projection_area_m2": 5.491,
+        "plan_parts_m": [[2.89, 1.9], [1.0, 1.69]],
+        "plan_projection_area_m2": 7.181,
         "pitch_degrees": 12,
-        "calculation": "2.890m * 1.900m / cos(12deg)",
+        "calculation": "(2.890m * 1.900m + 1.000m * 1.690m) / cos(12deg)", "truth_basis": "owner ruling 2026-12-13: the ensuite is the whole L on p3, the 2890 x 1900 rectangle (chains 70 | 2890 | 70 and 70 | 1900 | 70) plus the 1000 mm shower bay beside the WIR (inner chain 70 | 1820 | 70 | 1000 | 70) running 70 + 1620 down (left chain 1900 | 70 | 1620 | 90); the bay is in no other item",
         "ceiling_geometry": "raked",
         "source_closed_plane": true,
         "denominator_readiness": "source_closed_plane_candidate"
@@ -1634,13 +1635,14 @@
       "object_family": "floor",
       "physical_kind": "surface",
       "description": "Ensuite tiled floor surface",
-      "expected_quantity": 5.491,
+      "expected_quantity": 7.181,
       "unit": "m2",
       "source_location": "architectural:p3:floor_plan:ENS:TILES:2890x1900_figured_dimensions",
       "attributes": {
         "width_m": 2.89,
         "length_m": 1.9,
-        "calculation": "2.890m * 1.900m",
+        "parts_m": [[2.89, 1.9], [1.0, 1.69]],
+        "calculation": "2.890m * 1.900m + 1.000m * 1.690m", "truth_basis": "owner ruling 2026-12-13: the ensuite is the whole L on p3, the 2890 x 1900 rectangle (chains 70 | 2890 | 70 and 70 | 1900 | 70) plus the 1000 mm shower bay beside the WIR (inner chain 70 | 1820 | 70 | 1000 | 70) running 70 + 1620 down (left chain 1900 | 70 | 1620 | 90); the bay is in no other item",
         "finish": "tiles",
         "quantity_basis": "figured finished room dimensions",
         "closure_group": "lot16_declared_floor_area"
@@ -2216,8 +2218,8 @@
         "lot16:surface:ceiling:ensuite_raked_12deg",
         "lot16:surface:ceiling:wir_raked_12deg"
       ],
-      "plan_projection_sum_m2": 8.4394,
-      "raked_surface_sum_m2": 8.627941,
+      "plan_projection_sum_m2": 10.1294,
+      "raked_surface_sum_m2": 10.355697,
       "pitch_degrees": 12,
       "source_location": "architectural:p3:floor_plan:ENS_WIR_[RAKED_CEILING]_figured_dimensions; architectural:p7:Section_1:12deg_raked_ceiling",
       "source_closed": true
@@ -2228,7 +2230,7 @@
         "lot16:surface:floor:ensuite",
         "lot16:surface:floor:wir"
       ],
-      "component_sum_m2": 8.4394,
+      "component_sum_m2": 10.1294,
       "source_location": "architectural:p3:floor_plan:ENS_WIR_figured_dimensions_and_finish_labels",
       "source_closed": true,
       "overlap_note": "These atomic floor surfaces are components within the residence composite control; do not double-count the aggregate."
