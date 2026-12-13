@@ -122,6 +122,9 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         figures = tuple(stable_contract_id("chain_room_figure", {"source": digest, "page": page_no,
                                                                  "box": [round(v, 2) for v in b]}, digest_chars=32)
                         for b in room.figure_boxes)
+        recovery_proof,recovery_id=_hatch_recovery_proof(room,digest,page_no)
+        if recovery_id:
+            figures=(*figures,recovery_id)
         if feature_composition is not None:
             figures=(*figures,feature_composition[2])
         kind = "raked" if raked else "flat"
@@ -161,6 +164,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 "source_section_pitch_evidence_ids": pitch_ids,
                 "owner_allowance_mm": OWNER_CEILING_ALLOWANCE_MM, "allowance_m2": round(allowance, 3),
                 "perimeter_m": round(perimeter_m, 3),
+                **({"source_finish_hatch_recovery":recovery_proof,
+                    "source_finish_hatch_recovery_id":recovery_id} if recovery_id else {}),
                 **({"source_flat_feature_lining":feature_composition[1],
                     "source_flat_feature_lining_id":feature_composition[2]}
                    if feature_composition is not None else {})}))
@@ -186,6 +191,17 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         raise RuntimeError("sealed quantities and customer rows do not match one to one")
     return LayeredPlanPublication("published", "chain_bounded_room_ceilings", tuple(quantities), sealed, rows,
                                   tuple(missing), None, runs, tuple(reviews))
+
+
+def _hatch_recovery_proof(room,digest,page_no):
+    if not room.source_area_annotation_boxes:
+        return None,None
+    proof={"source_sha256":digest,"source_page":str(page_no),
+           "room_tag_box":room.tag_box,"room_bbox":room.rect_pdf_pts,
+           "figure_boxes":room.figure_boxes,"printed_area_boxes":room.source_area_annotation_boxes,
+           "figured_area_m2":float(room.area_m2),"room_names":room.names,
+           "reason":room.reason}
+    return proof,stable_contract_id("chain_room_source_hatch_recovery",proof,digest_chars=32)
 
 
 def _floor_choice(floor) -> tuple:
@@ -243,7 +259,11 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
     else:
         family, semantic = "floor_area", f"floor_area:{entity}"
         meta = {"section": "Floors", "element": "Floor area (printed sizes)", "measurement_basis": CHAIN_BASIS}
-    evidence = figures
+    recovery_proof,recovery_id=_hatch_recovery_proof(room,digest,page_no)
+    if recovery_id:
+        meta.update(source_finish_hatch_recovery=recovery_proof,
+                    source_finish_hatch_recovery_id=recovery_id)
+    evidence = (*figures,recovery_id) if recovery_id else figures
     pattern = floor[2] if len(floor)>2 and not floor[0] else None
     if code is not None and pattern is not None:
         from dataclasses import asdict
@@ -253,7 +273,7 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
                  "labelled_grids":[{"label_box":b,"grid":asdict(w)} for _,b,w in references]}
         proof_id = stable_contract_id("chain_room_floor_pattern",proof,digest_chars=32)
         meta.update({"source_floor_pattern_evidence":proof,"source_floor_pattern_evidence_id":proof_id})
-        evidence = (*figures,proof_id)
+        evidence = (*evidence,proof_id)
     qid = stable_contract_id(f"chain_room_{family}", {"entity": entity, "semantic": semantic, "value": value},
                              digest_chars=32)
     quantities.append(QuantityEvidence(

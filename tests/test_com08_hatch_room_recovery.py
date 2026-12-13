@@ -23,3 +23,28 @@ def test_printed_area_requires_explicit_unique_square_metre_annotation():
     assert str(C._printed_room_area(words,(0,0,100,100))[0])=="12.64"
     assert C._printed_room_area(words[:1],(0,0,100,100)) is None
     assert C._printed_room_area(words+[(10,20,20,25,"9.1",1,0,0),(21,20,25,25,"m²",1,0,1)],(0,0,100,100)) is None
+
+
+def test_original_lot16_recovers_exact_bedroom_and_preserves_previous_rooms():
+    import os,hashlib
+    from pathlib import Path
+    import fitz,pytest
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+    path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF","documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
+    if not path.is_file():
+        if "PLANREADER_LOT16_ORIGINAL_PDF" in os.environ:
+            pytest.fail("explicit original source missing")
+        pytest.skip("original private source unavailable")
+    payload=path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest()=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
+    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                       room_page_indices=(2,),pitch_page_indices=(6,))
+    bed=[q for q in result.quantities if q.metadata["location"]=="BED 1"]
+    assert len(bed)==2
+    floor,=[q for q in bed if q.family=="floor_finish_area"]
+    assert floor.value==12.636 and floor.metadata["finish_code"]=="VINYL"
+    assert floor.metadata["source_finish_hatch_recovery_id"] in floor.evidence_ids
+    assert floor.metadata["source_finish_hatch_recovery"]["printed_area_boxes"]
+    assert sorted((q.metadata["location"],q.value) for q in result.quantities
+        if q.family=="ceiling_lining" and q.metadata["location"]!="BED 1")==[
+            ("ENS",7.471),("GARAGE",39.732),("WIR",3.083)]
