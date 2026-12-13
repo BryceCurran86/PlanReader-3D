@@ -7813,7 +7813,11 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
     st.subheader("Analysis Options")
     col1, col2, col3 = st.columns(3)
     with col1:
-        analyze_dims = st.checkbox("Detect dimensions", value=True)
+        analyze_dims = st.checkbox(
+            "Detect dimensions",
+            value=True,
+            help="Detect printed length callouts. Scale detection remains active for wall calibration.",
+        )
     with col2:
         analyze_walls = st.checkbox("Detect walls", value=True)
     with col3:
@@ -7846,7 +7850,15 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
             try:
                 # Run offline analysis
                 analysis = analyze_page_offline(
-                    str(doc_path), page_no, use_ocr=use_ocr
+                    str(doc_path),
+                    page_no,
+                    use_ocr=use_ocr,
+                    include_dimensions=analyze_dims,
+                    include_walls=analyze_walls,
+                    include_rooms=analyze_rooms,
+                    include_materials=analyze_materials,
+                    include_colours=analyze_colours,
+                    include_grid=analyze_grid,
                 )
                 results.append(analysis)
                 
@@ -7949,7 +7961,7 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
                             })
                 
                 # Schedule/Specification takeoff
-                elif "Schedule" in page_type or "Specification" in page_type:
+                elif ("Schedule" in page_type or "Specification" in page_type) and analyze_materials:
                     for word in analysis.get("words", []):
                         text_lower = word.get("text", "").strip().lower()
                         if any(kw in text_lower for kw in ["paint", "coat", "primer", "sealer", "finish"]):
@@ -8022,6 +8034,7 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
             
             for analysis in results:
                 with st.expander(f"Page {analysis['page_no']} - {analysis['page_type']} ({analysis['label']})", expanded=False):
+                    detectors_run = analysis.get("detectors_run", {})
                     col1, col2 = st.columns(2)
                     
                     with col1:
@@ -8035,16 +8048,36 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
                         st.markdown("**Vector Graphics:**")
                         st.write(f"- Lines: {analysis['line_count']}")
                         st.write(f"- Rectangles: {analysis['rect_count']}")
-                        st.write(f"- Walls detected: {analysis['wall_count']}")
-                        st.write(f"- Grid detected: {'Yes' if analysis['grid']['grid_detected'] else 'No'}")
+                        wall_count = (
+                            analysis["wall_count"]
+                            if detectors_run.get("walls", True)
+                            else "Not analyzed"
+                        )
+                        grid_status = (
+                            "Yes" if analysis["grid"]["grid_detected"] else "No"
+                        ) if detectors_run.get("grid", True) else "Not analyzed"
+                        st.write(f"- Walls detected: {wall_count}")
+                        st.write(f"- Grid detected: {grid_status}")
                     
                     with col2:
                         st.markdown("**Extracted Data:**")
                         st.write(f"- Words: {analysis['word_count']}")
-                        st.write(f"- Dimensions: {len(analysis['dimensions'])}")
-                        st.write(f"- Rooms: {len(analysis['rooms'])}")
-                        st.write(f"- Materials: {len(analysis['materials'])}")
-                        st.write(f"- Colours: {len(analysis['colours'])}")
+                        st.write(
+                            f"- Dimensions: "
+                            f"{len(analysis['dimensions']) if detectors_run.get('dimensions', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Rooms: "
+                            f"{len(analysis['rooms']) if detectors_run.get('rooms', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Materials: "
+                            f"{len(analysis['materials']) if detectors_run.get('materials', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Colours: "
+                            f"{len(analysis['colours']) if detectors_run.get('colours', True) else 'Not analyzed'}"
+                        )
                     
                     if analysis["dimensions"]:
                         st.markdown("**Dimensions Found:**")
