@@ -35,8 +35,10 @@ def test_actual_customer_verification(monkeypatch,ceiling):
 def test_competing_section_occurrence_rejected(monkeypatch):
     claim=setup(monkeypatch)
     claim.canonical_floors+=(NS(canonical_floor_id="another"),)
-    with pytest.raises(SourceClosedRunConflictError,match="competing section"):
-        module.project_live_section_customer_output(claim=claim,workspace_id=1,project_id="test")
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is None and not rows
+    assert {entity for entity,reason in diagnostics if "competing sealed section" in reason} == {"floor","another"}
 
 def test_no_runtime_source_no_publication():
     sealed,rows,diagnostics=module.project_live_section_customer_output(
@@ -223,3 +225,47 @@ def test_additional_mark_reserves_disjoint_existing_customer_row(monkeypatch):
              canonical_entity_ids=[],commercial_projection_provenance={"quantity":{"metadata":{
                  "additional_finish_mark_pairs":[["occ-a","obs-other"]]}}})
     assert module.admit_nonoverlapping_section_rows(run,rows,(old,))==()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_competing_parents_do_not_erase_disjoint_floor_or_ceiling(monkeypatch,reverse):
+    from test_commercial_section_quantity import rect
+    from test_section_source_closed_export import trace
+    from pb_customer_output_verification import verify_sealed_customer_output
+    def batch(key, *, ceiling=False, offset=0):
+        p=parent("ceiling_area" if ceiling else "floor_area")
+        p=replace(p,quantity_id="parent-"+key,input_entity_ids=("surface-"+key,),
+                  authority=MeasurementAuthorityType.DOCUMENTED_DIMENSION.value,
+                  metadata={**p.metadata,"figured_dimension_ids": ("dim1","dim2")})
+        b=replace(binding(key,(offset,0,offset+4,10),
+                          "ceiling_lining" if ceiling else "floor_finish_area"),
+                  parent_quantity_id=p.quantity_id)
+        return seal(monkeypatch,(b,),p=p,ring=rect(offset,0,offset+10,10),
+                    parent_trace=replace(trace(p),source_bbox=(offset,0,offset+10,10)))
+    # A and B have overlapping same-family geometry. C is independent.
+    # A ceiling in A's plane is a separate family, not a conflicting floor.
+    batches={"a":batch("a"),"b":batch("b"),"c":batch("c",offset=20),
+             "ceiling":batch("ceiling",ceiling=True)}
+    monkeypatch.setattr(module,"seal_live_floor_sections",lambda floor_id,**kw:batches[floor_id])
+    monkeypatch.setattr(module,"seal_live_ceiling_sections",lambda ceiling_id,**kw:batches[ceiling_id])
+    ids=("c","b","a") if reverse else ("a","b","c")
+    claim=NS(section_source_runtime=object(),
+             canonical_floors=tuple(NS(canonical_floor_id=k) for k in ids),
+             canonical_ceilings=(NS(canonical_ceiling_id="ceiling"),))
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is not None
+    assert {r["quantity_id"] for r in rows}=={
+        batches[k][0][0].quantity_id for k in ("c","ceiling")}
+    assert {entity for entity,reason in diagnostics if "competing sealed section" in reason}=={"a","b"}
+    assert verify_sealed_customer_output(run,rows).customer_row_count==2
+
+
+def test_no_section_quantity_records_explicit_diagnostic(monkeypatch):
+    claim=setup(monkeypatch)
+    empty=seal(monkeypatch,())
+    monkeypatch.setattr(module,"seal_live_floor_sections",lambda **kw:empty)
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is None and not rows
+    assert diagnostics==(("floor","no authenticated bounded section quantities"),)
