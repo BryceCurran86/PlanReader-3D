@@ -313,3 +313,40 @@ def test_the_handoff_switch_is_on_by_default_and_the_no_form_turns_it_off():
     assert handoff._parser().parse_args(base + ["--no-layered-building-ceiling-totals"]).layered_building_ceiling_totals is False
     for fn in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked):
         assert inspect.signature(fn).parameters["layered_building_ceiling_totals"].default is True
+
+
+def test_detail_finish_replaces_only_its_paired_room_frame_floor(monkeypatch):
+    from types import SimpleNamespace
+    import pb_layered_plan_publication as publication
+    pdf = sheet()
+    measured = M.measure_layered_plan(pdf, 1, door_head_mm=2100.0)
+    target, = [r for r in measured.rooms if r.floor_finish == "TILES"]
+    mm = measured.scale.mm_per_point
+    w = (target.box[2] - target.box[0])*mm - 20
+    h = (target.box[3] - target.box[1])*mm - 20
+    detail = SimpleNamespace(status="RESOLVED", floor_finish="TILES", width_mm=w,
+                             depth_mm=h, area_m2=w*h/1e6, room_rect_pdf_pts=(100,100,200,200))
+    monkeypatch.setattr(publication, "_detail_readings", lambda *a: ([(2,detail)], [], [], []))
+    # Source trace page must be part of the PDF. The actual room measurement
+    # still comes from the unchanged first page; the focused test supplies
+    # the independently resolved detail-reader output.
+    import fitz
+    with fitz.open(stream=pdf,filetype="pdf") as doc:
+        doc.new_page()
+        pdf=doc.tobytes()
+    legacy = publish(pdf, building_ceiling_totals=False)
+    corrected = publish(pdf, building_ceiling_totals=True)
+    assert any(q.family=="floor_finish_area" and q.metadata["location"]==target.where
+               and q.metadata["source_page"]=="2" for q in corrected.quantities)
+    assert not any(q.family=="floor_area" and q.metadata["location"]==target.where
+                   for q in corrected.quantities)
+    assert any(q.family=="floor_area" and q.metadata["location"]=="STORE" for q in corrected.quantities)
+    assert any(q.family=="floor_area" and q.metadata["location"]==target.where for q in legacy.quantities)
+    assert {q.quantity_id for q in legacy.quantities if q.family=="floor_finish_area"} == {
+        q.quantity_id for q in corrected.quantities if q.family=="floor_finish_area"}
+    # Ambiguous detail ownership cannot suppress either frame on its own.
+    monkeypatch.setattr(publication, "_detail_readings", lambda *a: ([(2,detail),(2,detail)], [], [], []))
+    ambiguous=publish(pdf, building_ceiling_totals=True)
+    assert not any(q.family=="floor_finish_area" and q.metadata["source_page"]=="2" for q in ambiguous.quantities)
+    assert any(q.family=="floor_finish_area" and q.metadata["location"]==target.where
+               for q in ambiguous.quantities)
