@@ -13,6 +13,7 @@ def test_review_keeps_native_lineage_and_separates_speculative_jamb_support(monk
     monkeypatch.setattr(review, "collect_source_black_segmented_door_swings", lambda r:())
     monkeypatch.setattr(review, "_collect_stroke_pair_strips", lambda r:[pair])
     monkeypatch.setattr(review, "_collect_merged_collinear_dark_face_strips", lambda r:[merged])
+    monkeypatch.setattr(review, "recover_source_painted_body_strips", lambda r:[])
     monkeypatch.setattr(review, "_collect_door_jamb_return_strips",
                         lambda r,w,hosts: [a,b] if len(hosts)==2 else [a])
     out=review.review_scoped_historical_wall_candidates(rows,viewport=(0,0,20,20))
@@ -94,3 +95,20 @@ def test_double_outline_junction_recovers_native_core_not_hatch_or_fixture():
     # A third inner face is ambiguous, not a licence to choose the widest.
     assert not review.recover_double_outline_junction_bands(
         rows+returns+[line((13,10),(13,80))])
+
+def test_painted_body_adapter_requires_original_visible_owned_paths(monkeypatch):
+    from pb_bounded_wall_equivalence_shadow import SourceWallBody
+    import pb_stacked_band_wall_body_shadow as painted
+    body=SourceWallBody(True,(10.,50.),(20.,26.),frozenset({0,1,2}),painted=True)
+    rows=[{"items":(("re",None),),"layer":""} for _ in range(3)]
+    monkeypatch.setattr(painted,"stacked_band_wall_bodies",lambda r:(body,))
+    strips=review.recover_source_painted_body_strips(rows)
+    assert len(strips)==1
+    assert strips[0].polygon.bounds==(10.,20.,50.,26.)
+    assert strips[0].native_path_indices()==(0,1,2)
+    assert not review.recover_source_painted_body_strips(rows[:2])
+    assert not review.recover_source_painted_body_strips(rows[:2]+[{"items":()}])
+    assert not review.recover_source_painted_body_strips(rows[:2]+[dict(rows[2],layer="furniture")])
+    monkeypatch.setattr(painted,"stacked_band_wall_bodies",lambda r:(
+        SourceWallBody(True,(10.,50.),(20.,26.),frozenset({0,1,2}),painted=False),))
+    assert not review.recover_source_painted_body_strips(rows)

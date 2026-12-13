@@ -931,7 +931,8 @@ def source_native_trace_preview(
         if (historical_wall_recovery is not None
                 and historical_wall_recovery.get("status") == "CANDIDATE"
                 and (historical_wall_recovery.get("independent_paired_jamb_candidate_count", 0)
-                     or historical_wall_recovery.get("double_outline_junction_candidate_count", 0))):
+                     or historical_wall_recovery.get("double_outline_junction_candidate_count", 0)
+                     or historical_wall_recovery.get("source_painted_body_candidate_count", 0))):
             from pb_source_historical_wall_recovery_review import accepts_paired_jamb_retry
             retry_viewport = tuple(historical_wall_recovery["viewport_pdf_pts"])
             retry_recorder = BarrierRecorder()

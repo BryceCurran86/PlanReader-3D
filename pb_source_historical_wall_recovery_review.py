@@ -133,6 +133,32 @@ def recover_double_outline_junction_bands(rows):
     return result
 
 
+def recover_source_painted_body_strips(rows):
+    """Adapt existing painted-body producer to canonical candidate strips.
+
+    Only independently faced, ended and network-supported painted bodies
+    are used. A body is not the padded historical single-face candidate
+    that led us to it. Keep the native fill and face lineage unchanged.
+    """
+    from shapely.geometry import box
+    from pb_next_wall_ring_preview import _Strip
+    from pb_stacked_band_wall_body_shadow import stacked_band_wall_bodies
+    strips = []
+    for body in stacked_band_wall_bodies(rows):
+        ids = tuple(sorted(body.path_indices))
+        if not body.painted or not ids or any(
+                not 0 <= i < len(rows) or not rows[i].get("items")
+                or explicitly_nonwall_layer(rows[i].get("layer")) for i in ids):
+            continue
+        a,b=body.along
+        c,d=body.across
+        bounds=(a,c,b,d) if body.horizontal else (c,a,d,b)
+        if b<=a or d<=c:
+            continue
+        strips.append(_Strip(ids[0],*bounds,box(*bounds),path_indices=ids))
+    return strips
+
+
 def source_paired_jamb_returns(rows, *, paired=None):
     """Reuse the original source return producer with independent pair hosts.
 
@@ -165,6 +191,7 @@ def review_scoped_historical_wall_candidates(rows, *, viewport):
     jambs = _collect_door_jamb_return_strips(scoped, witnesses, paired + merged)
     independent = _collect_door_jamb_return_strips(scoped, witnesses, paired)
     junction_bands = recover_double_outline_junction_bands(wall_ink)
+    painted_bodies = recover_source_painted_body_strips(wall_ink)
     def key(strip):
         return strip.native_path_indices(), tuple(strip.polygon.bounds)
     independently_supported = {key(s) for s in independent}
@@ -174,6 +201,8 @@ def review_scoped_historical_wall_candidates(rows, *, viewport):
             _receipt(s, scoped, independent_jamb_support=key(s) in independently_supported)
             for s in jambs
         ],
+        "source_painted_body_candidates": [_receipt(s, scoped) for s in painted_bodies],
+        "source_painted_body_candidate_count": len(painted_bodies),
         "double_outline_junction_candidates": [_receipt(s, scoped) for s in junction_bands],
         "double_outline_junction_candidate_count": len(junction_bands),
         "existing_paired_face_count": len(paired),

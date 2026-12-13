@@ -316,6 +316,7 @@ _PIECE_CODE_MODULES = (
     "pb_source_internal_swing_room_barrier", "pb_source_wall_outline_continuity_shadow",
     "pb_source_historical_wall_recovery_review", "pb_source_segmented_door_swing_shadow",
     "pb_source_structural_cleanup", "pb_source_layer_roles",
+    "pb_stacked_band_wall_body_shadow", "pb_bounded_wall_equivalence_shadow",
 )
 
 
@@ -2634,6 +2635,7 @@ def _layered_passes(
             from pb_source_historical_wall_recovery_review import (
                 source_paired_jamb_returns as recover_returns,
                 recover_double_outline_junction_bands,
+                recover_source_painted_body_strips,
             )
             # Only the original strict source rows may provide the jamb
             # itself and the independent paired-face support.
@@ -2646,7 +2648,12 @@ def _layered_passes(
             from pb_layered_wall_doorway_room_ring_shadow import _without_door_owned_paths
             native_wall_ink = _without_door_owned_paths(native, collect_source_black_segmented_door_swings(native))
             candidate_strips += recover_double_outline_junction_bands(native_wall_ink)
-            candidate_strips += recover_returns(native)
+            painted = recover_source_painted_body_strips(native_wall_ink)
+            candidate_strips += painted
+            # Recover native jamb returns with independently recognised
+            # painted wall bodies as additional real host witnesses.
+            independent_hosts = _collect_stroke_pair_strips(native_wall_ink) + painted
+            candidate_strips += recover_returns(native, paired=independent_hosts)
         keys: set[tuple] = set()
         unique = []
         for strip in candidate_strips:
