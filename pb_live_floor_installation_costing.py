@@ -122,13 +122,22 @@ def authenticate_original_doorway_transitions(doorways,owned,installed):
     """Prove closed-door seams meet adjacent finishes without gap or overlap."""
     for d in doorways:
         ids=tuple(d["finish_ids"])
-        if len(ids)!=2 or any(i not in owned for i in ids):
+        if len(ids)!=2 or ids[0]==ids[1] or any(i not in owned for i in ids):
             return "source_door_adjacent_finish_ownership_unavailable"
         aperture=Polygon(d["aperture_ring_pdf_pts"])
         line=LineString(d["closed_leaf_line_pdf_pts"])
-        if not aperture.is_valid or aperture.area<=0 or line.is_empty or line.length<=0:
+        if (not aperture.is_valid or aperture.area<=0 or line.is_empty
+                or not line.is_valid or line.length<=0 or not aperture.covers(line)):
             return "original_doorway_transition_geometry_invalid"
         a,b=(owned[i][1] for i in ids)
+        # The designated adjacent surfaces, not the union of all floor paint,
+        # must own the full aperture. A third finish cannot hide a missing
+        # strip, and touching the leaf does not prove disjoint coverage.
+        if (not a.union(b).buffer(1e-9).covers(aperture)
+                or a.intersection(b).intersection(aperture).area>1e-9
+                or any(i not in ids and item[1].intersection(aperture).area>1e-9
+                       for i,item in owned.items())):
+            return "original_installation_closed_leaf_seam_conflict"
         common=a.boundary.intersection(b.boundary).intersection(aperture)
         shared=(common.intersection(line) if aperture.boundary.covers(line)
                 else common.difference(aperture.boundary))
@@ -233,14 +242,31 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
                 or stable_contract_id("source_drawn_closed_leaf",proof,digest_chars=32)!=eid
                 or eid in used):
             return None,"source_closed_leaf_receipt_conflict"
-        aperture=box(*x["opening_box_pdf_pts"])
+        # A valid receipt for another aperture on this sheet is not a valid
+        # receipt for this opening. Bind the original swing/pocket proof to
+        # the exact same aperture already matched to canonical geometry.
+        swing=proof.get("source_swing")
+        aperture_bounds=_bounds(x.get("opening_box_pdf_pts"))
+        if (not isinstance(swing,dict) or aperture_bounds is None
+                or _bounds(swing.get("aperture_bbox_pdf_pts"))!=aperture_bounds):
+            return None,"source_closed_leaf_receipt_conflict"
+        try:
+            line=tuple(tuple(p) for p in x["closed_leaf_line_pdf_pts"])
+            original_line=tuple(tuple(p) for p in swing["closed_leaf_line_pdf_pts"])
+            if (line!=original_line or len(line)!=2
+                    or any(len(p)!=2 or any(type(v) not in (int,float)
+                           or not math.isfinite(v) for v in p) for p in line)):
+                return None,"source_closed_leaf_receipt_conflict"
+            leaf=LineString(line)
+        except (KeyError,TypeError,ValueError):
+            return None,"source_closed_leaf_receipt_conflict"
+        aperture=box(*aperture_bounds)
+        if not leaf.is_valid or leaf.length<=0 or not aperture.covers(leaf):
+            return None,"source_closed_leaf_receipt_conflict"
         owners=tuple(i for i,p in faces.items() if p.boundary.intersection(aperture.boundary).length>1e-8)
         if (len(owners)!=2 or any(o.host_wall_id not in (set(ids[i].bounding_wall_ids)|set(ids[i].canonical_bounding_wall_ids))
                                   for i in owners)):
             return None,"source_door_adjacent_finish_ownership_unavailable"
-        line=tuple(tuple(p) for p in x["closed_leaf_line_pdf_pts"])
-        if line!=tuple(tuple(p) for p in proof["source_swing"]["closed_leaf_line_pdf_pts"]):
-            return None,"source_closed_leaf_receipt_conflict"
         doors.append({"opening_id":o.canonical_opening_id,"finish_ids":owners,
                       "aperture_ring_pdf_pts":tuple(aperture.exterior.coords),
                       "closed_leaf_line_pdf_pts":line,
