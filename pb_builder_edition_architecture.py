@@ -615,7 +615,13 @@ class BuilderEditionEngine:
         """Group rows by master trade package, calculate direct costs, margins, and totals."""
         packages_dict: Dict[str, List[PricedLineItem]] = {code: [] for code in self.PACKAGE_NAMES}
 
-        for idx, row in enumerate(rows):
+        from pb_takeoff_authority_v164 import takeoff_row_pricing_authority
+
+        for row in rows:
+            # Use the same authority as the normal quote and JobHub pathways.
+            # Clear-area references and unresolved work never enter the contract sum.
+            if not takeoff_row_pricing_authority(row)[0]:
+                continue
             pkg = classify_trade_package(row)
             qty = float(row.get("quantity") or 0.0)
             rate = float(row.get("rate_per_unit") or 0.0)
