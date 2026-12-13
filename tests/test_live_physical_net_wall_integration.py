@@ -620,6 +620,7 @@ def test_physical_stage_checkpoint_is_observational(tmp_path):
         "wall_opening_authority",
         "canonical_wall_composition", "canonical_room_composition", "floor_grid_veto",
         "canonical_space_floor_composition", "room_area_authority",
+        "opening_void_authority", "opening_count_authority", "gross_wall_authority",
         "surface_authority", "physical_publication",
     ]
     assert profiled.quantity_m2 == baseline.quantity_m2
