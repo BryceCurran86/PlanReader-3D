@@ -132,3 +132,23 @@ def test_blocked_original_aggregate_cannot_launder_per_wall_net_m2(
     # An invalid retrospective claim cannot mutate the actual source result.
     assert produced.quantity_evidence.blocking_reasons==()
     assert len(publish_live_per_wall_surface_area_quantities(produced))==1
+
+
+def test_net_wall_source_seal_projects_as_nonbillable_physical_reference():
+    from pb_live_external_wall_surface_area_quantity_publication import project_live_per_wall_surface_review_rows
+    from pb_customer_output_verification import verify_sealed_customer_output
+    from pb_takeoff_authority_v164 import is_excluded_takeoff_row
+    original = _produced()
+    rows = project_live_per_wall_surface_review_rows(original, workspace_id=7, project_id="synthetic-source-wall-project")
+    run = seal_live_per_wall_surface_area_run(original, workspace_id=7, project_id="synthetic-source-wall-project")
+    assert verify_sealed_customer_output(run, rows).customer_row_count == 1
+    row = rows[0]
+    assert row["quantity"] == original.canonical_walls[0].net_area_m2
+    assert row["quantity_status"] == "To review"
+    assert row["finish_system"] == ""
+    assert row["quantity_family"] == "wall_net_area"
+    assert row["row_role"] == "reference_only"
+    assert is_excluded_takeoff_row(row)
+    assert row["commercial_projection_provenance"]["quantity"]["metadata"]["commercial_finish_permission"] is False
+    invalid = replace(original, quantity_evidence=replace(original.quantity_evidence, blocking_reasons=("unproven",)))
+    assert project_live_per_wall_surface_review_rows(invalid, workspace_id=7, project_id="synthetic-source-wall-project") == ()
