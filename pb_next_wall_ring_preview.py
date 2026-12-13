@@ -293,6 +293,7 @@ class _LayeredPieces:
     unsupported: int
     unplaced_swings: int
     ambiguous_swings: int
+    outline_continuity: bool = False
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,7 @@ class _LayeredPass:
 _PIECE_CODE_MODULES = (
     "pb_next_wall_ring_preview", "pb_layered_wall_doorway_room_ring_shadow", "pb_new_source_dark_ink_scope",
     "pb_wall_layer_evidence_shadow", "pb_migration_contracts", "pb_source_native_cavity_slider_jamb_shadow",
-    "pb_source_internal_swing_room_barrier",
+    "pb_source_internal_swing_room_barrier", "pb_source_wall_outline_continuity_shadow",
 )
 
 
@@ -2510,6 +2511,7 @@ def _layered_passes(
     source_words: Sequence[Mapping[str, Any]] = (),
     stroke_pair_wall_faces: bool = False,
     wall_end_stroke_closures: bool = False,
+    wall_outline_continuity: bool = False,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
@@ -2530,6 +2532,8 @@ def _layered_passes(
         raise ValueError("stroke_pair_wall_faces must be an explicit boolean")
     if type(wall_end_stroke_closures) is not bool:
         raise ValueError("wall_end_stroke_closures must be an explicit boolean")
+    if type(wall_outline_continuity) is not bool or (wall_outline_continuity and not stroke_pair_wall_faces):
+        raise ValueError("wall_outline_continuity requires explicit native stroke-pair mode")
     if type(source_sha256) is not str or len(source_sha256) != 64 or any(c not in "0123456789abcdef" for c in source_sha256):
         raise ValueError("source_sha256 must be a 64-char lowercase hex digest")
     if type(page_index) is not int or page_index < 0:
@@ -2551,6 +2555,7 @@ def _layered_passes(
                         source_words=source_words,
                         stroke_pair_wall_faces=True,
                         wall_end_stroke_closures=wall_end_stroke_closures,
+                        wall_outline_continuity=wall_outline_continuity,
                         source_pair_baseline_drawings=source_pair_baseline_drawings,
                         viewport_pdf_pts=box,
                         source_owned_doorway_chords=source_owned_doorway_chords,
@@ -2901,10 +2906,54 @@ def _layered_passes(
             source_sha256=source_sha256, page_index=page_index,
         )
 
+    if wall_outline_continuity:
+        # Use only the strict native source rows already admitted to this
+        # pass. Neither a restored neutral overlay nor a raster-derived line
+        # can authenticate a missing outline piece.
+        native_rows = strict_indexed if strict_indexed is not None else indexed
+        strips = list(strips) + list(_recover_native_outline_strips(
+            native_rows, strips, arcs, closures, closure_rects))
     return [_LayeredPass(_LayeredPieces(
         source_sha256, page_index, tuple(strips), tuple(other_fills), tuple(closures), tuple(closure_rects),
         tuple(unresolved), domain, len(gaps), unsupported, unplaced, ambiguous,
+        wall_outline_continuity,
     ))]
+
+
+def _recover_native_outline_strips(drawings, strips, arcs, closures, closure_rects):
+    """Source-drawn wall steps and frames beside uniquely closed swing doors.
+
+    Preserve native path IDs. No loose swing is made into a closure here;
+    existing authenticated closure ownership is required for frame recovery.
+    """
+    from pb_source_wall_outline_continuity_shadow import wall_outline_continuity_pieces
+    wall_ink = _closed_union([s.polygon for s in strips])
+    occupied = _closed_union([wall_ink, *(rect for _, rect in closure_rects)])
+    symbols = {i for arc in arcs for i in (arc["arc"], arc["leaf"])}
+    doors = []
+    for arc in arcs:
+        centre, tip = arc["centre"], arc["closed_tip"]
+        dx, dy = abs(centre[0]-tip[0]), abs(centre[1]-tip[1])
+        if min(dx,dy) > NOISE_PT or max(dx,dy) <= NOISE_PT:
+            continue
+        horizontal = dx > dy
+        perp = centre[1] if horizontal else centre[0]
+        lo, hi = sorted((centre[0],tip[0]) if horizontal else (centre[1],tip[1]))
+        owners = [c for c in closures if c.kind == KIND_SWING
+                  and c.horizontal == horizontal
+                  and {arc["arc"], arc["leaf"]}.issubset(c.native_path_indices)
+                  and c.band[0]-NOISE_PT <= perp <= c.band[1]+NOISE_PT
+                  and abs(c.gap_interval[0]-lo) <= NOISE_PT
+                  and abs(c.gap_interval[1]-hi) <= NOISE_PT]
+        if len(owners)==1:
+            doors.append((horizontal,perp,lo,hi))
+    symbols.update(i for c in closures for i in c.native_path_indices
+                   if i not in c.wall_path_indices)
+    recovered = []
+    for index, polygon in wall_outline_continuity_pieces(drawings, strips, wall_ink, doors, symbols):
+        if not occupied.covers(polygon):
+            recovered.append(_Strip(index, *polygon.bounds, polygon))
+    return tuple(recovered)
 
 
 def _form_layered_rooms(
@@ -2957,6 +3006,12 @@ def _form_layered_rooms(
         )
         if adjacent_open:
             reasons.append(REASON_OPEN_GAP)
+        if pieces.outline_continuity:
+            from pb_source_wall_outline_continuity_shadow import doorway_frame_leaks
+            if any(doorway_frame_leaks(part, (c.horizontal, c.band, *c.gap_interval),
+                                      median_thickness/2)
+                   for c in closures if c.kind == KIND_SWING):
+                reasons.append("source_closed_doorway_frame_leak_unresolved")
         base = _dedupe_ring(tuple((round(x, 4), round(y, 4)) for x, y in list(part.exterior.coords)[:-1]))
         coords = _canonical_ring(_dedupe_ring(
             _split_at_closures(base, [(c.horizontal, c.band, c.gap_interval[0], c.gap_interval[1]) for c in closures])
@@ -3112,6 +3167,7 @@ def build_layered_wall_doorway_room_rings(
     source_words: Sequence[Mapping[str, Any]] = (),
     stroke_pair_wall_faces: bool = False,
     wall_end_stroke_closures: bool = False,
+    wall_outline_continuity: bool = False,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
@@ -3138,6 +3194,7 @@ def build_layered_wall_doorway_room_rings(
         panel_lift_label_closure=panel_lift_label_closure, source_native_cs_jamb_closure=source_native_cs_jamb_closure,
         source_native_internal_swing_closure=source_native_internal_swing_closure, source_words=source_words,
         stroke_pair_wall_faces=stroke_pair_wall_faces, wall_end_stroke_closures=wall_end_stroke_closures,
+        wall_outline_continuity=wall_outline_continuity,
         source_pair_baseline_drawings=source_pair_baseline_drawings, viewport_pdf_pts=viewport_pdf_pts,
         source_owned_doorway_chords=source_owned_doorway_chords,
     )
