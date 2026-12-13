@@ -227,6 +227,8 @@ class LayeredDoorwayClosure:
     wall_path_indices: tuple[int, ...]
     # Original native text witnesses for a panel door; these are not wall geometry.
     native_word_refs: tuple[str, ...] = ()
+    # Only present for the native framed-leaf recovery; part of its identity.
+    frame_host_paths: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,7 @@ class _LayeredPieces:
     unsupported: int
     unplaced_swings: int
     ambiguous_swings: int
+    outline_continuity: bool = False
 
 
 @dataclass(frozen=True)
@@ -308,7 +311,7 @@ class _LayeredPass:
 _PIECE_CODE_MODULES = (
     "pb_next_wall_ring_preview", "pb_layered_wall_doorway_room_ring_shadow", "pb_new_source_dark_ink_scope",
     "pb_wall_layer_evidence_shadow", "pb_migration_contracts", "pb_source_native_cavity_slider_jamb_shadow",
-    "pb_source_internal_swing_room_barrier",
+    "pb_source_internal_swing_room_barrier", "pb_source_wall_outline_continuity_shadow",
 )
 
 
@@ -2510,6 +2513,7 @@ def _layered_passes(
     source_words: Sequence[Mapping[str, Any]] = (),
     stroke_pair_wall_faces: bool = False,
     wall_end_stroke_closures: bool = False,
+    wall_outline_continuity: bool = False,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
@@ -2530,6 +2534,8 @@ def _layered_passes(
         raise ValueError("stroke_pair_wall_faces must be an explicit boolean")
     if type(wall_end_stroke_closures) is not bool:
         raise ValueError("wall_end_stroke_closures must be an explicit boolean")
+    if type(wall_outline_continuity) is not bool or (wall_outline_continuity and not stroke_pair_wall_faces):
+        raise ValueError("wall_outline_continuity requires explicit native stroke-pair mode")
     if type(source_sha256) is not str or len(source_sha256) != 64 or any(c not in "0123456789abcdef" for c in source_sha256):
         raise ValueError("source_sha256 must be a 64-char lowercase hex digest")
     if type(page_index) is not int or page_index < 0:
@@ -2551,6 +2557,7 @@ def _layered_passes(
                         source_words=source_words,
                         stroke_pair_wall_faces=True,
                         wall_end_stroke_closures=wall_end_stroke_closures,
+                        wall_outline_continuity=wall_outline_continuity,
                         source_pair_baseline_drawings=source_pair_baseline_drawings,
                         viewport_pdf_pts=box,
                         source_owned_doorway_chords=source_owned_doorway_chords,
@@ -2901,10 +2908,152 @@ def _layered_passes(
             source_sha256=source_sha256, page_index=page_index,
         )
 
+    if wall_outline_continuity:
+        # Use only the strict native source rows already admitted to this
+        # pass. Neither a restored neutral overlay nor a raster-derived line
+        # can authenticate a missing outline piece.
+        native_rows = strict_indexed if strict_indexed is not None else indexed
+        # A truly unplaced native swing can be a source-drawn framed opening
+        # with no long-wall gap. Do not retry a contested or previously owned
+        # swing, or use neutral-restored geometry as its host evidence.
+        if unplaced and strict_indexed is None:
+            recovered_doors = _recover_unplaced_framed_swings(
+                native_rows, strips, arcs, gaps, closures, closure_rects,
+                source_sha256=source_sha256, page_index=page_index)
+            if recovered_doors:
+                closures.extend(c for c, _ in recovered_doors)
+                closure_rects.extend((c.closure_id, rect) for c, rect in recovered_doors)
+                unplaced -= len(recovered_doors)
+        strips = list(strips) + list(_recover_native_outline_strips(
+            native_rows, strips, arcs, closures, closure_rects))
     return [_LayeredPass(_LayeredPieces(
         source_sha256, page_index, tuple(strips), tuple(other_fills), tuple(closures), tuple(closure_rects),
         tuple(unresolved), domain, len(gaps), unsupported, unplaced, ambiguous,
+        wall_outline_continuity,
     ))]
+
+
+def _recover_unplaced_framed_swings(drawings, strips, arcs, gaps, closures, closure_rects,
+                                    *, source_sha256, page_index):
+    """Recover a topology-only swing where its actual frame reaches two hosts.
+
+    Both ends of the leaf must be supported by drawn frame pieces. Never
+    retry an ambiguous gap, extrapolate a leaf, or compete with a closure.
+    The thin leaf barrier is not an authenticated wall or installed opening.
+    """
+    from pb_source_wall_outline_continuity_shadow import (
+        framed_leaf_doorways, wall_outline_continuity_pieces,
+    )
+    wall_ink = _closed_union([s.polygon for s in strips])
+    symbols = {i for arc in arcs for i in (arc["arc"], arc["leaf"])}
+    used = {i for c in closures for i in c.native_path_indices}
+    spans = []
+    for arc in arcs:
+        centre, tip = arc["centre"], arc["closed_tip"]
+        dx, dy = abs(centre[0]-tip[0]), abs(centre[1]-tip[1])
+        if min(dx,dy) > NOISE_PT or max(dx,dy) <= NOISE_PT:
+            continue
+        h = dx > dy
+        perp = centre[1] if h else centre[0]
+        lo, hi = sorted((centre[0],tip[0]) if h else (centre[1],tip[1]))
+        band = (perp-.6, perp+.6)  # topology thickness used by native frame proof
+        rect = box(lo,band[0],hi,band[1]) if h else box(band[0],lo,band[1],hi)
+        spans.append((arc, (h,perp,lo,hi), band, rect))
+    eligible = []
+    for arc, door, band, rect in spans:
+        if {arc["arc"],arc["leaf"]} & used:
+            continue
+        _, unplaced, ambiguous = _place_swings((arc,),gaps)
+        if unplaced != 1 or ambiguous:
+            continue
+        if any(other is not arc and rect.distance(other_rect) <= NOISE_PT
+               for other, _, _, other_rect in spans):
+            continue
+        if any(rect.distance(other_rect) <= NOISE_PT for _,other_rect in closure_rects):
+            continue
+        eligible.append((arc,door,band,rect))
+    frames = framed_leaf_doorways(drawings,wall_ink,
+                                 tuple(door for _,door,_,_ in eligible),symbols)
+    output = []
+    for (arc,door,band,rect), frame in zip(eligible,frames):
+        if frame is None or frame.is_empty:
+            continue
+        h,perp,lo,hi = door
+        # Split the native frame at the middle of the original leaf. Each
+        # side must reach one distinct existing wall strip, not just a
+        # bounding box or the other side's host.
+        x0,y0,x1,y1 = frame.bounds
+        mid = (lo+hi)/2
+        if h:
+            if not x0 < mid < x1:
+                continue
+            left,right = frame.intersection(box(x0,y0,mid,y1)),frame.intersection(box(mid,y0,x1,y1))
+        else:
+            if not y0 < mid < y1:
+                continue
+            left,right = frame.intersection(box(x0,y0,x1,mid)),frame.intersection(box(x0,mid,x1,y1))
+        if left.is_empty or right.is_empty:
+            continue
+        hosts = []
+        for side in (left,right):
+            hits = {tuple(s.native_path_indices()) for s in strips
+                    if side.distance(s.polygon) <= NOISE_PT and s.native_path_indices()}
+            if len(hits) != 1:
+                break
+            hosts.append(next(iter(hits)))
+        if len(hosts)!=2 or set(hosts[0]) & set(hosts[1]):
+            continue
+        frame_paths = {index for index,piece in wall_outline_continuity_pieces(
+            drawings,strips,wall_ink,(door,),symbols) if frame.covers(piece)}
+        if len(frame_paths)<2 or frame_paths & used:
+            continue
+        native = tuple(sorted({arc["arc"],arc["leaf"],*frame_paths}))
+        host_ids = tuple(sorted(set(hosts[0])|set(hosts[1])))
+        cid = stable_contract_id("layered_doorway_closure", {
+            "source_sha256":source_sha256,"page_index":page_index,
+            "kind":KIND_SWING,"horizontal":h,"band":[round(v,3) for v in band],
+            "gap":[round(lo,3),round(hi,3)],"native":list(native),
+            "frame_host_paths":list(host_ids)},digest_chars=24)
+        output.append((LayeredDoorwayClosure(cid,KIND_SWING,h,band,(lo,hi),native,host_ids,
+                                             frame_host_paths=host_ids),rect))
+        used.update(native)
+    return tuple(output)
+
+
+def _recover_native_outline_strips(drawings, strips, arcs, closures, closure_rects):
+    """Source-drawn wall steps and frames beside uniquely closed swing doors.
+
+    Preserve native path IDs. No loose swing is made into a closure here;
+    existing authenticated closure ownership is required for frame recovery.
+    """
+    from pb_source_wall_outline_continuity_shadow import wall_outline_continuity_pieces
+    wall_ink = _closed_union([s.polygon for s in strips])
+    occupied = _closed_union([wall_ink, *(rect for _, rect in closure_rects)])
+    symbols = {i for arc in arcs for i in (arc["arc"], arc["leaf"])}
+    doors = []
+    for arc in arcs:
+        centre, tip = arc["centre"], arc["closed_tip"]
+        dx, dy = abs(centre[0]-tip[0]), abs(centre[1]-tip[1])
+        if min(dx,dy) > NOISE_PT or max(dx,dy) <= NOISE_PT:
+            continue
+        horizontal = dx > dy
+        perp = centre[1] if horizontal else centre[0]
+        lo, hi = sorted((centre[0],tip[0]) if horizontal else (centre[1],tip[1]))
+        owners = [c for c in closures if c.kind == KIND_SWING
+                  and c.horizontal == horizontal
+                  and {arc["arc"], arc["leaf"]}.issubset(c.native_path_indices)
+                  and c.band[0]-NOISE_PT <= perp <= c.band[1]+NOISE_PT
+                  and abs(c.gap_interval[0]-lo) <= NOISE_PT
+                  and abs(c.gap_interval[1]-hi) <= NOISE_PT]
+        if len(owners)==1:
+            doors.append((horizontal,perp,lo,hi))
+    symbols.update(i for c in closures if c.kind != KIND_SWING
+                   for i in c.native_path_indices if i not in c.wall_path_indices)
+    recovered = []
+    for index, polygon in wall_outline_continuity_pieces(drawings, strips, wall_ink, doors, symbols):
+        if not occupied.covers(polygon):
+            recovered.append(_Strip(index, *polygon.bounds, polygon))
+    return tuple(recovered)
 
 
 def _form_layered_rooms(
@@ -2957,6 +3106,12 @@ def _form_layered_rooms(
         )
         if adjacent_open:
             reasons.append(REASON_OPEN_GAP)
+        if pieces.outline_continuity:
+            from pb_source_wall_outline_continuity_shadow import doorway_frame_leaks
+            if any(doorway_frame_leaks(part, (c.horizontal, c.band, *c.gap_interval),
+                                      median_thickness/2)
+                   for c in closures if c.kind == KIND_SWING):
+                reasons.append("source_closed_doorway_frame_leak_unresolved")
         base = _dedupe_ring(tuple((round(x, 4), round(y, 4)) for x, y in list(part.exterior.coords)[:-1]))
         coords = _canonical_ring(_dedupe_ring(
             _split_at_closures(base, [(c.horizontal, c.band, c.gap_interval[0], c.gap_interval[1]) for c in closures])
@@ -3112,6 +3267,7 @@ def build_layered_wall_doorway_room_rings(
     source_words: Sequence[Mapping[str, Any]] = (),
     stroke_pair_wall_faces: bool = False,
     wall_end_stroke_closures: bool = False,
+    wall_outline_continuity: bool = False,
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
@@ -3138,6 +3294,7 @@ def build_layered_wall_doorway_room_rings(
         panel_lift_label_closure=panel_lift_label_closure, source_native_cs_jamb_closure=source_native_cs_jamb_closure,
         source_native_internal_swing_closure=source_native_internal_swing_closure, source_words=source_words,
         stroke_pair_wall_faces=stroke_pair_wall_faces, wall_end_stroke_closures=wall_end_stroke_closures,
+        wall_outline_continuity=wall_outline_continuity,
         source_pair_baseline_drawings=source_pair_baseline_drawings, viewport_pdf_pts=viewport_pdf_pts,
         source_owned_doorway_chords=source_owned_doorway_chords,
     )

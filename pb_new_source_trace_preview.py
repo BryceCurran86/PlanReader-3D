@@ -204,6 +204,8 @@ def _canonical_source_trace_model(
             "wall_path_indices": [
                 int(value) for value in closure.wall_path_indices
             ],
+            **({"frame_host_paths": list(closure.frame_host_paths)}
+               if getattr(closure, "frame_host_paths", ()) else {}),
             "physical_opening_authenticated": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
@@ -889,6 +891,7 @@ def source_native_trace_preview(
                 strict_wall_drawings if neutral_dark_added else None
             ),
             wall_end_stroke_closures=False,
+            wall_outline_continuity=source_modality.route == "native_vector",
             viewport_pdf_pts=panes,
             # copies: the applied notes written into the block below must not change the tracer's inputs between traces
             source_owned_doorway_chords=() if doorway_chords is None else tuple(dict(c) for c in doorway_chords["chords"]),
