@@ -1,9 +1,8 @@
 """Source-owned nonstructural groups for wall topology, never quantity deletion.
 
-CUR-B01: live blanking requires source authentication (owner green rule,
-explicit hatch/equipment layers, legend-owned fixture outlines, or hatch
-motifs corroborated by those proofs). Uncorroborated hatch/color hints stay
-review-only. Wall and opening layers are never blanked.
+CUR-B01: color, generic hatch layers and repetition are hints, not source
+ownership. Only independently owned fixture/equipment paths can corroborate
+these hints; ambiguous geometry stays in the original wall/opening mask.
 """
 from __future__ import annotations
 
@@ -44,11 +43,6 @@ _LIVE_BLANK_GROUP_ALLOWLIST = frozenset({
     "dimension_ink",
     "annotation_leader",
     "sheet_rules",
-    "authenticated_legend_fixture",
-    "authenticated_owner_green_ink",
-    "authenticated_hatch_layer",
-    "authenticated_rcp_equipment",
-    "authenticated_corroborated_hatch_motif",
 })
 # Uncorroborated diagnostic hints — never live-blanked by themselves.
 _REVIEW_ONLY_GROUP_NAMES = frozenset({
@@ -134,7 +128,7 @@ def _eligible_anonymous_stroke(row: Mapping[str, Any]) -> bool:
 
 
 def recover_owner_excluded_green_ink_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Owner-authenticated green aisle/equipment ink (unprotected layers only)."""
+    """Color-only candidates; independent native ownership is still required."""
     out: set[int] = set()
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not row.get("items"):
@@ -147,7 +141,7 @@ def recover_owner_excluded_green_ink_paths(drawings: Sequence[Mapping[str, Any]]
 
 
 def recover_explicit_hatch_layer_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Named hatch/pattern layers (source layer attestation)."""
+    """Named hatch/pattern hints, not independent proof of nonstructure."""
     out: set[int] = set()
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not row.get("items"):
@@ -253,10 +247,11 @@ def recover_authenticated_legend_fixture_paths(
         if receipt.get("classification") != "nonstructural_fixture":
             continue
         owners = receipt.get("source_path_ids") or ()
-        if any(
-            type(i) is int
-            and 0 <= i < len(drawings)
-            and source_wall_layer_role(drawings[i].get("layer")) is not None
+        # A mixed fixture/structural group is ambiguous as a whole.
+        if not owners or any(
+            type(i) is not int or not (0 <= i < len(drawings))
+            or source_wall_layer_role(drawings[i].get("layer")) is not None
+            or _is_protected_structural_or_opening_layer(drawings[i].get("layer"))
             for i in owners
         ):
             continue
@@ -274,15 +269,31 @@ def authenticated_live_nonstructural_path_ids(
     drawings: Sequence[Mapping[str, Any]],
     words: Sequence[Any] = (),
     legend_lines: Sequence[str] = (),
+    *,
+    fixture_path_ids: Sequence[int] | None = None,
+    review_hints: Mapping[str, frozenset[int]] | None = None,
 ) -> dict[str, frozenset[int]]:
-    """Source-authenticated nonstructural paths eligible for live wall-mask blanking."""
-    green = recover_owner_excluded_green_ink_paths(drawings)
-    hatch_layer = recover_explicit_hatch_layer_paths(drawings)
-    rcp = recover_rcp_equipment_layer_paths(drawings)
-    motif = recover_repeated_hatch_motif_paths(drawings)
-    legend = recover_authenticated_legend_fixture_paths(drawings, words, legend_lines)
-    corroborators = green | hatch_layer | legend
-    corroborated_motif = frozenset(i for i in motif if i in corroborators)
+    """Review-only subsets of independently owned original nonstructural paths."""
+    # Reuse exact native fixture path IDs already emitted by the canonical
+    # fixture mask rather than recomputing source geometry during preview.
+    if fixture_path_ids is None:
+        legend = recover_authenticated_legend_fixture_paths(drawings, words, legend_lines)
+    else:
+        legend = frozenset(i for i in fixture_path_ids
+                           if type(i) is int and 0 <= i < len(drawings)
+                           and not _is_protected_structural_or_opening_layer(drawings[i].get("layer"))
+                           and drawings[i].get("fill") is None and drawings[i].get("items"))
+    equipment = frozenset(i for i, row in enumerate(drawings)
+                          if explicit_equipment_layer(row)
+                          and not _is_protected_structural_or_opening_layer(row.get("layer")))
+    # One hint cannot authenticate another (e.g. green plus repeated strokes).
+    owned = legend | equipment
+    hints = grouped_nonstructural_review_path_ids(drawings) if review_hints is None else review_hints
+    green = hints["owner_excluded_green_ink"] & owned
+    hatch_layer = hints["explicit_hatch_layer"] & owned
+    rcp = hints["rcp_equipment_layer"] & owned
+    motif = hints["repeated_hatch_motif"]
+    corroborated_motif = motif & owned
     return {
         "authenticated_legend_fixture": legend,
         "authenticated_owner_green_ink": green,
@@ -316,9 +327,8 @@ def grouped_nonstructural_path_ids(drawings, words, legend_lines=()):
             i for i in recover_native_annotation_leader_paths(drawings, words) if eligible(i)
         ),
     }
-    groups.update(
-        authenticated_live_nonstructural_path_ids(drawings, words, legend_lines)
-    )
+    # The canonical fixture stage already consumes original legend ownership.
+    # Do not widen the proven mask with diagnostic hint subsets.
     return groups
 
 
@@ -337,12 +347,16 @@ def grouped_nonstructural_review_census(
     *,
     words: Sequence[Any] = (),
     legend_lines: Sequence[str] = (),
+    fixture_path_ids: Sequence[int] | None = None,
     page_index: int | None = None,
     source_sha256: str | None = None,
 ) -> dict[str, Any]:
     """CUR-B01 census: review hints vs authenticated live blank sets."""
     hints = grouped_nonstructural_review_path_ids(drawings)
-    auth = authenticated_live_nonstructural_path_ids(drawings, words, legend_lines)
+    auth = authenticated_live_nonstructural_path_ids(
+        drawings, words, legend_lines, fixture_path_ids=fixture_path_ids,
+        review_hints=hints,
+    )
     hint_counts = {name: len(ids) for name, ids in hints.items()}
     auth_counts = {name: len(ids) for name, ids in auth.items()}
     uncorroborated_motif = len(
@@ -351,12 +365,12 @@ def grouped_nonstructural_review_census(
     return {
         "lane": "cursor_cur_b01_nonstructural_review_census",
         "status": "CANDIDATE" if (sum(hint_counts.values()) or sum(auth_counts.values())) else "ABSTAINED",
-        "reason": "authenticated_live_blank_and_review_hints",
+        "reason": "independently_owned_subsets_and_review_hints",
         "counts": hint_counts,
         "authenticated_live_counts": auth_counts,
         "uncorroborated_hatch_motif_retained": uncorroborated_motif,
         "path_index_universe_length": len(drawings),
-        "applies_to_live_wall_mask": True,  # authenticated subset only
+        "applies_to_live_wall_mask": False,  # diagnostic subsets of existing owned paths
         "review_hints_apply_to_live_wall_mask": False,
         "wall_authority": False,
         "measurement_authorized": False,

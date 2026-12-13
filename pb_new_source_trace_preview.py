@@ -651,13 +651,11 @@ def source_native_trace_preview(
         # GPT owns physical room closure — this step never invents rings.
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
             drawings, strict_wall_drawings, wall_drawings, frame_words,
-            legend_lines=legend_lines,
         )
         try:
             cur_b01_review_census = grouped_nonstructural_review_census(
                 drawings,
-                words=frame_words,
-                legend_lines=legend_lines,
+                fixture_path_ids=fixture_paths_blanked,
                 page_index=page_index,
                 source_sha256=sha,
             )
@@ -695,8 +693,7 @@ def source_native_trace_preview(
 
             fixture_restore_evidence = cursor_fixture_restore_evidence_packet(
                 drawings,
-                words=frame_words,
-                legend_lines=legend_lines,
+                fixture_path_ids=fixture_paths_blanked,
                 page_index=page_index,
                 source_sha256=sha,
             )
