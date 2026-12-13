@@ -270,6 +270,14 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
         meta.update(source_finish_hatch_recovery=recovery_proof,
                     source_finish_hatch_recovery_id=recovery_id)
     evidence = (*figures,recovery_id) if recovery_id else figures
+    # The actual source-owned orthogonal parts, not the enclosing rectangle,
+    # establish overlap ownership for nonrectangular floors.
+    if room.parts:
+        shape_proof = {"source_sha256": digest, "source_page": str(page_no),
+                       "parts": room.parts, "source_bbox": room.rect_pdf_pts}
+        shape_id = stable_contract_id("chain_floor_shape", shape_proof, digest_chars=32)
+        meta.update(source_floor_shape=shape_proof, source_floor_shape_id=shape_id)
+        evidence = (*evidence, shape_id)
     pattern = floor[2] if len(floor)>2 and not floor[0] else None
     if code is not None and pattern is not None:
         from dataclasses import asdict
@@ -356,6 +364,7 @@ def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
     """
     import math
     from shapely.geometry import box
+    from shapely.ops import unary_union
 
     existing = tuple(existing)
     represented = set()
@@ -385,7 +394,35 @@ def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
             return None
         if not all(math.isfinite(v) for v in (a,b,c,d)) or a >= c or b >= d:
             return None
-        return box(a,b,c,d)
+        envelope = box(a,b,c,d)
+        meta = row.get("commercial_projection_provenance", {}).get("quantity", {}).get("metadata", {})
+        proof = meta.get("source_floor_shape")
+        if proof is None:
+            return envelope
+        try:
+            if (proof["source_sha256"] != row["source_sha256"]
+                    or str(proof["source_page"]) != str(row["source_page"])
+                    or tuple(proof["source_bbox"]) != tuple(raw)
+                    or meta["source_floor_shape_id"] != stable_contract_id("chain_floor_shape", proof, digest_chars=32)
+                    or meta["source_floor_shape_id"] not in row.get("evidence_ids", ())):
+                return None
+            parts = []
+            for part in proof["parts"]:
+                x0,y0,x1,y1 = map(float, part)
+                if not all(math.isfinite(v) for v in (x0,y0,x1,y1)) or x0 >= x1 or y0 >= y1:
+                    return None
+                piece = box(x0,y0,x1,y1)
+                if not envelope.covers(piece):
+                    return None
+                parts.append(piece)
+            shape = unary_union(parts)
+            if (len(parts) < 2 or shape.is_empty or not shape.is_valid
+                    or shape.geom_type != "Polygon" or shape.bounds != envelope.bounds
+                    or abs(shape.area - sum(p.area for p in parts)) > 1e-6):
+                return None
+            return shape
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
 
     accepted = []
     for row in recovered:
@@ -408,6 +445,65 @@ def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
         if not conflict:
             accepted.append(row)
     return tuple(accepted)
+
+
+def quarantine_invalid_legacy_floor_rows(unit_rows, units, sealed_rows, invalid_rows, coverage, fields):
+    """Quarantine invalid legacy polygons, not a name-based room merge.
+
+    Only a current invalid Review candidate from the legacy extractor is
+    eligible. A matching sealed floor in the same source/page is the trigger,
+    not a claim that two differently situated labels are one physical room.
+    Retain diagnostic evidence and all valid or manually entered rows.
+    """
+    import json
+    def named(row):
+        return dict(zip(fields, row))
+    def key(row):
+        return (str(row.get("location") or "").strip().casefold(),
+                str(row.get("source_page") or ""))
+    sealed = []
+    for row in sealed_rows:
+        r = named(row)
+        if r.get("row_role") != "floor_area" or r.get("quantity_status") != "To review":
+            continue
+        try:
+            prov = json.loads(r.get("notes") or "")
+            q = prov["quantity"]
+            trace = prov["source_trace"]
+            qid = q["quantity_id"]
+            if (not qid.startswith(("chain_room_floor_area_", "chain_room_floor_finish_area_"))
+                    or qid not in r["source_reference"] or q["abstained"]
+                    or str(trace["source_page"]) != str(r["source_page"])):
+                continue
+            sealed.append((key(r), trace["source_sha256"], qid))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    rejected = []
+    for raw, doc_id in invalid_rows:
+        r = named(raw)
+        if (r.get("row_role") != "floor_area" or r.get("quantity_status") != "Review"
+                or "PB RoomFace v2" not in str(r.get("source_reference") or "")
+                or not key(r)[0] or unit_rows.count(raw) != 1):
+            continue
+        sources = {report.get("source_sha256") for report in coverage.get("source_reports", ())
+                   if doc_id in report.get("document_ids", ())
+                   and int(key(r)[1] or 0)-1 in report.get("page_indices", ())}
+        matches = [qid for k, sha, qid in sealed if k == key(r) and sha in sources]
+        if len(sources) != 1 or len(matches) != 1:
+            continue
+        rejected.append(raw)
+        coverage.setdefault("invalid_legacy_floor_quarantine", []).append({
+            "location": r["location"], "source_page": r["source_page"],
+            "document_id": doc_id, "rejected_quantity": r["quantity"],
+            "sealed_quantity_id": matches[0], "reason": "invalid_legacy_polygon_not_a_measurement"})
+    def rejected_summary(summary):
+        return summary.get("room_face") and any(
+            summary.get("source") == named(row).get("source_reference")
+            and summary.get("label") == named(row).get("location")
+            and round(float(summary.get("area_m2") or 0),2) == named(row).get("quantity")
+            for row in rejected)
+    return ([row for row in unit_rows if row not in rejected],
+            [summary for summary in units if not rejected_summary(summary)])
 
 
 def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,

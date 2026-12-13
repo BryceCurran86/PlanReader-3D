@@ -409,6 +409,10 @@ def test_original_lot16_ensuite_pattern_seals_once_without_changing_wir():
     assert ens[0].metadata["source_floor_pattern_evidence_id"] in ens[0].evidence_ids
     assert [(q.value,q.metadata["finish_code"]) for q in r.quantities if q.family=="floor_finish_area" and q.metadata.get("location")=="WIR"]==[(2.948,"VINYL")]
     assert len([q for q in r.customer_rows if q["quantity_id"]==ens[0].quantity_id])==1
+    from pb_chain_room_ceiling_publication import admit_disjoint_chain_floor_rows
+    admitted = admit_disjoint_chain_floor_rows(r.customer_rows, ())
+    assert [(x["quantity"], x["location"]) for x in admitted if x["location"] in ("ENS", "WIR")] == [(7.181,"ENS"),(2.948,"WIR")]
+    assert len([x for x in admitted if x["location"]=="WIR"]) == 1
 
 
 @pytest.mark.parametrize("finish", ["TILES", "CARPET"])
@@ -607,3 +611,19 @@ def test_chain_partial_floor_overlap_unknown_scope_and_unrepresented_evidence_ve
     assert admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,)) == (candidate,)
     q.blocking_reasons=("conflict",)
     assert not admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,))
+
+
+def test_invalid_legacy_floor_quarantine_is_source_scoped_and_preserves_valid_rows():
+    import json
+    from pb_chain_room_ceiling_publication import quarantine_invalid_legacy_floor_rows
+    fields=("row_role","quantity_status","source_reference","location","source_page","quantity","notes")
+    qid="chain_room_floor_finish_area_example"
+    invalid=("floor_area","Review","PB RoomFace v2","WIR","3",0.7,"")
+    valid=("floor_area","Review","PB RoomFace v2","WIR","3",2.9,"")
+    sealed=("floor_area","To review",qid,"WIR","3",2.948,json.dumps({"quantity":{"quantity_id":qid,"abstained":False},"source_trace":{"source_sha256":"a"*64,"source_page":"3"}}))
+    coverage={"source_reports":[{"document_ids":[1],"page_indices":[2],"source_sha256":"a"*64}]}
+    rows, _ = quarantine_invalid_legacy_floor_rows([invalid,valid],[],[sealed],[(invalid,1)],coverage,fields)
+    assert rows==[valid] and coverage["invalid_legacy_floor_quarantine"][0]["rejected_quantity"]==0.7
+    for records in ([],[(invalid,2)]):
+        assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[sealed],records,coverage,fields)[0]==[invalid,valid]
+    assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[],[(invalid,1)],coverage,fields)[0]==[invalid,valid]

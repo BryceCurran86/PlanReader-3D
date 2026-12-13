@@ -2523,6 +2523,16 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
             int(workspace_id), ()
         )
     )
+    # Invalid legacy polygons have no numeric measurement authority. Keep
+    # their diagnostics, but do not issue a second floor where a sealed source
+    # floor on the same document/page carries the same displayed room label.
+    from pb_chain_room_ceiling_publication import quarantine_invalid_legacy_floor_rows
+    unit_rows, units = quarantine_invalid_legacy_floor_rows(
+        unit_rows, units, (*room_area_rows, *floor_finish_rows),
+        getattr(app, "_invalid_legacy_floor_rows_by_workspace", {}).get(int(workspace_id), ()),
+        getattr(app, "_ag09_family_coverage_by_workspace", {}).get(int(workspace_id), {}),
+        TAKEOFF_ROW_FIELDS,
+    )
     all_auto_rows = (
         unit_rows
         + facade_rows
