@@ -44,3 +44,21 @@ Even when closed, the neighbours print VINYL (Bed 1 and the WIR), while the benc
   - Run outputs are in `%USERPROFILE%\B121-125-{Lot16,3Laurel,Mary,Q5446}-L` (all four finished: the L rule changes only the Lot16 ensuite; other chain rooms are identical).
 - Scoring: `PYTHONPATH=. python -B <scratch>/score1.py <project> <run>.json <map>`, run from `w131`.
 - Source PDFs are read in place from `%USERPROFILE%\OneDrive\Desktop\documents\sources`.
+
+## AntiGravity work checked (13 December 2026)
+
+- **Already on main:**
+  - AntiGravity's December branches (AG01–AG95, H-series, TC-series) are merged.
+  - `ag-r07-r08-swing-width-text-door-height` and the local-only `ag-r01-cursor-typography-schedule-admit` both exist on main in equivalent form, as #5202 and #5201.
+- **Last AntiGravity handoff** (10 December, kept in AntiGravity's local notes, not in the repo):
+  - It left a work-in-progress patch, `wip_single_axis_door_kind_recovery.patch`, that is not committed anywhere. The patch has a known `NameError` (`figured_single_axis_mm` is undefined in that scope).
+  - Its targets: Lot16 openings `81a45c3a3…` and `a68d0b7d7…` (the laundry pier candidate), and 3Laurel door `8b30c300d…`.
+  - The two Lot16 doors are now recovered by #5280's drawn-symbol rule. If the canonical path later issues them, #5280 keeps those rows and does not issue the doors again (it checks the issued opening boxes after the canonical run). The patch is therefore not needed for B123.
+  - 3Laurel's internal doors are outside B121–B125: those 18 doors are blocked on the host wall band, which belongs to MAX.
+- **Owner rules from that handoff that still hold:**
+  - Keep the 0.95 parent-cover gate in `pb_source_floor_finish_correspondence_registrar.py`.
+  - Never synthesize `room_polygon_pdf_pts` from a target box.
+  - Food Prep FT3 is an open-plan section, not an exclusive room.
+  - None of #5272 or #5280–#5288 touches these.
+- **Not in this lane:** Q5446's three sealed floor faces (4.128, 13.2795, 4.2473) still need owner map binding.
+- **Other local-only AntiGravity branches** in `PlanReader-AG96-125-Dec09`: about 80 October shadow modules (fire, structural, HVAC, wet-area waterproofing and so on) that never reached main. None bears on B121–B125.
