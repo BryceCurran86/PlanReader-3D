@@ -124,3 +124,13 @@ Checked on Lot16:
 - The two "TILES" labels on p3 stand in other rooms.
 
 So the ensuite keeps its plain 7.181 m² floor_area row, which the map already binds within tolerance. Implement the rule where a note does name a finish (for example "WET AREA FLOORS: TILES"), in `pb_chain_room_ceiling_publication._floor_choice`, as a fallback after the room's own label and before the doorway neighbours. It must apply only to wet rooms identified by their printed names (ENS, BATH, WC, LDRY, SHR), and must abstain when two notes disagree.
+
+### Correction (owner, 13 December): the ensuite tiles ARE marked on the floor plan
+
+"no the tiles are marked on the floor plan". The ensuite on p3 is filled with a fine square tile-grid hatch. No word marks it; the word "TILES" appears on p3 only at the ALFRESCO (950,235) and the PORCH (342,314). The p3 LEGEND (36,239) lists symbols only, not hatches.
+
+To implement:
+- In `pb_chain_room_ceiling_publication._floor_choice`, when the room prints no finish word, compare the room's floor hatch (pattern period and direction inside `room.parts`, text blanked) with the hatch of rooms on the same sheet that do print a finish word.
+- Take that finish only when exactly one finish word's rooms share the pattern. Abstain on ties or no match. This must run before the doorway-neighbour inheritance.
+- Check whether the existing `pb_source_wall_material_hatch_pattern_binding_shadow.py` can be reused for this.
+- Expected Lot16 effect: the ensuite floor becomes a TILES `floor_finish_area` row of 7.181 m². Its map binding must then move from `floor_area` to `floor_finish_area` (benchmark PR).
