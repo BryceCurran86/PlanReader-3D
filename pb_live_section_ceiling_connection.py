@@ -25,7 +25,9 @@ from pb_source_closed_run_export import SourceClosedRunConflictError
 
 def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
     """Only exact, registered same-plane figured rectangles qualify."""
-    if (quantity.family != "room_area"
+    if (quantity.family != "room_area" or quantity.unit != "m2"
+            or tuple(quantity.input_entity_ids) != (room.canonical_room_id,)
+            or not room.geometry_complete
             or quantity.status != AuthorityStatus.FIRM.value
             or quantity.authority != MeasurementAuthorityType.DOCUMENTED_DIMENSION.value
             or quantity.abstained or quantity.blocking_reasons

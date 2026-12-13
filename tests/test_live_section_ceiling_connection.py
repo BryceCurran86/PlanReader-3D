@@ -14,9 +14,10 @@ def inputs():
          revision_id="r",source_sha256="a"*64,polygon_pdf_pts=RING,evidence_ids=("e",),area_m2=20)
     room=NS(canonical_room_id="room",physical_room_id="physical",page_id="1",viewport_id="v",
             snapshot_id="s",document_id="d",revision_id="r",source_sha256="a"*64,
-            polygon_pdf_pts=RING,source_room_face_record_id="face")
+            polygon_pdf_pts=RING,source_room_face_record_id="face",geometry_complete=True)
     q=NS(family="room_area",status=AuthorityStatus.FIRM.value,authority=authority,abstained=False,
-         blocking_reasons=(),quantity_id="q",evidence_ids=("e",),value=20)
+         blocking_reasons=(),quantity_id="q",evidence_ids=("e",),value=20,
+         unit="m2",input_entity_ids=("room",))
     atom=NS(status=Status.CORROBORATED,evidence_id="e",document_id="d",page_id="1",
             viewport_id="v",normalized_value=20,metadata=dict(source_dimension_snapshot_id="s",
             room_snapshot_id="s",room_revision_id="r",source_sha256="a"*64,
@@ -126,3 +127,17 @@ def test_independent_scaled_rcp_net_parent_requires_original_scale(monkeypatch):
     q.evidence_ids=("e",)
     q.metadata["scale_conflicts"]=("disputed",)
     assert module.resolve_scaled_ceiling_metric_receipt(c,r,q,source=source) is None
+
+
+@pytest.mark.parametrize("unit,owners,complete", [
+    ("m", ("room",), True),
+    ("m2", ("other",), True),
+    ("m2", ("room", "other"), True),
+    ("m2", ("room",), False),
+])
+def test_figured_rcp_requires_exact_metric_parent(monkeypatch,unit,owners,complete):
+    def change(c,r,q,record):
+        q.unit=unit
+        q.input_entity_ids=owners
+        r.geometry_complete=complete
+    assert check(monkeypatch,change) is None
