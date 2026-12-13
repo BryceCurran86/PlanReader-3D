@@ -40,3 +40,37 @@ def test_cavity_leaf_requires_two_capped_rails_and_continuous_original_pocket():
     assert _closed_cavity_leaf_source(no_cap,mask,1.,"horizontal",(50.,60.,150.,76.),100.,8.)==((),None)
     no_slot=dark.copy();no_slot[65:69,150:]=True
     assert _closed_cavity_leaf_source(no_slot,mask,1.,"horizontal",(50.,60.,150.,76.),100.,8.)==((),None)
+
+
+
+def test_original_lot16_resolved_hinges_and_cavity_have_unique_source_leaf_lines():
+    import hashlib,os
+    from pathlib import Path
+    import fitz,pytest
+    from pb_drawn_opening_symbol_shadow import find_drawn_openings
+    from pb_cursor_missing_measurement_recovery_shadow import recover_missing_measurements_for_commercial
+    path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF","documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
+    if not path.is_file():
+        if "PLANREADER_LOT16_ORIGINAL_PDF" in os.environ:
+            pytest.fail("explicit original source missing")
+        pytest.skip("original private source unavailable")
+    payload=path.read_bytes()
+    digest=hashlib.sha256(payload).hexdigest()
+    assert digest=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
+    with fitz.open(stream=payload,filetype="pdf") as doc:
+        doors=[d for d in find_drawn_openings(doc[2]) if d.kind=="door" and d.status=="RESOLVED"]
+    assert len(doors)==11
+    assert all(d.closed_leaf_line_pdf_pts and d.closed_leaf_source_evidence for d in doors)
+    cavity,=[d for d in doors if "CSD" in d.label]
+    proof=cavity.closed_leaf_source_evidence
+    assert proof["source_kind"]=="paired_capped_cavity_leaf_and_pocket"
+    assert proof["leaf_edge_rows_px"]==(1378,1383)
+    assert cavity.closed_leaf_line_pdf_pts==((633.36,331.32),(658.32,331.32))
+    result=recover_missing_measurements_for_commercial(source_sha256=digest,page_index=2,drawn_openings=doors,
+        existing_opening_boxes_pdf_pts=(cavity.opening_box,))
+    all_rows=(*result["recoverable_openings"],*result["unresolved_openings"])
+    assert len(all_rows)==11 and all(r["closed_leaf_source_evidence_id"] for r in all_rows)
+    kept,=[r for r in all_rows if r["label"]==cavity.label]
+    assert kept["status"]=="KEPT"
+    assert kept["closed_leaf_source_evidence"]["source_sha256"]==digest
+    assert not result["commercial_publishable"]
