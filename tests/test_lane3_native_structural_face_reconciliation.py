@@ -25,9 +25,19 @@ def test_same_source_face_retains_native_identity_and_expansion_remains_candidat
     for conflict in (replace(large, room_label="ANOTHER"), replace(large, page_number=2),
                      replace(large, hatch_support_source_path_ids=(99,)),
                      replace(large, boundary_source_path_ids=()),
+                     replace(large, wall_support_source_path_ids=()),
+                     replace(large, physical_source_verified=False),
+                     replace(large, commercial_permission=True),
                      replace(large, raster_ocr_render_dpis=(360, 360))):
         chosen, why = _reconcile_native_and_structural_face(small, conflict)
         assert chosen is None and why
+
+
+def test_partial_overlap_cannot_replace_source_owned_native_face():
+    native = face((0, 0, 50, 70))
+    structural = face((20, 0, 70, 70), polygon=((20,0),(70,0),(70,70),(20,70)))
+    chosen, reason = _reconcile_native_and_structural_face(native, structural)
+    assert chosen is None and reason == "native_structural_face_extent_conflict"
 
 
 def test_expanded_face_requires_local_dimension_ends_on_each_axis():
