@@ -20,7 +20,20 @@ This file is Git-ignored.
 ```
 
 Use a clean checkout and install the normal app dependencies before extraction.
-Check the setup with:
+The official local benchmark also needs the existing RapidOCR/ONNX Runtime
+backend for source-owned raster labels and figured-scale witnesses. This is a
+local-only extra, not a change to the hosted application's memory budget.
+While still connected, use the same Python interpreter that will run the benchmark:
+
+```powershell
+python -m pip install rapidocr onnxruntime
+python -B -m tools.check_frozen120_ocr_runtime
+```
+
+Record the versions reported by the synthetic inference probe. A missing or
+unusable OCR runtime must be corrected before proceeding; the full and Q5446
+fresh runners will stop instead of silently scoring missing OCR-dependent
+quantities. Check the setup with:
 
 ```powershell
 .\RUN_PLANREADER_WINDOWS.bat benchmark --check-only
