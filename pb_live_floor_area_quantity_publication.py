@@ -134,7 +134,7 @@ def publish_live_floor_area_quantities(
         if not isinstance(quantity, QuantityEvidence):
             raise TypeError("room_area_quantity_evidence must contain QuantityEvidence")
         if not _valid_source_room_area_quantity(quantity):
-            source_failures[_clean(quantity.quantity_id)] = "source_room_area_not_firm_or_invalid"
+            source_failures.setdefault(_clean(quantity.quantity_id), "source_room_area_not_firm_or_invalid")
             continue
         qid = _clean(quantity.quantity_id)
         if not qid:
