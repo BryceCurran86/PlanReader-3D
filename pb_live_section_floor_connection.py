@@ -150,7 +150,8 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
                 parent_area_m2=parents[0].value)
         else:
             measured = shape.area * allowance_mm_per_pt ** 2 / 1e6
-            if not math.isclose(measured, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
+            from pb_authenticated_section_metric import published_metric_area_agrees
+            if not published_metric_area_agrees(measured, parents[0].value):
                 raise SourceClosedRunConflictError("section parent metric plane disagrees with published area")
         evidence = receipt.physical_scale_evidence.record_id
         metric_viewport = receipt.viewport_id

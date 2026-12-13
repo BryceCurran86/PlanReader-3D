@@ -48,6 +48,20 @@ def _ring(points, holes=()):
     return polygon
 
 
+def published_metric_area_agrees(measured, published):
+    """Compare with the existing producer's six-decimal m² publication.
+
+    Exact high-precision receipts remain supported; do not use a broad area
+    tolerance or infer scale from an expected answer. The ordinary room
+    metric producer rounds once to six decimal places before publication.
+    """
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+           for v in (measured, published)):
+        return False
+    return math.isclose(measured, published, rel_tol=1e-9, abs_tol=1e-9) or (
+        round(measured, 6) == published)
+
+
 def validated_scaled_parent_polygon(*, parent_ring, interior_holes, source_area_pts2,
                                     mm_per_point, parent_area_m2):
     """Validate a net parent against its existing source polygon area and scale.
@@ -63,7 +77,7 @@ def validated_scaled_parent_polygon(*, parent_ring, interior_holes, source_area_
     if not math.isclose(shape.area, source_area_pts2, rel_tol=1e-9, abs_tol=1e-9):
         raise ValueError("section parent net source geometry disagrees")
     measured = shape.area * (mm_per_point / 1000.0) ** 2
-    if not math.isclose(measured, parent_area_m2, rel_tol=1e-9, abs_tol=1e-9):
+    if not published_metric_area_agrees(measured, parent_area_m2):
         raise ValueError("section parent metric plane disagrees with published area")
     return shape
 
