@@ -226,7 +226,8 @@ def verify_fixture_nonstructural_removal_chain(
     retained_protected = [
         i for i in protected if i < len(stage) and stage[i].get("items")
     ]
-    lost_protected = [i for i in protected if i not in retained_protected]
+    retained_protected_set = set(retained_protected)
+    lost_protected = [i for i in protected if i not in retained_protected_set]
     return _deny(
         lane="fixture_nonstructural_removal_verification",
         status="CANDIDATE" if not lost_protected else "ABSTAINED",
