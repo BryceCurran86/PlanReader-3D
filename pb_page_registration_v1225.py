@@ -432,6 +432,34 @@ def weighted_page_type(full_text: Any, file_name: Any = "", title_block: Any = "
     return best, confidence, "; ".join(evidence.get(best, [])[:4])
 
 
+def resolved_title_role_fallback(page_type, confidence, evidence, result):
+    """Connect an accepted title-field reading to the register, not geometry authority.
+
+    Never override an existing type or a competing-heading abstention. A
+    discipline-qualified plan is not an architectural floor plan.
+    """
+    if (page_type != "Other" or evidence != "No reliable sheet-title evidence"
+            or not isinstance(result, title_authority.PageTitle)
+            or result.source != "label" or result.confidence < 90
+            or not result.title):
+        return page_type, confidence, evidence
+    title = _low(result.title)
+    if _reference_line(title):
+        return page_type, confidence, evidence
+    if re.search(r"\b(?:electrical|mechanical|hydraulic|plumbing|fire protection|lighting|power|services|hvac)\b", title):
+        if "floor plan" in title or "ceiling plan" in title:
+            return "Services", result.confidence, "accepted title field: " + result.title
+        return page_type, confidence, evidence
+    # Do not type an alternative structural/finish plan merely because it
+    # contains the words floor plan. Existing native-text rules are unchanged.
+    if re.search(r"\b(?:structural|slab|footing|framing|demolition|existing|site|landscape|civil|furniture|finishes?)\b", title) and "floor plan" in title:
+        return page_type, confidence, evidence
+    types = _heading_types(result.title)
+    if len(types) != 1:
+        return page_type, confidence, evidence
+    return next(iter(types)), result.confidence, "accepted title field: " + result.title
+
+
 def classify_page(text: str, file_name: str, page_no: int) -> Tuple[str, str]:
     """Fallback type used before native title-block geometry is available.
 
@@ -647,6 +675,12 @@ def repair_document_registration(app: Any, document_id: int) -> Dict[str, Any]:
         # the document's sheets; it fails closed instead of guessing.
         for (page, meta, _analysis, page_type), result in zip(pending, title_authority.resolve_document([item[2] for item in pending])):
             meta.update(result.meta())
+            resolved_type, confidence, evidence = resolved_title_role_fallback(
+                page_type, meta["confidence"], meta["evidence"], result)
+            if resolved_type != page_type:
+                app.lexecute("UPDATE pages SET page_type=? WHERE id=?", (resolved_type, int(page["id"])))
+                page_type = resolved_type
+                meta.update(confidence=confidence, evidence=evidence)
             page_no = int(page.get("page_no") or 0)
             final_label = _authoritative_page_label(page.get("page_label"), page_no, result.sheet_number)
             if final_label != _norm(page.get("page_label")):

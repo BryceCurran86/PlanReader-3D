@@ -546,3 +546,45 @@ def test_cross_sheet_resolution_scales_linearly():
     results = authority.resolve_document(pages)
     assert time.perf_counter() - started < 1.5
     assert results[0].title == "GROUND FLOOR PLAN" and results[-1].title == ""
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("GROUND FLOOR PLAN", "Floor Plan"),
+    ("FIRST FLOOR PLAN", "Floor Plan"),
+    ("ELEVATIONS 1", "Elevation"),
+    ("REFLECTED CEILING PLAN", "Reflected Ceiling Plan"),
+    ("ELECTRICAL GROUND FLOOR PLAN", "Services"),
+    ("STRUCTURAL FLOOR PLAN", "Other"),
+    ("FLOOR PLAN AND ELEVATIONS", "Other"),
+    ("REFER TO FLOOR PLAN", "Other"),
+])
+def test_resolved_title_field_role_fallback(title, expected):
+    import pb_page_registration_v1225 as registration
+    result = authority.PageTitle(1, title, 90, "label", "bottom", "bound", "", "", "native+ocr", [])
+    assert registration.resolved_title_role_fallback(
+        "Other", 0, "No reliable sheet-title evidence", result)[0] == expected
+    assert registration.resolved_title_role_fallback(
+        "Other", 0, "competing page headings", result)[0] == "Other"
+    assert registration.resolved_title_role_fallback(
+        "Elevation", 100, "native", result)[0] == "Elevation"
+    result.confidence = 50
+    assert registration.resolved_title_role_fallback(
+        "Other", 0, "No reliable sheet-title evidence", result)[0] == "Other"
+
+
+@pytest.mark.parametrize("writer", ["register", "enhance"])
+def test_accepted_resolved_title_reaches_both_page_type_writers(tmp_path, monkeypatch, writer):
+    import pb_page_registration_v1225 as registration
+    import pb_plan_read_engine_v1228 as engine
+    app = _app(tmp_path, _plans_pdf(tmp_path))
+    monkeypatch.setattr(registration, "weighted_page_type",
+                        lambda *args: ("Other", 0, "No reliable sheet-title evidence"))
+    if writer == "register":
+        registration.repair_document_registration(app, 1)
+    else:
+        monkeypatch.setattr(registration, "_pb_v1228_base_title_reader", registration.title_block_evidence, raising=False)
+        engine.enhance_document_pages(app, 1, visual_budget=0)
+    rows = app.lquery("SELECT page_type FROM pages ORDER BY id")
+    assert [row["page_type"] for row in rows] == ["Floor Plan", "Other"]
+    meta = json.loads(app.workspace_setting(1, registration._meta_key(1)))
+    assert meta["evidence"].startswith("accepted title field:")
