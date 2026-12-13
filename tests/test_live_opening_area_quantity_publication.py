@@ -756,6 +756,8 @@ def test_document_joinery_door_height_accepts_source_swing_width_text_and_reject
     q = _opening_quantity(base)
     assert q is not None
     assert q.value == pytest.approx(2.52)
+    for subtype in ("sliding_door", "robe_slider", "cavity_slider", "stacker_door"):
+        assert _opening_quantity(replace(base, opening_subtype=subtype)) is None
 
     # Non-swing local aperture width record must remain fail-closed
     non_swing = replace(

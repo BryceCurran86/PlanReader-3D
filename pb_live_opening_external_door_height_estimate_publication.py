@@ -92,7 +92,9 @@ def _blocked_non_personnel_door(opening: LiveCanonicalOpeningObject) -> bool:
 
 def _blocked_sliding_or_stacker_leaf_host(opening: LiveCanonicalOpeningObject) -> bool:
     """True when unique-swing sliding/stacker host evidence is already on the opening."""
-    return any(
+    return str(opening.opening_subtype or "").strip().lower() in {
+        "sliding_door", "robe_slider", "cavity_slider", "stacker_door",
+    } or any(
         str(item).startswith(_SLIDING_JOINERY_HOST_EVIDENCE_PREFIXES)
         for item in opening.evidence_ids
     )
