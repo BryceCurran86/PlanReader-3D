@@ -31,3 +31,38 @@ def test_every_row_gets_one_class():
     assert sorted(got["same_measurement_in_another_family"]) == ["q:ceiling_lining:r1:9.0", "q:floor_area:r1:9.0"]
     assert got["room_floor_area"] == ["q:floor_area:r2:4.0"] and got["room_net_wall_faces"] == ["q:wall_net_area:r1:30.0"]
     assert got["wall_tile_piece"] == ["q:wall_finish_area:t1:2.0"] and got["room_floor_finish"] == ["q:floor_finish_area:f1:4.0"]
+
+
+def scored(r, *, unmapped):
+    q = r["commercial_projection_provenance"]["quantity"]
+    return dict(quantity_id=q["quantity_id"], abstained=False, lineage_ok=True,
+                value=q["value"], unit=q["unit"],
+                trade_category="production-unmapped:"+q["family"] if unmapped else "bound")
+
+
+def test_saved_score_audit_uses_exact_roster_and_preserves_distinct_families():
+    rows = [row("opening_area", "o1", 1.8), row("opening_width", "o1", .9),
+            row("opening_area", "o2", 1.8), row("opening_width", "o2", .9),
+            row("floor_area", "r", 9), row("ceiling_lining", "r", 9)]
+    report = {"produced_items": [scored(r, unmapped=i!=0) for i,r in enumerate(rows)],
+              "unsupported_extra": 5}
+    result = L.exact_saved_score_ledger(rows, report)
+    assert result["bound_count"] == 1 and result["unsupported_count"] == 5
+    assert {k:len(v) for k,v in result["unsupported_by_class"].items()} == {
+        "opening_component_of_bound_opening":1, "opening_component_of_unbound_opening":1,
+        "opening_area":1, "floor_area":1, "ceiling_lining":1}
+
+
+def test_saved_score_audit_refuses_mismatched_rosters_or_values():
+    import pytest
+    r = row("ceiling_lining", "r", 9)
+    item = scored(r, unmapped=True)
+    report = {"produced_items":[item], "unsupported_extra":1}
+    for bad in ({**report,"unsupported_extra":0},
+                {**report,"produced_items":[{**item,"value":8}]},
+                {**report,"produced_items":[{**item,"trade_category":"production-unmapped:floor_area"}]},
+                {**report,"produced_items":[]}):
+        with pytest.raises(ValueError):
+            L.exact_saved_score_ledger([r], bad)
+    with pytest.raises(ValueError):
+        L.exact_saved_score_ledger([r,r], report)
