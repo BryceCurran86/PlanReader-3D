@@ -7,6 +7,7 @@ issuance, finished-face authority and customer sealing stay with GPT Commercial.
 from __future__ import annotations
 
 from typing import Any, Mapping
+import re
 
 
 _DENY = {
@@ -43,6 +44,13 @@ def build_commercial_parent_room_receipt_shadow(
 
     ready = (
         status == "CANDIDATE"
+        and isinstance(review.get("source_sha256"), str)
+        and re.fullmatch(r"[0-9a-f]{64}", review["source_sha256"]) is not None
+        and type(review.get("page_index")) is int
+        and review["page_index"] >= 0
+        and review.get("family") in {"floor", "ceiling"}
+        and "native_exclusion_classifications" in review
+        and len(owned) == len(exclusions)
         and bool(review.get("source_ring_id"))
         and bool(review.get("physical_room_id"))
         and not ambiguous

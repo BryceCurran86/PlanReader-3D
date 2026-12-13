@@ -1842,6 +1842,9 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                 parent=parent, ownership=matches[0], drawings=drawings, words=words,
                 legend_lines=page.get_text().splitlines(), source_sha256=source_sha256,
                 page_index=int(page_id)-1, family=family, page=page)
+            from pb_cursor_commercial_parent_room_receipt_shadow import build_commercial_parent_room_receipt_shadow
+            result["commercial_parent_room_receipt_shadow"] = build_commercial_parent_room_receipt_shadow(
+                result["grouped_net_source_review"])
         # A section disjoint from structural exclusions is still valid.
         # Reject any simple section polygon covering a hole; the section
         # receipt cannot yet encode interior rings.

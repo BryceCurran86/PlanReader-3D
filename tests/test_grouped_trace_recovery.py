@@ -30,8 +30,8 @@ def test_unaligned_masks_abstain():
     assert m.blank_grouped_nonstructural_paths(({},), (), (), []) == ((), (), {})
 
 
-def test_cur_b01_hatch_green_rcp_blanked_walls_openings_retained():
-    # 10 identical short anonymous hatch strokes (must blank as motif)
+def test_cur_b01_hatch_green_rcp_review_only_walls_openings_retained():
+    # 10 identical short anonymous hatch strokes (review-only motif)
     hatch = tuple(
         _stroke(layer="", a=(10.0 + i, 10.0), b=(20.0 + i, 20.0), width=0.35)
         for i in range(10)
@@ -47,11 +47,14 @@ def test_cur_b01_hatch_green_rcp_blanked_walls_openings_retained():
     original = hatch + (green, rcp, hatch_layer, wall, door, unique_return)
     out, _, counts = m.blank_grouped_nonstructural_paths(original, original, original, [])
     assert len(out) == len(original)
-    # Hatch motif + green + rcp + hatch layer blanked
-    assert counts["repeated_hatch_motif"] == 10
-    assert counts["owner_excluded_green_ink"] >= 1
-    assert counts["rcp_equipment_layer"] >= 1
-    assert counts["explicit_hatch_layer"] >= 1
+    hints = m.grouped_nonstructural_review_path_ids(original)
+    assert len(hints["repeated_hatch_motif"]) == 10
+    assert hints["owner_excluded_green_ink"] == {10}
+    assert hints["rcp_equipment_layer"] == {11}
+    assert hints["explicit_hatch_layer"] == {12}
+    assert all(r["items"] for r in out)
+    direct, _ = m.apply_grouped_trace_filter(original, hints)
+    assert direct == original
     # Structural / opening retained
     wall_i = len(hatch) + 3
     door_i = len(hatch) + 4
@@ -71,3 +74,17 @@ def test_cur_b01_never_blanks_wall_named_green_or_hatch_layer_mislabel():
     out, _, counts = m.blank_grouped_nonstructural_paths(original, original, original, [])
     assert out[0]["items"] and out[1]["items"]
     assert counts.get("owner_excluded_green_ink", 0) == 0
+
+def test_cur_b01_ambiguous_structural_paths_retained(monkeypatch):
+    monkeypatch.setattr(m,"recover_ticked_dimension_ink",lambda d:set())
+    monkeypatch.setattr(m,"recover_native_annotation_leader_paths",lambda d,w:set())
+    green = tuple(_stroke(color=(.05,.55,.05),a=(0,y),b=(100,y)) for y in (0,5))
+    jambs = tuple(_stroke(a=(100*i,0),b=(100*i,10)) for i in range(8))
+    ceiling = tuple(_stroke(layer="A-CEILING",a=(0,y),b=(100,y)) for y in (10,15))
+    original = green + jambs + ceiling
+    strict, expanded, _ = m.blank_grouped_nonstructural_paths(original,original,original,[])
+    assert strict == expanded == original
+    hints = m.grouped_nonstructural_review_path_ids(original)
+    assert hints["owner_excluded_green_ink"] == {0,1}
+    assert not hints["repeated_hatch_motif"]
+    assert not hints["rcp_equipment_layer"]

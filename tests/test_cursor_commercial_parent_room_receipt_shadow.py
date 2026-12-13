@@ -41,3 +41,14 @@ def test_ambiguous_exclusion_blocks_commercial_ready():
     receipt = build_commercial_parent_room_receipt_shadow(review)
     assert receipt["ready_for_gpt_commercial"] is False
     assert receipt["status"] == "ABSTAINED"
+
+
+def test_receipt_requires_complete_native_identity():
+    review = {"status": "CANDIDATE", "source_ring_id": "ring",
+              "physical_room_id": "room", "measurement_authorized": False,
+              "commercial_publishable": False, "native_exclusion_classifications": ()}
+    assert not build_commercial_parent_room_receipt_shadow(review)["ready_for_gpt_commercial"]
+    review.update(source_sha256="a"*64,page_index=0,family="floor")
+    assert build_commercial_parent_room_receipt_shadow(review)["ready_for_gpt_commercial"]
+    review["native_exclusion_classifications"] = ({"classification":"unknown"},)
+    assert not build_commercial_parent_room_receipt_shadow(review)["ready_for_gpt_commercial"]

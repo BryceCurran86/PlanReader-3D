@@ -1,14 +1,13 @@
 """Source-owned nonstructural groups for wall topology, never quantity deletion.
 
-CUR-B01: fixture/annotation/hatch/RCP equipment groups are blanked for
-structural tracing while preserving explicit wall and opening layers and
-every native path index length.
+CUR-B01: uncertain color, hatch and RCP hints are review-only. They never
+remove native paths without independent source ownership and structural veto.
 """
 from __future__ import annotations
 
 import math
 import re
-from collections import Counter
+from collections import defaultdict
 from typing import Any, Mapping, Sequence
 
 from pb_source_fixture_layer_scope import explicit_equipment_layer
@@ -26,7 +25,7 @@ _HATCH_LAYER_TOKENS = frozenset({
     "fillpattern", "hatchpattern",
 })
 _RCP_EQUIPMENT_LAYER_TOKENS = frozenset({
-    "rcp", "reflected", "ceiling", "downlight", "troffer", "luminaire",
+    "downlight", "troffer", "luminaire",
     "grille", "diffuser", "sprinkler", "smoke",
 })
 _OPENING_LAYER_TOKENS = frozenset({
@@ -113,7 +112,7 @@ def _eligible_anonymous_stroke(row: Mapping[str, Any]) -> bool:
 
 
 def recover_owner_excluded_green_ink_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Blank green aisle/equipment paint from wall topology (path-index safe)."""
+    """Color-only review candidates; color does not establish ownership."""
     out: set[int] = set()
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not row.get("items"):
@@ -126,7 +125,7 @@ def recover_owner_excluded_green_ink_paths(drawings: Sequence[Mapping[str, Any]]
 
 
 def recover_explicit_hatch_layer_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Named hatch/pattern layers are drafting texture, never wall faces."""
+    """Named hatch/pattern review candidates; layer alone is not authority."""
     out: set[int] = set()
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not row.get("items"):
@@ -141,7 +140,7 @@ def recover_explicit_hatch_layer_paths(drawings: Sequence[Mapping[str, Any]]) ->
 
 
 def recover_rcp_equipment_layer_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """RCP/ceiling equipment layers are not floor-plan structural walls.
+    """Equipment-specific RCP review candidates, never generic ceiling layers.
 
     Explicit wall/opening layers stay untouched even if the layer string also
     mentions ceiling (e.g. wall-above-ceiling notes stay ambiguous → keep).
@@ -167,7 +166,7 @@ def recover_repeated_hatch_motif_paths(drawings: Sequence[Mapping[str, Any]]) ->
     Requires strong repetition. Unique short wall returns (orthogonal or not)
     that are not members of a dense repeated family are retained.
     """
-    candidates: list[tuple[int, tuple[object, ...]]] = []
+    candidates = defaultdict(list)
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not _eligible_anonymous_stroke(row):
             continue
@@ -182,9 +181,32 @@ def recover_repeated_hatch_motif_paths(drawings: Sequence[Mapping[str, Any]]) ->
             round(length, 2),
             round(angle, 1),
         )
-        candidates.append((i, signature))
-    counts = Counter(sig for _, sig in candidates)
-    return frozenset(i for i, sig in candidates if counts[sig] >= _HATCH_REPEAT_MIN)
+        a, b = row["items"][0][1:3]
+        def xy(p):
+            return (float(p.x), float(p.y)) if hasattr(p, "x") else (float(p[0]), float(p[1]))
+        x0, y0 = xy(a)
+        x1, y1 = xy(b)
+        candidates[signature].append((i, (x0+x1)/2, (y0+y1)/2))
+    # Repetition is a local review hint only: distant returns/jambs must not
+    # become a hatch family merely because they share length and angle.
+    result = set()
+    cell = 8.0
+    for rows in candidates.values():
+        if len(rows) < _HATCH_REPEAT_MIN:
+            continue
+        buckets = defaultdict(list)
+        for i, x, y in rows:
+            buckets[(math.floor(x/cell), math.floor(y/cell))].append((i,x,y))
+        for i, x, y in rows:
+            bx, by = math.floor(x/cell), math.floor(y/cell)
+            count = 0
+            for dx in (-1,0,1):
+                for dy in (-1,0,1):
+                    count += sum(math.hypot(x-u,y-v) <= cell
+                                 for _,u,v in buckets.get((bx+dx,by+dy), ()))
+            if count >= _HATCH_REPEAT_MIN:
+                result.add(i)
+    return frozenset(result)
 
 
 def grouped_nonstructural_path_ids(drawings, words):
@@ -210,6 +232,12 @@ def grouped_nonstructural_path_ids(drawings, words):
         "annotation_leader": frozenset(
             i for i in recover_native_annotation_leader_paths(drawings, words) if eligible(i)
         ),
+    }
+
+
+def grouped_nonstructural_review_path_ids(drawings):
+    """Untrusted diagnostic hints, deliberately not passed to the live mask."""
+    return {
         "owner_excluded_green_ink": recover_owner_excluded_green_ink_paths(drawings),
         "explicit_hatch_layer": recover_explicit_hatch_layer_paths(drawings),
         "repeated_hatch_motif": recover_repeated_hatch_motif_paths(drawings),
@@ -223,6 +251,8 @@ def apply_grouped_trace_filter(candidates, groups):
     counts = {}
     for name, ids in groups.items():
         counts[name] = 0
+        if name not in {"equipment_layer", "dimension_ink", "annotation_leader", "sheet_rules"}:
+            continue  # No new destructive rule without independent native authority.
         for i in sorted(ids):
             if not 0 <= i < len(out):
                 raise ValueError("source_native_path_identity_length_mismatch")
