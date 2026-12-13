@@ -60,6 +60,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
 
         pitch = raked_pitch_degrees([doc[i].get_text("words") for i in scope(pitch_page_indices)])
         found = []
+        feature_compositions = {}
+        from pb_live_ceiling_feature_source_review import compose_documented_flat_chain_features
         for i in scope(room_page_indices):
             page = doc[i]
             words = page.get_text("words")
@@ -69,6 +71,15 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                     own = room_finish_words(words, room)
                     pattern = None if own else room_pattern_finish(page, words, room)
                     floor = (own, () if own or pattern else doorway_neighbour_finish_words(page, words, room), pattern)
+                    if room.tag == "[FLAT CEILING]":
+                        metric_id=stable_contract_id("chain_feature_host_metric",{
+                            "source":digest,"page":i+1,"figures":room.figure_boxes,
+                            "tag":room.tag_box},digest_chars=32)
+                        composition=compose_documented_flat_chain_features(
+                            page=page,words=words,room=room,source_sha256=digest,
+                            page_no=i+1,metric_id=metric_id)
+                        if composition is not None:
+                            feature_compositions[(i+1,room.tag_box)]=composition
                 found.append((i + 1, room, floor))
     # Reuse the exact chain room resolution already performed above. The
     # candidate census identifies recoverable objects; publication still
@@ -98,6 +109,9 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             continue
         plan_m2 = room.area_m2
         measured = (plan_m2 / Decimal(str(cos(radians(pitch))))) if raked else plan_m2
+        feature_composition=feature_compositions.get((page_no,room.tag_box))
+        if feature_composition is not None:
+            measured=Decimal(str(feature_composition[0]))
         perimeter_m = 2.0 * (room.width_mm + room.depth_mm) / 1000.0
         allowance = perimeter_m * OWNER_CEILING_ALLOWANCE_MM / 1000.0
         value = round(float(measured) + allowance, 3)
@@ -106,6 +120,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         figures = tuple(stable_contract_id("chain_room_figure", {"source": digest, "page": page_no,
                                                                  "box": [round(v, 2) for v in b]}, digest_chars=32)
                         for b in room.figure_boxes)
+        if feature_composition is not None:
+            figures=(*figures,feature_composition[2])
         kind = "raked" if raked else "flat"
         semantic = f"ceiling_lining:{entity}:{kind}"
         qid = stable_contract_id("chain_room_ceiling_lining", {"entity": entity, "semantic": semantic, "value": value},
@@ -113,6 +129,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         location = " / ".join(room.names) or f"{room.tag} room"
         basis = CHAIN_BASIS + (f"; raked at the {pitch:g} degree roof pitch printed over the section's raked ceiling note"
                                if raked else "") + ALLOWANCE_BASIS
+        if feature_composition is not None:
+            basis += "; independently drawn interior feature horizontal coverage replaces host coverage; exposed fascia added once"
         quantities.append(QuantityEvidence(
             quantity_id=qid, family="ceiling_lining", semantic_key=semantic, value=value, unit="m2",
             input_entity_ids=(entity,), evidence_ids=figures, authority="figured_dimension", status="corroborated",
@@ -124,7 +142,10 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 "printed_width_mm": room.width_mm, "printed_depth_mm": room.depth_mm, "plan_area_m2": float(plan_m2),
                 "roof_pitch_degrees": pitch if raked else None, "measured_area_m2": round(float(measured), 3),
                 "owner_allowance_mm": OWNER_CEILING_ALLOWANCE_MM, "allowance_m2": round(allowance, 3),
-                "perimeter_m": round(perimeter_m, 3)}))
+                "perimeter_m": round(perimeter_m, 3),
+                **({"source_flat_feature_lining":feature_composition[1],
+                    "source_flat_feature_lining_id":feature_composition[2]}
+                   if feature_composition is not None else {})}))
         traces[qid] = CommercialTakeoffSourceTrace(
             workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
             source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
