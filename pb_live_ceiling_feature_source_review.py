@@ -14,7 +14,7 @@ from pb_migration_contracts import stable_contract_id
 from pb_section_source_authentication import _native_closed_polygon
 from pb_cursor_feature_ceiling_commercial_integration_shadow import integrate_feature_ceiling_measurement_for_commercial
 
-_LABEL = re.compile(r"^(ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\s+(\d+(?:\.\d+)?)\s*[X×]\s*(\d+(?:\.\d+)?)\s*MM(?:\s+(DROP|DEPTH)\s+(\d+(?:\.\d+)?)\s*MM)?$")
+_LABEL = re.compile(r"^(ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\s+(\d+(?:\.\d+)?)\s*[X×]\s*(\d+(?:\.\d+)?)\s*MM(?:\s+(LINED SHAFT))?(?:\s+(DROP|DEPTH)\s+(\d+(?:\.\d+)?)\s*MM)?(?:\s+(PARALLEL TO CEILING|CEILING OPENING))?$")
 _FEATURE = re.compile(r"\b(?:ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\b")
 
 
@@ -63,12 +63,14 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
     specs=[]
     used=[]
     for address,line,glyph,match in candidates:
-        kind,a,b,vertical,depth=match.groups()
+        kind,a,b,lined_shaft,vertical,depth,profile=match.groups()
         a,b=sorted((float(a),float(b)))
         if min(a,b)<=0 or (kind!="ACCESS HATCH" and (depth is None or float(depth)<=0)):
             return (), "explicit_native_feature_dimensions_or_depth_missing"
-        if kind=="ACCESS HATCH" and depth is not None:
+        if kind=="ACCESS HATCH" and (depth is not None or lined_shaft):
             return (), "unsupported_hatch_vertical_lining"
+        if lined_shaft and kind!="SKYLIGHT":
+            return (), "feature_shaft_type_mismatch"
         hits=[]
         for index,poly in outlines:
             if not poly.contains(glyph) or not poly.equals(box(*poly.bounds)):
@@ -96,7 +98,10 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
                       "horizontal_area_m2":a*b/1e6,
                       "exposed_perimeter_m":2*(a+b)/1000,
                       "vertical_drop_or_depth_m":float(depth or 0)/1000,
-                      "evidence_ids":(metric_id,fid),"original_feature_proof":proof})
+                      "evidence_ids":(metric_id,fid),"original_feature_proof":proof,
+                      "lined_shaft_explicit":bool(lined_shaft),
+                      "parallel_to_ceiling_explicit":profile=="PARALLEL TO CEILING",
+                      "ceiling_opening_explicit":profile=="CEILING OPENING"})
     return tuple(specs), "native_feature_geometry_candidate"
 
 
@@ -140,7 +145,7 @@ def review_original_rcp_features(*,source,ceiling,metric_record,metric_id):
             "independent_host_profile_authenticated":False}
 
 
-def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_no,metric_id):
+def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_no,metric_id,pitch_degrees=None):
     """Independent flat-host composition from the chain producer's original page.
 
     Never treat the review packet as authority. Require the native flat tag,
@@ -149,9 +154,14 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
     generic lining area is one surface measurement (not extra billable rows).
     """
     from pb_source_chain_bounded_room_shadow import STATUS_RESOLVED, room_tags
-    if (room.status != STATUS_RESOLVED or room.tag != "[FLAT CEILING]"
+    if (room.status != STATUS_RESOLVED or room.tag not in ("[FLAT CEILING]","[RAKED CEILING]")
             or room.parts or len(room.figure_boxes)!=2):
         return None
+    raked=room.tag=="[RAKED CEILING]"
+    if raked and (type(pitch_degrees) not in (int,float) or not math.isfinite(pitch_degrees)
+                  or not 0<pitch_degrees<90):
+        return None
+    slope_factor=1/math.cos(math.radians(pitch_degrees)) if raked else 1.
     host=box(*room.rect_pdf_pts)
     if not host.is_valid or not host.contains(box(*room.tag_box)):
         return None
@@ -166,17 +176,28 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
         host=host,sx=sx,sy=sy,source_sha256=source_sha256,page_id=str(page_no),metric_id=metric_id)
     if not specs:
         return None
-    # Only the explicit lined interior feature kinds are supported. A skylight
-    # or hatch needs its own lining/void specification before host deduction.
-    if any(s["kind"] not in {"COFFER","BULKHEAD"} for s in specs):
-        return None
+    # A skylight's curb is not its shaft lining. A hatch label alone
+    # does not prove a ceiling deduction. On a raked plane, only explicitly
+    # parallel feature faces/shafts with documented vertical depth qualify.
+    for s in specs:
+        kind=s["kind"]
+        if kind=="SKYLIGHT":
+            if not s["lined_shaft_explicit"]:
+                return None
+        elif kind=="ACCESS_HATCH":
+            if not s["ceiling_opening_explicit"]:
+                return None
+        elif kind not in {"COFFER","BULKHEAD","SOFFIT"}:
+            return None
+        if raked and kind!="ACCESS_HATCH" and not s["parallel_to_ceiling_explicit"]:
+            return None
     from pb_universal_ceiling_feature_measurement import (
         CeilingFeatureSpec,CeilingFeatureKind,measure_and_deduplicate_ceiling_features)
     rec=measure_and_deduplicate_ceiling_features(host_ceiling_id=metric_id,
         source_sha256=source_sha256,revision_id=f"source:{source_sha256}",
-        host_gross_area_m2=float(room.area_m2),features=tuple(
+        host_gross_area_m2=float(room.area_m2)*slope_factor,features=tuple(
             CeilingFeatureSpec(s["feature_id"],CeilingFeatureKind(s["kind"]),
-                s["horizontal_area_m2"],s["exposed_perimeter_m"],s["vertical_drop_or_depth_m"],
+                s["horizontal_area_m2"]*slope_factor,s["exposed_perimeter_m"],s["vertical_drop_or_depth_m"],
                 True,tuple(s["evidence_ids"])) for s in specs))
     from pb_migration_contracts import EvidenceResolutionStatus
     if rec.status is not EvidenceResolutionStatus.CANDIDATE:
@@ -190,6 +211,7 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
     # word/path evidence, not a caller's candidate flag.
     proof={"source_sha256":source_sha256,"page_no":page_no,
            "flat_tag_box":room.tag_box,"figure_boxes":room.figure_boxes,
+           "host_profile":room.tag,"host_pitch_degrees":pitch_degrees if raked else None,
            "host_polygon":tuple(host.exterior.coords),
            "features":tuple(s["original_feature_proof"] for s in specs),
            "host_net_m2":rec.host_net_area_m2,
