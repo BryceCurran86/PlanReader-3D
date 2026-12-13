@@ -716,6 +716,16 @@ def _normalized_unresolved_wall_ids(values):
     return _NormalizedUnresolvedWallIds(str(value) for value in (values or ()) if str(value))
 
 
+def _resolved_wall_mapping(wall_ids, unresolved_ids):
+    """Do not let a canonical alias bypass an unresolved source wall."""
+    valid = {key: value for key, value in (wall_ids or {}).items()
+             if type(key) is str and key and key.strip() == key
+             and type(value) is str and value and value.strip() == value}
+    blocked = {valid[key] for key in unresolved_ids if key in valid}
+    return {key: value for key, value in valid.items()
+            if key not in unresolved_ids and value not in blocked}
+
+
 def _room_object_from_record(
     record,
     *,
@@ -742,8 +752,9 @@ def _room_object_from_record(
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
             unresolved_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
-            wall_relationships_complete = not any(
-                wall_id in unresolved_ids for wall_id in record.bounding_wall_ids
+            resolved = _resolved_wall_mapping(canonical_wall_ids_by_candidate, unresolved_ids)
+            wall_relationships_complete = all(
+                wall_id in resolved for wall_id in record.bounding_wall_ids
             )
 
     physical_room_id = _physical_room_id(record, viewport_id=viewport_id)
@@ -935,8 +946,9 @@ def _room_object_from_composite_record(
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
             unresolved_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
-            wall_relationships_complete = not any(
-                wall_id in unresolved_ids for wall_id in record.bounding_wall_ids
+            resolved = _resolved_wall_mapping(canonical_wall_ids_by_candidate, unresolved_ids)
+            wall_relationships_complete = all(
+                wall_id in resolved for wall_id in record.bounding_wall_ids
             )
 
     physical_room_id = _physical_room_id(record, viewport_id=viewport_id)
@@ -980,10 +992,10 @@ def _needs_automatic_room_recovery(result, wall_ids, unresolved_ids):
     # One complete room cannot establish the remaining page faces. Request
     # source-owned recovery for incomplete scopes; reconciliation retains
     # every accepted face and refuses overlapping additions.
+    resolved = _resolved_wall_mapping(wall_ids, unresolved_ids)
     return not all(_source_room_geometry_complete_diagnostic_only(record)
                    and record.bounding_wall_ids
-                   and all(wall_ids.get(w) and w not in unresolved_ids
-                           for w in record.bounding_wall_ids)
+                   and all(w in resolved for w in record.bounding_wall_ids)
                    for record in result.records)
 
 

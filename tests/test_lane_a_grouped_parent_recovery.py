@@ -37,3 +37,12 @@ def test_duplicate_parent_agrees_or_abstains():
     for conflict in (_owner(label="OTHER"), dict(row, physical_room_id="foreign")):
         accepted, rejected = _select_grouped_review_parents((row,), (conflict,), ())
         assert not accepted and rejected == ("parent",)
+
+
+def test_unresolved_wall_alias_does_not_complete_other_room():
+    from pb_live_canonical_room_composition import _resolved_wall_mapping
+    mapping = {"one": "same-wall", "alias": "same-wall", "other": "other-wall", "bad": 123}
+    assert _resolved_wall_mapping(mapping, {"one"}) == {"other": "other-wall"}
+    result = NS(status=Status.CORROBORATED, scope_complete=True,
+                face_universe_complete=True, records=(_room("alias"),))
+    assert _needs_automatic_room_recovery(result, mapping, {"one"})
