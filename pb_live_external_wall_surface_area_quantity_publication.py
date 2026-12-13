@@ -258,12 +258,12 @@ def publish_live_per_wall_surface_area_quantities(
     return tuple(sorted(output, key=lambda q:q.quantity_id))
 
 
-def seal_live_per_wall_surface_area_run(
+def _wall_surface_bundle(
     publication: LiveExternalPhysicalNetWallPublication,
     *,
     workspace_id: int,
     project_id: str,
-) -> SealedSourceClosedRun:
+):
     """Seal per-wall physical net m²; material/customer permission is separate."""
     quantities = publish_live_per_wall_surface_area_quantities(publication)
     if not quantities:
@@ -297,11 +297,48 @@ def seal_live_per_wall_surface_area_run(
         or any(not q.lineage_ok or q.abstained for q in run.quantities)
     ):
         raise ValueError("original per-wall source lineage could not seal")
-    return run
+    return quantities, traces, run
+
+
+def seal_live_per_wall_surface_area_run(publication, *, workspace_id, project_id):
+    """Seal the existing authenticated physical net surface inventory."""
+    return _wall_surface_bundle(publication, workspace_id=workspace_id,
+                                project_id=project_id)[2]
+
+
+def project_live_per_wall_surface_area_customer_rows(publication, *, workspace_id, project_id):
+    """Project physical net wall areas only, never finish or pricing authority."""
+    from dataclasses import replace
+    from pb_quantity_takeoff_adapter import (
+        CommercialMeasurementAuthority, quantities_to_takeoff_output_rows,
+    )
+    from pb_customer_output_verification import verify_sealed_customer_output
+
+    quantities, traces, run = _wall_surface_bundle(
+        publication, workspace_id=workspace_id, project_id=project_id)
+    projected = tuple(replace(q, metadata={
+        **q.metadata, "section": "External", "element": "Physical net wall area",
+        "location": q.input_entity_ids[0], "substrate": "Wall",
+        "finish_system": "", "row_role": "wall_net_area",
+    }) for q in quantities)
+    authorities = {q.quantity_id: CommercialMeasurementAuthority(
+        method="direct_evidence", metadata={
+            "physical_geometry_only": True,
+            "gross_geometry_record_id": q.metadata["gross_geometry_record_id"],
+            "commercial_finish_permission": False,
+        }) for q in quantities}
+    rows = tuple(quantities_to_takeoff_output_rows(
+        projected, traces_by_quantity_id=traces, authorities_by_quantity_id=authorities))
+    checked = verify_sealed_customer_output(run, rows)
+    if (len(rows) != len(quantities)
+            or set(checked.verified_quantity_ids) != {q.quantity_id for q in quantities}):
+        raise ValueError("physical wall customer bijection incomplete")
+    return rows
 
 
 __all__ = [
     "publish_live_per_wall_surface_area_quantities",
     "seal_live_per_wall_surface_area_run",
+    "project_live_per_wall_surface_area_customer_rows",
 ]
 
