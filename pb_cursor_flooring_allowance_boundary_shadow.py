@@ -368,7 +368,10 @@ def derive_flooring_installation_coverage(*, finished_face_rings_pdf_pts,
             return fail("required_outward_allowance_uncovered")
     for proof,aperture in zip(door_proofs,used_apertures):
         a,b=(installed[i] for i in proof["finish_ids"])
-        shared=a.boundary.intersection(b.boundary).intersection(aperture)
+        # A seam continuing beneath the adjacent wall can touch the
+        # jamb perimeter. Only the shared edge INSIDE the aperture must
+        # coincide exactly with the independently proven closed leaf.
+        shared=a.boundary.intersection(b.boundary).intersection(aperture).difference(aperture.boundary)
         line=LineString(proof["closed_leaf_line_pdf_pts"])
         if (not union.buffer(1e-9).covers(aperture)
                 or not shared.buffer(1e-9).covers(line)
