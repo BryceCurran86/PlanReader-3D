@@ -166,6 +166,18 @@ def _shared_tag_observation_keys(
     ) | frozenset(inconsistent)
 
 
+def _competing_plan_tag_observation_ids(
+    schedule_results: Mapping[str, ScheduleOpeningInstanceBindingResult],
+) -> frozenset[str]:
+    """Return shared or internally inconsistent source tag observations."""
+    keys = _shared_tag_observation_keys(
+        schedule_results,
+        source_key_for=lambda _opening_id: ("", "", "", ""),
+        opening_key_for=lambda opening_id: opening_id,
+    )
+    return frozenset(tag_id for _source_key, tag_id in keys)
+
+
 @dataclass(frozen=True)
 class _FaceBreak:
     axis: Point

@@ -52,6 +52,7 @@ from pb_physical_opening_void_authority import (
 )
 from pb_physical_scale_authority import PhysicalScaleProducer, PhysicalScaleSelector
 from pb_schedule_opening_instance_binding_authority import (
+    _competing_plan_tag_observation_ids,
     ScheduleOpeningInstanceBindingProducer,
 )
 from pb_schedule_row_height_authority import (
@@ -335,20 +336,6 @@ def _canonical_provenance_ids(values) -> tuple[str, ...]:
             }
         )
     )
-
-
-def _competing_plan_tag_observation_ids(schedule_results) -> frozenset[str]:
-    """Compatibility seam for the producer-owned shared-tag census."""
-    from pb_schedule_opening_instance_binding_authority import (
-        _shared_tag_observation_keys,
-    )
-
-    keys = _shared_tag_observation_keys(
-        schedule_results,
-        source_key_for=lambda _opening_id: ("", "", "", ""),
-        opening_key_for=lambda opening_id: opening_id,
-    )
-    return frozenset(tag_id for _source_key, tag_id in keys)
 
 
 def _figured_single_axis_mm(figured_label_evidence) -> Optional[float]:
