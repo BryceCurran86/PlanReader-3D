@@ -204,6 +204,8 @@ def _canonical_source_trace_model(
             "wall_path_indices": [
                 int(value) for value in closure.wall_path_indices
             ],
+            **({"frame_host_paths": list(closure.frame_host_paths)}
+               if getattr(closure, "frame_host_paths", ()) else {}),
             "physical_opening_authenticated": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
@@ -586,6 +588,7 @@ def source_native_trace_preview(
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
         cur_b01_review_census = None
+        com06_08_evidence = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -895,6 +898,7 @@ def source_native_trace_preview(
                 strict_wall_drawings if neutral_dark_added else None
             ),
             wall_end_stroke_closures=False,
+            wall_outline_continuity=source_modality.route == "native_vector",
             viewport_pdf_pts=panes,
             # copies: the applied notes written into the block below must not change the tracer's inputs between traces
             source_owned_doorway_chords=() if doorway_chords is None else tuple(dict(c) for c in doorway_chords["chords"]),
@@ -910,6 +914,62 @@ def source_native_trace_preview(
             **tracer_kwargs,
             barrier_view=recorder,
         )
+        # Recover historical face/jamb source evidence only when a dense
+        # native plan has no canonical enclosed-room candidate. Never
+        # substitute speculative bands for the canonical barrier model.
+        historical_wall_recovery = None
+        if (source_modality.route == "native_vector" and len(drawings) > 20000
+                and not any(r.status.value == "candidate" for r in result.rings)):
+            from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
+            try:
+                historical_wall_recovery = recover_historical_wall_candidate_review(
+                    source_bytes, strict_wall_drawings, source_sha256=sha,
+                    page_index=page_index)
+            except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
+                historical_wall_recovery = {
+                    "status": "ABSTAINED", "reason": "historical_source_recovery_unavailable",
+                    "applies_to_canonical_barriers": False,
+                    "physical_wall_authenticated": False,
+                    "measurement_authorized": False, "commercial_publishable": False,
+                }
+        # Try only independently paired jamb returns, never the entire
+        # speculative merged-face inventory. The same canonical builder
+        # consumes them before gap/room construction.
+        if (historical_wall_recovery is not None
+                and historical_wall_recovery.get("status") == "CANDIDATE"
+                and (historical_wall_recovery.get("independent_paired_jamb_candidate_count", 0)
+                     or historical_wall_recovery.get("double_outline_junction_candidate_count", 0)
+                     or historical_wall_recovery.get("source_painted_body_candidate_count", 0))):
+            from pb_source_historical_wall_recovery_review import accepts_paired_jamb_retry
+            retry_viewport = tuple(historical_wall_recovery["viewport_pdf_pts"])
+            # Preserve the independently accepted narrow recovery even if a
+            # larger painted-body hypothesis competes with a retained opening.
+            # Each stage compares against the most recent accepted topology.
+            source_words_for_retry = page.get_text("words")
+            retry_stages = [("paired_jamb_retry", False)]
+            if historical_wall_recovery.get("source_painted_body_candidate_count", 0):
+                retry_stages.append(("painted_body_retry", True))
+            for retry_name, include_paint in retry_stages:
+                retry_recorder = BarrierRecorder()
+                retry_options = dict(tracer_kwargs, source_paired_jamb_returns=True,
+                                     source_painted_body_recovery=include_paint,
+                                     source_paired_jamb_viewport=retry_viewport)
+                retried = build_layered_wall_doorway_room_rings(
+                    wall_drawings, source_native_cs_jamb_closure=False,
+                    source_native_internal_swing_closure=False,
+                    **retry_options, barrier_view=retry_recorder)
+                accepted = accepts_paired_jamb_retry(
+                    result, retried, recorder, retry_recorder,
+                    viewport=retry_viewport, source_words=source_words_for_retry)
+                historical_wall_recovery[retry_name] = {
+                    "accepted": accepted,
+                    "wall_strip_count": retried.wall_strip_count,
+                    "unresolved_gap_count": retried.unresolved_gap_count,
+                    "room_candidate_count": sum(r.status.value == "candidate" for r in retried.rings),
+                }
+                if accepted:
+                    result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
+                    historical_wall_recovery["applies_to_canonical_barriers"] = True
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
         doorway_chord_shadow = None
@@ -1258,6 +1318,29 @@ def source_native_trace_preview(
                 "commercial_publishable": False,
                 "mutates_canonical_walls_openings_rooms": False,
             }
+        # Cursor COM06/07/08: feature ceiling, flooring allowance, missing
+        # measurement recovery — commercial review envelopes only.
+        com06_08_evidence = None
+        try:
+            from pb_cursor_com06_08_commercial_integration_shadow import (
+                build_com06_08_commercial_integration_packet,
+            )
+            # Actual chain/drawn opening publishers own COM08 recovery
+            # records. Never run a second raster/door extractor here.
+            com06_08_evidence = build_com06_08_commercial_integration_packet(
+                source_sha256=sha,
+                page_index=page_index,
+                revision_id=f"preview:{sha[:12]}:p{page_index}",
+            )
+        except Exception:
+            com06_08_evidence = {
+                "lane": "cursor_com06_08_commercial_integration",
+                "status": "ABSTAINED",
+                "reason": "com06_08_commercial_integration_unavailable",
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "takeoff_eligible": False,
+            }
         summary = {
             "source_sha256": sha,
             "page_index": page_index,
@@ -1497,6 +1580,8 @@ def source_native_trace_preview(
             "source_path_candidate_counts": native_wall_counts,
             "candidate_enclosed_regions": len(result.rings),
             "temporary_opening_closures": len(result.closures),
+            **({"historical_wall_recovery_review": historical_wall_recovery}
+               if historical_wall_recovery is not None else {}),
             "canonical_source_trace_model": _canonical_source_trace_model(
                 source_sha256=sha,
                 page_index=page_index,
@@ -1519,6 +1604,9 @@ def source_native_trace_preview(
             **({
                 "cursor_cur_b01_nonstructural_review_census": cur_b01_review_census,
             } if cur_b01_review_census is not None else {}),
+            **({
+                "cursor_com06_08_commercial_integration": com06_08_evidence,
+            } if com06_08_evidence is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",

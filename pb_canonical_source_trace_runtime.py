@@ -227,6 +227,18 @@ def _require_opening_identity(opening: Mapping[str, Any]) -> None:
         raise CanonicalSourceTraceRouteError(
             "canonical_trace_opening_word_witness_unexpected"
         )
+    if "frame_host_paths" in opening:
+        hosts = opening["frame_host_paths"]
+        if (kind != "swing_doorway"
+                or not isinstance(hosts, list) or len(hosts) < 2
+                or any(type(v) is not int or v < 0 for v in hosts)
+                or hosts != sorted(set(hosts))
+                or hosts != opening.get("wall_path_indices")
+                or set(hosts).intersection(native)):
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_opening_frame_host_lineage_invalid"
+            )
+        payload["frame_host_paths"] = hosts
     if opening.get("trace_opening_id") != stable_contract_id(
         "layered_doorway_closure", payload, digest_chars=24,
     ):
