@@ -152,8 +152,9 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
 def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
     """Preserve all existing rows; only admit independently sealed, disjoint finishes.
 
-    Bounding boxes are a conservative overlap veto, not measurement authority.
-    Missing same-document geometry blocks admission rather than guessing.
+    Keep the existing row's conservative bbox. The incoming section's exact
+    sealed polygon can establish disjointness even when its enclosing bbox
+    overlaps that existing bbox. Missing or inconsistent geometry fails closed.
     """
     if section_run is None:
         if section_rows:
@@ -164,6 +165,23 @@ def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
     for row in section_rows:
         q = row["commercial_projection_provenance"]["quantity"]
         meta=q["metadata"]
+        # The verified quantity owns this ring; never accept an arbitrary
+        # caller-provided replacement or trust an old row's unsealed polygon.
+        from math import isfinite
+        try:
+            ring = meta["section_polygon_pdf_pts"]
+            bounds = tuple(float(v) for v in row["source_bbox"])
+            if len(bounds) != 4 or not all(isfinite(v) for v in bounds):
+                continue
+            if any(len(point) != 2 or not all(isfinite(float(v)) for v in point)
+                   for point in ring):
+                continue
+            section_shape = Polygon(ring)
+            if (not section_shape.is_valid or section_shape.is_empty
+                    or section_shape.area <= 0 or tuple(section_shape.bounds) != bounds):
+                continue
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
         conflict=False
         for old in existing_rows:
             if old.get("quantity_family") != row.get("quantity_family"):
@@ -186,7 +204,15 @@ def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
             if not a or not b or len(a)!=4 or len(b)!=4:
                 conflict=True; break
             from shapely.geometry import box
-            if box(*a).intersection(box(*b)).area>0:
+            try:
+                old_bounds = tuple(float(v) for v in a)
+                if (not all(isfinite(v) for v in old_bounds)
+                        or old_bounds[0] >= old_bounds[2]
+                        or old_bounds[1] >= old_bounds[3]):
+                    conflict=True; break
+                if box(*old_bounds).intersection(section_shape).area > 0:
+                    conflict=True; break
+            except (TypeError, ValueError, OverflowError):
                 conflict=True; break
         if not conflict:
             admitted.append(row)

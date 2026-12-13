@@ -1234,9 +1234,20 @@ def analyze_page_offline(
     pdf_path: str | Path,
     page_no: int,
     use_ocr: bool = True,
+    *,
+    include_dimensions: bool = True,
+    include_walls: bool = True,
+    include_rooms: bool = True,
+    include_materials: bool = True,
+    include_colours: bool = True,
+    include_grid: bool = True,
 ) -> Dict[str, Any]:
     """
     Comprehensive offline analysis of a single page.
+
+    Detector options default to enabled. Disabled detectors return empty result
+    collections and are recorded in ``detectors_run``; scale detection remains
+    independent because it calibrates wall-length interpretation.
     
     Returns:
         Dict with all extracted data
@@ -1246,6 +1257,17 @@ def analyze_page_offline(
     if fitz is None:
         raise RuntimeError("PyMuPDF is not installed")
     
+    detector_options = {
+        "dimensions": include_dimensions,
+        "walls": include_walls,
+        "rooms": include_rooms,
+        "materials": include_materials,
+        "colours": include_colours,
+        "grid": include_grid,
+    }
+    if any(type(enabled) is not bool for enabled in detector_options.values()):
+        raise ValueError("offline detector options must be booleans")
+
     pdf = fitz.open(str(pdf_path))
     
     if page_no < 1 or page_no > len(pdf):
@@ -1273,13 +1295,17 @@ def analyze_page_offline(
     blocks = extract_text_blocks_with_positions(page)
     lines = extract_lines(page)
     rectangles = extract_rectangles(page)
-    walls = detect_walls(page)
-    grid = detect_grid_lines(page)
-    dimensions = detect_dimensions(page, words)
+    walls = detect_walls(page) if include_walls else []
+    grid = (
+        detect_grid_lines(page)
+        if include_grid
+        else {"horizontal": [], "vertical": [], "grid_detected": False}
+    )
+    dimensions = detect_dimensions(page, words) if include_dimensions else []
     scale = detect_scale(page, words)
-    rooms = detect_rooms(page, words, rectangles)
-    materials = detect_materials(words)
-    colours = detect_colours(words)
+    rooms = detect_rooms(page, words, rectangles) if include_rooms else []
+    materials = detect_materials(words) if include_materials else []
+    colours = detect_colours(words) if include_colours else []
     
     # Classify
     page_type, label, meta = classify_page_offline(
@@ -1294,6 +1320,7 @@ def analyze_page_offline(
         "page_type": page_type,
         "label": label,
         "classification": meta,
+        "detectors_run": detector_options,
         "text": text,
         "text_length": len(text),
         "word_count": len(words),
@@ -1327,6 +1354,11 @@ def generate_report(
     Returns:
         Report string
     """
+    detectors_run = analysis.get("detectors_run", {})
+
+    def detector_value(name: str, value: Any) -> Any:
+        return value if detectors_run.get(name, True) else "Not analyzed"
+
     lines = [
         "=" * 60,
         f"OFFLINE PLAN ANALYSIS - Page {analysis['page_no']}",
@@ -1343,11 +1375,11 @@ def generate_report(
         "--- Vector Graphics ---",
         f"Lines: {analysis['line_count']}",
         f"Rectangles: {analysis['rect_count']}",
-        f"Walls detected: {analysis['wall_count']}",
-        f"Grid lines: {'Yes' if analysis['grid']['grid_detected'] else 'No'}",
+        f"Walls detected: {detector_value('walls', analysis['wall_count'])}",
+        f"Grid lines: {detector_value('grid', 'Yes' if analysis['grid']['grid_detected'] else 'No')}",
         "",
         "--- Measurements ---",
-        f"Dimensions found: {len(analysis['dimensions'])}",
+        f"Dimensions found: {detector_value('dimensions', len(analysis['dimensions']))}",
     ]
     
     for dim in analysis["dimensions"][:10]:
@@ -1357,14 +1389,20 @@ def generate_report(
         lines.append(f"\nScale: {analysis['scale']['text']}")
     
     lines.append("\n--- Rooms/Areas ---")
+    if not detectors_run.get("rooms", True):
+        lines.append("Not analyzed")
     for room in analysis["rooms"][:10]:
         lines.append(f"  - {room['label']}")
     
     lines.append("\n--- Materials ---")
+    if not detectors_run.get("materials", True):
+        lines.append("Not analyzed")
     for mat in analysis["materials"][:10]:
         lines.append(f"  - {mat['keyword']}: {mat['text']}")
     
     lines.append("\n--- Colours ---")
+    if not detectors_run.get("colours", True):
+        lines.append("Not analyzed")
     for colour in analysis["colours"][:10]:
         lines.append(f"  - {colour['keyword']}: {colour['text']}")
     
@@ -1389,11 +1427,11 @@ def generate_report(
         "=" * 60,
         f"Page type: {analysis['page_type']}",
         f"Scale: {analysis['scale']['text'] if analysis['scale'] else 'Not detected'}",
-        f"Total walls: {analysis['wall_count']}",
-        f"Total dimensions: {len(analysis['dimensions'])}",
-        f"Total rooms: {len(analysis['rooms'])}",
-        f"Total materials: {len(analysis['materials'])}",
-        f"Total colours: {len(analysis['colours'])}",
+        f"Total walls: {detector_value('walls', analysis['wall_count'])}",
+        f"Total dimensions: {detector_value('dimensions', len(analysis['dimensions']))}",
+        f"Total rooms: {detector_value('rooms', len(analysis['rooms']))}",
+        f"Total materials: {detector_value('materials', len(analysis['materials']))}",
+        f"Total colours: {detector_value('colours', len(analysis['colours']))}",
     ])
     
     if analysis["classification"].get("hints"):

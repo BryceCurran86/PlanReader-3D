@@ -188,8 +188,19 @@ def floor_mapper_panel(app: Any, workspace: Dict[str, Any]) -> None:
     chosen = app.st.selectbox("Floor drawing page", labels, key=f"v127_floor_page_{workspace_id}")
     page = pages.iloc[labels.index(chosen)].to_dict()
     image_path = Path(str(page.get("image_path") or ""))
-    if not image_path.exists():
-        app.st.error("Rendered drawing image is missing for this page.")
+    if not image_path.is_file():
+        lazy_render = getattr(app, "ensure_mapper_page_image", None)
+        if callable(lazy_render):
+            # This separate manual panel must not trigger a second page render
+            # automatically when opening the source-native mapper.
+            if app.st.button("Render selected manual floor drawing", key=f"v127_render_floor_{page['id']}"):
+                rows = app.lquery("SELECT * FROM pages WHERE id=? AND workspace_id=?", (int(page["id"]), workspace_id))
+                if rows:
+                    lazy_render(dict(rows[0]))
+                    app.st.rerun()
+            app.st.info("Render this page when you need the manual floor editor.")
+        else:
+            app.st.error("Rendered drawing image is missing for this page.")
         return
 
     width_px = _num(page.get("width_px"))

@@ -106,7 +106,7 @@ def test_a_skirting_behind_a_door_is_not_a_full_skirting():
     assert not band_is_drawn(zone, lines((0, 40), (70, 100))) and not band_is_drawn(zone, [])
 
 
-def test_files_are_written_and_only_the_handoff_and_the_tool_publish(tmp_path):
+def test_files_are_written_and_only_the_approved_handoff_tool_and_review_route_publish(tmp_path):
     from tools.publish_layered_plan import write_publication
 
     summary = write_publication(publish(), tmp_path, "p")
@@ -115,7 +115,8 @@ def test_files_are_written_and_only_the_handoff_and_the_tool_publish(tmp_path):
     assert len((tmp_path / "customer_list.csv").read_text(encoding="utf-8-sig").splitlines()) == summary["customer_row_count"] + 1
     name = "pb_layered_plan_publication"
     users = [p.name for d in (Path("."), Path("tools")) for p in d.glob("*.py") if p.stem != name and name in p.read_text(encoding="utf8", errors="ignore")]
-    assert sorted(users) == ["audit_no_job_specific_shared_rules.py", "pb_chain_room_ceiling_publication.py",
+    assert sorted(users) == ["audit_no_job_specific_shared_rules.py", "pb_auto_geometry_v1219.py",
+                            "pb_chain_room_ceiling_publication.py",
                             "pb_drawn_opening_publication.py",
                             "publish_layered_plan.py", "run_source_closed_project_handoff.py"]
 

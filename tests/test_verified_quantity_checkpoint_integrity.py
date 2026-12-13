@@ -27,6 +27,9 @@ def publication():
         benchmark_score_granted=False, frozen_v2_reconciliation_complete=False,
         status="source_attempt_recorded_unsealed", family_run_files={}, family_run_ids={},
         combined_run_file=None, customer_rows_file=None, customer_rows_verified=False,
+        page_count=13, layered_plan_publication_enabled=True,
+        layered_building_ceiling_totals_enabled=True, chain_room_areas_enabled=True,
+        source_grid_local_lattice_shadow=False,
     )
     family_rows = dict.fromkeys(checkpoint._FAMILY_ROWS.values())
     kwargs = dict(summary=summary, family_runs=[("opening_area", run)],
@@ -40,6 +43,42 @@ def _rewrite_authenticated(scope, mutate):
     mutate(body)
     encoded = json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
     target.write_bytes(hmac.digest(key, context + encoded, "sha256") + encoded)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("page_count", 0),
+    ("page_count", True),
+    ("layered_plan_publication_enabled", None),
+    ("layered_building_ceiling_totals_enabled", 1),
+    ("chain_room_areas_enabled", "false"),
+    ("source_grid_local_lattice_shadow", None),
+])
+def test_checkpoint_scope_requires_explicit_effective_controls(publication, field, value):
+    _, kwargs = publication
+    summary = dict(kwargs["summary"])
+    summary[field] = value
+    assert checkpoint.quantity_checkpoint_scope(summary) is None
+    del summary[field]
+    assert checkpoint.quantity_checkpoint_scope(summary) is None
+
+
+def test_checkpoint_opening_suppression_must_match_issued_page_and_mode(tmp_path, publication):
+    scope, kwargs = publication
+    issued_pages = {int(q.source_page) for q in kwargs["combined"].quantities}
+    page = min(issued_pages)
+    unrelated = next(n for n in range(1, scope["page_count"] + 1) if n not in issued_pages)
+    boxes = {page: [(1., 2., 3., 4.)]}
+    with native_page_checkpoint_scope(tmp_path / "cache", "1" * 40):
+        assert checkpoint.save_verified_quantity_checkpoint(scope, **kwargs, issued_opening_boxes=boxes)
+        assert checkpoint.load_verified_quantity_checkpoint(scope)["issued_opening_boxes"] == boxes
+        _rewrite_authenticated(scope, lambda body: body.__setitem__(
+            "issued_opening_boxes", {str(unrelated): [[1., 2., 3., 4.]]}))
+        assert checkpoint.load_verified_quantity_checkpoint(scope) is None
+
+        off = dict(kwargs["summary"], layered_building_ceiling_totals_enabled=False)
+        off_scope = checkpoint.quantity_checkpoint_scope(off)
+        assert not checkpoint.save_verified_quantity_checkpoint(
+            off_scope, **dict(kwargs, summary=off), issued_opening_boxes=boxes)
 
 
 @pytest.mark.parametrize("field,value", [

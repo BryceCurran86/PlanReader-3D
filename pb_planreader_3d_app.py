@@ -6382,6 +6382,34 @@ def overlay_image(page:dict[str,Any],zones:list[dict[str,Any]]) -> Image.Image |
     return img
 
 
+def ensure_mapper_page_image(page: dict[str, Any]) -> dict[str, Any]:
+    """Render one selected PDF page without reclassifying the document."""
+    from pb_memory_stability_v1220 import regular_file
+    if regular_file(page.get("image_path")) is not None:
+        return page
+    rows = lquery("SELECT path,sha256,workspace_id FROM documents WHERE id=?", (int(page["document_id"]),))
+    if not rows or int(rows[0]["workspace_id"]) != int(page["workspace_id"]):
+        return page
+    source = Path(str(rows[0].get("path") or ""))
+    if not source.is_file() or source.suffix.lower() != ".pdf":
+        return page
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if rows[0].get("sha256") and str(rows[0]["sha256"]).strip().lower() != digest:
+        return page
+    with fitz.open(source) as pdf:
+        zoom = _pdf_render_zoom(pdf[int(page["page_no"])-1])
+    target = workspace_path(int(page["workspace_id"])) / "pages" / f"doc_{int(page['document_id'])}_page_{int(page['page_no'])}.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    ok, width, height, _error = _render_pdf_page_safely(str(source), int(page["page_no"]), zoom, str(target))
+    if not ok or regular_file(str(target)) is None:
+        return page
+    if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+        return page
+    lexecute("UPDATE pages SET image_path=?,width_px=?,height_px=?,render_zoom=? WHERE id=? AND workspace_id=? AND document_id=?",
+             (str(target), width, height, zoom, int(page["id"]), int(page["workspace_id"]), int(page["document_id"])))
+    return dict(page, image_path=str(target), width_px=width, height_px=height, render_zoom=zoom)
+
+
 def plan_mapper_page(workspace:dict[str,Any]) -> None:
     # Canonical runtime owns the source_native_trace_preview( invocation and
     # validates its producer/model before this UI stores or displays it.
@@ -6389,7 +6417,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     target_page_id = st.session_state.pop("active_page_id", None)
     if target_page_id:
         st.info(f"🎯 Target drawing page #{target_page_id} selected from Review & QA workspace.")
-    pages=ldf("SELECT * FROM pages WHERE workspace_id=? ORDER BY id",(workspace["id"],))
+    pages=ldf("SELECT * FROM pages WHERE workspace_id=? AND COALESCE(selected,0)=1 ORDER BY id",(workspace["id"],))
     if pages.empty:
         st.info("Process drawings first.")
         return
@@ -6402,6 +6430,13 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 break
     chosen=st.selectbox("Drawing page",labels,index=default_page_index,key=f"plan_mapper_page_select_{workspace['id']}")
     page=pages.iloc[labels.index(chosen)].to_dict()
+    from pb_memory_stability_v1220 import regular_file
+    if regular_file(page.get("image_path")) is None:
+        with st.spinner("Rendering the selected drawing only..."):
+            page = ensure_mapper_page_image(page)
+    if regular_file(page.get("image_path")) is None:
+        st.error("The selected drawing image could not be rendered. Check its registered source.")
+        return
     # Live progress is drawn into bounded Streamlit placeholders while the
     # same source-native worker runs. This NEVER persists a wall/door/quantity.
     live_status=st.empty()
@@ -6485,6 +6520,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         # Default page viewing still traces only the selected drawing. A
         # bounded batch lets people WATCH each PDF page without retaining
         # large overlays for every page in session memory.
+        from pb_guided_review_recalculation import session_piece_cache
         batch_clicked=False
         try:
             import fitz as _live_fitz
@@ -6531,6 +6567,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     item_trace=trace_canonical_source_page(
                         doc_path,pdf_page_number-1,
                         progress_callback=_show_live_trace,
+                        expected_source_sha256=digest,
+                        piece_cache=session_piece_cache(st.session_state),
                         source_owned_doorway_chord_closures=True,
                     )
                     item_summary,item_png=(
@@ -6582,6 +6620,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     page_trace=trace_canonical_source_page(
                         doc_path,int(page["page_no"])-1,
                         progress_callback=_show_live_trace,
+                        expected_source_sha256=digest,
+                        piece_cache=session_piece_cache(st.session_state),
                         source_owned_doorway_chord_closures=True,
                     )
                     trace_summary,trace_png=(
@@ -7773,7 +7813,11 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
     st.subheader("Analysis Options")
     col1, col2, col3 = st.columns(3)
     with col1:
-        analyze_dims = st.checkbox("Detect dimensions", value=True)
+        analyze_dims = st.checkbox(
+            "Detect dimensions",
+            value=True,
+            help="Detect printed length callouts. Scale detection remains active for wall calibration.",
+        )
     with col2:
         analyze_walls = st.checkbox("Detect walls", value=True)
     with col3:
@@ -7806,7 +7850,15 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
             try:
                 # Run offline analysis
                 analysis = analyze_page_offline(
-                    str(doc_path), page_no, use_ocr=use_ocr
+                    str(doc_path),
+                    page_no,
+                    use_ocr=use_ocr,
+                    include_dimensions=analyze_dims,
+                    include_walls=analyze_walls,
+                    include_rooms=analyze_rooms,
+                    include_materials=analyze_materials,
+                    include_colours=analyze_colours,
+                    include_grid=analyze_grid,
                 )
                 results.append(analysis)
                 
@@ -7909,7 +7961,7 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
                             })
                 
                 # Schedule/Specification takeoff
-                elif "Schedule" in page_type or "Specification" in page_type:
+                elif ("Schedule" in page_type or "Specification" in page_type) and analyze_materials:
                     for word in analysis.get("words", []):
                         text_lower = word.get("text", "").strip().lower()
                         if any(kw in text_lower for kw in ["paint", "coat", "primer", "sealer", "finish"]):
@@ -7982,6 +8034,7 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
             
             for analysis in results:
                 with st.expander(f"Page {analysis['page_no']} - {analysis['page_type']} ({analysis['label']})", expanded=False):
+                    detectors_run = analysis.get("detectors_run", {})
                     col1, col2 = st.columns(2)
                     
                     with col1:
@@ -7995,16 +8048,36 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
                         st.markdown("**Vector Graphics:**")
                         st.write(f"- Lines: {analysis['line_count']}")
                         st.write(f"- Rectangles: {analysis['rect_count']}")
-                        st.write(f"- Walls detected: {analysis['wall_count']}")
-                        st.write(f"- Grid detected: {'Yes' if analysis['grid']['grid_detected'] else 'No'}")
+                        wall_count = (
+                            analysis["wall_count"]
+                            if detectors_run.get("walls", True)
+                            else "Not analyzed"
+                        )
+                        grid_status = (
+                            "Yes" if analysis["grid"]["grid_detected"] else "No"
+                        ) if detectors_run.get("grid", True) else "Not analyzed"
+                        st.write(f"- Walls detected: {wall_count}")
+                        st.write(f"- Grid detected: {grid_status}")
                     
                     with col2:
                         st.markdown("**Extracted Data:**")
                         st.write(f"- Words: {analysis['word_count']}")
-                        st.write(f"- Dimensions: {len(analysis['dimensions'])}")
-                        st.write(f"- Rooms: {len(analysis['rooms'])}")
-                        st.write(f"- Materials: {len(analysis['materials'])}")
-                        st.write(f"- Colours: {len(analysis['colours'])}")
+                        st.write(
+                            f"- Dimensions: "
+                            f"{len(analysis['dimensions']) if detectors_run.get('dimensions', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Rooms: "
+                            f"{len(analysis['rooms']) if detectors_run.get('rooms', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Materials: "
+                            f"{len(analysis['materials']) if detectors_run.get('materials', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Colours: "
+                            f"{len(analysis['colours']) if detectors_run.get('colours', True) else 'Not analyzed'}"
+                        )
                     
                     if analysis["dimensions"]:
                         st.markdown("**Dimensions Found:**")

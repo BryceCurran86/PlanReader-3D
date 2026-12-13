@@ -38,10 +38,14 @@ from pb_physical_opening_authority import (
     PhysicalOpeningAuthority,
 )
 from pb_physical_wall_candidate_authority import (
+    BOUNDARY_EVALUATION_EVALUATED,
     PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
+    PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_PAGE_BOUNDARY,
+    PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_VIEWPORT_BOUNDARY,
     PhysicalWallCandidateAuthority,
     PhysicalWallCandidateRecord,
     PhysicalWallCandidateSelector,
+    PhysicalWallCandidateScopeResult,
     repeated_raster_drafting_motif_wall_ids,
 )
 from pb_physical_wall_identity import PhysicalEquivalenceClass
@@ -76,6 +80,37 @@ def _require_nonempty(value: object, field_name: str) -> str:
     if type(value) is not str or not value or value != value.strip():
         raise ValueError(f"{field_name} must be a non-empty canonical string")
     return value
+
+
+def _local_frame_scope_ready(
+    scope: PhysicalWallCandidateScopeResult,
+    member_wall_candidate_ids: tuple[str, ...],
+) -> bool:
+    if scope.scope_complete:
+        return (
+            scope.proposition == PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
+            and scope.equivalence is not None
+        )
+    boundary = scope.boundary_evaluation
+    permitted_reasons = {
+        PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
+        PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_PAGE_BOUNDARY,
+        PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_VIEWPORT_BOUNDARY,
+    }
+    if (
+        scope.status is not EvidenceResolutionStatus.CORROBORATED
+        or scope.proposition != PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
+        or scope.equivalence is None
+        or boundary is None
+        or boundary.status != BOUNDARY_EVALUATION_EVALUATED
+        or not set(scope.reason_codes).issubset(permitted_reasons)
+        or not member_wall_candidate_ids
+    ):
+        return False
+    return all(
+        boundary.is_boundary_clean(wall_id)
+        for wall_id in member_wall_candidate_ids
+    )
 
 
 def _dot(point: _Point, axis: _Point) -> float:
@@ -1867,8 +1902,12 @@ class OpeningHostFrameProducer:
             source_sha256=binding.source_sha256, snapshot_id=binding.snapshot_id,
             page_id=binding.page_id, decision_scope_id=binding.decision_scope_id)
         ordinary = self._walls.resolve_scope(selector)
-        if (ordinary.status is not EvidenceResolutionStatus.CORROBORATED
-                or not ordinary.scope_complete or ordinary.equivalence is None):
+        if (
+            ordinary.status is not EvidenceResolutionStatus.CORROBORATED
+            or not _local_frame_scope_ready(
+                ordinary, tuple(binding.member_wall_candidate_ids)
+            )
+        ):
             return _blocked(EvidenceResolutionStatus.ABSTAINED,
                             "opening_host_frame_complete_wall_scope_unavailable")
         proof = host_geometry._resolve_raster_source_band_host(self._opening, opening,

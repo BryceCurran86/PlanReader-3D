@@ -43,3 +43,20 @@ def test_nested_white_mask_cannot_borrow_fixture_label():
     ambiguous=rows+[mask(40,40,60,60)]
     assert not classify_architectural_symbol_holes((),ambiguous,words,legend,discover_fixture_masks=True)
     assert blank_legend_fixture_paths(ambiguous,ambiguous,words,legend)[1]==()
+
+def test_fixture_broad_phase_keeps_exact_boundary_and_native_order():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import classify_architectural_symbol_holes
+    r=fitz.Rect(0,0,20,20)
+    mask={"rect":r,"fill":(1.,1.,1.),"fill_opacity":1,"items":[("re",r,1)]}
+    def stroke(a,b):
+        return {"color":(0.,0.,0.),"fill":None,"items":[("l",fitz.Point(*a),fitz.Point(*b))]}
+    pts=[(0,0),(10,0),(20,0),(20,10),(20,20),(10,20),(0,20),(0,10),(0,0)]
+    rows=[mask]+[stroke(a,b) for a,b in zip(pts,pts[1:])]
+    rows += [stroke((-.5,2),(-.5,4)),stroke((-.7,2),(-.7,4)),
+             stroke((10,10),(10.25,10)),stroke((-10,10),(10,10))]
+    rows += [stroke((30,i),(31,i)) for i in range(100)]
+    out=classify_architectural_symbol_holes((),rows,[(8,8,12,12,"BT")],
+                                            ["BT","BUCKET TRAP"],discover_fixture_masks=True)
+    assert len(out)==1
+    assert out[0]["source_path_ids"]==tuple(range(10))

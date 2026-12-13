@@ -31,6 +31,41 @@ def _overlaps(a, b, pad: float) -> bool:
     return not (a[2] + pad < b[0] or b[2] + pad < a[0] or a[3] + pad < b[1] or b[3] + pad < a[1])
 
 
+def _arbitrate_new_openings(resolved, existing):
+    """Return unique source-owned claims, preserving prior issued quantities.
+
+    Exact redundant observations are not new quantities. Conflicting claims
+    must all abstain, irrespective of their discovery order. Compare complete
+    observations (including axis, candidates and closed-leaf source evidence),
+    not just equal dimensions or bounding boxes.
+    """
+    unique, kept, missing = [], [], []
+    for page_no, item in resolved:
+        if any(_overlaps(item.opening_box, box, _SAME_OPENING_PT)
+               for box in existing.get(page_no, ())):
+            kept.append({"item": f"{item.label} on page {page_no}",
+                         "reason": "an issued opening is drawn here; kept as it is"})
+        elif any(page_no == other_page and item == other for other_page, other in unique):
+            kept.append({"item": f"{item.label} on page {page_no}",
+                         "reason": "exact duplicate drawn opening observation"})
+        else:
+            unique.append((page_no, item))
+    conflicts = set()
+    for i, (page_no, item) in enumerate(unique):
+        for j in range(i + 1, len(unique)):
+            other_page, other = unique[j]
+            if page_no == other_page and _overlaps(item.opening_box, other.opening_box, 0.0):
+                conflicts.update((i, j))
+    accepted = []
+    for i, (page_no, item) in enumerate(unique):
+        if i in conflicts:
+            missing.append({"item": f"{item.label} on page {page_no}",
+                            "reason": "overlapping new opening claims require unique source ownership"})
+        else:
+            accepted.append((page_no, item))
+    return accepted, kept, missing
+
+
 def document_head_height(pdf_bytes: bytes) -> Optional[tuple[float, str]]:
     """``(head height mm, evidence id)`` of the document's corroborated AFL joinery head height, else None."""
     import fitz
@@ -100,18 +135,13 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
     for page_no, item in found:
         if item.status != STATUS_RESOLVED:
             missing.append({"item": f"{item.label} on page {page_no}", "reason": item.reason})
+    resolved, preserved, conflicting = _arbitrate_new_openings(resolved, existing)
+    kept.extend(preserved)
+    missing.extend(conflicting)
     if resolved and any(o.kind != CODED for _p, o in resolved) and head_height is None:
         head_height = document_head_height(pdf_bytes)
-    seen_boxes: dict[int, list] = {}
     for page_no, item in resolved:
         box = item.opening_box
-        if any(_overlaps(box, other, _SAME_OPENING_PT) for other in existing.get(page_no, ())):
-            kept.append({"item": f"{item.label} on page {page_no}", "reason": "an issued opening is drawn here; kept as it is"})
-            continue
-        if any(_overlaps(box, other, 0.0) for other in seen_boxes.get(page_no, ())):
-            missing.append({"item": f"{item.label} on page {page_no}", "reason": "two labels claim one drawn opening"})
-            continue
-        seen_boxes.setdefault(page_no, []).append(box)
         if item.kind == CODED:
             height_mm, height_id, basis = item.height_mm, None, CODED_BASIS
         elif head_height is None:

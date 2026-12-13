@@ -138,8 +138,13 @@ def _connect_independent_metric_for_parent(
             family=family,
             page=page,
         )
-    except Exception:
-        pass
+    except ImportError:
+        # Compatibility fallback is only for floor review. A ceiling must
+        # own independent RCP geometry and its own source scale.
+        if family != "floor":
+            return {**blocked, "reason": "independent_rcp_metric_producer_unavailable"}
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+        return {**blocked, "reason": f"independent_grouped_metric_rejected:{type(exc).__name__}"}
 
     # Mainline independent figured / same-page scale path (review only).
     try:
@@ -228,6 +233,61 @@ def _connect_independent_metric_for_parent(
         }
 
 
+def _select_grouped_review_parents(connected, ownership_rows, unresolved):
+    """Keep exact source-parent ownership; never restore an unresolved owner."""
+    import math
+
+    def key(row):
+        if not isinstance(row, Mapping):
+            return None
+        pid = row.get("source_ring_id") or row.get("physical_room_id")
+        return pid if type(pid) is str and pid and pid == pid.strip() else None
+
+    def signature(row, pid):
+        if row.get("physical_room_id") != pid:
+            return None
+        sections = row.get("sections", ())
+        if not isinstance(sections, (list, tuple)) or not sections:
+            return None
+        result = []
+        for section in sections:
+            if not isinstance(section, Mapping):
+                return None
+            label, bounds = section.get("label"), section.get("label_bounds_pdf_pts")
+            if (type(label) is not str or not label.strip()
+                    or not isinstance(bounds, (tuple, list)) or len(bounds) != 4
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in bounds)
+                    or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]
+                    or section.get("physical_room_id", pid) != pid):
+                return None
+            sid = section.get("section_id") or ""
+            if type(sid) is not str:
+                return None
+            result.append((label.strip().casefold(), tuple(bounds), sid))
+        if len({r[0] for r in result}) != len(result):
+            return None
+        return tuple(sorted(result))
+
+    denied = {pid for row in unresolved if (pid := key(row)) is not None}
+    accepted = {}
+    signatures = {}
+    for row in (*connected, *ownership_rows):
+        pid = key(row)
+        if pid is None or pid in denied:
+            continue
+        sig = signature(row, pid)
+        if sig is None or (pid in signatures and signatures[pid] != sig):
+            denied.add(pid)
+            accepted.pop(pid, None)
+            signatures.pop(pid, None)
+            continue
+        signatures[pid] = sig
+        # The actual parent polygon is subsequently resolved by this exact
+        # original ring ID; matching semantic inventories are not quantities.
+        accepted.setdefault(pid, dict(row))
+    return list(accepted.values()), tuple(sorted(denied))
+
+
 def resolve_grouped_physical_room_closure(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -311,18 +371,16 @@ def resolve_grouped_physical_room_closure(
 
     connected = list(audit.connected_physical_rooms or ())
     ownership_rows = list(audit.source_section_ownership or ())
-    parents: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for row in (*connected, *ownership_rows):
-        if not isinstance(row, Mapping):
-            continue
-        pid = str(row.get("source_ring_id") or row.get("physical_room_id") or "")
-        if not pid or pid in seen:
-            continue
-        seen.add(pid)
-        parents.append(dict(row))
+    parents, ownership_conflicts = _select_grouped_review_parents(
+        connected, ownership_rows, audit.unresolved_connected_components or (),
+    )
 
-    boundary_packets: list[dict[str, Any]] = []
+    boundary_packets: list[dict[str, Any]] = [
+        {"status": "ABSTAINED", "reason": "grouped_parent_ownership_unresolved",
+         "physical_room_id": pid, "measurement_authorized": False,
+         "commercial_publishable": False}
+        for pid in ownership_conflicts
+    ]
     metric_packets: list[dict[str, Any]] = []
     commercial_receipts: list[dict[str, Any]] = []
 

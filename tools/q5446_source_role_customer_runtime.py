@@ -19,6 +19,7 @@ from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope
 from pb_combine_source_closed_runs import load_verified_sealed_run
 from pb_source_closed_run_export import combine_source_closed_runs
 from pb_customer_output_verification import verify_sealed_customer_output
@@ -219,6 +220,7 @@ def _append_independent_source_tiled_floor(
     return joined, rows, True
 
 
+@canonical_trace_reuse_scope()
 def produce_q5446_source_role(
     *, pdf_path: Path, project_id: str, output_dir: Path,
     family_group: str = "all", workspace_id: int = 1,

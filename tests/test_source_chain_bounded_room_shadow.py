@@ -551,6 +551,29 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
     assert len(ceilings)==1 and ceilings[0]["quantity"]==3.2
 
+    # A verified layered issuer is only reached after all native and chain
+    # ceiling routes are empty. The producer-level seal is exercised in
+    # test_scoped_workspace_ceiling_reuses_one_plan_and_the_same_sealed_issuer.
+    import pb_layered_plan_publication as layered
+    layered_calls=[]
+    layered_row={**native_ceiling,"quantity_id":"layered-ceiling-receipt",
+                 "source_reference":"layered-ceiling-receipt","quantity":12.3,
+                 "element":"Flat ceiling area, whole building (frame, plus allowance)","row_role":""}
+    def layered_fallback(*a,**k):
+        layered_calls.append(k["selected_page_indices"])
+        return (layered_row,)
+    monkeypatch.setattr(layered,"project_scoped_layered_ceiling_rows",layered_fallback)
+    monkeypatch.setattr(chain,"project_scoped_chain_surface_rows",lambda *a,**k:())
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",lambda *a,**k:())
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==1 and ceilings[0]["quantity"]==12.3 and ceilings[0]["quantity_status"]=="To review"
+    assert len(layered_calls)==1
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",lambda *a,**k:(native_ceiling,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==1 and ceilings[0]["quantity"]==3.2 and len(layered_calls)==1
+
 
 def test_flat_and_raked_ceiling_seals_keep_original_profile_and_section_witnesses():
     import hashlib

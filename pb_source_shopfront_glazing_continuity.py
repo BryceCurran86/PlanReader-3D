@@ -54,7 +54,7 @@ def _pt(value: Any) -> tuple[float, float] | None:
             x, y = float(value.x), float(value.y)
         else:
             x, y = float(value[0]), float(value[1])
-    except (TypeError, ValueError, IndexError):
+    except (OverflowError, TypeError, ValueError, IndexError):
         return None
     if not (math.isfinite(x) and math.isfinite(y)):
         return None
@@ -66,12 +66,13 @@ def _is_thin_dark_solid(row: Mapping[str, Any]) -> bool:
     if not isinstance(color, (tuple, list)) or len(color) < 3:
         return False
     try:
-        if max(float(c) for c in color[:3]) > MAX_DARK_CHANNEL:
+        channels = tuple(float(c) for c in color[:3])
+        if not all(math.isfinite(c) and 0.0 <= c <= MAX_DARK_CHANNEL for c in channels):
             return False
-        width = float(row.get("width") or 0.0)
-    except (TypeError, ValueError):
+        width = float(row.get("width"))
+    except (OverflowError, TypeError, ValueError):
         return False
-    if width > MAX_STROKE_WIDTH_PT:
+    if not math.isfinite(width) or not 0.0 <= width <= MAX_STROKE_WIDTH_PT:
         return False
     dashes = str(row.get("dashes") or "").strip()
     if dashes and not dashes.startswith("[]"):
@@ -118,6 +119,27 @@ def _breaks(intervals: Sequence[tuple[float, float]], lo: float, hi: float) -> l
         if 0.2 < gap <= MULLION_GAP_PT and lo < a1 and b0 < hi:
             out.append(0.5 * (a1 + b0))
     return out
+
+
+def _valid_host_path_ids(bar: Any) -> frozenset[int]:
+    path_reader = getattr(bar, "native_path_indices", None)
+    if callable(path_reader):
+        try:
+            path_ids = path_reader()
+        except (OverflowError, TypeError, ValueError):
+            return frozenset()
+    else:
+        path_ids = getattr(bar, "path_indices", None) or (
+            getattr(bar, "path_index", None),
+        )
+    if not isinstance(path_ids, (tuple, list, set, frozenset)) or not path_ids:
+        return frozenset()
+    if any(
+        type(path_id) is not int or path_id < 0
+        for path_id in path_ids
+    ):
+        return frozenset()
+    return frozenset(path_ids)
 
 
 def _covered_length(merged: Sequence[Sequence[float]], lo: float, hi: float) -> float:
@@ -277,10 +299,14 @@ def detect_exterior_shopfront_glazing_bridges(
                     for c in cluster
                 }
                 shared = 0
-                pool = sorted({round(b, 1) for c in cluster for b in brk[c]})
+                pool = sorted({b for c in cluster for b in brk[c]})
+                last = -math.inf
                 for b in pool:
+                    if b - last <= 2 * BREAK_MATCH_PT:
+                        continue
                     if sum(any(abs(b - x) <= BREAK_MATCH_PT for x in brk[c]) for c in cluster) >= 2:
                         shared += 1
+                        last = b
                 if shared < MIN_SHARED_BREAKS:
                     continue
                 # A printed window code beside the run.
@@ -308,19 +334,35 @@ def detect_exterior_shopfront_glazing_bridges(
 
                 def _host(end: float, outward: float):
                     probe = _end_box(end, outward)
-                    best = None
+                    matches = []
                     for bar in bars:
                         if bar.polygon.intersects(probe):
                             d = bar.polygon.distance(
                                 _end_box(end, 0.0001 * outward)
                             )
-                            if best is None or d < best[0]:
-                                best = (d, bar)
-                    return best
+                            matches.append((d, bar))
+                    if not matches:
+                        return None
+                    matches.sort(key=lambda match: match[0])
+                    if len(matches) > 1 and math.isclose(matches[0][0], matches[1][0], abs_tol=TRACK_KEY_PT):
+                        return None
+                    return matches[0]
 
                 first = _host(run_lo, -1.0)
                 second = _host(run_hi, 1.0)
                 if first is None or second is None or first[1] is second[1]:
+                    continue
+                first_id = getattr(first[1], "path_index", -1)
+                second_id = getattr(second[1], "path_index", -1)
+                first_paths = _valid_host_path_ids(first[1])
+                second_paths = _valid_host_path_ids(second[1])
+                if (
+                    type(first_id) is not int
+                    or type(second_id) is not int
+                    or first_id not in first_paths
+                    or second_id not in second_paths
+                    or first_paths.intersection(second_paths)
+                ):
                     continue
                 lo_ext = run_lo - first[0] - 0.5
                 hi_ext = run_hi + second[0] + 0.5

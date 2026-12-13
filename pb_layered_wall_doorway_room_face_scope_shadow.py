@@ -1497,28 +1497,51 @@ def reconcile_automatic_ring_scope(baseline, selector, issued):
     fields=("document_id","revision_id","source_sha256","snapshot_id","page_id","decision_scope_id")
     if any(getattr(original,k)!=getattr(recovered,k) for k in fields):
         raise ValueError("competing room scope lineage")
-    if not original.records:
-        return issued
-    if (original.status is not EvidenceResolutionStatus.CORROBORATED or not original.scope_complete
-            or recovered.status is not EvidenceResolutionStatus.CORROBORATED or not recovered.scope_complete):
+    if (recovered.status is not EvidenceResolutionStatus.CORROBORATED
+            or not recovered.scope_complete):
         return None
-    shapes=[]
-    for record in original.records:
-        polygon=Polygon(record.polygon_pdf_pts)
-        if not polygon.is_valid or polygon.is_empty:
+    if original.records and (original.status is not EvidenceResolutionStatus.CORROBORATED
+                             or not original.scope_complete):
+        return None
+    from shapely.errors import GEOSException
+    def usable_shape(record):
+        try:
+            shape = Polygon(record.polygon_pdf_pts)
+            return shape if shape.is_valid and not shape.is_empty and shape.area > 0 else None
+        except (GEOSException, ValueError, TypeError, OverflowError):
             return None
-        shapes.append(polygon)
-    added=[]
-    ids={r.record_id for r in original.records}
-    faces={r.face_id for r in original.records}
+    shapes = [usable_shape(record) for record in original.records]
+    if any(shape is None for shape in shapes):
+        return None
+    ids = {r.record_id for r in original.records}
+    faces = {r.face_id for r in original.records}
+    candidates = []
     for record in recovered.records:
-        shape=Polygon(record.polygon_pdf_pts)
-        if (record.record_id in ids or record.face_id in faces or not shape.is_valid or shape.is_empty
-                or any(shape.intersection(prior).area>0 for prior in shapes)):
+        shape = usable_shape(record)
+        if (record.record_id in ids or record.face_id in faces or shape is None
+                or any(shape.intersection(prior).area > 0 for prior in shapes)):
             continue
-        added.append(record); shapes.append(shape); ids.add(record.record_id); faces.add(record.face_id)
+        candidates.append((record, shape))
+    # No first-wins decision for competing new source claims. A recovered
+    # ring must be independently disjoint from every other new candidate.
+    blocked = set()
+    for i, (record, shape) in enumerate(candidates):
+        for j in range(i + 1, len(candidates)):
+            other, other_shape = candidates[j]
+            if (record.record_id == other.record_id or record.face_id == other.face_id
+                    or shape.intersection(other_shape).area > 0):
+                blocked.update((i, j))
+    added = [record for i, (record, _) in enumerate(candidates) if i not in blocked]
     if not added:
         return None
+    if not original.records:
+        if not blocked and len(added) == len(recovered.records):
+            return issued
+        scope = replace(recovered, records=tuple(added),
+                        reason_codes=tuple(dict.fromkeys((*recovered.reason_codes,
+                                                         SOURCE_ROOM_FACE_UNIVERSE_PARTIAL))))
+        return SourceRoomFaceScopeOverride(scope=scope, receipt_digest=scope_override_digest(scope),
+                                           _seal=SCOPE_OVERRIDE_SEAL)
     scope=replace(original,records=(*original.records,*added),
         reason_codes=tuple(dict.fromkeys((*original.reason_codes,*recovered.reason_codes,
                                          SOURCE_ROOM_FACE_UNIVERSE_PARTIAL))),

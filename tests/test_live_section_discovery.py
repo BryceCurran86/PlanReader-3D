@@ -11,7 +11,7 @@ def mark(**kw):
     fields.update(kw)
     return NS(**fields)
 
-def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED):
+def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED,interior_holes=()):
     source=NS(published_snapshot_for_revision=lambda revision: NS(
         snapshot=NS(snapshot_id="s"),coverage=NS(decoded_pages=("1",)))
         if revision=="r" else None)
@@ -26,7 +26,8 @@ def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED):
             return (NS(records=marks,status=status,scope_complete=complete),)
     monkeypatch.setattr(module,"SourceMaterialSemanticProducer",Producer)
     return module.discover_native_section_ownership(source=source,revision_id="r",
-        snapshot_id="s",page_id="1",viewport_id="v",physical_room_id="room",parent_ring=RING)
+        snapshot_id="s",page_id="1",viewport_id="v",physical_room_id="room",parent_ring=RING,
+        interior_holes=interior_holes)
 
 def test_discover_unique_native_mark(monkeypatch):
     assert discover(monkeypatch,[mark()])=={"physical_room_id":"room","sections":(
@@ -43,3 +44,11 @@ def test_incomplete_scope(monkeypatch):
 
 def test_duplicate_identity(monkeypatch):
     assert not discover(monkeypatch,[mark(),mark()])["sections"]
+
+
+def test_discovery_excludes_marks_inside_or_crossing_parent_island(monkeypatch):
+    hole=((4,4),(6,4),(6,6),(4,6))
+    rows=discover(monkeypatch,[mark(),mark(record_id="inside",bbox_pdf_pts=(4.5,4.5,5.5,5.5)),
+                               mark(record_id="cross",bbox_pdf_pts=(3.5,4.5,4.5,5.5))],
+                  interior_holes=(hole,))
+    assert [r["section_id"] for r in rows["sections"]]==["mark"]
