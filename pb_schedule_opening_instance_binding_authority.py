@@ -6,7 +6,8 @@ G17-proven physical opening instance. It does not publish opening height.
 Authority is fail-closed:
 - the caller cannot choose tag observations or schedule rows;
 - the complete trusted text universe comes from the SourceVisibilityProducer;
-- plan tags must be inside the actual jamb-bounded opening aperture;
+- plan tags must be inside or immediately beside the actual jamb-bounded
+  opening aperture;
 - more than one distinct matching schedule row is ambiguous even if values agree.
 """
 from __future__ import annotations
@@ -42,6 +43,7 @@ BINDING_SOURCE_SCOPE_UNAVAILABLE = "schedule_opening_instance_binding_source_sco
 BINDING_PARTIAL_SOURCE_COVERAGE = "schedule_opening_instance_binding_partial_source_coverage"
 BINDING_GEOMETRY_UNAVAILABLE = "schedule_opening_instance_binding_geometry_unavailable"
 BINDING_NO_CONTAINED_TAG = "schedule_opening_instance_binding_no_contained_tag"
+BINDING_SHARED_TAG_OBSERVATION = "schedule_opening_instance_binding_shared_tag_observation"
 BINDING_AMBIGUOUS_TAGS = "schedule_opening_instance_binding_ambiguous_tags"
 BINDING_NO_MATCHING_ROW = "schedule_opening_instance_binding_no_matching_row"
 BINDING_AMBIGUOUS_ROWS = "schedule_opening_instance_binding_ambiguous_rows"
@@ -126,6 +128,20 @@ class ScheduleOpeningInstanceBindingResult:
     authenticated_tag_observation_id: str | None = None
     authenticated_tag_mark: str | None = None
     schema_version: str = SCHEDULE_OPENING_INSTANCE_BINDING_SCHEMA_VERSION
+
+
+def _tag_observation_ids(
+    result: ScheduleOpeningInstanceBindingResult,
+) -> frozenset[str]:
+    values = {
+        value
+        for value in (
+            result.authenticated_tag_observation_id,
+            getattr(result.record, "tag_observation_id", None),
+        )
+        if type(value) is str and value and value == value.strip()
+    }
+    return frozenset(values)
 
 
 @dataclass(frozen=True)
@@ -484,6 +500,37 @@ def _aperture_contains_bbox(aperture: _OpeningAperture, bbox: BBox) -> bool:
         and bbox_normal_center <= aperture.normal_max + _COORD_TOL
     )
     return along_overlap and normal_overlap
+
+
+def _aperture_admits_plan_tag_bbox(aperture: _OpeningAperture, bbox: BBox) -> bool:
+    """Admit source tags inside the aperture or immediately beside its wall face."""
+    if _aperture_contains_bbox(aperture, bbox):
+        return True
+    x0, y0, x1, y1 = bbox
+    corners = ((x0, y0), (x0, y1), (x1, y0), (x1, y1))
+    along_values = [_dot(point, aperture.axis) for point in corners]
+    normal_values = [_dot(point, aperture.normal) for point in corners]
+    along_center = sum(along_values) / 4.0
+    if not (
+        aperture.along_min - _COORD_TOL
+        <= along_center
+        <= aperture.along_max + _COORD_TOL
+    ):
+        return False
+
+    thickness = max(aperture.normal_max - aperture.normal_min, _COORD_TOL)
+    tag_span = max(
+        max(normal_values) - min(normal_values),
+        max(along_values) - min(along_values),
+        _COORD_TOL,
+    )
+    normal_slop = max(thickness * 1.5, tag_span)
+    normal_center = sum(normal_values) / 4.0
+    return (
+        aperture.normal_min - normal_slop - _COORD_TOL
+        <= normal_center
+        <= aperture.normal_max + normal_slop + _COORD_TOL
+    )
 
 
 def _source_owned_description(
@@ -1044,6 +1091,24 @@ class ScheduleOpeningInstanceBindingAuthority:
         if _seal is not _AUTHORITY_SEAL:
             raise ValueError("ScheduleOpeningInstanceBindingAuthority is producer-owned")
         self._results = MappingProxyType(dict(results))
+        owners: dict[tuple[tuple[str, str, str, str], str], set[str]] = {}
+        inconsistent: set[tuple[tuple[str, str, str, str], str]] = set()
+        for key, result in self._results.items():
+            tag_ids = _tag_observation_ids(result)
+            source_key = (key[0], key[1], key[2], key[3])
+            if len(tag_ids) > 1:
+                inconsistent.update((source_key, tag_id) for tag_id in tag_ids)
+            for tag_id in tag_ids:
+                owners.setdefault((source_key, tag_id), set()).add(key[5])
+        self._shared_tag_observation_keys = frozenset(
+            key for key, opening_ids in owners.items() if len(opening_ids) > 1
+        ) | frozenset(inconsistent)
+
+    def shared_tag_observation_ids(self) -> frozenset[str]:
+        """Return source tag observations claimed by more than one opening."""
+        return frozenset(
+            tag_id for _source_key, tag_id in self._shared_tag_observation_keys
+        )
 
     def resolve(
         self,
@@ -1062,6 +1127,35 @@ class ScheduleOpeningInstanceBindingAuthority:
             )
         )
         if result is not None:
+            shared = sorted(
+                tag_id
+                for tag_id in _tag_observation_ids(result)
+                if (
+                    (
+                        selector.document_id,
+                        selector.revision_id,
+                        selector.source_sha256,
+                        selector.snapshot_id,
+                    ),
+                    tag_id,
+                )
+                in self._shared_tag_observation_keys
+            )
+            if shared:
+                record = result.record
+                return ScheduleOpeningInstanceBindingResult(
+                    status=EvidenceResolutionStatus.CONFLICT,
+                    reason_codes=tuple(
+                        dict.fromkeys(
+                            (*result.reason_codes, BINDING_SHARED_TAG_OBSERVATION)
+                        )
+                    ),
+                    authenticated_tag_observation_id=shared[0],
+                    authenticated_tag_mark=(
+                        result.authenticated_tag_mark
+                        or getattr(record, "tag_mark", None)
+                    ),
+                )
             return result
         return _blocked(
             EvidenceResolutionStatus.ABSTAINED,
@@ -1226,7 +1320,7 @@ class ScheduleOpeningInstanceBindingProducer:
         contained_tag_candidates: list[tuple[str, str, BBox, str]] = []
         for observation_id, text, geometry in trusted_by_page.get(opening.page_id, []):
             bbox = _bbox_of_points(_geometry_points(geometry))
-            if bbox is None or not _aperture_contains_bbox(aperture, bbox):
+            if bbox is None or not _aperture_admits_plan_tag_bbox(aperture, bbox):
                 continue
             normalized = normalize_opening_tag(text)
             if normalized is not None:
@@ -1243,7 +1337,7 @@ class ScheduleOpeningInstanceBindingProducer:
             if str(observation.page_id) != str(opening.page_id):
                 continue
             bbox = _bbox_of_points(_geometry_points(observation.geometry))
-            if bbox is None or not _aperture_contains_bbox(aperture, bbox):
+            if bbox is None or not _aperture_admits_plan_tag_bbox(aperture, bbox):
                 continue
             normalized = normalize_opening_tag(observation.raw_text)
             if normalized is not None:
@@ -1457,6 +1551,7 @@ __all__ = [
     "BINDING_OPENING_UNRESOLVED",
     "BINDING_PARTIAL_SOURCE_COVERAGE",
     "BINDING_RESOLVED",
+    "BINDING_SHARED_TAG_OBSERVATION",
     "BINDING_SOURCE_SCOPE_UNAVAILABLE",
     "SCHEDULE_OPENING_INSTANCE_BINDING_SCHEMA_VERSION",
     "ScheduleOpeningInstanceBindingAuthority",

@@ -337,32 +337,6 @@ def _canonical_provenance_ids(values) -> tuple[str, ...]:
     )
 
 
-def _competing_plan_tag_observation_ids(schedule_results) -> frozenset[str]:
-    """One printed mark cannot independently own several physical apertures.
-
-    Different printed occurrences of the same type mark remain independent.
-    This is a negative gate over the existing binding census, not proof of
-    whole-opening geometry or of completeness beyond that census.
-    """
-    owners: dict[str, set[str]] = {}
-    inconsistent: set[str] = set()
-    for opening_id, result in schedule_results.items():
-        record = getattr(result, "record", None)
-        # Preserve both claims if an upstream result is internally inconsistent.
-        claimed_ids = {
-            observation_id for observation_id in (
-                getattr(result, "authenticated_tag_observation_id", None),
-                getattr(record, "tag_observation_id", None),
-            )
-            if type(observation_id) is str and observation_id and observation_id == observation_id.strip()
-        }
-        if len(claimed_ids) > 1:
-            inconsistent.update(claimed_ids)
-        for observation_id in claimed_ids:
-            owners.setdefault(observation_id, set()).add(opening_id)
-    return frozenset(inconsistent | {tag for tag, ids in owners.items() if len(ids) > 1})
-
-
 def _figured_single_axis_mm(figured_label_evidence) -> Optional[float]:
     """Retain a one-figure printed callout as a width input, never as area."""
     if figured_label_evidence is None:
@@ -585,8 +559,8 @@ def compose_live_physical_opening_voids(
                 opening_selector=opening_selector,
                 decision_scope_id=binding_selector.decision_scope_id,
             )
-    competing_elevation_tags = _competing_plan_tag_observation_ids(schedule_results)
     schedule_binding_authority = schedule_binding_producer.authority()
+    competing_elevation_tags = schedule_binding_authority.shared_tag_observation_ids()
 
     row_height_producer = ScheduleRowHeightProducer.from_source_visibility_producer(
         source_visibility_producer
