@@ -4,6 +4,8 @@ Synthetic sheets at 1:100 with 70 mm walls: a horizontal wall with one doorway, 
 the door's leaf drawn (or not), a printed dimension chain that proves the 1:100, and optional coded frames."""
 import fitz
 import pytest
+from dataclasses import replace
+from itertools import permutations
 
 import pb_drawn_opening_symbol_shadow as S
 from pb_drawn_opening_publication import publish_drawn_openings
@@ -165,6 +167,37 @@ def test_without_a_corroborated_head_height_the_door_is_not_issued(monkeypatch):
     result = publish_drawn_openings(sheet(), project_id="p", workspace_id=1)
     assert result.status == "abstained"
     assert any("no corroborated joinery head height" in m["reason"] for m in result.not_published)
+
+
+def test_publication_quarantines_all_competing_opening_claims_independent_of_order(monkeypatch):
+    from pb_drawn_opening_publication import _arbitrate_new_openings
+
+    first = S.DrawnOpening(S.DOOR, "800", (1., 3., 4., 5.), S.STATUS_RESOLVED,
+                           "source proof", 800., axis="horizontal", opening_box=(1., 1., 10., 2.), leaf="hinged")
+    conflict = replace(first, label="900", label_box=(5., 3., 8., 5.), width_mm=900.)
+    independent = replace(first, label_box=(31., 3., 34., 5.), opening_box=(30., 1., 40., 2.))
+    for claims in permutations((first, conflict, first, independent)):
+        accepted, kept, missing = _arbitrate_new_openings([(1, item) for item in claims], {})
+        assert accepted == [(1, independent)]
+        assert len(missing) == 2 and len(kept) == 1
+    # Actual live publication uses the same arbitration before sealing rows.
+    monkeypatch.setattr(S, "find_drawn_openings", lambda _: (first, conflict, independent))
+    result = publish_drawn_openings(sheet(), project_id="p", workspace_id=1, head_height=HEAD)
+    assert len(result.quantities) == 1
+    assert result.quantities[0].metadata["opening_box_pt"] == list(independent.opening_box)
+    assert len(result.not_published) == 2
+
+
+def test_drawn_opening_arbitration_keeps_existing_rows_and_exact_duplicates():
+    from pb_drawn_opening_publication import _arbitrate_new_openings
+
+    item = S.DrawnOpening(S.DOOR, "800", (1., 3., 4., 5.), S.STATUS_RESOLVED,
+                          "source proof", 800., axis="horizontal", opening_box=(1., 1., 10., 2.), leaf="hinged")
+    accepted, kept, missing = _arbitrate_new_openings([(1, item), (1, item), (2, item)], {2: [item.opening_box]})
+    assert accepted == [(1, item)] and len(kept) == 2 and not missing
+    # Equal label, size and box are not exact observations if wall orientation differs.
+    accepted, _, missing = _arbitrate_new_openings([(1, item), (1, replace(item, axis="vertical"))], {})
+    assert not accepted and len(missing) == 2
 
 
 def test_live_drawn_opening_bridge_preserves_issued_area_and_source_scope(tmp_path, monkeypatch):
