@@ -66,6 +66,30 @@ def _arbitrate_new_openings(resolved, existing):
     return accepted, kept, missing
 
 
+
+def _source_opening_kind(item):
+    """A resolved leaf or explicit door-type label owns door semantics.
+
+    A bare slider, corner, or stack label can describe glazing of either
+    kind. Require a door-specific designation, or the compound corner
+    stack designation used for a traversable corner stacking door frame.
+    Do not classify from dimensions, expected takeoff trade or identity map.
+    """
+    if item.kind == "door" and item.leaf in {"hinged", "sliding"}:
+        return "door"
+    if item.kind != "coded_opening":
+        return None
+    import re
+    words = set(re.findall(r"[A-Z]+", item.label.upper()))
+    if words & {"WINDOW", "SGW", "FG", "AWNING"}:
+        return None
+    if words & {"SGD", "DOOR", "DOORS"}:
+        return "door"
+    if words & {"CRNR", "CORNER"} and words & {"STACK", "STACKER", "STACKING"}:
+        return "door"
+    return None
+
+
 def document_head_height(pdf_bytes: bytes) -> Optional[tuple[float, str]]:
     """``(head height mm, evidence id)`` of the document's corroborated AFL joinery head height, else None."""
     import fitz
@@ -157,11 +181,8 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
                                                               "box": [round(v, 2) for v in item.label_box]},
                                       digest_chars=32)
         evidence = (label_id,) + ((height_id,) if height_id else ())
-        kind = "door" if item.kind != CODED else "window or door (coded)"
-        # Only a source-proven door leaf owns a door semantic. A coded frame
-        # alone does not distinguish a door from a window; retain its generic
-        # identity rather than infer trade from a benchmark binding.
-        semantic = f"door_area:{entity}" if item.kind == "door" else f"opening_area:{entity}"
+        kind = _source_opening_kind(item) or "window or door (coded)"
+        semantic = f"door_area:{entity}" if kind == "door" else f"opening_area:{entity}"
         qid = stable_contract_id("drawn_opening_area", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)
         quantities.append(QuantityEvidence(
@@ -171,7 +192,7 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
                 "document_id": document_id, "revision_id": revision_id, "project_id": project_id,
                 "source_sha256": digest, "workspace_id": workspace_id, "source_page": str(page_no),
                 "commercial_projection_allowed": True, "section": "Openings",
-                "element": "Door" if item.kind != CODED else "Opening (coded size)", "location": item.label,
+                "element": "Door" if kind == "door" else "Opening (coded size)", "location": item.label,
                 "measurement_basis": basis, "opening_kind": kind, "width_mm": item.width_mm, "height_mm": height_mm,
                 "drawn_symbol": item.leaf or "frame", "opening_box_pt": list(box), "label": item.label}))
         traces[qid] = CommercialTakeoffSourceTrace(
