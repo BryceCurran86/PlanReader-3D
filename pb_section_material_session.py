@@ -14,9 +14,17 @@ class SectionMaterialSession:
     def prepare_parent_walls(self, claim, recover):
         # Reuse only the exact claim within this one synchronous export batch.
         # No global cache, caller-provided receipt, or cross-claim reuse.
-        if getattr(self, "_prepared_claim", None) is claim and claim is not None:
-            return claim
+        if claim is not None:
+            if getattr(self, "_prepared_claim", None) is claim:
+                return claim
+            if getattr(self, "_prepared_input_claim", None) is claim:
+                return self._prepared_claim
+        # A different input starts a new claim-scoped recovery. Keep the
+        # original input identity as well as the result: the caller may pass
+        # the original unchanged claim for every floor and ceiling.
+        self._prepared_input_claim = self._prepared_claim = None
         prepared = recover(claim)
+        self._prepared_input_claim = claim
         self._prepared_claim = prepared
         return prepared
 
@@ -25,7 +33,7 @@ class SectionMaterialSession:
 
     def __exit__(self, exc_type, exc, traceback):
         self.clear()
-        self._prepared_claim = None
+        self._prepared_input_claim = self._prepared_claim = None
 
     def producer_for(self, source, revision, snapshot, *, rcp_page_id=None, floor_page_id=None):
         try:

@@ -34,6 +34,33 @@ def _require_section_trace_scope(trace, floor, metric_viewport):
         raise SourceClosedRunConflictError("section parent trace metric scope mismatch")
 
 
+def _discover_floor_sections(*, source, floor, room, trace, shape, material_session):
+    """Resolve the source plane before extracting its material inventory.
+
+    Ordinary view authority wins; an exact connected floor viewport chooses
+    its own scoped producer directly. Never try a second producer because
+    the chosen source's material scope was empty, incomplete or disputed.
+    """
+    from shapely.geometry import box
+    from pb_section_material_session import resolve_section_floor_viewport
+    from pb_live_section_discovery import discover_native_section_ownership
+
+    bounds, connected = resolve_section_floor_viewport(
+        source, revision_id=floor.revision_id, page_id=floor.page_id,
+        viewport_id=trace.viewport_id)
+    if bounds is None or not box(*bounds).covers(shape):
+        raise SourceClosedRunConflictError("independent floor finish viewport unavailable")
+    producer = material_session.producer_for(
+        source, floor.revision_id, floor.snapshot_id,
+        **({"floor_page_id": floor.page_id} if connected else {}))
+    ownership = discover_native_section_ownership(
+        source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
+        page_id=floor.page_id, viewport_id=trace.viewport_id,
+        physical_room_id=room.physical_room_id, parent_ring=floor.polygon_pdf_pts,
+        material_producer=producer, family="floor")
+    return ownership, producer
+
+
 def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
                              project_id, ownership=None, material_session=None):
     """Connect one exact canonical floor to independently bounded finishes.
@@ -154,33 +181,9 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         raise TypeError("original section material session required")
     producer = None
     if ownership is None:
-        producer = material_session.producer_for(source, floor.revision_id, floor.snapshot_id)
-        from pb_live_section_discovery import discover_native_section_ownership
-        ownership = discover_native_section_ownership(
-            source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
-            page_id=floor.page_id, viewport_id=trace.viewport_id,
-            physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts,
-            material_producer=producer, family="floor")
-        if not ownership.get("sections"):
-            # Reuse the native bounded physical-plan producer only when its
-            # exact finish viewport is absent from the ordinary source path.
-            from pb_section_material_session import resolve_section_floor_viewport
-            bounds, connected = resolve_section_floor_viewport(
-                source, revision_id=floor.revision_id, page_id=floor.page_id,
-                viewport_id=trace.viewport_id)
-            if connected and bounds is not None:
-                from shapely.geometry import box
-                if box(*bounds).covers(shape):
-                    producer = material_session.producer_for(
-                        source, floor.revision_id, floor.snapshot_id,
-                        floor_page_id=floor.page_id)
-                    ownership = discover_native_section_ownership(
-                        source=source, revision_id=floor.revision_id,
-                        snapshot_id=floor.snapshot_id, page_id=floor.page_id,
-                        viewport_id=trace.viewport_id,
-                        physical_room_id=rooms[0].physical_room_id,
-                        parent_ring=floor.polygon_pdf_pts,
-                        material_producer=producer, family="floor")
+        ownership, producer = _discover_floor_sections(
+            source=source, floor=floor, room=rooms[0], trace=trace,
+            shape=shape, material_session=material_session)
     return seal_authenticated_section_finishes(
         source=source,parent=parent,parent_trace=trace,
         parent_ring=floor.polygon_pdf_pts,ownership=ownership,

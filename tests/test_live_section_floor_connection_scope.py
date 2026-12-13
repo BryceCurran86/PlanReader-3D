@@ -90,3 +90,47 @@ def test_source_owned_floor_finish_viewport_fallback_is_exact(monkeypatch):
     assert resolve() == (None, False)
     monkeypatch.setattr(authority, "_floor_finish_viewports", lambda *a, **k: {("1", "v"): (1, 1, 5, 5)})
     assert resolve() == ((1, 1, 5, 5), False)
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_floor_discovery_selects_exact_producer_once_without_material_fallback(monkeypatch, connected):
+    from types import SimpleNamespace as NS
+    from shapely.geometry import box
+    import pb_section_material_session as sessions
+    import pb_live_section_discovery as discovery
+    from pb_live_section_floor_connection import _discover_floor_sections
+    source = object()
+    shape = box(1, 1, 2, 2)
+    floor = NS(revision_id="r", snapshot_id="s", page_id="2",
+               polygon_pdf_pts=tuple(shape.exterior.coords)[:-1])
+    room = NS(physical_room_id="p")
+    trace = NS(viewport_id="v")
+    calls = []
+    producer = object()
+    def select(*args, **kwargs):
+        calls.append((args, kwargs))
+        return producer
+    monkeypatch.setattr(sessions, "resolve_section_floor_viewport",
+                        lambda *a, **k: ((0, 0, 4, 4), connected))
+    def discover(**kwargs):
+        assert kwargs["material_producer"] is producer
+        return {"physical_room_id": "p", "sections": ()}
+    monkeypatch.setattr(discovery, "discover_native_section_ownership", discover)
+    result, used = _discover_floor_sections(source=source, floor=floor, room=room,
+        trace=trace, shape=shape, material_session=NS(producer_for=select))
+    assert result["sections"] == () and used is producer
+    assert calls == [((source, "r", "s"), {"floor_page_id": "2"} if connected else {})]
+
+
+def test_floor_discovery_rejects_unowned_view_before_material_extraction(monkeypatch):
+    from types import SimpleNamespace as NS
+    from shapely.geometry import box
+    import pb_section_material_session as sessions
+    from pb_live_section_floor_connection import _discover_floor_sections
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    monkeypatch.setattr(sessions, "resolve_section_floor_viewport",
+                        lambda *a, **k: (None, False))
+    with pytest.raises(SourceClosedRunConflictError, match="viewport unavailable"):
+        _discover_floor_sections(source=object(),
+            floor=NS(revision_id="r", page_id="2"), room=object(),
+            trace=NS(viewport_id="v"), shape=box(1,1,2,2), material_session=object())

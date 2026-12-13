@@ -158,3 +158,20 @@ def test_rcp_material_producer_cache_is_page_and_mode_scoped(monkeypatch):
             with pytest.raises(ValueError, match="RCP section page scope mismatch"):
                 session.producer_for(source, "r", "snapshot:r", rcp_page_id=invalid)
             assert session._producer is None
+
+
+def test_parent_wall_recovery_reuses_original_claim_identity_and_clears_on_exit():
+    calls = []
+    a, b = object(), object()
+    def recover(claim):
+        calls.append(claim)
+        return object()
+    with module.SectionMaterialSession() as session:
+        first = session.prepare_parent_walls(a, recover)
+        assert session.prepare_parent_walls(a, recover) is first
+        assert session.prepare_parent_walls(first, recover) is first
+        second = session.prepare_parent_walls(b, recover)
+        assert second is not first
+        assert session.prepare_parent_walls(b, recover) is second
+        assert calls == [a, b]
+    assert session._prepared_input_claim is session._prepared_claim is None
