@@ -31,6 +31,32 @@ def _overlaps(a, b, pad: float) -> bool:
     return not (a[2] + pad < b[0] or b[2] + pad < a[0] or a[3] + pad < b[1] or b[3] + pad < a[1])
 
 
+def _issued_aperture_contact(item, box):
+    """Classify issued geometry along the resolved aperture's own axis.
+
+    Canonical source geometry can be a zero-width line. Require positive
+    longitudinal coverage, not padded rectangle contact. Partial coverage
+    is ambiguous and must remain quarantined rather than issue twice.
+    """
+    a = item.opening_box
+    if item.axis not in {"horizontal", "vertical"}:
+        return "ambiguous" if _overlaps(a, box, _SAME_OPENING_PT) else None
+    along = 0 if item.axis == "horizontal" else 1
+    across = 1 - along
+    if (a[across + 2] + _SAME_OPENING_PT < box[across]
+            or box[across + 2] + _SAME_OPENING_PT < a[across]):
+        return None
+    span = a[along + 2] - a[along]
+    coverage = min(a[along + 2], box[along + 2]) - max(a[along], box[along])
+    if coverage <= 0:
+        return None
+    if span <= 0:
+        return "ambiguous"
+    if coverage >= 0.8 * span:
+        return "covered"
+    return "ambiguous"
+
+
 def _arbitrate_new_openings(resolved, existing):
     """Return unique source-owned claims, preserving prior issued quantities.
 
@@ -41,10 +67,14 @@ def _arbitrate_new_openings(resolved, existing):
     """
     unique, kept, missing = [], [], []
     for page_no, item in resolved:
-        if any(_overlaps(item.opening_box, box, _SAME_OPENING_PT)
-               for box in existing.get(page_no, ())):
+        contacts = {_issued_aperture_contact(item, box)
+                    for box in existing.get(page_no, ())}
+        if "covered" in contacts:
             kept.append({"item": f"{item.label} on page {page_no}",
                          "reason": "an issued opening is drawn here; kept as it is"})
+        elif "ambiguous" in contacts:
+            missing.append({"item": f"{item.label} on page {page_no}",
+                            "reason": "partial issued aperture coverage requires unique source ownership"})
         elif any(page_no == other_page and item == other for other_page, other in unique):
             kept.append({"item": f"{item.label} on page {page_no}",
                          "reason": "exact duplicate drawn opening observation"})
