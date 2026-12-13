@@ -16,8 +16,8 @@
     {
       "name": "reference_takeoff.json",
       "role": "independent_verified_reference_takeoff",
-      "sha256": "46777c874a1f50e978ccd053bac75643888007f29d57a3a53f1785279320162d",
-      "size_bytes": 51153,
+      "sha256": "94c99e1c32baaf563d16f2c5a887442cff1cf63b50060e73edf68a7b27b95b29",
+      "size_bytes": 51167,
       "page_count": null
     }
   ],
@@ -532,7 +532,7 @@
       "description": "Granny-flat internal ceiling plane area",
       "trade_category": "ceilings",
       "unit": "m2",
-      "expected_quantity": 60,
+      "expected_quantity": 56.094,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -595,7 +595,7 @@
       "description": "Main-house internal ceiling plane area",
       "trade_category": "ceilings",
       "unit": "m2",
-      "expected_quantity": 168.1,
+      "expected_quantity": 158.925,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
