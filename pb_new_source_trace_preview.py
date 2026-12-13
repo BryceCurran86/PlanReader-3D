@@ -945,6 +945,24 @@ def source_native_trace_preview(
                     automatic_rings=result.rings, user_rings=assisted.rings,
                     endpoint_reviews=outer_wall.source_wall_endpoint_aperture_review.to_dict().get("endpoint_reviews", ()),
                 )
+        # Recover historical face/jamb source evidence only when a dense
+        # native plan has no canonical enclosed-room candidate. Never
+        # substitute speculative bands for the canonical barrier model.
+        historical_wall_recovery = None
+        if (source_modality.route == "native_vector" and len(drawings) > 20000
+                and not any(r.status.value == "candidate" for r in result.rings)):
+            from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
+            try:
+                historical_wall_recovery = recover_historical_wall_candidate_review(
+                    source_bytes, strict_wall_drawings, source_sha256=sha,
+                    page_index=page_index)
+            except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
+                historical_wall_recovery = {
+                    "status": "ABSTAINED", "reason": "historical_source_recovery_unavailable",
+                    "applies_to_canonical_barriers": False,
+                    "physical_wall_authenticated": False,
+                    "measurement_authorized": False, "commercial_publishable": False,
+                }
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
         dimension_page_role = None
@@ -1494,6 +1512,8 @@ def source_native_trace_preview(
             "source_path_candidate_counts": native_wall_counts,
             "candidate_enclosed_regions": len(result.rings),
             "temporary_opening_closures": len(result.closures),
+            **({"historical_wall_recovery_review": historical_wall_recovery}
+               if historical_wall_recovery is not None else {}),
             "canonical_source_trace_model": _canonical_source_trace_model(
                 source_sha256=sha,
                 page_index=page_index,
