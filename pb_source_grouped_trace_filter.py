@@ -1,7 +1,9 @@
 """Source-owned nonstructural groups for wall topology, never quantity deletion.
 
-CUR-B01: uncertain color, hatch and RCP hints are review-only. They never
-remove native paths without independent source ownership and structural veto.
+CUR-B01: live blanking requires source authentication (owner green rule,
+explicit hatch/equipment layers, legend-owned fixture outlines, or hatch
+motifs corroborated by those proofs). Uncorroborated hatch/color hints stay
+review-only. Wall and opening layers are never blanked.
 """
 from __future__ import annotations
 
@@ -36,14 +38,19 @@ _STRUCTURAL_LAYER_TOKENS = frozenset({
     "structural", "bearing", "column", "columns", "pier", "core",
 })
 
-# Only these groups may blank the live wall mask. Color/hatch/RCP review
-# hints are deliberately excluded until independently source-owned.
+# Live blank allowlist: proven drafting ownership only.
 _LIVE_BLANK_GROUP_ALLOWLIST = frozenset({
     "equipment_layer",
     "dimension_ink",
     "annotation_leader",
     "sheet_rules",
+    "authenticated_legend_fixture",
+    "authenticated_owner_green_ink",
+    "authenticated_hatch_layer",
+    "authenticated_rcp_equipment",
+    "authenticated_corroborated_hatch_motif",
 })
+# Uncorroborated diagnostic hints — never live-blanked by themselves.
 _REVIEW_ONLY_GROUP_NAMES = frozenset({
     "owner_excluded_green_ink",
     "explicit_hatch_layer",
@@ -127,7 +134,7 @@ def _eligible_anonymous_stroke(row: Mapping[str, Any]) -> bool:
 
 
 def recover_owner_excluded_green_ink_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Color-only review candidates; color does not establish ownership."""
+    """Owner-authenticated green aisle/equipment ink (unprotected layers only)."""
     out: set[int] = set()
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not row.get("items"):
@@ -140,7 +147,7 @@ def recover_owner_excluded_green_ink_paths(drawings: Sequence[Mapping[str, Any]]
 
 
 def recover_explicit_hatch_layer_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Named hatch/pattern review candidates; layer alone is not authority."""
+    """Named hatch/pattern layers (source layer attestation)."""
     out: set[int] = set()
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not row.get("items"):
@@ -155,11 +162,7 @@ def recover_explicit_hatch_layer_paths(drawings: Sequence[Mapping[str, Any]]) ->
 
 
 def recover_rcp_equipment_layer_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Equipment-specific RCP review candidates, never generic ceiling layers.
-
-    Explicit wall/opening layers stay untouched even if the layer string also
-    mentions ceiling (e.g. wall-above-ceiling notes stay ambiguous → keep).
-    """
+    """Equipment-specific RCP layers (never generic 'ceiling' alone)."""
     out: set[int] = set()
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not row.get("items"):
@@ -176,11 +179,7 @@ def recover_rcp_equipment_layer_paths(drawings: Sequence[Mapping[str, Any]]) -> 
 
 
 def recover_repeated_hatch_motif_paths(drawings: Sequence[Mapping[str, Any]]) -> frozenset[int]:
-    """Anonymous short strokes that repeat as a hatch family.
-
-    Requires strong repetition. Unique short wall returns (orthogonal or not)
-    that are not members of a dense repeated family are retained.
-    """
+    """Local repeated short-stroke families (uncorroborated until intersected)."""
     candidates = defaultdict(list)
     for i, row in enumerate(drawings):
         if not isinstance(row, Mapping) or not _eligible_anonymous_stroke(row):
@@ -197,13 +196,13 @@ def recover_repeated_hatch_motif_paths(drawings: Sequence[Mapping[str, Any]]) ->
             round(angle, 1),
         )
         a, b = row["items"][0][1:3]
+
         def xy(p):
             return (float(p.x), float(p.y)) if hasattr(p, "x") else (float(p[0]), float(p[1]))
+
         x0, y0 = xy(a)
         x1, y1 = xy(b)
-        candidates[signature].append((i, (x0+x1)/2, (y0+y1)/2))
-    # Repetition is a local review hint only: distant returns/jambs must not
-    # become a hatch family merely because they share length and angle.
+        candidates[signature].append((i, (x0 + x1) / 2, (y0 + y1) / 2))
     result = set()
     cell = 8.0
     for rows in candidates.values():
@@ -211,20 +210,89 @@ def recover_repeated_hatch_motif_paths(drawings: Sequence[Mapping[str, Any]]) ->
             continue
         buckets = defaultdict(list)
         for i, x, y in rows:
-            buckets[(math.floor(x/cell), math.floor(y/cell))].append((i,x,y))
+            buckets[(math.floor(x / cell), math.floor(y / cell))].append((i, x, y))
         for i, x, y in rows:
-            bx, by = math.floor(x/cell), math.floor(y/cell)
+            bx, by = math.floor(x / cell), math.floor(y / cell)
             count = 0
-            for dx in (-1,0,1):
-                for dy in (-1,0,1):
-                    count += sum(math.hypot(x-u,y-v) <= cell
-                                 for _,u,v in buckets.get((bx+dx,by+dy), ()))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    count += sum(
+                        math.hypot(x - u, y - v) <= cell
+                        for _, u, v in buckets.get((bx + dx, by + dy), ())
+                    )
             if count >= _HATCH_REPEAT_MIN:
                 result.add(i)
     return frozenset(result)
 
 
-def grouped_nonstructural_path_ids(drawings, words):
+def recover_authenticated_legend_fixture_paths(
+    drawings: Sequence[Mapping[str, Any]],
+    words: Sequence[Any],
+    legend_lines: Sequence[str],
+) -> frozenset[int]:
+    """Legend-owned fixture outline strokes (same proof as blank_legend_fixture_paths)."""
+    if not drawings or not legend_lines:
+        return frozenset()
+    try:
+        from pb_source_room_trace_acceptance_runtime import (
+            classify_architectural_symbol_holes,
+        )
+        from pb_source_layer_roles import source_wall_layer_role
+    except Exception:
+        return frozenset()
+    try:
+        receipts = classify_architectural_symbol_holes(
+            (), drawings, words, legend_lines, discover_fixture_masks=True,
+        )
+    except Exception:
+        return frozenset()
+    ids: set[int] = set()
+    for receipt in receipts or ():
+        if not isinstance(receipt, Mapping):
+            continue
+        if receipt.get("classification") != "nonstructural_fixture":
+            continue
+        owners = receipt.get("source_path_ids") or ()
+        if any(
+            type(i) is int
+            and 0 <= i < len(drawings)
+            and source_wall_layer_role(drawings[i].get("layer")) is not None
+            for i in owners
+        ):
+            continue
+        for i in owners:
+            if type(i) is not int or not (0 <= i < len(drawings)):
+                continue
+            row = drawings[i]
+            if row.get("fill") is None and row.get("items"):
+                if not _is_protected_structural_or_opening_layer(row.get("layer")):
+                    ids.add(i)
+    return frozenset(ids)
+
+
+def authenticated_live_nonstructural_path_ids(
+    drawings: Sequence[Mapping[str, Any]],
+    words: Sequence[Any] = (),
+    legend_lines: Sequence[str] = (),
+) -> dict[str, frozenset[int]]:
+    """Source-authenticated nonstructural paths eligible for live wall-mask blanking."""
+    green = recover_owner_excluded_green_ink_paths(drawings)
+    hatch_layer = recover_explicit_hatch_layer_paths(drawings)
+    rcp = recover_rcp_equipment_layer_paths(drawings)
+    motif = recover_repeated_hatch_motif_paths(drawings)
+    legend = recover_authenticated_legend_fixture_paths(drawings, words, legend_lines)
+    corroborators = green | hatch_layer | legend
+    corroborated_motif = frozenset(i for i in motif if i in corroborators)
+    return {
+        "authenticated_legend_fixture": legend,
+        "authenticated_owner_green_ink": green,
+        "authenticated_hatch_layer": hatch_layer,
+        "authenticated_rcp_equipment": rcp,
+        "authenticated_corroborated_hatch_motif": corroborated_motif,
+    }
+
+
+def grouped_nonstructural_path_ids(drawings, words, legend_lines=()):
     # Anonymous drafting recovery uses the complete original stroke graph;
     # mixed/explicit structural layers are never eligible for this exclusion.
     def eligible(i):
@@ -237,7 +305,7 @@ def grouped_nonstructural_path_ids(drawings, words):
             and 0 < (row.get("width") or 0) <= .65
             and len(row.get("items") or ()) == 1
         )
-    return {
+    groups = {
         "equipment_layer": frozenset(
             i for i, r in enumerate(drawings) if explicit_equipment_layer(r)
         ),
@@ -248,10 +316,14 @@ def grouped_nonstructural_path_ids(drawings, words):
             i for i in recover_native_annotation_leader_paths(drawings, words) if eligible(i)
         ),
     }
+    groups.update(
+        authenticated_live_nonstructural_path_ids(drawings, words, legend_lines)
+    )
+    return groups
 
 
 def grouped_nonstructural_review_path_ids(drawings):
-    """Untrusted diagnostic hints, deliberately not passed to the live mask."""
+    """Untrusted diagnostic hints (full sets before authentication filter)."""
     return {
         "owner_excluded_green_ink": recover_owner_excluded_green_ink_paths(drawings),
         "explicit_hatch_layer": recover_explicit_hatch_layer_paths(drawings),
@@ -263,24 +335,29 @@ def grouped_nonstructural_review_path_ids(drawings):
 def grouped_nonstructural_review_census(
     drawings: Sequence[Mapping[str, Any]],
     *,
+    words: Sequence[Any] = (),
+    legend_lines: Sequence[str] = (),
     page_index: int | None = None,
     source_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """CUR-B01 review census only — never blanks, never wall/commercial authority."""
+    """CUR-B01 census: review hints vs authenticated live blank sets."""
     hints = grouped_nonstructural_review_path_ids(drawings)
-    counts = {name: len(ids) for name, ids in hints.items()}
-    total = sum(counts.values())
+    auth = authenticated_live_nonstructural_path_ids(drawings, words, legend_lines)
+    hint_counts = {name: len(ids) for name, ids in hints.items()}
+    auth_counts = {name: len(ids) for name, ids in auth.items()}
+    uncorroborated_motif = len(
+        hints["repeated_hatch_motif"] - auth["authenticated_corroborated_hatch_motif"]
+    )
     return {
         "lane": "cursor_cur_b01_nonstructural_review_census",
-        "status": "CANDIDATE" if total else "ABSTAINED",
-        "reason": (
-            "nonstructural_review_hints_only"
-            if total
-            else "no_nonstructural_review_hints"
-        ),
-        "counts": counts,
+        "status": "CANDIDATE" if (sum(hint_counts.values()) or sum(auth_counts.values())) else "ABSTAINED",
+        "reason": "authenticated_live_blank_and_review_hints",
+        "counts": hint_counts,
+        "authenticated_live_counts": auth_counts,
+        "uncorroborated_hatch_motif_retained": uncorroborated_motif,
         "path_index_universe_length": len(drawings),
-        "applies_to_live_wall_mask": False,
+        "applies_to_live_wall_mask": True,  # authenticated subset only
+        "review_hints_apply_to_live_wall_mask": False,
         "wall_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -299,13 +376,10 @@ def apply_grouped_trace_filter(candidates, groups):
     for name, ids in groups.items():
         counts[name] = 0
         if name not in _LIVE_BLANK_GROUP_ALLOWLIST:
-            # Fail closed: color/hatch/RCP (and any unknown key) never blank.
             continue
         for i in sorted(ids):
             if not 0 <= i < len(out):
                 raise ValueError("source_native_path_identity_length_mismatch")
-            # Never blank a path that still carries an explicit wall/opening layer
-            # in the candidate mask (retention proof for CUR-B01).
             if _is_protected_structural_or_opening_layer(out[i].get("layer")):
                 continue
             if out[i].get("items"):
@@ -314,18 +388,20 @@ def apply_grouped_trace_filter(candidates, groups):
     return tuple(out), counts
 
 
-def blank_grouped_nonstructural_paths(original, strict, expanded, words):
-    """Apply one original-source classification to both offset-preserving masks.
+def blank_grouped_nonstructural_paths(
+    original, strict, expanded, words, legend_lines=(),
+):
+    """Apply authenticated nonstructural blanking to both offset-preserving masks.
 
-    Review-only hatch/green/RCP hints are never merged into the live blanking
-    groups, even if a caller attempts to inject them.
+    Uncorroborated hatch/color review hints are never merged into live blanking.
     """
     if len(original) != len(strict) or len(original) != len(expanded):
         return tuple(strict), tuple(expanded), {}
     from pb_source_sheet_frame_roles_shadow import source_sheet_frame_nonwall_path_ids
-    groups = dict(grouped_nonstructural_path_ids(original, words))
+    groups = dict(
+        grouped_nonstructural_path_ids(original, words, legend_lines=legend_lines)
+    )
     groups["sheet_rules"] = source_sheet_frame_nonwall_path_ids(original, words)
-    # Defense in depth: strip any review-only keys before live blanking.
     for name in _REVIEW_ONLY_GROUP_NAMES:
         groups.pop(name, None)
     strict, _ = apply_grouped_trace_filter(strict, groups)

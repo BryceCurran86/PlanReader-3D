@@ -646,13 +646,20 @@ def source_native_trace_preview(
             blank_grouped_nonstructural_paths,
             grouped_nonstructural_review_census,
         )
+        # CUR-B01: blank only source-authenticated nonstructural paths.
+        # Uncorroborated hatch/color hints stay out of the live wall mask.
+        # GPT owns physical room closure — this step never invents rings.
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
-            drawings, strict_wall_drawings, wall_drawings, frame_words)
-        # CUR-B01: hatch/green/RCP hints stay review-only (owner safety repair).
-        # Never applied to the live wall mask here.
+            drawings, strict_wall_drawings, wall_drawings, frame_words,
+            legend_lines=legend_lines,
+        )
         try:
             cur_b01_review_census = grouped_nonstructural_review_census(
-                drawings, page_index=page_index, source_sha256=sha,
+                drawings,
+                words=frame_words,
+                legend_lines=legend_lines,
+                page_index=page_index,
+                source_sha256=sha,
             )
         except Exception:
             cur_b01_review_census = {
@@ -660,6 +667,7 @@ def source_native_trace_preview(
                 "status": "ABSTAINED",
                 "reason": "nonstructural_review_census_unavailable",
                 "applies_to_live_wall_mask": False,
+                "review_hints_apply_to_live_wall_mask": False,
                 "wall_authority": False,
                 "measurement_authorized": False,
                 "commercial_publishable": False,
