@@ -3264,7 +3264,10 @@ def build_layered_wall_doorway_room_rings(
         if stroke is None and swing is None and host_wall and dark_painted_wall_source:
             stroke = _jamb_cap_closed(
                 drawings, gap, all_ink=True,
-                wall_depth=_wall_end_depth(gap, gaps, swing_by_gap) if jamb_caps_must_be_wall_ends else None,
+                # Outline recovery can otherwise turn drafting ticks or hatch
+                # strokes into a false room barrier through a real recess.
+                wall_depth=_wall_end_depth(gap, gaps, swing_by_gap)
+                if (jamb_caps_must_be_wall_ends or wall_outline_continuity) else None,
             )
         if (
             stroke is None and swing is None and host_wall
