@@ -709,7 +709,9 @@ def _collect_live_physical_net_wall_claim(
                 str(trace.page_index + 1): trace.model
                 for trace in canonical_source_traces
             },
-            micro_gap_opening_opposition_shadow=True,
+            # micro_gap_opening_opposition_shadow stays default-off: originals
+            # showed Maryborough hosted openings 71→18 with three 0.5–1.0
+            # thickness-ratio drops still needing review before promotion.
             **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         )
     except Exception as exc:

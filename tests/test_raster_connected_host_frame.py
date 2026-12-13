@@ -12,7 +12,11 @@ from pb_live_wall_opening_authority_composition import compose_live_wall_opening
 from pb_live_physical_opening_void_composition import compose_live_physical_opening_voids
 from pb_live_opening_area_quantity_publication import publish_live_opening_area_quantities
 from pb_opening_host_frame_authority import OpeningHostFrameProducer
-from pb_physical_wall_candidate_authority import PhysicalWallCandidateSelector
+from pb_physical_wall_candidate_authority import (
+    BOUNDARY_EVALUATION_EVALUATED,
+    PhysicalWallCandidateSelector,
+    PhysicalWallScopeBoundaryEvaluation,
+)
 from pb_source_observation_authority import ObservationSelector
 from pb_source_visibility_authority import SourceVisibilityProducer
 from test_raster_door_swing_g17_contract import _png
@@ -123,7 +127,81 @@ def test_aligned_unproven_fragment_blocks_whole_wall_extent():
 def test_incomplete_wall_scope_blocks_frame(monkeypatch):
     _source, _composition, producer, bound = _fixture()
     scope = _scope(producer, bound)
-    monkeypatch.setattr(producer._walls, 'resolve_scope', lambda _s: replace(scope, scope_complete=False))
+    monkeypatch.setattr(
+        producer._walls,
+        'resolve_scope',
+        lambda _s: replace(scope, scope_complete=False, boundary_evaluation=None),
+    )
+    result = _publish(producer, bound)[0]
+    assert result.status is Status.ABSTAINED
+    assert 'opening_host_frame_complete_wall_scope_unavailable' in result.reason_codes
+
+
+def test_incomplete_scope_with_boundary_clean_component_allows_frame(monkeypatch):
+    """Unrelated cropped walls may incomplete the page without blocking a clean host."""
+    _source, _composition, producer, bound = _fixture()
+    scope = _scope(producer, bound)
+    baseline = _publish(producer, bound)
+    assert all(r.status is Status.CORROBORATED for r in baseline)
+    evaluated = tuple(sorted(str(r.wall_candidate_id) for r in scope.records))
+    boundary = PhysicalWallScopeBoundaryEvaluation(
+        status=BOUNDARY_EVALUATION_EVALUATED,
+        reason_code=None,
+        evaluated_wall_candidate_ids=evaluated,
+        boundary_tainted_wall_candidate_ids=("wall_unrelated_crop_only",),
+        boundary_taint_reason_codes=(
+            (
+                "wall_unrelated_crop_only",
+                ("physical_wall_candidate_scope_cropped_at_viewport_boundary",),
+            ),
+        ),
+        excluded_boundary_primitives=(),
+        authenticated_frame_edge_primitive_count=0,
+        contact_tolerance_pt=2.5,
+    )
+    monkeypatch.setattr(
+        producer._walls,
+        'resolve_scope',
+        lambda _s: replace(
+            scope, scope_complete=False, boundary_evaluation=boundary
+        ),
+    )
+    results = _publish(producer, bound)
+    assert all(r.status is Status.CORROBORATED for r in results)
+    assert {r.evidence.whole_wall_frame_id for r in results} == {
+        r.evidence.whole_wall_frame_id for r in baseline
+    }
+
+
+def test_incomplete_scope_with_tainted_host_component_blocks_frame(monkeypatch):
+    _source, _composition, producer, bound = _fixture()
+    scope = _scope(producer, bound)
+    baseline = _publish(producer, bound)[0]
+    assert baseline.status is Status.CORROBORATED
+    tainted = str(baseline.evidence.whole_wall_candidate_ids[0])
+    evaluated = tuple(sorted(str(r.wall_candidate_id) for r in scope.records))
+    boundary = PhysicalWallScopeBoundaryEvaluation(
+        status=BOUNDARY_EVALUATION_EVALUATED,
+        reason_code=None,
+        evaluated_wall_candidate_ids=evaluated,
+        boundary_tainted_wall_candidate_ids=(tainted,),
+        boundary_taint_reason_codes=(
+            (
+                tainted,
+                ("physical_wall_candidate_scope_cropped_at_viewport_boundary",),
+            ),
+        ),
+        excluded_boundary_primitives=(),
+        authenticated_frame_edge_primitive_count=0,
+        contact_tolerance_pt=2.5,
+    )
+    monkeypatch.setattr(
+        producer._walls,
+        'resolve_scope',
+        lambda _s: replace(
+            scope, scope_complete=False, boundary_evaluation=boundary
+        ),
+    )
     result = _publish(producer, bound)[0]
     assert result.status is Status.ABSTAINED
     assert 'opening_host_frame_complete_wall_scope_unavailable' in result.reason_codes

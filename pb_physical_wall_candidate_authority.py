@@ -276,13 +276,17 @@ class ExcludedBoundaryPrimitive:
 
 @dataclass(frozen=True)
 class PhysicalWallScopeBoundaryEvaluation:
-    """Shadow, per-candidate scope-boundary evaluation.
+    """Per-candidate scope-boundary evaluation.
 
-    This is additive evidence only. It never changes ``scope_complete``,
-    ``reason_codes``, records, equivalence, or any consumer decision, and it is
-    not wall authority: a boundary-clean candidate is merely one whose source
-    geometry is not cut by, or in contact with, anything excluded at the scope
-    boundary. ``status == "unavailable"`` means NOTHING may be inferred.
+    This does not rewrite ``scope_complete``, ``reason_codes``, records, or
+    equivalence. A boundary-clean candidate is one whose source geometry is not
+    cut by, or in contact with, anything excluded at the scope boundary.
+    ``status == "unavailable"`` means NOTHING may be inferred.
+
+    Host-frame publication may consult an ``evaluated`` result to admit a
+    connected whole-wall component when the page-wide scope is incomplete solely
+    because unrelated candidates are boundary-tainted. It is not length, height,
+    net-wall, or commercial measurement authority.
 
     A candidate is boundary-tainted when (a) the existing per-candidate boundary
     rule flags a dangling end (page/viewport crop or unresolved bounds), or

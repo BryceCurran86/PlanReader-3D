@@ -1855,6 +1855,10 @@ def _try_physical_net_wall_rows(
             claim_kwargs: Dict[str, Any] = {
                 "pages": claim_pages,
                 "recover_supported_opening_areas": True,
+                # Schedule/tag text on originals needs the source-native
+                # ToUnicode trust path; without it opening kind/height/width
+                # bindings see an empty trusted-text universe.
+                "source_native_finish_text_shadow": True,
             }
             # Physical topology belongs only to positively source-classified
             # floor-plan sheets. Other positively titled drawing sheets remain
@@ -1886,6 +1890,20 @@ def _try_physical_net_wall_rows(
                 )
                 if support_pages:
                     claim_kwargs["room_area_support_pages"] = support_pages
+                # Finish/RCP/schedule semantics consume the same selected
+                # evidence universe already classified above. Do not mint
+                # topology from those sheets; only pass them as semantic scope
+                # so floor/ceiling issuers can authenticate material text.
+                evidence_pages = tuple(
+                    getattr(page_scope, "evidence_page_indices", ()) or ()
+                )
+                semantic_pages = tuple(
+                    sorted(set(claim_pages) | set(evidence_pages) | set(support_pages))
+                )
+                if semantic_pages:
+                    claim_kwargs["surface_semantic_pages"] = semantic_pages
+            else:
+                claim_kwargs["surface_semantic_pages"] = claim_pages
             claim = collect_live_physical_net_wall_claim(
                 group["path"], retain_section_runtime=True, **claim_kwargs
             )

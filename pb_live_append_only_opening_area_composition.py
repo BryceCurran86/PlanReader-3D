@@ -686,7 +686,8 @@ def _reprove_replay_page(source, published, digest, *, page_id, single_width_uni
         # retains every existing signed customer body.
         flank_snap_end_tolerance_shadow=True,
         flank_source_straight_shadow=True,
-        micro_gap_opening_opposition_shadow=True,
+        # micro-gap opposition stays default-off until the Maryborough
+        # 0.5–1.0 thickness-ratio hosted drops are reviewed for promotion.
     )
     t_voids = perf_counter()
     voids = compose_live_physical_opening_voids(

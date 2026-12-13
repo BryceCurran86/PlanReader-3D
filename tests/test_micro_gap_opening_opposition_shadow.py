@@ -150,3 +150,14 @@ def test_the_live_composition_accepts_the_option_twice_on_one_producer(gap, held
             micro_gap_opening_opposition_shadow=True)
     assert bool(composed.physical_opening_authority.micro_gap_findings()) is held
     assert bool(composed.opening_bindings) is not held
+
+
+def test_production_live_callers_do_not_force_enable_unreviewed_micro_gap_shadow():
+    """Promotion note kept this default-off; live collectors must not hardcode True."""
+    from pathlib import Path
+
+    live = Path(__file__).resolve().parents[1] / "pb_live_physical_net_wall_integration.py"
+    append = Path(__file__).resolve().parents[1] / "pb_live_append_only_opening_area_composition.py"
+    for path in (live, append):
+        text = path.read_text(encoding="utf-8")
+        assert "micro_gap_opening_opposition_shadow=True" not in text, path.name

@@ -340,6 +340,66 @@ def test_attack_partial_source_coverage_abstains() -> None:
     assert BINDING_PARTIAL_SOURCE_COVERAGE in result.reason_codes
 
 
+def test_plan_tag_immediately_beside_aperture_still_binds() -> None:
+    """Door marks drawn next to the leaf (not inside the gap) remain admissible."""
+    doc = fitz.open()
+    page = doc.new_page(width=700, height=650)
+    _draw_opening(page, x0=20.0, gap0=100.0, gap1=140.0, x1=220.0, y0=100.0, y1=110.0)
+    # Tag sits just below the wall faces, aligned with the clear opening.
+    page.insert_text(fitz.Point(112, 130.0), "D03", color=(0, 0, 0))
+    _insert_schedule_table(
+        page, (("MARK", "WIDTH", "HEIGHT"), ("D03", "920", "2040"))
+    )
+    payload = doc.tobytes()
+    doc.close()
+
+    src = SourceVisibilityProducer(producer_method="sched-bind-test", producer_version="1.0")
+    published = _ingest(src, payload, "sched-beside")
+    result = _bind(src, _opening_selector(published, src.authority()))
+    assert result.status is EvidenceResolutionStatus.CORROBORATED
+    assert result.record is not None
+    assert result.record.tag_mark == "D3"
+    assert result.record.schedule_row_width_mm == 920
+    assert result.record.schedule_row_height_mm == 2040
+
+
+def test_page_scoped_ingest_without_failed_pages_still_binds() -> None:
+    """Caller-selected page subsets are coverage.state=partial with empty failures.
+
+    That must not block schedule binding when the opening page itself decoded.
+    """
+    doc = fitz.open()
+    plan = doc.new_page(width=700, height=650)
+    _draw_opening(plan, x0=20.0, gap0=100.0, gap1=140.0, x1=220.0, y0=100.0, y1=110.0)
+    plan.insert_text(fitz.Point(112, TAG_Y), "W1", color=(0, 0, 0))
+    schedule = doc.new_page(width=700, height=650)
+    _insert_schedule_table(
+        schedule, (("MARK", "WIDTH", "HEIGHT"), ("W1", "900", "2100"))
+    )
+    # Unused third page keeps full-document coverage "partial" when only 1-2
+    # are ingested.
+    doc.new_page(width=700, height=650)
+    payload = doc.tobytes()
+    doc.close()
+
+    src = SourceVisibilityProducer(producer_method="sched-bind-test", producer_version="1.0")
+    published = src.ingest_native_pdf_bytes(
+        document_id="sched-scoped",
+        source_bytes=payload,
+        source_locator="memory://sched-scoped.pdf",
+        page_ids=("1", "2"),
+    )
+    assert published.coverage.state == "partial"
+    assert published.coverage.failed_pages == ()
+    opening_selector = _opening_selector(published, src.authority())
+    result = _bind(src, opening_selector)
+    assert result.status is EvidenceResolutionStatus.CORROBORATED
+    assert result.record is not None
+    assert result.record.tag_mark == "W1"
+    assert result.record.schedule_row_width_mm == 900
+    assert result.record.schedule_row_height_mm == 2100
+
+
 def test_attack_a_omitted_second_tag_is_impossible_conflict() -> None:
     """A. Two real, trusted tags inside one physical opening's footprint.
     There is no caller-side id list left to omit the second one with --
@@ -414,22 +474,19 @@ def test_real_centered_tag_is_contained() -> None:
     assert result.status is EvidenceResolutionStatus.CORROBORATED
 
 
-def test_attack_bbox_normal_grazing_tag_is_not_contained() -> None:
+def test_attack_bbox_along_axis_miss_is_not_admitted() -> None:
+    """A tag aligned past the clear opening must not bind, even if nearby in Y."""
     doc = fitz.open()
     page = doc.new_page(width=700, height=650)
-    # normal_min=100, normal_max=110
     _draw_opening(page, x0=20.0, gap0=100.0, gap1=140.0, x1=220.0, y0=100.0, y1=110.0)
-    
-    # Tag W1 inserted at y=112 (baseline). Normal center will be ~107-108.
-    # We want it to be > 110. Let's insert at y=118, which pushes centroid well outside [100, 110]
-    # but still has some overlap (since bbox min y is ~118 - 12 = 106, which is <= 110).
-    page.insert_text(fitz.Point(112, 118), "W1", color=(0, 0, 0))
+    # Clear opening is x in [100, 140]; place the mark over the solid wall run.
+    page.insert_text(fitz.Point(40, 118), "W1", color=(0, 0, 0))
     _insert_schedule_table(page, (("MARK", "WIDTH", "HEIGHT"), ("W1", "900", "2100")))
     payload = doc.tobytes()
     doc.close()
 
     src = SourceVisibilityProducer(producer_method="sched-bind-test", producer_version="1.0")
-    published = _ingest(src, payload, "sched-overlap-normal-clip")
+    published = _ingest(src, payload, "sched-along-miss")
     opening_selector = _opening_selector(published, src.authority())
     result = _bind(src, opening_selector)
     assert result.status is EvidenceResolutionStatus.ABSTAINED

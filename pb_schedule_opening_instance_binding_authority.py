@@ -6,7 +6,8 @@ G17-proven physical opening instance. It does not publish opening height.
 Authority is fail-closed:
 - the caller cannot choose tag observations or schedule rows;
 - the complete trusted text universe comes from the SourceVisibilityProducer;
-- plan tags must be inside the actual jamb-bounded opening aperture;
+- plan tags must sit in the clear opening or immediately beside it (along-axis
+  still through the aperture; not a nearest-tag ranking across openings);
 - more than one distinct matching schedule row is ambiguous even if values agree.
 """
 from __future__ import annotations
@@ -484,6 +485,102 @@ def _aperture_contains_bbox(aperture: _OpeningAperture, bbox: BBox) -> bool:
         and bbox_normal_center <= aperture.normal_max + _COORD_TOL
     )
     return along_overlap and normal_overlap
+
+
+def _aperture_admits_plan_tag_bbox(aperture: _OpeningAperture, bbox: BBox) -> bool:
+    """Admit plan tags inside the clear opening or immediately beside it.
+
+    Door/window marks are commonly drawn next to the leaf, not inside the
+    jamb-bounded gap. Keep the along-axis centroid inside the clear opening so
+    a tag cannot jump to a neighbouring aperture, and allow a normal-axis
+    band measured from the wall thickness and the tag's own span.
+    """
+    if _aperture_contains_bbox(aperture, bbox):
+        return True
+    x0, y0, x1, y1 = bbox
+    corners = ((x0, y0), (x0, y1), (x1, y0), (x1, y1))
+    along_vals = [_dot(c, aperture.axis) for c in corners]
+    normal_vals = [_dot(c, aperture.normal) for c in corners]
+    bbox_along_center = sum(along_vals) / 4.0
+    if not (
+        bbox_along_center >= aperture.along_min - _COORD_TOL
+        and bbox_along_center <= aperture.along_max + _COORD_TOL
+    ):
+        return False
+    thickness = max(float(aperture.normal_max - aperture.normal_min), _COORD_TOL)
+    tag_span = max(
+        max(normal_vals) - min(normal_vals),
+        max(along_vals) - min(along_vals),
+        _COORD_TOL,
+    )
+    slop = max(thickness * 3.0, tag_span * 2.0)
+    bbox_normal_center = sum(normal_vals) / 4.0
+    return (
+        bbox_normal_center >= aperture.normal_min - slop - _COORD_TOL
+        and bbox_normal_center <= aperture.normal_max + slop + _COORD_TOL
+    )
+
+
+def _matching_rows_from_door_schedule_authority(
+    source_visibility_producer: SourceVisibilityProducer,
+    published,
+    *,
+    tag_mark: str,
+) -> tuple[tuple[ScheduleEntry, tuple[str, ...], str], ...]:
+    """Fallback when generic table parsing misses a source-authenticated door schedule."""
+    from pb_source_door_schedule_authority import inspect_published_door_schedule
+
+    matches: list[tuple[ScheduleEntry, tuple[str, ...], str]] = []
+    decoded = tuple(int(page) for page in (published.coverage.decoded_pages or ()))
+    for page_no in decoded:
+        page_id = str(page_no)
+        try:
+            schedule = inspect_published_door_schedule(
+                source_visibility_producer,
+                revision_id=published.revision.revision_id,
+                page_id=page_id,
+            )
+        except Exception:
+            continue
+        if not getattr(schedule, "title_source_trusted", False):
+            continue
+        for row in getattr(schedule, "rows", ()) or ():
+            if not getattr(row, "source_dimension_column_roles_authenticated", False):
+                continue
+            normalized = normalize_opening_tag(getattr(row, "code", None))
+            if normalized is None or normalized.tag != tag_mark:
+                continue
+            width_literal = getattr(row, "original_width_literal", None)
+            height_literal = getattr(row, "original_height_literal", None)
+            try:
+                width_mm = int(str(width_literal).strip()) if width_literal not in (None, "") else None
+            except (TypeError, ValueError):
+                width_mm = None
+            try:
+                height_mm = int(str(height_literal).strip()) if height_literal not in (None, "") else None
+            except (TypeError, ValueError):
+                height_mm = None
+            if width_mm is None or height_mm is None or width_mm <= 0 or height_mm <= 0:
+                continue
+            observation_ids = tuple(
+                str(value)
+                for value in (getattr(row, "observation_ids", ()) or ())
+                if str(value or "").strip()
+            )
+            if not observation_ids:
+                continue
+            entry = ScheduleEntry(
+                type_mark=str(getattr(row, "code", "") or tag_mark),
+                width_mm=width_mm,
+                height_mm=height_mm,
+                description=str(getattr(row, "door_kind_candidate", "") or ""),
+                page_no=page_no,
+                parse_source="source_door_schedule_authority",
+                dimension_basis="leaf",
+                basis_source="source_door_schedule_authority",
+            )
+            matches.append((entry, observation_ids, page_id))
+    return tuple(matches)
 
 
 def _source_owned_description(
@@ -1197,7 +1294,22 @@ class ScheduleOpeningInstanceBindingProducer:
                 ),
             )
 
-        if published.coverage.state != "complete" or published.coverage.failed_pages:
+        # Intentional page-scoped ingest is coverage.state == "partial" with an
+        # empty failed_pages tuple. That is not a decode failure: the binder
+        # only needs the opening page (and any schedule sheets already in the
+        # decoded universe). Refuse only when a requested page failed decode
+        # or the opening's own page was never ingested.
+        decoded_pages = tuple(published.coverage.decoded_pages or ())
+        failed_pages = tuple(published.coverage.failed_pages or ())
+        try:
+            opening_page_no = int(str(opening.page_id).strip())
+        except (TypeError, ValueError):
+            opening_page_no = None
+        if (
+            failed_pages
+            or opening_page_no is None
+            or opening_page_no not in decoded_pages
+        ):
             return self._store(
                 key,
                 _blocked(
@@ -1226,7 +1338,7 @@ class ScheduleOpeningInstanceBindingProducer:
         contained_tag_candidates: list[tuple[str, str, BBox, str]] = []
         for observation_id, text, geometry in trusted_by_page.get(opening.page_id, []):
             bbox = _bbox_of_points(_geometry_points(geometry))
-            if bbox is None or not _aperture_contains_bbox(aperture, bbox):
+            if bbox is None or not _aperture_admits_plan_tag_bbox(aperture, bbox):
                 continue
             normalized = normalize_opening_tag(text)
             if normalized is not None:
@@ -1243,7 +1355,7 @@ class ScheduleOpeningInstanceBindingProducer:
             if str(observation.page_id) != str(opening.page_id):
                 continue
             bbox = _bbox_of_points(_geometry_points(observation.geometry))
-            if bbox is None or not _aperture_contains_bbox(aperture, bbox):
+            if bbox is None or not _aperture_admits_plan_tag_bbox(aperture, bbox):
                 continue
             normalized = normalize_opening_tag(observation.raw_text)
             if normalized is not None:
@@ -1345,6 +1457,12 @@ class ScheduleOpeningInstanceBindingProducer:
                 discovered.setdefault(provenance, (entry, tuple(ids), page_id))
 
         matching_rows = tuple(discovered.values())
+        if not matching_rows:
+            matching_rows = _matching_rows_from_door_schedule_authority(
+                self._source_visibility_producer,
+                published,
+                tag_mark=tag_mark,
+            )
         if not matching_rows:
             return self._store(
                 key,
