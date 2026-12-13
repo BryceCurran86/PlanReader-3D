@@ -357,7 +357,8 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         label = ident("opening_label", page_no, (*o.box, o.width_mm, o.height_mm or 0))
         kind = o.kind or "opening"
         base = dict(page=page_no, where=o.box, section="Openings", location=f"{o.label_text} ({o.wall_role} wall)",
-                    figured=(label,), opening_kind=o.kind, basis="printed opening size, found at one drawn gap")
+                    figured=(label,), opening_kind=o.kind, basis=("printed opening size and paired interrupted wall-head faces"
+                    if o.kind == "passage" else "printed opening size, found at one drawn gap"))
         name = kind.capitalize()
         issue("opening_count", entity, 1.0, "ea", element=f"{name} count", semantic=f"{kind}_count:{entity}", **base)
         issue("opening_width", entity, o.width_mm / 1000.0, "m", element=f"{name} width", semantic=f"{kind}_width:{entity}", **base)
