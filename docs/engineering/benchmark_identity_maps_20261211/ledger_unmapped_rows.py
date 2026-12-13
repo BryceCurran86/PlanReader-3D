@@ -128,6 +128,105 @@ def exact_saved_score_ledger(rows, report) -> dict:
             "unsupported_by_class": {k: output[k] for k in sorted(output)}}
 
 
+def reconcile_current_scopes(rows, identity_map, *, retained_rows=None):
+    """Record a disposition for every unmapped quantity, without scoring it.
+
+    Call only with independently verified customer rows. Match the full
+    family/object roster; dimensions are checked *after* identity matching.
+    No inference of physical authority from the presence of a customer seal.
+    Removed frame rows must be proven by a separate source replay.
+    """
+    import math
+    def index(items):
+        out = {}
+        for row in items:
+            q = row["commercial_projection_provenance"]["quantity"]
+            qid = q["quantity_id"]
+            if qid in out:
+                raise ValueError("duplicate quantity ID")
+            out[qid] = row
+        return out
+    original = index(rows)
+    retained = original if retained_rows is None else index(retained_rows)
+    if any(qid not in original or row != original[qid] for qid, row in retained.items()):
+        raise ValueError("retained rows changed or added")
+    bound = {(b["production_family"], tuple(b["production_object_identity_refs"]))
+             for b in identity_map["bindings"]}
+    def quantity(row):
+        return row["commercial_projection_provenance"]["quantity"]
+    def key(q):
+        return q["family"], tuple(q["input_entity_ids"])
+    def trace(row):
+        t = row["commercial_projection_provenance"]["source_trace"]
+        return (t["source_sha256"], t["document_id"], t["revision_id"],
+                t["source_page"], t["viewport_id"], tuple(t["source_bbox"]),
+                tuple(t["canonical_entity_ids"]), tuple(t["evidence_ids"]))
+    groups = defaultdict(list)
+    for row in original.values():
+        q = quantity(row)
+        if q["family"].startswith("opening_"):
+            groups[tuple(q["input_entity_ids"])].append(row)
+    def opening_components(q):
+        members = groups[tuple(q["input_entity_ids"])]
+        by_family = {quantity(r)["family"]: r for r in members}
+        if len(members) != 4 or set(by_family) != {
+                "opening_count", "opening_width", "opening_height", "opening_area"}:
+            return None
+        if len({trace(r) for r in members}) != 1:
+            return None
+        qs = {f: quantity(r) for f, r in by_family.items()}
+        a,w,h,c = (qs[f] for f in ("opening_area","opening_width","opening_height","opening_count"))
+        if (a["unit"],w["unit"],h["unit"],c["unit"]) != ("m2","m","m","ea"):
+            return None
+        if c["value"] != 1 or min(w["value"],h["value"]) <= 0 or not math.isclose(
+                a["value"],w["value"]*h["value"],rel_tol=0,abs_tol=0.00005):
+            return None
+        return a
+    dispositions = []
+    bound_count = 0
+    for qid, row in sorted(original.items()):
+        q=quantity(row)
+        family=q["family"]
+        if key(q) in bound:
+            if qid not in retained:
+                raise ValueError("mapped quantity was removed")
+            bound_count += 1
+            continue
+        meta=q["metadata"]
+        if qid not in retained:
+            if family != "floor_area":
+                raise ValueError("unexpected removed quantity family")
+            status = "frame_floor_removed_in_source_replay"
+        elif family in ("opening_count","opening_width","opening_height","opening_area"):
+            a=opening_components(q)
+            if a is None:
+                status="opening_component_conflict_review"
+            elif key(a) in bound and family != "opening_area":
+                status="component_of_mapped_opening"
+            else:
+                status="unmapped_opening_scope_review"
+        elif family == "wall_net_area":
+            status="net_wall_finished_face_review"
+        elif family == "floor_finish_area":
+            status="floor_finish_boundary_review"
+        elif family == "wall_finish_area":
+            status="additional_tile_piece_scope_review"
+        else:
+            status="other_scope_review"
+        dispositions.append({
+            "quantity_id":qid,"family":family,"object_identity_refs":list(q["input_entity_ids"]),
+            "location":meta.get("location"),"value":q["value"],"unit":q["unit"],
+            "source_page":row["source_page"],"source_bbox":row["source_bbox"],
+            "source_sha256":row["source_sha256"],
+            "measurement_basis":meta.get("measurement_basis"),
+            "disposition":status,"retained":qid in retained,
+        })
+    return {"bound_count":bound_count,"unmapped_original_count":len(dispositions),
+            "unmapped_retained_count":sum(d["retained"] for d in dispositions),
+            "counts":dict(sorted(Counter(d["disposition"] for d in dispositions).items())),
+            "rows":dispositions}
+
+
 def main(argv=None) -> int:
     argv = list(argv if argv is not None else sys.argv[1:])
     if "--score-report" in argv:

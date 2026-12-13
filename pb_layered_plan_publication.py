@@ -458,7 +458,11 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
     # one row per measured surface (with the switch on): a room's floor area is issued on its own only when no floor
     # finish row already carries the same measurement of the same room
     for r in plan.rooms if building_ceiling_totals else ():
-        if r.box not in floor_in_finish:
+        # The detail and combined-room branches have already issued the
+        # finished surface for their exact plan-room membership in covered.
+        # The original frame remains in plan.rooms for geometry and wall/
+        # ceiling calculations; do not sell a second floor measurement.
+        if r.box not in floor_in_finish and r.box not in covered:
             issue("floor_area", ident("room", page_no, r.box), r.area_m2, "m2", element="Floor area (frame)",
                   section="Floors", semantic=f"floor_area:{ident('room', page_no, r.box)}", page=page_no, where=r.box,
                   location=r.where, basis=FRAME_BASIS)
