@@ -209,8 +209,40 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
     """Exact existing opening ownership and leaf receipt; no nearest-box election."""
     ids={f.canonical_floor_id:f for f in floors}
     faces={i:Polygon(f.polygon_pdf_pts) for i,f in ids.items()}
-    wall_ids=set().union(*(set(f.bounding_wall_ids)|set(f.canonical_bounding_wall_ids) for f in floors))
-    wall_ids.update(m.wall_candidate_id for w in claim.canonical_walls if w.canonical_wall_id in wall_ids for m in w.plan_members)
+    # Resolve native member IDs per floor, not just in the global census.
+    # Two rooms can reference different members of the same proven wall.
+    # Never let an alias shared by competing walls establish ownership.
+    wall_aliases=defaultdict(set)
+    aliases_by_wall={}
+    for wall in claim.canonical_walls:
+        if (getattr(wall,"source_sha256",sha)!=sha or
+                getattr(wall,"page_id",page)!=page):
+            continue
+        canonical=wall.canonical_wall_id
+        if canonical in aliases_by_wall:
+            return None,"source_door_wall_ownership_conflict"
+        aliases={canonical}|{m.wall_candidate_id for m in wall.plan_members}
+        aliases_by_wall[canonical]=aliases
+        for alias in aliases:
+            wall_aliases[alias].add(canonical)
+    floor_wall_ids={}
+    for i,f in ids.items():
+        direct=set(f.bounding_wall_ids)|set(f.canonical_bounding_wall_ids)
+        expanded=set(direct)
+        for alias in direct:
+            candidates=wall_aliases.get(alias,set())
+            if len(candidates)>1:
+                return None,"source_door_wall_ownership_conflict"
+            if candidates:
+                canonical=next(iter(candidates))
+                if canonical not in f.canonical_bounding_wall_ids:
+                    return None,"source_door_wall_ownership_conflict"
+                for member in aliases_by_wall[canonical]:
+                    if len(wall_aliases[member])!=1:
+                        return None,"source_door_wall_ownership_conflict"
+                    expanded.add(member)
+        floor_wall_ids[i]=expanded
+    wall_ids=set().union(*floor_wall_ids.values())
     native=[o for o in claim.canonical_openings if o.source_sha256==sha and o.page_id==page
             and o.viewport_id==viewport and o.host_wall_id in wall_ids]
     # Also check declared opening identities on all owned walls. A lost
@@ -264,8 +296,7 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
         if not leaf.is_valid or leaf.length<=0 or not aperture.covers(leaf):
             return None,"source_closed_leaf_receipt_conflict"
         owners=tuple(i for i,p in faces.items() if p.boundary.intersection(aperture.boundary).length>1e-8)
-        if (len(owners)!=2 or any(o.host_wall_id not in (set(ids[i].bounding_wall_ids)|set(ids[i].canonical_bounding_wall_ids))
-                                  for i in owners)):
+        if (len(owners)!=2 or any(o.host_wall_id not in floor_wall_ids[i] for i in owners)):
             return None,"source_door_adjacent_finish_ownership_unavailable"
         doors.append({"opening_id":o.canonical_opening_id,"finish_ids":owners,
                       "aperture_ring_pdf_pts":tuple(aperture.exterior.coords),
