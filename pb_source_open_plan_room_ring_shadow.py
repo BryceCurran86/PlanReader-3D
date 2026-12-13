@@ -90,13 +90,18 @@ def audit_open_plan_room_rings(
     from pb_migration_contracts import EvidenceResolutionStatus
     ownership = []
     for ring in result.rings:
-        if (ring.status is not EvidenceResolutionStatus.CANDIDATE or ring.hole_count
+        # Interior holes are native exclusions (fixtures/islands), not invented
+        # section partitions. Hole-aware parents remain eligible for ownership.
+        if (ring.status is not EvidenceResolutionStatus.CANDIDATE
                 or len(ring.edge_owner_ids) != len(ring.polygon_pdf_pts)
                 or not all(ring.edge_owner_ids)):
             continue
+        holes = getattr(ring, "interior_hole_rings_pdf_pts", ()) or ()
+        if ring.hole_count != len(holes):
+            continue
         receipt = classify_open_plan_room_sections(
             ring.polygon_pdf_pts, native_words, tuple(tuple(x.split()) for x in labels),
-            ring.record_id)
+            ring.record_id, interior_holes=holes)
         if receipt:
             ownership.append(receipt)
     closures = tuple(result.closures)

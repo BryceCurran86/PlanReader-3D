@@ -912,6 +912,7 @@ def _collect_live_physical_net_wall_claim(
 
             gated_record_ids: frozenset[str] = frozenset()
             finished_polygons: dict[str, tuple[tuple[float, float], ...]] = {}
+            finished_metric_by_record = {}
             if layered_finished_face_gate or automatic_doorway_room_recovery:
                 from pb_layered_wall_doorway_room_face_scope_shadow import (
                     RING_FINISHED_FACE_REQUIRED_PREFIX,
@@ -1241,9 +1242,8 @@ def _collect_live_physical_net_wall_claim(
                         finished_face_polygons_by_source_record_id=finished_polygons,
                     )
                     recovered = _retain_reference_room_areas(recovered, cross_view_area)
-                    same_view_by_record.update(
-                        dict(recovered.evidence_by_source_room_face_record_id)
-                    )
+                    finished_metric_by_record = dict(recovered.evidence_by_source_room_face_record_id)
+                    same_view_by_record.update(finished_metric_by_record)
                     same_view_area = recovered
                     evidence_by_record = _merge_documented_room_area_evidence(
                         same_view_by_record=same_view_by_record,
@@ -1262,9 +1262,15 @@ def _collect_live_physical_net_wall_claim(
                         ),
                     )
 
+            # Require the exact recovered finished-polygon metric, not merely
+            # a resolved geometric lining receipt. An ordinary cross-view box
+            # may still win the historical merge; it cannot unlock this gate.
             established_finished_face_ids = tuple(
                 record.face_id for record in room_scope.records
                 if record.record_id in finished_polygons
+                and record.record_id in finished_metric_by_record
+                and explicit_by_face_id.get(record.face_id) is finished_metric_by_record[record.record_id]
+                and finished_metric_by_record[record.record_id].metadata.get("face_polygon_area") is True
             )
 
             if not explicit_by_face_id and scale_calibration is None:

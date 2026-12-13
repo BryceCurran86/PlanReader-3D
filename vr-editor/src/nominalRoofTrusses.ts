@@ -2,16 +2,18 @@ import type {DraftShell} from "./connectedDraftShell.ts";
 import {profileDetails} from "./wallProfiles.ts";
 import {planLength} from "./buildPlacement.ts";
 import {ceilingFeatureVertices} from "./ceilingFeatures.ts";
+import {auSpeedBraceMembers,auTrussNailPlates} from "./auFramingVisual.ts";
 type P=[number,number,number];
 export type PreviewMember={a:P;b:P;width:number;depth:number};
-export type TrussPreview={members:PreviewMember[];rods:PreviewMember[];plates:PreviewMember[];stations:number;blocked:number;scissorStations?:number;blockedClearance?:number;blockedAperture?:number;reason?:string};
+export type TrussPreview={members:PreviewMember[];rods:PreviewMember[];plates:PreviewMember[];speedBrace:PreviewMember[];nailPlates:PreviewMember[];stations:number;blocked:number;scissorStations?:number;blockedClearance?:number;blockedAperture?:number;reason?:string;spacingAuthority?:string};
 const EPS=1e-5;
-const empty=(reason:string):TrussPreview=>({members:[],rods:[],plates:[],stations:0,blocked:0,reason});
+const empty=(reason:string):TrussPreview=>({members:[],rods:[],plates:[],speedBrace:[],nailPlates:[],stations:0,blocked:0,reason});
 /** Conceptual visual only: no engineering sizing, wind rating or construction schedule.
  * Only rectangular gable roofs with two real exterior bearing lines are supported.
  * Raised ceilings use a conceptual scissor envelope only when the entire
  * cross-section fits between actual bearings and the roof. No truss is cut
- * around a skylight. This is never an engineered truss design. */
+ * around a skylight. SpeedBrace follows an AS 4440-style every-station zigzag
+ * with eaves wrap cues. This is never an engineered truss design. */
 export function nominalRoofTrusses(shell:DraftShell):TrussPreview{
  const walls=shell.bearingWalls,roof=shell.surfaces.find(s=>s.kind==="roof");
  if(shell.roofKind!=="gable"||!walls||walls.length<4||!roof)return empty("No supported gable bearing geometry");
@@ -30,9 +32,12 @@ export function nominalRoofTrusses(shell:DraftShell):TrussPreview{
  if(Math.abs(area-(u1-u0)*(v1-v0))>EPS*Math.max(1,area))return empty("Nonrectangular roof needs engineered truss layout");
  const ceilingTriangles=(shell.explicitCeilings??[]).flatMap(c=>{const vertices=ceilingFeatureVertices(c);return Array.from({length:vertices.length/3},(_,i)=>vertices.slice(i*3,i*3+3));});
  const at=(u:number,v:number,y:number):P=>[u*rx+v*nx,y,u*rz+v*nz];
- const result:TrussPreview={members:[],rods:[],plates:[],stations:0,blocked:0,scissorStations:0,blockedClearance:0,blockedAperture:0};
- const count=Math.ceil((u1-u0)/.6);
+ const result:TrussPreview={members:[],rods:[],plates:[],speedBrace:[],nailPlates:[],stations:0,blocked:0,scissorStations:0,blockedClearance:0,blockedAperture:0,spacingAuthority:"illustrative_900mm_not_schedule"};
+ // AU residential truss cue is commonly 900 mm; VR-only, not fabricator layout.
+ const spacing=.9,count=Math.ceil((u1-u0)/spacing);
  const member=(a:P,b:P)=>{if(Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])>EPS)result.members.push({a,b,width:.045,depth:.09});};
+ const stationUs:number[]=[];
+ const jointBag:P[]=[];
  const bearing=(p:P)=>{
   for(const w of walls){
    const l=planLength(w.start,w.end),dx=(w.end[0]-w.start[0])/l,dz=(w.end[1]-w.start[1])/l;
@@ -77,18 +82,25 @@ export function nominalRoofTrusses(shell:DraftShell):TrussPreview{
   const rise=chordRise(s);if(rise===null){result.blocked++;result.blockedClearance!++;continue;}
   if(rise>EPS)result.scissorStations!++;
   result.stations++;
+  stationUs.push(s);
   const bottom=at(s,vr,h+rise),quarterL=at(s,(v0+vr)/2,(h+ridge[1])/2),quarterR=at(s,(v1+vr)/2,(h+ridge[1])/2);
   member(left,quarterL);member(quarterL,ridge);member(ridge,quarterR);member(quarterR,right);
   member(left,bottom);member(bottom,right);member(bottom,ridge);member(bottom,quarterL);member(bottom,quarterR);
+  jointBag.push(left,quarterL,ridge,quarterR,right,bottom);
   if(shell.floorM2<=0||shell.slabM3<=0)continue;
   for(const [p,hit] of [[left,L],[right,R]] as const){
    const {w,t,l}=hit;
    if(profileDetails(w.assembly).core!=="timber"||t<.04||t>l-.04||w.openings.some(o=>t>=o.offsetM-.035&&t<=o.offsetM+o.widthM+.035))continue;
    const bottomY=-Math.min(.04,shell.slabM3/shell.floorM2/2);
+   // Continuous uplift path: slab washer → full-height rod → top-plate washer under heel.
    result.rods.push({a:[p[0],bottomY,p[2]],b:[p[0],h+.035,p[2]],width:.012,depth:.012});
-   for(const y of [.015,h+.035])result.plates.push({a:[p[0],y-.006,p[2]],b:[p[0],y+.006,p[2]],width:.055,depth:.055});
+   for(const y of [bottomY+.02,h+.035])result.plates.push({a:[p[0],y-.006,p[2]],b:[p[0],y+.006,p[2]],width:.055,depth:.055});
   }
  }
  if(result.blockedClearance)result.reason="Raised ceiling needs a compatible engineered truss at "+result.blockedClearance+" station(s).";
+ if(stationUs.length>1){
+  result.speedBrace.push(...auSpeedBraceMembers(stationUs,at,v0,vr,v1,h+.04,peak-.06,h));
+ }
+ result.nailPlates.push(...auTrussNailPlates(jointBag));
  return result;
 }

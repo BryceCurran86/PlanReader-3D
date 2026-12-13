@@ -1341,6 +1341,25 @@ def source_native_trace_preview(
                 "commercial_publishable": False,
                 "takeoff_eligible": False,
             }
+        # Use the final canonical Next trace (which already ran outline
+        # continuity and monotonic recovery), never adopt a legacy retry.
+        grouped_room_closure = None
+        try:
+            from pb_cursor_grouped_physical_room_closure_shadow import (
+                review_existing_canonical_grouped_rooms,
+            )
+            grouped_room_closure = review_existing_canonical_grouped_rooms(
+                wall_drawings, result=result, page=page,
+                page_role=dimension_page_role, source_route=source_modality.route,
+                source_sha256=sha, page_index=page_index,
+            )
+        except (ValueError, TypeError, RuntimeError, AttributeError, OSError, KeyError, IndexError) as exc:
+            grouped_room_closure = {
+                "status": "ABSTAINED",
+                "reason": f"canonical_grouped_room_review_unavailable:{type(exc).__name__}",
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
         summary = {
             "source_sha256": sha,
             "page_index": page_index,
@@ -1607,6 +1626,8 @@ def source_native_trace_preview(
             **({
                 "cursor_com06_08_commercial_integration": com06_08_evidence,
             } if com06_08_evidence is not None else {}),
+            **({"cursor_grouped_physical_room_closure": grouped_room_closure}
+               if grouped_room_closure is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",

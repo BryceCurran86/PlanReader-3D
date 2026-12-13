@@ -356,7 +356,20 @@ def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scop
 
 
 def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
-    """Admit independently sealed chain floors only outside existing floor ownership.
+    return _admit_disjoint_chain_rows(
+        recovered, existing, source_evidence=source_evidence,
+        families={"floor_area", "floor_finish_area"})
+
+
+def admit_disjoint_chain_ceiling_rows(recovered, existing, *, source_evidence=()):
+    """Only independently sealed ceiling rows on the same disjoint source plane."""
+    return _admit_disjoint_chain_rows(
+        recovered, existing, source_evidence=source_evidence,
+        families={"ceiling_lining"})
+
+
+def _admit_disjoint_chain_rows(recovered, existing, *, source_evidence, families):
+    """Admit independently sealed chain surfaces only outside existing ownership.
 
     The caller supplies already verified projection rows from one source run.
     Bounds are an overlap veto, never a new measurement or material authority.
@@ -375,6 +388,8 @@ def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
         represented.add(meta.get("upstream_room_area_quantity_id"))
         represented.add(meta.get("canonical_room_id"))
         represented.add(meta.get("canonical_floor_id"))
+        represented.add(meta.get("canonical_ceiling_id"))
+        represented.add(meta.get("parent_surface_id"))
     represented.discard(None)
     for q in source_evidence:
         if q.abstained:
@@ -426,7 +441,7 @@ def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
 
     accepted = []
     for row in recovered:
-        if row.get("quantity_family") not in {"floor_area", "floor_finish_area"}:
+        if row.get("quantity_family") not in families:
             continue
         candidate_box = bounds(row)
         if candidate_box is None or not row.get("source_sha256") or not row.get("source_page"):

@@ -328,3 +328,11 @@ def test_the_byte_entry_point_forwards_the_switch(monkeypatch):
     assert ring.build_from_pdf_bytes(payload, source_sha256=sha, page_index=0, dark_painted_wall_source=True,
                                      jamb_caps_must_be_wall_ends=True) == "built"
     assert [kw["jamb_caps_must_be_wall_ends"] for kw in seen] == [False, True]
+
+
+@pytest.mark.parametrize("color", [PINK, GREY, BLUE])
+def test_outline_recovery_never_uses_nonwall_caps_to_close_a_gap(color):
+    rows = thin(low_color=color, high_color=color)
+    assert _near_closed(_build(rows))
+    assert not _near_closed(_build(rows, wall_outline_continuity=True))
+    assert _near_closed(_build(thin(), wall_outline_continuity=True))

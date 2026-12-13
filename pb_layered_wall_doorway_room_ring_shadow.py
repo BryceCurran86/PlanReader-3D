@@ -3132,6 +3132,18 @@ def build_layered_wall_doorway_room_rings(
         strips = strips + _collect_source_heavy_stroke_strips(wall_ink)
     if door_jamb_returns:
         strips = strips + _collect_door_jamb_return_strips(drawings, segmented_witnesses, strips)
+    if wall_outline_continuity:
+        # Reuse the source-painted wall-body producer. Its faces and fills
+        # carry original ordinals; do not substitute a generic morphological
+        # close for the real cavity/lining body.
+        from pb_stacked_band_wall_body_shadow import stacked_band_wall_bodies
+        for body in stacked_band_wall_bodies(drawings):
+            a, b = body.along
+            c, d = body.across
+            bounds = (a,c,b,d) if body.horizontal else (c,a,d,b)
+            ids = tuple(sorted(body.path_indices))
+            if body.painted and ids:
+                strips.append(_Strip(ids[0], *bounds, box(*bounds), path_indices=ids))
     unsupported = len(other_fills)
     if not strips:
         return LayeredRoomRingResult(EvidenceResolutionStatus.ABSTAINED, (REASON_NO_WALL_INK,), (), (), 0, 0, 0, unsupported, 0, 0)
@@ -3264,7 +3276,10 @@ def build_layered_wall_doorway_room_rings(
         if stroke is None and swing is None and host_wall and dark_painted_wall_source:
             stroke = _jamb_cap_closed(
                 drawings, gap, all_ink=True,
-                wall_depth=_wall_end_depth(gap, gaps, swing_by_gap) if jamb_caps_must_be_wall_ends else None,
+                # Outline recovery can otherwise turn drafting ticks or hatch
+                # strokes into a false room barrier through a real recess.
+                wall_depth=_wall_end_depth(gap, gaps, swing_by_gap)
+                if (jamb_caps_must_be_wall_ends or wall_outline_continuity) else None,
             )
         if (
             stroke is None and swing is None and host_wall
@@ -3364,6 +3379,26 @@ def build_layered_wall_doorway_room_rings(
                             tuple(sorted({*arc.get("arc_source_ids", (arc["arc"],)), arc["leaf"]})))
             unresolved = [gap for gap in unresolved if id(gap) in competing_gap_ids or not same_framed_doorway(
                 (gap.horizontal, gap.band, gap.lo, gap.hi), (span[0], span[3], span[1], span[2]), frame)]
+        from pb_source_wall_outline_continuity_shadow import source_painted_t_junctions
+        junctions = source_painted_t_junctions(
+            drawings, [g for g in unresolved if id(g) not in competing_gap_ids],
+            excluded_paths=door_symbols,
+        )
+        resolved_junction_ids = {id(g) for g, _ in junctions}
+        for gap, ids in junctions:
+            piece = gap.rect()
+            outline_strips.append(_Strip(ids[0], *piece.bounds, piece, path_indices=ids))
+        unresolved = [g for g in unresolved if id(g) not in resolved_junction_ids]
+        from pb_source_wall_outline_continuity_shadow import source_painted_recess_bodies
+        recesses = source_painted_recess_bodies(
+            drawings, [g for g in unresolved if id(g) not in competing_gap_ids],
+            excluded_paths=door_symbols,
+        )
+        recess_gap_ids = set()
+        for piece, ids, gaps_in_body in recesses:
+            outline_strips.append(_Strip(ids[0], *piece.bounds, piece, path_indices=ids))
+            recess_gap_ids.update(id(g) for g in gaps_in_body)
+        unresolved = [g for g in unresolved if id(g) not in recess_gap_ids]
         wall_and_doors = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
         for index, piece in wall_outline_continuity_pieces(
             drawings, strips, _closed_union(polygons),
@@ -3585,6 +3620,9 @@ def build_from_pdf_bytes(
     try:
         page = document[page_index]
         drawings = page.get_drawings()
+        if wall_outline_continuity and dark_painted_wall_source:
+            from pb_source_site_wheel_stop_scope import blank_wheel_stop_outline_paths
+            drawings, _site_path_ids = blank_wheel_stop_outline_paths(drawings, page.get_text("words"))
         words = (source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
                  if read_source_opening_text else ())
     finally:

@@ -526,6 +526,31 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert final[1]["inclusion_status"]=="PROVISIONAL"
     auto._validate_auto_rows(app._live_floor_finish_takeoff_rows_by_workspace[1],1)
 
+    def duplicate(**kw):
+        work, gaps = priced(**kw)
+        return work + work, gaps
+    monkeypatch.setattr(install, "project_live_floor_installation_work", duplicate)
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    retained=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert len(retained)==1 and retained[0]["row_role"]=="floor_area"
+    coverage=app._ag09_family_coverage_by_workspace[1]
+    assert not coverage.get("floor_installation_costing_reviews")
+    assert "floor_installation_costing_projection_failed:ValueError" in coverage["floor_installation_costing_gaps"]
+
+    native_ceiling={**native_scoped, "quantity_family":"ceiling_lining",
+        "quantity_id":"retained-native-ceiling", "row_role":"ceiling_area",
+        "element":"Native ceiling lining", "substrate":"Ceiling", "quantity":3.2}
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",lambda *a,**k:(native_ceiling,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==2
+    assert sorted(r["quantity"] for r in ceilings)==pytest.approx([3.2,5.587])
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",
+                        lambda *a,**k:(dict(native_ceiling,source_page="2"),))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==1 and ceilings[0]["quantity"]==3.2
+
 
 def test_flat_and_raked_ceiling_seals_keep_original_profile_and_section_witnesses():
     import hashlib
