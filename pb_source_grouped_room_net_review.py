@@ -19,8 +19,84 @@ from pb_cursor_mb_exclusion_net_openplan_shadow import (
 )
 
 
+def review_rcp_equipment_tags(holes, words, legend_lines):
+    """Native legend/label correspondence, not permission to deduct a cutout."""
+    import re
+    definitions = {}
+    lines = [str(line).strip().upper() for line in legend_lines]
+    for code, description in zip(lines, lines[1:]):
+        if (re.fullmatch(r"[A-Z][A-Z0-9-]{1,7}", code)
+                and re.search(r"\b(?:LIGHT|DOWNLIGHT|TROFFER|SENSOR|GRILLE|AIR REGISTER|EXHAUST HOOD|EXIT SIGN)\b", description)
+                and re.search(r"\b(?:ELEC|MECH)\.", description)):
+            definitions.setdefault(code, set()).add(description)
+    result = []
+    for i, hole in enumerate(holes):
+        shape = Polygon(hole)
+        matches = [(str(w[4]).strip().upper(), tuple(w[:4])) for w in words
+                   if len(w) >= 5 and len(definitions.get(str(w[4]).strip().upper(), ())) == 1
+                   and shape.contains(box(*w[:4])) and box(*w[:4]).area > 0]
+        if len(matches) == 1:
+            code, bounds = matches[0]
+            result.append({"exclusion_index": i, "legend_code": code,
+                           "legend_description": next(iter(definitions[code])),
+                           "native_label_bbox": bounds, "status": "EQUIPMENT_TAG_REVIEW",
+                           "structural_deduction_authorized": False,
+                           "ceiling_penetration_authenticated": False})
+    return tuple(result)
+
+
+def review_independent_grouped_metric(*, page, parent_ring, area, drawings, words,
+                                      source_sha256, page_index, family):
+    """Same original plan view, its own figured dimensions; never floor copying."""
+    from pb_viewport_segmentation import (
+        segment_page_viewports, is_segment_page_viewports_product,
+        is_authoritative_derived_viewport, validate_non_overlapping_viewports,
+    )
+    from pb_source_same_page_figured_scale_shadow import (
+        recover_native_ticked_scale_witnesses, corroborate_same_page_figured_scale_shadow,
+        measure_polygon_from_same_page_scale_shadow,
+    )
+    from dataclasses import asdict
+    blocked = {"status": "ABSTAINED", "gross_metric": None, "net_metric": None,
+               "measurement_authorized": False, "commercial_publishable": False}
+    shape = Polygon(parent_ring)
+    allowed = {"reflected_ceiling_plan"} if family == "ceiling" else {"floor_plan", "floor_finish_plan"}
+    views = tuple(segment_page_viewports(page, page_number=page_index+1,
+                    source_connected_table_cell_shadow=True,
+                    source_native_multipath_semantic_frame_shadow=True,
+                    source_connected_text_cell_plan_frame_shadow=True))
+    if not views or not all(is_segment_page_viewports_product(v) for v in views) or not validate_non_overlapping_viewports(views):
+        return {**blocked, "reason": "original_plan_view_inventory_unresolved"}
+    matching = [v for v in views if v.view_type in allowed
+                and (v.status == "resolved" or is_authoritative_derived_viewport(v))
+                and v.bounding_box is not None and box(*v.bounding_box).covers(shape)]
+    if len(matching) != 1:
+        return {**blocked, "reason": "independent_plan_view_not_unique"}
+    view = matching[0]
+    scope = dict(source_sha256=source_sha256, page_number=page_index+1,
+                 viewport_id=view.view_id)
+    witnesses = recover_native_ticked_scale_witnesses(drawings, words, **scope,
+                    viewport_bbox=tuple(view.bounding_box))
+    scale = corroborate_same_page_figured_scale_shadow(source_sha256=source_sha256,
+        page_number=page_index+1, target_viewport_id=view.view_id,
+        page_rect_pts=tuple(page.rect*page.derotation_matrix),
+        target_viewport_bbox_pdf_pts=tuple(view.bounding_box),
+        target_room_bbox_pdf_pts=tuple(shape.bounds), witnesses=witnesses)
+    gross = measure_polygon_from_same_page_scale_shadow(scale_report=scale,
+                    polygon_pdf_pts=parent_ring, **scope)
+    # Only a complete native no-structural-deduction inventory permits this
+    # candidate to be called net. No commercial or finished-face proof granted.
+    net = gross if (gross is not None and area["status"] == "CANDIDATE"
+                    and area["structural_exclusion_pt2"] == 0
+                    and area["ambiguous_exclusion_pt2"] == 0) else None
+    return {**blocked, "status": "METRIC_REVIEW_COMPUTED" if gross else "ABSTAINED",
+            "reason": "same_page_figured_scale_review" if gross else "same_page_scale_unresolved",
+            "viewport_id": view.view_id, "scale": asdict(scale),
+            "gross_metric": gross, "net_metric": net}
+
+
 def review_selected_grouped_room_net(*, parent, ownership, drawings, words,
-                                     legend_lines, source_sha256, page_index, family):
+                                     legend_lines, source_sha256, page_index, family, page=None):
     blocked = {"status": "ABSTAINED", "measurement_authorized": False,
                "commercial_publishable": False, "net_area_m2": None,
                "family": family, "source_sha256": source_sha256, "page_index": page_index}
@@ -74,6 +150,11 @@ def review_selected_grouped_room_net(*, parent, ownership, drawings, words,
     grouping = grouped_open_plan_section_floor_evidence_shadow(
         section_labels=labels, parent_ring_pdf_pts=parent.polygon_pdf_pts,
         source_sha256=source_sha256, page_index=page_index)
+    equipment = review_rcp_equipment_tags(holes, words, legend_lines) if family == "ceiling" else ()
+    metric = (review_independent_grouped_metric(
+        page=page, parent_ring=parent.polygon_pdf_pts, area=area,
+        drawings=drawings, words=words, source_sha256=source_sha256,
+        page_index=page_index, family=family) if page is not None else None)
     # The source-owned room audit, rather than the label bbox heuristic,
     # establishes which parent these labels refer to. Still review only.
     return {**blocked, "status": area["status"],
@@ -83,4 +164,6 @@ def review_selected_grouped_room_net(*, parent, ownership, drawings, words,
             "cursor_exclusion_hints": hints, "net_review": area,
             "section_group_review": grouping,
             "native_drawn_void_area_pt2": outer.area - net.area,
+            "rcp_equipment_tag_reviews": equipment,
+            "independent_metric_review": metric,
             "metric_authority_required": True}

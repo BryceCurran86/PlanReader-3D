@@ -1841,7 +1841,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             result["grouped_net_source_review"] = review_selected_grouped_room_net(
                 parent=parent, ownership=matches[0], drawings=drawings, words=words,
                 legend_lines=page.get_text().splitlines(), source_sha256=source_sha256,
-                page_index=int(page_id)-1, family=family)
+                page_index=int(page_id)-1, family=family, page=page)
         # A section disjoint from structural exclusions is still valid.
         # Reject any simple section polygon covering a hole; the section
         # receipt cannot yet encode interior rings.
