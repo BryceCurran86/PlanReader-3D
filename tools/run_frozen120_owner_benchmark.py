@@ -369,7 +369,7 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
 
 
 def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tuple[str, ...], viewport_links: bool,
-                        building_ceilings: bool = False, chain_rooms: bool = False) -> dict:
+                        building_ceilings: bool = True, chain_rooms: bool = True) -> dict:
     return {
         "app_identity": app_identity,
         "publication_controls_schema": 2,

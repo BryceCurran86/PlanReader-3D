@@ -300,21 +300,22 @@ def test_the_all_roles_runner_forwards_both_effective_modes(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("enabled", (False, True))
-def test_the_benchmark_runner_forwards_the_switch_only_when_asked(tmp_path, monkeypatch, enabled):
+def test_the_benchmark_runner_forwards_both_effective_modes(tmp_path, monkeypatch, enabled):
     from tools import gpt3_owner_all_source_role_handoff as handoff
     from tools import run_frozen120_owner_benchmark as runner
 
     seen = []
     monkeypatch.setattr(handoff, "produce_all_source_roles", lambda **kwargs: (seen.append(kwargs), {"status": "COMPLETE"})[1])
     runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20,
-                            **({"layered_building_ceiling_totals": True} if enabled else {}))
-    assert "layered_building_ceiling_totals" in seen[0]
-    assert seen[0].get("layered_building_ceiling_totals", False) is enabled
+                            layered_building_ceiling_totals=enabled, chain_room_areas=enabled)
+    assert seen[0]["layered_building_ceiling_totals"] is enabled
+    assert seen[0]["chain_room_areas"] is enabled
     maps = tmp_path / "maps"
     maps.mkdir()
-    context = runner._checkpoint_context("app", maps, (), False, enabled)
-    # a run without the switch keeps the context of checkpoints saved before the switch existed
-    assert (context == runner._checkpoint_context("app", maps, (), False)) is not enabled
+    context = runner._checkpoint_context("app", maps, (), False, enabled, enabled)
+    assert context["publication_controls_schema"] == 2
+    assert context["layered_building_ceiling_totals"] is enabled and context["chain_room_areas"] is enabled
+    assert (context == runner._checkpoint_context("app", maps, (), False)) is enabled
 
 
 @pytest.mark.parametrize("mode", ("--check-only", "--saved-run-dir"))

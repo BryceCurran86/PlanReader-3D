@@ -361,8 +361,9 @@ def test_parallel_pool_does_not_wait_for_slow_batch_partner(tmp_path, monkeypatc
     third_started = Event()
     first, _, third, _ = handoff.PROJECTS
 
-    def produce(project, source_dir, role_dir, timeout_min, *, layered_building_ceiling_totals):
+    def produce(project, source_dir, role_dir, timeout_min, *, layered_building_ceiling_totals, chain_room_areas):
         assert layered_building_ceiling_totals is False  # explicit legacy API mode
+        assert chain_room_areas is False
         if project == first:
             assert third_started.wait(5), "idle worker did not advance the queue"
         elif project == third:
@@ -380,7 +381,8 @@ def test_parallel_pool_does_not_wait_for_slow_batch_partner(tmp_path, monkeypatc
 
     monkeypatch.setattr(runner, "report_evidence", score)
     assert runner.run_benchmark(source_dir=source, identity_map_dir=maps,
-                                output_dir=output, timeout_min=20, project_workers=2) == 2
+                                output_dir=output, timeout_min=20, project_workers=2,
+                                layered_building_ceiling_totals=False, chain_room_areas=False) == 2
 
 
 @pytest.mark.parametrize("enabled", (False, True))
@@ -394,6 +396,7 @@ def test_viewport_wall_links_worker_dispatch_is_explicit(tmp_path, monkeypatch, 
                             viewport_wall_identity_links=enabled)
     assert seen[0].get("viewport_wall_identity_links", False) is enabled
     assert ("viewport_wall_identity_links" in seen[0]) is enabled
+    assert seen[0]["layered_building_ceiling_totals"] is True and seen[0]["chain_room_areas"] is True
 
 
 @pytest.mark.parametrize("mode", ("--check-only", "--saved-run-dir"))

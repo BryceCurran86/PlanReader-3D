@@ -33,12 +33,18 @@ _FAMILY_ROWS = {'floor_finish_area': 'verified_floor_finish_customer_rows',
                 'wall_finish_area': 'verified_wall_finish_customer_rows',
                 'ceiling_area': 'verified_ceiling_customer_rows'}
 _ALLOWED_FAMILIES = {'floor_area', 'opening_area', 'opening_count', *_FAMILY_ROWS}
+_PUBLICATION_CONTROL_FIELDS = (
+    'layered_plan_publication_enabled', 'layered_building_ceiling_totals_enabled',
+    'chain_room_areas_enabled', 'source_grid_local_lattice_shadow',
+)
 
 
 def quantity_checkpoint_scope(summary):
     if (summary.get('family_group') != 'all' or summary.get('complete_project_handoff') is not True
             or summary.get('source_positive_partial_page') is not None
-            or 'owner_door_review' in summary or 'owner_door_approvals_template' in summary):
+            or 'owner_door_review' in summary or 'owner_door_approvals_template' in summary
+            or type(summary.get('page_count')) is not int or summary['page_count'] <= 0
+            or any(type(summary.get(field)) is not bool for field in _PUBLICATION_CONTROL_FIELDS)):
         return None
     return {field: summary.get(field) for field in _SCOPE_FIELDS}
 
@@ -133,6 +139,11 @@ def _verified_publication(payload, scope):
         elif subset is not None:
             raise ValueError('quantity checkpoint orphan family customer rows')
     opening_boxes = _validated_opening_boxes(payload['issued_opening_boxes'], scope)
+    opening_pages = {int(q.source_page) for name, run in families if name == 'opening_area'
+                     for q in run.quantities if not q.abstained and q.source_page.isdecimal()}
+    if (not set(opening_boxes) <= opening_pages
+            or (opening_boxes and not scope['layered_building_ceiling_totals_enabled'])):
+        raise ValueError('checkpoint opening suppression scope without an issued opening')
     return dict(summary=summary, family_runs=families, combined=combined,
                 issued_opening_boxes=opening_boxes,
                 verified_partial_customer_rows=rows, **subsets)
