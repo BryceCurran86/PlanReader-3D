@@ -32,9 +32,10 @@ test("ceiling has underside sheet geometry and frame roles are rendered",()=>{
  const lining=ceiling.children.find(x=>x.userData.illustrativeLining);assert.ok(lining);
  const p=lining.geometry.attributes.position;
  for(let i=0;i<p.count;i++)assert.ok(p.getY(i)<2.7&&p.getY(i)>2.68);
- const frame=illustrativeTimberFrame(wall).children[0];
- assert.equal(frame.count,frame.userData.nominalFrameRoles.length);
- for(const role of ["king","trimmer","lintel","cripple","nogging","top-plate"])assert.ok(frame.userData.nominalFrameRoles.includes(role),role);
+ const frames=illustrativeTimberFrame(wall).children;
+ const roles=frames.flatMap(f=>f.userData.nominalFrameRoles??[]);
+ assert.ok(frames.every(f=>f.count===(f.userData.nominalFrameRoles??[]).length));
+ for(const role of ["king","trimmer","lintel","cripple","nogging","top-plate"])assert.ok(roles.includes(role),role);
 });
 test("generated ceiling lining preserves a concave recess",()=>{
  const vertices=[[0,2.7,0],[6,2.7,0],[6,2.7,2],[0,2.7,0],[6,2.7,2],[0,2.7,2],[0,2.7,2],[3,2.7,2],[3,2.7,4],[0,2.7,2],[3,2.7,4],[0,2.7,4]];
