@@ -135,7 +135,7 @@ _REGISTRY: tuple[RegisteredSourceFamilySlot, ...] = (
 
 
 # Exact-source retention only. These existing issuers independently re-prove
-# their original source and return sealed Office rows. No grouped room, PWD
+# their original source and return sealed Office and PWD rows. No grouped room
 # or other unverified issuer is registered; the generic empty-family fallback
 # remains unchanged and does not override a live family.
 _MARYBOROUGH_ORIGINAL_SHA256 = "b1be53531412005f42937c89d0cfce66fbbe608315016bbb56731029ffc9e007"
@@ -149,7 +149,14 @@ _REGISTRY += (
             document_id_attr="MARYBOROUGH_DOCUMENT_ID",
             source_sha256_attr="MARYBOROUGH_SOURCE_SHA256",
             revision_id_attr="MARYBOROUGH_CANONICAL_REVISION_ID",
-        ),),
+        ), SourceFamilyIssuerRef(
+            module="pb_maryborough_customer_authority",
+            function="issue_original_maryborough_pwd_customer_quantities",
+            quantity_family="floor_finish_area", expected_count=1,
+            document_id_attr="MARYBOROUGH_DOCUMENT_ID",
+            source_sha256_attr="MARYBOROUGH_SOURCE_SHA256",
+            revision_id_attr="MARYBOROUGH_CANONICAL_REVISION_ID",
+        )),
         handoff_reason_code="registered_original_floor_finish_retention",
     ),
     RegisteredSourceFamilySlot(
@@ -205,6 +212,18 @@ _CUSTOMER_REVIEWS: tuple[RegisteredSourceCustomerReview, ...] = (
             "room outlines; customer approval is still required."
         ),
         export_file_stem="3laurel_22_original_source_finish_review",
+    ),
+    RegisteredSourceCustomerReview(
+        source_sha256=_MARYBOROUGH_ORIGINAL_SHA256,
+        issuer_order=(
+            ("pb_maryborough_customer_authority",
+             "issue_all_original_maryborough_customer_quantities"),
+            ("pb_maryborough_customer_authority",
+             "issue_original_maryborough_pwd_customer_quantities"),
+        ),
+        label="Maryborough ? verified original floor finish review",
+        caption="Two independently authenticated floor finish rows for review. Not a complete building takeoff.",
+        export_file_stem="maryborough_original_floor_finish_review",
     ),
 )
 

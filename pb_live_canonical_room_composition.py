@@ -1111,11 +1111,13 @@ def compose_live_canonical_rooms(
                 if merged is not None:
                     reconciled[key] = merged
             ring_overrides = reconciled
-            # Retry only missing pages where the ordinary recovery did not
-            # yield an admissible scope. Never replace a retained source face
-            # or a previously accepted ordinary override.
-            recovered_pages = {key[4] for key in reconciled}
-            retry_pages = tuple(page for page in missing if page not in recovered_pages)
+            # A partial recovered page is not a complete room inventory.
+            # Use the ordinary recovered scope as the next pass's baseline,
+            # so outline recovery may add disjoint authenticated rooms without
+            # replacing any accepted source face or metric identity.
+            complete_pages = {key[4] for key, issued in reconciled.items()
+                              if issued.scope.face_universe_complete}
+            retry_pages = tuple(page for page in missing if page not in complete_pages)
             if retry_pages:
                 outlined = layered_ring_scope_overrides(
                     source_visibility_producer,
@@ -1125,12 +1127,19 @@ def compose_live_canonical_rooms(
                     partition_witness=True, wall_end_stroke_closures=True,
                     wall_mounted_symbol_exclusion=True, door_jamb_returns=True,
                     aperture_complete_closures=True, wall_outline_continuity=True)
+                ordinary_authority = (
+                    build_source_room_face_authority(
+                        wall_opening_composition.physical_wall_candidate_authority,
+                        scope_overrides=ring_overrides,
+                    ) if ring_overrides else baseline
+                )
                 for key, issued in outlined.items():
-                    if key not in ring_overrides:
-                        selector = SourceRoomFaceSelector(*key)
-                        merged = reconcile_automatic_ring_scope(baseline, selector, issued)
-                        if merged is not None:
-                            ring_overrides[key] = merged
+                    if key[4] not in retry_pages:
+                        continue
+                    selector = SourceRoomFaceSelector(*key)
+                    merged = reconcile_automatic_ring_scope(ordinary_authority, selector, issued)
+                    if merged is not None:
+                        ring_overrides[key] = merged
     if layered_doorway_room_rings:
         from pb_layered_wall_doorway_room_face_scope_shadow import (
             layered_ring_scope_overrides,

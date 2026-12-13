@@ -394,7 +394,21 @@ def issue_all_original_maryborough_customer_quantities(
            or q.abstained or q.blocking_reasons or q.status.lower() != "firm"
            for q in quantities):
         return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)
-    quantities = tuple(replace(q, metadata={**q.metadata, "commercial_projection_allowed": True})
+    # This issuer has independently authenticated the original source and
+    # physical claim. Publish the same request scope to the raw quantities
+    # that the customer projection and sealed source trace will consume.
+    # Conflicting explicit scope or eligibility is never overwritten.
+    scope = {
+        "project_id": MARYBOROUGH_PROJECT_ID,
+        "workspace_id": workspace_id,
+        "takeoff_eligible": True,
+        "commercial_projection_allowed": True,
+    }
+    if any(key in q.metadata and
+           (type(q.metadata[key]) is not type(value) or q.metadata[key] != value)
+           for q in quantities for key, value in scope.items()):
+        return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)
+    quantities = tuple(replace(q, metadata={**q.metadata, **scope})
                        for q in quantities)
     claim = replace(claim, floor_finish_quantity_evidence=quantities)
     rows = project_live_floor_finish_customer_rows(

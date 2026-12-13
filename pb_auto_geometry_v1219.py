@@ -1439,23 +1439,37 @@ def _try_physical_net_wall_rows(
                     claim=claim, verified_native_rows=native_projected,
                     opening_reviews=current_coverage.get("commercial_recovery_reviews",()),
                     workspace_id=int(workspace_id),project_id=f"customer-workspace:{int(workspace_id)}")
-                current_coverage.setdefault("floor_installation_costing_reviews",[]).extend(work)
                 current_coverage.setdefault("floor_installation_costing_gaps",[]).extend(diagnostics)
+                # Validate the entire batch before exposing any installation row.
+                # A duplicate or malformed receipt must not leave a partial billable batch.
+                installation_rows = []
+                seen_receipts = set()
                 for item in work:
-                    rows.append(_takeoff_row(
+                    receipt = str(item["receipt_id"] or "").strip()
+                    if not receipt or receipt in seen_receipts:
+                        raise ValueError(
+                            "floor installation costing duplicated receipt identity"
+                        )
+                    seen_receipts.add(receipt)
+                    installation_rows.append(_takeoff_row(
                         workspace_id=int(workspace_id), section="Flooring",
                         element="Floor finish installation", location=item["location"],
                         substrate="Floor", finish_system=item["finish_system"],
                         quantity=item["quantity"],status="To review",source_page=item["source_page"],
-                        source_reference=f"{SOURCE_PREFIX} · {item['receipt_id']}",
+                        source_reference=f"{SOURCE_PREFIX} · {receipt}",
                         confidence="Documented",notes=json.dumps(item["proof"],sort_keys=True),
                         row_role="",unit="m²",preserve_quantity=True,inclusion_status="PROVISIONAL"))
+                rows.extend(installation_rows)
+                current_coverage.setdefault("floor_installation_costing_reviews",[]).extend(work)
             except Exception as exc:
                 current_coverage.setdefault("floor_installation_costing_gaps",[]).append(
                     f"floor_installation_costing_projection_failed:{type(exc).__name__}")
         elif projected:
             current_coverage.setdefault("floor_installation_costing_gaps",[]).append(
                 "source_sealed_clear_finish_available_but_installation_finished_face_inventory_unavailable")
+        else:
+            current_coverage.setdefault("floor_installation_costing_gaps",[]).append(
+                "native_clear_finish_inventory_empty")
         return rows, chain_area_rows
 
     def ceiling_rows_for_source(
@@ -1583,12 +1597,19 @@ def _try_physical_net_wall_rows(
                     f"section_customer_projection_failed:{type(exc).__name__}"
                 )
 
-        # Independent dimension-chain recovery is a fallback only. Keep all
-        # existing canonical/section/legacy ceiling quantities untouched.
+        # Preserve existing ceiling authority and recover additional independently
+        # documented, same-plane disjoint ceiling coverage. Unknown cross-view
+        # ownership or unrepresented evidence blocks the additional rows.
         chain_ids = set()
-        if not projected and source_scope is not None and source_sha256 and chain_rows is not None:
+        if source_scope is not None and source_sha256 and chain_rows is not None:
             try:
-                recovered = tuple(r for r in chain_rows() if r.get("quantity_family")=="ceiling_lining")
+                from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
+                recovered = admit_disjoint_chain_ceiling_rows(
+                    chain_rows(), projected,
+                    source_evidence=(
+                        *getattr(claim, "ceiling_lining_quantity_evidence", ()),
+                        *getattr(legacy_result, "quantity_evidence", ()),
+                    ))
                 chain_ids = {r["quantity_id"] for r in recovered}
                 projected.extend(recovered)
             except Exception as exc:
@@ -1650,9 +1671,9 @@ def _try_physical_net_wall_rows(
                         status="To review",
                         source_page=str(item.get("source_page") or ""),
                         source_reference=f"{SOURCE_PREFIX} · {source_reference}",
-                        inclusion_status=str(
-                            item.get("inclusion_status") or "INCLUSION"
-                        ),
+                        # The sealed source row may use INCLUSION; the workspace
+                        # ceiling_area adapter is review-only by row contract.
+                        inclusion_status="PROVISIONAL",
                         confidence="Documented",
                         notes=str(item.get("notes") or ""),
                         row_role="ceiling_area",
@@ -2522,6 +2543,16 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
         getattr(app, "_live_ceiling_takeoff_rows_by_workspace", {}).get(
             int(workspace_id), ()
         )
+    )
+    # Invalid legacy polygons have no numeric measurement authority. Keep
+    # their diagnostics, but do not issue a second floor where a sealed source
+    # floor on the same document/page carries the same displayed room label.
+    from pb_chain_room_ceiling_publication import quarantine_invalid_legacy_floor_rows
+    unit_rows, units = quarantine_invalid_legacy_floor_rows(
+        unit_rows, units, (*room_area_rows, *floor_finish_rows),
+        getattr(app, "_invalid_legacy_floor_rows_by_workspace", {}).get(int(workspace_id), ()),
+        getattr(app, "_ag09_family_coverage_by_workspace", {}).get(int(workspace_id), {}),
+        TAKEOFF_ROW_FIELDS,
     )
     all_auto_rows = (
         unit_rows

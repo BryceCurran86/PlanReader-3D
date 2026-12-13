@@ -409,6 +409,10 @@ def test_original_lot16_ensuite_pattern_seals_once_without_changing_wir():
     assert ens[0].metadata["source_floor_pattern_evidence_id"] in ens[0].evidence_ids
     assert [(q.value,q.metadata["finish_code"]) for q in r.quantities if q.family=="floor_finish_area" and q.metadata.get("location")=="WIR"]==[(2.948,"VINYL")]
     assert len([q for q in r.customer_rows if q["quantity_id"]==ens[0].quantity_id])==1
+    from pb_chain_room_ceiling_publication import admit_disjoint_chain_floor_rows
+    admitted = admit_disjoint_chain_floor_rows(r.customer_rows, ())
+    assert [(x["quantity"], x["location"]) for x in admitted if x["location"] in ("ENS", "WIR")] == [(7.181,"ENS"),(2.948,"WIR")]
+    assert len([x for x in admitted if x["location"]=="WIR"]) == 1
 
 
 @pytest.mark.parametrize("finish", ["TILES", "CARPET"])
@@ -461,6 +465,10 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert floor["quantity"]==pytest.approx(5.491)
     assert floor["quantity_status"]=="To review" and floor["row_role"]=="floor_area"
     assert ceilings[0]["quantity"]==pytest.approx(5.587) and ceilings[0]["row_role"]=="ceiling_area"
+    assert ceilings[0]["inclusion_status"]=="PROVISIONAL"
+    auto._validate_auto_rows((*app._live_room_area_takeoff_rows_by_workspace[1],
+                              *app._live_floor_finish_takeoff_rows_by_workspace[1],
+                              *app._live_ceiling_takeoff_rows_by_workspace[1]),1)
     assert not coverage["family_gaps"].get("floor_finish") and not coverage["family_gaps"].get("ceiling")
     # Native floor evidence takes precedence: no duplicate chain floor output.
     native_floor={"origin":"AI","quantity_status":"To review","row_role":"floor_area",
@@ -517,6 +525,31 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     assert final[1]["quantity_status"]=="To review" and final[1]["rate_per_unit"]==0
     assert final[1]["inclusion_status"]=="PROVISIONAL"
     auto._validate_auto_rows(app._live_floor_finish_takeoff_rows_by_workspace[1],1)
+
+    def duplicate(**kw):
+        work, gaps = priced(**kw)
+        return work + work, gaps
+    monkeypatch.setattr(install, "project_live_floor_installation_work", duplicate)
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    retained=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert len(retained)==1 and retained[0]["row_role"]=="floor_area"
+    coverage=app._ag09_family_coverage_by_workspace[1]
+    assert not coverage.get("floor_installation_costing_reviews")
+    assert "floor_installation_costing_projection_failed:ValueError" in coverage["floor_installation_costing_gaps"]
+
+    native_ceiling={**native_scoped, "quantity_family":"ceiling_lining",
+        "quantity_id":"retained-native-ceiling", "row_role":"ceiling_area",
+        "element":"Native ceiling lining", "substrate":"Ceiling", "quantity":3.2}
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",lambda *a,**k:(native_ceiling,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==2
+    assert sorted(r["quantity"] for r in ceilings)==pytest.approx([3.2,5.587])
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",
+                        lambda *a,**k:(dict(native_ceiling,source_page="2"),))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==1 and ceilings[0]["quantity"]==3.2
 
 
 def test_flat_and_raked_ceiling_seals_keep_original_profile_and_section_witnesses():
@@ -603,3 +636,19 @@ def test_chain_partial_floor_overlap_unknown_scope_and_unrepresented_evidence_ve
     assert admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,)) == (candidate,)
     q.blocking_reasons=("conflict",)
     assert not admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,))
+
+
+def test_invalid_legacy_floor_quarantine_is_source_scoped_and_preserves_valid_rows():
+    import json
+    from pb_chain_room_ceiling_publication import quarantine_invalid_legacy_floor_rows
+    fields=("row_role","quantity_status","source_reference","location","source_page","quantity","notes")
+    qid="chain_room_floor_finish_area_example"
+    invalid=("floor_area","Review","PB RoomFace v2","WIR","3",0.7,"")
+    valid=("floor_area","Review","PB RoomFace v2","WIR","3",2.9,"")
+    sealed=("floor_area","To review",qid,"WIR","3",2.948,json.dumps({"quantity":{"quantity_id":qid,"abstained":False},"source_trace":{"source_sha256":"a"*64,"source_page":"3"}}))
+    coverage={"source_reports":[{"document_ids":[1],"page_indices":[2],"source_sha256":"a"*64}]}
+    rows, _ = quarantine_invalid_legacy_floor_rows([invalid,valid],[],[sealed],[(invalid,1)],coverage,fields)
+    assert rows==[valid] and coverage["invalid_legacy_floor_quarantine"][0]["rejected_quantity"]==0.7
+    for records in ([],[(invalid,2)]):
+        assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[sealed],records,coverage,fields)[0]==[invalid,valid]
+    assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[],[(invalid,1)],coverage,fields)[0]==[invalid,valid]

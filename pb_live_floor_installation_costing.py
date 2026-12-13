@@ -18,34 +18,125 @@ from pb_section_source_authentication import _native_closed_polygon
 from pb_source_layer_roles import layer_words, is_floor_finish_layer
 
 
+def _visible_finish_fill(row):
+    """Visible non-white/non-black paint — matches section unlayered fill proof."""
+    typ=str(row.get("type",""))
+    try:
+        opacity=float(row.get("fill_opacity") or 0)
+        paint=tuple(float(v) for v in (row.get("fill") or ()))
+    except (TypeError,ValueError):
+        return False
+    return ("f" in typ and 0<opacity<=1 and bool(paint)
+            and all(math.isfinite(v) and 0<=v<=1 for v in paint)
+            and max(paint)>.15 and min(paint)<.95)
+
+
+def _visible_host_stroke(row):
+    """Solid stroked closed outline that can host installation (slab / floor shell)."""
+    typ=str(row.get("type",""))
+    try:
+        return ("s" in typ and row.get("color") is not None
+                and 0<float(row.get("stroke_opacity") or 0)<=1
+                and float(row.get("width") or 0)>0
+                and "".join(str(row.get("dashes") or "").split()) in ("","[]0"))
+    except (TypeError,ValueError):
+        return False
+
+
 def _native_installation_shapes(drawings, viewport):
-    """One closed original visible slab and independently painted finish shapes."""
-    hosts, finishes = [], []
-    for index, row in enumerate(drawings):
-        layer = set(layer_words(row.get("layer")))
-        if not layer:
-            continue
-        typ = str(row.get("type", ""))
-        try:
-            visible_fill = ("f" in typ and row.get("fill") is not None
-                            and 0 < float(row.get("fill_opacity") or 0) <= 1)
-            visible_stroke = ("s" in typ and row.get("color") is not None
-                              and 0 < float(row.get("stroke_opacity") or 0) <= 1
-                              and float(row.get("width") or 0)>0
-                              and "".join(str(row.get("dashes") or "").split()) in ("","[]0"))
-        except (TypeError, ValueError):
-            continue
-        slab = ("slab" in layer and bool(layer & {"structure","structural","concrete"})
-                and not layer & {"annotation","anno","note","notes","text","dimension","dimensions",
-                                 "footing","rebate","opening","void","reinforcement","hatch"})
-        finish = is_floor_finish_layer(row.get("layer")) and visible_fill
-        if not ((slab and visible_stroke) or finish):
-            continue
-        shape = _native_closed_polygon(row)
+    """Closed original installation paint and structural host.
+
+    Layered CAD keeps named slab / floor-finish roles. Unlayered native plans
+    (empty layer) use the same closed-path paint proof as section material
+    recovery: unique non-white/non-black fills plus one covering host stroke.
+    Never invents a host or finish from clear-area geometry alone.
+    """
+    layered_hosts,layered_finishes=[],[]
+    unlayered_hosts,unlayered_finishes=[],[]
+    for index,row in enumerate(drawings):
+        shape=_native_closed_polygon(row)
         if shape is None or not viewport.covers(shape) or shape.interiors:
             continue
-        (hosts if slab else finishes).append((index,shape,str(row.get("layer"))))
-    return hosts,finishes
+        words=set(layer_words(row.get("layer")))
+        if words:
+            typ=str(row.get("type",""))
+            try:
+                visible_fill=("f" in typ and row.get("fill") is not None
+                              and 0<float(row.get("fill_opacity") or 0)<=1)
+            except (TypeError,ValueError):
+                continue
+            slab=("slab" in words and bool(words & {"structure","structural","concrete"})
+                  and not words & {"annotation","anno","note","notes","text","dimension","dimensions",
+                                   "footing","rebate","opening","void","reinforcement","hatch"})
+            finish=is_floor_finish_layer(row.get("layer")) and visible_fill
+            if slab and _visible_host_stroke(row):
+                layered_hosts.append((index,shape,str(row.get("layer"))))
+            elif finish:
+                layered_finishes.append((index,shape,str(row.get("layer"))))
+            continue
+        # Unlayered: independent native paint / stroke only (no CAD layer role).
+        if _visible_finish_fill(row):
+            unlayered_finishes.append((index,shape,""))
+        elif _visible_host_stroke(row):
+            unlayered_hosts.append((index,shape,""))
+    if layered_finishes or layered_hosts:
+        return layered_hosts,layered_finishes
+    return unlayered_hosts,unlayered_finishes
+
+
+def authenticate_original_finished_face_boundaries(faces,finishes,doorways):
+    """Prove each finished-face ring is covered by exactly one native finish paint.
+
+    Faces must be simple, non-overlapping, and wholly covered (apart from shared
+    doorway apertures) by independently painted installation. ABSTAIN on rivals.
+    """
+    if not faces:
+        return None,"independent_finished_face_inventory_empty"
+    originals={i:Polygon(faces[i]) for i in faces}
+    if any(not p.is_valid or p.area<=0 or p.interiors for p in originals.values()):
+        return None,"independent_finished_face_invalid"
+    if any(a.intersection(b).area>1e-9 for j,a in enumerate(originals.values())
+           for b in list(originals.values())[j+1:]):
+        return None,"competing_finished_face_ownership"
+    aperture_union=unary_union([Polygon(d["aperture_ring_pdf_pts"]) for d in doorways]) if doorways else Polygon()
+    owned={}
+    used=set()
+    for i,face in originals.items():
+        candidates=[(idx,p,layer) for idx,p,layer in finishes if p.intersection(face).area>1e-9]
+        if len(candidates)!=1:
+            return None,"independent_native_installation_coverage_missing_or_competing"
+        idx,shape,layer=candidates[0]
+        clear=face.difference(aperture_union) if not aperture_union.is_empty else face
+        if idx in used or not shape.buffer(1e-9).covers(clear):
+            return None,"native_installation_coverage_not_whole_floor"
+        used.add(idx)
+        owned[i]=(idx,shape,layer)
+    in_scope={idx for idx,p,_ in finishes
+              if any(p.intersection(face).area>1e-9 for face in originals.values())}
+    if used!=in_scope:
+        return None,"native_installation_finish_inventory_incomplete"
+    return owned,"original_finished_face_boundaries_authenticated"
+
+
+def authenticate_original_doorway_transitions(doorways,owned,installed):
+    """Prove closed-door seams meet adjacent finishes without gap or overlap."""
+    for d in doorways:
+        ids=tuple(d["finish_ids"])
+        if len(ids)!=2 or any(i not in owned for i in ids):
+            return "source_door_adjacent_finish_ownership_unavailable"
+        aperture=Polygon(d["aperture_ring_pdf_pts"])
+        line=LineString(d["closed_leaf_line_pdf_pts"])
+        if not aperture.is_valid or aperture.area<=0 or line.is_empty or line.length<=0:
+            return "original_doorway_transition_geometry_invalid"
+        a,b=(owned[i][1] for i in ids)
+        common=a.boundary.intersection(b.boundary).intersection(aperture)
+        shared=(common.intersection(line) if aperture.boundary.covers(line)
+                else common.difference(aperture.boundary))
+        if (not installed.buffer(1e-9).covers(aperture)
+                or not shared.buffer(1e-9).covers(line)
+                or shared.difference(line.buffer(1e-9)).length>1e-8):
+            return "original_installation_closed_leaf_seam_conflict"
+    return None
 
 
 def _source_installation_geometry(*,drawings,viewport,faces,mm_per_pt,doorways):
@@ -54,30 +145,9 @@ def _source_installation_geometry(*,drawings,viewport,faces,mm_per_pt,doorways):
         return None,"independent_installation_metric_unavailable"
     ids=tuple(faces)
     hosts,finishes=_native_installation_shapes(drawings,viewport)
-    originals={i:Polygon(faces[i]) for i in ids}
-    if any(not p.is_valid or p.area<=0 or p.interiors for p in originals.values()):
-        return None,"independent_finished_face_invalid"
-    if any(a.intersection(b).area>1e-9 for j,a in enumerate(originals.values()) for b in list(originals.values())[j+1:]):
-        return None,"competing_finished_face_ownership"
-    aperture_union=unary_union([Polygon(d["aperture_ring_pdf_pts"]) for d in doorways])
-    owned={}
-    used=set()
-    for i,face in originals.items():
-        # A whole-floor native finish must cover the clear face, apart from
-        # the independently owned shared aperture. Any rival paint is a veto.
-        candidates=[(idx,p,layer) for idx,p,layer in finishes
-                    if p.intersection(face).area>1e-9]
-        if len(candidates)!=1:
-            return None,"independent_native_installation_coverage_missing_or_competing"
-        idx,shape,layer=candidates[0]
-        if idx in used or not shape.buffer(1e-9).covers(face.difference(aperture_union)):
-            return None,"native_installation_coverage_not_whole_floor"
-        used.add(idx)
-        owned[i]=(idx,shape,layer)
-    # Require all original in-scope finish paint to have a known owner.
-    # This prevents an unrecognised neighbouring finish from being billed twice.
-    if used!={idx for idx,_,_ in finishes}:
-        return None,"native_installation_finish_inventory_incomplete"
+    owned,why=authenticate_original_finished_face_boundaries(faces,finishes,doorways)
+    if owned is None:
+        return None,why
     installed=unary_union([p for _,p,_ in owned.values()])
     possible_hosts=[(idx,p,layer) for idx,p,layer in hosts if p.intersects(installed)]
     if len(possible_hosts)!=1 or not possible_hosts[0][1].covers(installed):
@@ -96,17 +166,10 @@ def _source_installation_geometry(*,drawings,viewport,faces,mm_per_pt,doorways):
             return None,"original_installation_does_not_cover_owner_allowance"
         if any(actual.intersection(owned[k][1]).area>1e-9 for k in ids[j+1:]):
             return None,"competing_installation_coverage"
-    for d in doorways:
-        aperture=Polygon(d["aperture_ring_pdf_pts"])
-        line=LineString(d["closed_leaf_line_pdf_pts"])
-        a,b=(owned[i][1] for i in d["finish_ids"])
-        common=a.boundary.intersection(b.boundary).intersection(aperture)
-        shared=(common.intersection(line) if aperture.boundary.covers(line)
-                else common.difference(aperture.boundary))
-        if (not installed.buffer(1e-9).covers(aperture)
-                or not shared.buffer(1e-9).covers(line)
-                or shared.difference(line.buffer(1e-9)).length>1e-8):
-            return None,"original_installation_closed_leaf_seam_conflict"
+    seam=authenticate_original_doorway_transitions(doorways,owned,installed)
+    if seam is not None:
+        return None,seam
+    originals={i:Polygon(faces[i]) for i in ids}
     return {i:{"installed_area_m2":owned[i][1].area*mm_per_pt**2/1e6,
                "clear_area_m2":originals[i].area*mm_per_pt**2/1e6,
                "installed_polygon_pdf_pts":tuple(owned[i][1].exterior.coords),
@@ -115,7 +178,12 @@ def _source_installation_geometry(*,drawings,viewport,faces,mm_per_pt,doorways):
                "native_host_path_index":host_idx,"native_host_layer":host_layer,
                "native_host_polygon_pdf_pts":tuple(host.exterior.coords),
                "closed_door_thresholds":tuple(d for d in doorways if i in d["finish_ids"]),
-               "allowance_mm":11.0} for i in ids},"original_installation_coverage_verified"
+               "allowance_mm":11.0,
+               "finished_face_authenticated":True,
+               "doorway_transitions_authenticated":bool(doorways),
+               "installation_layer_mode":("layered" if any(
+                   layer_words(layer) for _,_,layer in (*hosts,*finishes)) else "unlayered")}
+            for i in ids},"original_installation_coverage_verified"
 
 
 def _bounds(raw):

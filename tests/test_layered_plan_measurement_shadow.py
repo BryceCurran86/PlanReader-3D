@@ -283,3 +283,38 @@ def test_handoff_report_answers_every_unresolved_candidate_and_publishes_nothing
     assert report["unresolved_wall_candidates_without_geometry"] == ["gone"]
     assert summary["layered_plan_measurement"]["published"] is False
     assert report["document_joinery_head_mm"] is None
+
+@pytest.mark.parametrize("swing, expected", [(870, "door"), (600, None), (None, None)])
+def test_paired_opening_figures_require_own_swing(swing, expected):
+    doc = fitz.open(stream=plan(swing=swing), filetype="pdf")
+    page = doc[0]
+    word = next(w for w in page.get_text("words") if w[4] == "870")
+    rect = fitz.Rect(word[:4])
+    page.add_redact_annot(rect, fill=False)
+    page.apply_redactions(images=0, graphics=0)
+    page.insert_text((rect.x0 - 8, rect.y1 - 1), "2,100 x 870", fontsize=5)
+    m = measure_layered_plan(doc.tobytes(), 1)
+    opening = next(o for o in m.openings if o.width_mm == 870)
+    assert opening.kind == expected
+    assert opening.height_mm == 2100
+
+@pytest.mark.parametrize("style, expected", [("paired", True), ("single", False),
+    ("offset", False), ("track", False), ("floor", False)])
+@pytest.mark.parametrize("flip", [False, True])
+def test_passage_head_requires_matching_native_wall_faces(style, expected, flip):
+    from pb_layered_plan_measurement_shadow import _paired_passage_head
+    doc = fitz.open()
+    page = doc.new_page()
+    layer = doc.add_ocg("Finish_Floor" if style == "floor" else "A-WALL-INTR")
+    def pt(x, y):
+        return (y, x) if flip else (x, y)
+    for y in ([10] if style == "single" else [10, 12]):
+        for n in range(5):
+            a, b = n * 6, min(n * 6 + 3, 27)
+            if y == 12 and style == "offset" and n == 2:
+                a += 1
+            page.draw_line(pt(a, y), pt(b, y), oc=layer)
+    if style == "track":
+        page.draw_line(pt(0, 11), pt(27, 11), oc=layer)
+    gap = (10, 0, 12, 27) if flip else (0, 10, 27, 12)
+    assert _paired_passage_head(gap, page.get_drawings()) is expected

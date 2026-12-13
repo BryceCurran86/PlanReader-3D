@@ -1305,6 +1305,13 @@ def apply(app: Any) -> None:
             # it applies the same rule as the other late floor-row producers:
             # a manually measured floor location suppresses the automatic row.
             manual_keys = auto_guard._manual_floor_keys(app_obj, int(workspace_id))
+            # Record only invalid, unreviewed legacy polygons.  A later sealed
+            # floor from this source/page may quarantine these nonmeasurements.
+            invalid = getattr(app_obj, "_invalid_legacy_floor_rows_by_workspace", None)
+            if not isinstance(invalid, dict):
+                invalid = {}
+                app_obj._invalid_legacy_floor_rows_by_workspace = invalid
+            invalid[int(workspace_id)] = []
 
             # Add room face rows for floor plan pages
             for page in pages:
@@ -1316,7 +1323,7 @@ def apply(app: Any) -> None:
                     room_rows = rooms_to_takeoff_rows(room_faces, workspace_id)
                 except Exception:
                     continue  # don't break production if room face extraction fails
-                for row in room_rows:
+                for room, row in zip(room_faces, room_rows):
                     if row.get("row_role") == "floor_area" and _manual_floor_blocked(
                         auto_guard, manual_keys, row.get("location")
                     ):
@@ -1324,6 +1331,13 @@ def apply(app: Any) -> None:
                     auto_row = room_row_to_auto_takeoff_row(auto, row)
                     if auto_row is None:
                         continue
+                    if room.status == "Review" and room.label and room.polygon_pdf_pts:
+                        from shapely.geometry import Polygon
+                        try:
+                            if not Polygon(room.polygon_pdf_pts).is_valid:
+                                invalid[int(workspace_id)].append((auto_row, int(page.get("document_id") or 0)))
+                        except (TypeError, ValueError):
+                            pass
                     rows.append(auto_row)
                     summary.append({
                         "label": row.get("location"),

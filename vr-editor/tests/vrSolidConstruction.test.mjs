@@ -20,14 +20,18 @@ test("nominal framing uses real solid members with door opening clear",()=>{
  const group=illustrativeTimberFrame(wall);
  assert.equal(group.userData.illustrativeFraming,true);
  assert.equal(group.visible,false);
- assert.equal(group.children.length,1);
- const m=group.children[0];assert.ok(m instanceof InstancedMesh);assert.ok(m.count>8);
- m.geometry.computeBoundingBox();
- for(let i=0;i<m.count;i++){
-  const matrix=new Matrix4();m.getMatrixAt(i,matrix);
-  const b=m.geometry.boundingBox.clone().applyMatrix4(matrix);
-  assert.ok(!(b.min.x<1.9-1e-6&&b.max.x>1+1e-6&&b.min.y<2.1-1e-6&&b.max.y>1e-6),"framing obstructs door");
+ assert.ok(group.children.length>=6);
+ let total=0;
+ for(const m of group.children){
+  assert.ok(m instanceof InstancedMesh);assert.ok(m.userData.frameRole);
+  total+=m.count;m.geometry.computeBoundingBox();
+  for(let i=0;i<m.count;i++){
+   const matrix=new Matrix4();m.getMatrixAt(i,matrix);
+   const b=m.geometry.boundingBox.clone().applyMatrix4(matrix);
+   assert.ok(!(b.min.x<1.9-1e-6&&b.max.x>1+1e-6&&b.min.y<2.1-1e-6&&b.max.y>1e-6),"framing obstructs door");
+  }
  }
+ assert.ok(total>8);
  assert.equal(illustrativeTimberFrame({...wall,end:[0,0]}).children.length,0);
 });
 test("combined framing stage shows placed service catalogue items",()=>{

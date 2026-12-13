@@ -1019,6 +1019,25 @@ def test_registered_companion_recovers_owned_room_area_from_original_pdf(tmp_pat
     assert record.source_dimension_page_id=="2"
     assert record.area_evidence.metadata["source_dimension_box_pdf_pts"]==pytest.approx([500,280,650,380],abs=.5)
     assert record.area_evidence.metadata["registered_dimension_target_box_pdf_pts"]==pytest.approx([100,80,250,180])
+    # Reprove the actual sealed PDF producer's source-to-target transform.
+    # This fixture has no authenticated viewport, so the final production
+    # section metric consumer must still withhold rather than invent a view.
+    from pb_section_figured_metric_connection import (
+        resolve_figured_section_metric_receipt, _registered_companion_target_bounds,
+    )
+    from pb_geometry_takeoff_model import MeasurementAuthorityType
+    room = next(r for r in rooms.rooms if r.physical_room_id == record.physical_room_id)
+    atom = record.area_evidence
+    floor = SimpleNamespace(metric_area_quantity_id="test-parent", polygon_pdf_pts=room.polygon_pdf_pts,
+        source_room_face_record_id=room.source_room_face_record_id, snapshot_id=room.snapshot_id,
+        document_id=room.document_id, page_id=room.page_id, viewport_id=room.viewport_id,
+        revision_id=room.revision_id, source_sha256=room.source_sha256)
+    quantity = SimpleNamespace(quantity_id="test-parent", authority=MeasurementAuthorityType.DOCUMENTED_DIMENSION.value,
+        abstained=False, blocking_reasons=(), evidence_ids=(atom.evidence_id,), value=atom.normalized_value)
+    assert _registered_companion_target_bounds(record, floor=floor, same_view=record) == [100,80,250,180]
+    assert floor.viewport_id is None and atom.viewport_id is None
+    assert resolve_figured_section_metric_receipt(
+        floor=floor, room=room, quantity=quantity, runtime_results=(result,)) is None
     bad=deepcopy(stage)
     bad["companion_registrations"][0]["translation_pt"][0]+=24
     assert recover(bad).records==()
@@ -1069,3 +1088,43 @@ def test_outline_pdf_wrapper_preserves_explicit_source_option(monkeypatch):
     assert module.build_from_pdf_bytes(data, source_sha256=sha, page_index=0,
         dark_painted_wall_source=True, wall_outline_continuity=True) is sentinel
     assert calls[-1]["wall_outline_continuity"] is True
+
+def test_partial_ordinary_recovery_retries_outline_against_retained_scope(monkeypatch):
+    from dataclasses import replace
+    from pb_source_room_face_authority import SourceRoomFaceAuthority
+    import pb_layered_wall_doorway_room_face_scope_shadow as scope_module
+    source, published, wall_opening, _ = _chain(layered_room_pdf(), rings=False)
+    original_resolve = SourceRoomFaceAuthority.resolve_scope
+    original_produce = scope_module.layered_ring_scope_overrides
+    original_reconcile = scope_module.reconcile_automatic_ring_scope
+    ordinary = original_produce(source, revision_id=published.revision.revision_id,
+                               page_ids=("1",), finished_face_gate=True)
+    assert ordinary
+    key, issued = next(iter(ordinary.items()))
+    assert not issued.scope.face_universe_complete
+    calls = []
+    def missing(self, selector):
+        result = original_resolve(self, selector)
+        if LAYERED_RING_SCOPE_REASON not in result.reason_codes:
+            return replace(result, records=(), scope_complete=False,
+                           status=EvidenceResolutionStatus.ABSTAINED)
+        return result
+    def produce(*args, **kwargs):
+        calls.append(bool(kwargs.get("wall_outline_continuity")))
+        # The same source scope on the retry is competing, not additive.
+        return ordinary
+    baselines = []
+    def reconcile(authority, selector, new):
+        baselines.append(tuple(r.record_id for r in authority.resolve_scope(selector).records))
+        return original_reconcile(authority, selector, new)
+    monkeypatch.setattr(SourceRoomFaceAuthority, "resolve_scope", missing)
+    monkeypatch.setattr(scope_module, "layered_ring_scope_overrides", produce)
+    monkeypatch.setattr(scope_module, "reconcile_automatic_ring_scope", reconcile)
+    result = compose_live_canonical_rooms(
+        source_visibility_producer=source, wall_opening_composition=wall_opening,
+        automatic_doorway_room_recovery=True)
+    assert calls == [False, True]
+    assert baselines == [(), tuple(r.record_id for r in issued.scope.records)]
+    assert result.rooms
+    assert {r.source_room_face_record_id for r in result.rooms} == {
+        r.record_id for r in issued.scope.records}
