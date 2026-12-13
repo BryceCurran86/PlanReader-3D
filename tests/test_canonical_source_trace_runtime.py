@@ -273,7 +273,7 @@ def test_canonical_candidate_boundary_rejects_foreign_lineage_and_authority(tmp_
     ("FLOOR PLAN", True), ("UPPER FLOOR PLAN", True), ("ELEVATIONS", False),
     ("ROOF PLAN", False), ("DOOR SCHEDULE", False), ("SECTIONS", False),
     ("REFLECTED CEILING PLAN", False), (None, False),
-    ("FLOOR PLAN & ELEVATIONS", False),
+    ("FLOOR PLAN & ELEVATIONS", True),
 ])
 def test_dimension_reference_stage_runs_only_on_source_classified_floor_plans(tmp_path, monkeypatch, title, expected):
     from tests.test_source_floor_plan_page_scope import _doc

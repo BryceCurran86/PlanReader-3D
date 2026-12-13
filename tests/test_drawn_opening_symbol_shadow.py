@@ -165,3 +165,40 @@ def test_without_a_corroborated_head_height_the_door_is_not_issued(monkeypatch):
     result = publish_drawn_openings(sheet(), project_id="p", workspace_id=1)
     assert result.status == "abstained"
     assert any("no corroborated joinery head height" in m["reason"] for m in result.not_published)
+
+
+def test_live_drawn_opening_bridge_preserves_issued_area_and_source_scope(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    import pb_drawn_opening_publication as publication
+    from pb_live_drawn_opening_customer_projection import project_live_drawn_opening_rows
+    from pb_source_floor_plan_page_scope import SourceFloorPlanPageDecision, FLOOR_PLAN, NOT_FLOOR_PLAN
+
+    payload = sheet(frame=(3000.0, 5400.0, 1500.0))
+    path = tmp_path / "drawn.pdf"
+    path.write_bytes(payload)
+    digest = sha256(payload).hexdigest()
+    monkeypatch.setattr(publication, "document_head_height", lambda _: HEAD)
+    scope = SimpleNamespace(decisions=(SourceFloorPlanPageDecision(0, FLOOR_PLAN, "test"),))
+    claim = SimpleNamespace(opening_quantity_evidence=(), canonical_openings=())
+    kwargs = dict(source_path=path, source_sha256=digest, source_scope=scope,
+                  selected_page_indices=(0,), claim=claim, existing_rows=(), workspace_id=1, project_id="p")
+    rows = project_live_drawn_opening_rows(**kwargs)
+    assert sorted(row["quantity"] for row in rows) == [1.827, 5.04]
+    assert all(row["quantity_status"] == "To review" for row in rows)
+    q = next(q for q in publication.publish_drawn_openings(payload, project_id="p", workspace_id=1).quantities
+             if q.value == 1.827)
+    old = SimpleNamespace(quantity_id="original-area", input_entity_ids=("original-door",))
+    opening = SimpleNamespace(canonical_opening_id="original-door", source_sha256=digest, page_id="1",
+                              source_geometries=(q.metadata["opening_box_pt"],))
+    claim.opening_quantity_evidence = (old,)
+    claim.canonical_openings = (opening,)
+    kwargs["existing_rows"] = ({"quantity_id": "original-area", "quantity_family": "opening_area"},)
+    assert [r["quantity"] for r in project_live_drawn_opening_rows(**kwargs)] == [5.04]
+    opening.source_geometries = ()
+    assert project_live_drawn_opening_rows(**kwargs) == ()
+    kwargs["source_scope"] = SimpleNamespace(decisions=(SourceFloorPlanPageDecision(0, NOT_FLOOR_PLAN, "test"),))
+    assert project_live_drawn_opening_rows(**kwargs) == ()
+    kwargs["source_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="digest mismatch"):
+        project_live_drawn_opening_rows(**kwargs)

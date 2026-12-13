@@ -169,7 +169,7 @@ def test_ceiling_rows_carry_the_printed_area_the_pitch_and_the_owner_allowance()
     q = ceilings[0]
     perimeter = 2 * (W + D) / 1000.0
     assert q.family == "ceiling_lining" and q.authority == "figured_dimension"
-    assert q.value == pytest.approx(5.491 + perimeter * 0.04, abs=1e-3)
+    assert q.value == pytest.approx(5.491 + perimeter * 0.01, abs=1e-3)
     assert q.metadata["measured_area_m2"] == pytest.approx(5.491) and q.metadata["ceiling_profile"] == "flat"
     assert {row["quantity_status"] for row in got.customer_rows} == {"To review"}
     # a raked tag with no section pitch is listed, not filled in

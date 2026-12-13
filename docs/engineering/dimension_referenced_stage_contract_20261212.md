@@ -2,9 +2,30 @@
 
 Producer: `pb_dimension_referenced_room_stage.run_stage`, called from `pb_new_source_trace_preview.source_native_trace_preview(..., dimension_reference_stage=True)` after `wall_room_topology_ready`. Summary key: `dimension_reference_stage`. Schema: `dimension_referenced_room_stage.v1`.
 
-## Page scope (owner, 12 Dec)
+## Page scope (owner, 12 Dec, as revised)
 
-The stage runs on floor-plan pages only. `stage_for_page` asks the existing `pb_source_floor_plan_page_scope` (or takes the caller's `floor_plan_page: bool`). Every other page is skipped without reading its dimensions: site, elevation, roof, slab, ceiling and finishes sheets, plus pages whose role is unproven. A skipped page returns `status: ABSTAINED` with `reason_codes: ["not_a_floor_plan_page"]`. `page_role` records the decision.
+The owner replaced the floor-plan-only rule: horizontal dimensions come from every dimension-bearing plan sheet, and elevations and sections never supply them. `dimension_page_scope(decision)` reads the existing `pb_source_floor_plan_page_scope` decision (or the caller's `page_role=`):
+
+| Scope | Sheets | What the stage does on that page |
+|---|---|---|
+| `structural_floor_plan` | positively classified floor plans, mixed sheets included | runs, against the tracer's own strips and rings |
+| `companion_dimension_plan` | other horizontal plans: finishes & partitions (`other_drawing`), set-out, enlarged layouts, reflected ceiling, slab, structural | abstains (`companion_plan_consumed_by_its_floor_plan`); its figures are registered onto the floor plan instead, never traced as walls here |
+| `not_a_horizontal_plan` | elevation, section, detail, schedule, legend, specification, roof | abstains (`not_a_floor_plan_page`) without reading dimensions |
+| `page_role_unproven` | no decision, or unproven | abstains without reading dimensions |
+
+**Mixed sheets** (`plan_view_isolation`). A sheet whose other views are only legends, schedules or notes is read whole, minus any resolved legend or schedule box. A sheet that also carries another drawing view (an elevation beside the plan) is read only inside its one resolved plan viewport; without one it abstains (`mixed_sheet_plan_viewport_unresolved`). Maryborough A110 and Lot16's floor plan are mixed with a legend only, so they are read whole.
+
+**Companion registration** (`discover_companion_plans`, `register_companion`, `transform_companion`). Once per document (cached by source SHA), every page is classified from native titles; each companion-scope sheet is read with the existing extractor (consensus scale, figures, rail ticks, its long drawn lines). On the floor plan, each companion is registered by:
+
+1. scale ratio from the two consensus scales;
+2. for each quarter-turn, every axis-aligned companion figure votes for offsets that put **both** of its reference lines on traced wall faces at once; each axis's winner needs ≥ 3 figures and a clear margin over any rival more than 36 pt away;
+3. an independent check: the two sheets' own long drawn lines must coincide at the registration (≥ 12 lines, ≥ 15 %, and ≥ 2× the identity transform and the registration nudged 24 pt each way); when a symmetric plan leaves several quarter-turns, the linework must pick one by 2×.
+
+Only companion figures whose two reference lines both land on traced faces here are kept (ticks likewise); projected companion lines are never kept. Kept figures carry `companion_page_index`; lines carry `companion_page_indices`. Each attempt, registered or not, is in `companion_registrations` with its support, rivals and linework counts.
+
+On the originals: Maryborough A140 (finishes & partitions) registers onto A110 at (−78, 0) pt, quarter-turn 0, with 616 of 1196 A140 long lines coinciding with A110 against ≤ 92 at any other tested offset; 12 of its 31 figures land on A110's traced faces. 3Laurel's slab plan registers at (−32.5, −116) pt with 41 of 68 figures. Every enlarged layout, site, grid, canopy and ceiling sheet abstains.
+
+**Hook** (MAX's `pb_new_source_trace_preview`): pass the page's decision as `page_role=` and do not pre-exclude mixed sheets; the stage applies its own scope. `floor_plan_page: bool` still works (False skips, True marks a structural plan).
 
 ## Authority
 
@@ -91,3 +112,21 @@ for name, fraction in ANIMATION_FRAMES:
     draw_stage_frame(frame_canvas, staged, name)
     _report(name, fraction, snapshot=frame_canvas)
 ```
+
+
+## Raster plans (owner item 6, 12 December)
+
+`stage_for_page(..., raster_segments=...)` takes an image-backed page's raster line candidates (the tracer's
+`raster_source_trace.candidate_axis_segments_pdf_pts`). `raster_segment_strips` keeps axis-aligned candidates of at
+least 600 mm and keys them `raster_line:<index>`; figured reference lines may bind to them exactly as to traced strips.
+A binding is evidence only: the raster candidate stays "not wall or exterior", and no line or wall is authenticated.
+
+Lot16 p3 (raster walls, vector dimensions): 1:100 consensus (26 support), 67 reference lines; 0 bound without the raster
+candidates, 50 bound with them. Against shifted candidates (null): 48 of 67 at identity vs 19–39 shifted by 1.5–6 pt.
+
+Wall thickness now needs two distinct faces under the two ends of a small figure, the figure's length apart (within
+max(0.5 pt, 25 %)) and side by side: both faces of one traced strip, or two raster line candidates. One face under both
+ends no longer counts. On 3Laurel the authenticated set is unchanged (44 of 50); five shared walls lose a contradictory
+or neighbouring thickness (three had carried both 70 and 90 mm).
+
+For MAX: on the raster route, pass `raster_segments=raster_trace.candidate_axis_segments_pdf_pts` when calling the stage.

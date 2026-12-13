@@ -36,6 +36,32 @@ def test_12_unique_perpendicular_stub_join():
     assert r["stub_joins"][0]["join"] == "perpendicular"
 
 
+def test_12_collinear_stub_join_does_not_depend_on_source_endpoint_order():
+    a = GeometryPrimitive(1, (0, 0), (50, 0))
+    b = GeometryPrimitive(2, (100, 0), (52, 0))  # reversed source order, 2pt gap
+    r = reconstruct_short_wall_stubs((a, b))
+    assert r["status"] == "CANDIDATE"
+    assert r["stub_joins"] == [{
+        "left_id": 1,
+        "right_id": 2,
+        "left_tip": "end",
+        "right_tip": "end",
+        "gap_pt": 2.0,
+        "join": "collinear",
+        "physical_wall_authenticated": False,
+    }]
+
+
+def test_12_one_source_tip_cannot_fork_to_multiple_stub_joins():
+    a = GeometryPrimitive(1, (0, 0), (50, 0))
+    b = GeometryPrimitive(2, (52, 0), (100, 0))
+    c = GeometryPrimitive(3, (50, 2), (50, 40))
+    r = reconstruct_short_wall_stubs((a, b, c))
+    assert r["status"] == "ABSTAINED"
+    assert r["stub_joins"] == []
+    assert r["ambiguous_refused"] == 3
+
+
 def test_13_t_junction_without_phantom_extension():
     bar = GeometryPrimitive(1, (0, 20), (100, 20))
     stem = GeometryPrimitive(2, (50, 20), (50, 80))

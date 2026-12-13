@@ -7,7 +7,7 @@ For drawings whose walls are only pixels (no named wall layers to measure), a ro
 * raked: the same plan area over the cosine of the one roof pitch a section prints over its ``Raked ceiling`` note;
   with no such pitch, the raked room is listed in ``not_published``;
 
-each plus the owner's allowance of 40 mm past every wall face (perimeter x 40 mm, owner ruling of 12 December 2026),
+each plus the owner's allowance of 10 mm past every wall face (perimeter x 10 mm, owner ruling of 12 December 2026),
 the measured area kept beside it. The same room also gets one floor row of its printed width x depth (no allowance),
 one row per measured surface:
 

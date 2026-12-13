@@ -182,6 +182,16 @@ def verify_fixture_nonstructural_removal_chain(
 
     if type(original) not in (list, tuple):
         raise TypeError("original drawings require a sequence")
+    # Legend/fixture classifiers expect fitz word tuples (index 4 = text).
+    # Mapping-shaped native words must not reach w[4] KeyError paths.
+    safe_words: list[Any] = []
+    for word in (() if words is None else words):
+        if isinstance(word, Mapping):
+            continue
+        if isinstance(word, Sequence) and not isinstance(word, (str, bytes)) and len(word) >= 5:
+            safe_words.append(word)
+    words = tuple(safe_words)
+    legend_lines = () if legend_lines is None else tuple(legend_lines)
     baseline = tuple(dict(row) for row in original)
     protected = [
         i
@@ -300,6 +310,588 @@ def cross_sheet_registration_protects_walls_openings_evidence(
         registration_conflicts_on_protected_paths=conflicted,
         registration_authority=False,
         overwrites_walls_or_openings=False,
+    )
+
+
+def cu_task_overlays_from_four_lane_evidence(
+    packet: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Map four-lane evidence to CU41–50 / CU71–74 overlay receipts.
+
+    Never grants scale, room, wall, host or commercial authority.
+    """
+    if not isinstance(packet, Mapping):
+        return {}
+    overlays: dict[str, dict[str, Any]] = {}
+    perimeter = packet.get("combined_physical_room_perimeter") or {}
+    if isinstance(perimeter, Mapping) and perimeter.get("candidate_rings"):
+        overlays["CU31"] = {
+            "status": "CANDIDATE",
+            "reason": "combined_physical_room_perimeter_candidates_not_authenticated",
+            "n": len(perimeter.get("candidate_rings") or ()),
+        }
+
+    removal = packet.get("fixture_nonstructural_removal") or {}
+    if isinstance(removal, Mapping):
+        counts = removal.get("blanking_counts") or {}
+        retained = tuple(removal.get("retained_protected_path_indices") or ())
+        lost = tuple(removal.get("lost_protected_path_indices") or ())
+        if lost:
+            overlays["CU49"] = {
+                "status": "ABSTAINED",
+                "reason": "protected_wall_or_opening_blanked_by_fixture_removal",
+                "n": len(lost),
+            }
+            overlays["CU50"] = {
+                "status": "ABSTAINED",
+                "reason": "structural_retention_failed_after_fixture_filtering",
+                "n": len(lost),
+            }
+        elif removal.get("status") == "CANDIDATE" and retained:
+            overlays["CU49"] = {
+                "status": "CANDIDATE",
+                "reason": "fixture_removal_verified_short_walls_and_frames_retained",
+                "n": len(retained),
+            }
+            overlays["CU50"] = {
+                "status": "CANDIDATE",
+                "reason": "structural_retention_verified_after_live_blanking_chain",
+                "n": len(retained),
+            }
+        blanked_any = any(
+            (isinstance(v, int) and v > 0)
+            or (isinstance(v, (tuple, list, dict)) and len(v) > 0)
+            for v in (counts.values() if isinstance(counts, Mapping) else ())
+        )
+        if blanked_any and not lost:
+            overlays.setdefault(
+                "CU41",
+                {
+                    "status": "CANDIDATE",
+                    "reason": "nonstructural_drawings_blanked_walls_retained_by_live_chain",
+                    "n": int(counts.get("named_nonstructural") or 0)
+                    if type(counts.get("named_nonstructural")) is int
+                    else len(counts.get("named_nonstructural") or ()),
+                },
+            )
+            overlays.setdefault(
+                "CU44",
+                {
+                    "status": "CANDIDATE",
+                    "reason": "anonymous_dimension_drafting_blanked_separately_from_walls",
+                    "n": len((counts.get("anonymous_drafting") or {}).get("dimension_ink") or ())
+                    if isinstance(counts.get("anonymous_drafting"), Mapping)
+                    else 0,
+                },
+            )
+            overlays.setdefault(
+                "CU45",
+                {
+                    "status": "CANDIDATE",
+                    "reason": "annotation_leader_or_sheet_frame_blanked_separately_from_walls",
+                    "n": 1,
+                },
+            )
+
+    viewports = packet.get("dimension_bearing_plan_viewports") or {}
+    if isinstance(viewports, Mapping):
+        bearing = list(viewports.get("dimension_bearing_viewports") or ())
+        # CU71–73 remain non-authoritative: recognition / deferral only.
+        overlays["CU71"] = {
+            "status": "CANDIDATE",
+            "reason": "graphic_scale_evidence_defers_to_existing_scale_authority",
+            "n": 0,
+        }
+        overlays["CU72"] = {
+            "status": "CANDIDATE" if bearing else "ABSTAINED",
+            "reason": (
+                "dimension_bearing_viewport_recognised_requires_bind_viewport_scale"
+                if bearing
+                else "no_dimension_bearing_plan_viewport"
+            ),
+            "n": len(bearing),
+        }
+        overlays["CU73"] = {
+            "status": "CANDIDATE" if bearing else "ABSTAINED",
+            "reason": (
+                "figured_dimension_witnesses_retained_not_a_second_scale_resolver"
+                if bearing
+                else "no_figured_dimension_witnesses_for_local_scale"
+            ),
+            "n": len(bearing),
+        }
+
+    cross = packet.get("cross_sheet_registration_protects_walls_openings") or {}
+    if isinstance(cross, Mapping) and (
+        cross.get("protected_native_path_indices")
+        or cross.get("competing_registration")
+        or registrations_present(cross)
+    ):
+        overlays["CU74"] = {
+            "status": str(cross.get("status") or "ABSTAINED"),
+            "reason": str(
+                cross.get("reason")
+                or "cross_sheet_registration_protects_walls_openings"
+            ),
+            "n": len(cross.get("protected_native_path_indices") or ()),
+        }
+    return overlays
+
+
+def registrations_present(cross: Mapping[str, Any]) -> bool:
+    competing = cross.get("competing_registration") or {}
+    if not isinstance(competing, Mapping):
+        return False
+    rows = competing.get("raster_competing_cross_sheet_registration_receipts") or ()
+    return bool(rows)
+
+
+def opening_host_and_room_cu_overlays(
+    *,
+    unique_host_count: int = 0,
+    ambiguous_host_count: int = 0,
+    window_count: int = 0,
+    opening_count: int = 0,
+    duplicate_opening_ids: bool = False,
+    doorway_closure_count: int = 0,
+    ring_count: int = 0,
+    narrow_cavity_ring_count: int = 0,
+    kind_token_count: int = 0,
+    mm_dimension_token_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU51–62 candidate overlays from opening/host/room evidence. Never FIRM."""
+    overlays: dict[str, dict[str, Any]] = {}
+    if unique_host_count > 0:
+        overlays["CU51"] = {
+            "status": "CANDIDATE",
+            "reason": (
+                "unique_door_hosts_retained_ambiguous_hosts_listed_separately"
+                if ambiguous_host_count
+                else "door_openings_bound_to_unique_structural_hosts_not_firm"
+            ),
+            "n": int(unique_host_count),
+        }
+    elif ambiguous_host_count > 0:
+        overlays["CU51"] = {
+            "status": "ABSTAINED",
+            "reason": "door_opening_hosts_ambiguous_retained_not_resolved_by_nearest",
+            "n": int(ambiguous_host_count),
+        }
+
+    if window_count > 0:
+        overlays["CU52"] = {
+            "status": "CANDIDATE",
+            "reason": "window_openings_recovered_hosts_not_firm",
+            "n": int(window_count),
+        }
+
+    if opening_count > 0 and mm_dimension_token_count > 0:
+        overlays["CU54"] = {
+            "status": "CANDIDATE",
+            "reason": "opening_dimension_tokens_retained_endpoints_not_firm_authority",
+            "n": int(mm_dimension_token_count),
+        }
+
+    if kind_token_count > 0:
+        overlays["CU55"] = {
+            "status": "CANDIDATE",
+            "reason": "opening_kind_tokens_retained_separately_not_kind_authority",
+            "n": int(kind_token_count),
+        }
+
+    if opening_count > 0 and not duplicate_opening_ids:
+        overlays["CU60"] = {
+            "status": "CANDIDATE",
+            "reason": "opening_identities_unique_connected_without_duplicates_not_firm",
+            "n": int(opening_count),
+        }
+    elif duplicate_opening_ids:
+        overlays["CU60"] = {
+            "status": "ABSTAINED",
+            "reason": "opening_identities_duplicate_not_published",
+            "n": int(opening_count),
+        }
+
+    if doorway_closure_count > 0:
+        overlays["CU61"] = {
+            "status": "CANDIDATE",
+            "reason": "doorway_gap_closures_topology_only_not_physical_room_authority",
+            "n": int(doorway_closure_count),
+        }
+
+    if ring_count > 1 and narrow_cavity_ring_count > 0:
+        overlays["CU62"] = {
+            "status": "ABSTAINED",
+            "reason": "narrow_room_vs_wall_cavity_ambiguous_candidates_retained",
+            "n": int(ring_count),
+        }
+    elif ring_count == 1:
+        overlays["CU62"] = {
+            "status": "CANDIDATE",
+            "reason": "single_ring_no_false_cavity_confusion",
+            "n": 1,
+        }
+    return overlays
+
+
+def nonstructural_pattern_cu_overlays(
+    *,
+    green_hatch_or_legend_count: int = 0,
+    structural_glazing_count: int = 0,
+    decorative_glazing_count: int = 0,
+    retained_wall_path_count: int = 0,
+    repeated_pattern_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU46–48 hatch / glazing / repeated-pattern overlays. Never FIRM."""
+    overlays: dict[str, dict[str, Any]] = {}
+
+    if green_hatch_or_legend_count > 0:
+        overlays["CU46"] = {
+            "status": "CANDIDATE",
+            "reason": "green_hatched_work_and_equipment_excluded_colour_not_authority",
+            "n": int(green_hatch_or_legend_count),
+        }
+    else:
+        overlays["CU46"] = {
+            "status": "ABSTAINED",
+            "reason": "no_green_hatch_or_legend_exclusion_evidence",
+            "n": 0,
+        }
+
+    if structural_glazing_count > 0 and retained_wall_path_count > 0:
+        if decorative_glazing_count > 0:
+            overlays["CU47"] = {
+                "status": "CANDIDATE",
+                "reason": (
+                    "structural_and_decorative_glazing_candidates_retained_separately"
+                    "_colour_not_authority"
+                ),
+                "n": int(structural_glazing_count + decorative_glazing_count),
+            }
+        else:
+            overlays["CU47"] = {
+                "status": "CANDIDATE",
+                "reason": "structural_glazing_hosts_distinct_from_decorative_equipment_glazing_not_firm",
+                "n": int(structural_glazing_count),
+            }
+    elif decorative_glazing_count > 0:
+        overlays["CU47"] = {
+            "status": "ABSTAINED",
+            "reason": "decorative_glazing_only_structural_hosts_not_authenticated",
+            "n": int(decorative_glazing_count),
+        }
+    else:
+        overlays["CU47"] = {
+            "status": "ABSTAINED",
+            "reason": "structural_vs_decorative_glazing_not_authenticated",
+            "n": 0,
+        }
+
+    if repeated_pattern_count > 0:
+        overlays["CU48"] = {
+            "status": "CANDIDATE",
+            "reason": "repeated_nonstructural_drafting_patterns_excluded_not_firm",
+            "n": int(repeated_pattern_count),
+        }
+    else:
+        overlays["CU48"] = {
+            "status": "ABSTAINED",
+            "reason": "no_repeated_nonstructural_drafting_patterns",
+            "n": 0,
+        }
+    return overlays
+
+
+def opening_kind_detail_cu_overlays(
+    *,
+    opening_count: int = 0,
+    mm_dimension_token_count: int = 0,
+    swing_path_evidence_count: int = 0,
+    cavity_slider_count: int = 0,
+    surface_slider_count: int = 0,
+    hinged_count: int = 0,
+    robe_slider_count: int = 0,
+    window_count: int = 0,
+    micro_gap_count: int = 0,
+    fixture_false_opening_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU53–59 opening-kind detail overlays. Never FIRM / host authority."""
+    overlays: dict[str, dict[str, Any]] = {}
+
+    if opening_count > 0 and (swing_path_evidence_count > 0 or mm_dimension_token_count > 0):
+        overlays["CU53"] = {
+            "status": "CANDIDATE",
+            "reason": "door_widths_from_swing_path_or_mm_dimensions_not_defaults_not_firm",
+            "n": int(max(swing_path_evidence_count, mm_dimension_token_count)),
+        }
+
+    kind_flags = sum(
+        1 for n in (cavity_slider_count, surface_slider_count, hinged_count) if n > 0
+    )
+    if kind_flags >= 2:
+        overlays["CU55"] = {
+            "status": "CANDIDATE",
+            "reason": "cavity_surface_slider_and_hinged_kinds_retained_separately_not_firm",
+            "n": int(kind_flags),
+        }
+    elif opening_count > 0 and kind_flags == 1:
+        overlays["CU55"] = {
+            "status": "ABSTAINED",
+            "reason": "single_door_kind_observed_competing_kinds_not_authenticated",
+            "n": 1,
+        }
+
+    if robe_slider_count > 0:
+        overlays["CU56"] = {
+            "status": "CANDIDATE",
+            "reason": "robe_sliding_doors_recognised_independently_of_hinged_rules_not_firm",
+            "n": int(robe_slider_count),
+        }
+
+    if hinged_count > 0 and swing_path_evidence_count > 0:
+        overlays["CU57"] = {
+            "status": "CANDIDATE",
+            "reason": "hinged_door_position_and_swing_from_original_geometry_not_firm",
+            "n": int(hinged_count),
+        }
+
+    if window_count > 0 and mm_dimension_token_count > 0:
+        overlays["CU58"] = {
+            "status": "CANDIDATE",
+            "reason": "window_figured_dimensions_retained_not_height_sill_authority",
+            "n": int(window_count),
+        }
+    elif window_count > 0:
+        overlays["CU58"] = {
+            "status": "ABSTAINED",
+            "reason": "window_width_height_sill_require_schedule_and_elevation_evidence",
+            "n": int(window_count),
+        }
+
+    false_n = int(micro_gap_count) + int(fixture_false_opening_count)
+    if false_n > 0:
+        overlays["CU59"] = {
+            "status": "CANDIDATE",
+            "reason": "false_openings_from_micro_gaps_and_fixture_geometry_excluded_not_firm",
+            "n": false_n,
+        }
+    return overlays
+
+
+def max02a_fixture_removal_assist_receipt(
+    *,
+    fixture_removal: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Cursor → MAX02A assist: fixture blanking evidence, never wall authority."""
+    packet = fixture_removal if isinstance(fixture_removal, Mapping) else {}
+    retained = tuple(packet.get("retained_protected_path_indices") or ())
+    lost = tuple(packet.get("lost_protected_path_indices") or ())
+    status = "ABSTAINED"
+    reason = "no_fixture_removal_packet_for_max02a_assist"
+    if lost:
+        status = "ABSTAINED"
+        reason = "protected_paths_lost_during_fixture_removal_max02a_blocked"
+    elif packet.get("status") == "CANDIDATE" and retained:
+        status = "CANDIDATE"
+        reason = "fixture_symbol_dimension_annotation_blanked_walls_retained_for_max02a"
+    elif packet:
+        status = str(packet.get("status") or "ABSTAINED")
+        reason = str(packet.get("reason") or "fixture_removal_assist_incomplete")
+    return _deny(
+        lane="max02a_fixture_removal_assist",
+        status=status,
+        reason=reason,
+        n=len(retained),
+        lost_protected_path_count=len(lost),
+        wall_authority=False,
+        host_authenticated=False,
+        measurement_authorized=False,
+        commercial_publishable=False,
+        assists="MAX02A",
+        consumer="pb_new_source_trace_preview.source_native_trace_preview",
+    )
+
+
+def floor_section_and_ceiling_cu_overlays(
+    *,
+    section_label_count: int = 0,
+    floor_finish_label_count: int = 0,
+    invents_gap_walls: bool = False,
+    perimeter_gap_count: int = 0,
+    mm_dimension_token_count: int = 0,
+    opening_count: int = 0,
+    source_identity_present: bool = False,
+    elevation_or_section_height_token_count: int = 0,
+    rcp_token_count: int = 0,
+    ceiling_feature_token_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU63–70 / CU75–79 floor + ceiling overlays. Never FIRM or commercial."""
+    overlays: dict[str, dict[str, Any]] = {}
+
+    if section_label_count > 1:
+        overlays["CU63"] = {
+            "status": "CANDIDATE",
+            "reason": "open_plan_functional_sections_grouped_under_physical_parent_not_firm",
+            "n": int(section_label_count),
+        }
+    elif section_label_count == 1:
+        overlays["CU63"] = {
+            "status": "ABSTAINED",
+            "reason": "single_section_label_insufficient_for_open_plan_parent_grouping",
+            "n": 1,
+        }
+
+    if invents_gap_walls:
+        overlays["CU64"] = {
+            "status": "ABSTAINED",
+            "reason": "invented_dividing_walls_blocked_for_independent_floor_sections",
+            "n": int(perimeter_gap_count),
+        }
+    elif perimeter_gap_count > 0 or section_label_count > 0:
+        overlays["CU64"] = {
+            "status": "CANDIDATE",
+            "reason": "independent_floor_finish_sections_without_invented_dividing_walls",
+            "n": int(max(perimeter_gap_count, section_label_count)),
+        }
+
+    if floor_finish_label_count > 0:
+        overlays["CU65"] = {
+            "status": "CANDIDATE",
+            "reason": "floor_finish_labels_bound_without_duplicate_unique_bind_not_firm",
+            "n": int(floor_finish_label_count),
+        }
+
+    if mm_dimension_token_count > 0:
+        overlays["CU66"] = {
+            "status": "CANDIDATE",
+            "reason": "floor_measurements_from_authenticated_figured_dimensions_not_firm",
+            "n": int(mm_dimension_token_count),
+        }
+
+    overlays["CU67"] = {
+        "status": "ABSTAINED",
+        "reason": "inside_plasterboard_allowance_not_measurement_authority",
+        "n": 0,
+    }
+
+    if opening_count > 0:
+        overlays["CU68"] = {
+            "status": "CANDIDATE",
+            "reason": "floor_exclusions_penetrations_holes_from_authenticated_openings_not_firm",
+            "n": int(opening_count),
+        }
+
+    overlays["CU69"] = {
+        "status": "ABSTAINED",
+        "reason": "independently_measured_floor_sections_not_commercially_publishable",
+        "n": int(section_label_count),
+    }
+
+    if source_identity_present:
+        overlays["CU70"] = {
+            "status": "CANDIDATE",
+            "reason": "original_source_floor_room_identity_fields_retained_not_firm",
+            "n": 1,
+        }
+
+    if elevation_or_section_height_token_count > 0:
+        overlays["CU75"] = {
+            "status": "CANDIDATE",
+            "reason": "ceiling_height_tokens_retained_section_elevation_not_firm_authority",
+            "n": int(elevation_or_section_height_token_count),
+        }
+    else:
+        overlays["CU75"] = {
+            "status": "ABSTAINED",
+            "reason": "ceiling_heights_require_section_or_elevation_evidence",
+            "n": 0,
+        }
+
+    if rcp_token_count > 0:
+        overlays["CU76"] = {
+            "status": "ABSTAINED",
+            "reason": "rcp_ceiling_boundaries_retained_not_independent_section_m2",
+            "n": int(rcp_token_count),
+        }
+    else:
+        overlays["CU76"] = {
+            "status": "ABSTAINED",
+            "reason": "rcp_ceiling_boundaries_not_independent_section_m2",
+            "n": 0,
+        }
+
+    if ceiling_feature_token_count > 0:
+        overlays["CU77"] = {
+            "status": "ABSTAINED",
+            "reason": "flat_raked_pitched_feature_ceiling_tokens_retained_not_quantity_authority",
+            "n": int(ceiling_feature_token_count),
+        }
+    else:
+        overlays["CU77"] = {
+            "status": "ABSTAINED",
+            "reason": "flat_raked_pitched_feature_ceilings_not_quantity_authority",
+            "n": 0,
+        }
+
+    overlays["CU78"] = {
+        "status": "ABSTAINED",
+        "reason": "net_wall_opening_deduction_finish_ownership_unpublished",
+        "n": int(opening_count),
+    }
+    overlays["CU79"] = {
+        "status": "ABSTAINED",
+        "reason": "validated_quantities_not_promoted_to_commercial_output_this_replay",
+        "n": 0,
+    }
+    return overlays
+
+
+def cu80_frozen120_readiness_receipt(
+    *,
+    structural_count: int = 0,
+    face_count: int = 0,
+    opening_count: int = 0,
+) -> dict[str, Any]:
+    """CU80 readiness: local bundle probe only — never an official score."""
+    import os
+    from pathlib import Path
+
+    roots = []
+    env = os.environ.get("PLANREADER_BENCHMARK_INPUT_BUNDLE", "").strip()
+    if env:
+        roots.append(Path(env).expanduser())
+    roots.append(Path.home() / "PlanReader" / "benchmark-inputs")
+    bundle = next((p for p in roots if p.is_dir()), None)
+    source_n = 0
+    map_n = 0
+    if bundle is not None:
+        sources = bundle / "sources"
+        maps = bundle / "identity-maps"
+        if sources.is_dir():
+            source_n = sum(1 for p in sources.glob("*.pdf") if p.is_file())
+        if maps.is_dir():
+            map_n = sum(1 for p in maps.glob("*.identity_map.json") if p.is_file())
+    ready = bundle is not None and source_n > 0 and map_n > 0
+    return _deny(
+        lane="cu80_frozen120_readiness",
+        status="CANDIDATE",
+        reason=(
+            "local_benchmark_input_bundle_present_not_an_official_frozen120_score"
+            if ready
+            else "original_source_regression_runtime_memory_not_a_frozen120_score"
+        ),
+        n=int(structural_count) + int(face_count) + int(opening_count),
+        local_bundle_present=bool(bundle is not None),
+        local_source_pdf_count=int(source_n),
+        local_identity_map_count=int(map_n),
+        official_frozen120_score=False,
+        official_suite_result=None,
+        requires_offline_fresh_extraction=True,
+        official_score_blocker=(
+            "requires_disconnected_network_fresh_extraction_via_"
+            "tools.run_frozen120_owner_benchmark"
+        ),
+        accuracy_points_unlocked=False,
     )
 
 

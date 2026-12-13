@@ -38,7 +38,7 @@ FRAME_BASIS = "measured to the wall bodies drawn on the plan; wall linings not d
 _PLAN_FINISH = {"VINYL": ("VINYL", "VINYL", "Vinyl"), "TILES": ("TILES", "TILED", "Tiles"), "TILE": ("TILES", "TILED", "Tiles"),
                 "CONCRETE": ("CONCRETE", "CONCRETE", "CONCRETE")}
 _LINING_MM = 100.0
-OWNER_CEILING_ALLOWANCE_MM = 40.0                    # owner ruling, 12 December 2026: a ceiling runs 40 mm past the wall face
+OWNER_CEILING_ALLOWANCE_MM = 10.0                    # owner ruling, 12 December 2026 (revised from 40 mm): a ceiling runs 10 mm past the wall face
 ALLOWANCE_BASIS = (f"; plus {OWNER_CEILING_ALLOWANCE_MM:.0f} mm past every wall face (room perimeter x "
                    f"{OWNER_CEILING_ALLOWANCE_MM:.0f} mm), owner allowance of 12 December 2026")
 # quantity family -> the handoff family run that carries it, where the names differ
