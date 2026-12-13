@@ -76,6 +76,7 @@ def verify_flooring_allowance_boundaries(
     *,
     finished_face_rings_pdf_pts: Sequence[Sequence[Sequence[float]]],
     mm_per_pt: float | None,
+    flooring_rings_pdf_pts: Sequence[Sequence[Sequence[float]]] = (),
     finish_ids: Sequence[str] = (),
     shared_doorway_boxes_pdf_pts: Sequence[Sequence[float]] = (),
     structural_inside_face_rings_pdf_pts: Sequence[Sequence[Sequence[float]]] = (),
@@ -126,60 +127,63 @@ def verify_flooring_allowance_boundaries(
 
     mm_per = float(mm_per_pt)
     allowance_pt = float(allowance_mm) / mm_per
+    if (type(meet_tolerance_mm) not in (int, float)
+            or not math.isfinite(meet_tolerance_mm) or not 0 <= meet_tolerance_mm <= .5):
+        return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                     reason="invalid_meeting_tolerance")
     meet_tol_pt = float(meet_tolerance_mm) / mm_per
 
-    # Optional: finished faces must sit at least allowance_pt inside structural
-    # inside-face envelopes when those envelopes are supplied.
-    structural = []
-    for ring in structural_inside_face_rings_pdf_pts:
-        poly = _poly(ring)
-        if poly is None:
-            return _deny(
-                lane="cursor_com07_flooring_allowance",
-                status="ABSTAINED",
-                reason="invalid_structural_inside_face_ring",
-            )
-        structural.append(poly)
-
+    # The original finished plasterboard faces are the reference, not
+    # the proposed flooring. Require an independently supplied flooring
+    # footprint; do not infer compliance from an inset or a nominal number.
+    if len(flooring_rings_pdf_pts) != len(faces):
+        return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                     reason="independent_flooring_coverage_unavailable")
+    reference_faces = tuple(faces)
+    faces = [_poly(ring) for ring in flooring_rings_pdf_pts]
+    if any(face is None for face in faces):
+        return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                     reason="invalid_flooring_coverage_ring")
+    for i, face in enumerate(faces):
+        if any(face.intersection(other).area > 1e-9 for other in faces[i+1:]):
+            return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                         reason="competing_flooring_coverage")
+    doors = []
+    for raw in shared_doorway_boxes_pdf_pts:
+        try:
+            bounds = tuple(float(v) for v in raw)
+            if (len(bounds) != 4 or not all(map(math.isfinite, bounds))
+                    or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+                raise ValueError
+            doors.append(box(*bounds))
+        except (TypeError, ValueError):
+            return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                         reason="invalid_shared_doorway_box")
+    door_union = unary_union(doors)
+    coverage = unary_union(faces)
+    structural = [_poly(ring) for ring in structural_inside_face_rings_pdf_pts]
+    if any(p is None for p in structural):
+        return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                     reason="invalid_structural_inside_face_ring")
+    if structural and not unary_union(structural).buffer(1e-9).covers(coverage):
+        return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                     reason="flooring_exceeds_independent_host_envelope")
     clearance_rows = []
-    if structural:
-        host = unary_union(structural)
-        eroded = host.buffer(-allowance_pt)
-        if eroded.is_empty:
-            return _deny(
-                lane="cursor_com07_flooring_allowance",
-                status="ABSTAINED",
-                reason="structural_face_too_narrow_for_allowance",
-                allowance_mm=float(allowance_mm),
-            )
-        for fid, face in zip(ids, faces):
-            # covers() includes the exact allowance inset boundary.
-            if not eroded.covers(face):
-                clearance_rows.append(
-                    {
-                        "finish_id": fid,
-                        "status": "ABSTAINED",
-                        "reason": "finished_face_inside_allowance_not_verified",
-                    }
-                )
-            else:
-                clearance_rows.append(
-                    {
-                        "finish_id": fid,
-                        "status": "CANDIDATE",
-                        "reason": "finished_face_clears_owner_flooring_allowance",
-                    }
-                )
-        if any(row["status"] != "CANDIDATE" for row in clearance_rows):
-            return _deny(
-                lane="cursor_com07_flooring_allowance",
-                status="ABSTAINED",
-                reason="flooring_allowance_clearance_unresolved",
-                allowance_mm=float(allowance_mm),
-                mm_per_pt=mm_per,
-                clearance_rows=tuple(clearance_rows),
-            )
-
+    for fid, reference, face in zip(ids, reference_faces, faces):
+        # Extend OUTWARD from the actual finished plasterboard face.
+        # The only exception is an explicitly supplied doorway meeting
+        # region, where the combined adjacent finishes must cover the area.
+        required = reference.buffer(allowance_pt, join_style=2)
+        ordinary = required.difference(door_union)
+        shared = required.intersection(door_union)
+        if (not face.buffer(1e-9).covers(ordinary)
+                or not coverage.buffer(1e-9).covers(shared)
+                or not face.buffer(1e-9).covers(reference.difference(door_union))):
+            return _deny(lane="cursor_com07_flooring_allowance", status="ABSTAINED",
+                         reason="flooring_outward_allowance_unresolved",
+                         finish_id=fid, allowance_mm=float(allowance_mm))
+        clearance_rows.append({"finish_id": fid, "status": "CANDIDATE",
+                               "reason": "flooring_covers_outward_finished_face_allowance"})
     meeting_rows = []
     for doorway in shared_doorway_boxes_pdf_pts:
         if doorway is None or len(doorway) != 4:

@@ -43,62 +43,27 @@ def test_com06_feature_ceiling_connects_without_firm():
     assert packet["connected_quantity_authority"] is False
 
 
-def test_com07_verifies_11mm_allowance_and_door_meeting():
-    # Structural envelope 0..100; allowance 11 mm at 1 mm/pt => 11 pt inset.
-    structural = (((0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0), (0.0, 0.0)),)
-    left = (((11.0, 11.0), (50.0, 11.0), (50.0, 89.0), (11.0, 89.0), (11.0, 11.0)),)
-    right = (((50.0, 11.0), (89.0, 11.0), (89.0, 89.0), (50.0, 89.0), (50.0, 11.0)),)
-    door = (45.0, 40.0, 55.0, 60.0)
-    ok = verify_flooring_allowance_boundaries(
-        finished_face_rings_pdf_pts=(*left, *right),
-        finish_ids=("vinyl", "tile"),
-        structural_inside_face_rings_pdf_pts=structural,
-        shared_doorway_boxes_pdf_pts=(door,),
-        mm_per_pt=1.0,
-        allowance_mm=OWNER_FLOORING_ALLOWANCE_MM,
-    )
-    assert OWNER_FLOORING_ALLOWANCE_MM == 11.0
-    assert ok["status"] == "CANDIDATE"
-    assert ok["measurement_authorized"] is False
-    assert ok["meeting_rows"][0]["status"] == "CANDIDATE"
-
-    blocked = verify_flooring_allowance_boundaries(
-        finished_face_rings_pdf_pts=left,
-        mm_per_pt=None,
-        allowance_mm=11.0,
-    )
-    assert blocked["status"] == "ABSTAINED"
-    assert blocked["reason"] == "independent_scale_mm_per_pt_unavailable"
-
-    too_small = verify_flooring_allowance_boundaries(
-        finished_face_rings_pdf_pts=left,
-        mm_per_pt=1.0,
-        allowance_mm=10.0,
-    )
-    assert too_small["status"] == "ABSTAINED"
-    assert "11" in too_small["reason"]
-
-
-def test_com07_rejects_gap_or_overlap_under_closed_door():
-    left = (((0.0, 0.0), (49.0, 0.0), (49.0, 20.0), (0.0, 20.0), (0.0, 0.0)),)
-    right = (((51.0, 0.0), (100.0, 0.0), (100.0, 20.0), (51.0, 20.0), (51.0, 0.0)),)
-    door = (40.0, 0.0, 60.0, 20.0)
-    gap = verify_flooring_allowance_boundaries(
-        finished_face_rings_pdf_pts=(*left, *right),
-        finish_ids=("a", "b"),
-        shared_doorway_boxes_pdf_pts=(door,),
-        mm_per_pt=1.0,
-    )
-    assert gap["status"] == "ABSTAINED"
-
-    overlap_right = (((48.0, 0.0), (100.0, 0.0), (100.0, 20.0), (48.0, 20.0), (48.0, 0.0)),)
-    overlap = verify_flooring_allowance_boundaries(
-        finished_face_rings_pdf_pts=(*left, *overlap_right),
-        finish_ids=("a", "b"),
-        shared_doorway_boxes_pdf_pts=(door,),
-        mm_per_pt=1.0,
-    )
-    assert overlap["status"] == "ABSTAINED"
+def test_com07_verifies_11mm_outward_allowance_and_door_meeting():
+    def ring(x0,y0,x1,y1):
+        return ((x0,y0),(x1,y0),(x1,y1),(x0,y1),(x0,y0))
+    # Two independent finished-face rooms, separated by wall thickness,
+    # with flooring extended outwards by 11 mm and meeting in the doorway.
+    refs=(ring(11.,11.,39.,89.),ring(61.,11.,89.,89.))
+    floors=(ring(0.,0.,50.,100.),ring(50.,0.,100.,100.))
+    kw=dict(finished_face_rings_pdf_pts=refs, flooring_rings_pdf_pts=floors,
+            finish_ids=("vinyl","tile"), shared_doorway_boxes_pdf_pts=((39.,40.,61.,60.),),
+            structural_inside_face_rings_pdf_pts=(ring(0.,0.,100.,100.),),mm_per_pt=1.)
+    ok=verify_flooring_allowance_boundaries(**kw)
+    assert ok["status"]=="CANDIDATE" and not ok["measurement_authorized"],ok
+    assert ok["meeting_rows"][0]["status"]=="CANDIDATE"
+    assert OWNER_FLOORING_ALLOWANCE_MM==11.
+    assert verify_flooring_allowance_boundaries(**{**kw,"mm_per_pt":None})["status"]=="ABSTAINED"
+    assert verify_flooring_allowance_boundaries(**{**kw,"allowance_mm":10.})["status"]=="ABSTAINED"
+    assert verify_flooring_allowance_boundaries(**{**kw,"flooring_rings_pdf_pts":()})["reason"]=="independent_flooring_coverage_unavailable"
+    assert verify_flooring_allowance_boundaries(**{**kw,"flooring_rings_pdf_pts":refs})["status"]=="ABSTAINED"
+    assert verify_flooring_allowance_boundaries(**{**kw,"flooring_rings_pdf_pts":(ring(1.,0.,50.,100.),floors[1])})["status"]=="ABSTAINED"
+    assert verify_flooring_allowance_boundaries(**{**kw,"flooring_rings_pdf_pts":(ring(0.,0.,49.,100.),floors[1])})["status"]=="ABSTAINED"
+    assert verify_flooring_allowance_boundaries(**{**kw,"flooring_rings_pdf_pts":(ring(0.,0.,51.,100.),floors[1])})["status"]=="ABSTAINED"
 
 
 def test_com08_packages_recoverable_drawn_openings_and_chain_rooms():

@@ -26,6 +26,7 @@ def build_com06_08_commercial_integration_packet(
     ceiling_profile_kind: str | None = None,
     ceiling_pitch_degrees: float | None = None,
     finished_face_rings_pdf_pts: Sequence[Sequence[Sequence[float]]] = (),
+    flooring_rings_pdf_pts: Sequence[Sequence[Sequence[float]]] = (),
     finish_ids: Sequence[str] = (),
     shared_doorway_boxes_pdf_pts: Sequence[Sequence[float]] = (),
     structural_inside_face_rings_pdf_pts: Sequence[Sequence[Sequence[float]]] = (),
@@ -48,6 +49,7 @@ def build_com06_08_commercial_integration_packet(
     com07 = verify_flooring_allowance_boundaries(
         finished_face_rings_pdf_pts=finished_face_rings_pdf_pts,
         mm_per_pt=mm_per_pt,
+        flooring_rings_pdf_pts=flooring_rings_pdf_pts,
         finish_ids=finish_ids,
         shared_doorway_boxes_pdf_pts=shared_doorway_boxes_pdf_pts,
         structural_inside_face_rings_pdf_pts=structural_inside_face_rings_pdf_pts,
