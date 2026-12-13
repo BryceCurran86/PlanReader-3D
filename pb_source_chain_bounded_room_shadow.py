@@ -653,7 +653,9 @@ def resolve_independent_printed_floor_rooms(page,*,words,existing_rooms):
     # aligned. A schedule row or isolated area figure is not a room.
     def above(a,b):
         h=max(a[3]-a[1],b[3]-b[1])
-        return (0<=b[1]-a[3]<=h and
+        # Native font bounding boxes can overlap by a fraction of a
+        # point although the two original baselines are separate.
+        return (a[1]<b[1] and a[3]<b[3] and -.05*h<=b[1]-a[3]<=h and
                 min(a[2],b[2])-max(a[0],b[0])>0)
     anchors=[]
     for text,area_box in records:

@@ -54,3 +54,24 @@ def test_flat_chain_source_feature_composition_publishes_one_reconciled_quantity
     assert proof["feature_vertical_m2"]==.72
     assert q.metadata["source_flat_feature_lining_id"] in q.evidence_ids
     assert len(result.quantities)==len(result.customer_rows)==2
+
+
+
+def test_explicit_skylight_shaft_and_hatch_void_are_sealed_without_guessing():
+    import fitz
+    from test_source_chain_bounded_room_shadow import sheet,PT
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+    for label,expected in [
+        ("SKYLIGHT 1200 X 600 MM LINED SHAFT DEPTH 200 MM",5.587),
+        ("ACCESS HATCH 1200 X 600 MM CEILING OPENING",4.867),
+    ]:
+        with fitz.open(stream=sheet(),filetype="pdf") as doc:
+            p=doc[0];x,y=128.,128.
+            p.draw_rect(fitz.Rect(x,y,x+1200*PT,y+600*PT),color=(0,0,0),width=.1)
+            p.insert_text((x+1,y+5),label,fontsize=1.1)
+            payload=doc.tobytes()
+        result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1)
+        q,=[q for q in result.quantities if q.family=="ceiling_lining"]
+        assert q.value==expected
+        assert q.metadata["source_flat_feature_lining_id"] in q.evidence_ids
+        assert len(result.customer_rows)==2

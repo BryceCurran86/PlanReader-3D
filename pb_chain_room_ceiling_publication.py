@@ -75,13 +75,13 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                     own = room_finish_words(words, room)
                     pattern = None if own else room_pattern_finish(page, words, room)
                     floor = (own, () if own or pattern else doorway_neighbour_finish_words(page, words, room), pattern)
-                    if room.tag == "[FLAT CEILING]":
+                    if room.tag in ("[FLAT CEILING]","[RAKED CEILING]"):
                         metric_id=stable_contract_id("chain_feature_host_metric",{
                             "source":digest,"page":i+1,"figures":room.figure_boxes,
                             "tag":room.tag_box},digest_chars=32)
                         composition=compose_documented_flat_chain_features(
                             page=page,words=words,room=room,source_sha256=digest,
-                            page_no=i+1,metric_id=metric_id)
+                            page_no=i+1,metric_id=metric_id,pitch_degrees=pitch)
                         if composition is not None:
                             feature_compositions[(i+1,room.tag_box)]=composition
                 found.append((i + 1, room, floor))
