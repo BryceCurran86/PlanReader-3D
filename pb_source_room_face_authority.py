@@ -630,6 +630,9 @@ class SourceRoomFaceRecord:
     # distinguish one long wall chain from the local edge shared by two cells.
     boundary_wall_edges: tuple[tuple[str, Edge], ...] = ()
     schema_version: str = SOURCE_ROOM_FACE_SCHEMA_VERSION
+    # Exact source-path proof for removable symbol-only islands. No physical
+    # structural deduction was made, and the normal metric gates still apply.
+    restored_fixture_native_path_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1792,6 +1795,10 @@ def scope_override_digest(scope: "SourceRoomFaceScopeResult") -> str:
                  [[owner, [list(e[0]), list(e[1])]] for owner, e in r.boundary_wall_edges]]
                 for r in scope.records
             ],
+            **({"restored_fixture_source_paths": [
+                (r.record_id, r.restored_fixture_native_path_ids)
+                for r in scope.records if r.restored_fixture_native_path_ids
+            ]} if any(r.restored_fixture_native_path_ids for r in scope.records) else {}),
             "abstained": sorted(a.face_id for a in scope.abstained_faces),
             # Preserve the legacy digest for simple rooms. For a withheld
             # interior-exclusion candidate, bind the original ring receipt,

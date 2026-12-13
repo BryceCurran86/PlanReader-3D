@@ -1268,6 +1268,112 @@ def _review_interior_exclusions(ring, polygon):
     return review
 
 
+def _native_fixture_only_holes(ring_result, *, source_bytes, source_sha256, page_id):
+    """Re-prove a narrow removable-symbol case from immutable original bytes.
+
+    Do not treat a review classification as a structural receipt. Every hole
+    must be exactly the original fixture mask, with its own native symbol
+    paths, complete local wall-candidate provenance and no competing room
+    or foreign native path crossing the island interior. Other exclusions
+    continue through the existing abstention gate.
+    """
+    import hashlib
+    import fitz
+    from shapely.errors import GEOSException
+    from shapely.geometry import LineString, Point
+    from pb_source_room_trace_acceptance_runtime import classify_architectural_symbol_holes
+    from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
+
+    if (type(source_bytes) is not bytes or hashlib.sha256(source_bytes).hexdigest() != source_sha256
+            or not isinstance(page_id,str) or not page_id.isascii()
+            or not page_id.isdecimal() or int(page_id) < 1):
+        return {}
+    candidates = tuple(r for r in ring_result.rings
+                       if r.status is EvidenceResolutionStatus.CANDIDATE
+                       and getattr(r, "hole_count", 0))
+    if not candidates:
+        return {}
+    try:
+        with fitz.open(stream=source_bytes, filetype="pdf") as document:
+            page = document[int(page_id)-1]
+            drawings = page.get_drawings()
+            words, legend = page.get_text("words"), page.get_text().splitlines()
+        all_shapes = [(r, Polygon(r.polygon_pdf_pts,
+                         holes=getattr(r, "interior_hole_rings_pdf_pts", ())))
+                      for r in ring_result.rings]
+        if any(not p.is_valid for _,p in all_shapes):
+            return {}
+        accepted = {}
+        for ring in candidates:
+            holes = tuple(ring.interior_hole_rings_pdf_pts)
+            local = tuple(getattr(ring, "bounding_wall_path_indices_per_hole", ()))
+            if (ring.source_sha256 != source_sha256 or ring.page_index != int(page_id)-1
+                    or ring.hole_count != len(holes) or len(local) != len(holes)
+                    or not all(local)):
+                continue
+            review = _review_interior_exclusions(ring, ring.polygon_pdf_pts)
+            if review.get("candidate_net_area_page_pts2") is None:
+                continue
+            classes = classify_architectural_symbol_holes(holes, drawings, words, legend)
+            if len(classes) != len(holes):
+                continue
+            restored = set()
+            for hole, support, classification in zip(holes, local, classes):
+                if (classification.get("classification") != "nonstructural_fixture"
+                        or classification.get("structural_deduction_authorized") is not False
+                        or not classification.get("legend_code")):
+                    break
+                ids = tuple(classification.get("source_path_ids", ()))
+                if (not ids or len(set(ids)) != len(ids) or restored.intersection(ids)
+                        or not set(support).issubset(ids)
+                        or any(type(i) is not int or i<0 or i>=len(drawings) for i in ids)):
+                    break
+                island = Polygon(hole)
+                mask = drawings[ids[0]]
+                if (mask.get("fill") != (1.,1.,1.) or mask.get("fill_opacity") != 1
+                        or len(mask.get("items", ())) != 1
+                        or mask["items"][0][0] != "re" or mask.get("rect") is None
+                        or not island.equals(shapely_box(*mask["rect"]))
+                        or any(is_explicit_wall_layer_name(str(drawings[i].get("layer") or ""))
+                               for i in ids)
+                        or any(other is not ring and island.intersection(shape).area > 0
+                               for other,shape in all_shapes)):
+                    break
+                x0,y0,x1,y1 = island.bounds
+                # Reject foreign original ink within the hole; a bounding box
+                # is used only as a conservative veto, never positive proof.
+                core = island.buffer(-1e-6)
+                if core.is_empty:
+                    break
+                owned = set(ids)
+                contested = False
+                for i,row in enumerate(drawings):
+                    if i in owned:
+                        continue
+                    rect = row.get("rect")
+                    if rect is None:
+                        if row.get("items"):
+                            contested = True
+                            break
+                        continue
+                    x,y,X,Y = tuple(rect)
+                    if X < x0 or Y < y0 or x > x1 or y > y1:
+                        continue
+                    geom = (shapely_box(x,y,X,Y) if X>x and Y>y
+                            else LineString(((x,y),(X,Y))) if X>x or Y>y else Point(x,y))
+                    if geom.intersects(core):
+                        contested = True
+                        break
+                if contested:
+                    break
+                restored.update(ids)
+            else:
+                accepted[ring.record_id] = tuple(sorted(restored))
+        return accepted
+    except (GEOSException, ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError, OverflowError):
+        return {}
+
+
 def layered_ring_room_face_scope(
     ring_result: LayeredRoomRingResult,
     *,
@@ -1280,6 +1386,7 @@ def layered_ring_room_face_scope(
     corroborating_dimensions: Optional[Sequence[object]] = None,
     partition_witness: bool = False,
     finished_face_gate: bool = False,
+    original_fixture_source_bytes: Optional[bytes] = None,
 ) -> Optional[SourceRoomFaceScopeResult]:
     """The ring scope for one page, or None when no ring closed (nothing is overridden).
 
@@ -1324,6 +1431,16 @@ def layered_ring_room_face_scope(
     # A partition group with any such member cannot be partially promoted.
     excluded_rings = {r.record_id for r in ring_result.rings
                       if r.hole_count != 0 or r.interior_hole_rings_pdf_pts}
+    # Only the original-byte live scope may recover exact nonstructural
+    # fixture-only islands. Structural and unresolved holes remain withheld.
+    restored = (_native_fixture_only_holes(
+        ring_result, source_bytes=original_fixture_source_bytes,
+        source_sha256=source_sha256, page_id=page_id)
+        if excluded_rings and original_fixture_source_bytes is not None
+        and finished_face_gate and corroborating_dimensions is not None else {})
+    # Partition groups retain their existing all-or-nothing exclusion gate.
+    restored = {rid: ids for rid,ids in restored.items() if rid not in partition_of}
+    excluded_rings.difference_update(restored)
     for ring in ring_result.rings:
         polygon = _canonical_polygon(ring.polygon_pdf_pts)
         if not polygon:
@@ -1361,7 +1478,14 @@ def layered_ring_room_face_scope(
             if group_of is not None:
                 record_payload["partition_group"] = list(group_of[0])
             record_id = stable_contract_id("layered_ring_source_room_face_record", record_payload, digest_chars=32)
-            records.append(SourceRoomFaceRecord(record_id=record_id, **common))
+            if ring.record_id in restored:
+                record_payload["restored_fixture_native_path_ids"] = restored[ring.record_id]
+                record_id = stable_contract_id("layered_ring_source_room_face_record",
+                                               record_payload, digest_chars=32)
+            records.append(SourceRoomFaceRecord(
+                record_id=record_id, **common,
+                **({"restored_fixture_native_path_ids": restored[ring.record_id]}
+                   if ring.record_id in restored else {})))
             if group_of is not None:
                 partition_tokens.append(f"{RING_PARTITION_PART_PREFIX}{record_id}")
             if finished_face_gate:
@@ -1488,6 +1612,7 @@ def layered_ring_scope_overrides(
             source_sha256=published.revision.source_sha256, snapshot_id=published.snapshot.snapshot_id,
             page_id=page, decision_scope_id=decision_scope_id, corroborating_dimensions=dimensions,
             partition_witness=partition_witness, finished_face_gate=finished_face_gate,
+            **({"original_fixture_source_bytes": payload} if wall_outline_continuity else {}),
         )
         if scope is not None:
             key = (

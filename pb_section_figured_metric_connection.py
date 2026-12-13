@@ -87,10 +87,11 @@ def _native_figured_polygon_metric(record, same_view, shape, bounds, w, h, page_
     area kernel and the two source dimension spans; no inferred shape or
     transported cross-sheet metric can enter this branch.
     """
-    if shape.equals(box(*bounds)) and not record.area_evidence.metadata.get("face_polygon_area"):
-        return w*h/1e6
     atom = record.area_evidence
     meta = atom.metadata
+    if shape.equals(box(*bounds)) and meta.get("metric_face_polygon_pdf_pts") is None:
+        # Keep the previously authenticated exact rectangular path unchanged.
+        return w*h/1e6
     if (same_view is None or record is not same_view
             or record.source_dimension_page_id != page_id
             or getattr(atom, "method", None) != "authenticated_same_view_figured_dimensions"
