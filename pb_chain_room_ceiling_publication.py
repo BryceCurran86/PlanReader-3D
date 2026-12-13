@@ -212,8 +212,8 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
     authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
 
 
-def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,
-                                       selected_page_indices, existing_rows, project_id, workspace_id):
+def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scope,
+                                       selected_page_indices, project_id, workspace_id):
     """Append-only application fallback; never replace an existing ceiling.
 
     Only one positively classified floor plan with no competing drawing view is measured.
@@ -225,7 +225,7 @@ def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scop
     from pb_source_floor_plan_page_scope import FLOOR_PLAN, NOT_FLOOR_PLAN, SourceFloorPlanPageScope
     from pb_customer_output_verification import verify_sealed_customer_output
 
-    if existing_rows or not isinstance(source_scope, SourceFloorPlanPageScope):
+    if not isinstance(source_scope, SourceFloorPlanPageScope):
         return ()
     selected = tuple(selected_page_indices)
     if selected != source_scope.selected_page_indices:
@@ -251,17 +251,25 @@ def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scop
     if result.status != "published" or result.sealed_run is None:
         return ()
     checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)
-    # The publication also issues the rooms' floor rows; this fallback hands back the ceiling rows only.
-    ceilings = tuple(row for row in result.customer_rows if row.get("quantity_family") == "ceiling_lining")
+    families = {"ceiling_lining", "floor_area", "floor_finish_area"}
     if (set(result.sealed_run.source_sha256s) != {source_sha256}
             or set(checked.verified_quantity_ids) != {q.quantity_id for q in result.quantities}
             or checked.customer_row_count != len(result.quantities)
-            or len(ceilings) != sum(q.family == "ceiling_lining" for q in result.quantities)
+            or any(q.family not in families for q in result.quantities)
             or any(row.get("quantity_status") != "To review"
                    or str(row.get("source_page")) != str(floors[0] + 1)
                    for row in result.customer_rows)):
         raise RuntimeError("chain ceiling application review scope mismatch")
-    return ceilings
+    return tuple(result.customer_rows)
 
 
-__all__ = ["CHAIN_BASIS", "publish_chain_room_ceilings", "project_scoped_chain_ceiling_rows"]
+def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,
+                                       selected_page_indices, existing_rows, project_id, workspace_id):
+    if existing_rows:
+        return ()
+    return tuple(row for row in project_scoped_chain_surface_rows(source_path,
+        source_sha256=source_sha256, source_scope=source_scope, selected_page_indices=selected_page_indices,
+        project_id=project_id, workspace_id=workspace_id) if row.get("quantity_family")=="ceiling_lining")
+
+
+__all__ = ["CHAIN_BASIS", "publish_chain_room_ceilings", "project_scoped_chain_ceiling_rows", "project_scoped_chain_surface_rows"]

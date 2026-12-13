@@ -647,7 +647,8 @@ def _cross_calibrate_elevations(app: Any, pages: Sequence[Dict[str, Any]], footp
 def _takeoff_row(*, workspace_id: int, section: str, element: str, location: str, substrate: str,
                  quantity: float, status: str, source_page: str, source_reference: str,
                  confidence: str, notes: str, row_role: str = "", unit: str = "m²",
-                 preserve_quantity: bool = False) -> Tuple[Any, ...]:
+                 preserve_quantity: bool = False, finish_system: Optional[str] = None,
+                 inclusion_status: Optional[str] = None) -> Tuple[Any, ...]:
     # Checked before rounding, which would turn NaN into a plausible 0.0 m².
     if not _is_finite_number(quantity):
         raise takeoff_contract.TakeoffRowContractError(
@@ -655,9 +656,9 @@ def _takeoff_row(*, workspace_id: int, section: str, element: str, location: str
         )
     stamp = ""  # replaced by caller
     return (
-        workspace_id, section, element, location, substrate, "To be confirmed",
+        workspace_id, section, element, location, substrate, finish_system or "To be confirmed",
         max(0.0, quantity) if preserve_quantity else round(max(0.0, quantity), 2), unit,
-        status, source_page, source_reference, "INCLUSION" if row_role == "floor_area" else "PROVISIONAL",
+        status, source_page, source_reference, inclusion_status or ("INCLUSION" if row_role == "floor_area" else "PROVISIONAL"),
         0, 0, 0, 0, confidence, notes, row_role, stamp, stamp,
     )
 
@@ -1309,7 +1310,7 @@ def _try_physical_net_wall_rows(
             )
         return rows
 
-    def floor_finish_rows_for_claim(claim: Any) -> List[Tuple[Any, ...]]:
+    def floor_finish_rows_for_claim(claim: Any, *, chain_rows=None, allow_chain_floor=False) -> List[Tuple[Any, ...]]:
         """Project final source-closed floor finishes into AI review rows."""
         from pb_live_floor_finish_customer_projection import (
             project_live_floor_finish_customer_rows,
@@ -1340,6 +1341,16 @@ def _try_physical_net_wall_rows(
                 current_coverage["family_gaps"].setdefault("floor_finish", []).append(
                     f"section_customer_projection_failed:{type(exc).__name__}"
                 )
+        chain_ids = set()
+        # Do not add a second floor where any native or section floor authority
+        # already issued a row, or where the native floor route failed.
+        if not projected and allow_chain_floor and chain_rows is not None:
+            try:
+                projected = tuple(r for r in chain_rows() if r.get("quantity_family")=="floor_finish_area")
+                chain_ids = {r["quantity_id"] for r in projected}
+            except Exception as exc:
+                current_coverage["family_gaps"].setdefault("floor_finish", []).append(
+                    f"chain_floor_customer_projection_failed:{type(exc).__name__}")
         rows: List[Tuple[Any, ...]] = []
         for item in projected:
             if (
@@ -1354,6 +1365,9 @@ def _try_physical_net_wall_rows(
                 name: str(item.get(name) or "").strip()
                 for name in ("section", "element", "location", "substrate")
             }
+            is_chain = item.get("quantity_id") in chain_ids
+            if is_chain and not required["substrate"]:
+                required["substrate"] = "Floor"  # display element only; no inferred material
             if not all(required.values()):
                 raise ValueError(
                     "floor-finish projection is missing customer row identity"
@@ -1371,7 +1385,7 @@ def _try_physical_net_wall_rows(
             unit = str(item.get("unit") or "").strip().lower()
             if unit == "m2":
                 unit = "m²"
-            row_role = str(item.get("row_role") or "").strip() or "floor_area"
+            row_role = "floor_area" if is_chain else (str(item.get("row_role") or "").strip() or "floor_area")
             rows.append(
                 _takeoff_row(
                     workspace_id=int(workspace_id),
@@ -1401,7 +1415,7 @@ def _try_physical_net_wall_rows(
         claim_pages: Sequence[int],
         claim: Any,
         topology_pages: Optional[Sequence[int]] = None,
-        *, source_scope: Any = None, source_sha256: Optional[str] = None,
+        *, source_scope: Any = None, source_sha256: Optional[str] = None, chain_rows=None,
     ) -> List[Tuple[Any, ...]]:
         """Project every final sealed ceiling; use review replay only as fallback."""
         from dataclasses import replace
@@ -1523,14 +1537,12 @@ def _try_physical_net_wall_rows(
 
         # Independent dimension-chain recovery is a fallback only. Keep all
         # existing canonical/section/legacy ceiling quantities untouched.
-        if not projected and source_scope is not None and source_sha256:
+        chain_ids = set()
+        if not projected and source_scope is not None and source_sha256 and chain_rows is not None:
             try:
-                from pb_chain_room_ceiling_publication import project_scoped_chain_ceiling_rows
-                projected.extend(project_scoped_chain_ceiling_rows(
-                    source_path, source_sha256=source_sha256, source_scope=source_scope,
-                    selected_page_indices=claim_pages, existing_rows=projected,
-                    project_id=project_id, workspace_id=int(workspace_id),
-                ))
+                recovered = tuple(r for r in chain_rows() if r.get("quantity_family")=="ceiling_lining")
+                chain_ids = {r["quantity_id"] for r in recovered}
+                projected.extend(recovered)
             except Exception as exc:
                 current_coverage["family_gaps"].setdefault("ceiling", []).append(
                     f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
@@ -1544,7 +1556,8 @@ def _try_physical_net_wall_rows(
                     str(item.get("origin") or "") != "AI"
                     or str(item.get("quantity_status") or "") != "To review"
                     or str(item.get("quantity_family") or "") != "ceiling_lining"
-                    or str(item.get("row_role") or "") != "ceiling_area"
+                    or (str(item.get("row_role") or "") != "ceiling_area"
+                        and item.get("quantity_id") not in chain_ids)
                 ):
                     raise ValueError(
                         "ceiling projection bypassed customer review state"
@@ -1553,6 +1566,8 @@ def _try_physical_net_wall_rows(
                     name: str(item.get(name) or "").strip()
                     for name in ("section", "element", "location", "substrate")
                 }
+                if item.get("quantity_id") in chain_ids and not required["substrate"]:
+                    required["substrate"] = "Ceiling"  # display element only
                 if not all(required.values()):
                     raise ValueError(
                         "ceiling projection is missing customer row identity"
@@ -1852,10 +1867,19 @@ def _try_physical_net_wall_rows(
                     "live_opening_customer_projection_failed:"
                     f"{type(opening_output_exc).__name__}"
                 )
+            # One immutable PDF chain publication per source, shared by the two
+            # family fallbacks. No repeated raster extraction for floor/ceiling.
+            from functools import lru_cache
+            @lru_cache(maxsize=1)
+            def chain_rows():
+                from pb_chain_room_ceiling_publication import project_scoped_chain_surface_rows
+                return project_scoped_chain_surface_rows(group["path"], source_sha256=sha256,
+                    source_scope=page_scope, selected_page_indices=claim_pages,
+                    project_id=f"customer-workspace:{int(workspace_id)}", workspace_id=int(workspace_id))
+            source_floor_rows = None
             try:
-                room_area_rows_by_workspace[int(workspace_id)].extend(
-                    room_area_rows_for_claim(claim)
-                )
+                source_floor_rows = room_area_rows_for_claim(claim)
+                room_area_rows_by_workspace[int(workspace_id)].extend(source_floor_rows)
             except Exception as room_output_exc:
                 current_coverage["family_gaps"].setdefault("floor", []).append(
                     "live_room_area_customer_projection_failed:"
@@ -1863,7 +1887,10 @@ def _try_physical_net_wall_rows(
                 )
             try:
                 floor_finish_rows_by_workspace[int(workspace_id)].extend(
-                    floor_finish_rows_for_claim(claim)
+                    floor_finish_rows_for_claim(claim, chain_rows=chain_rows,
+                        allow_chain_floor=(source_floor_rows == [] and not any(
+                            not q.abstained for q in (*getattr(claim,"room_area_quantity_evidence",()),
+                                                       *getattr(claim,"floor_finish_quantity_evidence",())))))
                 )
             except Exception as floor_finish_output_exc:
                 current_coverage["family_gaps"].setdefault(
@@ -1879,7 +1906,7 @@ def _try_physical_net_wall_rows(
                         claim_pages,
                         claim,
                         topology_pages=claim_kwargs.get("topology_pages"),
-                        source_scope=page_scope, source_sha256=sha256,
+                        source_scope=page_scope, source_sha256=sha256, chain_rows=chain_rows,
                     )
                 )
             except Exception as ceiling_output_exc:
