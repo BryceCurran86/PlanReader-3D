@@ -1032,7 +1032,8 @@ export function createBuildOverlay(scene: THREE.Scene) {
       const highlight = !button.disabled&&button.active;
       context.fillStyle=button.disabled?"#30343c":highlight?"#246a64":"#30434d";
       context.fillRect(button.x,button.y,button.w,button.h);
-      if(highlight){context.strokeStyle="#abc8ed";context.lineWidth=3;context.strokeRect(button.x+2,button.y+2,button.w-4,button.h-4);}
+      if(highlight){context.strokeStyle="#69efc0";context.lineWidth=5;context.strokeRect(button.x+3,button.y+3,button.w-6,button.h-6);}
+      if(!button.disabled&&index===hover){context.strokeStyle="#ffffff";context.lineWidth=2;context.strokeRect(button.x+8,button.y+8,button.w-16,button.h-16);}
       if(button.swatch!==undefined){context.fillStyle="#"+button.swatch.toString(16).padStart(6,"0");context.fillRect(button.x+10,button.y+(button.h-30)/2,29,30);}
       const middle = button.y + button.h / 2;
       // Colour samples are physical swatches, separate from the text atlas.

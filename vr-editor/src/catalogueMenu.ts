@@ -395,12 +395,12 @@ export function buildMenuLayout(
     type Entry={label:string;action:MenuAction;disabled?:boolean;active?:boolean;swatch?:number};
     const q=(label:string,action:Extract<MenuAction,{area:"quest"}>["action"],disabled=false):Entry=>({label,action:questAction(action),disabled});
     const nav=(label:string,page:WorkspacePage):Entry=>({label,action:{area:"workspace",page}});
-    const tool=(id:typeof BUILD_TOOLS[number]["id"],label:string,enabled=canDraw):Entry=>({label,action:{area:"build",action:{kind:"tool",tool:id}},disabled:!enabled});
+    const tool=(id:typeof BUILD_TOOLS[number]["id"],label:string,enabled=canDraw):Entry=>({label,action:{area:"build",action:{kind:"tool",tool:id}},disabled:!enabled,active:build.tool===id});
     const entry=(label:string,action:MenuAction,disabled=false):Entry=>({label,action,disabled});
     const groups=entry("All materials & fixtures",browse({kind:"groups"}));
     const finishKinds=new Set(["surface","trim","timber","roof-component"]);
     const isFinish=(i:CatalogueItem)=>finishKinds.has(i.visual.kind);
-    const recent=(finish:boolean)=>(quest.recentItems??[]).flatMap(id=>{const found=ITEM_CATALOGUE.find(i=>i.id===id);return found&&isFinish(found)===finish?[{label:found.label,action:{area:"workspace-recent",itemId:id} as MenuAction,swatch:found.visual.color}]:[]}).slice(0,3);
+    const recent=(finish:boolean)=>(quest.recentItems??[]).flatMap(id=>{const found=ITEM_CATALOGUE.find(i=>i.id===id);return found&&isFinish(found)===finish?[{label:found.label,action:{area:"workspace-recent",itemId:id} as MenuAction,swatch:found.visual.color,active:item?.id===found.id}]:[]}).slice(0,3);
     const category=(key:CatalogueGroup,label:string):Entry=>entry(label,browse({kind:"choose-group",index:CATALOGUE_GROUPS.findIndex(g=>g[0]===key)}));
     const pages:Record<Exclude<WorkspacePage,"advanced">,Entry[]>={
       home:[nav("Build","build"),nav("Edit","edit"),nav("Finishes","finishes"),nav("Furnish","furnish"),nav("View","view"),nav("Review","review")],

@@ -185,13 +185,14 @@ export function finishMesh(
   const profiled=["masonry","lap","rib","seam","corrugation","profiled-tile","sheet"].includes(spec.pattern);
   const patternMap=!maps&&!photoWood&&!photoPlaster&&!photoSubstrate&&spec.pattern!=="solid"?makePattern(spec.pattern):null;
   const relief=profiled?patternMap:null;
+  const reliefStrength=staggeredPlank?1.05:paintSurface?.18+.24*spec.roughness:detail==="tile"?.95:detail==="woven"?.65:.38;
   const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
     color: spec.color, roughness: spec.roughness,
     bumpMap:normalMap?null:maps?.bumpMap??relief,bumpScale:profiled?.003:detail==="tile"?.002:detail==="plank"?.0015:.0008,
     side: isRoof ? THREE.FrontSide : vertical ? (side === 1 ? THREE.FrontSide : THREE.BackSide)
       : host.material instanceof THREE.Material ? host.material.side : THREE.DoubleSide,
     map: photoSubstrate??photoWood??maps?.map??patternMap,
-    normalMap,normalScale:new THREE.Vector2(staggeredPlank?.65:paintSurface?.08+.16*spec.roughness:detail==="tile"?.55:.22,staggeredPlank?.65:paintSurface?.08+.16*spec.roughness:detail==="tile"?.55:.22),roughnessMap,
+    normalMap,normalScale:new THREE.Vector2(reliefStrength,reliefStrength),roughnessMap,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -1,
   }));
   if (!isRoof) mesh.position.copy(normal).multiplyScalar(target==="wall"?.0025:.0008);

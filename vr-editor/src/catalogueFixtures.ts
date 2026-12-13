@@ -540,7 +540,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       // Subtle finish detail on the front only; preserve configured colour and joinery operation.
       const frontMaps=materialDetailMaps("plaster");
       frontMaterial.normalMap=frontMaps.normalMap;frontMaterial.roughnessMap=frontMaps.roughnessMap;
-      frontMaterial.normalScale.setScalar(.065);frontMaterial.roughness=.55;
+      frontMaterial.normalScale.setScalar(.13);frontMaterial.roughness=.55;
       frontMaps.map.dispose();frontMaps.bumpMap.dispose();
       const hardware=new THREE.MeshStandardMaterial({color:cabinet?.handleColor??0x9b9fa2,roughness:.34,metalness:.8});
       worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,topMaterial);worktop.name="Bevelled benchtop";
@@ -549,7 +549,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         // A separately owned material avoids modifying ceramic or carcass surfaces.
         const finish=topMaterial.clone(),maps=materialDetailMaps("stone");
         finish.map=maps.map;finish.normalMap=maps.normalMap;finish.roughnessMap=maps.roughnessMap;
-        finish.roughness=.72;finish.normalScale.setScalar(.18);maps.bumpMap.dispose();
+        finish.roughness=.72;finish.normalScale.setScalar(.32);maps.bumpMap.dispose();
         fabricUV(worktop.geometry,.85);worktop.material=finish;
         if(cabinet)topMaterial.dispose();
       }
@@ -565,7 +565,10 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         fabricUV(front.geometry,.55);
         if(cabinet?.front==="shaker"){const rail=Math.min(.06,panelWidth/5,panelHeight/5);for(const sign of [-1,1]){box(rail,panelHeight,.012,x+sign*(panelWidth-rail)/2,y,d*.5+.012,frontMaterial);box(panelWidth-2*rail,rail,.012,x,y+sign*(panelHeight-rail)/2,d*.5+.012,frontMaterial);}}
         if(cabinet?.front==="fluted"){const n=Math.min(32,Math.max(3,Math.floor(panelWidth/.025)));for(let j=0;j<n;j++)softBox(panelWidth/n*.55,panelHeight,.012,x+((j+.5)/n-.5)*panelWidth,y,d*.5+.012,frontMaterial);}
-        const pull=Math.min(.16,panelWidth*.48),handleY=drawers?y+panelHeight*.25:hi-.10;
+        const pull=Math.min(.16,panelWidth*.48),handleY=drawers?y+panelHeight*.25:Math.max(y-panelHeight*.32,Math.min(y+panelHeight*.32,hi-.10));
+        // Physical edge returns on the moving front, inside its original width.
+        const edge=Math.min(.0015,panelWidth*.015,panelHeight*.015);
+        for(const sign of [-1,1])box(edge,panelHeight-2*edge,.012,x+sign*(panelWidth-edge)/2,y,d*.5,frontMaterial).name="Cabinet edge band";
         if(cabinet?.handle==="knob"){oval(.032,.032,.036,x,handleY,d*.5+.03,hardware);}
         else if(cabinet?.handle!=="none"){
         const handle=softBox(pull,.012,.016,x,handleY,d*.5+.029,hardware);handle.name="Cabinet pull";
