@@ -208,3 +208,21 @@ def test_installation_geometry_uses_actual_offcentre_closed_leaf_and_fills_apert
     assert not result["commercial_publishable"]
     assert derive_flooring_installation_coverage(**{**kw,"closed_door_thresholds":({**door,"source_evidence_ids":()},)})["status"]=="ABSTAINED"
     assert derive_flooring_installation_coverage(**{**kw,"allowed_installation_rings_pdf_pts":refs})["status"]=="ABSTAINED"
+
+
+def test_installation_geometry_accepts_actual_flush_closed_leaf():
+    from pb_cursor_flooring_allowance_boundary_shadow import derive_flooring_installation_coverage
+    from shapely.geometry import Polygon,box,LineString
+    def ring(x0,y0,x1,y1):return tuple(box(x0,y0,x1,y1).exterior.coords)
+    refs=(ring(11,11,39,89),ring(61,11,89,89))
+    aperture=box(39,40,61,60)
+    door=dict(opening_id="d",finish_ids=("a","b"),aperture_ring_pdf_pts=tuple(aperture.exterior.coords),
+              closed_leaf_line_pdf_pts=((39,40),(39,60)),source_evidence_ids=("source-leaf","source-frame"))
+    result=derive_flooring_installation_coverage(finished_face_rings_pdf_pts=refs,finish_ids=("a","b"),mm_per_pt=1.,
+            allowed_installation_rings_pdf_pts=(ring(0,0,100,100),),closed_door_thresholds=(door,))
+    assert result["status"]=="CANDIDATE",result
+    a,b=map(Polygon,result["flooring_rings_pdf_pts"])
+    assert b.covers(aperture)
+    assert a.intersection(aperture).area==0
+    assert a.intersection(b).area==0
+    assert a.boundary.intersection(b.boundary).covers(LineString(((39,40),(39,60))))
