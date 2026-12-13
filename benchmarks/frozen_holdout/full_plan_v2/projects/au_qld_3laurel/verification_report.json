@@ -44,7 +44,7 @@
     {
       "proof": "primary ceiling planes source-closed",
       "status": "PASS",
-      "evidence": "Seven horizontal primary ceiling planes reconcile exactly to the 297.5 m2 source-declared plan-area total; secondary FC soffit and beam faces remain unresolved."
+      "evidence": "Seven horizontal primary ceiling planes are source-closed; they sum to 284.419 m2, 13.081 m2 under the 297.5 m2 source-declared plan-area total because the two living ceilings are inside-face areas (owner ruling 12 December 2026); secondary FC soffit and beam faces remain unresolved."
     },
     {
       "proof": "wet-area tiled floor surfaces source-closed",
@@ -94,9 +94,9 @@
   "primary_ceiling_closure_summary": {
     "closure_check_id": "3laurel:closure:primary_ceiling_planes",
     "verified_ceiling_plane_count": 7,
-    "verified_area_m2": 297.5,
+    "verified_area_m2": 284.419,
     "declared_reference_plan_area_m2": 297.5,
-    "difference_m2": 0,
+    "difference_m2": -13.081,
     "primary_ceiling_universe_complete": true,
     "secondary_fc_soffit_and_beam_faces_complete": false
   },
