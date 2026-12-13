@@ -138,7 +138,13 @@ def main():
     parser.add_argument("--archived",required=True,type=Path)
     parser.add_argument("--output",required=True,type=Path)
     parser.add_argument("--expected-head",required=True)
-    result = run_retention_check(**vars(parser.parse_args()))
+    args = parser.parse_args()
+    from tools.owner_release_control import release_lock, run_managed_retention
+    try:
+        with release_lock() as root:
+            result = run_managed_retention(root, **vars(args))
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+        parser.exit(2, f"Release control: {exc}\n")
     print(json.dumps(result,sort_keys=True))
     return 0 if result["retention_verified"] else 1
 

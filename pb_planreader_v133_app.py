@@ -56,5 +56,8 @@ apply_commercial_workspace_v160(app)
 # Preserve the production compatibility contract; Phase 6A has its own module VERSION.
 app.APP_VERSION = "1.5.1"
 
+from pb_live_release_acceptance import install as install_release_acceptance
+install_release_acceptance(app)
+
 if __name__ == "__main__":
     app.main()

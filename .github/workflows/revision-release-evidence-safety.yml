@@ -4,12 +4,26 @@ on:
     paths:
       - 'pb_revision_release_audit.py'
       - 'tests/test_revision_release_audit.py'
+      - 'tools/owner_release_control.py'
+      - 'pb_live_release_acceptance.py'
+      - 'tools/verify_live_release.mjs'
+      - 'tests/test_live_release_acceptance.py'
+      - 'tests/test_owner_release_control.py'
+      - 'tools/run_gptmax_original_retention_check.py'
+      - 'tools/run_frozen120_owner_benchmark.py'
       - '.github/workflows/revision-release-evidence-safety.yml'
   push:
     branches: [main]
     paths:
       - 'pb_revision_release_audit.py'
       - 'tests/test_revision_release_audit.py'
+      - 'tools/owner_release_control.py'
+      - 'pb_live_release_acceptance.py'
+      - 'tools/verify_live_release.mjs'
+      - 'tests/test_live_release_acceptance.py'
+      - 'tests/test_owner_release_control.py'
+      - 'tools/run_gptmax_original_retention_check.py'
+      - 'tools/run_frozen120_owner_benchmark.py'
       - '.github/workflows/revision-release-evidence-safety.yml'
 permissions:
   contents: read
@@ -29,3 +43,5 @@ jobs:
         run: python -m pip install pytest
       - name: Test revision evidence receipts (fail closed)
         run: python -m pytest -q tests/test_revision_release_audit.py
+      - name: Test frozen head and cross-process OSR lock
+        run: python -m pytest -q tests/test_owner_release_control.py -k 'freeze or cross_process'
