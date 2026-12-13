@@ -359,11 +359,30 @@ def _measure_pages(pdf_bytes: bytes) -> tuple:
     """The pages that measure by themselves, in page order."""
     import fitz
 
-    from pb_layered_plan_measurement_shadow import measure_layered_plan
+    from pb_layered_plan_measurement_shadow import (
+        _measure_layered_plan_document,
+        printed_ceiling_height_witnesses,
+    )
 
+    measured = []
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        pages = range(1, doc.page_count + 1)
-    return tuple(m for m in (measure_layered_plan(pdf_bytes, n) for n in pages) if m.status == "measured")
+        height_witnesses = None
+
+        def document_height_witnesses():
+            nonlocal height_witnesses
+            if height_witnesses is None:
+                height_witnesses = printed_ceiling_height_witnesses(doc)
+            return height_witnesses
+
+        for page_no in range(1, doc.page_count + 1):
+            measurement = _measure_layered_plan_document(
+                doc,
+                page_no,
+                document_height_witnesses=document_height_witnesses,
+            )
+            if measurement.status == "measured":
+                measured.append(measurement)
+    return tuple(measured)
 
 
 def publish_whole_project(pdf_bytes: bytes, *, project_id: str, workspace_id: int,

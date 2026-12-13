@@ -7,7 +7,13 @@ import fitz
 import pytest
 
 import pb_layered_plan_measurement_shadow as M
-from pb_layered_plan_publication import band_is_drawn, pair_detail_rooms, publish_layered_plan, publish_whole_project
+from pb_layered_plan_publication import (
+    _measure_pages,
+    band_is_drawn,
+    pair_detail_rooms,
+    publish_layered_plan,
+    publish_whole_project,
+)
 from test_layered_plan_measurement_shadow import LABELS, plan
 
 ROOMS = [("VINYL", 1500, 1900, 0), ("TILES", 5500, 1900, 0)]
@@ -129,13 +135,13 @@ def whole(pdf, **more):
 
 def confirmed(monkeypatch, agrees=True, unmatched=()):
     """The synthetic sheet prints no area table, so say what one would have said."""
-    real = M.measure_layered_plan
+    real = M._measure_layered_plan_document
 
     def measured(*args, **kwargs):
         m = real(*args, **kwargs)
         return m if m.status != "measured" else replace(m, printed_area_checks=({"agrees": agrees},), unmatched_labels=unmatched)
 
-    monkeypatch.setattr(M, "measure_layered_plan", measured)
+    monkeypatch.setattr(M, "_measure_layered_plan_document", measured)
 
 
 def test_a_whole_project_is_only_published_when_the_drawing_confirms_itself(monkeypatch):
@@ -150,6 +156,56 @@ def test_a_whole_project_is_only_published_when_the_drawing_confirms_itself(monk
         twice = doc.tobytes()
     assert whole(twice).reason == "several_pages_measure"
     assert whole(plan(layers=(None, None))).reason == "no_page_measures"
+
+
+def test_whole_document_page_scan_opens_the_pdf_once(monkeypatch):
+    import fitz
+
+    pdf = plan(labels=[*LABELS, *ROOMS])
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        doc.fullcopy_page(0)
+        pdf = doc.tobytes()
+    expected = tuple(
+        measurement
+        for page_no in range(1, 4)
+        if (measurement := M.measure_layered_plan(pdf, page_no)).status == "measured"
+    )
+    assert len(expected) == 2
+    real_open = fitz.open
+    open_count = 0
+    height_scan_count = 0
+    real_height_scan = M.printed_ceiling_height_witnesses
+
+    def counted_open(*args, **kwargs):
+        nonlocal open_count
+        open_count += 1
+        return real_open(*args, **kwargs)
+
+    def counted_height_scan(doc):
+        nonlocal height_scan_count
+        height_scan_count += 1
+        return real_height_scan(doc)
+
+    monkeypatch.setattr(fitz, "open", counted_open)
+    monkeypatch.setattr(M, "printed_ceiling_height_witnesses", counted_height_scan)
+    assert _measure_pages(pdf) == expected
+    assert open_count == 1
+    assert height_scan_count == 1
+
+
+def test_whole_document_page_scan_skips_height_scan_without_named_wall_bodies(monkeypatch):
+    pdf = plan(layers=(None, None))
+    height_scan_count = 0
+    real_height_scan = M.printed_ceiling_height_witnesses
+
+    def counted_height_scan(doc):
+        nonlocal height_scan_count
+        height_scan_count += 1
+        return real_height_scan(doc)
+
+    monkeypatch.setattr(M, "printed_ceiling_height_witnesses", counted_height_scan)
+    assert _measure_pages(pdf) == ()
+    assert height_scan_count == 0
 
 
 def handoff_run(tmp_path, monkeypatch, pdf, claim, **more):

@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass, field, replace
 import math
 import re
 from statistics import median
-from typing import Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from pb_native_balanced_area_table import BALANCED, read_balanced_area_table
 from pb_opening_label_aperture_reconciliation import FRAME_ALLOWANCE_MM, OpeningGap, SheetScale, _scale
@@ -754,26 +754,43 @@ def finish_by_pattern(pattern, known) -> Optional[str]:
     return next(iter(finishes)) if len(finishes) == 1 else None
 
 
-def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Optional[float] = None) -> LayeredPlanMeasurement:
+def measure_layered_plan(
+    pdf_bytes: bytes, page_no: int, *, door_head_mm: Optional[float] = None,
+) -> LayeredPlanMeasurement:
     """Measure one page. ``door_head_mm`` is a height the caller already owns from the document's joinery note."""
     import fitz
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        return _measure_layered_plan_document(doc, page_no, door_head_mm=door_head_mm)
+
+
+def _measure_layered_plan_document(
+    doc: Any,
+    page_no: int,
+    *,
+    door_head_mm: Optional[float] = None,
+    document_height_witnesses: Optional[Callable[[], tuple[CeilingHeightWitness, ...]]] = None,
+) -> LayeredPlanMeasurement:
     from shapely.geometry import Point, Polygon, box
     from shapely.ops import unary_union
 
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        page = doc[page_no - 1]
-        drawings = page.get_drawings()
-        bodies = wall_bodies(drawings)
-        swings = _swings(drawings)
-        floor_strokes = _floor_strokes(drawings)
-        if not bodies:
-            return LayeredPlanMeasurement("abstained", "no_solid_walls_on_a_named_wall_layer", page_no)
-        labels = printed_sizes(page)
-        lines = _lines(page)
-        height_witnesses = printed_ceiling_height_witnesses(doc)
-        height = height_witnesses[0].height_mm if height_witnesses else None
-        height_pages = tuple(sorted({w.page_no for w in height_witnesses}))
-        table = read_balanced_area_table(page, page_no)
+    page = doc[page_no - 1]
+    drawings = page.get_drawings()
+    bodies = wall_bodies(drawings)
+    swings = _swings(drawings)
+    floor_strokes = _floor_strokes(drawings)
+    if not bodies:
+        return LayeredPlanMeasurement("abstained", "no_solid_walls_on_a_named_wall_layer", page_no)
+    labels = printed_sizes(page)
+    lines = _lines(page)
+    height_witnesses = (
+        printed_ceiling_height_witnesses(doc)
+        if document_height_witnesses is None
+        else document_height_witnesses()
+    )
+    height = height_witnesses[0].height_mm if height_witnesses else None
+    height_pages = tuple(sorted({w.page_no for w in height_witnesses}))
+    table = read_balanced_area_table(page, page_no)
     shapes = [s for group in bodies.values() for s in group]
     thickness = median(t for t in map(_thickness, shapes) if t > 0)
     walls = _merged(shapes)
