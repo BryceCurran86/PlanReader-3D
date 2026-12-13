@@ -111,3 +111,16 @@ python -B tools/run_source_closed_project_handoff.py --pdf "<sources>\3LAUREL - 
 - Scoring: compare `<out>\<project>\<project_id>.json` (sealed quantities) with the frozen truth through `docs/engineering/benchmark_identity_maps_20261211/<project_id>.identity_map.json`, as `tools/run_frozen120_owner_benchmark.py benchmark` does.
 - Expected: Lot16 27 within / 0 outside / 0 missed (2 extras: the 2142 BIFOLD and one other); 3Laurel 63 / 0 / 0 (234 extras, all classed by `ledger_unmapped_rows.py`, none duplicated).
 - These were online runs (rapidocr available). They are not official until MAX's offline replay.
+
+### Owner ruling on the ensuite finish (13 December 2026)
+
+"take it from the wet area notes i guess. if its not on the floor plan"
+
+Rule to implement: when no finish is printed inside a room on the floor plan, take its floor finish from the plan set's wet-area notes. Only do this if a note names a floor finish for wet areas (or for that room); otherwise keep the plain floor area row.
+
+Checked on Lot16:
+- The wet-area note on p1 ("ALL WET AREAS TO BE CONSTRUCTED IN ACCORDANCE WITH NCC 2019 BCA - VOL 2, PART 3.8.1") names no floor finish.
+- The "TILES AS SPEC." on p10–11 is wall tiling on the internal elevations.
+- The two "TILES" labels on p3 stand in other rooms.
+
+So the ensuite keeps its plain 7.181 m² floor_area row, which the map already binds within tolerance. Implement the rule where a note does name a finish (for example "WET AREA FLOORS: TILES"), in `pb_chain_room_ceiling_publication._floor_choice`, as a fallback after the room's own label and before the doorway neighbours. It must apply only to wet rooms identified by their printed names (ENS, BATH, WC, LDRY, SHR), and must abstain when two notes disagree.
