@@ -62,7 +62,8 @@ def _discover_floor_sections(*, source, floor, room, trace, shape, material_sess
 
 
 def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
-                             project_id, ownership=None, material_session=None):
+                             project_id, ownership=None, material_session=None,
+                             allowance_review_sink=None):
     """Connect one exact canonical floor to independently bounded finishes.
 
     Reject source conflicts rather than accept a caller-supplied metric area,
@@ -117,6 +118,7 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
                if q.input_entity_ids == (floor.physical_floor_surface_id,)]
     if len(parents)!=1:
         raise SourceClosedRunConflictError("section parent published area unavailable")
+    allowance_mm_per_pt = None
     if floor.metric_area_authority == MeasurementAuthorityType.PDF_SCALED.value:
         receipts = [r for r in claim.source_owned_floor_scale_receipts
                     if r.canonical_floor_id == floor_id]
@@ -126,7 +128,8 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         scale_meta = validated_floor_scale_metadata(receipt, floor=floor, source=upstream[0])
         if scale_meta is None:
             raise SourceClosedRunConflictError("section parent native scale receipt rejected")
-        measured = shape.area * receipt.physical_scale_evidence.mm_per_point ** 2 / 1e6
+        allowance_mm_per_pt = receipt.physical_scale_evidence.mm_per_point
+        measured = shape.area * allowance_mm_per_pt ** 2 / 1e6
         if not math.isclose(measured, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
             raise SourceClosedRunConflictError("section parent metric plane disagrees with published area")
         evidence = receipt.physical_scale_evidence.record_id
@@ -184,9 +187,46 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         ownership, producer = _discover_floor_sections(
             source=source, floor=floor, room=rooms[0], trace=trace,
             shape=shape, material_session=material_session)
-    return seal_authenticated_section_finishes(
+    result = seal_authenticated_section_finishes(
         source=source,parent=parent,parent_trace=trace,
         parent_ring=floor.polygon_pdf_pts,ownership=ownership,
         parent_metric_receipt_id=evidence,
         existing_finish_quantities=claim.floor_finish_quantity_evidence,
         material_producer=producer)
+    if allowance_review_sink is not None:
+        allowance_review_sink.append(review_sealed_floor_allowance(
+            floor=floor, metric_id=evidence, mm_per_pt=allowance_mm_per_pt,
+            quantities=result[0]))
+    return result
+
+
+def review_sealed_floor_allowance(*, floor, metric_id, mm_per_pt, quantities):
+    """Audit actual measured coverage against the independent finished face.
+
+    Section polygons represent measured coverage, not proof of additional
+    installation below walls or a closed-door dividing line. Never expand a
+    sealed quantity, assume a material across sections, or certify unmeasured
+    allowance. A figured-only metric needs independent point scale as well.
+    """
+    from pb_cursor_flooring_allowance_boundary_shadow import verify_flooring_allowance_boundaries
+    from shapely.ops import unary_union
+    rings = ()
+    if quantities:
+        try:
+            parts = [Polygon(q.metadata["section_polygon_pdf_pts"]) for q in quantities
+                     if q.family == "floor_finish_area"]
+            if len(parts) == len(quantities) and all(p.is_valid and p.area>0 for p in parts):
+                coverage = unary_union(parts)
+                if coverage.geom_type == "Polygon" and not coverage.interiors:
+                    rings = (tuple(coverage.exterior.coords),)
+        except (KeyError,TypeError,ValueError):
+            pass
+    result = verify_flooring_allowance_boundaries(
+        finished_face_rings_pdf_pts=(floor.polygon_pdf_pts,),
+        flooring_rings_pdf_pts=rings,
+        mm_per_pt=mm_per_pt,
+        finish_ids=(floor.canonical_floor_id,))
+    return {**result,"source_sha256":floor.source_sha256,
+            "source_page":floor.page_id,"metric_receipt_id":metric_id,
+            "closed_door_finish_meetings_authenticated":False,
+            "coverage_basis":"sealed_source_section_measurements_only"}
