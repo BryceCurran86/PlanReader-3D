@@ -786,6 +786,23 @@ def source_native_trace_preview(
             source_words = get_source_words_with_glyph_fastpath(
                 page, page_index=page_index,
             )
+            # Restore the same unique resolved floor-plan scope used by the
+            # original shopfront glazing replay. Explicit caller scopes win;
+            # ambiguous or derived views remain unscoped.
+            if viewport_pdf_pts is None:
+                from pb_wall_topology_diagnostics import list_page_viewports
+                try:
+                    safe_views = [
+                        row for row in list_page_viewports(page, page_number=page_index + 1)
+                        if row.get("safe_floor_plan") and row.get("bounding_box")
+                    ]
+                    if len(safe_views) == 1:
+                        bbox = tuple(float(v) for v in safe_views[0]["bounding_box"])
+                        if len(bbox) == 4 and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+                            viewport_pdf_pts = bbox
+                except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError, KeyError):
+                    pass
+
             # MANDATORY FIRST GEOMETRY on native-vector source: structural
             # wall-band outer attempt before internal wall/room work.
             outer_wall = attempt_source_native_outer_wall_first(
