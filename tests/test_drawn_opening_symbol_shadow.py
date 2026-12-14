@@ -144,17 +144,31 @@ def test_replay_is_identical_and_the_page_is_not_changed():
         assert first == second and doc[0].get_text("words") == before
 
 
-def test_publication_issues_door_area_at_the_document_head_and_keeps_issued_openings():
-    pdf = sheet(frame=(3000.0, 5400.0, 1500.0))
+@pytest.mark.parametrize("frame_label,element,opening_kind", [
+    ("2124 STACK", "Opening (coded size)", "window or door (coded)"),
+    ("2124 CRNR STACK", "Door", "door"),
+])
+def test_publication_issues_door_area_at_the_document_head_and_keeps_issued_openings(
+        frame_label, element, opening_kind):
+    # A generic coded frame must remain unclassified; the compound corner
+    # stacker designation is the new source-owned door semantic. In either
+    # case the original geometry and numeric area must be unchanged.
+    pdf = sheet(frame=(3000.0, 5400.0, 1500.0), frame_label=frame_label)
     result = publish_drawn_openings(pdf, project_id="p", workspace_id=1, head_height=HEAD)
     values = sorted((q.metadata["element"], q.value) for q in result.quantities)
-    assert values == [("Door", 1.827), ("Opening (coded size)", 5.04)]
+    assert values == [("Door", 1.827), (element, 5.04)]
     assert all(q.family == "opening_area" and q.metadata["commercial_projection_allowed"] for q in result.quantities)
     assert len(result.customer_rows) == 2 and result.family_runs[0][0] == "opening_area"
-    door = next(q for q in result.quantities if q.metadata["element"] == "Door")
+    door = next(q for q in result.quantities if q.metadata["label"] == "870")
+    frame = next(q for q in result.quantities if q.metadata["label"] == frame_label)
+    assert door.metadata["opening_kind"] == "door"
+    assert frame.metadata["opening_kind"] == opening_kind
+    assert door.quantity_id != frame.quantity_id
     kept = publish_drawn_openings(pdf, project_id="p", workspace_id=1, head_height=HEAD,
                                   existing_boxes={1: [door.metadata["opening_box_pt"]]})
-    assert [q.metadata["element"] for q in kept.quantities] == ["Opening (coded size)"]
+    assert [q.metadata["element"] for q in kept.quantities] == [element]
+    assert [q.quantity_id for q in kept.quantities] == [frame.quantity_id]
+    assert [q.value for q in kept.quantities] == [5.04]
     assert any("an issued opening is drawn here" in m["reason"] for m in kept.not_published)
     again = publish_drawn_openings(pdf, project_id="p", workspace_id=1, head_height=HEAD)
     assert [q.quantity_id for q in again.quantities] == [q.quantity_id for q in result.quantities]
