@@ -349,6 +349,12 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     drafting_groups = anonymous_drafting_path_groups(drawings, words)
     strict, _ = blank_anonymous_drafting_paths(drawings, strict, drafting_groups)
     walls, _ = blank_anonymous_drafting_paths(drawings, walls, drafting_groups)
+    from pb_source_site_wheel_stop_scope import wheel_stop_outline_paths
+    wheel_stop_ids = wheel_stop_outline_paths(drawings, words)
+    # Apply the original source-owned mask to both existing collectors, preserving indices.
+    wheel_stop_groups = {"site_wheel_stop": wheel_stop_ids}
+    strict, _ = blank_anonymous_drafting_paths(drawings, strict, wheel_stop_groups)
+    walls, wheel_stop_paths_blanked = blank_anonymous_drafting_paths(drawings, walls, wheel_stop_groups)
     from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
     strict, walls, _ = blank_grouped_nonstructural_paths(drawings, strict, walls, words)
     attempt = attempt_source_native_outer_wall_first(

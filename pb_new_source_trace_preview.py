@@ -665,6 +665,12 @@ def source_native_trace_preview(
         wall_drawings, drafting_paths_blanked = blank_anonymous_drafting_paths(
             drawings, wall_drawings, drafting_groups,
         )
+        from pb_source_site_wheel_stop_scope import wheel_stop_outline_paths
+        wheel_stop_ids = wheel_stop_outline_paths(drawings, frame_words)
+        # Apply the original source-owned mask to both existing collectors, preserving indices.
+        wheel_stop_groups = {"site_wheel_stop": wheel_stop_ids}
+        strict_wall_drawings, _ = blank_anonymous_drafting_paths(drawings, strict_wall_drawings, wheel_stop_groups)
+        wall_drawings, wheel_stop_paths_blanked = blank_anonymous_drafting_paths(drawings, wall_drawings, wheel_stop_groups)
         from pb_source_grouped_trace_filter import (
             blank_grouped_nonstructural_paths,
             grouped_nonstructural_review_census,
@@ -941,7 +947,8 @@ def source_native_trace_preview(
         # substitute speculative bands for the canonical barrier model.
         historical_wall_recovery = None
         if (source_modality.route == "native_vector" and len(drawings) > 20000
-                and not any(r.status.value == "candidate" for r in result.rings)):
+                and (result.unresolved_gap_count > 0
+                     or not any(r.status.value == "candidate" for r in result.rings))):
             from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
             try:
                 historical_wall_recovery = recover_historical_wall_candidate_review(
@@ -1644,6 +1651,7 @@ def source_native_trace_preview(
             ],
             "named_nonstructural_paths_blanked": named_nonstructural_count,
             "anonymous_drafting_paths_blanked": drafting_paths_blanked,
+            "site_wheel_stop_paths_blanked": wheel_stop_paths_blanked,
             "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
             "source_wall_mounted_symbol_paths_blanked": (
                 wall_mounted_symbol_paths_blanked
