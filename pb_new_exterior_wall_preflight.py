@@ -67,7 +67,9 @@ from pb_source_wall_endpoint_aperture_review_shadow import (
     OriginalSourceWallEndpointAudit,
     reconcile_original_wall_ink_endpoints_with_hosted_apertures,
 )
-from pb_source_shopfront_glazing_continuity import detect_exterior_shopfront_glazing_bridges
+from pb_source_shopfront_glazing_continuity import (
+    FramedShopfrontAssembly, detect_exterior_shopfront_glazing_bridges,
+)
 from pb_source_window_footprint_continuity import (
     WindowFootprintBridge,
     detect_exterior_window_footprint_bridges,
@@ -116,6 +118,7 @@ class SourceNativeOuterWallAttempt:
     diagnostic_unsealed_ring_pdf_pts: tuple[tuple[float, float], ...] = ()
     # Why ink outside a closed perimeter was, or was not, accepted as detached and unnamed.
     outside_ink_acceptance_reason: str = ""
+    framed_shopfront_assemblies: tuple[FramedShopfrontAssembly, ...] = ()
 
 
 def _independent_outside_nonwall_audit_complete(
@@ -788,8 +791,10 @@ def attempt_source_native_outer_wall_first(
     ) if source_words else ()
     # Shopfront/curtain-wall runs have no wall fill beside each pane, so the
     # punched-window detector cannot host them; add them as window continuity.
+    framed_shopfronts: list[FramedShopfrontAssembly] = []
     window_bridges = (*window_bridges, *detect_exterior_shopfront_glazing_bridges(
         opening_drawings, source_words, page_index=source_page_index, wall_bars=bars,
+        framed_assemblies=framed_shopfronts,
     )) if source_words else window_bridges
     garage_bridges = detect_exterior_garage_door_footprint_bridges(
         opening_drawings, source_words, page_index=source_page_index,
@@ -813,6 +818,18 @@ def attempt_source_native_outer_wall_first(
         else ()
     )
     source_bar_paths = {path for bar in bars for path in bar.native_path_indices()}
+    # Compound frame topology requires the actual exterior host candidates,
+    # not merely two native path ordinals. It remains separate from the
+    # ordinary window/door inventory (the nested door belongs to its bay).
+    shopfront_assemblies = tuple(
+        a for a in framed_shopfronts
+        if a.left_host_path_id in source_bar_paths
+        and a.right_host_path_id in source_bar_paths
+        and (viewports is None or any(
+            v[0] <= a.bounds_pdf_pts[0] and v[1] <= a.bounds_pdf_pts[1]
+            and v[2] >= a.bounds_pdf_pts[2] and v[3] >= a.bounds_pdf_pts[3]
+            for v in viewports))
+    )
     window_bridges = tuple(
         bridge for bridge in window_bridges
         if (
@@ -899,6 +916,7 @@ def attempt_source_native_outer_wall_first(
     )
     counts = {
         "window_footprint_bridges": window_bridges,
+        "framed_shopfront_assemblies": shopfront_assemblies,
         "garage_door_footprint_bridges": garage_bridges,
         "swing_door_footprint_bridges": swing_bridges,
         "sliding_door_footprint_bridges": sliding_bridges,
@@ -967,6 +985,7 @@ def attempt_source_native_outer_wall_first(
     union = unary_union(
         [bar.polygon for bar in bars]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in window_bridges]
+        + [_bridge_paint(assembly.bounds_pdf_pts) for assembly in shopfront_assemblies]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in garage_bridges]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in swing_bridges]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in sliding_bridges]
