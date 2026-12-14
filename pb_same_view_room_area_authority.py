@@ -833,6 +833,8 @@ class SameViewRoomAreaProducer:
                     "horizontal_dimension_id": horizontal.dimension_id,
                     "vertical_dimension_id": vertical.dimension_id,
                     "area_m2": area_m2,
+                    **({"metric_face_polygon_pdf_pts": tuple(tuple(p) for p in area_polygon)}
+                       if ring_not_rectangle or finished_polygon is not None else {}),
                 },
                 digest_chars=32,
             )
@@ -894,6 +896,8 @@ class SameViewRoomAreaProducer:
                     "room_snapshot_id": str(room.snapshot_id),
                     "source_sha256": str(room.source_sha256),
                     "face_polygon_area": bool(ring_not_rectangle or finished_polygon is not None),
+                    **({"metric_face_polygon_pdf_pts": tuple(tuple(p) for p in area_polygon)}
+                       if ring_not_rectangle or finished_polygon is not None else {}),
                 },
             )
             records.append(

@@ -146,3 +146,66 @@ def test_repeated_material_region_reaches_original_source_seal(monkeypatch):
     assert rows[0].value==pytest.approx(9.9)
     assert rows[0].metadata["additional_finish_mark_pairs"]==(("occ-1","obs-1"),)
     assert remainder==pytest.approx(10.1)
+
+
+def test_mixed_layered_and_painted_sections_preserve_independent_source_owners():
+    from pb_gpt1_figured_metric_plane_shadow import OriginalInternalSourceSection
+    from pb_section_source_authentication import _admit_disjoint_recovered_sections
+    def section(name, bounds, refs=None, marks=None):
+        return OriginalInternalSourceSection(name, refs or ("b-"+name,), rect(*bounds), marks or ("m-"+name,))
+    original = section("layered", (0, 0, 3, 10))
+    separate = section("painted", (3, 0, 5, 10))
+    conflict_a = section("conflict-a", (6, 0, 9, 10))
+    conflict_b = section("conflict-b", (8, 0, 10, 10))
+    overlap = section("overlap-original", (1, 0, 2, 10))
+    reused = section("reused-original", (5, 0, 6, 10), refs=original.source_section_boundary_ids)
+    wrong_mark = section("reused-mark", (5, 0, 6, 10), marks=original.source_section_mark_receipts)
+    for candidates in ((separate, conflict_a, conflict_b, overlap, reused, wrong_mark),
+                       (wrong_mark, reused, overlap, conflict_b, conflict_a, separate)):
+        assert _admit_disjoint_recovered_sections((original,), candidates) == (original, separate)
+
+
+@pytest.mark.parametrize("role,parent_family", [("floor","floor_area"), ("ceiling","ceiling_area")])
+def test_mixed_native_regions_reach_independent_source_seals(monkeypatch, role, parent_family):
+    import hashlib
+    import pb_section_source_authentication as auth
+    import pb_cross_view_floor_finish_authority as floor
+    import pb_cross_view_ceiling_finish_authority as ceiling
+    from pb_gpt1_figured_metric_plane_shadow import OriginalInternalSourceSection
+    from pb_migration_contracts import EvidenceResolutionStatus as Status
+    from pb_section_source_closed_export import seal_authenticated_section_finishes
+    from test_section_source_closed_export import trace
+    with fitz.open() as doc:
+        page = doc.new_page(width=100,height=100)
+        region = fitz.Rect(40,5,95,95)
+        page.draw_rect(region,color=None,fill=(.4,.6,.8))
+        page.draw_rect(region,color=(0,0,0),width=.5)
+        page.insert_text((55,30),"F1",fontsize=8)
+        page.insert_text((10,30),"F2",fontsize=8)
+        payload=doc.tobytes()
+    with fitz.open(stream=payload,filetype="pdf") as doc:
+        glyphs={w[4]:w[:4] for w in doc[0].get_text("words")}
+    digest=hashlib.sha256(payload).hexdigest()
+    p=parent(parent_family)
+    p=replace(p,metadata={**p.metadata,"source_sha256":digest})
+    source=object.__new__(auth.SourceVisibilityProducer)
+    N=SimpleNamespace
+    published=N(snapshot=N(snapshot_id="snap"),revision=N(revision_id="rev",source_sha256=digest),coverage=N(decoded_pages=(1,)))
+    monkeypatch.setattr(auth.SourceVisibilityProducer,"published_snapshot_for_revision",lambda self,rev:published)
+    monkeypatch.setattr(ceiling,"_source_bytes",lambda *a:payload)
+    monkeypatch.setattr(floor,"_floor_finish_viewports",lambda *a,**k:{("1","v"):(0,0,100,100)})
+    monkeypatch.setattr(ceiling,"_rcp_viewports",lambda *a,**k:{("1","v"):(0,0,100,100)})
+    monkeypatch.setattr(floor,"_definition_is_floor_finish",lambda d:True)
+    monkeypatch.setattr(ceiling,"_definition_is_ceiling_finish",lambda d:True)
+    occurrences=tuple(N(code=code,bbox_pdf_pts=glyph,record_id="occ-"+code,page_id="1",viewport_id="v",revision_id="rev",source_sha256=digest,snapshot_id="snap",document_id="doc",definition_record_id="def-"+code,semantic_finish="finish-"+code,source_evidence_id="obs-"+code) for code,glyph in glyphs.items())
+    producer=N(publish=lambda rev:N(resolve_definition=lambda selector:N(status=Status.CORROBORATED,record=N(record_id="def-"+selector.code,semantic_finish="finish-"+selector.code))),published_occurrence_results=lambda:(N(records=occurrences,status=Status.CORROBORATED,scope_complete=True),))
+    monkeypatch.setattr(auth.SourceMaterialSemanticProducer,"from_source_visibility_producer",lambda src:producer)
+    owner={"physical_room_id":"shared","sections":tuple({"section_id":o.record_id,"label":o.code,"label_bounds_pdf_pts":o.bbox_pdf_pts} for o in occurrences)}
+    explicit=OriginalInternalSourceSection("layered-id",("layered-native-path",),rect(5,5,35,95),("layered-native-mark",))
+    monkeypatch.setattr(auth,"authenticate_marked_section_boundaries",lambda *a,**k:(explicit,))
+    rows,traces,sealed,remainder=seal_authenticated_section_finishes(source=source,parent=p,parent_trace=replace(trace(p),source_bbox=(0,0,100,100)),parent_ring=rect(0,0,100,100),ownership=owner,parent_metric_receipt_id="metric",existing_finish_quantities=())
+    assert len(rows)==len(traces)==len(sealed.quantities)==2
+    assert sorted(q.value for q in rows)==pytest.approx([5.4,9.9])
+    assert remainder==pytest.approx(4.7)
+    assert all(q.lineage_ok for q in sealed.quantities)
+    assert {q.metadata["finish_code"] for q in rows}=={"F1","F2"}

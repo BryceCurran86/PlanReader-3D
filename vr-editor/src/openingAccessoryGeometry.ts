@@ -22,8 +22,9 @@ export function openingAccessories(wall:WallVisual,o:WallAdditionOpening):Access
    const sd=Math.min(.018,d*.18),z=Math.min(.029,d*.31),sw=.011;
    for(const x of [t+sw/2,w-t-sw/2])add("stop",x,(h-t)/2,z,sw,h-t,sd,"x");
    add("stop",w/2,h-t-sw/2,z,span-2*sw,sw,sd,"y");
-   for(const y of [.18,h*.5,h-.18]){add("hinge",t-.004,y,-.024,.014,.075,.014,"none",true);add("hinge",t-.017,y,-.018,.024,.075,.003,"z");}
-   add("strike",w-t,Math.min(1.02,h*.6),.012,.004,.065,.025,"x");
+   const handed=(x:number)=>o.doorHingeEnd==="end"?w-x:x;
+   for(const y of [.18,h*.5,h-.18]){add("hinge",handed(t-.004),y,-.024,.014,.075,.014,"none",true);add("hinge",handed(t-.017),y,-.018,.024,.075,.003,"z");}
+   add("strike",handed(w-t),Math.min(1.02,h*.6),.012,.004,.065,.025,"x");
   }else if(["sliding","cavity","barn","stacker","wide-stacker"].includes(mechanism)){
    const count=mechanism==="wide-stacker"?4:mechanism==="stacker"?3:1;
    for(let i=0;i<count;i++){const z=(i-(count-1)/2)*Math.min(.045,d/count);add("track",w/2,h-t-.009,z,span,.018,.014,"y");if(mechanism!=="barn")add("track",w/2,.006,z,span,.012,.014,"y");}

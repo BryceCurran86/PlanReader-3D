@@ -152,3 +152,4 @@ def test_net_wall_source_seal_projects_as_nonbillable_physical_reference():
     assert row["commercial_projection_provenance"]["quantity"]["metadata"]["commercial_finish_permission"] is False
     invalid = replace(original, quantity_evidence=replace(original.quantity_evidence, blocking_reasons=("unproven",)))
     assert project_live_per_wall_surface_review_rows(invalid, workspace_id=7, project_id="synthetic-source-wall-project") == ()
+

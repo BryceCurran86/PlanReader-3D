@@ -21,8 +21,8 @@ on:
       - ".github/workflows/test_gpt2_maryborough_grid_component_completion.yml"
 
 concurrency:
-  group: gpt2-maryborough-grid-component-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: gpt2-maryborough-grid-component-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

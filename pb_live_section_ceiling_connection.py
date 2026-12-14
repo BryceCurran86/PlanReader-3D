@@ -25,7 +25,9 @@ from pb_source_closed_run_export import SourceClosedRunConflictError
 
 def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
     """Only exact, registered same-plane figured rectangles qualify."""
-    if (quantity.family != "room_area"
+    if (quantity.family != "room_area" or quantity.unit != "m2"
+            or tuple(quantity.input_entity_ids) != (room.canonical_room_id,)
+            or not room.geometry_complete
             or quantity.status != AuthorityStatus.FIRM.value
             or quantity.authority != MeasurementAuthorityType.DOCUMENTED_DIMENSION.value
             or quantity.abstained or quantity.blocking_reasons
@@ -78,11 +80,11 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
                 or any(type(v) not in (int,float) or not math.isfinite(v) for v in bounds)
                 or any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in (w,h))):
             continue
-        if not shape.equals(box(*bounds)):
-            continue
-        area=w*h/1e6
-        if not all(type(v) in (int,float) and math.isfinite(v)
-                   and math.isclose(area,v,rel_tol=1e-9,abs_tol=1e-9)
+        from pb_section_figured_metric_connection import _native_figured_polygon_metric
+        from pb_authenticated_section_metric import published_metric_area_agrees
+        area = _native_figured_polygon_metric(
+            record, same_view, shape, bounds, w, h, str(ceiling.source_page))
+        if area is None or not all(published_metric_area_agrees(area,v)
                    for v in (quantity.value,atom.normalized_value,ceiling.area_m2)):
             continue
         found.append(eid)

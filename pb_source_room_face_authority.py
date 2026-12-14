@@ -630,6 +630,9 @@ class SourceRoomFaceRecord:
     # distinguish one long wall chain from the local edge shared by two cells.
     boundary_wall_edges: tuple[tuple[str, Edge], ...] = ()
     schema_version: str = SOURCE_ROOM_FACE_SCHEMA_VERSION
+    # Exact source-path proof for removable symbol-only islands. No physical
+    # structural deduction was made, and the normal metric gates still apply.
+    restored_fixture_native_path_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -657,6 +660,14 @@ class SourceRoomFaceAbstention:
     # because this metadata exists.
     boundary_wall_edges: tuple[tuple[str, Edge], ...] = ()
     schema_version: str = SOURCE_ROOM_FACE_SCHEMA_VERSION
+    # Review-only native exclusions. The gross legacy area stays unchanged.
+    # These fields do not establish that an island is structural, or confer
+    # physical room, metric, or commercial authority.
+    source_ring_record_id: Optional[str] = None
+    candidate_interior_hole_count: int = 0
+    interior_hole_rings_pdf_pts: tuple[tuple[Point, ...], ...] = ()
+    candidate_net_area_page_pts2: Optional[float] = None
+    candidate_wall_path_indices_per_hole: tuple[tuple[int, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1784,7 +1795,25 @@ def scope_override_digest(scope: "SourceRoomFaceScopeResult") -> str:
                  [[owner, [list(e[0]), list(e[1])]] for owner, e in r.boundary_wall_edges]]
                 for r in scope.records
             ],
+            **({"restored_fixture_source_paths": [
+                (r.record_id, r.restored_fixture_native_path_ids)
+                for r in scope.records if r.restored_fixture_native_path_ids
+            ]} if any(r.restored_fixture_native_path_ids for r in scope.records) else {}),
             "abstained": sorted(a.face_id for a in scope.abstained_faces),
+            # Preserve the legacy digest for simple rooms. For a withheld
+            # interior-exclusion candidate, bind the original ring receipt,
+            # complete geometry and review metric to the sealed scope.
+            **({"abstained_interior_exclusions": sorted(
+                [
+                    (a.face_id, a.source_ring_record_id or "",
+                     a.candidate_interior_hole_count, a.polygon_pdf_pts,
+                     a.interior_hole_rings_pdf_pts, a.candidate_net_area_page_pts2,
+                     a.candidate_wall_path_indices_per_hole)
+                    for a in scope.abstained_faces
+                    if a.source_ring_record_id is not None
+                ], key=lambda row: (row[0], row[1]))
+            } if any(a.source_ring_record_id is not None
+                     for a in scope.abstained_faces) else {}),
         },
         digest_chars=32,
     )

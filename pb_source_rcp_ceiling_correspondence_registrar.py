@@ -334,6 +334,21 @@ def assign_ceiling_to_footprint(evidence: RcpSetEvidence, *, target_page_no: int
         pieces.setdefault(key, []).append(piece)
     if not pieces:
         return FootprintCeilingAssignment(STATUS_ABSTAINED, "footprint_not_covered_by_rcp_ceiling", reg.rcp_page_no)
+    # One physical footprint with one ceiling specification is one ceiling.
+    # RCP ink may subdivide its presentation into separate patches (e.g.
+    # repeated labels or structural drafting bands). Do not require a new
+    # internal dividing line or a connected union of those patches. The
+    # coverage, void and conflicting-mark checks above still apply.
+    if len(pieces) == 1:
+        code, height = next(iter(pieces))
+        description = reg.codes.get(code, "")
+        if not description or _is_external(description) or not math.isfinite(height) or height <= 0:
+            return FootprintCeilingAssignment(STATUS_ABSTAINED, "invalid_ceiling_specification", reg.rcp_page_no)
+        part = CeilingPart(code, description, float(height), _from_rcp(reg, foot),
+                           1.0, None if footprint_area_m2 is None else float(footprint_area_m2))
+        return FootprintCeilingAssignment(STATUS_RESOLVED, FOOTPRINT_SINGLE,
+                                          reg.rcp_page_no, (part,),
+                                          None if footprint_area_m2 is None else float(footprint_area_m2))
     merged = {k: unary_union(v) for k, v in pieces.items()}
     total = sum(g.area for g in merged.values())
     if not math.isfinite(total) or total <= 0:
