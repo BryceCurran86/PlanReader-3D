@@ -611,8 +611,7 @@ export function gableFinishQuantities(gables:readonly GableDraft[],options:RoofO
  return totals;
 }
 
-/** Independent rectangular local design roof sections. Interior projected
- * overlap is rejected rather than guessing valleys or double-counting area. */
+/** Independent local roof sections. The visible envelope resolves overlap without double-counting. */
 export function validRoofSections(raw:unknown):boolean{
  if(raw===undefined)return true;
  if(!Array.isArray(raw)||raw.length>32)return false;

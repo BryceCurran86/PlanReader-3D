@@ -56,7 +56,7 @@ function triangulate(f:Face):V[]{
 export function roofMeshArea(v:readonly V[]):number{
  let n=0;for(let i=0;i+2<v.length;i+=3){const [a,b,c]=v.slice(i,i+3),u=b.map((x,j)=>x-a[j]),w=c.map((x,j)=>x-a[j]);n+=Math.hypot(u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0])/2;}return n;
 }
-export type RoofJoin={kind:"valley"|"ridge"|"seam"|"fascia"|"bargeboard";a:V;b:V;owner:string};
+export type RoofJoin={kind:"valley"|"ridge"|"seam"|"fascia"|"bargeboard"|"step";a:V;b:V;owner:string;lower?:[V,V];outward?:P;drains?:boolean};
 export type RoofUnion={meshes:{id:string;vertices:V[]}[];joins:RoofJoin[];areaM2:number};
 export function intersectRoofSections(sections:readonly RoofSection[]):RoofUnion|null{
  const source=sections.flatMap(faces),visible:Face[]=[];
@@ -72,17 +72,31 @@ export function intersectRoofSections(sections:readonly RoofSection[]):RoofUnion
  const edges=visible.flatMap(f=>f.poly.map((a,i)=>({f,a,b:f.poly[(i+1)%f.poly.length]}))).filter(e=>Math.hypot(e.a[0]-e.b[0],e.a[1]-e.b[1])>E);
  if(edges.length>8192)return null;
  const bins=new Map<string,{f:Face;a:V;b:V}[]>();
+ const planBins=new Map<string,{f:Face;a:V;b:V}[]>();
  const key=(v:V)=>v.map(n=>Math.round(n*1e6)).join(",");
  for(const e of edges){
   const dx=e.b[0]-e.a[0],dz=e.b[1]-e.a[1],l=dx*dx+dz*dz,ts=[0,1];
   for(const other of edges)for(const p of [other.a,other.b]){const t=((p[0]-e.a[0])*dx+(p[1]-e.a[1])*dz)/l;if(t>E&&t<1-E&&Math.abs(cross(e.a,e.b,p))<E*Math.sqrt(l))ts.push(t);}
   ts.sort((a,b)=>a-b);
-  for(let i=1;i<ts.length;i++){if(ts[i]-ts[i-1]<E)continue;const at=(t:number):V=>v3(e.f.plane,[e.a[0]+t*dx,e.a[1]+t*dz]);const a=at(ts[i-1]),b=at(ts[i]),k=[key(a),key(b)].sort().join("|");const list=bins.get(k)??[];list.push({f:e.f,a,b});bins.set(k,list);}
+  for(let i=1;i<ts.length;i++){if(ts[i]-ts[i-1]<E)continue;const at=(t:number):V=>v3(e.f.plane,[e.a[0]+t*dx,e.a[1]+t*dz]);const a=at(ts[i-1]),b=at(ts[i]),k=[key(a),key(b)].sort().join("|");const list=bins.get(k)??[];list.push({f:e.f,a,b});bins.set(k,list);const pk=[a,b].map(v=>[v[0],v[2]].map(n=>Math.round(n*1e6)).join(",")).sort().join("|");const pl=planBins.get(pk)??[];pl.push({f:e.f,a,b});planBins.set(pk,pl);}
  }
  const joins:RoofJoin[]=[];
+ const stepped=new Set<string>();
+ const edgeKey=(a:V,b:V)=>[key(a),key(b)].sort().join("|");
+ for(const es of planBins.values()){
+  if(es.length!==2)continue;
+  const [p,q]=es;if(p.f.id===q.f.id)continue;
+  const samePlan=(a:V,b:V)=>Math.hypot(a[0]-b[0],a[2]-b[2])<E;
+  const qv=samePlan(p.a,q.a)?[q.a,q.b] as [V,V]:[q.b,q.a] as [V,V];
+  const da=p.a[1]-qv[0][1],db=p.b[1]-qv[1][1];
+  if(Math.max(Math.abs(da),Math.abs(db))<E||da*db< -E*E)continue;
+  const high=da+db>0;
+  joins.push({kind:"step",a:high?p.a:qv[0],b:high?p.b:qv[1],lower:high?qv:[p.a,p.b],owner:high?p.f.id:q.f.id});
+  stepped.add(edgeKey(p.a,p.b));stepped.add(edgeKey(q.a,q.b));
+ }
  for(const es of bins.values()){
   const e=es[0],owner=e.f.id;
-  if(es.length===1){joins.push({kind:Math.abs(e.a[1]-e.b[1])<E?"fascia":"bargeboard",a:e.a,b:e.b,owner});continue;}
+  if(es.length===1){if(stepped.has(edgeKey(e.a,e.b)))continue;const dx=e.b[0]-e.a[0],dz=e.b[2]-e.a[2],l=Math.hypot(dx,dz),outward:P=[dz/l,-dx/l];const level=Math.abs(e.a[1]-e.b[1])<E;joins.push({kind:level?"fascia":"bargeboard",a:e.a,b:e.b,owner,outward,drains:level&&(e.f.plane.a*outward[0]+e.f.plane.b*outward[1]<=E)});continue;}
   const q=es.find(v=>Math.abs(v.f.plane.a-e.f.plane.a)>E||Math.abs(v.f.plane.b-e.f.plane.b)>E);
   if(!q)continue;
   // Convex polygons are CCW. The left normal points into each roof face.
@@ -98,8 +112,37 @@ export function roofJoinTrim(join:RoofJoin,fasciaDepth:number):V[]{
  const {a,b,kind}=join;
  if(kind==="fascia"||kind==="bargeboard"){const c:V=[b[0],b[1]-fasciaDepth,b[2]],d:V=[a[0],a[1]-fasciaDepth,a[2]];return [a,b,c,a,c,d];}
  if(kind==="seam")return [];
+ if(kind==="step"&&join.lower){const [c,d]=join.lower;return [a,b,d,a,d,c];}
  const dx=b[0]-a[0],dz=b[2]-a[2],l=Math.hypot(dx,dz);if(l<E)return [];
  const w=.12,off=(p:V,s:number):V=>[p[0]-s*dz/l*w,p[1]+.02,p[2]+s*dx/l*w];
  const A=off(a,-1),B=off(b,-1),C=off(b,1),D=off(a,1);
  return [A,B,C,A,C,D];
+}
+
+/** Open trough profiles with shared mitered corner cross sections.
+ * Only actual draining perimeter edges participate; no hydraulic design. */
+export function roofGutterMeshes(joins:readonly RoofJoin[],width:number,depth:number):V[]{
+ if(!Number.isFinite(width)||!Number.isFinite(depth)||width<=0||depth<=0)return [];
+ const runs=joins.filter(j=>j.drains&&j.outward&&j.kind==="fascia"),out:V[]=[];
+ const same=(a:V,b:V)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<1e-6;
+ const profile=[[.015,0],[width,0],[width,-depth],[.015,-depth]];
+ const ring=(run:RoofJoin,p:V,other?:RoofJoin):V[]=>{
+  const [nx,nz]=run.outward!;
+  return profile.map(([w,h])=>{
+   let x=w*nx,z=w*nz;
+   if(other){const [mx,mz]=other.outward!,dot=nx*mx+nz*mz,den=1-dot*dot;
+    if(den>1e-8){const a=w*(1-dot)/den;x=a*(nx+mx);z=a*(nz+mz);if(Math.hypot(x,z)>4*w){x=w*nx;z=w*nz;}}
+   }
+   return [p[0]+x,p[1]+h,p[2]+z] as V;
+  });
+ };
+ const quad=(a:V,b:V,c:V,d:V)=>out.push(a,b,c,a,c,d);
+ for(const run of runs){
+  const before=runs.filter(r=>r!==run&&same(r.b,run.a)),after=runs.filter(r=>r!==run&&same(r.a,run.b));
+  const a=ring(run,run.a,before.length===1?before[0]:undefined),b=ring(run,run.b,after.length===1?after[0]:undefined);
+  for(const [i,j] of [[0,3],[3,2],[2,1]])quad(a[i],b[i],b[j],a[j]);
+  if(before.length!==1)quad(a[0],a[1],a[2],a[3]);
+  if(after.length!==1)quad(b[3],b[2],b[1],b[0]);
+ }
+ return out;
 }

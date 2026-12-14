@@ -55,7 +55,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, VISIBLE_CONSTRUCTION_STAGES as CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofJoinTrim} from "./roofSectionUnion";
+import {roofJoinTrim,roofGutterMeshes} from "./roofSectionUnion";
 import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
@@ -1628,9 +1628,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         for(const join of next?.roofUnion?.joins??[]){
           const vertices=roofJoinTrim(join,roofOptions.fasciaM);if(!vertices.length)continue;
           const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
-          const kind=join.kind==="valley"||join.kind==="ridge"?"flashing":join.kind==="bargeboard"?"bargeboard":"fascia";
+          const kind=join.kind==="valley"||join.kind==="ridge"||join.kind==="step"?"flashing":join.kind==="bargeboard"?"bargeboard":"fascia";
           const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials[kind]?.color??0x666b70,side:THREE.DoubleSide,roughness:.65}));m.userData.surfaceKind="roof";shellGroup.add(m);
         }
+        const junctionGutters=roofGutterMeshes(next?.roofUnion?.joins??[],roofOptions.gutterWidthM,roofOptions.gutterDepthM);
+        if(junctionGutters.length){const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(junctionGutters.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gutter?.color??0x555b60,side:THREE.DoubleSide,roughness:.65}));m.userData.surfaceKind="roof";shellGroup.add(m);}
         for(const component of next?.gableDrafts??[]){
           const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
           const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));
@@ -1730,6 +1732,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
           stackedRoofTop=Math.max(stackedRoofTop,...section.vertices.map(v=>v[1]+y));
         }
+        const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
+        const junctionParts=[...(local?.roofUnion?.joins??[]).map(j=>({vertices:roofJoinTrim(j,options.fasciaM),color:options.materials.flashing?.color??0x666b70})),{vertices:roofGutterMeshes(local?.roofUnion?.joins??[],options.gutterWidthM,options.gutterDepthM),color:options.materials.gutter?.color??0x555b60}];
+        for(const part of junctionParts){if(!part.vertices.length)continue;const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));g.computeVertexNormals();const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:part.color,side:THREE.DoubleSide,roughness:.65}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);}
             for(const component of local?.gableDrafts??[]){
               const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
               const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(settings.roofOptions??DEFAULT_ROOF_OPTIONS,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);
