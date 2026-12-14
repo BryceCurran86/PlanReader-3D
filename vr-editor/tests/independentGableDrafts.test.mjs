@@ -14,3 +14,14 @@ test("gable installation is explicit and independent of roofing options",()=>{
  assert.equal(b.overhangM,a.overhangM);
  assert.equal(validRoofOptions({...a,gables:[{...g,vertices:[[0,0,0],[0,0,0],[0,0,0]]}]}),false);
 });
+
+import {gableFinishQuantities,setRoofComponentMaterial} from "../src/roofPresentation.ts";
+import {draftAssembly,STUDY_PROFILE} from "../src/vrDraftAssembly.ts";
+test("gable cladding is measured and priced separately from roof covering",()=>{
+ const o=setRoofComponentMaterial(addGableDraft(DEFAULT_ROOF_OPTIONS,g),g.id,"timber",0x112233);
+ const q=gableFinishQuantities(o.gables,o);
+ assert.deepEqual(q,{timber:4});
+ const rows=draftAssembly({walls:[],ceilings:[]},STUDY_PROFILE,{floorM2:0,roofM2:20,slabM3:0,ceilingM2:0,gableFinishes:q});
+ assert.equal(rows.find(r=>r.id==="roof").quantity,20);
+ assert.equal(rows.find(r=>r.id==="gable-wall-timber").quantity,4);
+});

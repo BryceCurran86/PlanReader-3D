@@ -599,3 +599,11 @@ export function transformGableDraft(o:RoofOptions,id:string,dx:number,dy:number,
  })};
  return validRoofOptions(next)?next:o;
 }
+
+/** Group actual independent gable wall face areas by selected finish.
+ * Unspecified stays unpriced unless a user explicitly supplies a rate. */
+export function gableFinishQuantities(gables:readonly GableDraft[],options:RoofOptions):Partial<Record<RoofMaterial|"unspecified",number>>{
+ const totals:Partial<Record<RoofMaterial|"unspecified",number>>={};
+ for(const g of gables){const material=roofComponentMaterial(options,g.id)?.material??"unspecified";totals[material]=(totals[material]??0)+gableArea(g);}
+ return totals;
+}

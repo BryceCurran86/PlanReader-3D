@@ -66,7 +66,7 @@ import type {DraftPickKind} from "./buildScene";
 import type {ShellSettings} from "./connectedDraftShell";
 import {canChangeShell,recordShellEdit,shellHistoryDestination,stepShellHistory} from "./shellHistory";
 import type {ShellHistory} from "./shellHistory";
-import {DEFAULT_ROOF_OPTIONS,validRoofOptions,addGableDraft,removeGableDraft,transformGableDraft,gableArea} from "./roofPresentation";
+import {DEFAULT_ROOF_OPTIONS,validRoofOptions,addGableDraft,removeGableDraft,transformGableDraft,gableArea,roofComponentMaterial,setRoofComponentMaterial} from "./roofPresentation";
 import { PcVr2SetupPanel } from "./PcVr2SetupPanel";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
 import { freshReviewNotes } from "./reviewNotes";
@@ -1235,6 +1235,8 @@ export function App() {
                   {([["dx","Move X (m)",0],["dy","Move Y (m)",0],["dz","Move Z (m)",0],["ws","Width multiplier",1],["hs","Height multiplier",1]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" step=".01" required defaultValue={v}/></label>)}
                   <button type="submit">Apply gable edit</button>
                 </form>
+                <label>Cladding finish <select value={roofComponentMaterial(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)?.material??""} onChange={e=>{const o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const material=e.currentTarget.value as import("./roofPresentation").RoofMaterial;if(material)editShellSettings({...shellSettings,roofOptions:setRoofComponentMaterial(o,g.id,material,roofComponentMaterial(o,g.id)?.color??0xbcb8ac)});}}><option value="" disabled>Unspecified</option>{["steel","tile","painted","timber","aluminium"].map(m=><option key={m}>{m}</option>)}</select></label>
+                <label>Colour <input type="color" value={"#"+(roofComponentMaterial(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)?.color??0xbcb8ac).toString(16).padStart(6,"0")} onChange={e=>{const o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:setRoofComponentMaterial(o,g.id,roofComponentMaterial(o,g.id)?.material??"painted",parseInt(e.currentTarget.value.slice(1),16))});}}/></label>
                 <button type="button" onClick={()=>editShellSettings({...shellSettings,roofOptions:removeGableDraft(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)})}>Remove gable</button>
               </fieldset>)}
             </fieldset>
