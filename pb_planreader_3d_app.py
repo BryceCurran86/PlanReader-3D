@@ -6811,6 +6811,17 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 "The legacy envelope detector is disabled."
             )
         native_codes=native_report.get("reason_codes") or ["new_trace_no_result"]
+        if doc_path and native_trace.get("digest") and native_report.get("canonical_source_trace_model"):
+            try:
+                from pb_canonical_measurement_panel import render_canonical_measurement_panel
+                render_canonical_measurement_panel(
+                    st, doc_path=doc_path, summary=native_report,
+                    digest=native_trace["digest"], page_index=int(page["page_no"])-1,
+                    key=f"canonical_room_highlight_{page['id']}",
+                    px_per_m=pxpm or 0.0, image_width=to_float(page.get("width_px")) or 0.0,
+                )
+            except (ValueError, TypeError, KeyError, RuntimeError, OSError) as panel_error:
+                st.warning("Canonical measurement panel unavailable: "+type(panel_error).__name__)
         if native_trace.get("png"):
             st.image(native_trace["png"],use_container_width=True,
                 caption="New source-native candidate wall strips (cyan/blue), temporary doorway closures (orange), candidate room rings (green). All require source review.")
