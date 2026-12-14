@@ -249,6 +249,7 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
     walled = _locations(existing_rows, "wall_net_area")
     every_room = dict(measured)
     ceiling_covered = _locations(existing_rows, "ceiling_lining")
+    finish_covered = _locations(existing_rows, "floor_finish_area")
     measured = {key: readings for key, readings in measured.items()
                 if key[0] not in covered or key[0] not in ceiling_covered}
     if not measured and all(key[0] in walled for key in every_room):
@@ -342,7 +343,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
         ceiling = assign_ceiling_to_footprint(ceilings, target_page_no=general_page_no,
                                               room_polygon_pdf_pts=((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
                                               footprint_area_m2=area)
-        if ceiling.status == STATUS_RESOLVED and len(ceiling.parts) == 1:
+        if name in ceiling_covered or not _existing_family_scope_clear(
+                existing_rows, "ceiling_lining", digest, general_page_no, ring_box):
+            missing.append({"item": f"{name}: ceiling", "reason": "existing_ceiling_owner_preserved"})
+        elif ceiling.status == STATUS_RESOLVED and len(ceiling.parts) == 1:
             part = ceiling.parts[0]
             issue("ceiling_lining", entity, area, element=f"Ceiling lining area ({part.material_code})",
                   section="Ceilings",
@@ -353,6 +357,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
                   rcp_page_no=str(ceiling.rcp_page_no), **common)
         else:
             missing.append({"item": f"{name}: ceiling", "reason": ceiling.reason})
+        if name in finish_covered or not _existing_family_scope_clear(
+                existing_rows, "floor_finish_area", digest, general_page_no, ring_box):
+            missing.append({"item": f"{name}: floor finish", "reason": "existing_finish_owner_preserved"})
+            continue
         dx, dy = record.sheet_translation_pt
         inside = {(code, definition.record_id): (definition, occurrence)
                   for code, (cx, cy), definition, occurrence in finish_codes.get(sheet, ())
