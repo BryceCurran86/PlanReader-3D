@@ -177,3 +177,77 @@ def test_painted_retry_requires_bounded_independent_host_mode():
     with pytest.raises(ValueError,match="painted body recovery"):
         build_layered_wall_doorway_room_rings([],source_sha256="a"*64,
             page_index=0,stroke_pair_wall_faces=True,source_painted_body_recovery=True)
+
+
+def test_historical_barrier_handoff_retains_exact_composite_and_island_paths():
+    from pb_layered_wall_doorway_room_ring_shadow import _Strip
+    from pb_user_assisted_review_topology import BarrierRecorder, _piece_key
+    from pb_new_source_trace_preview import _canonical_source_trace_model
+    from pb_new_exterior_wall_preflight import SourceNativeOuterWallAttempt
+    from pb_canonical_source_trace_runtime import validate_canonical_source_trace_model
+
+    # Two actual boundary styles: a paired face at the shell, and opaque
+    # painted island. Preserve the original coordinates and all path IDs.
+    shell = _Strip(2, 0, 0, 5, 30, box(0, 0, 5, 30), path_indices=(2, 3))
+    island = _Strip(7, 10, 10, 15, 15, box(10, 10, 15, 15), path_indices=(7, 8))
+    unrelated = _Strip(99, 60, 60, 65, 65, box(60, 60, 65, 65))
+    old_poly = box(35, 35, 40, 40)
+    old = BarrierRecorder(strips={_piece_key(1, old_poly): old_poly})
+    ring = SimpleNamespace(
+        status=SimpleNamespace(value="candidate"),
+        polygon_pdf_pts=((5, 5), (30, 5), (30, 30), (5, 30)),
+        interior_hole_rings_pdf_pts=(((10, 10), (15, 10), (15, 15), (10, 15)),),
+        bounding_wall_path_indices=(2, 3, 7, 8),
+        edge_owner_ids=(("layered_wall_strip:2",),) * 3 + (("layered_wall_fill:9",),),
+    )
+    result = SimpleNamespace(rings=(ring,))
+    black_fill = box(30, 5, 35, 30)
+    merged = review.retain_recovered_room_barriers(
+        old, result, (shell, island, unrelated), ((9, black_fill), (100, unrelated.polygon)))
+    assert merged is not None
+    assert merged.strips[_piece_key(1, old_poly)].equals(old_poly)
+    assert merged.strips[_piece_key(2, shell.polygon)].equals(shell.polygon)
+    assert merged.recovered_strip_paths[_piece_key(2, shell.polygon)] == (2, 3)
+    assert merged.recovered_strip_paths[_piece_key(7, island.polygon)] == (7, 8)
+    assert merged.fills == {_piece_key(9, black_fill): black_fill}
+    assert all(k[0] != 99 for k in merged.strips)
+    assert len(old.strips) == 1 and not old.recovered_strip_paths and not old.fills
+
+    # Exercise the production canonical serialization, including the
+    # existing ID validator, instead of a second model/quantity issuer.
+    source_sha = "a" * 64
+    frame = dict(rotation=0, native_width=100., native_height=100.,
+                 display_width=100., display_height=100.,
+                 coordinate_space="native_page_user_space", schema_version="1.0.0")
+    model = _canonical_source_trace_model(
+        source_sha256=source_sha, page_index=0, native_frame=frame,
+        outer_wall=SourceNativeOuterWallAttempt("ABSTAINED", "unresolved"),
+        result=SimpleNamespace(rings=(), closures=()), recorder=merged)
+    validated = validate_canonical_source_trace_model(
+        model, source_sha256=source_sha, page_index=0)
+    assert {tuple(w["native_path_indices"]) for w in validated["walls"]} == {
+        (1,), (2, 3), (7, 8), (9,)}
+    assert all(not w["physical_wall_authenticated"] and not w["commercial_publishable"]
+               for w in validated["walls"])
+
+
+def test_historical_barrier_handoff_abstains_on_missing_owner_or_collision():
+    from pb_layered_wall_doorway_room_ring_shadow import _Strip
+    from pb_user_assisted_review_topology import BarrierRecorder, _piece_key
+    from shapely.geometry import Polygon
+    strip = _Strip(2, 0, 0, 5, 30, box(0, 0, 5, 30), path_indices=(2, 3))
+    ring = SimpleNamespace(
+        status=SimpleNamespace(value="candidate"),
+        polygon_pdf_pts=((5, 5), (30, 5), (30, 30), (5, 30)),
+        interior_hole_rings_pdf_pts=(), bounding_wall_path_indices=(2, 3, 10),
+        edge_owner_ids=(("layered_wall_strip:2",),) * 4,
+    )
+    result = SimpleNamespace(rings=(ring,))
+    assert review.retain_recovered_room_barriers(BarrierRecorder(), result, (strip,), ()) is None
+    ring.bounding_wall_path_indices = (2, 3)
+    # Same primary path and bounding box; a different native shape is not a
+    # licence to overwrite a previous hypothesis.
+    triangle = Polygon([(0, 0), (5, 30), (0, 30)])
+    old = BarrierRecorder(strips={_piece_key(2, triangle): triangle})
+    assert review.retain_recovered_room_barriers(old, result, (strip,), ()) is None
+    assert old.strips[_piece_key(2, triangle)].equals(triangle)

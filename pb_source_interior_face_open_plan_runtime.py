@@ -139,8 +139,14 @@ def discover_room_labels_from_words(
 
 
 def _open_section_labels_present(source_words: Sequence[Any]) -> tuple[str, ...]:
-    """Discover complete native text lines, never a fixed named room pair."""
+    """Discover complete literal native room labels, never opening IDs.
+
+    Use the existing room-label semantic candidate rule; generic short text
+    (opening codes, equipment labels, dimensions) cannot create a physical
+    group member. The underlying words stay available for source review.
+    """
     from collections import defaultdict, Counter
+    from pb_source_room_label_authority import _normalized_room_line
     groups = defaultdict(list)
     for row in source_words:
         if isinstance(row, (tuple, list)) and len(row) >= 8:
@@ -148,10 +154,9 @@ def _open_section_labels_present(source_words: Sequence[Any]) -> tuple[str, ...]
     names = []
     for group in groups.values():
         group.sort(key=lambda row: row[7])
-        tokens = tuple(str(row[4]).strip().upper() for row in group)
-        if (1 <= len(tokens) <= 4 and _TOKEN_RE.fullmatch(tokens[0])
-                and all(_SUFFIX_RE.fullmatch(t) and t not in _NOISE_TOKENS for t in tokens)):
-            names.append(" ".join(tokens))
+        label = " ".join(str(row[4]).strip().upper() for row in group)
+        if _normalized_room_line(label):
+            names.append(label)
     counts = Counter(names)
     return tuple(name for name in counts if counts[name] == 1)
 

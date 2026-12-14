@@ -394,3 +394,65 @@ def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words)
             ambiguous_swing_count=getattr(dark, "ambiguous_swing_count", 0),
         )
     return recovered, "labelled_dark_painted_rooms_recovered_for_review"
+
+
+def retain_recovered_room_barriers(before, recovered, strips, fills):
+    """Reconcile the exact original barriers for accepted historical rooms.
+
+    Do not promote the entire dense historical ink inventory. A strip must
+    both contact a selected ring and carry native path ownership declared by
+    that ring's producer. Preserve all prior pieces, and retain composite
+    source ordinals rather than reducing a paired wall to its first path.
+    Ambiguous same-key geometry or incomplete room lineage abstains.
+    """
+    from shapely.geometry import Polygon
+    from pb_layered_wall_doorway_room_ring_shadow import NOISE_PT
+    from pb_user_assisted_review_topology import BarrierRecorder, _piece_key
+
+    merged = BarrierRecorder(
+        strips=dict(before.strips), fills=dict(before.fills),
+        closures=dict(before.closures),
+        recovered_strip_paths=dict(before.recovered_strip_paths),
+    )
+    for ring in recovered.rings:
+        if ring.status.value != "candidate":
+            continue
+        face = Polygon(ring.polygon_pdf_pts, ring.interior_hole_rings_pdf_pts)
+        if not face.is_valid or face.is_empty:
+            return None
+        # Match-only representation noise, identical to the original
+        # ring builder's boundary inventory. The actual piece is unchanged.
+        local = face.buffer(NOISE_PT * 2)
+        required = set(ring.bounding_wall_path_indices)
+        required_fills = {
+            int(owner.rsplit(":", 1)[1])
+            for owners in ring.edge_owner_ids for owner in owners
+            if owner.startswith("layered_wall_fill:")
+        }
+        found = set()
+        found_fills = set()
+        for strip in strips:
+            ids = set(strip.native_path_indices())
+            if not ids.intersection(required) or not strip.polygon.intersects(local):
+                continue
+            key = _piece_key(strip.path_index, strip.polygon)
+            previous = merged.strips.get(key)
+            if previous is not None and not previous.equals(strip.polygon):
+                return None
+            merged.strips[key] = strip.polygon
+            merged.recovered_strip_paths[key] = tuple(sorted(
+                ids | set(merged.recovered_strip_paths.get(key, ()))
+            ))
+            found.update(ids)
+        for index, polygon in fills:
+            if index not in required_fills or not polygon.intersects(local):
+                continue
+            key = _piece_key(index, polygon)
+            previous = merged.fills.get(key)
+            if previous is not None and not previous.equals(polygon):
+                return None
+            merged.fills[key] = polygon
+            found_fills.add(index)
+        if not required.issubset(found) or not required_fills.issubset(found_fills):
+            return None
+    return merged

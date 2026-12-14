@@ -239,3 +239,30 @@ def test_invalid_composite_host_path_abstains():
     bars[0].native_path_indices = lambda: (1, -1)
     assert not detect_exterior_shopfront_glazing_bridges(
         rows, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_shared_frontage_run_does_not_claim_the_first_window_or_absorb_door():
+    rows, bars = _horizontal_scene()
+    first = _word("W01", 180, 120)
+    second = _word("W02", 320, 120)
+    entrance = _word("D01", 250, 82)
+    for labels in ([first, second], [second, first],
+                   [first, entrance], [entrance, first]):
+        assert not detect_exterior_shopfront_glazing_bridges(rows, labels, wall_bars=bars)
+    # A duplicated extraction of the exact same native word is harmless.
+    assert len(detect_exterior_shopfront_glazing_bridges(rows, [first, first], wall_bars=bars)) == 1
+    # A different opening beyond the run cannot veto this unique assembly.
+    assert len(detect_exterior_shopfront_glazing_bridges(
+        rows, [first, _word("D01", 470, 120)], wall_bars=bars)) == 1
+
+
+def test_two_independently_hosted_panel_runs_keep_separate_window_tags():
+    # A true solid wall separates the two source-defined glazing runs.
+    rows = _panels("v", (102., 106.), 100., 400.) + _panels("v", (102., 106.), 450., 750.)
+    bars = [_bar(100, 0, 108, 100, 40), _bar(100, 400, 108, 450, 41),
+            _bar(100, 750, 108, 850, 42)]
+    tags = [_word("W01", 125, 250), _word("W02", 125, 600)]
+    for words in (tags, tags[::-1]):
+        bridges = detect_exterior_shopfront_glazing_bridges(rows, words, wall_bars=bars)
+        assert {b.label_text for b in bridges} == {"W01", "W02"}
+        assert all(not b.physical_wall_authenticated and not b.measurement_authorized for b in bridges)
