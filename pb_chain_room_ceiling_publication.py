@@ -66,7 +66,10 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         pitch = pitch_witnesses[0].degrees if pitch_witnesses else None
         found = []
         feature_compositions = {}
-        from pb_live_ceiling_feature_source_review import compose_documented_flat_chain_features
+        unresolved_features = set()
+        from pb_live_ceiling_feature_source_review import (
+            chain_room_has_native_feature_mention, compose_documented_flat_chain_features,
+        )
         for i in scope(room_page_indices):
             page = doc[i]
             words = page.get_text("words")
@@ -78,7 +81,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                     own = room_finish_words(words, room)
                     pattern = None if own else room_pattern_finish(page, words, room)
                     floor = (own, () if own or pattern else doorway_neighbour_finish_words(page, words, room), pattern)
-                    if room.tag in ("[FLAT CEILING]","[RAKED CEILING]"):
+                    if (room.tag in ("[FLAT CEILING]","[RAKED CEILING]")
+                            and chain_room_has_native_feature_mention(words, room)):
                         metric_id=stable_contract_id("chain_feature_host_metric",{
                             "source":digest,"page":i+1,"figures":room.figure_boxes,
                             "tag":room.tag_box},digest_chars=32)
@@ -87,6 +91,10 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                             page_no=i+1,metric_id=metric_id,pitch_degrees=pitch)
                         if composition is not None:
                             feature_compositions[(i+1,room.tag_box)]=composition
+                        else:
+                            # A real feature label with incomplete geometry/profile
+                            # is not equivalent to a plain uninterrupted ceiling.
+                            unresolved_features.add((i+1,room.tag_box))
                 found.append((i + 1, room, floor))
     # Reuse the exact chain room resolution already performed above. The
     # candidate census identifies recoverable objects; publication still
@@ -117,6 +125,10 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             continue
         if raked and pitch is None:
             missing.append({"item": f"{room.tag} on page {page_no}", "reason": "no single roof pitch over a raked ceiling note"})
+            continue
+        if (page_no,room.tag_box) in unresolved_features:
+            missing.append({"item": f"{room.tag} on page {page_no}",
+                            "reason": "native_ceiling_feature_present_but_composition_unresolved"})
             continue
         plan_m2 = room.area_m2
         measured = (plan_m2 / Decimal(str(cos(radians(pitch))))) if raked else plan_m2

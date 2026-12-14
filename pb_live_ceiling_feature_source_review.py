@@ -18,15 +18,12 @@ _LABEL = re.compile(r"^(ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\s+(\d+(?:\
 _FEATURE = re.compile(r"\b(?:ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\b")
 
 
-def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sha256, page_id, metric_id):
-    """Only original, explicit, dimension-corroborated interior feature outlines."""
-    if not host.is_valid or not all(math.isfinite(v) and v>0 for v in (sx,sy)):
-        return (), "invalid_independent_feature_metric"
+def _native_feature_labels(words, host):
+    """Shared source-scope census; a mention alone is never feature authority."""
     lines={}
     for w in words:
         if len(w)>=8:
             lines.setdefault(tuple(w[5:7]),[]).append(w)
-    candidates=[]
     for address,line in lines.items():
         line=sorted(line,key=lambda w:w[7])
         text=" ".join(str(w[4]).upper() for w in line)
@@ -35,12 +32,32 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
         glyph=box(min(w[0] for w in line),min(w[1] for w in line),
                   max(w[2] for w in line),max(w[3] for w in line))
         if host.intersects(glyph):
-            if not host.contains(glyph):
-                return (), "native_feature_label_crosses_host"
-            match=_LABEL.fullmatch(text)
-            if match is None:
-                return (), "explicit_native_feature_dimensions_or_depth_missing"
-            candidates.append((address,line,glyph,match))
+            yield address,line,glyph,text
+
+
+def chain_room_has_native_feature_mention(words, room):
+    """Detect unresolved source features only within the actual room parts.
+
+    A bounding rectangle around a reentrant room includes another space;
+    using that rectangle would wrongly block an unrelated ceiling.
+    """
+    from shapely.ops import unary_union
+    host = unary_union([box(*part) for part in (room.parts or (room.rect_pdf_pts,))])
+    return any(_native_feature_labels(words, host))
+
+
+def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sha256, page_id, metric_id):
+    """Only original, explicit, dimension-corroborated interior feature outlines."""
+    if not host.is_valid or not all(math.isfinite(v) and v>0 for v in (sx,sy)):
+        return (), "invalid_independent_feature_metric"
+    candidates=[]
+    for address,line,glyph,text in _native_feature_labels(words, host):
+        if not host.contains(glyph):
+            return (), "native_feature_label_crosses_host"
+        match=_LABEL.fullmatch(text)
+        if match is None:
+            return (), "explicit_native_feature_dimensions_or_depth_missing"
+        candidates.append((address,line,glyph,match))
     if not candidates:
         return (), "no_explicit_native_feature"
     outlines=[]
