@@ -214,6 +214,7 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
               figured=(*record.width_dimension_ids, *record.depth_dimension_ids),
               width_mm=record.width_mm, depth_mm=record.depth_mm, perimeter_mm=face.perimeter_mm,
               ceiling_height_mm=face.height_mm, gross_area_m2=face.gross_area_m2, deduction_m2=face.deduction_m2,
+              perimeter_basis=face.perimeter_basis,
               door_marks=list(face.door_marks),
               doors=[{"mark": d.mark, "record_id": d.record_id, "width_mm": d.width_mm,
                       "height_mm": d.height_mm, "gap_mm": d.gap_mm} for d in owned],
@@ -283,7 +284,9 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
 
     wall_evidence = _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings)
     # width x depth is the room's area only when the room is that rectangle (outer boundary, holes aside)
-    not_rectangle = {face.general_ring_bbox for face in wall_evidence[3] if face.reason_code in NOT_RECTANGLE}
+    not_rectangle = {face.general_ring_bbox for face in wall_evidence[3]
+                     if face.reason_code in NOT_RECTANGLE
+                     or getattr(face, "perimeter_basis", "") == "orthogonal_native_ring"}
     for (name, ring_box), readings in sorted(measured.items()):
         if tuple(ring_box) in not_rectangle:
             missing.append({"item": name, "reason": "room_not_the_rectangle_of_its_chains"})
