@@ -77,6 +77,61 @@ from pb_source_window_footprint_continuity import (
 
 
 @dataclass(frozen=True)
+class OutsideWallBandReview:
+    """One actual source band, not a deduplicated or truncated path sample."""
+
+    band_index: int
+    primary_native_path_id: int
+    native_path_ids: tuple[int, ...]
+    bounds_pdf_pts: tuple[float, float, float, float]
+    existing_source_role: str
+    existing_source_role_reason: str
+    disposition: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "band_index": self.band_index,
+            "primary_native_path_id": self.primary_native_path_id,
+            "native_path_ids": list(self.native_path_ids),
+            "bounds_pdf_pts": list(self.bounds_pdf_pts),
+            "existing_source_role": self.existing_source_role,
+            "existing_source_role_reason": self.existing_source_role_reason,
+            "disposition": self.disposition,
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+        }
+
+
+def _outside_wall_band_census(
+    bands: Sequence[Any],
+    drawings: Sequence[Mapping[str, Any] | object],
+    source_words: Sequence[Any],
+    *,
+    disposition: str,
+) -> tuple[OutsideWallBandReview, ...]:
+    """Expose every residual band for review; never use this ledger to drop ink.
+
+    Separate bands can share an owner, and composite bands can have several
+    owners. Preserve each record and every local native path index.
+    """
+    from pb_source_outer_house_continuity_shadow import classify_outside_envelope_role
+
+    rows = []
+    for index, band in enumerate(bands):
+        role, reason = classify_outside_envelope_role(band, drawings, source_words)
+        rows.append(OutsideWallBandReview(
+            band_index=index,
+            primary_native_path_id=int(band.path_index),
+            native_path_ids=tuple(sorted({int(v) for v in band.native_path_indices()})),
+            bounds_pdf_pts=tuple(float(v) for v in band.polygon.bounds),
+            existing_source_role=role,
+            existing_source_role_reason=reason,
+            disposition=disposition,
+        ))
+    return tuple(rows)
+
+
+@dataclass(frozen=True)
 class SourceNativeOuterWallAttempt:
     status: str
     reason: str
@@ -119,6 +174,7 @@ class SourceNativeOuterWallAttempt:
     # Why ink outside a closed perimeter was, or was not, accepted as detached and unnamed.
     outside_ink_acceptance_reason: str = ""
     framed_shopfront_assemblies: tuple[FramedShopfrontAssembly, ...] = ()
+    diagnostic_outside_wall_band_census: tuple[OutsideWallBandReview, ...] = ()
 
 
 def _independent_outside_nonwall_audit_complete(
@@ -1164,6 +1220,9 @@ def attempt_source_native_outer_wall_first(
             diagnostic_rejected_loop_bbox_pdf_pts=bbox,
             diagnostic_wall_bands_outside_loop=len(structural_outside),
             diagnostic_outside_source_path_sample=outside_source_paths[:32],
+            diagnostic_outside_wall_band_census=_outside_wall_band_census(
+                structural_outside, wall_ink, source_words, disposition="unresolved_veto",
+            ),
             diagnostic_unsealed_ring_pdf_pts=review_ring,
             **counts,
         )
@@ -1210,6 +1269,9 @@ def attempt_source_native_outer_wall_first(
         diagnostic_wall_bands_outside_loop=len(detached_outside),
         diagnostic_outside_source_path_sample=tuple(dict.fromkeys(
             int(bar.path_index) for bar in detached_outside))[:32],
+        diagnostic_outside_wall_band_census=_outside_wall_band_census(
+            detached_outside, wall_ink, source_words, disposition="detached_by_existing_gate",
+        ),
         # Retain source-positive PARTY / original aperture / outside-walk
         # evidence on the successful path, just as on ABSTAIN paths.
         **counts,

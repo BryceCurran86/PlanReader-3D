@@ -1548,6 +1548,9 @@ def source_native_trace_preview(
             "external_source_path_ids_outside_rejected_loop_sample": list(
                 outer_wall.diagnostic_outside_source_path_sample
             ),
+            "external_outside_wall_band_census": [
+                band.to_dict() for band in outer_wall.diagnostic_outside_wall_band_census
+            ],
             "source_figured_window_review_status": source_figured_window_reason,
             "source_figured_window_unique_review_count": (
                 len(source_figured_window_review.unique_source_figured_window_bridges)
