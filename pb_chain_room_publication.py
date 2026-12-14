@@ -242,6 +242,7 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
               figured=(*record.width_dimension_ids, *record.depth_dimension_ids),
               width_mm=record.width_mm, depth_mm=record.depth_mm, perimeter_mm=face.perimeter_mm,
               ceiling_height_mm=face.height_mm, gross_area_m2=face.gross_area_m2, deduction_m2=face.deduction_m2,
+              perimeter_basis=face.perimeter_basis,
               door_marks=list(face.door_marks),
               doors=[{"mark": d.mark, "record_id": d.record_id, "width_mm": d.width_mm,
                       "height_mm": d.height_mm, "gap_mm": d.gap_mm} for d in owned],
@@ -281,6 +282,7 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
     walled = _locations(existing_rows, "wall_net_area")
     every_room = dict(measured)
     ceiling_covered = _locations(existing_rows, "ceiling_lining")
+    finish_covered = _locations(existing_rows, "floor_finish_area")
     measured = {key: readings for key, readings in measured.items()
                 if ((not registered_ceiling_only and key[0] not in covered)
                     or (key[0] in covered and key[0] not in ceiling_covered
@@ -317,7 +319,9 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
 
     wall_evidence = _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings)
     # width x depth is the room's area only when the room is that rectangle (outer boundary, holes aside)
-    not_rectangle = {face.general_ring_bbox for face in wall_evidence[3] if face.reason_code in NOT_RECTANGLE}
+    not_rectangle = {face.general_ring_bbox for face in wall_evidence[3]
+                     if face.reason_code in NOT_RECTANGLE
+                     or getattr(face, "perimeter_basis", "") == "orthogonal_native_ring"}
     for (name, ring_box), readings in sorted(measured.items()):
         if tuple(ring_box) in not_rectangle:
             missing.append({"item": name, "reason": "room_not_the_rectangle_of_its_chains"})
@@ -379,7 +383,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
         ceiling = assign_ceiling_to_footprint(ceilings, target_page_no=general_page_no,
                                               room_polygon_pdf_pts=((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
                                               footprint_area_m2=area)
-        if ceiling.status == STATUS_RESOLVED and len(ceiling.parts) == 1:
+        if name in ceiling_covered or not _existing_family_scope_clear(
+                existing_rows, "ceiling_lining", digest, general_page_no, ring_box):
+            missing.append({"item": f"{name}: ceiling", "reason": "existing_ceiling_owner_preserved"})
+        elif ceiling.status == STATUS_RESOLVED and len(ceiling.parts) == 1:
             part = ceiling.parts[0]
             issue("ceiling_lining", entity, area, element=f"Ceiling lining area ({part.material_code})",
                   section="Ceilings",
@@ -390,6 +397,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
                   rcp_page_no=str(ceiling.rcp_page_no), **common)
         else:
             missing.append({"item": f"{name}: ceiling", "reason": ceiling.reason})
+        if name in finish_covered or not _existing_family_scope_clear(
+                existing_rows, "floor_finish_area", digest, general_page_no, ring_box):
+            missing.append({"item": f"{name}: floor finish", "reason": "existing_finish_owner_preserved"})
+            continue
         dx, dy = record.sheet_translation_pt
         inside = {(code, definition.record_id): (definition, occurrence)
                   for code, (cx, cy), definition, occurrence in finish_codes.get(sheet, ())
