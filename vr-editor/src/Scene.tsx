@@ -928,6 +928,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const wall=target&&b.walls.find(w=>w.proposalId===target.id&&w.scopeKey===sceneScope&&w.levelId===level);
         const ceiling=target&&b.ceilings.find(w=>w.proposalId===target.id&&w.scopeKey===sceneScope&&w.levelId===level);
         if(choice.action==="restore-surface"&&!context.entry&&!context.component){itemControls.current.onAction({kind:"restore-surface",hit:context.hit});return;}
+        if(choice.action==="remove"&&!context.entry&&!context.component&&target){
+          if(!deleteArmed){deleteArmed=true;cachedMenu=null;reportTool("Choose Confirm delete. Undo restores the component.");return;}
+          if(target.kind==="ceiling"&&ceiling)build.current.onBuildAction({kind:"delete-local-ceiling",proposalId:ceiling.proposalId});
+          else if(target.kind==="opening"&&wall)build.current.onBuildAction({kind:"delete-local-opening",proposalId:wall.proposalId,openingId:target.openingId});
+          else if(target.kind==="wall"&&wall)build.current.onBuildAction({kind:"delete-local-wall",proposalId:wall.proposalId});
+          else{reportTool("No editable local component.");return;}
+          updateDraftSelection(null);objectSelection=null;closeTools();return;
+        }
         if(choice.action==="remove"&&context.entry){
           if(!deleteArmed){deleteArmed=true;reportTool("Choose Remove selection again to confirm. Undo restores it.");return;}
           itemControls.current.onAction({kind:"remove-context-item",id:context.entry.id});closeTools();return;
@@ -3404,7 +3412,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           else if(menuStickArmed&&Math.hypot(...stick)>.6){menuFocus=adjacentMenuButton(displayedMenuLayout,menuFocus,stick[0],stick[1]);menuStickFocus=true;menuStickArmed=false;}
         }
         const hover=toolsOpen&&active>=0&&displayedMenuLayout?menuTarget(displayedMenuLayout):null;
-        if(displayedMenuLayout&&!displayedMenuLayout.radial&&(hover?.index??-1)!==lastMenuHover){
+        if(displayedMenuLayout&&(hover?.index??-1)!==lastMenuHover){
           buildOverlay.drawMenu(displayedMenuLayout,hover?.index??-1);
           lastMenuHover=hover?.index??-1;
         }

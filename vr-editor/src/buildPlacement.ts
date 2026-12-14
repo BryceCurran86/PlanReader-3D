@@ -66,6 +66,8 @@ export type BuildAction =
   | { kind: "edit-local-outline"; expected: string; edit: OutlineEdit }
   | { kind: "group-local-walls"; proposalIds: string[]; operation: "translate" | "rotate" | "delete" | "duplicate" | "height"; delta?: PlanPoint; copyIds?: string[]; heightMm?: number }
   | {kind:"split-local-wall";proposalId:string;newId:string;offsetM:number}
+  | { kind: "delete-local-ceiling"; proposalId: string }
+  | { kind: "delete-local-opening"; proposalId: string; openingId: string }
   | { kind: "delete-local-wall"; proposalId: string }
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
@@ -742,6 +744,16 @@ export function updateBuild(
     if(changed.some(w=>!w||!validEditedWall(w)))return state;
     const byId=new Map((changed as PlacedWall[]).map(w=>[w.proposalId,w]));
     return checkpoint(state,{walls:state.walls.map(w=>byId.get(w.proposalId)??w),ceilings:state.ceilings});
+  }
+  if(action.kind==="delete-local-ceiling"){
+    const ceiling=state.ceilings.find(c=>c.proposalId===action.proposalId&&c.scopeKey===scopeKey&&c.levelId===levelId);
+    return ceiling?checkpoint(state,{walls:state.walls,ceilings:state.ceilings.filter(c=>c!==ceiling)}):state;
+  }
+  if(action.kind==="delete-local-opening"){
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    if(!wall||!wall.openings.some(o=>o.openingId===action.openingId))return state;
+    const changed={...wall,openings:wall.openings.filter(o=>o.openingId!==action.openingId)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?changed:w),ceilings:state.ceilings});
   }
   if (action.kind === "delete-local-wall") {
     const wall = state.walls.find(item => item.proposalId === action.proposalId &&

@@ -973,7 +973,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
     return { action: layout.buttons[index]?.action ?? null, index };
   }
   function drawMenu(layout: MenuLayout, hover: number) {
-    const key = JSON.stringify([layout, layout.radial?hover:-1]);
+    const key = JSON.stringify([layout, hover]);
     highlightMenu(layout,hover);
     const scale=menuAtlasScale(layout.width,layout.height);
     if(!context||!scale)return false;
@@ -1030,14 +1030,15 @@ export function createBuildOverlay(scene: THREE.Scene) {
     }
     for (const [index, button] of layout.buttons.entries()) {
       const highlight = !button.disabled&&button.active;
-      context.fillStyle=button.disabled?"#30343c":highlight?"#246a64":"#30434d";
+      const aimed=!button.disabled&&index===hover;
+      context.fillStyle=button.disabled?"#30343c":aimed?"#a3f2dd":highlight?"#246a64":"#30434d";
       context.fillRect(button.x,button.y,button.w,button.h);
       if(highlight){context.strokeStyle="#69efc0";context.lineWidth=5;context.strokeRect(button.x+3,button.y+3,button.w-6,button.h-6);}
       if(!button.disabled&&index===hover){context.strokeStyle="#ffffff";context.lineWidth=2;context.strokeRect(button.x+8,button.y+8,button.w-16,button.h-16);}
       if(button.swatch!==undefined){context.fillStyle="#"+button.swatch.toString(16).padStart(6,"0");context.fillRect(button.x+10,button.y+(button.h-30)/2,29,30);}
       const middle = button.y + button.h / 2;
       // Colour samples are physical swatches, separate from the text atlas.
-      context.fillStyle = button.disabled ? "#a7b0bd" : "#fff";
+      context.fillStyle = button.disabled ? "#a7b0bd" : aimed ? "#102c28" : "#fff";
       context.font = "bold 28px sans-serif";
       context.textAlign = "center";
       const inset = button.swatch === undefined ? 0 : 38;

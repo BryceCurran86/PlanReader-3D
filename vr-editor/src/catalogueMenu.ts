@@ -319,7 +319,7 @@ export function buildMenuLayout(
     if(target?.kind==="ceiling"&&localCeiling)editRows.push({label:"Move ceiling",action:{area:"context-edit",action:"move"}},{label:"Stretch ceiling",action:{area:"context-edit",action:"stretch"}});
     if(c.hit.hostId?.startsWith("draft-floor:"))editRows.push({label:"Concrete slab",action:{area:"context-edit",action:"slab"}});
     if(c.entry&&quest.canRestoreOriginalFixture)editRows.push({label:"Return fitting to original",action:items({kind:"restore-fixture",id:c.entry.id})});
-    if(c.entry)editRows.push({label:"Remove selection…",action:{area:"context-edit",action:"remove"}});
+    if(c.entry||(!c.component&&(localWall||localCeiling)))editRows.push({label:quest.deleteArmed?"Confirm delete · Undo available":"Delete selected component…",action:{area:"context-edit",action:"remove"}});
     function contextRows(y:number){if(quest?.multiSelect)return 0;editRows.forEach((e,i)=>add(e.label,24+(i%2)*460,y+Math.floor(i/2)*78,440,68,e.action));return editRows.length?Math.ceil(editRows.length/2)*78:0;}
     if(group){
       const choices=contextChoices(c,group),max=Math.max(0,Math.ceil(choices.length/6)-1),p=Math.min(page,max);
