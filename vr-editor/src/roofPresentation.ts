@@ -175,6 +175,7 @@ export function roofSkinAndGables(vertices:readonly V[]){
  * over concave plans or invent hips/valleys. Does not change shell quantities. */
 export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAULT_ROOF_OPTIONS):Part[]{
  if(!validRoofOptions(options))return [];
+ if(shell.multiRoof)return multiRoofTrim(shell,options);
  const roof=shell.surfaces.find(s=>s.kind==="roof");if(!roof)return [];
  const {skin}=roofSkinAndGables(roof.vertices);if(skin.length<6)return [];
  const planes=roofSkinPlanes(skin);if(!planes)return [];
@@ -411,6 +412,61 @@ function irregularRoofTrim(shell:DraftShell,options:RoofOptions,skin:V[]):Part[]
   if(vertices.length)result.set(id,{id,kind:"ridge",vertices});
  }
  return [...result.values()];
+}
+
+/** Trim from actual multi-plane edge ownership. Shared eave corner offsets are
+ * evaluated on all incident planes, while seam strips lie on their own faces. */
+function multiRoofTrim(shell:DraftShell,options:RoofOptions):Part[]{
+ const model=shell.multiRoof!,ring=localOutline(shell.bearingWalls??[]);if(!ring)return [];
+ const result=new Map<string,Part>();
+ const add=(kind:Kind,id:string,vertices:V[])=>{const p=result.get(id)??{kind,id,vertices:[]};p.vertices.push(...vertices);result.set(id,p);};
+ const quad=(kind:Kind,id:string,a:V,b:V,c:V,d:V)=>add(kind,id,[a,b,c,a,c,d]);
+ const down=(p:V,h:number):V=>[p[0],p[1]-h,p[2]];
+ const planes=new Map<string,RoofPlane>();
+ for(const f of model.faces){const p=roofSkinPlanes(f.vertices);if(p?.length===1)planes.set(f.id,p[0]);}
+ const points=ring.points,n=points.length;
+ const sign=Math.sign(points.reduce((s,p,i)=>{const q=points[(i+1)%n];return s+p[0]*q[1]-q[0]*p[1];},0));
+ const normals=points.map((p,i)=>{const q=points[(i+1)%n],dx=q[0]-p[0],dz=q[1]-p[1],l=Math.hypot(dx,dz);return [sign*dz/l,-sign*dx/l];});
+ const corners=normals.map((b,i)=>{const a=normals[(i+n-1)%n],d=1+a[0]*b[0]+a[1]*b[1];return d>.25?[(a[0]+b[0])/d,(a[1]+b[1])/d]:b;});
+ const gutters:GutterEdge[]=[];
+ for(let i=0;i<n;i++){
+  const p=points[i],q=points[(i+1)%n],dx=q[0]-p[0],dz=q[1]-p[1],l2=dx*dx+dz*dz,[nx,nz]=normals[i];
+  const side=Math.abs(nx)>Math.abs(nz)?(nx<0?"west":"east"):(nz<0?"north":"south");
+  const t=(v:V)=>((v[0]-p[0])*dx+(v[2]-p[1])*dz)/l2;
+  const on=(v:V)=>Math.abs((v[0]-p[0])*dz-(v[2]-p[1])*dx)<1e-5&&t(v)>=-EPS&&t(v)<=1+EPS;
+  const edges=model.edges.filter(e=>e.kind==="eave"&&on(e.a)&&on(e.b)).map(e=>({...e,a:t(e.a)<t(e.b)?e.a:e.b,b:t(e.a)<t(e.b)?e.b:e.a})).sort((a,b)=>t(a.a)-t(b.a));
+  for(const e of edges){
+   const plane=planes.get(e.faces[0]);if(!plane)continue;
+   const outer=(v:V):V=>{const normal=t(v)<EPS?corners[i]:t(v)>1-EPS?corners[(i+1)%n]:[nx,nz];const x=v[0]+normal[0]*options.overhangM,z=v[2]+normal[1]*options.overhangM;return [x,planeY(plane,x,z),z];};
+   const A=outer(e.a),B=outer(e.b);
+   const skinId="skin@"+e.faces[0].split("@")[1];
+   quad("skin",skinId,e.a,e.b,B,A);
+   quad("soffit","soffit@"+side,down(e.a,.14),down(A,.14),down(B,.14),down(e.b,.14));
+   const h=roofDimension(options,"fascia@"+side,"fasciaM");
+   quad("fascia","fascia@"+side,A,B,down(B,h),down(A,h));
+   gutters.push({side,a:A,b:B,nx,nz,drains:true});
+  }
+ }
+ for(const part of connectedGutterPreview(gutters,options))add(part.kind,part.id,part.vertices);
+ // Create a folded cap or valley flashing from the two real adjacent planes.
+ for(const [i,e] of model.edges.entries()){
+  if(e.kind==="eave"||e.kind==="junction")continue;
+  const dx=e.b[0]-e.a[0],dz=e.b[2]-e.a[2],l=Math.hypot(dx,dz);if(l<EPS)continue;
+  const side=Math.abs(dx)>=Math.abs(dz)?"north":"west",kind=e.kind==="valley"?"flashing":"ridge",id=kind+"@"+side;
+  const width=e.kind==="valley"?.15:roofDimension(options,id,"ridgeWidthM")/2;
+  const a=[e.a[0],e.a[1]+.012,e.a[2]] as V,b=[e.b[0],e.b[1]+.012,e.b[2]] as V;
+  for(const face of e.faces){const p=planes.get(face);if(!p)continue;
+   const sample=model.faces.find(f=>f.id===face)?.vertices??[];
+   // Find the side of this seam occupied by this plane at its midpoint.
+   const mx=(a[0]+b[0])/2,mz=(a[2]+b[2])/2;
+   const near=sample.filter(v=>Math.abs((v[0]-mx)*dx+(v[2]-mz)*dz)<l*l*.8).sort((u,v)=>Math.hypot(u[0]-mx,u[2]-mz)-Math.hypot(v[0]-mx,v[2]-mz));
+   const witness=near.find(v=>Math.abs(dx*(v[2]-mz)-dz*(v[0]-mx))>EPS*l);if(!witness)continue;
+   const s=Math.sign(dx*(witness[2]-mz)-dz*(witness[0]-mx)),nx=-dz/l*s,nz=dx/l*s;
+   const at=(v:V):V=>{const x=v[0]+nx*width,z=v[2]+nz*width;return [x,planeY(p,x,z)+.012,z];};
+   quad(kind,id,a,b,at(b),at(a));
+  }
+ }
+ return [...result.values(),...verandahParts(shell,options)];
 }
 
 export function roofComponentKey(id:string):string|null{
