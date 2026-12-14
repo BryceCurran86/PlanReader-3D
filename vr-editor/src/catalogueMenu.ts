@@ -264,9 +264,10 @@ export function buildMenuLayout(
       };
       if(part==="roof"||part==="gable"||part==="skin"){
         const pitch=part==="roof"?roofFacePitch(options,c.component!.id,settings.pitchDeg):settings.pitchDeg;
-        add("Pitch −2.5° ("+pitch+"°)",24,y,440,64,{area:"roof-edit",pitch:-2.5},{disabled:settings.roof!=="gable"||pitch<=5});
-        add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||pitch>=60});y+=74;
+        add("Pitch −2.5° ("+pitch+"°)",24,y,440,64,{area:"roof-edit",pitch:-2.5},{disabled:(settings.roof!=="gable"&&settings.roof!=="hip")||pitch<=5});
+        add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:(settings.roof!=="gable"&&settings.roof!=="hip")||pitch>=60});y+=74;
         add("Flat roof",24,y,440,64,{area:"roof-edit",roof:"flat"},{active:settings.roof==="flat"});add("Pitched gable",484,y,440,64,{area:"roof-edit",roof:"gable"},{active:settings.roof==="gable"});y+=74;
+        add("Hip / intersecting wings",24,y,900,64,{area:"roof-edit",roof:"hip"},{active:settings.roof==="hip"});y+=74;
       }
       if(part==="roof"){add("Install fixed skylight",24,y,440,64,{area:"skylight",action:"install-fixed"});add("Install opening skylight",484,y,440,64,{area:"skylight",action:"install-operable"});y+=74;}
       if(part==="roof"||part==="skin"||part==="soffit")dimension("Overhang","overhangM",.05,1.2);

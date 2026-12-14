@@ -5,7 +5,7 @@ import {validRoofOptions} from "./roofPresentation.ts";
 export type ShellHistory={settings:ShellSettings;past?:ShellSettings[];future?:ShellSettings[]};
 export function shellSlabEnabled(s:ShellSettings){return s.slabEnabled??s.roof!=="off";}
 export function validShellSettings(s:ShellSettings){
- return ["off","flat","gable"].includes(s.roof)&&Number.isFinite(s.pitchDeg)&&s.pitchDeg>=5&&s.pitchDeg<=60&&Number.isFinite(s.slabMm)&&s.slabMm>=50&&s.slabMm<=600&&(s.ridgeDeg===undefined||Number.isFinite(s.ridgeDeg)&&s.ridgeDeg>=0&&s.ridgeDeg<=360)&&(s.slabEnabled===undefined||typeof s.slabEnabled==="boolean")&&(!s.roofOptions||!!s.roofOptions.materials&&validRoofOptions(s.roofOptions));
+ return ["off","flat","gable","hip"].includes(s.roof)&&Number.isFinite(s.pitchDeg)&&s.pitchDeg>=5&&s.pitchDeg<=60&&Number.isFinite(s.slabMm)&&s.slabMm>=50&&s.slabMm<=600&&(s.ridgeDeg===undefined||Number.isFinite(s.ridgeDeg)&&s.ridgeDeg>=0&&s.ridgeDeg<=360)&&(s.slabEnabled===undefined||typeof s.slabEnabled==="boolean")&&(!s.roofOptions||!!s.roofOptions.materials&&validRoofOptions(s.roofOptions));
 }
 /** Preserve current local floor hosts when disabling a slab, including through history. */
 export function canChangeShell(previous:ShellSettings,next:ShellSettings,hasHostedFloorItems:boolean){

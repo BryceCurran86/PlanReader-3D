@@ -1622,7 +1622,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         });
         const coveringFinish=(p:typeof roofParts[number])=>roofComponentMaterial(roofOptions,p.id)??roofCoveringFinish(roofOptions,p.id.split("~")[0],p.vertices);
         const roofSurface=next?.surfaces.find(s=>s.kind==="roof");
-        const roofFaces=roofSurface?roofFaceComponents(roofSkinAndGables(next?.skylights?.roofVertices??roofSurface.vertices).skin):[];
+        const roofFaces=next?.multiRoof?.faces??(roofSurface?roofFaceComponents(roofSkinAndGables(next?.skylights?.roofVertices??roofSurface.vertices).skin):[]);
         const metal=(finish:ReturnType<typeof roofComponentMaterial>)=>!finish||finish.material==="steel"||finish.material==="aluminium";
         const connected=[...roofFaces.filter(f=>metal(roofComponentMaterial(roofOptions,f.id))),...roofParts.filter(p=>(p.kind==="skin"||p.kind==="verandah-roof")&&metal(coveringFinish(p)))];
         const relief=connectedRoofRelief(connected.map(p=>p.vertices));
@@ -1720,7 +1720,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(s.kind==="ceiling")continue;
           if(s.kind==="roof"){
             const split=roofSkinAndGables(s.vertices),options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
-            for(const face of roofFaceComponents(split.skin)){
+            for(const face of local?.multiRoof?.faces??roofFaceComponents(split.skin)){
               const visual=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(options,face.id),false);
               const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
             }
