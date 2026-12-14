@@ -1,16 +1,18 @@
+import {intersectRoofSections} from "./roofSectionUnion.ts";
+import type {RoofUnion} from "./roofSectionUnion.ts";
 import {installSkylights} from "./skylightGeometry.ts";
 import type {SkylightGeometry} from "./skylightGeometry.ts";
 import {ShapeUtils,Vector2} from "three";
 import {localOutline,reconcilePreviewBoundary} from "./localOutline.ts";
 import {isExteriorBoundaryWall} from "./wallProfiles.ts";
 import type {PlacedWall,PlanPoint,CeilingDraft} from "./buildPlacement.ts";
-import {roofFacePitch,gableComponents,gableArea,validGableDrafts,sectionArea} from "./roofPresentation.ts";
+import {roofFacePitch,gableComponents,gableArea,validGableDrafts} from "./roofPresentation.ts";
 import type {RoofOptions,GableDraft,RoofSection} from "./roofPresentation.ts";
 export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:number;ridgeDeg?:number;slabEnabled?:boolean;roofOptions?:RoofOptions};
 export const DEFAULT_SHELL:ShellSettings={roof:"off",pitchDeg:22.5,slabMm:100};
 type Vertex=[number,number,number];
 export type ShellSurface={kind:"floor"|"ceiling"|"roof";vertices:Vertex[]};
-export type DraftShell={roofSections?:RoofSection[];gableDrafts?:GableDraft[];gableCandidates?:GableDraft[];gableM2?:number;bearingWalls?:readonly PlacedWall[];explicitCeilings?:readonly CeilingDraft[];roofKind?:ShellSettings["roof"];skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>;cutRanges:Record<string,import("./ceilingFeatures.ts").FeatureMeshRange[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
+export type DraftShell={roofUnion?:RoofUnion;roofSections?:RoofSection[];gableDrafts?:GableDraft[];gableCandidates?:GableDraft[];gableM2?:number;bearingWalls?:readonly PlacedWall[];explicitCeilings?:readonly CeilingDraft[];roofKind?:ShellSettings["roof"];skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>;cutRanges:Record<string,import("./ceilingFeatures.ts").FeatureMeshRange[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
 const EPS=1e-6;
 /** Clip each source plan triangle independently at the ridge. This preserves
  * concave outlines without filling recesses or inventing hips/valleys. */
@@ -111,8 +113,9 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
  // Independent sections are an alternative to the generated full-footprint roof.
  if(settings.roof!=="off"&&roofSections.length)return null;
  const gableDrafts=(settings.roofOptions?.gables??[]).filter(g=>!g.connection||roofSections.some(s=>s.id===g.connection!.sectionId));
- roofM2+=roofSections.reduce((n,s)=>n+sectionArea(s),0);
- return {roofSections,gableDrafts,gableCandidates:gableComponents(gableVertices).filter(g=>validGableDrafts([g])),gableM2:gableDrafts.reduce((n,g)=>n+gableArea(g),0),bearingWalls:[...walls],roofKind:settings.roof,surfaces,floorM2:slab?ring.areaM2:0,roofM2,slabM3:slab?ring.areaM2*settings.slabMm/1000:0,ceilingM2:settings.roof==="off"?0:ring.areaM2,heightM:height,levelId:walls[0].levelId};
+ const roofUnion=intersectRoofSections(roofSections);if(!roofUnion)return null;
+ roofM2+=roofUnion.areaM2;
+ return {roofUnion,roofSections,gableDrafts,gableCandidates:gableComponents(gableVertices).filter(g=>validGableDrafts([g])),gableM2:gableDrafts.reduce((n,g)=>n+gableArea(g),0),bearingWalls:[...walls],roofKind:settings.roof,surfaces,floorM2:slab?ring.areaM2:0,roofM2,slabM3:slab?ring.areaM2*settings.slabMm/1000:0,ceilingM2:settings.roof==="off"?0:ring.areaM2,heightM:height,levelId:walls[0].levelId};
 }
 
 /** Local design only: an explicitly marked exterior ring takes precedence.

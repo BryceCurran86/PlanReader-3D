@@ -1,3 +1,4 @@
+import {rawSectionGeometry,intersectRoofSections} from "./roofSectionUnion.ts";
 import {localOutline} from "./localOutline.ts";
 import {validSkylights} from "./skylightGeometry.ts";
 import type {SkylightSpec} from "./skylightGeometry.ts";
@@ -9,7 +10,7 @@ export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
 export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition"|"ridgeWidthM"|"bargeHeightM"|"facePitchDeg";
 export type VerandahOptions={postPositions?:Record<string,number>;side:"north"|"south"|"east"|"west";depthM:number;postWidthM:number;beamHeightM:number;beamWidthM:number};
 export type GableDraft={id:string;vertices:V[];connection?:{sectionId:string;end:"start"|"end"}};
-export type RoofSection={id:string;levelId:string;kind:"flat"|"gable"|"skillion";x:number;z:number;y:number;width:number;depth:number;pitch:number;ridge:"x"|"z"};
+export type RoofSection={id:string;levelId:string;kind:"flat"|"gable"|"skillion"|"hip";x:number;z:number;y:number;width:number;depth:number;pitch:number;ridge:"x"|"z"};
 export type RoofOptions={gables?:GableDraft[];sections?:RoofSection[];skylights?:SkylightSpec[];verandah?:VerandahOptions;componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
 export function validRoofOptions(o:RoofOptions){return validGableDrafts(o.gables)&&validRoofSections(o.sections)&&validRoofConnections(o)&&(o.skylights===undefined||validSkylights(o.skylights))&&validVerandah(o.verandah)&&validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard|flashing|verandah-post|verandah-beam|verandah-roof|verandah-base|verandah-cap)@(west|east|north|south)(?:~\d{1,2})?$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
@@ -617,20 +618,13 @@ export function validRoofSections(raw:unknown):boolean{
  if(!Array.isArray(raw)||raw.length>32)return false;
  const ids=new Set<string>();
  for(const s of raw){
-  if(!s||typeof s.id!=="string"||!/^roof@north~\d{1,2}$/.test(s.id)||ids.has(s.id)||typeof s.levelId!=="string"||!s.levelId||!["flat","gable","skillion"].includes(s.kind)||!["x","z"].includes(s.ridge))return false;
+  if(!s||typeof s.id!=="string"||!/^roof@north~\d{1,2}$/.test(s.id)||ids.has(s.id)||typeof s.levelId!=="string"||!s.levelId||!["flat","gable","skillion","hip"].includes(s.kind)||!["x","z"].includes(s.ridge))return false;
   ids.add(s.id);
   if(![s.x,s.z,s.y,s.width,s.depth,s.pitch].every(Number.isFinite)||Math.abs(s.x)>10000||Math.abs(s.z)>10000||s.y<0||s.y>100||s.width<.2||s.width>200||s.depth<.2||s.depth>200||s.pitch<0||s.pitch>60||(s.kind!=="flat"&&s.pitch<5))return false;
  }
- return raw.every((a,i)=>raw.slice(i+1).every(b=>a.levelId!==b.levelId||Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x)<=1e-6||Math.min(a.z+a.depth,b.z+b.depth)-Math.max(a.z,b.z)<=1e-6));
+ return [...new Set(raw.map(s=>s.levelId))].every(level=>!!intersectRoofSections(raw.filter(s=>s.levelId===level)));
 }
-export function sectionGeometry(s:RoofSection):V[]{
- const span=s.ridge==="x"?s.depth:s.width,run=s.ridge==="x"?s.width:s.depth;
- const rise=Math.tan(s.pitch*Math.PI/180);
- const at=(u:number,v:number):V=>[s.x+(s.ridge==="x"?u:v),s.y+(s.kind==="flat"?0:s.kind==="skillion"?v*rise:Math.min(v,span-v)*rise),s.z+(s.ridge==="x"?v:u)];
- const cuts=s.kind==="gable"?[0,span/2,span]:[0,span],out:V[]=[];
- for(let i=0;i+1<cuts.length;i++){const a=at(0,cuts[i]),b=at(run,cuts[i]),c=at(run,cuts[i+1]),d=at(0,cuts[i+1]);out.push(a,b,c,a,c,d);}
- return out;
-}
+export function sectionGeometry(s:RoofSection):V[]{return rawSectionGeometry(s);}
 export function sectionArea(s:RoofSection):number{
  return s.width*s.depth/(s.kind==="flat"?1:Math.cos(s.pitch*Math.PI/180));
 }
