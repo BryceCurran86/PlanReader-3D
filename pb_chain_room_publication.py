@@ -69,6 +69,34 @@ def _locations(rows: Sequence[Mapping[str, Any]], family: str) -> set:
     return out
 
 
+def _owned_floor_matches(rows, digest, page, name, bounds):
+    """Only a previously sealed, uniquely located native floor identifies the
+    new ceiling recovery target. A repeated label alone is not room identity."""
+    from math import isfinite
+    from shapely.geometry import box
+
+    matches = []
+    for row in rows:
+        if row.get("quantity_family") != "floor_area" or row.get("source_sha256") != digest:
+            continue
+        try:
+            q = row["commercial_projection_provenance"]["quantity"]
+            if (q["quantity_id"] != row["quantity_id"] or q["family"] != "floor_area"
+                    or q["abstained"] or q["blocking_reasons"]
+                    or str(row["source_page"]) != str(page)
+                    or str(q["metadata"]["location"]).strip().upper() != name
+                    or tuple(q["input_entity_ids"]) != tuple(row["canonical_entity_ids"])):
+                continue
+            prior = tuple(float(v) for v in row["source_bbox"])
+            if (len(prior) == 4 and all(isfinite(v) for v in prior)
+                    and prior[0] < prior[2] and prior[1] < prior[3]
+                    and box(*prior).equals_exact(box(*bounds), 0.001)):
+                matches.append(row)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return len(matches) == 1
+
+
 def _existing_family_scope_clear(rows, family, digest, page, bounds):
     """Conservative admission on a common native plan plane only."""
     from math import isfinite
@@ -222,7 +250,9 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
 
 
 def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: int,
-                        existing_rows: Sequence[Mapping[str, Any]]) -> ChainRoomPublication:
+                        existing_rows: Sequence[Mapping[str, Any]],
+                        registered_ceiling_only: bool = False,
+                        allowed_support_pages: Optional[Sequence[int]] = None) -> ChainRoomPublication:
     from pb_customer_output_verification import verify_sealed_customer_output
     from pb_labelled_chain_room_dimension_shadow import measure_registered_sheet
     from pb_quantity_takeoff_adapter import (
@@ -239,6 +269,8 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
         return ChainRoomPublication("abstained", "run_has_no_single_floor_plan_page")
     general = general_page_no - 1
     sheets = _finish_sheet_pages(source_bytes, digest, general)
+    if allowed_support_pages is not None:
+        sheets = tuple(s for s in sheets if s in allowed_support_pages)
     measured: dict[tuple, list] = {}
     for sheet in sheets:
         for record in measure_registered_sheet(source_bytes, source_sha256=digest, general_page_index=general,
@@ -250,8 +282,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
     every_room = dict(measured)
     ceiling_covered = _locations(existing_rows, "ceiling_lining")
     measured = {key: readings for key, readings in measured.items()
-                if key[0] not in covered or key[0] not in ceiling_covered}
-    if not measured and all(key[0] in walled for key in every_room):
+                if ((not registered_ceiling_only and key[0] not in covered)
+                    or (key[0] in covered and key[0] not in ceiling_covered
+                        and _owned_floor_matches(existing_rows, digest, general_page_no, *key)))}
+    if not measured and (registered_ceiling_only or all(key[0] in walled for key in every_room)):
         return ChainRoomPublication("abstained", "every_measured_room_is_already_published", sheets=sheets)
 
     document_id = f"live-source:{digest[:32]}"
@@ -259,7 +293,8 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
                                      digest_chars=32)
     quantities, traces, authorities, missing = [], {}, {}, []
     ceilings = rcp_set_evidence(source_bytes)
-    finish_codes = {sheet: _floor_finish_codes(source_bytes, digest, sheet) for sheet in sheets}
+    finish_codes = ({} if registered_ceiling_only else
+                    {sheet: _floor_finish_codes(source_bytes, digest, sheet) for sheet in sheets})
 
     def issue(family, entity, value, *, page, where, element, location, section, semantic, figured, **meta):
         evidence = tuple(sorted(set(figured)))
@@ -313,7 +348,9 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             x0, y0, x1, y1 = ring_box
             hit = match_room(ceilings, target_page_no=general_page_no,
                              room_polygon_pdf_pts=((x0,y0),(x1,y0),(x1,y1),(x0,y1)))
-            if hit is None or not hit.extent.dimension_ids:
+            if (hit is None or not hit.extent.dimension_ids
+                    or (allowed_support_pages is not None
+                        and hit.rcp_page_no - 1 not in allowed_support_pages)):
                 missing.append({"item": f"{name}: ceiling",
                                 "reason": "independent_figured_rcp_extent_unavailable"})
                 continue
@@ -369,10 +406,11 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             missing.append({"item": f"{name}: floor finish",
                             "reason": "no_floor_finish_code_inside_the_room" if not inside
                             else "several_floor_finish_codes_inside_the_room"})
-    _issue_wall_faces(wall_evidence, general_page_no, walled, issue, missing,
-                      entity_of=lambda box: stable_contract_id("chain_room", {
-                          "source": digest, "page": general_page_no, "ring": [round(v, 2) for v in box]},
-                          digest_chars=32))
+    if not registered_ceiling_only:
+        _issue_wall_faces(wall_evidence, general_page_no, walled, issue, missing,
+                          entity_of=lambda box: stable_contract_id("chain_room", {
+                              "source": digest, "page": general_page_no, "ring": [round(v, 2) for v in box]},
+                              digest_chars=32))
     if not quantities:
         return ChainRoomPublication("abstained", "every_measured_room_is_already_published",
                                     not_published=tuple(missing), sheets=sheets)
@@ -391,4 +429,53 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
                                 tuple(missing), sheets)
 
 
-__all__ = ["ChainRoomPublication", "publish_chain_rooms"]
+def project_scoped_registered_chain_ceilings(source_path, *, source_sha256, source_scope,
+                                            selected_page_indices, project_id, workspace_id,
+                                            existing_rows):
+    """Application connection to the same independent figured RCP issuer.
+
+    Only selected, positively classified original support sheets may issue
+    this supplemental family. Do not run the older floor-derived ceiling
+    branch or mint another floor or wall quantity from this adapter.
+    """
+    from pathlib import Path
+    from pb_source_floor_plan_page_scope import SourceFloorPlanPageScope
+    from pb_customer_output_verification import verify_sealed_customer_output
+
+    if not isinstance(source_scope, SourceFloorPlanPageScope) or not existing_rows:
+        return ()
+    if tuple(selected_page_indices) != source_scope.selected_page_indices:
+        return ()
+    packet = source_scope.build_source_set_admission_packet()
+    floors = tuple(packet.floor_plan_pages)
+    support = tuple(sorted(set(packet.floor_finish_plan_pages) | set(packet.rcp_pages)))
+    if (len(floors) != 1 or not packet.floor_finish_plan_pages or not packet.rcp_pages
+            or not set((*floors, *support)).issubset(selected_page_indices)):
+        return ()
+    plan = next((d for d in source_scope.decisions if d.page_index == floors[0]), None)
+    if plan is None or (set(plan.view_types) | set(plan.viewport_types)) - {"floor_plan", "legend"}:
+        return ()
+    page, _ = _general_page(existing_rows)
+    if page != floors[0] + 1:
+        return ()
+    payload = Path(source_path).read_bytes()
+    if hashlib.sha256(payload).hexdigest() != source_sha256:
+        return ()
+    result = publish_chain_rooms(payload, project_id=project_id, workspace_id=workspace_id,
+        existing_rows=existing_rows, registered_ceiling_only=True, allowed_support_pages=support)
+    if result.status != "published":
+        return ()
+    if len(result.family_runs) != 1 or result.family_runs[0][0] != "ceiling_area":
+        raise ValueError("registered chain ceiling family conflict")
+    run = result.family_runs[0][1]
+    verified = verify_sealed_customer_output(run, result.customer_rows)
+    if (set(run.source_sha256s) != {source_sha256}
+            or set(verified.verified_quantity_ids) != {q.quantity_id for q in result.quantities}
+            or verified.customer_row_count != len(result.quantities)
+            or any(q.family != "ceiling_lining" or q.metadata.get("measurement_basis")
+                   != "independent registered figured RCP extent" for q in result.quantities)):
+        raise ValueError("registered chain ceiling projection scope mismatch")
+    return tuple(result.customer_rows)
+
+
+__all__ = ["ChainRoomPublication", "publish_chain_rooms", "project_scoped_registered_chain_ceilings"]

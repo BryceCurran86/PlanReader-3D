@@ -136,3 +136,17 @@ def test_a_room_that_is_not_its_chains_rectangle_gets_no_area_rows(monkeypatch):
     result = publication.publish_chain_rooms(b"x", project_id="p", workspace_id=1, existing_rows=[_row(7, "Office")])
     assert result.status == "abstained"
     assert {"item": "LAUNDRY", "reason": "room_not_the_rectangle_of_its_chains"} in result.not_published
+
+def test_existing_floor_owner_requires_exact_source_plane_and_unique_location():
+    row = {"quantity_family":"floor_area", "source_sha256":"a"*64,
+           "source_page":"7","source_bbox":(0,0,10,10),"quantity_id":"q",
+           "canonical_entity_ids":("floor",),
+           "commercial_projection_provenance":{"quantity":{
+               "quantity_id":"q","family":"floor_area","abstained":False,
+               "blocking_reasons":(),"input_entity_ids":("floor",),
+               "metadata":{"location":"Office"}}}}
+    args = ("a"*64,7,"OFFICE",(0,0,10,10))
+    assert publication._owned_floor_matches((row,), *args)
+    assert not publication._owned_floor_matches((row,row), *args)
+    assert not publication._owned_floor_matches((dict(row,source_page="8"),), *args)
+    assert not publication._owned_floor_matches((dict(row,source_bbox=(0,0,5,10)),), *args)

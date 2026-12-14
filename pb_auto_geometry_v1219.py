@@ -1516,6 +1516,7 @@ def _try_physical_net_wall_rows(
         claim: Any,
         topology_pages: Optional[Sequence[int]] = None,
         *, source_scope: Any = None, source_sha256: Optional[str] = None, chain_rows=None,
+        native_area_rows=(),
     ) -> List[Tuple[Any, ...]]:
         """Project every final sealed ceiling; use review replay only as fallback."""
         from dataclasses import replace
@@ -1664,6 +1665,27 @@ def _try_physical_net_wall_rows(
                     f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
                 )
 
+        # The finish-sheet chain publisher's independent figured RCP recovery
+        # must also reach normal application output, not only benchmark handoff.
+        # Preserve all prior ceilings and require the same disjoint admission gate.
+        if source_scope is not None and source_sha256 and native_area_rows:
+            try:
+                from pb_chain_room_publication import project_scoped_registered_chain_ceilings
+                from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
+                registered = project_scoped_registered_chain_ceilings(
+                    source_path, source_sha256=source_sha256, source_scope=source_scope,
+                    selected_page_indices=claim_pages, project_id=project_id,
+                    workspace_id=int(workspace_id),
+                    existing_rows=(*native_area_rows, *projected))
+                recovered = admit_disjoint_chain_ceiling_rows(
+                    registered, projected, source_evidence=ceiling_source_evidence)
+                review_fallback_ids.update(row["quantity_id"] for row in recovered)
+                projected.extend(recovered)
+            except Exception as exc:
+                chain_ceiling_clear = False
+                current_coverage["family_gaps"].setdefault("ceiling", []).append(
+                    f"registered_chain_ceiling_projection_failed:{type(exc).__name__}")
+        
         # The layered whole-building ceiling issuer was previously reachable
         # only from the source-closed handoff. Invoke the same scoped issuer
         # here only on an empty, conflict-free ceiling route. Never use a
@@ -2047,6 +2069,7 @@ def _try_physical_net_wall_rows(
                     claim,
                     topology_pages=claim_kwargs.get("topology_pages"),
                     source_scope=page_scope, source_sha256=sha256, chain_rows=chain_rows,
+                    native_area_rows=native_area_rows if source_floor_rows is not None else (),
                 )
                 ceiling_rows_by_workspace[int(workspace_id)].extend(source_ceiling_rows)
                 source_report["ceiling_review_row_count"] = len(source_ceiling_rows)
