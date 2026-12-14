@@ -6,7 +6,7 @@ import type {ResolvedSiteFence} from "./siteFenceFallback.ts";
 import {ceilingFinishAreas} from "./ceilingFeatures.ts";
 import {structuralPreviewMetrics,ceilingFramingMetres} from "./constructionFrameVisual.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
-import {verandahQuantities,DEFAULT_ROOF_OPTIONS} from "./roofPresentation.ts";
+import {verandahQuantities,DEFAULT_ROOF_OPTIONS,gableFinishQuantities} from "./roofPresentation.ts";
 /** Shared local budget study for desktop and immersive display. No commercial authority. */
 import {localBuildingShell,DEFAULT_SHELL} from "./connectedDraftShell.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
@@ -35,7 +35,7 @@ export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,b
  const geometry:StudyGeometry={walls:build.walls,ceilings:build.ceilings,floorFinishRegions:build.floorFinishRegions?.filter(r=>r.scopeKey===sourceKey&&(level==="all"||r.levelId===level)),independentSlabM3:slabs.reduce((total,slab)=>level==="all"||slab.levelId===level?total+slabVolume(slab):total,0),...(Object.keys(finishes).length?{independentSlabFinishM2:finishes}:{})};
  if(!sourceKey||!buildLevel||[...build.walls,...build.ceilings].some(o=>o.scopeKey!==sourceKey||o.levelId!==buildLevel))return geometry;
  const shell=localBuildingShell(build.walls,build.ceilings,settings);
- return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,ceilingFrameM:ceilingFramingMetres(shell),timberCeilingM2:build.ceilings.reduce((n,c)=>n+ceilingFinishAreas(c,shell.skylights?.cutDrafts[c.proposalId],shell.skylights?.cutRanges[c.proposalId]).timber,0),...(settings.roof!=="off"?{structure:structuralPreviewMetrics(shell)}:{}),...(shell.skylights?{skylights:{ceilingDeltaM2:shell.skylights.fixtures.filter(f=>!!f.ceilingId).reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0),fixed:(settings.roofOptions?.skylights??[]).filter(s=>!s.operable).length,operable:(settings.roofOptions?.skylights??[]).filter(s=>s.operable).length}}:{}),verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
+ return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,gableFinishes:gableFinishQuantities(shell.gableDrafts??[],settings.roofOptions??DEFAULT_ROOF_OPTIONS),slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,ceilingFrameM:ceilingFramingMetres(shell),timberCeilingM2:build.ceilings.reduce((n,c)=>n+ceilingFinishAreas(c,shell.skylights?.cutDrafts[c.proposalId],shell.skylights?.cutRanges[c.proposalId]).timber,0),...(settings.roof!=="off"?{structure:structuralPreviewMetrics(shell)}:{}),...(shell.skylights?{skylights:{ceilingDeltaM2:shell.skylights.fixtures.filter(f=>!!f.ceilingId).reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0),fixed:(settings.roofOptions?.skylights??[]).filter(s=>!s.operable).length,operable:(settings.roofOptions?.skylights??[]).filter(s=>s.operable).length}}:{}),verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
 }
 /** Sum physical quantities before pricing; missing geometry remains explicitly unpriced. */
 export function aggregateStoreyLines(studies:NonNullable<StudyGeometry["storeyStudies"]>,p:AssemblyProfile,services?:ServiceStudy["lengths"]){
