@@ -1213,6 +1213,11 @@ def source_native_trace_preview(
         if clean_canvas is not None:
             for bridge in outer_wall.window_footprint_bridges:
                 clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.02,.43,.95), fill=(.15,.7,1.), fill_opacity=.3, width=2.2)
+            for assembly in outer_wall.framed_shopfront_assemblies:
+                for bay in assembly.bays:
+                    clean_canvas.draw_rect(fitz.Rect(*bay.bounds_pdf_pts), color=(.02,.43,.95), width=2.2)
+                    if bay.entrance_bounds_pdf_pts is not None:
+                        clean_canvas.draw_rect(fitz.Rect(*bay.entrance_bounds_pdf_pts), color=(.85,.65,.02), width=2.2)
             for bridge in (*outer_wall.garage_door_footprint_bridges, *outer_wall.swing_door_footprint_bridges, *outer_wall.sliding_door_footprint_bridges):
                 clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.85,.65,.02), fill=(1.,.85,.1), fill_opacity=.4, width=2.2)
             for closure in result.closures:
@@ -1257,6 +1262,11 @@ def source_native_trace_preview(
                     color=(0.0, 0.43, 0.95), fill=(0.15, 0.7, 1.0),
                     fill_opacity=0.25, width=2.2,
                 )
+            for assembly in outer_wall.framed_shopfront_assemblies:
+                for bay in assembly.bays:
+                    canvas.draw_rect(fitz.Rect(*bay.bounds_pdf_pts), color=(.02,.43,.95), width=2.2)
+                    if bay.entrance_bounds_pdf_pts is not None:
+                        canvas.draw_rect(fitz.Rect(*bay.entrance_bounds_pdf_pts), color=(.85,.65,.02), width=2.2)
             # Orange denotes a hosted garage panel-lift aperture. Its 2D
             # boundary continues across the door, but it is never wall material.
             for bridge in outer_wall.garage_door_footprint_bridges:
@@ -1566,6 +1576,10 @@ def source_native_trace_preview(
             ),
             "source_figured_window_review_commercial_authority": False,
             "source_window_footprint_continuity_count": len(outer_wall.window_footprint_bridges),
+            "source_framed_shopfront_assembly_count": len(outer_wall.framed_shopfront_assemblies),
+            "source_framed_shopfront_assemblies": [
+                assembly.to_dict() for assembly in outer_wall.framed_shopfront_assemblies
+            ],
             "source_garage_door_footprint_continuity_count": len(outer_wall.garage_door_footprint_bridges),
             "source_swing_door_footprint_continuity_count": len(outer_wall.swing_door_footprint_bridges),
             "source_sliding_door_footprint_continuity_count": len(
