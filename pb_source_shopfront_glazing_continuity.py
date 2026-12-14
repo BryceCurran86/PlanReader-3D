@@ -144,6 +144,84 @@ def _valid_host_path_ids(bar: Any) -> frozenset[int]:
     return frozenset(path_ids)
 
 
+def _coincident_terminal_candidates(matches, *, axis: str, outward: float):
+    """Collapse only source-connected representations of one terminal plane.
+
+    A tie in distance is not enough. Every tied representation must own
+    valid native paths, terminate at the same native station, and be
+    connected to the others by both common native ownership and contact
+    on that station. Unrelated or merely nearby walls remain ambiguous.
+    """
+    if not matches:
+        return ()
+    ordered = sorted(matches, key=lambda item: item[0])
+    nearest = ordered[0][0]
+    tied = [item for item in ordered
+            if math.isclose(nearest, item[0], rel_tol=0., abs_tol=TRACK_KEY_PT)]
+    if len(tied) == 1:
+        return tuple(tied)
+    from shapely.geometry import box
+
+    eps = 1e-6  # numerical contact only; never a drawing-distance snap
+    end_index = (2 if outward < 0 else 0) if axis == "h" else (
+        3 if outward < 0 else 1
+    )
+    bounds = [bar.polygon.bounds for _, bar in tied]
+    station = bounds[0][end_index]
+    if any(abs(bb[end_index] - station) > eps for bb in bounds):
+        return ()
+    across = (1, 3) if axis == "h" else (0, 2)
+    lo = min(bb[across[0]] for bb in bounds)
+    hi = max(bb[across[1]] for bb in bounds)
+    strip = (box(station-eps, lo, station+eps, hi) if axis == "h"
+             else box(lo, station-eps, hi, station+eps))
+    owners = [_valid_host_path_ids(bar) for _, bar in tied]
+    if any(not ids or getattr(bar, "path_index", None) not in ids
+           for (_, bar), ids in zip(tied, owners)):
+        return ()
+    contacts = [bar.polygon.intersection(strip) for _, bar in tied]
+    if any(contact.is_empty for contact in contacts):
+        return ()
+    reached = {0}
+    pending = [0]
+    while pending:
+        i = pending.pop()
+        for j in range(len(tied)):
+            if j not in reached and owners[i] & owners[j] and (
+                contacts[i].distance(contacts[j]) <= eps
+            ):
+                reached.add(j)
+                pending.append(j)
+    return tuple(tied) if len(reached) == len(tied) else ()
+
+
+def _disjoint_terminal_pair(first, second):
+    """Choose stable local witnesses only after both terminal groups resolve.
+
+    Retain the existing disjoint native path requirement. A broad composite
+    band spanning both ends cannot stand in for two separate local hosts.
+    Selection among equivalent representations is bookkeeping, not new
+    physical wall ownership or quantity authority.
+    """
+    pairs = []
+    for left in first:
+        for right in second:
+            a, b = left[1], right[1]
+            ids_a, ids_b = _valid_host_path_ids(a), _valid_host_path_ids(b)
+            pa, pb = getattr(a, "path_index", None), getattr(b, "path_index", None)
+            if (a is b or type(pa) is not int or type(pb) is not int
+                    or pa not in ids_a or pb not in ids_b or ids_a & ids_b):
+                continue
+            key = (len(ids_a) + len(ids_b), pa, pb,
+                   tuple(sorted(ids_a)), tuple(sorted(ids_b)),
+                   tuple(a.polygon.bounds), tuple(b.polygon.bounds))
+            pairs.append((key, left, right))
+    if not pairs:
+        return None
+    _, left, right = min(pairs, key=lambda pair: pair[0])
+    return left, right
+
+
 def _covered_length(merged: Sequence[Sequence[float]], lo: float, hi: float) -> float:
     return sum(max(0.0, min(b, hi) - max(a, lo)) for a, b in merged)
 
@@ -642,17 +720,25 @@ def detect_exterior_shopfront_glazing_bridges(
                                 _end_box(end, 0.0001 * outward)
                             )
                             matches.append((d, bar))
-                    if not matches:
-                        return None
-                    matches.sort(key=lambda match: match[0])
-                    if len(matches) > 1 and math.isclose(matches[0][0], matches[1][0], abs_tol=TRACK_KEY_PT):
-                        return None
-                    return matches[0]
+                    if compound:
+                        # Preserve the independently tested compound frontage
+                        # host policy; this recovery is for single windows.
+                        if not matches:
+                            return ()
+                        matches.sort(key=lambda match: match[0])
+                        if len(matches) > 1 and math.isclose(matches[0][0], matches[1][0], abs_tol=TRACK_KEY_PT):
+                            return ()
+                        return (matches[0],)
+                    return _coincident_terminal_candidates(
+                        matches, axis=axis, outward=outward,
+                    )
 
-                first = _host(run_lo, -1.0)
-                second = _host(run_hi, 1.0)
-                if first is None or second is None or first[1] is second[1]:
+                pair = _disjoint_terminal_pair(
+                    _host(run_lo, -1.0), _host(run_hi, 1.0),
+                )
+                if pair is None:
                     continue
+                first, second = pair
                 first_id = getattr(first[1], "path_index", -1)
                 second_id = getattr(second[1], "path_index", -1)
                 first_paths = _valid_host_path_ids(first[1])
