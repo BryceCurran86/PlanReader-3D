@@ -393,3 +393,52 @@ def test_compound_assembly_in_normal_exterior_preflight_is_topology_only():
         source_words=[w for w in tags if w[4]!="COL"],source_page_index=0)
     assert not no_post.framed_shopfront_assemblies
     assert no_post.status=="ABSTAINED"
+
+
+def test_shared_terminal_representations_keep_independent_single_window_hosts():
+    # One genuine terminal can have several coincident wall-strip
+    # representations, including a composite path reused at the opposite
+    # terminal. Only the two independent local witnesses can own the bridge.
+    rows, bars = _horizontal_scene()
+    bars[0].native_path_indices = lambda: (1, 31)
+    bars[1].native_path_indices = lambda: (2, 32)
+    left_alias = _bar(0, 98, 100, 105, 50)
+    right_alias = _bar(400, 98, 500, 105, 50)
+    left_alias.native_path_indices = lambda: (50, 31)
+    right_alias.native_path_indices = lambda: (50, 32)
+    for candidates in ([*bars, left_alias, right_alias],
+                       [right_alias, left_alias, *bars[::-1]]):
+        found = detect_exterior_shopfront_glazing_bridges(
+            rows, [_word("W01", 250, 120)], wall_bars=candidates,
+        )
+        assert len(found) == 1
+        assert (found[0].left_host_path_id, found[0].right_host_path_id) == (1, 2)
+        assert found[0].measurement_authorized is False
+
+
+def test_terminal_aliases_with_distinct_native_stations_still_abstain():
+    from pb_source_shopfront_glazing_continuity import _coincident_terminal_candidates
+
+    a = _bar(0, 98, 100, 105, 1)
+    b = _bar(0, 98, 100.01, 105, 2)
+    a.native_path_indices = lambda: (1, 3)
+    b.native_path_indices = lambda: (2, 3)
+    assert not _coincident_terminal_candidates(
+        [(0.01, a), (0., b)], axis="h", outward=-1.,
+    )
+
+
+def test_vertical_terminal_aliases_require_native_contact_at_station():
+    from pb_source_shopfront_glazing_continuity import _coincident_terminal_candidates
+
+    a = _bar(0, 0, 4, 100, 1)
+    b = _bar(4, 0, 8, 100, 2)
+    a.native_path_indices = lambda: (1, 3)
+    b.native_path_indices = lambda: (2, 3)
+    assert len(_coincident_terminal_candidates(
+        [(0., a), (0., b)], axis="v", outward=-1.,
+    )) == 2
+    b.polygon = box(4.1, 0, 8, 100)
+    assert not _coincident_terminal_candidates(
+        [(0., a), (0., b)], axis="v", outward=-1.,
+    )
