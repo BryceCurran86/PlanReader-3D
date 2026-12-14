@@ -239,7 +239,8 @@ def opening_schedule(source_bytes: bytes) -> tuple:
 
 
 def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page_index: int,
-                        chain_records: Sequence[Any], ceiling_heights_mm: Mapping[str, Optional[float]]):
+                        chain_records: Sequence[Any], ceiling_heights_mm: Mapping[str, Optional[float]],
+                        nonrectangular_height_resolver=None):
     """Doors and wall faces of one general plan, building its rings once. Returns (door records, wall faces)."""
     import hashlib
 
@@ -264,7 +265,18 @@ def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page
     doors = bind_door_tags(tags, built.closures, rings, schedule, mm_per_point=sheet_ratio(chain_records),
                            source_sha256=source_sha256, page_index=general_page_index)
     polygons = {r.record_id: g.polygon_pdf_pts for r in rings for g in built.rings if g.record_id == r.ring_record_id}
-    faces = measure_wall_faces(chain_records, rings, doors, ceiling_heights_mm, source_sha256=source_sha256,
+    heights = dict(ceiling_heights_mm)
+    if nonrectangular_height_resolver is not None:
+        for record in chain_records:
+            own = [r for r in rings if tuple(r.ring_bbox_pdf_pts)==tuple(record.general_ring_bbox)
+                   and r.room_names==(record.room_name,)]
+            if len(own)!=1:
+                continue
+            polygon = polygons.get(own[0].record_id, ())
+            if polygon and not _rectangular(record, own[0], record.general_ring_bbox,
+                                             {own[0].record_id: outer_area_pt2(polygon)}):
+                heights[record.record_id] = nonrectangular_height_resolver(polygon)
+    faces = measure_wall_faces(chain_records, rings, doors, heights, source_sha256=source_sha256,
                                opening_tags=opening_tags_on_page(words), ring_polygons=polygons)
     return doors, faces
 
