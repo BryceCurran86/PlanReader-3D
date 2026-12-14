@@ -844,7 +844,15 @@ def source_native_trace_preview(
         if source_modality.route != "tiled_raster_underlay":
             try:
                 if len(drawings) > 20000:
-                    source_figured_window_reason = "source_figured_window_review_over_path_limit"
+                    # The canonical exterior stage already extracted the native
+                    # punched and shopfront window witnesses. Reuse that exact
+                    # inventory rather than re-running an unbounded page scan.
+                    from pb_source_native_figured_window_bridge_review import review_canonical_window_bridges
+                    source_figured_window_review = review_canonical_window_bridges(
+                        outer_wall.window_footprint_bridges, page.get_text("words"),
+                        source_sha256=sha, page_index=page_index,
+                    )
+                    source_figured_window_reason = "source_canonical_window_figures_review_only"
                 else:
                     source_figured_window_review = inspect_original_window_figured_bridge_review(
                         source_bytes,

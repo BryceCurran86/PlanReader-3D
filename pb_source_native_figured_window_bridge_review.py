@@ -154,9 +154,35 @@ def inspect_original_window_figured_bridge_review(
             words=page.get_text("words")
     except (fitz.FileDataError,fitz.FileNotFoundError) as exc:
         raise ValueError("original_pdf_unreadable") from exc
-    bridges=tuple(b for b in detect_exterior_window_footprint_bridges(
+    bridges=detect_exterior_window_footprint_bridges(
         drawings,words,page_index=page_index,
-    ) if _BRIDGE_WINDOW.fullmatch(str(b.label_text or "").strip()))
+    )
+    return review_canonical_window_bridges(
+        bridges, words, source_sha256=source_sha256, page_index=page_index)
+
+
+def review_canonical_window_bridges(bridges, words, *, source_sha256, page_index):
+    """Review already extracted same-page source bridges, without retracing.
+
+    Caller must supply original native words and canonical source-owned bridges
+    for this page. Receipts remain review-only and grant no quantity authority.
+    """
+    if type(source_sha256) is not str or _SHA.fullmatch(source_sha256) is None:
+        raise ValueError("full_original_pdf_sha256_required")
+    if type(page_index) is not int or page_index < 0:
+        raise ValueError("original_page_index_invalid")
+    # Duplicate detector witnesses for an identical aperture are not rivals.
+    unique = {}
+    for bridge in bridges:
+        if bridge.page_index != page_index:
+            continue
+        if not _BRIDGE_WINDOW.fullmatch(str(bridge.label_text or "").strip()):
+            continue
+        key = (bridge.left_host_path_id, bridge.right_host_path_id,
+               tuple(bridge.marker_path_ids), tuple(bridge.bounds_pdf_pts),
+               str(bridge.label_text).strip().upper())
+        unique.setdefault(key, bridge)
+    bridges=tuple(unique.values())
     lines=_visible_window_figure_lines(words)
     by_bridge=defaultdict(list)
     ambiguous=0
