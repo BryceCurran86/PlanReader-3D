@@ -66,7 +66,7 @@ import type {DraftPickKind} from "./buildScene";
 import type {ShellSettings} from "./connectedDraftShell";
 import {canChangeShell,recordShellEdit,shellHistoryDestination,stepShellHistory} from "./shellHistory";
 import type {ShellHistory} from "./shellHistory";
-import {DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation";
+import {DEFAULT_ROOF_OPTIONS,validRoofOptions,addGableDraft,removeGableDraft,transformGableDraft,gableArea} from "./roofPresentation";
 import { PcVr2SetupPanel } from "./PcVr2SetupPanel";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
 import { freshReviewNotes } from "./reviewNotes";
@@ -1223,6 +1223,21 @@ export function App() {
             {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>editShellSettings({...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined})}/></label>
             {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)editShellSettings({...shellSettings,ridgeDeg:n});}}/></label>}</>}
             {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))editShellSettings({...shellSettings,roofOptions:options});}}/></label>)}
+            <fieldset><legend>Independent gable walls</legend>
+              <p>Gables are not inserted automatically. Install a suggested wall explicitly, or enter a freestanding triangular gable. Existing walls retain their geometry when the roof changes.</p>
+              {(shell?.gableCandidates??[]).map(g=><button key={g.id} type="button" disabled={!!shellSettings.roofOptions?.gables?.some(v=>v.id===g.id)} onClick={()=>editShellSettings({...shellSettings,roofOptions:addGableDraft(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g)})}>Install {g.id}</button>)}
+              <form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const x=n("gx"),z=n("gz"),y=n("gy"),w=n("gw"),h=n("gh"),angle=n("ga")*Math.PI/180;if(!(w>0&&h>0))return;const k=Array.from({length:100},(_,i)=>"gable@north~"+i).find(id=>!o.gables?.some(g=>g.id===id));if(!k)return;const next=addGableDraft(o,{id:k,vertices:[[x,y,z],[x+w*Math.cos(angle),y,z+w*Math.sin(angle)],[x+w/2*Math.cos(angle),y+h,z+w/2*Math.sin(angle)]]});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});}}>
+                {([["gx","Start X (m)",0],["gz","Start Z (m)",0],["gy","Base height (m)",2.7],["gw","Width (m)",3],["gh","Rise (m)",1],["ga","Direction (deg)",0]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" required step=".01" defaultValue={v}/></label>)}
+                <button type="submit">Add independent gable</button>
+              </form>
+              {(shellSettings.roofOptions?.gables??[]).map(g=><fieldset key={g.id}><legend>{g.id} · {gableArea(g).toFixed(2)} m²</legend>
+                <form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const next=transformGableDraft(o,g.id,n("dx"),n("dy"),n("dz"),n("ws"),n("hs"));if(next!==o)editShellSettings({...shellSettings,roofOptions:next});}}>
+                  {([["dx","Move X (m)",0],["dy","Move Y (m)",0],["dz","Move Z (m)",0],["ws","Width multiplier",1],["hs","Height multiplier",1]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" step=".01" required defaultValue={v}/></label>)}
+                  <button type="submit">Apply gable edit</button>
+                </form>
+                <button type="button" onClick={()=>editShellSettings({...shellSettings,roofOptions:removeGableDraft(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)})}>Remove gable</button>
+              </fieldset>)}
+            </fieldset>
             <fieldset><legend>Skylights · generated roof and ceiling</legend>
               <p>Position and size in millimetres. Openings must fit one roof slope and a ceiling surface with clearance.</p>
               <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const skylights=[...(options.skylights??[]),{id:crypto.randomUUID(),xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable:data.get("sky-operable")==="on",openDeg:0}];const roofOptions={...options,skylights};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight dimensions or overlapping opening.");}}>
@@ -1254,7 +1269,7 @@ export function App() {
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
             <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
             {shellSettings.roof==="gable"&&trussPreview&&<p role="status">Concept framing: {trussPreview.stations} trusses ({trussPreview.scissorStations??0} raised-ceiling profiles), {trussPreview.rods.length} indicative tie-down rods. {(trussPreview.blockedAperture??0)>0&&`${trussPreview.blockedAperture} station(s) omitted at skylights. `}{trussPreview.reason??(trussPreview.blocked?`${trussPreview.blocked} station(s) need separate engineered details.`:"")} Wind rating, timber sizes and anchorage require an approved structural design.</p>}
-            {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
+            {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {(shell.gableM2??0).toFixed(2)} m² independent gables · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
           </details>}
           <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. New storeys are local design proposals, not source measurements. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
           <FloorFinishPanel key={"floor-finish:"+scopeKey(manifest)+":"+buildLevel} state={buildState} scope={scopeKey(manifest)} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
