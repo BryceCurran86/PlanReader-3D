@@ -115,3 +115,20 @@ def test_repeated_material_marks_reserve_all_evidence_without_extra_area(family,
 def test_additional_mark_pair_duplicate_rejected():
     with pytest.raises(ValueError,match="reused"):
         issue(replace(binding(),additional_mark_pairs=(("occ-a","different"),)))
+
+
+def test_authenticated_label_reaches_quantity_metadata_without_changing_quantity():
+    from pb_live_section_floor_connection import corroborate_cursor_section_issuance
+    original, _ = issue(binding())
+    rows, _ = issue(replace(binding(), authenticated_section_label="WORK ZONE",
+                            additional_mark_pairs=(("extra", "extra-observation"),)))
+    assert rows[0].metadata["authenticated_section_label"] == "WORK ZONE"
+    assert rows[0].quantity_id == original[0].quantity_id
+    assert rows[0].value == original[0].value == 8
+    assert rows[0].metadata["additional_finish_mark_pairs"] == (("extra", "extra-observation"),)
+    assert corroborate_cursor_section_issuance(rows, [("work zone", 8)]) == ("cursor_section_issuance_corroborated",)
+    assert corroborate_cursor_section_issuance(rows, [("ZONE WORK", 8)]) == ("cursor_section_issuance_identity_unproven",)
+    assert corroborate_cursor_section_issuance(rows, [("OTHER ZONE", 8)]) == ("cursor_section_issuance_identity_unproven",)
+    assert corroborate_cursor_section_issuance(rows, [("WORK ZONE", 9)]) == ("cursor_section_issuance_metric_conflict",)
+    assert corroborate_cursor_section_issuance(rows + rows, [("WORK ZONE", 8)]) == ("cursor_section_issuance_identity_unproven",)
+    assert corroborate_cursor_section_issuance(original, [("WORK ZONE", 8)]) == ("cursor_section_issuance_identity_unproven",)

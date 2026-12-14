@@ -253,3 +253,26 @@ def review_sealed_floor_allowance(*, floor, metric_id, mm_per_pt, quantities, in
             "source_page":floor.page_id,"metric_receipt_id":metric_id,
             "closed_door_finish_meetings_authenticated":False,
             "coverage_basis":"sealed_source_section_measurements_only"}
+
+
+def corroborate_cursor_section_issuance(quantities, sections):
+    """Compare candidates with already source-sealed section evidence.
+
+    A section needs an explicit independently authenticated label, not merely
+    a matching area or a repeated finish code. No new quantity is minted here.
+    """
+    def identity(label):
+        return tuple(label.upper().split()) if isinstance(label, str) else ()
+    diagnostics = []
+    for label, area in sections:
+        matches = [q for q in quantities if q.family == "floor_finish_area"
+                   and not q.abstained and not q.blocking_reasons
+                   and q.status == "firm" and q.unit == "m2" and identity(label)
+                   and identity(q.metadata.get("authenticated_section_label")) == identity(label)]
+        if len(matches) != 1:
+            diagnostics.append("cursor_section_issuance_identity_unproven")
+        elif not math.isclose(matches[0].value, area, rel_tol=1e-9, abs_tol=1e-9):
+            diagnostics.append("cursor_section_issuance_metric_conflict")
+        else:
+            diagnostics.append("cursor_section_issuance_corroborated")
+    return tuple(diagnostics)
