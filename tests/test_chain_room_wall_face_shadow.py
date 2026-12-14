@@ -174,3 +174,36 @@ def test_nonrectangular_native_perimeter_uses_actual_edges_and_exact_door_roster
     assert run_shape(diagonal).status is S.ABSTAINED
     r.chain_mm_per_point=18.
     assert run_shape().status is S.ABSTAINED
+
+
+def test_orthogonal_reentrant_room_measures_actual_perimeter():
+    from pb_chain_room_wall_face_shadow import _authenticated_orthogonal_perimeter_mm
+    # A notch adds two 1 m returns to a 4 x 4 m bounding rectangle.
+    points = ((0,0),(40,0),(40,40),(25,40),(25,30),(15,30),(15,40),(0,40))
+    r = room(width=4000, depth=4000, outline=15.0, box=(0,0,40,40))
+    r.chain_mm_per_point = 100.0
+    r.width_dimension_ids = ("x",)
+    r.depth_dimension_ids = ("y",)
+    assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) == 18000.0
+    b = ring(box=r.general_ring_bbox)
+    d = door(rings=(b.record_id,), at=(8,0))
+    (face,) = measure_wall_faces([r], [b], [d], {r.record_id:2400}, source_sha256="s",
+                                ring_polygons={b.record_id:points})
+    assert face.status is S.CANDIDATE
+    assert face.perimeter_basis == "orthogonal_native_ring"
+    assert face.gross_area_m2 == 43.2
+    assert face.net_area_m2 == 41.3232
+    assert face.door_record_ids == (d.record_id,)
+
+
+def test_nonrectangular_perimeter_refuses_inconsistent_scale_or_axis_receipt():
+    from pb_chain_room_wall_face_shadow import _authenticated_orthogonal_perimeter_mm
+    points = ((0,0),(40,0),(40,40),(25,40),(25,30),(15,30),(15,40),(0,40))
+    r = room(width=4000, depth=4000, outline=15.0, box=(0,0,40,40))
+    r.chain_mm_per_point = 90.0
+    r.width_dimension_ids = ("x",)
+    r.depth_dimension_ids = ("y",)
+    assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) is None
+    r.chain_mm_per_point = 100.0
+    r.depth_dimension_ids = ("x",)
+    assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) is None
