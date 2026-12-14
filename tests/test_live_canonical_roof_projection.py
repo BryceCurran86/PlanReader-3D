@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from pb_live_canonical_roof_projection import (
     LIVE_CANONICAL_ROOF_LINEAGE_INVALID,
     LIVE_CANONICAL_ROOF_RESOLVED,
@@ -163,3 +165,47 @@ def test_abstained_measurement_does_not_become_canonical_roof() -> None:
 
     assert result.object is None
     assert result.reason_codes == (LIVE_CANONICAL_ROOF_UNAVAILABLE,)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("source_sha256", "b" * 64), ("revision_id", "foreign"),
+    ("snapshot_id", "foreign"), ("document_id", "foreign"),
+    ("pitch_deg", 35.0), ("cross_ridge_span_m", 9.0),
+    ("ridge_length_m", 13.0), ("slope_length_m", 10.0),
+])
+def test_parametric_roof_rejects_foreign_lineage_or_metric_even_with_same_area(field, value):
+    result = project_source_gable_roof(replace(_measurement(), **{field: value}))
+    assert result.object is None
+    assert result.reason_codes == (LIVE_CANONICAL_ROOF_LINEAGE_INVALID,)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("source_page", 4), ("source_viewport_id", "foreign"),
+    ("apex_xy", (151.0, 40.0)), ("left_support_xy", (71.0, 86.188)),
+    ("right_run_pt", 79.0), ("material_annotations", ("TILE",)),
+])
+def test_parametric_roof_rejects_changed_elevation_witness(field, value):
+    m = _measurement()
+    result = project_source_gable_roof(replace(m, gable_evidence=replace(m.gable_evidence, **{field:value})))
+    assert result.object is None
+    assert result.reason_codes == (LIVE_CANONICAL_ROOF_LINEAGE_INVALID,)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("family", "wall_area"), ("unit", "m"),
+    ("authority", "unverified"), ("evidence_ids", ("foreign",)),
+])
+def test_parametric_roof_rejects_competing_quantity_semantics(field, value):
+    m = _measurement()
+    result = project_source_gable_roof(replace(m, quantity_evidence=replace(m.quantity_evidence, **{field:value})))
+    assert result.object is None
+    assert result.reason_codes == (LIVE_CANONICAL_ROOF_LINEAGE_INVALID,)
+
+
+def test_parametric_roof_rejects_mismatched_axis_or_evidence_atom():
+    m = _measurement()
+    for key, value in (("matched_footprint_axis", "length"),
+                       ("evidence_atom", {"evidence_id": "foreign"})):
+        result = project_source_gable_roof(replace(m, metadata={**m.metadata, key:value}))
+        assert result.object is None
+        assert result.reason_codes == (LIVE_CANONICAL_ROOF_LINEAGE_INVALID,)
