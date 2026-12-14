@@ -46,6 +46,7 @@ class ChainRoomWallFace:
     gross_area_m2: Optional[float] = None
     door_marks: tuple[str, ...] = ()
     door_record_ids: tuple[str, ...] = ()
+    perimeter_basis: str = "figured_rectangle"
     deduction_m2: Optional[float] = None
     net_area_m2: Optional[float] = None
     unresolved_closure_ids: tuple[str, ...] = ()
@@ -94,6 +95,45 @@ def outer_area_pt2(polygon: Sequence[tuple[float, float]]) -> float:
     return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1]))) / 2.0
 
 
+def _authenticated_orthogonal_perimeter_mm(room, ring, points):
+    """Use the actual closed outer ring, not its bounding rectangle.
+
+    Both figured axes must agree with the independently bound chain ratio.
+    The ring must be simple, orthogonal and have the exact registered bounds.
+    Interior holes are not promoted to walls by this fallback.
+    """
+    import math
+    from shapely.geometry import Polygon
+    try:
+        pts = tuple((float(x), float(y)) for x, y in points)
+        if len(pts) < 4 or not all(math.isfinite(v) for p in pts for v in p):
+            return None
+        shape = Polygon(pts)
+        bounds = tuple(float(v) for v in room.general_ring_bbox)
+        if not shape.is_valid or shape.is_empty or shape.area <= 0 or tuple(shape.bounds) != bounds:
+            return None
+        x0,y0,x1,y1 = bounds
+        sx,sy = float(room.width_mm)/(x1-x0),float(room.depth_mm)/(y1-y0)
+        scale = float(room.chain_mm_per_point)
+        if (not all(math.isfinite(v) and v > 0 for v in (sx,sy,scale))
+                or abs(sx/scale-1) > .01 or abs(sy/scale-1) > .01
+                or not room.width_dimension_ids or not room.depth_dimension_ids
+                or set(room.width_dimension_ids) & set(room.depth_dimension_ids)):
+            return None
+        if not math.isclose(shape.area*sx*sy/1e6, float(room.outline_area_m2),
+                            rel_tol=1e-6, abs_tol=1e-6):
+            return None
+        perimeter = 0.0
+        for p,q in zip(shape.exterior.coords, list(shape.exterior.coords)[1:]):
+            dx,dy = abs(p[0]-q[0]),abs(p[1]-q[1])
+            if dx > 1e-6 and dy > 1e-6:
+                return None
+            perimeter += dx*sx + dy*sy
+        return perimeter if math.isfinite(perimeter) and perimeter > 0 else None
+    except (AttributeError,TypeError,ValueError,ZeroDivisionError,OverflowError):
+        return None
+
+
 def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequence[Any],
                        ceiling_heights_mm: Mapping[str, Optional[float]], *, source_sha256: str,
                        opening_tags: Sequence[tuple[str, tuple]] = (),
@@ -115,11 +155,15 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
         fields: dict = {}
         matching = [r for r in rings if tuple(r.ring_bbox_pdf_pts) == box and r.room_names == (room.room_name,)]
         height = ceiling_heights_mm.get(room.record_id)
+        nonrect_perimeter = None
+        if len(matching) == 1 and not _rectangular(room, matching[0], box, outer_areas_pt2):
+            nonrect_perimeter = _authenticated_orthogonal_perimeter_mm(
+                room, matching[0], (ring_polygons or {}).get(matching[0].record_id, ()))
         if room.status is not EvidenceResolutionStatus.CANDIDATE or not room.width_mm or not room.depth_mm:
             reason = REASON_SIZE
         elif len(matching) != 1:
             reason = REASON_RING
-        elif not _rectangular(room, matching[0], box, outer_areas_pt2):
+        elif not _rectangular(room, matching[0], box, outer_areas_pt2) and nonrect_perimeter is None:
             reason = REASON_SHAPE
         else:
             ring = matching[0]
@@ -132,10 +176,13 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
             stray = sorted(mark for mark, bb in tags if (mark, bb) not in own and (
                 x0 - TAG_MARGIN_PT <= (bb[0] + bb[2]) / 2 <= x1 + TAG_MARGIN_PT
                 and y0 - TAG_MARGIN_PT <= (bb[1] + bb[3]) / 2 <= y1 + TAG_MARGIN_PT)
-                and not _on_inner_line(bb, inner))
+                and (nonrect_perimeter is not None or not _on_inner_line(bb, inner)))
             open_ids += tuple(f"tag:{mark}" for mark in stray)
-            perimeter = 2.0 * (float(room.width_mm) + float(room.depth_mm))
-            fields.update(perimeter_mm=perimeter, door_marks=tuple(sorted(d.mark for d in mine)),
+            perimeter = (nonrect_perimeter if nonrect_perimeter is not None
+                         else 2.0 * (float(room.width_mm) + float(room.depth_mm)))
+            fields.update(perimeter_mm=perimeter,
+                          perimeter_basis="orthogonal_native_ring" if nonrect_perimeter is not None else "figured_rectangle",
+                          door_marks=tuple(sorted(d.mark for d in mine)),
                           door_record_ids=tuple(sorted(d.record_id for d in mine)),
                           unresolved_closure_ids=open_ids)
             if not ring.bounding_closure_ids:
