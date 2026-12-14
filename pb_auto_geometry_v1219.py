@@ -1988,6 +1988,7 @@ def _try_physical_net_wall_rows(
             claim_kwargs: Dict[str, Any] = {
                 "pages": claim_pages,
                 "recover_supported_opening_areas": True,
+                "source_native_finish_text_shadow": True,
             }
             # Physical topology belongs only to positively source-classified
             # floor-plan sheets. Other positively titled drawing sheets remain
