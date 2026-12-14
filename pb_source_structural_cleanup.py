@@ -45,21 +45,18 @@ def anonymous_drafting_path_groups(original, words):
                 and type(width) in (int, float) and isfinite(width)
                 and 0 < width <= .65 and len(row.get("items") or ()) == 1)
 
-    if len(original) > 20_000:
-        # The dimension/leader graph remains bounded by its existing cap.
-        # Sheet-frame recognition now independently caps the eligible native
-        # rule inventory; do not suppress that source-owned exclusion merely
-        # because the sheet contains many unrelated drawing paths.
-        return {"sheet_frame": source_sheet_frame_nonwall_path_ids(original, words)}
-    # Preserve the full path-index universe. Only anonymous thin strokes may
-    # participate in either drafting graph; explicit structural paths cannot
-    # supply a false tick/arrow witness. Filled and layered ink remains intact.
-    graph = tuple(row if eligible(row) else {"items": ()} for row in original)
-    return {
-        "dimension_ink": recover_ticked_dimension_ink(graph),
-        "annotation_leader": recover_native_annotation_leader_paths(graph, words),
-        "sheet_frame": source_sheet_frame_nonwall_path_ids(original, words),
-    }
+    # Bound the actual eligible graph, not unrelated fills, glyphs or hatches.
+    # Compact rows retain a reversible native-index map; no geometry is clipped.
+    native_ids = [i for i, row in enumerate(original) if eligible(row)
+                  and row["items"][0][0] == "l"]
+    groups = {"sheet_frame": source_sheet_frame_nonwall_path_ids(original, words)}
+    if len(native_ids) <= 20_000:
+        graph = tuple(original[i] for i in native_ids)
+        groups["dimension_ink"] = frozenset(
+            native_ids[i] for i in recover_ticked_dimension_ink(graph))
+        groups["annotation_leader"] = frozenset(
+            native_ids[i] for i in recover_native_annotation_leader_paths(graph, words))
+    return groups
 
 
 def blank_anonymous_drafting_paths(original, candidates, groups):

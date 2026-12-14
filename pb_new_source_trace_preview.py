@@ -1003,7 +1003,7 @@ def source_native_trace_preview(
             # pathway. When jamb/painted retries still leave zero labelled
             # rooms, transfer only labelled dark-painted candidates that keep
             # every prior closure. Never bridge unresolved gaps or mint FIRM.
-            if not any(r.status.value == "candidate" for r in result.rings):
+            if result.unresolved_gap_count > 0 or not any(r.status.value == "candidate" for r in result.rings):
                 from pb_layered_wall_doorway_room_ring_shadow import (
                     build_layered_wall_doorway_room_rings as build_dark_painted_rings,
                 )
@@ -1018,6 +1018,13 @@ def source_native_trace_preview(
                         page_index=page_index,
                         dark_painted_wall_source=True,
                         door_jamb_returns=True,
+                        jamb_caps_must_be_wall_ends=True,
+                        wall_mounted_symbol_exclusion=True,
+                        sliding_leaf_frame_closure=True,
+                        aperture_complete_closures=True,
+                        wall_end_stroke_closures=True,
+                        source_opening_words=source_words_for_retry,
+                        wall_outline_continuity=True,
                     )
                     recovered, why = labelled_dark_painted_room_recovery(
                         result,
@@ -1476,6 +1483,8 @@ def source_native_trace_preview(
             ),
             "external_wall_trace_status": outer_wall.status,
             "external_wall_trace_reason": outer_wall.reason,
+            "outside_ink_acceptance_reason": outer_wall.outside_ink_acceptance_reason,
+            "separate_refuse_enclosure_band_count": outer_wall.separate_refuse_enclosure_band_count,
             "viewport_pdf_pts": (
                 [list(vp) for vp in outer_wall.viewport_pdf_pts]
                 if outer_wall.viewport_pdf_pts is not None

@@ -92,6 +92,49 @@ def _holds_a_space(shape: Any, band: float) -> bool:
     return False
 
 
+def detached_named_refuse_enclosure_bars(ring, outside, band, source_words):
+    """Separate an independently closed, explicitly named refuse enclosure.
+
+    This is only a competing-perimeter classification. Retain all original
+    walls for separate external structure measurement. Never remove attached
+    structures, unnamed spaces, or components bearing an indoor room name.
+    """
+    if not outside or band <= 0 or ring.is_empty:
+        return set()
+    envelope = Polygon(ring.exterior)
+    labels = standalone_labels(source_words)
+    inside = {t for t, b, _ in labels
+              if _is_room_name(t) and not _is_outdoor(t) and envelope.covers(b)}
+    if len(inside) < MIN_ROOM_NAMES:
+        return set()
+    buffered = [bar.polygon.buffer(CONTACT_PT, join_style=2) for bar in outside]
+    merged = unary_union(buffered)
+    excluded = set()
+    for piece in _parts(merged):
+        if piece.distance(envelope) <= DOORWAY_BANDS * band:
+            continue
+        members = [i for i, geom in enumerate(buffered) if piece.covers(geom)]
+        if not members:
+            continue
+        # Require a genuine closed void containing the entire printed name;
+        # a nearby refuse note cannot own an unrelated structural component.
+        for hole in piece.interiors:
+            void = Polygon(hole)
+            local = [(t, b) for t, b, _ in labels if void.intersects(b)]
+            names = [(t, b) for t, b in local
+                     if re.fullmatch(r"(?:REFUSE|GARBAGE|BIN) (?:ENCLOSURE|AREA|STORE)", t)
+                     and void.covers(b)]
+            if len(names) != 1:
+                continue
+            if any(_is_room_name(t) and not _is_outdoor(t) for t, _ in local):
+                continue
+            # A component with multiple rooms is not a simple refuse enclosure.
+            if len(piece.interiors) != 1:
+                continue
+            excluded.update(id(outside[i]) for i in members)
+    return excluded
+
+
 def outside_ink_is_detached_and_unnamed(
     ring: Polygon, outside: Sequence[Any], band: float, source_words: Sequence[Any], has_wall_identity,
 ) -> tuple[bool, str]:

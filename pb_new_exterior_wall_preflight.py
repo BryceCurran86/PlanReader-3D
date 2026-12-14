@@ -116,6 +116,7 @@ class SourceNativeOuterWallAttempt:
     diagnostic_unsealed_ring_pdf_pts: tuple[tuple[float, float], ...] = ()
     # Why ink outside a closed perimeter was, or was not, accepted as detached and unnamed.
     outside_ink_acceptance_reason: str = ""
+    separate_refuse_enclosure_band_count: int = 0
 
 
 def _independent_outside_nonwall_audit_complete(
@@ -1103,6 +1104,14 @@ def attempt_source_native_outer_wall_first(
         and id(bar) not in dashed_annotation
         and not bar_proven_outside_envelope(bar, wall_ink, source_words)
     ]
+    # Separate independently named closed external refuse structures without
+    # deleting their original wall geometry or changing their trade ownership.
+    if structural_outside and not party_dividers:
+        from pb_source_closed_perimeter_acceptance import detached_named_refuse_enclosure_bars
+        separate_refuse = detached_named_refuse_enclosure_bars(
+            outer, structural_outside, _ring_band_thickness(outer), source_words)
+        structural_outside = [bar for bar in structural_outside if id(bar) not in separate_refuse]
+        counts["separate_refuse_enclosure_band_count"] = len(separate_refuse)
     detached_outside: list = []
     ring_reason = "source_closed_painted_wall_ring_needs_exterior_role_authentication"
     if structural_outside and not party_dividers:
