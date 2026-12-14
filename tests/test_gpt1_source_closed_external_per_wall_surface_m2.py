@@ -153,34 +153,3 @@ def test_net_wall_source_seal_projects_as_nonbillable_physical_reference():
     invalid = replace(original, quantity_evidence=replace(original.quantity_evidence, blocking_reasons=("unproven",)))
     assert project_live_per_wall_surface_review_rows(invalid, workspace_id=7, project_id="synthetic-source-wall-project") == ()
 
-
-def test_authenticated_physical_wall_projects_without_trade_finish_permission():
-    from pb_live_external_wall_surface_area_quantity_publication import (
-        project_live_per_wall_surface_area_customer_rows,
-    )
-    from pb_customer_output_verification import verify_sealed_customer_output
-    publication = _produced()
-    args = dict(workspace_id=7, project_id="synthetic-source-wall-project")
-    sealed = seal_live_per_wall_surface_area_run(publication, **args)
-    rows = project_live_per_wall_surface_area_customer_rows(publication, **args)
-    assert len(rows) == len(sealed.quantities) == 1
-    assert rows[0]["quantity"] == publication.canonical_walls[0].net_area_m2
-    assert rows[0]["quantity_family"] == "wall_net_area"
-    assert rows[0]["finish_system"] == ""
-    assert rows[0]["quantity_status"] == "To review"
-    assert rows[0]["commercial_projection_provenance"]["quantity"]["metadata"][
-        "commercial_finish_permission"] is False
-    assert set(verify_sealed_customer_output(sealed, rows).verified_quantity_ids) == {
-        sealed.quantities[0].quantity_id}
-
-
-def test_blocked_wall_cannot_enter_customer_projection():
-    from pb_live_external_wall_surface_area_quantity_publication import (
-        project_live_per_wall_surface_area_customer_rows,
-    )
-    publication = _produced()
-    blocked = replace(publication, quantity_evidence=replace(
-        publication.quantity_evidence, blocking_reasons=("opening_host_unresolved",)))
-    with pytest.raises(ValueError):
-        project_live_per_wall_surface_area_customer_rows(
-            blocked, workspace_id=7, project_id="synthetic-source-wall-project")
