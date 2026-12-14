@@ -31,6 +31,7 @@ from typing import Any, Mapping, Sequence
 from pb_source_window_footprint_continuity import (
     WindowFootprintBridge,
     _WINDOW_CODE,
+    _DOOR_CODE,
     _words,
 )
 
@@ -187,6 +188,7 @@ def detect_exterior_shopfront_glazing_bridges(
     wall_bars: Sequence[Any] | None = None,
 ) -> tuple[WindowFootprintBridge, ...]:
     labels = _words(source_words, pattern=_WINDOW_CODE)
+    door_labels = _words(source_words, pattern=_DOOR_CODE)
     if not labels or not wall_bars:
         return ()
     bars = [
@@ -309,20 +311,31 @@ def detect_exterior_shopfront_glazing_bridges(
                         last = b
                 if shared < MIN_SHARED_BREAKS:
                     continue
-                # A printed window code beside the run.
-                label_text = None
+                # A matching printed tag names one source-owned glazed
+                # assembly, not an entire façade containing distinct windows
+                # or an entrance. Never choose the first tag in PDF order.
+                # Splitting a run at tag positions would invent jambs;
+                # separately bounded native runs remain eligible.
                 mid_c = 0.5 * (lo_c + hi_c)
-                label_box = None
-                for text, (x0, y0, x1, y1) in labels:
+
+                def in_run(bounds):
+                    x0, y0, x1, y1 = bounds
                     along = 0.5 * (x0 + x1) if axis == "h" else 0.5 * (y0 + y1)
                     across = 0.5 * (y0 + y1) if axis == "h" else 0.5 * (x0 + x1)
-                    if run_lo <= along <= run_hi and abs(across - mid_c) <= LABEL_REACH_PT:
-                        label_text = text
-                        label_box = (x0, y0)
-                        break
-                if label_text is None:
+                    return run_lo <= along <= run_hi and abs(across - mid_c) <= LABEL_REACH_PT
+
+                matching = {
+                    (text.upper(), bounds)
+                    for text, bounds in labels if in_run(bounds)
+                }
+                if len(matching) != 1 or any(
+                    in_run(bounds) for _, bounds in door_labels
+                ):
                     continue
-                label_key = label_text, round(label_box[0], 1), round(label_box[1], 1)
+                key_text, label_box = next(iter(matching))
+                label_text = next(text for text, bounds in labels
+                                  if text.upper() == key_text and bounds == label_box)
+                label_key = key_text, round(label_box[0], 1), round(label_box[1], 1)
                 # Native wall bands within reach at both ends.
                 reach = max(2.0 * width, MULLION_GAP_PT)
 

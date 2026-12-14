@@ -142,7 +142,7 @@ def _canonical_source_trace_model(
         payload = {
             "source_sha256": source_sha256,
             "page_index": page_index,
-            "native_path_indices": [path_index],
+            "native_path_indices": list(recorder.recovered_strip_paths.get(key, (path_index,))),
             "bounds_pdf_pts": bounds,
         }
         wall_strips.append({
@@ -943,6 +943,7 @@ def source_native_trace_preview(
         # native plan has no canonical enclosed-room candidate. Never
         # substitute speculative bands for the canonical barrier model.
         historical_wall_recovery = None
+        historical_room_recorder = None
         if (source_modality.route == "native_vector" and len(drawings) > 20000
                 and not any(r.status.value == "candidate" for r in result.rings)):
             from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
@@ -1004,9 +1005,10 @@ def source_native_trace_preview(
                     build_layered_wall_doorway_room_rings as build_dark_painted_rings,
                 )
                 from pb_source_historical_wall_recovery_review import (
-                    labelled_dark_painted_room_recovery,
+                    labelled_dark_painted_room_recovery, retain_recovered_room_barriers,
                 )
                 dark = None
+                dark_barriers = []
                 try:
                     dark = build_dark_painted_rings(
                         wall_drawings,
@@ -1014,6 +1016,7 @@ def source_native_trace_preview(
                         page_index=page_index,
                         dark_painted_wall_source=True,
                         door_jamb_returns=True,
+                        barrier_observer=lambda strips, fills: dark_barriers.append((strips, fills)),
                     )
                     recovered, why = labelled_dark_painted_room_recovery(
                         result,
@@ -1021,6 +1024,13 @@ def source_native_trace_preview(
                         viewport=retry_viewport,
                         source_words=source_words_for_retry,
                     )
+                    if recovered is not None:
+                        historical_room_recorder = (
+                            retain_recovered_room_barriers(recorder, recovered, *dark_barriers[0])
+                            if len(dark_barriers) == 1 else None
+                        )
+                        if historical_room_recorder is None:
+                            recovered, why = None, "historical_room_barrier_lineage_incomplete"
                 except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
                     recovered, why = None, "dark_painted_room_recovery_unavailable"
                 historical_wall_recovery["dark_painted_room_recovery"] = {
@@ -1034,6 +1044,8 @@ def source_native_trace_preview(
                 }
                 if recovered is not None:
                     result = recovered
+                    historical_wall_recovery["retained_room_barrier_piece_count"] = len(
+                        historical_room_recorder.recovered_strip_paths)
                     historical_wall_recovery["applies_to_canonical_barriers"] = True
                     historical_wall_recovery["canonical_room_source"] = (
                         "labelled_dark_painted_face_jamb_pathway"
@@ -1056,6 +1068,12 @@ def source_native_trace_preview(
             if REASON_PRIMITIVE_CAP in result.reason_codes:
                 review_block = abstained_review_block(packet, source_sha256=sha, page_index=page_index,
                                                       reason="page_over_primitive_cap")
+            elif historical_room_recorder is not None:
+                # The editable Next barrier hook must not pretend to rerun
+                # the independently recovered historical room producer.
+                review_block = abstained_review_block(
+                    packet, source_sha256=sha, page_index=page_index,
+                    reason="historical_room_review_requires_matching_producer")
             elif not recorder.strips:
                 review_block = abstained_review_block(packet, source_sha256=sha, page_index=page_index,
                                                       reason="no_traced_walls_on_this_page")
@@ -1076,6 +1094,8 @@ def source_native_trace_preview(
                     automatic_rings=result.rings, user_rings=assisted.rings,
                     endpoint_reviews=outer_wall.source_wall_endpoint_aperture_review.to_dict().get("endpoint_reviews", ()),
                 )
+        if historical_room_recorder is not None:
+            recorder = historical_room_recorder
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
         dimension_page_role = None
