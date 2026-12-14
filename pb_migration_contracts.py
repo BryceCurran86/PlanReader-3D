@@ -171,6 +171,26 @@ def canonical_contract_json(value: Any) -> str:
     )
 
 
+def layered_room_ring_identity(*, source_sha256, page_index, polygon, closures,
+                               reasons, owners, interior_hole_rings=(),
+                               interior_wall_paths=None):
+    """Shared identity contract; preserve legacy IDs when no hole receipt exists.
+
+    The historical dark-painted producer binds exact hole coordinates and
+    per-hole native strip receipts. The Next producer has no such receipt;
+    its legacy IDs remain stable and its hole geometry remains content-bound.
+    Neither form grants physical or measurement authority.
+    """
+    payload = {"source_sha256": source_sha256, "page_index": page_index,
+               "polygon": polygon, "closures": sorted(closures),
+               "reasons": reasons, "owners": owners}
+    if interior_wall_paths is not None and interior_hole_rings:
+        payload["interior_hole_rings"] = interior_hole_rings
+        payload["interior_wall_paths"] = interior_wall_paths
+    return stable_contract_id("layered_wall_doorway_room_ring", payload,
+                              digest_chars=32)
+
+
 _CANONICAL_ID_PREFIX = re.compile(r"[a-z0-9](?:[a-z0-9_]*[a-z0-9])?\Z")
 
 

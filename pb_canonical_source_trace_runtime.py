@@ -20,7 +20,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import pb_new_source_trace_preview as canonical_preview
-from pb_migration_contracts import stable_contract_id
+from pb_migration_contracts import stable_contract_id, layered_room_ring_identity
 from shapely.errors import GEOSException
 from shapely.geometry import Polygon
 
@@ -392,18 +392,29 @@ def _require_room_identity(room: Mapping[str, Any]) -> None:
         raise CanonicalSourceTraceRouteError(
             "canonical_trace_room_identity_mismatch"
         )
-    identity_payload = {
-        "source_sha256": room.get("source_sha256"),
-        "page_index": room.get("page_index"),
-        "polygon": room.get("polygon_pdf_pts"),
-        "closures": sorted(room.get("bounding_closure_ids") or ()),
-        "reasons": reasons,
-        "owners": room.get("edge_owner_ids"),
-    }
-    expected_id = stable_contract_id(
-        "layered_wall_doorway_room_ring",
-        identity_payload,
-        digest_chars=32,
+    holes = room.get("interior_hole_rings_pdf_pts", [])
+    hole_paths = room.get("bounding_wall_path_indices_per_hole")
+    if "bounding_wall_path_indices_per_hole" in room:
+        declared = set(room.get("bounding_wall_path_indices") or ())
+        if (
+            not isinstance(hole_paths, list) or not holes
+            or len(hole_paths) != len(holes)
+            or any(not isinstance(ids, list)
+                   or any(type(i) is not int or i < 0 or i not in declared for i in ids)
+                   or ids != sorted(set(ids)) for ids in hole_paths)
+        ):
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_room_hole_wall_lineage_mismatch"
+            )
+    expected_id = layered_room_ring_identity(
+        source_sha256=room.get("source_sha256"),
+        page_index=room.get("page_index"),
+        polygon=room.get("polygon_pdf_pts"),
+        closures=room.get("bounding_closure_ids") or (),
+        reasons=reasons,
+        owners=room.get("edge_owner_ids"),
+        interior_hole_rings=holes,
+        interior_wall_paths=hole_paths,
     )
     if room.get("trace_room_id") != expected_id:
         raise CanonicalSourceTraceRouteError(

@@ -50,7 +50,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
-from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id, layered_room_ring_identity
 from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
 
 LAYERED_ROOM_RING_SCHEMA_VERSION = "1.0.0"
@@ -3542,14 +3542,12 @@ def build_layered_wall_doorway_room_rings(
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
         hole_wall_paths = _interior_wall_path_inventory(part, strips, strip_polygons)
-        record_id = stable_contract_id(
-            "layered_wall_doorway_room_ring",
-            {"source_sha256": source_sha256, "page_index": page_index, "polygon": coords,
-             "closures": sorted(bounding_closures), "reasons": reasons, "owners": [list(o) for o in edge_owners],
-             **({"interior_hole_rings": [tuple(tuple(p) for p in list(h.coords)[:-1])
-                                       for h in part.interiors],
-                 "interior_wall_paths": hole_wall_paths} if part.interiors else {})},
-            digest_chars=32,
+        record_id = layered_room_ring_identity(
+            source_sha256=source_sha256, page_index=page_index, polygon=coords,
+            closures=bounding_closures, reasons=reasons, owners=edge_owners,
+            interior_hole_rings=[tuple(tuple(p) for p in list(h.coords)[:-1])
+                                 for h in part.interiors],
+            interior_wall_paths=hole_wall_paths,
         )
         rings.append(LayeredRoomRingRecord(
             record_id=record_id, source_sha256=source_sha256, page_index=page_index,

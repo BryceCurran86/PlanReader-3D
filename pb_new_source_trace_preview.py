@@ -217,6 +217,7 @@ def _canonical_source_trace_model(
 
     rooms = []
     for ring in sorted(result.rings, key=lambda row: row.record_id):
+        hole_paths = getattr(ring, "bounding_wall_path_indices_per_hole", ())
         rooms.append({
             "trace_room_id": str(ring.record_id),
             "source_sha256": source_sha256,
@@ -227,11 +228,13 @@ def _canonical_source_trace_model(
             ],
             "interior_hole_rings_pdf_pts": [
                 [
-                    [round(float(x), 6), round(float(y), 6)]
+                    [float(x), float(y)] if hole_paths else [round(float(x), 6), round(float(y), 6)]
                     for x, y in hole
                 ]
                 for hole in getattr(ring, "interior_hole_rings_pdf_pts", ())
             ],
+            **({"bounding_wall_path_indices_per_hole": [list(ids) for ids in hole_paths]}
+               if hole_paths else {}),
             "area_pt2": round(float(ring.area_pt2), 6),
             "bbox_pdf_pts": [
                 round(float(value), 6) for value in ring.bbox_pdf_pts
