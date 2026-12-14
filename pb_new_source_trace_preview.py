@@ -997,10 +997,16 @@ def source_native_trace_preview(
                     result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
                     historical_wall_recovery["applies_to_canonical_barriers"] = True
             # Next collector historically omitted the dark-painted face/jamb
-            # pathway. When jamb/painted retries still leave zero labelled
-            # rooms, transfer only labelled dark-painted candidates that keep
-            # every prior closure. Never bridge unresolved gaps or mint FIRM.
-            if not any(r.status.value == "candidate" for r in result.rings):
+            # pathway. Do not let one recovered room suppress all further
+            # source-backed recovery. Preserve the original candidate objects
+            # and retry only for a missing literal label inside this viewport.
+            from pb_source_historical_wall_recovery_review import needs_labelled_dark_room_retry
+            if needs_labelled_dark_room_retry(
+                result, viewport=retry_viewport, source_words=source_words_for_retry,
+            ):
+                prior_room_ids = tuple(
+                    r.record_id for r in result.rings if r.status.value == "candidate"
+                )
                 from pb_layered_wall_doorway_room_ring_shadow import (
                     build_layered_wall_doorway_room_rings as build_dark_painted_rings,
                 )
@@ -1026,7 +1032,10 @@ def source_native_trace_preview(
                     )
                     if recovered is not None:
                         historical_room_recorder = (
-                            retain_recovered_room_barriers(recorder, recovered, *dark_barriers[0])
+                            retain_recovered_room_barriers(
+                                recorder, recovered, *dark_barriers[0],
+                                prior_room_ids=prior_room_ids,
+                            )
                             if len(dark_barriers) == 1 else None
                         )
                         if historical_room_recorder is None:
