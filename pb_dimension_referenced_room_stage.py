@@ -990,15 +990,47 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
               companions: Sequence[CompanionPlan] = (), structural_linework: Sequence = ()
               ) -> DimensionReferenceStageResult:
     scale, accepted = consensus_scale(observations)
+    proven_companions = {}
     if scale["status"] != SCALE_CONSENSUS:
-        return DimensionReferenceStageResult("ABSTAINED", ["no_consensus_plan_scale"], scale)
+        # No native dimension bars is not a reason to discard a registered
+        # dimension sheet. Reuse the existing registration authority with a
+        # same-scale hypothesis; it must independently prove offsets, rotation,
+        # coincident native linework and wall-face endpoints. Never override a
+        # conflicting native scale or infer a differently scaled plan here.
+        if scale["status"] == SCALE_ABSTAINED:
+            proven_scales = []
+            for companion in companions:
+                if companion.scale.get("status") != SCALE_CONSENSUS:
+                    continue
+                hypothesis = float(companion.scale["mm_per_pt"])
+                row = register_companion(companion, strips, hypothesis, structural_linework)
+                if row["status"] != "REGISTERED":
+                    continue
+                c_figures, _, _ = transform_companion(companion, row, strips)
+                if len(c_figures) < MIN_SCALE_SUPPORT:
+                    continue
+                proven_companions[(companion.page_index, hypothesis)] = row
+                proven_scales.append((hypothesis, companion.page_index))
+            if proven_scales:
+                proven_scales.sort()
+                hypothesis = proven_scales[len(proven_scales) // 2][0]
+                if all(abs(value / hypothesis - 1.0) <= SCALE_TOLERANCE
+                       for value, _ in proven_scales):
+                    scale = {**scale, "status": SCALE_CONSENSUS, "mm_per_pt": hypothesis,
+                             "drawing_scale_denominator": round(72.0 / 25.4 * hypothesis, 1),
+                             "scale_source": "same_scale_registered_companion",
+                             "source_page_indices": sorted({page for _, page in proven_scales})}
+        if scale["status"] != SCALE_CONSENSUS:
+            return DimensionReferenceStageResult("ABSTAINED", ["no_consensus_plan_scale"], scale)
     mm_per_pt = float(scale["mm_per_pt"])
     figures = _attach_dimension_lines(accepted, bindings)
     unlabelled, recovered = recover_rail_points(figures, observations, segments, mm_per_pt)
     figures = figures + recovered
     registrations, companion_pages = [], {}
     for companion in companions:
-        row = register_companion(companion, strips, mm_per_pt, structural_linework)
+        row = proven_companions.get((companion.page_index, mm_per_pt))
+        if row is None:
+            row = register_companion(companion, strips, mm_per_pt, structural_linework)
         if row["status"] == "REGISTERED":
             c_figures, c_ticks, pages = transform_companion(companion, row, strips)
             figures = figures + c_figures
