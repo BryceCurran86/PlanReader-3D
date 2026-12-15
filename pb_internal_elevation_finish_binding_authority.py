@@ -233,8 +233,8 @@ class InternalElevationFinishBindingProducer:
         return result
 
     def review_sections(self, selector: InternalElevationWallFaceSelector, *,
-                        source, gross_authority, net_authority, scale_authority,
-                        trade_scope_id):
+                        source, gross_authority, scale_authority,
+                        net_authority=None, trade_scope_id=None, physical_net_receipt=None):
         """Measure explicit mixed finish extents through the existing registered face.
 
         Separate review result: the existing single-finish binding and its
@@ -246,7 +246,8 @@ class InternalElevationFinishBindingProducer:
             selector=selector,source=source,wall_face_authority=self._wall_face,
             material_authority=self._material,physical_wall_authority=self._physical_wall,
             gross_authority=gross_authority,net_authority=net_authority,
-            scale_authority=scale_authority,trade_scope_id=trade_scope_id)
+            scale_authority=scale_authority,trade_scope_id=trade_scope_id,
+            physical_net_receipt=physical_net_receipt)
 
     def publish(
         self,
