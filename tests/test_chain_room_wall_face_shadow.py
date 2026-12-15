@@ -158,9 +158,10 @@ def test_nonrectangular_native_perimeter_uses_actual_edges_and_exact_door_roster
     r.depth_dimension_ids=("vertical",)
     binding=ring(box=box)
     d=door(at=(180.,200.))
-    def run_shape(points=polygon, doors=(d,)):
+    def run_shape(points=polygon, doors=(d,), tags=()):
         return measure_wall_faces([r],[binding],doors,{r.record_id:2400.},
-             source_sha256="s",ring_polygons={binding.record_id:points})[0]
+             source_sha256="s",ring_polygons={binding.record_id:points},
+             opening_tags=tags)[0]
     face=run_shape()
     assert face.status is S.CANDIDATE
     assert face.perimeter_basis=="orthogonal_native_ring"
@@ -169,6 +170,12 @@ def test_nonrectangular_native_perimeter_uses_actual_edges_and_exact_door_roster
     assert face.door_record_ids==(d.record_id,)
     assert face.net_area_m2==21.1632
     assert run_shape(doors=(d,d)).status is S.ABSTAINED
+    # An unbound opening in the notch is outside this physical room.
+    assert run_shape(tags=(("D99",(149.,184.,151.,186.)),)).status is S.CANDIDATE
+    # A tag near a real reentrant face must still block net publication.
+    near = run_shape(tags=(("D99",(132.,184.,134.,186.)),))
+    assert near.status is S.ABSTAINED
+    assert "tag:D99" in near.unresolved_closure_ids
     diagonal=list(polygon)
     diagonal[4]=(160.,160.)
     assert run_shape(diagonal).status is S.ABSTAINED
@@ -207,3 +214,20 @@ def test_nonrectangular_perimeter_refuses_inconsistent_scale_or_axis_receipt():
     r.chain_mm_per_point = 100.0
     r.depth_dimension_ids = ("x",)
     assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) is None
+
+def test_schedule_duplicates_preserve_competing_dimension_bases(monkeypatch):
+    import fitz
+    import pb_opening_schedule_v171
+    from pb_chain_room_wall_face_shadow import opening_schedule
+    with fitz.open() as doc:
+        for _ in range(3):
+            p=doc.new_page()
+            p.insert_text((40,40),"DOOR SCHEDULE")
+        payload=doc.tobytes()
+    def parse(page, page_no, **kwargs):
+        return (SimpleNamespace(type_mark="D1",width_mm=800,height_mm=2000,
+                                dimension_basis="leaf" if page_no<3 else "frame"),)
+    monkeypatch.setattr(pb_opening_schedule_v171,"parse_schedule_page",parse)
+    rows=opening_schedule(payload)
+    assert len(rows)==2
+    assert {r.dimension_basis for r in rows}=={"leaf","frame"}
