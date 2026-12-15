@@ -93,7 +93,7 @@ def allocate_wall_finish_regions(*, gross, net, regions):
     return tuple(out)
 
 
-def _elevation_allocations(*, gross, net, host, source_regions, metres_per_point):
+def _elevation_allocations(*, gross, net, host, source_regions, metres_per_point, orientation=None):
     """Map elevation-local source extents; never silently choose an orientation."""
     if (type(metres_per_point) not in (int,float) or not math.isfinite(metres_per_point)
             or metres_per_point<=0 or not _valid_polygon(host) or not _valid_polygon(gross)
@@ -108,6 +108,10 @@ def _elevation_allocations(*, gross, net, host, source_regions, metres_per_point
     s=metres_per_point
     frames=((s,0,0,-s,gx0-s*x0,gy1+s*y0),
             (-s,0,0,-s,gx1+s*x0,gy1+s*y0))
+    if orientation not in (None, 'left', 'right'):
+        raise ValueError('unresolved wall orientation')
+    if orientation is not None:
+        frames = (frames[0 if orientation == 'left' else 1],)*2
     source_regions = tuple(source_regions)
     rows=[]
     for frame in frames:
@@ -143,7 +147,8 @@ def review_elevation_finish_region_geometry(**kwargs):
     rows = tuple({k:v for k,v in asdict(r).items() if k!="net_geometry_wkb_hex"}
                  for r in left)
     return {
-        "coordinate_status": ("reflection_invariant" if invariant
+        "coordinate_status": ("opening_frame_registered" if kwargs.get("orientation") is not None
+                              else "reflection_invariant" if invariant
                               else "horizontal_orientation_unresolved"),
         "sections": rows,
         "region_geometry": (tuple((r.region_id,r.net_geometry_wkb_hex)

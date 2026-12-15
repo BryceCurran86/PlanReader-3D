@@ -50,7 +50,8 @@ def _native_shapes(page, viewport):
 
 def review_registered_wall_finish_sections(*, selector, source, wall_face_authority,
         material_authority, physical_wall_authority, gross_authority,
-        net_authority, scale_authority, trade_scope_id):
+        net_authority, scale_authority, trade_scope_id, opening_void_composition=None,
+        opening_frame_authority=None):
     """Read original source regions for one registered face and reconcile net areas."""
     from pb_internal_elevation_wall_face_authority import (
         InternalElevationWallFaceAuthority, InternalElevationWallFaceSelector, _candidate_aliases)
@@ -136,6 +137,7 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     # All geometry originates in the same native PDF coordinate system.
     with fitz.open(stream=payload,filetype="pdf") as doc:
         page=doc[int(selector.target_page_id)-1]
+        page_rotation=page.rotation
         matrix=page.rotation_matrix
         transform=(matrix.a,matrix.c,matrix.b,matrix.d,matrix.e,matrix.f)
         shapes=[(i,affine_transform(p,transform),stroke,paint)
@@ -198,7 +200,17 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     if len({r.finish_code for r in regions})<2 or used!={o.record_id for o,_ in marks}:
         return _blocked("complete_mixed_wall_finish_partition_unresolved")
     try:
-        allocation=review_elevation_finish_region_geometry(gross=gross,net=net,host=host,source_regions=regions,metres_per_point=metre)
+        orientation=None; orientation_ids=()
+        if opening_void_composition is not None or opening_frame_authority is not None:
+            if opening_void_composition is None or opening_frame_authority is None:
+                return _blocked("incomplete_opening_orientation_authorities")
+            from pb_wall_finish_opening_orientation import resolve_opening_frame_orientation
+            orientation,orientation_ids=resolve_opening_frame_orientation(
+                face=face,gross_record=g,net_record=n,host=host,gross=gross,net=net,
+                metres_per_point=metre,opening_void_composition=opening_void_composition,
+                frame_authority=opening_frame_authority,page_rotation=page_rotation)
+        allocation=review_elevation_finish_region_geometry(gross=gross,net=net,host=host,
+            source_regions=regions,metres_per_point=metre,orientation=orientation)
         rows=allocation['sections']
     except ValueError as exc:
         return _blocked(str(exc))
@@ -212,5 +224,6 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
             "source_sha256":selector.source_sha256,"revision_id":selector.revision_id,
             "snapshot_id":selector.snapshot_id,"document_id":selector.document_id,
             "coordinate_status":allocation["coordinate_status"],
+            "orientation_evidence_ids":orientation_ids,
             "region_geometry":allocation["region_geometry"],
             "sections":tuple({**row,"source_region":proofs[row["region_id"]]} for row in rows)}

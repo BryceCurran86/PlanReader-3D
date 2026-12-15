@@ -54,7 +54,9 @@ def project_registered_finish_review(review, *, rates_per_m2=None):
     rates={} if rates_per_m2 is None else rates_per_m2
     sections=tuple(review.get("sections",()))
     ids=set(); costs=[]; overlays=[]
-    invariant=review.get("coordinate_status")=="reflection_invariant"
+    invariant=(review.get("coordinate_status")=="reflection_invariant" or
+               (review.get("coordinate_status")=="opening_frame_registered"
+                and bool(review.get("orientation_evidence_ids"))))
     try:
         geometries=tuple(review.get("region_geometry",()))
         geo=dict(geometries)
@@ -100,4 +102,4 @@ def project_registered_finish_review(review, *, rates_per_m2=None):
         return out
     return {**out,"status":"REVIEW","costing_preview":tuple(costs),
             "vr_wall_finish_regions":tuple(overlays),
-            "vr_geometry_status":"reflection_invariant" if invariant else "orientation_unresolved"}
+            "vr_geometry_status":review["coordinate_status"] if invariant else "orientation_unresolved"}
