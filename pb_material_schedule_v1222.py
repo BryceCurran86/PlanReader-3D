@@ -809,6 +809,8 @@ def apply(app: Any) -> None:
         _apply_unique_page_finishes(app_obj, int(workspace_id), state)
         issues = build_review_issues(app_obj, int(workspace_id), report, state)
         state["review_issues"] = issues
+        from pb_structural_callout_discovery import workspace_structural_callouts
+        state["structural_callouts"] = workspace_structural_callouts(app_obj, int(workspace_id))
         state["analysed_at"] = app_obj.now_stamp()
         _setting_set(app_obj, int(workspace_id), state)
         report["material_codes"] = len(state.get("dictionary") or {})
@@ -828,6 +830,11 @@ def apply(app: Any) -> None:
         base_panel(app_obj, workspace)
         review_panel(app_obj, workspace)
         from pb_structural_procurement_panel import render_structural_procurement_review
+        callouts = _setting_get(app_obj, int(workspace["id"])).get("structural_callouts", [])
+        if callouts:
+            with app_obj.st.expander("Detected structural schedule callouts", expanded=False):
+                app_obj.st.caption("Candidate text only; physical membership and fabrication lengths require verification.")
+                app_obj.st.dataframe(app_obj.pd.DataFrame(callouts), use_container_width=True, hide_index=True)
         render_structural_procurement_review(app_obj, workspace)
 
     auto.auto_geometry_panel = _panel_with_review
