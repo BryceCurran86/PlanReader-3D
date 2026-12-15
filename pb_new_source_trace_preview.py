@@ -484,6 +484,8 @@ def source_native_trace_preview(
     dimension_reference_stage: bool = True,
     include_preview_png: bool = True,
     hash_geometry_correction: bool = False,
+    exterior_only: bool = False,
+    require_exterior_checkpoint: bool = False,
 ) -> tuple[dict, bytes | None]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -834,6 +836,14 @@ def source_native_trace_preview(
                 live_doc.close()
         else:
             _report("outer_boundary_evidence_ready", .38)
+        exterior_review = None
+        if exterior_only or require_exterior_checkpoint:
+            from pb_geometry_exterior_checkpoint import exterior_checkpoint, render_exterior_checkpoint
+            exterior_review = exterior_checkpoint(page, outer_wall, page_index=page_index, source_sha256=sha)
+            if exterior_only:
+                return exterior_review, render_exterior_checkpoint(page, exterior_review) if include_preview_png else None
+            if not exterior_review["interior_tracing_allowed"]:
+                raise ValueError("exterior_checkpoint:" + exterior_review["reason"])
         # The same original-native preview also exposes independently paired
         # printed two-axis window figures ↔ native hosted aperture witnesses.
         # This stage is deliberately non-authoritative and cannot alter wall,
@@ -1851,6 +1861,8 @@ def source_native_trace_preview(
             summary["external_wall_joint_paint_count"] = len(outer_wall.source_wall_joint_paint)
         if review_block is not None:
             summary["user_assisted_review"] = review_block
+        if exterior_review is not None:
+            summary["exterior_checkpoint"] = exterior_review
         if dimension_reference_block is not None:
             summary["dimension_reference_stage"] = dimension_reference_block
         if hash_correction_block is not None:
