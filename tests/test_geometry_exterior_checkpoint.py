@@ -66,3 +66,37 @@ def test_original_page_exterior_markout_png():
         page.insert_text((10,10),"Native plan")
         png = checkpoint.render_exterior_checkpoint(page,{"polygon_pdf_pts":_attempt().polygon_pdf_pts})
         assert png.startswith(b"\x89PNG")
+
+
+def test_hosted_native_window_plane_removes_projection_without_erasing_wall(monkeypatch):
+    from shapely.geometry import Polygon
+    import pb_shared_native_vector_inventory as inventory
+    layer = "Enclosure_WallExternal"
+    rows = [
+        {"layer":layer, "fill":(0.,0.,0.), "rect":fitz.Rect(7,0,10,3)},
+        {"layer":layer, "fill":(0.,0.,0.), "rect":fitz.Rect(7,7,10,10)},
+        {"layer":layer, "fill":None, "rect":fitz.Rect(10,3,10,7),
+         "items":[("l",fitz.Point(10,3),fitz.Point(10,7))]},
+    ]
+    monkeypatch.setattr(inventory, "shared_native_drawings", lambda page: rows)
+    points = [(0,0),(10,0),(10,3),(11,3),(11,7),(10,7),(10,10),(0,10)]
+    edge = {"start":[11,3],"end":[11,7],"length_mm":800}
+    bridge = {"axis":"v","bounds_pdf_pts":[7,3,10,7],
+              "left_host_path_id":0,"right_host_path_id":1,"marker_path_ids":[2]}
+    corrected, receipts, unresolved = checkpoint._resolve_hosted_aperture_faces(
+        None, points, [edge], {"windows":[bridge]})
+    assert not unresolved
+    assert receipts[0]["geometry_changed"]
+    assert Polygon(corrected).equals(Polygon([(0,0),(10,0),(10,10),(0,10)]))
+    # Original structural fill in the putative cut blocks the correction.
+    rows.append({"layer":layer,"fill":(0.,0.,0.),"rect":fitz.Rect(10,4,11,6)})
+    original, receipts, unresolved = checkpoint._resolve_hosted_aperture_faces(
+        None, points, [edge], {"windows":[bridge]})
+    assert not receipts and unresolved == [edge]
+    assert Polygon(original).equals(Polygon(points))
+    # The window receipt is insufficient without a native full-face marker.
+    rows.pop()
+    rows[2]["items"] = []
+    original, receipts, unresolved = checkpoint._resolve_hosted_aperture_faces(
+        None, points, [edge], {"windows":[bridge]})
+    assert not receipts and unresolved == [edge]
