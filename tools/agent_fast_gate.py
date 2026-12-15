@@ -67,6 +67,7 @@ LANES: Mapping[str, Lane] = {
         "tests/test_layered_building_ceiling_totals.py",
         "tests/test_source_chain_bounded_room_shadow.py",
         "tests/test_chain_room_wall_face_shadow.py",
+        "tests/test_chain_wall_native_jamb_gap.py",
         "tests/test_live_gross_wall_geometry_composition.py",
         "tests/test_live_external_physical_net_wall_publication.py",
         "tests/test_live_net_wall_boolean_composition.py",
