@@ -1,0 +1,34 @@
+name: Geometry-only hash correction
+on:
+  pull_request:
+    paths:
+      - 'pb_geometry_only_engine.py'
+      - 'pb_geometry_hash_correction.py'
+      - 'pb_dimension_referenced_room_stage.py'
+      - 'pb_dimension_wall_position_review.py'
+      - 'pb_new_source_trace_preview.py'
+      - 'pb_canonical_source_trace_runtime.py'
+      - 'pb_source_historical_wall_recovery_review.py'
+      - 'tests/test_geometry*.py'
+      - 'tests/test_dimension_referenced_room_stage.py'
+      - 'tests/test_dimension_wall_position_review.py'
+      - 'tests/test_source_historical_wall_recovery_review.py'
+      - '.github/workflows/geometry-only-hash-correction.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt -r requirements-ci-v1228.txt
+      - run: python -m pytest -q tests/test_geometry_only_engine.py tests/test_geometry_hash_correction.py tests/test_dimension_wall_position_review.py tests/test_dimension_referenced_room_stage.py tests/test_source_historical_wall_recovery_review.py
