@@ -6,6 +6,10 @@ on:
       - 'pb_internal_elevation_finish_binding_authority.py'
       - 'pb_wall_finish_section_allocation.py'
       - 'pb_bound_wall_finish_customer_bridge.py'
+      - 'pb_live_external_physical_net_wall_publication.py'
+      - 'pb_live_registered_wall_finish_composition.py'
+      - 'pb_live_physical_net_wall_integration.py'
+      - 'pb_auto_geometry_v1219.py'
       - 'tests/test_internal_elevation_finish_section_connection.py'
       - 'tests/test_wall_finish_section_allocation.py'
       - '.github/workflows/test-h55-mixed-wall-finish.yml'
@@ -35,4 +39,5 @@ jobs:
             tests/test_wall_finish_section_allocation.py \
             tests/test_internal_elevation_finish_section_connection.py \
             tests/test_internal_elevation_finish_binding_authority_v1.py \
-            tests/test_gpt1_wall_finish_customer_batch_atomicity.py
+            tests/test_gpt1_wall_finish_customer_batch_atomicity.py \
+            tests/test_gpt1_live_external_wall_per_wall_quantity_integration.py
