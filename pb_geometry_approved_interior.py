@@ -115,6 +115,11 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None):
             if accepted:
                 result,recorder,options=retry,rr,retry_opts
                 dims=stage(result,recorder)
+        from pb_geometry_shared_room_recovery import recover_historical_shared_rooms, review_hash_polygons
+        shared_room_review = recover_historical_shared_rooms(page, rows, words, outer, result,
+            source_sha256=digest, page_index=page_index)
+        hash_polygon_review = review_hash_polygons(dims.to_dict(), result.rings)
+        progress(f'historical shared room candidates: {len(shared_room_review["historical_shared_candidates"])}')
         correction=reconstruct_hash_geometry(dims.to_dict(),result,recorder,tuple(outer.exterior.coords)[:-1],
             lambda hook:build_layered_wall_doorway_room_rings(rows,**options,barrier_view=scope_hook(hook)))
         room_polys=[(r,Polygon(r.polygon_pdf_pts,r.interior_hole_rings_pdf_pts)) for r in result.rings]
@@ -138,7 +143,8 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None):
             'openings':[{'closure_id':c.closure_id,'kind':c.kind,'native_path_indices':c.native_path_indices,'bounds_pdf_pts':recorder.closures[c.closure_id].bounds} for c in result.closures if c.closure_id in recorder.closures],
             'rooms':[dict(shape(p),record_id=r.record_id,status=r.status.value,reason_codes=r.reason_codes,within_approved_exterior=outer.buffer(.01).covers(p)) for r,p in room_polys],
             'room_labels':labels,'unresolved_gap_count':result.unresolved_gap_count,'dimension_reference_stage':dims.to_dict(),
-            'native_recovery_retries':retries,'hash_position_correction':correction,'quantity_authorized':False,'commercial_publishable':False}
+            'native_recovery_retries':retries,'shared_room_review':shared_room_review,
+            'hash_polygon_review':hash_polygon_review,'hash_position_correction':correction,'quantity_authorized':False,'commercial_publishable':False}
 
 
 if __name__=='__main__':
