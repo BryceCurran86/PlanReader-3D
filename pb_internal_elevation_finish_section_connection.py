@@ -21,7 +21,7 @@ from shapely.affinity import affine_transform
 from shapely.geometry import box, LineString
 
 from pb_migration_contracts import EvidenceResolutionStatus as Status, stable_contract_id
-from pb_wall_finish_section_allocation import WallFinishRegion, allocate_elevation_finish_regions
+from pb_wall_finish_section_allocation import WallFinishRegion, review_elevation_finish_region_geometry
 
 
 def _blocked(reason):
@@ -198,7 +198,8 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     if len({r.finish_code for r in regions})<2 or used!={o.record_id for o,_ in marks}:
         return _blocked("complete_mixed_wall_finish_partition_unresolved")
     try:
-        rows=allocate_elevation_finish_regions(gross=gross,net=net,host=host,source_regions=regions,metres_per_point=metre)
+        allocation=review_elevation_finish_region_geometry(gross=gross,net=net,host=host,source_regions=regions,metres_per_point=metre)
+        rows=allocation['sections']
     except ValueError as exc:
         return _blocked(str(exc))
     return {"status":"CANDIDATE","reason":"registered_wall_finish_sections_net_reconciled",
@@ -207,4 +208,9 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
             "wall_face_mapping_record_id":face.record_id,"gross_record_id":g.record_id,
             "net_record_id":n.record_id,"scale_record_id":scale.record_id,
             "original_host_outline_path":host_index,
+            "wall_local_frame_id":g.wall_local_frame_id,
+            "source_sha256":selector.source_sha256,"revision_id":selector.revision_id,
+            "snapshot_id":selector.snapshot_id,"document_id":selector.document_id,
+            "coordinate_status":allocation["coordinate_status"],
+            "region_geometry":allocation["region_geometry"],
             "sections":tuple({**row,"source_region":proofs[row["region_id"]]} for row in rows)}
