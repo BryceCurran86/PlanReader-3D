@@ -913,3 +913,26 @@ def test_rail_continuation_is_order_independent_and_rejects_foreign_colour():
         ticks, recovered = stage.recover_rail_points([fig], [], order, 10.)
         assert [p for p, _, _ in ticks] == [(140., 0.)]
         assert not recovered
+
+
+def test_dimensionless_structural_page_uses_registered_same_scale_companion():
+    plan = Plan(mm_per_pt=K100, style="tick", bind_small=True)
+    companion = _companion(plan)
+    result = plan.run(observations=[], bindings=[], segments=[], companions=[companion],
+                      structural_linework=_structural_linework(plan))
+    assert result.scale["scale_source"] == "same_scale_registered_companion"
+    assert result.scale["source_page_indices"] == [7]
+    assert result.companion_registrations[0]["status"] == "REGISTERED"
+    assert result.rings[0]["status"] == RING_REFERENCE_CLOSED
+    assert all(line.status == STATUS_FACE_BOUND for line in result.reference_lines)
+    assert not result.to_dict()["tracer_geometry_changed"]
+
+
+def test_dimensionless_page_does_not_borrow_unregistered_companion_scale():
+    plan = Plan(mm_per_pt=K100, style="tick", bind_small=True)
+    result = plan.run(observations=[], bindings=[], segments=[],
+                      companions=[_companion(plan, linework=())],
+                      structural_linework=_structural_linework(plan))
+    assert result.status == "ABSTAINED"
+    assert result.scale["status"] == SCALE_ABSTAINED
+    assert not result.reference_lines
