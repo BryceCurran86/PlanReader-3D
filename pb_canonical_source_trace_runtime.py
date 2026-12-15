@@ -710,6 +710,7 @@ def trace_canonical_source_page(
     review_packet: Mapping | None = None,
     piece_cache=None,
     preview_callable: Callable | None = None,
+    hash_geometry_correction: bool = False,
 ) -> CanonicalSourceTracePage:
     """Run and validate the one approved tracer for a source PDF page."""
     path = Path(pdf_path)
@@ -747,7 +748,7 @@ def trace_canonical_source_page(
     if (cache is not None and viewport_pdf_pts is None and progress_callback is None
             and not include_preview_png and not source_owned_doorway_chord_shadow
             and source_owned_doorway_chord_closures and review_packet is None
-            and piece_cache is None and preview_callable is None):
+            and piece_cache is None and preview_callable is None and not hash_geometry_correction):
         reuse_key = _automatic_reuse_key(source_sha256, page_index)
         cached = cache.get(reuse_key)
         if cached is not None:
@@ -770,6 +771,8 @@ def trace_canonical_source_page(
         "review_packet": review_packet,
         "piece_cache": piece_cache,
     }
+    if hash_geometry_correction:
+        preview_kwargs["hash_geometry_correction"] = True
     if preview_callable is None:
         summary, png = canonical_preview.source_native_trace_preview(
             path, page_index, include_preview_png=include_preview_png, **preview_kwargs,
