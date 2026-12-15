@@ -241,3 +241,20 @@ def test_nonfinite_or_nonphysical_height_never_issues_wall_quantity():
         (face,)=run([room()],[ring()],[door()],height=height)
         assert face.status is S.ABSTAINED
         assert face.gross_area_m2 is None and face.net_area_m2 is None
+
+def test_schedule_duplicates_preserve_competing_dimension_bases(monkeypatch):
+    import fitz
+    import pb_opening_schedule_v171
+    from pb_chain_room_wall_face_shadow import opening_schedule
+    with fitz.open() as doc:
+        for _ in range(3):
+            p=doc.new_page()
+            p.insert_text((40,40),"DOOR SCHEDULE")
+        payload=doc.tobytes()
+    def parse(page, page_no, **kwargs):
+        return (SimpleNamespace(type_mark="D1",width_mm=800,height_mm=2000,
+                                dimension_basis="leaf" if page_no<3 else "frame"),)
+    monkeypatch.setattr(pb_opening_schedule_v171,"parse_schedule_page",parse)
+    rows=opening_schedule(payload)
+    assert len(rows)==2
+    assert {r.dimension_basis for r in rows}=={"leaf","frame"}
