@@ -70,6 +70,15 @@ def run_authorized_structural_review(connection, principal, workspace, resolutio
             or resolution.selector.snapshot_id != workspace.scope.snapshot_id):
         raise ValueError("structural source scope conflict")
     book = load_authorized_cost_book(connection, principal, workspace)
+    return review_with_authorized_book(workspace, resolution, catalog, book, kerf_mm=kerf_mm)
+
+
+def review_with_authorized_book(workspace, resolution, catalog, book, *, kerf_mm):
+    from pb_vr_live_costing import LiveCostBook
+    if type(book) is not LiveCostBook or (book.tenant_id, book.workspace_id, book.source_sha256.lower(), book.snapshot_id) != (workspace.tenant_id, workspace.scope.workspace_id, workspace.scope.source_sha256.lower(), workspace.scope.snapshot_id):
+        raise ValueError("rate book scope conflict")
+    if resolution.selector.source_sha256.lower() != workspace.scope.source_sha256.lower() or resolution.selector.snapshot_id != workspace.scope.snapshot_id:
+        raise ValueError("structural source scope conflict")
     cuts, missing = reconcile_member_lengths(resolution, extract_definition_lengths(resolution))
     # Definition text is not a normalized material SKU; catalog must explicitly
     # match the entire source section specification, with no fuzzy substitution.
