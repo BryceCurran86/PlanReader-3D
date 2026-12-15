@@ -21,7 +21,7 @@ from typing import Callable
 from pb_builder_edition_architecture import CanonicalCompanyRate
 from pb_vr_editor_readonly_wsgi import AuthorizedSceneWorkspace, EditorPrincipal
 from pb_vr_editor_scene_manifest import VerifiedSourceWitness
-from pb_vr_live_costing import LiveCostBook, LiveRateBinding
+from pb_vr_live_costing import LiveCostBook, LiveRateBinding, FinishRegionRateBinding
 
 
 def install_rate_book_schema(connection: sqlite3.Connection) -> None:
@@ -82,12 +82,16 @@ def _check_book_scope(book: LiveCostBook, workspace: AuthorizedSceneWorkspace) -
         book.snapshot_id != scope.snapshot_id):
         raise ValueError("rate_book_source_scope_mismatch")
     if not all(binding.canonical_object_id in _source_owned_targets(workspace)
-               for binding in book.bindings):
+               for binding in (*book.bindings,*book.finish_region_bindings)):
         raise ValueError("rate_binding_unwitnessed_canonical_owner")
 
 
 def _encode(book: LiveCostBook) -> str:
-    return json.dumps(asdict(book), sort_keys=True, separators=(",", ":"),
+    data=asdict(book)
+    # Preserve the digest of legacy books that have no region bindings.
+    if not book.finish_region_bindings:
+        data.pop('finish_region_bindings')
+    return json.dumps(data, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=True, allow_nan=False)
 
 
@@ -107,7 +111,8 @@ def _decode(raw: str) -> LiveCostBook:
         "revision", "currency", "tax_pct", "contingency_pct",
         "bindings", "evidence_ids",
     }
-    if set(values) != expected or not isinstance(values["bindings"], list):
+    if (set(values) not in (expected, expected|{"finish_region_bindings"})
+            or not isinstance(values["bindings"], list)):
         raise ValueError("rate_book_document_schema_invalid")
     bindings = []
     for item in values["bindings"]:
@@ -123,13 +128,24 @@ def _decode(raw: str) -> LiveCostBook:
             rate=CanonicalCompanyRate(**item["rate"]),
             binding_evidence_ids=tuple(item["binding_evidence_ids"]),
         ))
+    raw_regions=values.get('finish_region_bindings',[])
+    if not isinstance(raw_regions,list):
+        raise ValueError('finish_rate_bindings_schema_invalid')
+    regions=[]
+    for item in raw_regions:
+        if (not isinstance(item,dict) or set(item)!=set(FinishRegionRateBinding.__dataclass_fields__)
+                or not isinstance(item['rate'],dict)
+                or set(item['rate'])!=set(CanonicalCompanyRate.__dataclass_fields__)):
+            raise ValueError('finish_rate_binding_schema_invalid')
+        regions.append(FinishRegionRateBinding(**{**item,'rate':CanonicalCompanyRate(**item['rate']),
+                            'binding_evidence_ids':tuple(item['binding_evidence_ids'])}))
     return LiveCostBook(
         tenant_id=values["tenant_id"], workspace_id=values["workspace_id"],
         source_sha256=values["source_sha256"],
         snapshot_id=values["snapshot_id"], revision=values["revision"],
         currency=values["currency"], tax_pct=values["tax_pct"],
         contingency_pct=values["contingency_pct"], bindings=tuple(bindings),
-        evidence_ids=tuple(values["evidence_ids"]),
+        evidence_ids=tuple(values["evidence_ids"]), finish_region_bindings=tuple(regions),
     )
 
 

@@ -94,6 +94,31 @@ class LiveRateBinding:
 
 
 @dataclass(frozen=True)
+class FinishRegionRateBinding:
+    """Explicit company rate for one original face/region/material definition."""
+    canonical_object_id: str
+    physical_face_id: str
+    region_id: str
+    finish_code: str
+    definition_record_id: str
+    rate: CanonicalCompanyRate
+    binding_evidence_ids: tuple[str, ...]
+
+    def __post_init__(self):
+        if any(type(v) is not str or not v.strip() or v!=v.strip() for v in
+               (self.canonical_object_id,self.physical_face_id,self.region_id,
+                self.finish_code,self.definition_record_id)):
+            raise ValueError("finish_rate_identity_required")
+        if (type(self.rate) is not CanonicalCompanyRate or self.rate.unit!="m2"
+                or not self.rate.evidence_ids):
+            raise ValueError("finish_rate_requires_proven_m2_company_rate")
+        evidence=require_evidence_ids(self.binding_evidence_ids,"finish_rate_binding_evidence")
+        if not evidence:
+            raise ValueError("finish_rate_binding_evidence_missing")
+        object.__setattr__(self,"binding_evidence_ids",evidence)
+
+
+@dataclass(frozen=True)
 class LiveCostBook:
     """Read from the logged-in tenant's rate repository, never browser JSON."""
     tenant_id: str
@@ -106,6 +131,7 @@ class LiveCostBook:
     contingency_pct: str
     bindings: tuple[LiveRateBinding, ...]
     evidence_ids: tuple[str, ...]
+    finish_region_bindings: tuple[FinishRegionRateBinding, ...] = ()
 
     def __post_init__(self):
         if not all(type(x) is str and x and len(x) <= 128 for x in (
@@ -141,6 +167,16 @@ class LiveCostBook:
         for targets in by_object.values():
             if {"wall_gross_area", "wall_net_area"}.issubset(targets):
                 raise ValueError("wall_gross_net_double_pricing_forbidden")
+        if type(self.finish_region_bindings) is not tuple or len(self.finish_region_bindings)>2000:
+            raise ValueError("finish_region_rate_bindings_invalid")
+        finish_keys=set()
+        for item in self.finish_region_bindings:
+            if type(item) is not FinishRegionRateBinding or item.rate.currency!=self.currency:
+                raise ValueError("finish_region_rate_binding_invalid")
+            key=(item.canonical_object_id,item.physical_face_id,item.region_id)
+            if key in finish_keys:
+                raise ValueError("duplicate_finish_region_rate")
+            finish_keys.add(key)
 
 
 def _components(quantity: Decimal, rate: CanonicalCompanyRate,
@@ -411,3 +447,54 @@ def price_catalogue_selection(selection, *, row, workspace, book, binding):
         "rateBookRevision": book.revision, "rateEvidenceIds": list(binding.rate.evidence_ids),
         "bindingEvidenceIds": list(binding.evidence_ids),
     }
+
+
+def price_registered_finish_review(*, review, canonical_object_id, principal, workspace, book):
+    """Use the company cost formula and persisted explicit region rates.
+
+    These amounts are a separate, non-billable review preview, never an
+    addition to a whole-wall quote or an authorization of a source quantity.
+    """
+    from pb_vr_live_ratebook_store import _authorized, _check_book_scope
+    from pb_wall_finish_review_delivery import project_registered_finish_review
+    _authorized(principal,workspace)
+    _check_book_scope(book,workspace)
+    scope=workspace.scope
+    if any(review.get(k)!=v for k,v in (
+        ("document_id",scope.document_id),("revision_id",scope.revision_id),
+        ("source_sha256",scope.source_sha256),("snapshot_id",scope.snapshot_id))):
+        raise ValueError("finish_review_source_scope_mismatch")
+    owners=[obj for obj in workspace.objects
+            if workspace.canonical_object_ids.get(obj.object_id)==canonical_object_id
+            and obj.object_type=="wall"]
+    if len(owners)!=1:
+        raise ValueError("finish_review_canonical_wall_unresolved")
+    owner=owners[0]
+    witness=workspace.source_witnesses.get(owner.object_id)
+    if not isinstance(witness,VerifiedSourceWitness) or not witness.matches(scope,owner):
+        raise ValueError("finish_review_wall_source_unverified")
+    checked=project_registered_finish_review(review)
+    if checked["status"]!="REVIEW":
+        raise ValueError("finish_review_invalid")
+    bindings={(b.canonical_object_id,b.physical_face_id,b.region_id):b
+              for b in book.finish_region_bindings}
+    results=[]
+    for row in checked["costing_preview"]:
+        key=(canonical_object_id,row["physical_face_id"],row["region_id"])
+        b=bindings.get(key)
+        base={"regionId":row["region_id"],"finishCode":row["finish_code"],
+              "physicalFaceId":row["physical_face_id"],"quantityM2":row["net_area_m2"],
+              "rateBookRevision":book.revision,"currency":book.currency,
+              "previewOnly":True,"commercialPublicationAllowed":False}
+        if b is None:
+            results.append({**base,"status":"UNPRICED"})
+            continue
+        if (b.finish_code!=row["finish_code"] or
+                b.definition_record_id!=row["source_region"]["definition_id"]):
+            raise ValueError("finish_region_rate_material_conflict")
+        amount=_components(_decimal(row["net_area_m2"],"finish_quantity",_MAX_QTY),b.rate,book)
+        results.append({**base,"status":"REVIEW","priceExTax":_str(amount["sellExTax"]),
+                        "priceIncTax":_str(amount["sellIncTax"]),
+                        "rateKey":b.rate.rate_key,"rateEvidenceIds":list(b.rate.evidence_ids),
+                        "bindingEvidenceIds":list(b.binding_evidence_ids)})
+    return tuple(results)
