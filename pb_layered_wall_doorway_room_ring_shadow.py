@@ -50,7 +50,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
-from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id, layered_room_ring_identity
 from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
 
 LAYERED_ROOM_RING_SCHEMA_VERSION = "1.0.0"
@@ -3016,6 +3016,7 @@ def build_layered_wall_doorway_room_rings(
     source_opening_words: Sequence[SourceOpeningWord] = (),
     complete_gap_inventory: bool = False,
     wall_outline_continuity: bool = False,
+    barrier_observer=None,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -3450,6 +3451,10 @@ def build_layered_wall_doorway_room_rings(
     median_thickness = thicknesses[len(thicknesses) // 2]
     wall_strip_count = len(strips)
     strips = [*strips, *outline_strips]  # an outline piece owns the room edges it draws; it is not a counted wall strip
+    # Read-only transport of the exact pieces used above. No second
+    # detector, alternate closure or callback-selected geometry.
+    if barrier_observer is not None:
+        barrier_observer(tuple(strips), tuple(other_fills))
     sliver_count = 0
     free_space_part_count = 0
     free_space_exterior_touching_count = 0
@@ -3542,14 +3547,12 @@ def build_layered_wall_doorway_room_rings(
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
         hole_wall_paths = _interior_wall_path_inventory(part, strips, strip_polygons)
-        record_id = stable_contract_id(
-            "layered_wall_doorway_room_ring",
-            {"source_sha256": source_sha256, "page_index": page_index, "polygon": coords,
-             "closures": sorted(bounding_closures), "reasons": reasons, "owners": [list(o) for o in edge_owners],
-             **({"interior_hole_rings": [tuple(tuple(p) for p in list(h.coords)[:-1])
-                                       for h in part.interiors],
-                 "interior_wall_paths": hole_wall_paths} if part.interiors else {})},
-            digest_chars=32,
+        record_id = layered_room_ring_identity(
+            source_sha256=source_sha256, page_index=page_index, polygon=coords,
+            closures=bounding_closures, reasons=reasons, owners=edge_owners,
+            interior_hole_rings=[tuple(tuple(p) for p in list(h.coords)[:-1])
+                                 for h in part.interiors],
+            interior_wall_paths=hole_wall_paths,
         )
         rings.append(LayeredRoomRingRecord(
             record_id=record_id, source_sha256=source_sha256, page_index=page_index,
@@ -3640,6 +3643,43 @@ def _interior_wall_path_inventory(part, strips, strip_polygons):
     return tuple(rows)
 
 
+def mask_native_outline_recovery_drawings(original, native_words, legend_lines):
+    """Established original-source masks, shared by all outline retries.
+
+    Native ordinal placeholders and explicit wall/opening ownership survive.
+    Use original rows for semantic, metric and physical authority reproof.
+    """
+    from pb_source_site_wheel_stop_scope import blank_wheel_stop_outline_paths
+    from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+    from pb_source_grouped_trace_filter import (
+        blank_grouped_nonstructural_paths,
+        _is_protected_structural_or_opening_layer,
+    )
+    # The canonical preview already uses these original-source masks.
+    # Reuse them for the production outline fallback, which previously
+    # reopened the raw PDF and reinstated rejected fixture/drafting ink.
+    # Keep the ordinary ring pass unchanged, and preserve native path
+    # ordinals, opaque paint, explicit structural/opening ownership.
+    site_filtered, _site_path_ids = blank_wheel_stop_outline_paths(original, native_words)
+    fixtures_filtered, _fixture_path_ids = blank_legend_fixture_paths(
+        original, site_filtered, native_words, legend_lines,
+    )
+    if len(fixtures_filtered) != len(original) or len(site_filtered) != len(original):
+        drawings = site_filtered if len(site_filtered) == len(original) else original
+    else:
+        fixtures_filtered = tuple(
+            prior if _is_protected_structural_or_opening_layer(raw.get("layer"))
+            else masked
+            for raw, prior, masked in zip(original, site_filtered, fixtures_filtered)
+        )
+        _, drawings, _grouped_counts = blank_grouped_nonstructural_paths(
+            original, fixtures_filtered, fixtures_filtered, native_words,
+        )
+        if len(drawings) != len(original):
+            drawings = site_filtered
+    return drawings
+
+
 def build_from_pdf_bytes(
     source_bytes: bytes, *,     source_sha256: str, page_index: int, sliding_leaf_frame_closure: bool = False,
     stacker_leaf_frame_closure: bool = False,
@@ -3666,36 +3706,8 @@ def build_from_pdf_bytes(
         page = document[page_index]
         drawings = page.get_drawings()
         if wall_outline_continuity and dark_painted_wall_source:
-            from pb_source_site_wheel_stop_scope import blank_wheel_stop_outline_paths
-            from pb_source_fixture_wall_scope import blank_legend_fixture_paths
-            from pb_source_grouped_trace_filter import (
-                blank_grouped_nonstructural_paths,
-                _is_protected_structural_or_opening_layer,
-            )
-            # The canonical preview already uses these original-source masks.
-            # Reuse them for the production outline fallback, which previously
-            # reopened the raw PDF and reinstated rejected fixture/drafting ink.
-            # Keep the ordinary ring pass unchanged, and preserve native path
-            # ordinals, opaque paint, explicit structural/opening ownership.
-            original = drawings
-            native_words = page.get_text("words")
-            site_filtered, _site_path_ids = blank_wheel_stop_outline_paths(original, native_words)
-            fixtures_filtered, _fixture_path_ids = blank_legend_fixture_paths(
-                original, site_filtered, native_words, page.get_text("text").splitlines(),
-            )
-            if len(fixtures_filtered) != len(original) or len(site_filtered) != len(original):
-                drawings = site_filtered if len(site_filtered) == len(original) else original
-            else:
-                fixtures_filtered = tuple(
-                    prior if _is_protected_structural_or_opening_layer(raw.get("layer"))
-                    else masked
-                    for raw, prior, masked in zip(original, site_filtered, fixtures_filtered)
-                )
-                _, drawings, _grouped_counts = blank_grouped_nonstructural_paths(
-                    original, fixtures_filtered, fixtures_filtered, native_words,
-                )
-                if len(drawings) != len(original):
-                    drawings = site_filtered
+            drawings = mask_native_outline_recovery_drawings(
+                drawings, page.get_text("words"), page.get_text("text").splitlines())
         words = (source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
                  if read_source_opening_text else ())
     finally:

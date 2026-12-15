@@ -142,7 +142,7 @@ def _canonical_source_trace_model(
         payload = {
             "source_sha256": source_sha256,
             "page_index": page_index,
-            "native_path_indices": [path_index],
+            "native_path_indices": list(recorder.recovered_strip_paths.get(key, (path_index,))),
             "bounds_pdf_pts": bounds,
         }
         wall_strips.append({
@@ -217,6 +217,7 @@ def _canonical_source_trace_model(
 
     rooms = []
     for ring in sorted(result.rings, key=lambda row: row.record_id):
+        hole_paths = getattr(ring, "bounding_wall_path_indices_per_hole", ())
         rooms.append({
             "trace_room_id": str(ring.record_id),
             "source_sha256": source_sha256,
@@ -227,11 +228,13 @@ def _canonical_source_trace_model(
             ],
             "interior_hole_rings_pdf_pts": [
                 [
-                    [round(float(x), 6), round(float(y), 6)]
+                    [float(x), float(y)] if hole_paths else [round(float(x), 6), round(float(y), 6)]
                     for x, y in hole
                 ]
                 for hole in getattr(ring, "interior_hole_rings_pdf_pts", ())
             ],
+            **({"bounding_wall_path_indices_per_hole": [list(ids) for ids in hole_paths]}
+               if hole_paths else {}),
             "area_pt2": round(float(ring.area_pt2), 6),
             "bbox_pdf_pts": [
                 round(float(value), 6) for value in ring.bbox_pdf_pts
@@ -940,6 +943,7 @@ def source_native_trace_preview(
         # native plan has no canonical enclosed-room candidate. Never
         # substitute speculative bands for the canonical barrier model.
         historical_wall_recovery = None
+        historical_room_recorder = None
         if (source_modality.route == "native_vector" and len(drawings) > 20000
                 and not any(r.status.value == "candidate" for r in result.rings)):
             from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
@@ -993,17 +997,24 @@ def source_native_trace_preview(
                     result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
                     historical_wall_recovery["applies_to_canonical_barriers"] = True
             # Next collector historically omitted the dark-painted face/jamb
-            # pathway. When jamb/painted retries still leave zero labelled
-            # rooms, transfer only labelled dark-painted candidates that keep
-            # every prior closure. Never bridge unresolved gaps or mint FIRM.
-            if not any(r.status.value == "candidate" for r in result.rings):
+            # pathway. Do not let one recovered room suppress all further
+            # source-backed recovery. Preserve the original candidate objects
+            # and retry only for a missing literal label inside this viewport.
+            from pb_source_historical_wall_recovery_review import needs_labelled_dark_room_retry
+            if needs_labelled_dark_room_retry(
+                result, viewport=retry_viewport, source_words=source_words_for_retry,
+            ):
+                prior_room_ids = tuple(
+                    r.record_id for r in result.rings if r.status.value == "candidate"
+                )
                 from pb_layered_wall_doorway_room_ring_shadow import (
                     build_layered_wall_doorway_room_rings as build_dark_painted_rings,
                 )
                 from pb_source_historical_wall_recovery_review import (
-                    labelled_dark_painted_room_recovery,
+                    labelled_dark_painted_room_recovery, retain_recovered_room_barriers,
                 )
                 dark = None
+                dark_barriers = []
                 try:
                     dark = build_dark_painted_rings(
                         wall_drawings,
@@ -1011,6 +1022,7 @@ def source_native_trace_preview(
                         page_index=page_index,
                         dark_painted_wall_source=True,
                         door_jamb_returns=True,
+                        barrier_observer=lambda strips, fills: dark_barriers.append((strips, fills)),
                     )
                     recovered, why = labelled_dark_painted_room_recovery(
                         result,
@@ -1018,6 +1030,16 @@ def source_native_trace_preview(
                         viewport=retry_viewport,
                         source_words=source_words_for_retry,
                     )
+                    if recovered is not None:
+                        historical_room_recorder = (
+                            retain_recovered_room_barriers(
+                                recorder, recovered, *dark_barriers[0],
+                                prior_room_ids=prior_room_ids,
+                            )
+                            if len(dark_barriers) == 1 else None
+                        )
+                        if historical_room_recorder is None:
+                            recovered, why = None, "historical_room_barrier_lineage_incomplete"
                 except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
                     recovered, why = None, "dark_painted_room_recovery_unavailable"
                 historical_wall_recovery["dark_painted_room_recovery"] = {
@@ -1031,6 +1053,8 @@ def source_native_trace_preview(
                 }
                 if recovered is not None:
                     result = recovered
+                    historical_wall_recovery["retained_room_barrier_piece_count"] = len(
+                        historical_room_recorder.recovered_strip_paths)
                     historical_wall_recovery["applies_to_canonical_barriers"] = True
                     historical_wall_recovery["canonical_room_source"] = (
                         "labelled_dark_painted_face_jamb_pathway"
@@ -1053,6 +1077,12 @@ def source_native_trace_preview(
             if REASON_PRIMITIVE_CAP in result.reason_codes:
                 review_block = abstained_review_block(packet, source_sha256=sha, page_index=page_index,
                                                       reason="page_over_primitive_cap")
+            elif historical_room_recorder is not None:
+                # The editable Next barrier hook must not pretend to rerun
+                # the independently recovered historical room producer.
+                review_block = abstained_review_block(
+                    packet, source_sha256=sha, page_index=page_index,
+                    reason="historical_room_review_requires_matching_producer")
             elif not recorder.strips:
                 review_block = abstained_review_block(packet, source_sha256=sha, page_index=page_index,
                                                       reason="no_traced_walls_on_this_page")
@@ -1073,6 +1103,8 @@ def source_native_trace_preview(
                     automatic_rings=result.rings, user_rings=assisted.rings,
                     endpoint_reviews=outer_wall.source_wall_endpoint_aperture_review.to_dict().get("endpoint_reviews", ()),
                 )
+        if historical_room_recorder is not None:
+            recorder = historical_room_recorder
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
         dimension_page_role = None
@@ -1190,6 +1222,11 @@ def source_native_trace_preview(
         if clean_canvas is not None:
             for bridge in outer_wall.window_footprint_bridges:
                 clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.02,.43,.95), fill=(.15,.7,1.), fill_opacity=.3, width=2.2)
+            for assembly in outer_wall.framed_shopfront_assemblies:
+                for bay in assembly.bays:
+                    clean_canvas.draw_rect(fitz.Rect(*bay.bounds_pdf_pts), color=(.02,.43,.95), width=2.2)
+                    if bay.entrance_bounds_pdf_pts is not None:
+                        clean_canvas.draw_rect(fitz.Rect(*bay.entrance_bounds_pdf_pts), color=(.85,.65,.02), width=2.2)
             for bridge in (*outer_wall.garage_door_footprint_bridges, *outer_wall.swing_door_footprint_bridges, *outer_wall.sliding_door_footprint_bridges):
                 clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.85,.65,.02), fill=(1.,.85,.1), fill_opacity=.4, width=2.2)
             for closure in result.closures:
@@ -1234,6 +1271,11 @@ def source_native_trace_preview(
                     color=(0.0, 0.43, 0.95), fill=(0.15, 0.7, 1.0),
                     fill_opacity=0.25, width=2.2,
                 )
+            for assembly in outer_wall.framed_shopfront_assemblies:
+                for bay in assembly.bays:
+                    canvas.draw_rect(fitz.Rect(*bay.bounds_pdf_pts), color=(.02,.43,.95), width=2.2)
+                    if bay.entrance_bounds_pdf_pts is not None:
+                        canvas.draw_rect(fitz.Rect(*bay.entrance_bounds_pdf_pts), color=(.85,.65,.02), width=2.2)
             # Orange denotes a hosted garage panel-lift aperture. Its 2D
             # boundary continues across the door, but it is never wall material.
             for bridge in outer_wall.garage_door_footprint_bridges:
@@ -1515,6 +1557,9 @@ def source_native_trace_preview(
             "external_source_path_ids_outside_rejected_loop_sample": list(
                 outer_wall.diagnostic_outside_source_path_sample
             ),
+            "external_outside_wall_band_census": [
+                band.to_dict() for band in outer_wall.diagnostic_outside_wall_band_census
+            ],
             "source_figured_window_review_status": source_figured_window_reason,
             "source_figured_window_unique_review_count": (
                 len(source_figured_window_review.unique_source_figured_window_bridges)
@@ -1543,6 +1588,10 @@ def source_native_trace_preview(
             ),
             "source_figured_window_review_commercial_authority": False,
             "source_window_footprint_continuity_count": len(outer_wall.window_footprint_bridges),
+            "source_framed_shopfront_assembly_count": len(outer_wall.framed_shopfront_assemblies),
+            "source_framed_shopfront_assemblies": [
+                assembly.to_dict() for assembly in outer_wall.framed_shopfront_assemblies
+            ],
             "source_garage_door_footprint_continuity_count": len(outer_wall.garage_door_footprint_bridges),
             "source_swing_door_footprint_continuity_count": len(outer_wall.swing_door_footprint_bridges),
             "source_sliding_door_footprint_continuity_count": len(

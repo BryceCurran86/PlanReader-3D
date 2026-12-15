@@ -82,3 +82,50 @@ def test_source_hash_gate_precedes_masking(monkeypatch):
                                     dark_painted_wall_source=True,wall_outline_continuity=True)
     assert not result.rings
     assert ring.REASON_SOURCE_HASH in result.reason_codes
+
+
+def test_directed_grouped_review_reaches_masked_outline_only_after_existing_gate(monkeypatch):
+    from types import SimpleNamespace as NS
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    import pb_source_room_trace_acceptance_runtime as runtime
+    import pb_source_open_plan_room_ring_shadow as audit
+    import pb_source_interior_face_open_plan_runtime as label_runtime
+
+    # Use the actual historical fixture-mask source fixture, not a fabricated
+    # masked wall list. The directed threshold resolver is tested separately.
+    payload = _fixture_pdf()
+    sha = hashlib.sha256(payload).hexdigest()
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        original = tuple(doc[0].get_drawings())
+        monkeypatch.setattr(label_runtime, "_open_section_labels_present",
+                            lambda words: ("PREP", "STORE", "SALES"))
+        monkeypatch.setattr(runtime, "selected_view_opening_words", lambda *a, **k: ())
+        monkeypatch.setattr(audit, "audit_open_plan_room_rings", lambda *a, **k: NS(
+            connected_physical_rooms=(), source_section_ownership=(),
+            unresolved_connected_components=()))
+        calls = []
+        def build(rows, **options):
+            calls.append((tuple(rows), options))
+            return NS(status=S.CANDIDATE, rings=(), outlined=options.get("wall_outline_continuity"))
+        monkeypatch.setattr(ring, "build_layered_wall_doorway_room_rings", build)
+        def directed(result, words, *, required_labels, excluded_labels):
+            assert required_labels == ("PREP", "STORE") and excluded_labels == ("SALES",)
+            return {"measurement_threshold": {"topology_only": True},
+                    "quantity_owner_count": 1} if result.outlined else None
+        monkeypatch.setattr(runtime, "recover_directed_opening_boundary", directed)
+        report = runtime.review_original_section_quantity(
+            doc, source_sha256=sha, page_id="1", source_bytes=payload,
+            room_label="PREP", family="floor", required_labels=("PREP", "STORE"),
+            excluded_labels=("SALES",))
+    assert len(calls) == 3
+    assert calls[0][0] == calls[1][0] == original
+    cleaned, options = calls[2]
+    assert options["wall_outline_continuity"] and options["complete_gap_inventory"]
+    assert len(cleaned) == len(original)
+    assert all(not cleaned[i]["items"] for i in range(10, 18))
+    assert cleaned[18:20] == original[18:20]
+    assert report["reason"] == "directed_native_opening_threshold"
+    assert report["parent_ring_evidence"] == "source_wall_outline_continuity"
+    assert report["quantity_owner_count"] == 1
+    assert report["candidate_area_m2"] is None
+    assert not report["measurement_authorized"] and not report["commercial_publishable"]

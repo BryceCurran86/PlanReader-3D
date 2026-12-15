@@ -55,7 +55,8 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, VISIBLE_CONSTRUCTION_STAGES as CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
+import {roofJoinTrim,roofGutterMeshes} from "./roofSectionUnion";
+import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -908,7 +909,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
         if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
-        if(choice.pitch!==undefined){if(multiSelect&&roofGroup.size){reportTool("Select one roof face for pitch changes.");return;}const id=finishContext!.component!.id;if(part==="roof"&&roofComponentKey(id)){construction.current.onShellSettings({...current,roofOptions:adjustRoofFacePitch(options,id,current.pitchDeg,choice.pitch)});}else construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
+        if(choice.pitch!==undefined){if(multiSelect&&roofGroup.size){reportTool("Select one roof face for pitch changes.");return;}const id=finishContext!.component!.id;const section=options.sections?.find(s=>s.id===roofComponentKey(id));if(section){if(section.kind!=="flat")construction.current.onShellSettings({...current,roofOptions:upsertRoofSection(options,{...section,pitch:Math.max(5,Math.min(60,section.pitch+choice.pitch))})});return;}if(part==="roof"&&roofComponentKey(id)){construction.current.onShellSettings({...current,roofOptions:adjustRoofFacePitch(options,id,current.pitchDeg,choice.pitch)});}else construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
         if(choice.postMove!==undefined&&construction.current.shell){if(multiSelect&&roofGroup.size){reportTool("Select one post for movement.");return;}construction.current.onShellSettings({...current,roofOptions:moveVerandahPost(construction.current.shell,options,finishContext!.component!.id,choice.postMove)});return;}
         const ids=multiSelect&&roofGroup.size?[...roofGroup.keys()].filter(id=>shellFloorHosts.some(h=>h.id===id&&h.mesh.visible)&&roofPartOptions(id)===part):[finishContext!.component!.id];
         if(!ids.length)return;
@@ -1619,10 +1620,28 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const connected=[...roofFaces.filter(f=>metal(roofComponentMaterial(roofOptions,f.id))),...roofParts.filter(p=>(p.kind==="skin"||p.kind==="verandah-roof")&&metal(coveringFinish(p)))];
         const relief=connectedRoofRelief(connected.map(p=>p.vertices));
         const roofRelief=new Map(connected.map((p,i)=>[p.id,relief?.[i]]));
+        for(const section of next?.roofUnion?.meshes??[]){
+          const visual=roofSurfaceVisual(section.vertices,details,roofComponentMaterial(roofOptions,section.id),false);
+          const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
+          registerShellComponent(mesh,next!.levelId+":"+section.id,"Independent roof "+section.id);
+        }
+        for(const join of next?.roofUnion?.joins??[]){
+          const vertices=roofJoinTrim(join,roofOptions.fasciaM);if(!vertices.length)continue;
+          const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
+          const kind=join.kind==="valley"||join.kind==="ridge"||join.kind==="step"?"flashing":join.kind==="bargeboard"?"bargeboard":"fascia";
+          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials[kind]?.color??0x666b70,side:THREE.DoubleSide,roughness:.65}));m.userData.surfaceKind="roof";shellGroup.add(m);
+        }
+        const junctionGutters=roofGutterMeshes(next?.roofUnion?.joins??[],roofOptions.gutterWidthM,roofOptions.gutterDepthM);
+        if(junctionGutters.length){const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(junctionGutters.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gutter?.color??0x555b60,side:THREE.DoubleSide,roughness:.65}));m.userData.surfaceKind="roof";shellGroup.add(m);}
+        for(const component of next?.gableDrafts??[]){
+          const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
+          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));
+          m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Independent gable "+component.id.split("@")[1]);
+        }
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
           if(surface.kind==="roof"&&next&&split){
-          if(split?.gables.length)for(const component of gableComponents(split.gables)){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Gable end "+(component.id.split("@")[1]??""));}
+
             for(const face of roofFaces){
               const {geometry,material}=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(roofOptions,face.id),false,roofRelief.get(face.id));
               const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
@@ -1708,6 +1727,18 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       for(const [id,y] of Object.entries(elevations)){
         const upper=state.designStoreys?.find(s=>s.id===id),covered=state.designStoreys?.some(s=>s.above===id&&!!localBuildingShell(state.walls.filter(w=>w.levelId===s.id&&w.scopeKey===sceneScope),state.ceilings.filter(c=>c.levelId===s.id&&c.scopeKey===sceneScope),{...settings,roof:"off",roofOptions:undefined,slabEnabled:true}));
         const local=localBuildingShell(state.walls.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),state.ceilings.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),{...settings,...(covered?{roof:"off" as const,roofOptions:undefined}:{}),...(upper?{slabEnabled:true,slabMm:upper.floorDepthM*1000}:{})});
+        for(const section of local?.roofUnion?.meshes??[]){
+          const visual=roofSurfaceVisual(section.vertices,details,roofComponentMaterial(settings.roofOptions??DEFAULT_ROOF_OPTIONS,section.id),false);
+          const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+          stackedRoofTop=Math.max(stackedRoofTop,...section.vertices.map(v=>v[1]+y));
+        }
+        const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
+        const junctionParts=[...(local?.roofUnion?.joins??[]).map(j=>({vertices:roofJoinTrim(j,options.fasciaM),color:options.materials.flashing?.color??0x666b70})),{vertices:roofGutterMeshes(local?.roofUnion?.joins??[],options.gutterWidthM,options.gutterDepthM),color:options.materials.gutter?.color??0x555b60}];
+        for(const part of junctionParts){if(!part.vertices.length)continue;const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));g.computeVertexNormals();const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:part.color,side:THREE.DoubleSide,roughness:.65}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);}
+            for(const component of local?.gableDrafts??[]){
+              const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
+              const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(settings.roofOptions??DEFAULT_ROOF_OPTIONS,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);
+            }
         for(const s of local?.surfaces??[]){
           if(s.kind==="ceiling")continue;
           if(s.kind==="roof"){
@@ -1715,10 +1746,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             for(const face of roofFaceComponents(split.skin)){
               const visual=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(options,face.id),false);
               const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
-            }
-            for(const component of gableComponents(split.gables)){
-              const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
-              const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(options,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);
             }
             stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));continue;
           }

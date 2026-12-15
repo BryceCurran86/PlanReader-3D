@@ -141,7 +141,9 @@ def test_net_wall_source_seal_projects_as_nonbillable_physical_reference():
     original = _produced()
     rows = project_live_per_wall_surface_review_rows(original, workspace_id=7, project_id="synthetic-source-wall-project")
     run = seal_live_per_wall_surface_area_run(original, workspace_id=7, project_id="synthetic-source-wall-project")
-    assert verify_sealed_customer_output(run, rows).customer_row_count == 1
+    checked = verify_sealed_customer_output(run, rows)
+    assert checked.customer_row_count == 1
+    assert set(checked.verified_quantity_ids) == {run.quantities[0].quantity_id}
     row = rows[0]
     assert row["quantity"] == original.canonical_walls[0].net_area_m2
     assert row["quantity_status"] == "To review"
@@ -152,4 +154,3 @@ def test_net_wall_source_seal_projects_as_nonbillable_physical_reference():
     assert row["commercial_projection_provenance"]["quantity"]["metadata"]["commercial_finish_permission"] is False
     invalid = replace(original, quantity_evidence=replace(original.quantity_evidence, blocking_reasons=("unproven",)))
     assert project_live_per_wall_surface_review_rows(invalid, workspace_id=7, project_id="synthetic-source-wall-project") == ()
-

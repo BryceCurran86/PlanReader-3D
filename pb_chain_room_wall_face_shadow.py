@@ -187,7 +187,7 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
                           unresolved_closure_ids=open_ids)
             if not ring.bounding_closure_ids:
                 reason = REASON_NO_DOORWAY
-            elif open_ids:
+            elif open_ids or len({d.record_id for d in mine}) != len(mine):
                 reason = REASON_OPENING
             elif not height or height <= 0:
                 reason = REASON_HEIGHT
@@ -200,7 +200,12 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
         status = EvidenceResolutionStatus.CANDIDATE if reason == REASON_OK else EvidenceResolutionStatus.ABSTAINED
         record_id = stable_contract_id("chain_room_wall_face", {
             "source_sha256": source_sha256, "room": room.record_id, "reason": reason,
-            "doors": list(fields.get("door_marks", ())), "height": fields.get("height_mm")})
+            "doors": list(fields.get("door_marks", ())), "height": fields.get("height_mm"),
+            **({"perimeter_basis": "orthogonal_native_ring",
+                "perimeter_mm": fields.get("perimeter_mm"),
+                "ring_record_id": matching[0].ring_record_id,
+                "door_record_ids": fields.get("door_record_ids", ())}
+               if fields.get("perimeter_basis") == "orthogonal_native_ring" else {})})
         out.append(ChainRoomWallFace(record_id, room.room_name, box, status, reason, **fields))
     return tuple(sorted(out, key=lambda r: (r.room_name, r.general_ring_bbox)))
 
@@ -234,7 +239,8 @@ def opening_schedule(source_bytes: bytes) -> tuple:
 
 
 def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page_index: int,
-                        chain_records: Sequence[Any], ceiling_heights_mm: Mapping[str, Optional[float]]):
+                        chain_records: Sequence[Any], ceiling_heights_mm: Mapping[str, Optional[float]],
+                        nonrectangular_height_resolver=None):
     """Doors and wall faces of one general plan, building its rings once. Returns (door records, wall faces)."""
     import hashlib
 
@@ -259,7 +265,18 @@ def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page
     doors = bind_door_tags(tags, built.closures, rings, schedule, mm_per_point=sheet_ratio(chain_records),
                            source_sha256=source_sha256, page_index=general_page_index)
     polygons = {r.record_id: g.polygon_pdf_pts for r in rings for g in built.rings if g.record_id == r.ring_record_id}
-    faces = measure_wall_faces(chain_records, rings, doors, ceiling_heights_mm, source_sha256=source_sha256,
+    heights = dict(ceiling_heights_mm)
+    if nonrectangular_height_resolver is not None:
+        for record in chain_records:
+            own = [r for r in rings if tuple(r.ring_bbox_pdf_pts)==tuple(record.general_ring_bbox)
+                   and r.room_names==(record.room_name,)]
+            if len(own)!=1:
+                continue
+            polygon = polygons.get(own[0].record_id, ())
+            if polygon and not _rectangular(record, own[0], record.general_ring_bbox,
+                                             {own[0].record_id: outer_area_pt2(polygon)}):
+                heights[record.record_id] = nonrectangular_height_resolver(polygon)
+    faces = measure_wall_faces(chain_records, rings, doors, heights, source_sha256=source_sha256,
                                opening_tags=opening_tags_on_page(words), ring_polygons=polygons)
     return doors, faces
 

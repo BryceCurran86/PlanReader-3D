@@ -360,6 +360,12 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         if len({o.source_evidence_id for o in ordered_marks}) != len(ordered_marks):
             continue
         definition = definitions_by_occ[occurrence.record_id]
+        # Preserve only an explicit original label already checked against native
+        # words and contained in this exact independently authenticated section.
+        labels = [row["label"] for row in ownership["sections"]
+                  if row["section_id"] == section.source_section_id
+                  and shape.contains(box(*row["label_bounds_pdf_pts"]))]
+        section_label = labels[0].strip() if len(labels) == 1 else None
         out.append(SectionFinishBinding(
             metric=SectionMetric(section.source_section_id,
                 section.source_section_boundary_ids,section.source_pdf_ring),
@@ -369,6 +375,7 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             observation_id=occurrence.source_evidence_id,
             definition_id=definition.record_id,finish_code=occurrence.code,
             semantic_finish=occurrence.semantic_finish,
+            authenticated_section_label=section_label,
             additional_mark_pairs=tuple((o.record_id, o.source_evidence_id)
                                         for o in ordered_marks[1:])))
     return tuple(out)

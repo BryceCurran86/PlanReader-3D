@@ -32,6 +32,7 @@ class SectionFinishBinding:
     semantic_finish: str
     # Additional corroborating marks, not additional billable regions.
     additional_mark_pairs: tuple[tuple[str, str], ...] = ()
+    authenticated_section_label: str | None = None
 
 
 def section_binding_marks(binding):
@@ -155,6 +156,10 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                         finish_definition_record_id=binding.definition_id,
                         finish_code=binding.finish_code,semantic_finish=binding.semantic_finish)
         metadata["canonical_floor_id" if family == "floor_finish_area" else "canonical_ceiling_id"] = identity
+        if binding.authenticated_section_label is not None:
+            if not _valid_id(binding.authenticated_section_label):
+                raise ValueError("invalid authenticated section label")
+            metadata["authenticated_section_label"] = binding.authenticated_section_label
         if binding.additional_mark_pairs:
             metadata["additional_finish_mark_pairs"] = binding.additional_mark_pairs
         evidence = tuple(dict.fromkeys((*parent.evidence_ids,

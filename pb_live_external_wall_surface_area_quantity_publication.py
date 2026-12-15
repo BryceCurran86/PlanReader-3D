@@ -341,7 +341,10 @@ def project_live_per_wall_surface_review_rows(publication, *, workspace_id, proj
         }) for q in projected}
     rows = tuple(quantities_to_takeoff_output_rows(projected, traces_by_quantity_id=traces,
                                                    authorities_by_quantity_id=authorities))
-    verify_sealed_customer_output(sealed, rows)
+    checked = verify_sealed_customer_output(sealed, rows)
+    if (len(rows) != len(quantities)
+            or set(checked.verified_quantity_ids) != {q.quantity_id for q in quantities}):
+        raise ValueError("physical wall customer bijection incomplete")
     return rows
 
 

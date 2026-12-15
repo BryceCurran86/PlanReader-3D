@@ -48,7 +48,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
-from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id, layered_room_ring_identity
 from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
 from pb_new_source_dark_ink_scope import is_source_neutral_dark
 # Port PR #4300 source-ink safeguards into the new tracer rather than
@@ -3266,11 +3266,9 @@ def _form_layered_rooms(
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
         minx, miny, maxx, maxy = part.bounds
-        record_id = stable_contract_id(
-            "layered_wall_doorway_room_ring",
-            {"source_sha256": source_sha256, "page_index": page_index, "polygon": coords,
-             "closures": sorted(bounding_closures), "reasons": reasons, "owners": [list(o) for o in edge_owners]},
-            digest_chars=32,
+        record_id = layered_room_ring_identity(
+            source_sha256=source_sha256, page_index=page_index, polygon=coords,
+            closures=bounding_closures, reasons=reasons, owners=edge_owners,
         )
         rings.append(LayeredRoomRingRecord(
             record_id=record_id, source_sha256=source_sha256, page_index=page_index,

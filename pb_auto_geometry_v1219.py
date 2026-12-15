@@ -1173,6 +1173,11 @@ def _try_physical_net_wall_rows(
         ceiling_rows_by_workspace = {}
         app._live_ceiling_takeoff_rows_by_workspace = ceiling_rows_by_workspace
     ceiling_rows_by_workspace[int(workspace_id)] = []
+    internal_wall_review_by_workspace = getattr(app, "_live_internal_wall_review_by_workspace", None)
+    if not isinstance(internal_wall_review_by_workspace, dict):
+        internal_wall_review_by_workspace = {}
+        app._live_internal_wall_review_by_workspace = internal_wall_review_by_workspace
+    internal_wall_review_by_workspace[int(workspace_id)] = []
 
     seen_opening_quantity_ids: set[str] = set()
 
@@ -1516,6 +1521,7 @@ def _try_physical_net_wall_rows(
         claim: Any,
         topology_pages: Optional[Sequence[int]] = None,
         *, source_scope: Any = None, source_sha256: Optional[str] = None, chain_rows=None,
+        native_area_rows=(),
     ) -> List[Tuple[Any, ...]]:
         """Project every final sealed ceiling; use review replay only as fallback."""
         from dataclasses import replace
@@ -1664,6 +1670,52 @@ def _try_physical_net_wall_rows(
                     f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
                 )
 
+        # The finish-sheet chain publisher's independent figured RCP recovery
+        # must also reach normal application output, not only benchmark handoff.
+        # Preserve all prior ceilings and require the same disjoint admission gate.
+        if source_scope is not None and source_sha256 and native_area_rows:
+            try:
+                from pb_chain_room_publication import project_scoped_registered_chain_ceilings
+                from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
+                wall_references = []
+                registered = project_scoped_registered_chain_ceilings(
+                    source_path, source_sha256=source_sha256, source_scope=source_scope,
+                    selected_page_indices=claim_pages, project_id=project_id,
+                    workspace_id=int(workspace_id),
+                    existing_rows=(*native_area_rows, *projected),
+                    wall_review_sink=wall_references)
+                references = []
+                seen = set()
+                for item in wall_references:
+                    qid = item.get("quantity_id")
+                    if (not qid or qid in seen or item.get("origin")!="AI"
+                            or item.get("quantity_status")!="To review"
+                            or item.get("inclusion_status")!="EXCLUSION"
+                            or item.get("row_role")!="reference_only"
+                            or item.get("source_sha256")!=source_sha256
+                            or not item.get("source_reference")):
+                        raise ValueError("invalid internal wall reference")
+                    seen.add(qid)
+                    references.append(_takeoff_row(
+                        workspace_id=int(workspace_id),section="Internal",
+                        element="Net internal wall faces (physical reference)",
+                        location=str(item["location"]),substrate="Wall",
+                        quantity=float(item["quantity"]),status="To review",
+                        source_page=str(item["source_page"]),
+                        source_reference=f"{SOURCE_PREFIX} · {item['source_reference']}",
+                        confidence="Documented",notes="Orthogonal room perimeter, independent RCP height and exact door deductions. Physical reference only.",
+                        row_role="reference_only",inclusion_status="EXCLUSION",
+                        unit="m²",preserve_quantity=True))
+                internal_wall_review_by_workspace[int(workspace_id)].extend(references)
+                recovered = admit_disjoint_chain_ceiling_rows(
+                    registered, projected, source_evidence=ceiling_source_evidence)
+                review_fallback_ids.update(row["quantity_id"] for row in recovered)
+                projected.extend(recovered)
+            except Exception as exc:
+                chain_ceiling_clear = False
+                current_coverage["family_gaps"].setdefault("ceiling", []).append(
+                    f"registered_chain_ceiling_projection_failed:{type(exc).__name__}")
+        
         # The layered whole-building ceiling issuer was previously reachable
         # only from the source-closed handoff. Invoke the same scoped issuer
         # here only on an empty, conflict-free ceiling route. Never use a
@@ -1936,6 +1988,7 @@ def _try_physical_net_wall_rows(
             claim_kwargs: Dict[str, Any] = {
                 "pages": claim_pages,
                 "recover_supported_opening_areas": True,
+                "source_native_finish_text_shadow": True,
             }
             # Physical topology belongs only to positively source-classified
             # floor-plan sheets. Other positively titled drawing sheets remain
@@ -2047,6 +2100,7 @@ def _try_physical_net_wall_rows(
                     claim,
                     topology_pages=claim_kwargs.get("topology_pages"),
                     source_scope=page_scope, source_sha256=sha256, chain_rows=chain_rows,
+                    native_area_rows=native_area_rows if source_floor_rows is not None else (),
                 )
                 ceiling_rows_by_workspace[int(workspace_id)].extend(source_ceiling_rows)
                 source_report["ceiling_review_row_count"] = len(source_ceiling_rows)
@@ -2638,6 +2692,7 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
         + room_area_rows
         + floor_finish_rows
         + ceiling_rows
+        + list(getattr(app, "_live_internal_wall_review_by_workspace", {}).get(int(workspace_id), ()))
         + partition_rows
         + finish_rows
     )

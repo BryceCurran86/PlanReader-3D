@@ -53,13 +53,16 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
   }
   // Batch only stationary, same-material pieces. Keep moving fronts and worktop
   // meshes independent for picking, animation and hosted fittings.
-  function batchParts(parts:THREE.Mesh[],name:string,material:THREE.MeshStandardMaterial){
+  function batchParts(parts:THREE.Mesh[],name:string,material:THREE.MeshStandardMaterial,owner:THREE.Group=group){
+    if(parts.length<2||parts.some(part=>part.parent!==owner||part.material!==material))return null;
     const geometries=parts.map(part=>{part.updateMatrix();const g=part.geometry.index?part.geometry.toNonIndexed():part.geometry.clone();return g.applyMatrix4(part.matrix);});
     const merged=mergeGeometries(geometries,false);geometries.forEach(g=>g.dispose());
     if(!merged)return null;
     const detailNames=parts.map(part=>part.name);
-    for(const part of parts){group.remove(part);part.geometry.dispose();}
-    const result=mesh(merged,0,0,0,material);result.name=name;result.userData.detailParts=detailNames;return result;
+    const first=parts[0],result=new THREE.Mesh(merged,material);
+    result.castShadow=first.castShadow;result.receiveShadow=first.receiveShadow;
+    for(const part of parts){owner.remove(part);part.geometry.dispose();}
+    owner.add(result);result.name=name;result.userData.detailParts=detailNames;return result;
   }
   function pipe(points: [number, number, number][], radius: number, smooth = true) {
     if (smooth) {
@@ -150,7 +153,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       const glass=new THREE.MeshStandardMaterial({color:0x20272a,metalness:.18,roughness:.12});
       box(w*.84,h*.56,.018,0,h*.47,d*.475,glass).name="Oven door glazing";
       box(w*.78,.021,.027,0,h*.765,d*.486).name="Oven handle";
-      for(let i=0;i<4;i++)disk(Math.min(.017,w*.04,h*.027),.013,(i-1.5)*w*.18,h*.87,d*.47).name="Oven control knob";
+      const ovenKnobs:THREE.Mesh[]=[];
+      for(let i=0;i<4;i++){const knob=disk(Math.min(.017,w*.04,h*.027),.013,(i-1.5)*w*.18,h*.87,d*.47);knob.name="Oven control knob";ovenKnobs.push(knob);}
+      batchParts(ovenKnobs,"Oven control knobs",body);
       box(w*.19,h*.026,.004,0,h*.92,d*.464,lens).name="Oven display";
       const ventParts:THREE.Mesh[]=[];
       for(let i=0;i<12;i++){
@@ -388,19 +393,19 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       break;
     }
     case "toilet":
-      oval(w*.72,h*.38,d*.62,0,h*.19,d*.09);
+      const pedestal=oval(w*.72,h*.38,d*.62,0,h*.19,d*.09);pedestal.name="Toilet pedestal";
       const bowl=mesh(ceramicBowlGeometry(w,h*.38,d*.76),0,h*.25,d*.10,body);bowl.name="Recessed toilet bowl";
       const seat=mesh(new THREE.TorusGeometry(1,.10,8,40),0,h*.64,d*.10,white);seat.rotation.x=-Math.PI/2;seat.scale.set(w*.43,d*.33,h*.20);seat.name="Open toilet seat";
       const cistern=softBox(w*.89,h*.43,d*.31,0,h*.78,-d*.27);cistern.name="Toilet cistern";
       const hinges=[-1,1].map(sign=>{const m=box(w*.09,h*.024,d*.045,sign*w*.25,h*.63,-d*.14);m.name="Seat hinge cover";return m;});
-      batchParts([cistern,...hinges],"Toilet cistern",body);
+      batchParts([cistern,pedestal,...hinges],"Toilet cistern",body);
       const flushRadius=Math.min(.023,w*.065);
       const flush=cylinder(flushRadius,.004,0,h,-d*.27,detail);flush.name="Flush button base";
       const chrome=new THREE.MeshStandardMaterial({color:0xc6cbd0,metalness:.85,roughness:.23});
       cylinder(flushRadius*.94,.003,0,h+.003,-d*.27,chrome).name="Chrome dual flush button";
-      box(flushRadius*1.65,.001,.0012,0,h+.005,-d*.27,detail).name="Dual flush button division";
+      const division=box(flushRadius*1.65,.001,.0012,0,h+.005,-d*.27,detail);division.name="Dual flush button division";
       const drain=cylinder(Math.min(.028,w*.065),.003,0,h*.25+h*.38*.19+.003,d*.10,detail);drain.name="Toilet water trap";
-      batchParts([flush,drain],"Flush button",detail);
+      batchParts([flush,drain,division],"Flush button",detail);
       break;
     case "rail":
       for (let index = 0; index < count; index++) {
@@ -435,11 +440,13 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         cushionPiping(w*.27,d*.675,x,h*.402,d*.045);
         const back=cushion(w*.27,h*.40,d*.19,x,h*.69,-d*.29);back.rotation.x=-.12;
       }
+      const sofaFeet:THREE.Mesh[]=[];
       for(const sign of [-1,1]){
         cushion(w*.105,h*.43,d*.91,sign*w*.447,h*.48,0);
         const pillow=cushion(w*.19,h*.37,d*.16,sign*w*.29,h*.65,-d*.12);pillow.rotation.z=sign*.19;pillow.rotation.x=-.24;
-        for(const z of [-1,1])softBox(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);
+        for(const z of [-1,1]){const foot=softBox(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);foot.name="Sofa foot";sofaFeet.push(foot);}
       }
+      batchParts(sofaFeet,"Sofa feet",detail);
       const weltBatch=batchParts(piping,"Batched upholstery welt seams",pipingMaterial);
       if(weltBatch){weltBatch.userData.microDetailWidthM=.0036;weltBatch.castShadow=false;}
       if(!piping.length)pipingMaterial.dispose();
@@ -557,10 +564,12 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       // doors); islands remain vertical panels. Reveals are actual gaps.
       const drawers=shape==="cabinet"&&count===3&&h<1.3;
       const lo=h*.09,hi=h*.94,span=hi-lo;
+      const fixedHinges:THREE.Mesh[]=[],fixedReveals:THREE.Mesh[]=[];
       for(let i=0;i<count;i++){
         const panelWidth=drawers?w-.012:w/count-.009,panelHeight=drawers?span/count-.006:span-.008;
         const x=drawers?0:((i+.5)/count-.5)*w,y=drawers?lo+(i+.5)*span/count:(lo+hi)/2;
         const panelStart=group.children.length;
+        const pullPosts:THREE.Mesh[]=[],movingHinges:THREE.Mesh[]=[];
         const front=softBox(panelWidth,panelHeight,.018,x,y,d*.5,frontMaterial);front.name=drawers?"Radiused drawer front":"Radiused cabinet front";
         fabricUV(front.geometry,.55);
         if(cabinet?.front==="shaker"){const rail=Math.min(.06,panelWidth/5,panelHeight/5);for(const sign of [-1,1]){box(rail,panelHeight,.012,x+sign*(panelWidth-rail)/2,y,d*.5+.012,frontMaterial);box(panelWidth-2*rail,rail,.012,x,y+sign*(panelHeight-rail)/2,d*.5+.012,frontMaterial);}}
@@ -569,7 +578,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         if(cabinet?.handle==="knob"){oval(.032,.032,.036,x,handleY,d*.5+.03,hardware);}
         else if(cabinet?.handle!=="none"){
         const handle=softBox(pull,.012,.016,x,handleY,d*.5+.029,hardware);handle.name="Cabinet pull";
-        for(const sign of [-1,1])box(.012,.012,.025,x+sign*pull*.36,handleY,d*.5+.015,hardware).name="Pull mounting post";
+        for(const sign of [-1,1]){const post=box(.012,.012,.025,x+sign*pull*.36,handleY,d*.5+.015,hardware);post.name="Pull mounting post";pullPosts.push(post);}
         }
         const moving=new THREE.Group();moving.name=drawers?"Operable drawer":"Operable cabinet door";
         moving.position.set(drawers?x:x-panelWidth/2,y,d*.5);moving.userData.cabinetMotion={kind:drawers?"drawer":"door",closed:moving.position.toArray(),travel:Math.min(d*.7,.55),open:false};
@@ -596,15 +605,25 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
           for(const sign of [-1,1]){
             const hy=sign*(panelHeight/2-hingeOffset);
             const cup=new THREE.Mesh(new THREE.CylinderGeometry(.0175,.0175,.004,16),hardware);
-            cup.rotation.x=Math.PI/2;cup.position.set(hingeX,hy,-.011);cup.name="Concealed hinge cup flange";moving.add(cup);
+            cup.rotation.x=Math.PI/2;cup.position.set(hingeX,hy,-.011);cup.name="Concealed hinge cup flange";moving.add(cup);movingHinges.push(cup);
             const arm=new THREE.Mesh(new RoundedBoxGeometry(.026,.018,.026,2,.003),hardware);
-            arm.position.set(hingeX*.55,hy,-.025);arm.name="Concealed hinge arm";moving.add(arm);
+            arm.position.set(hingeX*.55,hy,-.025);arm.name="Concealed hinge arm";moving.add(arm);movingHinges.push(arm);
             const mount=box(.018,.045,.032,x-panelWidth/2+.009,y+hy,d*.5-.042,hardware);
-            mount.name="Fixed hinge mounting plate";
+            mount.name="Fixed hinge mounting plate";fixedHinges.push(mount);
           }
         }
-        // A recessed shadow-line behind the face, not a painted fake drawer.
-        box(panelWidth*.88,.004,.003,x,drawers?y-panelHeight/2-.003:hi-.002,d*.485,detail).name="Joinery reveal";
+        // Preserve each independent front and pull. Small nominal fasteners
+        // share their moving owner, so batching cannot change articulation.
+        if(!drawers){
+          batchParts(pullPosts,"Pull mounting posts",hardware,moving);
+          batchParts(movingHinges,"Concealed moving hinges",hardware,moving);
+        }
+        const reveal=box(panelWidth*.88,.004,.003,x,drawers?y-panelHeight/2-.003:hi-.002,d*.485,detail);
+        reveal.name="Joinery reveal";fixedReveals.push(reveal);
+      }
+      if(!drawers){
+        batchParts(fixedHinges,"Fixed hinge mounting plates",hardware);
+        batchParts(fixedReveals,"Joinery reveals",detail);
       }
       if (h >= 1.3) worktop = undefined;
       break;
