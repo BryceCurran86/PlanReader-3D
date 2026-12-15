@@ -122,3 +122,7 @@ def test_accuracy2_lanes_never_grant_source_or_release_authority(root, lane):
     assert result["source_neutral_only"] is True
     assert result["private_original_verified"] is False
     assert result["release_approved"] is False
+
+
+def test_accuracy3_h55_retains_native_jamb_regression():
+    assert "tests/test_chain_wall_native_jamb_gap.py" in LANES["accuracy3-h55-surfaces"].tests
