@@ -127,6 +127,10 @@ def reconstruct_hash_geometry(stage, original, recorder, outer_polygon, rerun):
             "source_trace_unchanged": True, "takeoff_eligible": False,
             "translations_mm": shifts, "rooms": room_rows,
             "walls": [{"source_strip_key": str(k),
-                       "polygon_pdf_pts": tuple(moved.get(k, p).exterior.coords)[:-1]}
+                       "polygon_pdf_pts": tuple(moved.get(k, p).exterior.coords)[:-1],
+                       "interior_hole_rings_pdf_pts": [
+                           tuple(h.coords)[:-1] for h in moved.get(k, p).interiors]}
                       for k,p in recorder.strips.items()],
-            "fills": [tuple(p.exterior.coords)[:-1] for p in recorder.fills.values()]}
+            "fills": [{"polygon_pdf_pts": tuple(p.exterior.coords)[:-1],
+                       "interior_hole_rings_pdf_pts": [tuple(h.coords)[:-1] for h in p.interiors]}
+                      for p in recorder.fills.values()]}
