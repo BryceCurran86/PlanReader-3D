@@ -154,11 +154,16 @@ def make_vr_live_costing_wsgi_app(
                     return respond("409 Conflict", {"error": "structural_schedule_catalogue_not_connected"})
                 from dataclasses import asdict
                 from pb_structural_authorized_procurement import review_with_authorized_book
-                resolution, catalog, kerf_mm = load_structural_procurement(principal, workspace)
-                review = review_with_authorized_book(
-                    workspace, resolution, catalog,
-                    load_authorized_cost_book(principal, workspace), kerf_mm=kerf_mm,
-                )
+                supplied = load_structural_procurement(principal, workspace)
+                from pb_structural_company_stock_catalogue import StructuralStockCatalogue, review_company_stock
+                if len(supplied) == 2 and isinstance(supplied[1], StructuralStockCatalogue):
+                    review = review_company_stock(principal, workspace, *supplied)
+                else:
+                    resolution, catalog, kerf_mm = supplied
+                    review = review_with_authorized_book(
+                        workspace, resolution, catalog,
+                        load_authorized_cost_book(principal, workspace), kerf_mm=kerf_mm,
+                    )
                 stock = review["stock_review"]
                 return respond("200 OK", {
                     "missing_lengths": review["missing_lengths"],
