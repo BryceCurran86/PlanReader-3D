@@ -8,6 +8,7 @@ extent is independently supplied. Do not re-subtract individual openings.
 from dataclasses import dataclass, asdict
 import math
 
+from shapely import wkb
 from shapely.geometry import Polygon, MultiPolygon, box
 from shapely.affinity import affine_transform
 from shapely.ops import unary_union
@@ -36,7 +37,7 @@ class WallFinishAllocation:
 
 def _valid_polygon(shape):
     return (isinstance(shape, (Polygon, MultiPolygon)) and shape.is_valid
-            and not shape.is_empty and math.isfinite(shape.area)
+            and not shape.is_empty and not shape.has_z and math.isfinite(shape.area)
             and shape.area > 0 and all(math.isfinite(v) for v in shape.bounds))
 
 
@@ -92,7 +93,7 @@ def allocate_wall_finish_regions(*, gross, net, regions):
     return tuple(out)
 
 
-def allocate_elevation_finish_regions(*, gross, net, host, source_regions, metres_per_point):
+def _elevation_allocations(*, gross, net, host, source_regions, metres_per_point, orientation=None):
     """Map elevation-local source extents; never silently choose an orientation."""
     if (type(metres_per_point) not in (int,float) or not math.isfinite(metres_per_point)
             or metres_per_point<=0 or not _valid_polygon(host) or not _valid_polygon(gross)
@@ -107,6 +108,11 @@ def allocate_elevation_finish_regions(*, gross, net, host, source_regions, metre
     s=metres_per_point
     frames=((s,0,0,-s,gx0-s*x0,gy1+s*y0),
             (-s,0,0,-s,gx1+s*x0,gy1+s*y0))
+    if orientation not in (None, 'left', 'right'):
+        raise ValueError('unresolved wall orientation')
+    if orientation is not None:
+        frames = (frames[0 if orientation == 'left' else 1],)*2
+    source_regions = tuple(source_regions)
     rows=[]
     for frame in frames:
         regions=tuple(WallFinishRegion(r.region_id,r.finish_code,r.semantic_finish,
@@ -115,5 +121,37 @@ def allocate_elevation_finish_regions(*, gross, net, host, source_regions, metre
     if any(not math.isclose(a.net_area_m2,b.net_area_m2,rel_tol=0,abs_tol=1e-9)
            for a,b in zip(*rows)):
         raise ValueError("wall face horizontal orientation affects opening allocation")
-    # No local WKB may imply an orientation we have not proved.
-    return tuple({k:v for k,v in asdict(r).items() if k!="net_geometry_wkb_hex"} for r in rows[0])
+    return tuple(rows)
+
+
+def allocate_elevation_finish_regions(**kwargs):
+    """Legacy quantity review: invariant area is not proof of placement."""
+    left, _ = _elevation_allocations(**kwargs)
+    return tuple({k:v for k,v in asdict(r).items() if k!="net_geometry_wkb_hex"}
+                 for r in left)
+
+
+def review_elevation_finish_region_geometry(**kwargs):
+    """Return coordinates only if both source-supported orientations agree.
+
+    A uniquely scaled gross outline resolves the origin and floor datum.
+    Equal area under reflection is insufficient for placing a finish in VR;
+    each region's *geometry* must be invariant as well. No guessed orientation.
+    """
+    left, right = _elevation_allocations(**kwargs)
+    invariant = all(
+        wkb.loads(a.net_geometry_wkb_hex, hex=True).equals(
+            wkb.loads(b.net_geometry_wkb_hex, hex=True))
+        for a,b in zip(left,right)
+    )
+    rows = tuple({k:v for k,v in asdict(r).items() if k!="net_geometry_wkb_hex"}
+                 for r in left)
+    return {
+        "coordinate_status": ("opening_frame_registered" if kwargs.get("orientation") is not None
+                              else "reflection_invariant" if invariant
+                              else "horizontal_orientation_unresolved"),
+        "sections": rows,
+        "region_geometry": (tuple((r.region_id,r.net_geometry_wkb_hex)
+                                  for r in left) if invariant else ()),
+    }
+
