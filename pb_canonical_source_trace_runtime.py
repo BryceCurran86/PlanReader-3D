@@ -498,8 +498,14 @@ def _require_room_geometry_integrity(
         if room.get("status") == "candidate":
             candidates.append((str(room.get("trace_room_id") or ""), polygon))
 
-    for index, (_left_id, left) in enumerate(candidates):
-        for _right_id, right in candidates[index + 1 :]:
+    # Strictly separated bounds cannot have a positive-area intersection.
+    # Retain exact GEOS overlay for all potentially overlapping pairs.
+    bounded = [(room_id, polygon, polygon.bounds) for room_id, polygon in candidates]
+    for index, (_left_id, left, (lx0, ly0, lx1, ly1)) in enumerate(bounded):
+        for right_index in range(index + 1, len(bounded)):
+            _right_id, right, (rx0, ry0, rx1, ry1) = bounded[right_index]
+            if lx1 < rx0 or rx1 < lx0 or ly1 < ry0 or ry1 < ly0:
+                continue
             try:
                 if left.intersection(right).area > 0.0:
                     raise CanonicalSourceTraceRouteError(
