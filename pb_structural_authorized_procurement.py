@@ -35,6 +35,17 @@ def extract_definition_lengths(resolution):
     return tuple(records)
 
 
+def resolve_fabrication_lengths(resolution, geometry=()):
+    from pb_structural_geometry_fabrication import derive_geometry_lengths
+    records = {row.physical_member_id: row for row in extract_definition_lengths(resolution)}
+    for row in derive_geometry_lengths(resolution, geometry):
+        existing = records.get(row.physical_member_id)
+        if existing is not None and existing.length_mm != row.length_mm:
+            raise ValueError("explicit schedule and geometry length conflict")
+        records.setdefault(row.physical_member_id, row)
+    return tuple(records[k] for k in sorted(records))
+
+
 def stock_options_from_company_rates(book, catalog):
     """Explicit server catalog maps material/stock length to company rate key.
 
@@ -73,13 +84,13 @@ def run_authorized_structural_review(connection, principal, workspace, resolutio
     return review_with_authorized_book(workspace, resolution, catalog, book, kerf_mm=kerf_mm)
 
 
-def review_with_authorized_book(workspace, resolution, catalog, book, *, kerf_mm):
+def review_with_authorized_book(workspace, resolution, catalog, book, *, kerf_mm, geometry=()):
     from pb_vr_live_costing import LiveCostBook
     if type(book) is not LiveCostBook or (book.tenant_id, book.workspace_id, book.source_sha256.lower(), book.snapshot_id) != (workspace.tenant_id, workspace.scope.workspace_id, workspace.scope.source_sha256.lower(), workspace.scope.snapshot_id):
         raise ValueError("rate book scope conflict")
     if resolution.selector.source_sha256.lower() != workspace.scope.source_sha256.lower() or resolution.selector.snapshot_id != workspace.scope.snapshot_id:
         raise ValueError("structural source scope conflict")
-    cuts, missing = reconcile_member_lengths(resolution, extract_definition_lengths(resolution))
+    cuts, missing = reconcile_member_lengths(resolution, resolve_fabrication_lengths(resolution, geometry))
     # Definition text is not a normalized material SKU; catalog must explicitly
     # match the entire source section specification, with no fuzzy substitution.
     options = stock_options_from_company_rates(book, catalog)
