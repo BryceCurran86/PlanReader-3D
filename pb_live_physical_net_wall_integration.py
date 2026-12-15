@@ -1756,6 +1756,15 @@ def _collect_live_physical_net_wall_claim(
         canonical_walls_by_id[wall_id]
         for wall_id in sorted(canonical_walls_by_id)
     )
+    from pb_dimension_corrected_quantity_recalculation import corrected_room_wall_faces
+    corrected_wall_face_reviews = []
+    for receipt in dimension_geometry_receipts:
+        try:
+            corrected_wall_face_reviews.extend(corrected_room_wall_faces(receipt, canonical_walls))
+        except (TypeError, ValueError) as exc:
+            dimension_geometry_status.append((receipt.scope[4], "wall_metric_error:" + type(exc).__name__))
+    surface_pipeline_diagnostics["dimension_corrected_wall_face_reviews"] = tuple(corrected_wall_face_reviews)
+    surface_pipeline_diagnostics["dimension_corrected_geometry_receipt_status"] = tuple(dimension_geometry_status)
     if floor_finish_scope_recoveries:
         from pb_registered_floor_finish_scope import quarantine_registered_floor_finish_boundaries
         final_floor_finish_quantities = quarantine_registered_floor_finish_boundaries(
