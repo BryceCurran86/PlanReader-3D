@@ -10,7 +10,8 @@ from pb_source_timber_roof_truss_pitch_shadow import SourceTimberRoofTrussPitchS
 
 def discover_structural_callouts(pages):
     rows = []
-    for page in pages:
+    for raw_page in pages:
+        page = dict(raw_page)
         for n, line in enumerate(str(page.get("extracted_text") or "").splitlines(), 1):
             text = line.strip()
             upper = text.upper()
@@ -42,7 +43,7 @@ def discover_structural_callouts(pages):
 
 def workspace_structural_callouts(app, workspace_id):
     pages = app.lquery(
-        "SELECT id,document_id,page_label,extracted_text FROM pages WHERE workspace_id=? ORDER BY id",
+        "SELECT id,document_id,page_label,extracted_text FROM pages WHERE workspace_id=? AND COALESCE(selected,0)=1 ORDER BY id",
         (int(workspace_id),),
     )
     return discover_structural_callouts(pages)
