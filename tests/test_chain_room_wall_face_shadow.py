@@ -215,6 +215,33 @@ def test_nonrectangular_perimeter_refuses_inconsistent_scale_or_axis_receipt():
     r.depth_dimension_ids = ("x",)
     assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) is None
 
+
+def test_gross_independent_of_unresolved_opening_no_net_issued():
+    face,=run([room()],[ring(("c1","c2"))],[door()])
+    assert face.status is S.ABSTAINED
+    assert face.gross_area_m2 == 29.3088
+    assert face.net_area_m2 is None and face.deduction_m2 is None
+
+
+def test_invalid_door_geometry_and_shared_closure_cannot_issue_net():
+    for width,height in ((-920,2040),(920,-2040),(920,2500),(float("nan"),2040),(20000,2000)):
+        d=door();d.width_mm=width;d.height_mm=height
+        face,=run([room()],[ring()],[d])
+        assert face.status is S.ABSTAINED
+        assert face.gross_area_m2==29.3088 and face.net_area_m2 is None
+    a=door(closure="c1+c2")
+    b=door(mark="D16",closure="c2+c3",at=(170.,290.))
+    face,=run([room()],[ring(("c1","c2","c3"))],[a,b])
+    assert face.status is S.ABSTAINED
+    assert face.net_area_m2 is None
+
+
+def test_nonfinite_or_nonphysical_height_never_issues_wall_quantity():
+    for height in (float("nan"),float("inf"),-2400,True):
+        (face,)=run([room()],[ring()],[door()],height=height)
+        assert face.status is S.ABSTAINED
+        assert face.gross_area_m2 is None and face.net_area_m2 is None
+
 def test_schedule_duplicates_preserve_competing_dimension_bases(monkeypatch):
     import fitz
     import pb_opening_schedule_v171
