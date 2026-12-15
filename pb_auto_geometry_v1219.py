@@ -2760,7 +2760,7 @@ def _registered_wall_finish_rows(app, workspace_id, *, existing_finish_rows,
                 "physical_wall_ids":[meta["physical_wall_id"],meta["physical_wall_frame_id"]],
                 "physical_surface_ids":item["canonical_entity_ids"],"finish_material":item["finish_system"],
                 "quantity_m2":item["quantity"],"page_id":item["source_page"],
-                "publication_state":"AI review"})
+                "publication_state":"AI review","status":"review_required"})
         return rows,reports
     except Exception as exc:
         gaps.append("registered_wall_finish_customer_projection_failed:"+type(exc).__name__)
@@ -2773,6 +2773,9 @@ from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope as _ca
 @_canonical_trace_reuse_scope()
 def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
     """Run the automatic non-AI geometry pipeline on selected, rendered sheets."""
+    # Clear any interrupted prior run's optional producer-owned batches.
+    if isinstance(getattr(app,"_live_registered_wall_finish_batches_by_workspace",None),dict):
+        app._live_registered_wall_finish_batches_by_workspace.pop(int(workspace_id),None)
     pages = app.lquery(
         """SELECT p.*,d.file_name FROM pages p JOIN documents d ON d.id=p.document_id
            WHERE p.workspace_id=? AND COALESCE(p.selected,0)=1 ORDER BY p.id""",
@@ -2825,6 +2828,7 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
             int(workspace_id), ()
         )
     )
+    whole_face_finishes = finishes
     mixed_rows, mixed_finishes = _registered_wall_finish_rows(
         app,int(workspace_id),existing_finish_rows=finish_rows,existing_finish_reports=finishes,
         other_rows=(*unit_rows,*facade_rows,*partition_rows,*opening_rows,*room_area_rows,
@@ -2863,7 +2867,9 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
 
     conflicts = collect_runtime_semantic_conflicts(
         app,
-        finishes=finishes,
+        # Whole-face semantic conflicts must remain unchanged. The new
+        # source-sealed subsection partition has its own exact overlap guard.
+        finishes=whole_face_finishes,
     )
     if conflicts:
         all_auto_rows = annotate_rows_with_conflicts(
