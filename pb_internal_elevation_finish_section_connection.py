@@ -50,8 +50,8 @@ def _native_shapes(page, viewport):
 
 def review_registered_wall_finish_sections(*, selector, source, wall_face_authority,
         material_authority, physical_wall_authority, gross_authority,
-        net_authority, scale_authority, trade_scope_id, opening_void_composition=None,
-        opening_frame_authority=None):
+        scale_authority, net_authority=None, trade_scope_id=None, physical_net_receipt=None,
+        opening_void_composition=None, opening_frame_authority=None):
     """Read original source regions for one registered face and reconcile net areas."""
     from pb_internal_elevation_wall_face_authority import (
         InternalElevationWallFaceAuthority, InternalElevationWallFaceSelector, _candidate_aliases)
@@ -63,12 +63,18 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     from pb_net_wall_boolean_union_authority import (NetWallBooleanUnionAuthority,
         NetWallBooleanUnionSelector, NET_WALL_BOOLEAN_UNION_RESOLVED)
     from pb_physical_scale_authority import PhysicalScaleAuthority, PhysicalScaleSelector
+    from pb_live_external_physical_net_wall_publication import PhysicalFinishWallGeometry, _FINISH_GEOMETRY_SEAL
     types=((selector,InternalElevationWallFaceSelector),(source,SourceVisibilityProducer),
         (wall_face_authority,InternalElevationWallFaceAuthority),
         (material_authority,SourceMaterialSemanticAuthority),
         (physical_wall_authority,PhysicalWallCandidateAuthority),
-        (gross_authority,GrossWallGeometryAuthority),(net_authority,NetWallBooleanUnionAuthority),
-        (scale_authority,PhysicalScaleAuthority))
+        (gross_authority,GrossWallGeometryAuthority),(scale_authority,PhysicalScaleAuthority))
+    if physical_net_receipt is None:
+        types += ((net_authority,NetWallBooleanUnionAuthority),)
+    elif net_authority is not None or trade_scope_id is not None:
+        raise TypeError("physical finish geometry cannot borrow a trade deduction decision")
+    else:
+        types += ((physical_net_receipt,PhysicalFinishWallGeometry),)
     if any(type(value) is not expected for value,expected in types):
         raise TypeError("producer-owned registered wall finish inputs required")
     mapped=wall_face_authority.resolve(selector)
@@ -83,24 +89,59 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     physical=dict(**common,page_id=selector.source_page_id,
         decision_scope_id=face.physical_wall_decision_scope_id,
         physical_wall_id=selector.physical_wall_id)
-    gr=gross_authority.resolve(GrossWallGeometrySelector(**physical))
-    nr=net_authority.resolve(NetWallBooleanUnionSelector(**physical,trade_scope_id=trade_scope_id))
-    g,n=gr.record,nr.record
-    if (gr.status is not Status.CORROBORATED or nr.status is not Status.CORROBORATED
-            or g is None or n is None or NET_WALL_BOOLEAN_UNION_RESOLVED not in nr.reason_codes
-            or n.gross_geometry_record_id!=g.record_id):
-        return _blocked("original_gross_net_wall_unresolved")
-    for record in (g,n):
-        if tuple(getattr(record,k) for k in physical)!=tuple(physical.values()):
-            return _blocked("gross_net_wall_lineage_conflict")
-    if n.trade_scope_id!=trade_scope_id:
-        return _blocked("net_wall_trade_scope_conflict")
+    if physical_net_receipt is None:
+        gr=gross_authority.resolve(GrossWallGeometrySelector(**physical))
+        nr=net_authority.resolve(NetWallBooleanUnionSelector(**physical,trade_scope_id=trade_scope_id))
+        g,n=gr.record,nr.record
+        if (gr.status is not Status.CORROBORATED or nr.status is not Status.CORROBORATED
+                or g is None or n is None or NET_WALL_BOOLEAN_UNION_RESOLVED not in nr.reason_codes
+                or n.gross_geometry_record_id!=g.record_id):
+            return _blocked("original_gross_net_wall_unresolved")
+        for record in (g,n):
+            if tuple(getattr(record,k) for k in physical)!=tuple(physical.values()):
+                return _blocked("gross_net_wall_lineage_conflict")
+        if n.trade_scope_id!=trade_scope_id:
+            return _blocked("net_wall_trade_scope_conflict")
+        net_id=n.record_id
+        net_wkb=n.net_geometry_wkb_hex
+        net_area=n.net_area_m2
+        deduction=n.void_union_area_m2
+        universe_id=n.opening_universe_record_id
+        void_ids=tuple(n.physical_void_record_ids)
+    else:
+        receipt=physical_net_receipt
+        gs=receipt.gross_selector
+        if (receipt._seal is not _FINISH_GEOMETRY_SEAL
+                or type(gs) is not GrossWallGeometrySelector
+                or gs.key[:-1]!=GrossWallGeometrySelector(**physical).key[:-1]
+                or receipt.member_wall_candidate_ids!=(face.physical_wall_id,)
+                or not receipt.opening_universe_record_id):
+            return _blocked("registered_physical_finish_wall_lineage_conflict")
+        gr=gross_authority.resolve(gs)
+        g=gr.record
+        if (gr.status is not Status.CORROBORATED or g is None
+                or g.record_id!=receipt.gross_record_id
+                or g.member_wall_candidate_ids!=receipt.member_wall_candidate_ids
+                or tuple(getattr(g,k) for k in ("document_id","revision_id","source_sha256",
+                    "snapshot_id","page_id","decision_scope_id","physical_wall_id"))!=gs.key):
+            return _blocked("original_gross_net_wall_unresolved")
+        proof={"gross":g.record_id,"selector":gs.key,"members":receipt.member_wall_candidate_ids,
+               "universe":receipt.opening_universe_record_id,"voids":receipt.physical_void_record_ids,
+               "net_wkb":receipt.net_geometry_wkb_hex,"net_area":receipt.net_area_m2}
+        if stable_contract_id("physical_finish_wall_geometry",proof,digest_chars=32)!=receipt.record_id:
+            return _blocked("physical_finish_geometry_receipt_conflict")
+        net_id=receipt.record_id
+        net_wkb=receipt.net_geometry_wkb_hex
+        net_area=receipt.net_area_m2
+        deduction=g.gross_area_m2-net_area
+        universe_id=receipt.opening_universe_record_id
+        void_ids=receipt.physical_void_record_ids
     try:
         gross=wkb.loads(g.polygon_wkb_hex,hex=True)
-        net=wkb.loads(n.net_geometry_wkb_hex,hex=True)
+        net=wkb.loads(net_wkb,hex=True)
         if (not math.isclose(gross.area,g.gross_area_m2,rel_tol=0,abs_tol=1e-9)
-                or not math.isclose(net.area,n.net_area_m2,rel_tol=0,abs_tol=1e-9)
-                or not math.isclose(gross.area-net.area,n.void_union_area_m2,rel_tol=0,abs_tol=1e-9)):
+                or not math.isclose(net.area,net_area,rel_tol=0,abs_tol=1e-9)
+                or not math.isclose(gross.area-net.area,deduction,rel_tol=0,abs_tol=1e-9)):
             return _blocked("gross_net_wall_geometry_parity_conflict")
     except (TypeError,ValueError,GEOSException):
         return _blocked("gross_net_wall_geometry_invalid")
@@ -140,8 +181,10 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
         page_rotation=page.rotation
         matrix=page.rotation_matrix
         transform=(matrix.a,matrix.c,matrix.b,matrix.d,matrix.e,matrix.f)
+        native_shapes=_native_shapes(page,box(*wall_scope.viewport_bbox))
+        native_bounds={i:tuple(p.bounds) for i,p,_,_ in native_shapes}
         shapes=[(i,affine_transform(p,transform),stroke,paint)
-                for i,p,stroke,paint in _native_shapes(page,box(*wall_scope.viewport_bbox))]
+                for i,p,stroke,paint in native_shapes]
     metre=scale.mm_per_point/1000
     centreline=affine_transform(LineString(wall_scope.records[0].wall_candidate.centerline_pts),transform)
     hosts=[(i,p) for i,p,stroke,_ in shapes if stroke and p.covers(centreline)
@@ -193,7 +236,9 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
                "target_page":selector.target_page_id,"viewport":face.target_viewport_id,
                "original_outline_path":index,"original_paint_path":paint[0],
                "display_region_wkb_hex":shape.wkb_hex,"native_to_display_transform":transform,"occurrence_ids":ids,
-               "definition_id":o.definition_record_id}
+               "definition_id":o.definition_record_id,
+               "original_mark_evidence_ids":tuple(sorted({m.source_evidence_id for m in matching})),
+               "source_bbox_pdf_pts":native_bounds[index]}
         rid=stable_contract_id("original_wall_finish_region",proof,digest_chars=32)
         regions.append(WallFinishRegion(rid,o.code,o.semantic_finish,shape))
         proofs[rid]=proof;used.update(ids)
@@ -206,7 +251,7 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
                 return _blocked("incomplete_opening_orientation_authorities")
             from pb_wall_finish_opening_orientation import resolve_opening_frame_orientation
             orientation,orientation_ids=resolve_opening_frame_orientation(
-                face=face,gross_record=g,net_record=n,host=host,gross=gross,net=net,
+                face=face,gross_record=g,net_record=(n if physical_net_receipt is None else physical_net_receipt),host=host,gross=gross,net=net,
                 metres_per_point=metre,opening_void_composition=opening_void_composition,
                 frame_authority=opening_frame_authority,page_rotation=page_rotation)
         allocation=review_elevation_finish_region_geometry(gross=gross,net=net,host=host,
@@ -218,7 +263,11 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
             "measurement_authorized":False,"commercial_publishable":False,
             "physical_face_id":face.physical_face_id,"physical_wall_id":face.physical_wall_id,
             "wall_face_mapping_record_id":face.record_id,"gross_record_id":g.record_id,
-            "net_record_id":n.record_id,"scale_record_id":scale.record_id,
+            "net_record_id":net_id,"scale_record_id":scale.record_id,
+            "physical_wall_frame_id":g.physical_wall_id,
+            "source_scope":target,"source_page_id":selector.source_page_id,
+            "opening_universe_record_id":universe_id,"physical_void_record_ids":void_ids,
+            "physical_net_geometry":physical_net_receipt is not None,
             "original_host_outline_path":host_index,
             "wall_local_frame_id":g.wall_local_frame_id,
             "source_sha256":selector.source_sha256,"revision_id":selector.revision_id,

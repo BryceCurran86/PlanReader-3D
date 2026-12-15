@@ -76,7 +76,7 @@ def resolve_opening_frame_orientation(*, face, gross_record, net_record,
     marks=set(); frames=set(); pairs=[]; evidence=[]
     for o in openings:
         if (not o.geometry_complete or not o.type_mark or not o.tag_observation_id
-                or o.type_mark in marks or o.host_wall_id!=face.physical_wall_id
+                or o.type_mark in marks or o.host_wall_id!=gross_record.physical_wall_id
                 or o.page_id!=face.source_page_id
                 or any(getattr(o,k)!=getattr(face,k) for k in root)):
             return None,()
@@ -91,7 +91,7 @@ def resolve_opening_frame_orientation(*, face, gross_record, net_record,
                 or PHYSICAL_OPENING_VOID_RESOLVED not in vr.reason_codes
                 or v.record_id!=o.opening_void_record_id
                 or v.opening_identity_id!=o.physical_opening_id
-                or v.host_wall_id!=face.physical_wall_id
+                or v.host_wall_id!=gross_record.physical_wall_id
                 or v.page_id!=face.source_page_id
                 or v.decision_scope_id!=face.physical_wall_decision_scope_id
                 or v.wall_local_frame_id!=gross_record.wall_local_frame_id
