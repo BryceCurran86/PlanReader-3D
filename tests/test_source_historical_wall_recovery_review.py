@@ -337,3 +337,23 @@ def test_prior_room_barrier_recorder_is_not_replaced_by_dark_producer():
     assert review.retain_recovered_room_barriers(
         prior, result, (), (), prior_room_ids=("retained",),
     ) is None
+
+
+def test_historical_recovery_outer_trigger_does_not_suppress_partial_rooms():
+    from types import SimpleNamespace as NS
+    room = NS(record_id="existing", status=NS(value="candidate"),
+              polygon_pdf_pts=((5, 5), (20, 5), (20, 20), (5, 20)),
+              interior_hole_rings_pdf_pts=())
+    result = NS(rings=(room,))
+    labels = [(8, 8, 15, 11, "OFFICE", 0, 0, 0),
+              (33, 8, 41, 11, "LAUNDRY", 1, 0, 0)]
+    assert review.needs_historical_wall_retry(
+        result, viewports=((0, 0, 60, 30),), source_words=labels)
+    assert not review.needs_historical_wall_retry(
+        result, viewports=((0, 0, 25, 30),), source_words=labels)
+    assert not review.needs_historical_wall_retry(
+        result, viewports=(), source_words=labels)
+    assert not review.needs_historical_wall_retry(
+        result, viewports=((0, 0, 60, 30),), source_words=labels[:1])
+    assert review.needs_historical_wall_retry(
+        NS(rings=()), viewports=(), source_words=[])

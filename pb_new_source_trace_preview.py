@@ -939,13 +939,19 @@ def source_native_trace_preview(
             **tracer_kwargs,
             barrier_view=recorder,
         )
-        # Recover historical face/jamb source evidence only when a dense
-        # native plan has no canonical enclosed-room candidate. Never
-        # substitute speculative bands for the canonical barrier model.
+        # Recover source-backed walls even when some rooms already exist.
+        # A literal uncovered label is only a retry trigger; the existing
+        # independent source viewport and monotonic topology gates still apply.
         historical_wall_recovery = None
         historical_room_recorder = None
-        if (source_modality.route == "native_vector" and len(drawings) > 20000
-                and not any(r.status.value == "candidate" for r in result.rings)):
+        if source_modality.route == "native_vector" and len(drawings) > 20000:
+            from pb_source_historical_wall_recovery_review import needs_historical_wall_retry
+            retry_needed = needs_historical_wall_retry(
+                result, viewports=outer_wall.viewport_pdf_pts or (),
+                source_words=frame_words)
+        else:
+            retry_needed = False
+        if retry_needed:
             from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
             try:
                 historical_wall_recovery = recover_historical_wall_candidate_review(

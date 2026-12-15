@@ -332,6 +332,21 @@ def needs_labelled_dark_room_retry(result, *, viewport, source_words):
                for label in _room_label_boxes(source_words))
 
 
+def needs_historical_wall_retry(result, *, viewports, source_words):
+    """Permit existing native recovery on partial topology, not just zero rooms.
+
+    Only an uncovered literal label within a known exterior trace viewport
+    triggers the additional work. The later independent floor-plan viewport
+    resolution and existing retry acceptance gates remain mandatory.
+    A viewport is not a wall or measurement authority.
+    """
+    if not any(r.status.value == "candidate" for r in result.rings):
+        return True
+    return any(needs_labelled_dark_room_retry(
+        result, viewport=viewport, source_words=source_words,
+    ) for viewport in viewports)
+
+
 def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words):
     """Transfer labelled dark-painted room candidates without legend/title pockets.
 
