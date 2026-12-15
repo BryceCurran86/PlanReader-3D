@@ -98,7 +98,8 @@ def context(*, gap=False, unresolved=False, foreign=False, bad_scale=False,
     ns=net.NetWallBooleanUnionSelector(**physical,trade_scope_id="internal_wall_finish")
     g=box(0,0,4,2.4); n=g.difference(box(.5,0,1.3,2.1))
     gr=gross.GrossWallGeometryRecord(record_id="gross",**physical,wall_local_frame_id="frame",
-             length_m=4.,height_m=2.4,gross_area_m2=g.area,polygon_wkb_hex=g.wkb_hex)
+             length_m=4.,height_m=2.4,gross_area_m2=g.area,polygon_wkb_hex=g.wkb_hex,
+             member_wall_candidate_ids=("wall-1",))
     nr=net.NetWallBooleanUnionRecord(record_id="net",**physical,
         gross_geometry_record_id="gross",opening_universe_record_id="opening-universe",
         deduction_record_ids=("deduction",),union_geometry_id="union",
@@ -140,3 +141,73 @@ def test_registered_source_negatives_fail_closed(case,reason):
     assert review["status"]=="ABSTAINED",review
     assert review["reason"]==reason
     assert not review["sections"]
+
+
+def physical_batch(**options):
+    from types import SimpleNamespace
+    from pb_live_external_physical_net_wall_publication import _retain_physical_finish_geometry
+    from pb_live_registered_wall_finish_composition import _batch_from_review
+    producer,selector,kw=context(**options)
+    gs=gross.GrossWallGeometrySelector(document_id=selector.document_id,
+         revision_id=selector.revision_id,source_sha256=selector.source_sha256,
+         snapshot_id=selector.snapshot_id,page_id="1",
+         decision_scope_id="wall-source:page-1",physical_wall_id="wall-1")
+    gr=kw["gross_authority"].resolve(gs).record
+    n=box(0,0,4,2.4).difference(box(.5,0,1.3,2.1))
+    receipt=_retain_physical_finish_geometry(selector=gs,gross_record=gr,
+        universe_id="opening-universe",void_records=(SimpleNamespace(record_id="original-void"),),
+        net_polygon=n)
+    kw.pop("net_authority");kw.pop("trade_scope_id")
+    review=producer.review_sections(selector,**kw,physical_net_receipt=receipt)
+    assert review["status"]=="CANDIDATE",review
+    batch=_batch_from_review(review)
+    assert batch is not None
+    return batch
+
+
+def test_physical_net_finish_batch_is_sealed_and_projected_without_trade_rules():
+    from pb_live_registered_wall_finish_composition import project_live_registered_wall_finish_batches
+    from pb_quantity_takeoff_adapter import existing_commercial_gate_results
+    batch=physical_batch()
+    rows,diagnostics=project_live_registered_wall_finish_batches((batch,),
+        workspace_id=7,project_id="customer-workspace:7")
+    assert not diagnostics
+    assert len(rows)==2
+    assert sorted(r["quantity"] for r in rows)==pytest.approx([3.84,4.08])
+    for row in rows:
+        assert row["quantity_status"]=="To review"
+        assert row["origin"]=="AI"
+        assert row["row_role"]=="wall_finish"
+        assert row["inclusion_status"]=="PROVISIONAL"
+        assert all(not allowed for allowed,_ in existing_commercial_gate_results(row).values())
+
+
+def test_existing_or_repeated_face_never_double_publishes():
+    from pb_live_registered_wall_finish_composition import project_live_registered_wall_finish_batches
+    batch=physical_batch()
+    kw=dict(workspace_id=7,project_id="customer-workspace:7")
+    rows,diagnostics=project_live_registered_wall_finish_batches((batch,batch),**kw)
+    assert not rows and diagnostics
+    rows,diagnostics=project_live_registered_wall_finish_batches((batch,),**kw,
+        existing_finish_reports=({"physical_face_ids":["physical-face-1"],
+                                  "physical_wall_ids":["wall-1"]},))
+    assert not rows and diagnostics
+    rows,diagnostics=project_live_registered_wall_finish_batches((batch,),**kw,
+        existing_finish_reports=({"quantity_m2":7.92},))
+    assert not rows and diagnostics
+
+
+def test_normal_analyse_writer_preserves_source_quantities_and_review_state():
+    from types import SimpleNamespace
+    from pb_auto_geometry_v1219 import _registered_wall_finish_rows, TAKEOFF_ROW_FIELDS
+    batch=physical_batch()
+    app=SimpleNamespace(_live_registered_wall_finish_batches_by_workspace={7:[batch]},
+                        _ag09_family_coverage_by_workspace={7:{"family_gaps":{}}})
+    rows,reports=_registered_wall_finish_rows(app,7,existing_finish_rows=(),
+                                 existing_finish_reports=(),other_rows=())
+    assert len(rows)==len(reports)==2,app._ag09_family_coverage_by_workspace
+    named=[dict(zip(TAKEOFF_ROW_FIELDS,row)) for row in rows]
+    assert sorted(r["quantity"] for r in named)==pytest.approx([3.84,4.08])
+    assert all(r["quantity_status"]=="To review" and r["inclusion_status"]=="PROVISIONAL"
+               and r["rate_per_unit"]==0 for r in named)
+    assert not app._live_registered_wall_finish_batches_by_workspace
