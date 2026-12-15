@@ -261,3 +261,35 @@ def test_unmatched_canonical_closure_cannot_be_treated_as_no_door():
     assert _source_doorways(claim,(floor,),(),"a"*64,"1","view")[0]==()
     claim.canonical_source_traces=()
     assert _source_doorways(claim,(floor,),(),"a"*64,"1","view")[0] is None
+
+
+def test_unresolved_original_opening_without_leaf_cannot_disappear_from_flooring():
+    from types import SimpleNamespace as NS
+    from pb_live_floor_installation_costing import _source_doorways
+    sha="a"*64
+    aperture=(30,19,40,21)
+    floor=NS(canonical_floor_id="floor",polygon_pdf_pts=ring(20,20,80,80),
+             bounding_wall_ids=("wall",),canonical_bounding_wall_ids=("wall",))
+    wall=NS(canonical_wall_id="wall",plan_members=(),opening_identity_ids=())
+    trace=NS(source_sha256=sha,page_index=0,
+             model={"rooms":[{"trace_room_id":"room"}],"openings":[]})
+    claim=NS(canonical_walls=(wall,),canonical_openings=(),canonical_source_traces=(trace,))
+    record={"status":"ABSTAINED","opening_box_pdf_pts":aperture}
+    review={"source_sha256":sha,"page_index":0,"unresolved_openings":(record,)}
+    assert _source_doorways(claim,(floor,),(review,),sha,"1","view")==(
+        None,"source_opening_inventory_unresolved")
+    # An unrelated opening outside this floor must not suppress it.
+    foreign={**record,"opening_box_pdf_pts":(100,100,110,110)}
+    assert _source_doorways(claim,(floor,),({**review,"unresolved_openings":(foreign,)},),
+                            sha,"1","view")[0]==()
+    # An exact source-owned window is not a floor threshold.
+    window=NS(source_sha256=sha,page_id="1",viewport_id="view",host_wall_id="wall",
+              canonical_opening_id="window",physical_opening_id="phys-window",
+              opening_kind="window",geometry_complete=True,
+              host_binding_record_id="bind",host_frame_record_id="frame",
+              source_geometries=(aperture,))
+    claim.canonical_openings=(window,)
+    wall.opening_identity_ids=("window",)
+    assert _source_doorways(claim,(floor,),(review,),sha,"1","view")[0]==()
+    window.geometry_complete=False
+    assert _source_doorways(claim,(floor,),(review,),sha,"1","view")[0] is None

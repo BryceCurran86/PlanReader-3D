@@ -1,0 +1,43 @@
+name: H55 registered mixed wall finish integration
+on:
+  pull_request:
+    paths:
+      - 'pb_internal_elevation_finish_section_connection.py'
+      - 'pb_internal_elevation_finish_binding_authority.py'
+      - 'pb_wall_finish_section_allocation.py'
+      - 'pb_bound_wall_finish_customer_bridge.py'
+      - 'pb_live_external_physical_net_wall_publication.py'
+      - 'pb_live_registered_wall_finish_composition.py'
+      - 'pb_live_physical_net_wall_integration.py'
+      - 'pb_auto_geometry_v1219.py'
+      - 'tests/test_internal_elevation_finish_section_connection.py'
+      - 'tests/test_wall_finish_section_allocation.py'
+      - '.github/workflows/test-h55-mixed-wall-finish.yml'
+  workflow_dispatch:
+concurrency:
+  group: h55-mixed-wall-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ci-v1228.txt
+      - run: pip install -r requirements.txt -r requirements-ci-v1228.txt
+      - name: Registered source finish, geometry and existing customer bridge regressions
+        run: |
+          PYTHONPATH=. python -m pytest -q \
+            tests/test_wall_finish_section_allocation.py \
+            tests/test_internal_elevation_finish_section_connection.py \
+            tests/test_internal_elevation_finish_binding_authority_v1.py \
+            tests/test_gpt1_wall_finish_customer_batch_atomicity.py \
+            tests/test_gpt1_live_external_wall_per_wall_quantity_integration.py

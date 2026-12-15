@@ -172,11 +172,22 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
             open_ids = tuple(sorted(set(ring.bounding_closure_ids) - covered))
             x0, y0, x1, y1 = box
             own = {(d.mark, tuple(d.tag_bbox)) for d in mine}
-            inner = _inner_edges((ring_polygons or {}).get(ring.record_id, ()), box)
-            stray = sorted(mark for mark, bb in tags if (mark, bb) not in own and (
-                x0 - TAG_MARGIN_PT <= (bb[0] + bb[2]) / 2 <= x1 + TAG_MARGIN_PT
-                and y0 - TAG_MARGIN_PT <= (bb[1] + bb[3]) / 2 <= y1 + TAG_MARGIN_PT)
-                and (nonrect_perimeter is not None or not _on_inner_line(bb, inner)))
+            ring_points = (ring_polygons or {}).get(ring.record_id, ())
+            inner = _inner_edges(ring_points, box)
+            if nonrect_perimeter is not None:
+                from shapely.geometry import Polygon, box as tag_box
+                # Only the independently authenticated ring is the host.
+                # A tag in a missing corner belongs to this room's possible
+                # opening roster only if it reaches the actual ring margin.
+                shape = Polygon(ring_points)
+                stray = sorted(mark for mark, bb in tags
+                               if (mark, bb) not in own
+                               and shape.distance(tag_box(*bb)) <= TAG_MARGIN_PT)
+            else:
+                stray = sorted(mark for mark, bb in tags if (mark, bb) not in own and (
+                    x0 - TAG_MARGIN_PT <= (bb[0] + bb[2]) / 2 <= x1 + TAG_MARGIN_PT
+                    and y0 - TAG_MARGIN_PT <= (bb[1] + bb[3]) / 2 <= y1 + TAG_MARGIN_PT)
+                    and not _on_inner_line(bb, inner))
             open_ids += tuple(f"tag:{mark}" for mark in stray)
             perimeter = (nonrect_perimeter if nonrect_perimeter is not None
                          else 2.0 * (float(room.width_mm) + float(room.depth_mm)))
@@ -222,7 +233,8 @@ def opening_tags_on_page(words: Sequence[Any]) -> tuple[tuple[str, tuple], ...]:
 
 def opening_schedule(source_bytes: bytes) -> tuple:
     """Every opening schedule row of the set (general two-level reader, each page whose text names a schedule);
-    a mark printed with the same size on two pages is one row, with different sizes two."""
+    repeated marks with the same dimensions and dimension basis are one row;
+    contradictory sizes or leaf/frame/opening bases remain separate candidates."""
     import fitz
 
     from pb_opening_schedule_v171 import parse_schedule_page
@@ -233,9 +245,10 @@ def opening_schedule(source_bytes: bytes) -> tuple:
             if "SCHEDULE" not in document[index].get_text("text").upper():
                 continue
             for entry in parse_schedule_page(document[index], index + 1, two_level_header=True):
-                key = (str(entry.type_mark).strip().upper(), entry.width_mm, entry.height_mm)
+                key = (str(entry.type_mark).strip().upper(), entry.width_mm, entry.height_mm,
+                       str(entry.dimension_basis or ""))
                 rows.setdefault(key, entry)
-    return tuple(rows[key] for key in sorted(rows, key=lambda k: (k[0], k[1] or 0, k[2] or 0)))
+    return tuple(rows[key] for key in sorted(rows, key=lambda k: (k[0], k[1] or 0, k[2] or 0, k[3])))
 
 
 def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page_index: int,
