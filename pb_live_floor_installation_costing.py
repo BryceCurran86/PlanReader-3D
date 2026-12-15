@@ -355,10 +355,49 @@ def project_live_floor_installation_work(*,claim,verified_native_rows,opening_re
         doors,why=_source_doorways(claim,floors,opening_reviews,sha,page,viewport)
         if doors is None:
             diagnostics.append(why);continue
+        faces={f.canonical_floor_id:f.polygon_pdf_pts for f in floors}
+        correction_id=None
+        corrections=[c for c in claim.dimension_corrected_geometry_receipts
+                     if c.scope[1:5]==(rev,sha,snap,str(page))]
+        if corrections:
+            if len(corrections)!=1:
+                diagnostics.append("competing_corrected_installation_scopes");continue
+            c=corrections[0]
+            if not math.isclose(c.mm_per_pt,scales[0],rel_tol=1e-12):
+                diagnostics.append("corrected_installation_scale_conflict");continue
+            room_map={rm.canonical_room_id:rm.source_room_face_record_id for rm in original_rooms}
+            rings={rid:(shell,holes) for rid,shell,holes in c.room_polygons_mm}
+            original_rings=dict(c.original_room_polygons_mm)
+            new_faces={}
+            for f in floors:
+                rid=room_map.get(f.room_entity_id)
+                if rid not in rings or rid not in original_rings:
+                    break
+                shell,holes=rings[rid]
+                old=Polygon([(x/c.mm_per_pt,y/c.mm_per_pt) for x,y in original_rings[rid]])
+                if holes or old.symmetric_difference(Polygon(f.polygon_pdf_pts)).area>1e-8:
+                    break
+                new_faces[f.canonical_floor_id]=tuple((x/c.mm_per_pt,y/c.mm_per_pt) for x,y in shell)
+            if len(new_faces)!=len(floors) or set(room_map.values())!=set(rings):
+                diagnostics.append("corrected_installation_finished_face_binding_incomplete");continue
+            # Original leaf and aperture remain authoritative. Do not translate
+            # native paint or invent a closed leaf where a host has moved.
+            # A moved door needs a separately replayed closed-leaf receipt.
+            translated=dict(c.wall_translations_mm)
+            frame_by_id={row[0]:row[1:] for row in c.opening_plan_frames}
+            opening_by_id={o.canonical_opening_id:o for o in claim.canonical_openings}
+            if any(d["opening_id"] not in opening_by_id
+                   or opening_by_id[d["opening_id"]].physical_opening_id not in frame_by_id
+                   or any(abs(translated.get(w,float("inf")))>1e-8 for w in
+                          frame_by_id[opening_by_id[d["opening_id"]].physical_opening_id][0])
+                   for d in doors):
+                diagnostics.append("corrected_installation_moved_leaf_requires_replay");continue
+            faces=new_faces
+            correction_id=c.record_id
         with fitz.open(stream=payload,filetype="pdf") as doc:
             geometry,why=_source_installation_geometry(
                 drawings=doc[int(page)-1].get_drawings(),viewport=box(*bounds),
-                faces={f.canonical_floor_id:f.polygon_pdf_pts for f in floors},
+                faces=faces,
                 mm_per_pt=scales[0],doorways=doors)
         if geometry is None:
             diagnostics.append(why);continue
@@ -367,6 +406,8 @@ def project_live_floor_installation_work(*,claim,verified_native_rows,opening_re
             proof={**geometry[f.canonical_floor_id],"source_sha256":sha,"source_page":page,
                    "revision_id":rev,"snapshot_id":snap,"viewport_id":viewport,"metric_record_id":metric,
                    "clear_quantity_id":q.quantity_id,"floor_id":f.canonical_floor_id}
+            if correction_id is not None:
+                proof["corrected_geometry_receipt_id"]=correction_id
             proof_id=stable_contract_id("floor_installation_cost_review",proof,digest_chars=32)
             work.append({"quantity":proof["installed_area_m2"],"location":row["location"],
                          "finish_system":row["finish_system"],"source_page":page,
