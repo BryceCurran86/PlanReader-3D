@@ -278,6 +278,62 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
     return tuple(doors),"source_doorway_inventory_resolved"
 
 
+def _reconcile_corrected_doorways(receipt, doors, openings, faces):
+    """Carry the original closed leaf with its rigidly translated host.
+
+    Original native paint is NOT translated. The existing installation
+    authority must subsequently verify the corrected seam against that paint.
+    """
+    from pb_dimension_corrected_geometry_authority import CorrectedGeometryReceipt
+    if type(receipt) is not CorrectedGeometryReceipt:
+        return None,"corrected_door_receipt_unavailable"
+    translated=dict(receipt.wall_translations_mm)
+    positions=dict(receipt.wall_positions_mm)
+    frames={row[0]:row[1:] for row in receipt.opening_plan_frames}
+    by_id={o.canonical_opening_id:o for o in openings}
+    if len(by_id)!=len(openings):
+        return None,"corrected_door_identity_conflict"
+    out=[]
+    for d in doors:
+        o=by_id.get(d["opening_id"])
+        frame=frames.get(o.physical_opening_id) if o is not None else None
+        if frame is None or not d.get("source_evidence_ids"):
+            return None,"corrected_door_frame_missing"
+        members,origin,axis,u0,u1=frame
+        if not members or any(w not in translated or w not in positions for w in members):
+            return None,"corrected_door_host_missing"
+        offsets=[translated[w]/receipt.mm_per_pt for w in members]
+        if any(not math.isfinite(v) or abs(v-offsets[0])>1e-8 for v in offsets):
+            return None,"corrected_door_host_translation_conflict"
+        # Wall solver translations are signed global x or y displacements.
+        if abs(axis[0])<1e-8 and abs(abs(axis[1])-1)<1e-8:
+            dx,dy=offsets[0],0.0
+        elif abs(axis[1])<1e-8 and abs(abs(axis[0])-1)<1e-8:
+            dx,dy=0.0,offsets[0]
+        else:
+            return None,"corrected_door_axis_unresolved"
+        aperture=tuple((x+dx,y+dy) for x,y in d["aperture_ring_pdf_pts"])
+        leaf=tuple((x+dx,y+dy) for x,y in d["closed_leaf_line_pdf_pts"])
+        p=Polygon(aperture);line=LineString(leaf)
+        if not p.is_valid or p.area<=0 or not p.buffer(1e-8).covers(line) or line.length<=0:
+            return None,"corrected_door_geometry_invalid"
+        # Match actual aperture station endpoints to the corrected host frame.
+        stations=[sum((q[i]-origin[i])*axis[i] for i in range(2)) for q in aperture]
+        if abs(min(stations)-u0)>1e-6 or abs(max(stations)-u1)>1e-6:
+            return None,"corrected_door_aperture_station_conflict"
+        owners=tuple(i for i,ring in faces.items()
+                     if Polygon(ring).boundary.intersection(p.boundary).length>1e-8)
+        if len(owners)!=2 or set(owners)!=set(d["finish_ids"]):
+            return None,"corrected_door_adjacent_finish_conflict"
+        out.append({**d,"aperture_ring_pdf_pts":aperture,"closed_leaf_line_pdf_pts":leaf,
+                    "source_evidence_ids":(*d["source_evidence_ids"],receipt.record_id),
+                    "original_aperture_ring_pdf_pts":d["aperture_ring_pdf_pts"],
+                    "original_closed_leaf_line_pdf_pts":d["closed_leaf_line_pdf_pts"],
+                    "host_translation_pdf_pts":(dx,dy),
+                    "corrected_geometry_receipt_id":receipt.record_id})
+    return tuple(out),"corrected_doorway_inventory_resolved"
+
+
 def project_live_floor_installation_work(*,claim,verified_native_rows,opening_reviews,workspace_id,project_id):
     """Produce pricing review work items only from the actual source-closed floor route.
 
@@ -380,18 +436,9 @@ def project_live_floor_installation_work(*,claim,verified_native_rows,opening_re
                 new_faces[f.canonical_floor_id]=tuple((x/c.mm_per_pt,y/c.mm_per_pt) for x,y in shell)
             if len(new_faces)!=len(floors) or set(room_map.values())!=set(rings):
                 diagnostics.append("corrected_installation_finished_face_binding_incomplete");continue
-            # Original leaf and aperture remain authoritative. Do not translate
-            # native paint or invent a closed leaf where a host has moved.
-            # A moved door needs a separately replayed closed-leaf receipt.
-            translated=dict(c.wall_translations_mm)
-            frame_by_id={row[0]:row[1:] for row in c.opening_plan_frames}
-            opening_by_id={o.canonical_opening_id:o for o in claim.canonical_openings}
-            if any(d["opening_id"] not in opening_by_id
-                   or opening_by_id[d["opening_id"]].physical_opening_id not in frame_by_id
-                   or any(abs(translated.get(w,float("inf")))>1e-8 for w in
-                          frame_by_id[opening_by_id[d["opening_id"]].physical_opening_id][0])
-                   for d in doors):
-                diagnostics.append("corrected_installation_moved_leaf_requires_replay");continue
+            doors,why=_reconcile_corrected_doorways(c,doors,claim.canonical_openings,new_faces)
+            if doors is None:
+                diagnostics.append(why);continue
             faces=new_faces
             correction_id=c.record_id
         with fitz.open(stream=payload,filetype="pdf") as doc:
