@@ -72,7 +72,7 @@ def _owned_ring(record, faces, factor):
 def issue_corrected_geometry(source, wall_authority, scale_authority, selector,
                              room_authority, opening_authority,
                              *, opening_selectors, opening_universe_authority,
-                             opening_universe_selector):
+                             opening_universe_selector, physical_opening_authority):
     """Recompute the full correction transaction from original producer lookups.
 
     No commercial quantities are issued here. Source authority remains
@@ -161,12 +161,31 @@ def issue_corrected_geometry(source, wall_authority, scale_authority, selector,
         if frame.status is not Status.CORROBORATED or frame.evidence is None:
             return None
         frames.append(frame.evidence)
-    # The universe member namespace is not necessarily opening identity IDs.
-    # Refuse unless the exact set is independently established.
-    if set(u.accounted_member_ids)!={f.opening_identity_id for f in frames}:
+    # Completeness accounts for source observations, not physical identity IDs.
+    # Replay every representative through the original existence authority.
+    from pb_physical_opening_authority import PhysicalOpeningAuthority
+    from pb_source_observation_authority import ObservationSelector
+    if type(physical_opening_authority) is not PhysicalOpeningAuthority:
+        return None
+    representatives=tuple(u.accounted_source_observation_ids)
+    if len(representatives)!=len(u.accounted_member_ids) or len(set(representatives))!=len(representatives):
+        return None
+    identities=[]
+    for oid in representatives:
+        proof=physical_opening_authority.prove_existence(ObservationSelector(
+            document_id=scope[0],revision_id=scope[1],source_sha256=scope[2],
+            snapshot_id=scope[3],observation_id=oid))
+        record=proof.existence_record
+        if (proof.status is not Status.CORROBORATED or record is None
+                or (record.document_id,record.revision_id,record.source_sha256,
+                    record.snapshot_id,str(record.page_id))!=scope[:5]
+                or oid not in record.source_observation_ids):
+            return None
+        identities.append(record.record_id)
+    if len(set(identities))!=len(identities) or set(identities)!={f.opening_identity_id for f in frames}:
         return None
     openings=reconcile_opening_frames(frames,walls,rebuilt,mm_per_pt=factor,
-                                     expected_scope=scope,expected_opening_ids=u.accounted_member_ids)
+                                     expected_scope=scope,expected_opening_ids=identities)
     if openings is None:
         return None
     payload=dict(scope=scope,face_receipt_ids=tuple(sorted(f.record_id for f in faces)),
