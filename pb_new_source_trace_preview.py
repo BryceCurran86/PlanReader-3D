@@ -677,6 +677,7 @@ def source_native_trace_preview(
         # GPT owns physical room closure — this step never invents rings.
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
             drawings, strict_wall_drawings, wall_drawings, frame_words,
+            legend_lines=legend_lines,
         )
         try:
             cur_b01_review_census = grouped_nonstructural_review_census(
@@ -942,6 +943,36 @@ def source_native_trace_preview(
         # Recover source-backed walls even when some rooms already exist.
         # A literal uncovered label is only a retry trigger; the existing
         # independent source viewport and monotonic topology gates still apply.
+        # Read the existing dimension stage once for a possible recovery
+        # trigger and reuse it if the final canonical topology is unchanged.
+        dimension_reference_block = None
+        dimension_page_role = None
+        if dimension_reference_stage is True:
+            from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
+            from pb_dimension_referenced_room_stage import SCOPE_STRUCTURAL, dimension_page_scope
+            try:
+                scope = classify_source_floor_plan_pages(
+                    document, (page_index,), allow_corroborated_ocr_titles=True,
+                )
+                dimension_page_role = next((d for d in scope.decisions
+                                            if d.page_index == page_index), None)
+            except Exception:
+                dimension_page_role = None
+        def read_dimension_stage():
+            if dimension_page_role is None or dimension_page_scope(dimension_page_role) != SCOPE_STRUCTURAL:
+                return None
+            from pb_dimension_referenced_room_stage import stage_for_page
+            return stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
+                                    rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
+                                    words=frame_words, source_sha256=sha, page_role=dimension_page_role,
+                                    companion_plans="auto",
+                                    raster_segments=(raster_trace.candidate_axis_segments_pdf_pts
+                                        if source_modality.route == "tiled_raster_underlay"
+                                        and raster_trace.status == "CANDIDATE" else ()))
+        preliminary_dimension_stage = None
+        preliminary_dimension_error = None
+        preliminary_dimension_read = False
+        preliminary_topology = (result, recorder)
         historical_wall_recovery = None
         historical_room_recorder = None
         if source_modality.route == "native_vector" and len(drawings) > 20000:
@@ -949,6 +980,17 @@ def source_native_trace_preview(
             retry_needed = needs_historical_wall_retry(
                 result, viewports=outer_wall.viewport_pdf_pts or (),
                 source_words=frame_words)
+            # A dimension-supported open gap is a reason to inspect original
+            # native evidence, never permission to create a wall or closure.
+            if not retry_needed and outer_wall.viewport_pdf_pts and dimension_reference_stage:
+                from pb_source_historical_wall_recovery_review import dimension_gap_requests_native_review
+                preliminary_dimension_read = True
+                try:
+                    preliminary_dimension_stage = read_dimension_stage()
+                    retry_needed = dimension_gap_requests_native_review(preliminary_dimension_stage)
+                except Exception as exc:
+                    preliminary_dimension_error = {"status": "ERROR", "error": type(exc).__name__,
+                                                   "diagnostic_only": True, "takeoff_eligible": False}
         else:
             retry_needed = False
         if retry_needed:
@@ -957,6 +999,8 @@ def source_native_trace_preview(
                 historical_wall_recovery = recover_historical_wall_candidate_review(
                     source_bytes, strict_wall_drawings, source_sha256=sha,
                     page_index=page_index)
+                if preliminary_dimension_read:
+                    historical_wall_recovery["retry_trigger"] = "dimension_reference_gap_review"
             except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
                 historical_wall_recovery = {
                     "status": "ABSTAINED", "reason": "historical_source_recovery_unavailable",
@@ -1113,32 +1157,18 @@ def source_native_trace_preview(
             recorder = historical_room_recorder
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
-        dimension_page_role = None
-        if dimension_reference_stage is True:
-            from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
-            from pb_dimension_referenced_room_stage import SCOPE_STRUCTURAL, dimension_page_scope
-            try:
-                scope = classify_source_floor_plan_pages(
-                    document, (page_index,), allow_corroborated_ocr_titles=True,
-                )
-                dimension_page_role = next((d for d in scope.decisions
-                                            if d.page_index == page_index), None)
-            except Exception:
-                dimension_page_role = None
-        if dimension_page_role is not None and dimension_page_scope(dimension_page_role) == SCOPE_STRUCTURAL:
-            # The stage isolates horizontal viewports and registers companion evidence.
-            # Diagnostic evidence never changes the canonical trace or quantity authority.
-            from pb_dimension_referenced_room_stage import ANIMATION_FRAMES, draw_stage_frame, stage_for_page
-            try:
-                staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
-                                        rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
-                                        words=frame_words, source_sha256=sha, page_role=dimension_page_role,
-                                        companion_plans="auto",
-                                        raster_segments=(raster_trace.candidate_axis_segments_pdf_pts
-                                            if source_modality.route == "tiled_raster_underlay"
-                                            and raster_trace.status == "CANDIDATE" else ()))
+        try:
+            if (preliminary_dimension_read and result is preliminary_topology[0]
+                    and recorder is preliminary_topology[1]):
+                staged = preliminary_dimension_stage
+                if preliminary_dimension_error is not None:
+                    dimension_reference_block = preliminary_dimension_error
+            else:
+                staged = read_dimension_stage()
+            if staged is not None:
                 dimension_reference_block = staged.to_dict()
                 if progress_callback is not None:
+                    from pb_dimension_referenced_room_stage import ANIMATION_FRAMES, draw_stage_frame
                     for stage_name, fraction in ANIMATION_FRAMES:
                         stage_doc = fitz.open()
                         try:
@@ -1147,9 +1177,9 @@ def source_native_trace_preview(
                             _report(stage_name, fraction, snapshot=stage_canvas)
                         finally:
                             stage_doc.close()
-            except Exception as exc:   # the stage is diagnostic; a failure must not change the trace
-                dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
-                                             "diagnostic_only": True, "takeoff_eligible": False}
+        except Exception as exc:
+            dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
+                                         "diagnostic_only": True, "takeoff_eligible": False}
         preview = fitz.open() if render_overlay else None
         canvas = _new_native_frame_canvas(preview, document, page_index, frame) if preview is not None else None
         clean_doc = fitz.open() if progress_callback is not None else None

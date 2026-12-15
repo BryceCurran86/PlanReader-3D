@@ -357,3 +357,21 @@ def test_historical_recovery_outer_trigger_does_not_suppress_partial_rooms():
         result, viewports=((0, 0, 60, 30),), source_words=labels[:1])
     assert review.needs_historical_wall_retry(
         NS(rings=()), viewports=(), source_words=[])
+
+
+def test_dimension_gap_triggers_only_independent_native_review():
+    from types import SimpleNamespace as NS
+    line = NS(line_id="ref", status="FACE_BOUND", bound_strip_keys=("a", "b"))
+    gap = dict(status="OPEN_GAP_ON_REFERENCE_LINE", reference_line_id="ref",
+               closed_here=False, physical_wall_authenticated=False, gap_mm=800.,
+               ring_record_ids=["room"], strip_keys_either_side=[["a"], ["b"]])
+    stage = NS(status="CANDIDATE", reference_lines=[line], boundary_gaps=[gap])
+    assert review.dimension_gap_requests_native_review(stage)
+    for changes in (dict(closed_here=True), dict(reference_line_id="foreign"),
+                    dict(ring_record_ids=[]), dict(strip_keys_either_side=[["a"], ["a"]])):
+        assert not review.dimension_gap_requests_native_review(
+            NS(status="CANDIDATE", reference_lines=[line],
+               boundary_gaps=[dict(gap, **changes)]))
+    line.status = "PROJECTED_UNAUTHENTICATED"
+    assert not review.dimension_gap_requests_native_review(stage)
+    assert not review.dimension_gap_requests_native_review(None)
