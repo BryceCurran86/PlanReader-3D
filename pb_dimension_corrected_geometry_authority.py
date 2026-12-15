@@ -48,7 +48,13 @@ def _endpoint_matches(faces, axis, point):
 
 def _owned_ring(record, faces, factor):
     pts=tuple(record.polygon_pdf_pts)
-    if len(pts)<4:
+    if len(pts)<4 or getattr(record, "interior_hole_rings_pdf_pts", ()):
+        # No hole-owned correction is available in this producer yet.
+        return None
+    from shapely.geometry import Polygon
+    original = Polygon(pts)
+    if (not original.is_valid or not isfinite(record.area_page_pts2)
+            or abs(original.area - record.area_page_pts2) > max(1e-6, original.area*1e-9)):
         return None
     by_edge={}
     for owner, edge in record.boundary_wall_edges:
@@ -127,10 +133,29 @@ def issue_corrected_geometry(source, wall_authority, scale_authority, selector,
             continue
         f,side=first[0]
         g,other_side=second[0]
-        if len(d.witness_observation_ids)<2 or not d.text_receipt_id:
+        if (len(d.witness_observation_ids) < 2 or not d.text_receipt_id
+                or len(d.witness_observation_ids) != len(d.witness_geometries)):
+            continue
+        # Use actual source observation receipts, not synthetic endpoint IDs.
+        # Each extension witness must independently intersect the bound face
+        # and dimension endpoint along the perpendicular direction.
+        def witness_ids(face, point):
+            result = set()
+            for oid, geom in zip(d.witness_observation_ids, d.witness_geometries):
+                if not oid or len(geom) != 4 or not all(isfinite(v) for v in geom):
+                    continue
+                p, q = geom[:2], geom[2:]
+                if (abs(p[i] - point[i]) <= EPS and abs(q[i] - point[i]) <= EPS
+                        and min(p[1-i], q[1-i]) - EPS <= point[1-i] <= max(p[1-i], q[1-i]) + EPS
+                        and max(min(p[1-i], q[1-i]), face.along_pt[0])
+                            <= min(max(p[1-i], q[1-i]), face.along_pt[1]) + EPS):
+                    result.add(oid)
+            return result
+        first_ids, second_ids = witness_ids(f, a), witness_ids(g, b)
+        if len(first_ids) != 1 or len(second_ids) != 1 or first_ids & second_ids:
             continue
         spans.append(FiguredSpan(d.dimension_id,f.wall_id,side,g.wall_id,other_side,
-                                 d.value_mm,d.dimension_id+":first",d.dimension_id+":second"))
+                                 d.value_mm,next(iter(first_ids)),next(iter(second_ids))))
     result=solve_wall_positions(walls,spans,max_shift_mm=25.0)
     if result.rejected or not any(abs(v)>EPS for v in result.translations_mm.values()):
         return None
