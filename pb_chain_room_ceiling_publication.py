@@ -150,22 +150,6 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             continue
         plan_m2 = room.area_m2
         measured = (plan_m2 / Decimal(str(cos(radians(pitch))))) if sloped else plan_m2
-        if (page_no,room.tag_box) in unresolved_features:
-            # Preserve the independently established gross host measurement
-            # for review. It is NOT the net lining quantity, nor authority for
-            # the feature depth/void. In particular never restore the old
-            # undeducted benchmark value as commercial ceiling area.
-            gross_perimeter = 2.0*(room.width_mm+room.depth_mm)/1000.0
-            missing.append({"item": f"{room.tag} on page {page_no}",
-                            "reason": "native_ceiling_feature_present_but_composition_unresolved",
-                            "source_ceiling_review":{
-                                **review_scope, "feature_mentions":unresolved_features[(page_no,room.tag_box)],
-                                "plan_area_m2":float(plan_m2), "gross_host_area_m2":round(float(measured),6),
-                                "owner_allowance_m2":round(ceiling_allowance_from_perimeter_m(gross_perimeter),6),
-                                "gross_host_with_allowance_m2":round(float(measured)+ceiling_allowance_from_perimeter_m(gross_perimeter),3),
-                                "pitch_degrees":pitch,
-                            }})
-            continue
         feature_composition=feature_compositions.get((page_no,room.tag_box))
         if feature_composition is not None:
             measured=Decimal(str(feature_composition[0]))
@@ -194,6 +178,57 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         pitch_ids = tuple(stable_contract_id("chain_ceiling_section_pitch", proof, digest_chars=32)
                           for proof in pitch_proof)
         ceiling_evidence = (*figures, profile_id, *pitch_ids)
+        if (page_no,room.tag_box) in unresolved_features:
+            # The independently measured gross host has its own source
+            # authority. Seal it separately from the benchmark/customer
+            # lining roster: a known feature with incomplete geometry cannot
+            # be priced as the uninterrupted ceiling or claim a net quantity.
+            mentions=unresolved_features[(page_no,room.tag_box)]
+            feature_proof={"source_sha256":digest,"source_page":str(page_no),
+                           "feature_mentions":mentions,"host_entity_id":entity}
+            feature_id=stable_contract_id("chain_unresolved_ceiling_feature",feature_proof,digest_chars=32)
+            gross_evidence=(*ceiling_evidence,feature_id)
+            gross_semantic=f"ceiling_gross_area:{entity}:{kind}"
+            gross_id=stable_contract_id("chain_room_ceiling_gross_area",
+                {"entity":entity,"semantic":gross_semantic,"value":value},digest_chars=32)
+            gross=QuantityEvidence(quantity_id=gross_id,family="ceiling_gross_area",
+                semantic_key=gross_semantic,value=value,unit="m2",input_entity_ids=(entity,),
+                evidence_ids=gross_evidence,authority="figured_dimension",status="corroborated",
+                confidence=1.,abstained=False,metadata={
+                    "document_id":document_id,"revision_id":revision_id,"project_id":project_id,
+                    "source_sha256":digest,"workspace_id":workspace_id,"source_page":str(page_no),
+                    "commercial_projection_allowed":True,"commercial_finish_permission":False,
+                    "inclusion_status":"EXCLUSION","row_role":"reference_only","section":"Ceilings",
+                    "element":f"{kind.capitalize()} gross ceiling host (feature unresolved)",
+                    "location":review_scope["location"],"substrate":"Ceiling","ceiling_profile":kind,
+                    "measurement_basis":"independent gross host before any feature deductions; includes owner allowance",
+                    "source_ceiling_profile_evidence":profile_proof,"source_ceiling_profile_evidence_id":profile_id,
+                    "source_section_pitch_evidence":pitch_proof,"source_section_pitch_evidence_ids":pitch_ids,
+                    "source_unresolved_feature_evidence":feature_proof,"source_unresolved_feature_evidence_id":feature_id,
+                    "plan_area_m2":float(plan_m2),"gross_host_area_m2":round(float(measured),6),
+                    "owner_allowance_mm":OWNER_CEILING_ALLOWANCE_MM,"owner_allowance_m2":round(allowance,6),
+                    "net_ceiling_authorized":False})
+            gt=CommercialTakeoffSourceTrace(workspace_id=workspace_id,project_id=project_id,
+                document_id=document_id,source_sha256=digest,source_page=str(page_no),
+                viewport_id=f"page-{page_no}",revision_id=revision_id,current_revision_id=revision_id,
+                canonical_entity_ids=(entity,),evidence_ids=gross_evidence,
+                source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
+            ga=CommercialMeasurementAuthority(method="figured_dimension",figured_dimension_ids=figures)
+            gs=seal_source_closed_run((gross,),project_id=project_id,traces_by_quantity_id={gross_id:gt})
+            gr,=quantities_to_takeoff_output_rows((gross,),traces_by_quantity_id={gross_id:gt},
+                                               authorities_by_quantity_id={gross_id:ga})
+            check=verify_sealed_customer_output(gs,(gr,))
+            if set(check.verified_quantity_ids)!={gross_id}:
+                raise RuntimeError("gross ceiling reference seal mismatch")
+            missing.append({"item":f"{room.tag} on page {page_no}",
+                            "reason":"native_ceiling_feature_present_but_composition_unresolved",
+                            "source_ceiling_review":{
+                                **review_scope,"feature_mentions":mentions,
+                                "plan_area_m2":float(plan_m2),"gross_host_area_m2":round(float(measured),6),
+                                "owner_allowance_m2":round(allowance,6),"gross_host_with_allowance_m2":value,
+                                "pitch_degrees":pitch,"gross_reference_authenticated":True,
+                                "gross_reference_row":gr,"gross_reference_seal":gs.to_dict()}})
+            continue
         semantic = f"ceiling_lining:{entity}:{kind}"
         qid = stable_contract_id("chain_room_ceiling_lining", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)

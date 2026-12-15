@@ -747,3 +747,10 @@ def test_original_lot16_skylight_retains_gross_host_review_without_false_net():
     assert review["feature_mentions"][0]["label"]=="SKYLIGHT"
     assert not review["commercial_publishable"] and not review["measurement_authorized"]
     assert not [q for q in result.quantities if q.family=="ceiling_lining" and q.metadata.get("location")=="ENS"]
+    from pb_source_closed_run_export import sealed_source_closed_run_from_dict
+    from pb_customer_output_verification import verify_sealed_customer_output
+    gross=review["gross_reference_row"]
+    assert gross["quantity_family"]=="ceiling_gross_area" and gross["quantity"]==pytest.approx(7.471)
+    assert gross["row_role"]=="reference_only" and gross["inclusion_status"]=="EXCLUSION"
+    assert verify_sealed_customer_output(sealed_source_closed_run_from_dict(review["gross_reference_seal"]),
+                                         (gross,)).verified_quantity_ids==(gross["quantity_id"],)

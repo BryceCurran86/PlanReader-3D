@@ -107,6 +107,26 @@ def test_unresolved_feature_cannot_publish_undifferentiated_gross_ceiling(label,
     assert review["feature_mentions"] and not review["measurement_authorized"]
     assert not review["commercial_publishable"]
     verify_sealed_customer_output(result.sealed_run, result.customer_rows)
+    # Gross host independently seals without inserting a new billable/net row
+    # or changing the signed regular quantity roster.
+    from pb_source_closed_run_export import sealed_source_closed_run_from_dict
+    from pb_auto_geometry_v1219 import _physical_gross_ceiling_reference_rows, TAKEOFF_ROW_FIELDS
+    assert review["gross_reference_authenticated"]
+    row=review["gross_reference_row"]
+    run=sealed_source_closed_run_from_dict(review["gross_reference_seal"])
+    assert verify_sealed_customer_output(run,(row,)).verified_quantity_ids==(row["quantity_id"],)
+    assert row["quantity_family"]=="ceiling_gross_area" and row["quantity"]==5.587
+    assert row["inclusion_status"]=="EXCLUSION" and row["row_role"]=="reference_only"
+    item={"source_ceiling_review":review}
+    refs=_physical_gross_ceiling_reference_rows((item,),workspace_id=1,source_sha256=review["source_sha256"])
+    mapped,=[dict(zip(TAKEOFF_ROW_FIELDS,r)) for r in refs]
+    assert mapped["quantity"]==5.587 and mapped["inclusion_status"]=="EXCLUSION"
+    assert mapped["row_role"]=="reference_only"
+    import copy
+    corrupted=copy.deepcopy(item)
+    corrupted["source_ceiling_review"]["gross_reference_row"]["quantity"]=99.
+    with pytest.raises((ValueError,RuntimeError)):
+        _physical_gross_ceiling_reference_rows((corrupted,),workspace_id=1,source_sha256=review["source_sha256"])
 
 
 def test_unrelated_native_feature_note_outside_host_does_not_block_plain_ceiling():

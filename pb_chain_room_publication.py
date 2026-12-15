@@ -182,7 +182,8 @@ def _floor_finish_codes(source_bytes: bytes, source_sha256: str, page_index: int
     return tuple(sorted(out, key=lambda item: (item[0], item[1], item[3].record_id)))
 
 
-def _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings):
+def _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings,
+                        include_native_jamb_reference=False):
     """Doors and wall faces of every chain-measured room (``pb_chain_room_wall_face_shadow``), built once."""
     from pb_chain_room_wall_face_shadow import wall_faces_for_page
     from pb_source_rcp_ceiling_correspondence_registrar import STATUS_RESOLVED, assign_ceiling_to_footprint
@@ -223,7 +224,8 @@ def _wall_face_evidence(source_bytes, digest, general, general_page_no, every_ro
     doors, faces = wall_faces_for_page(source_bytes,source_sha256=digest,general_page_index=general,
                                        chain_records=records,ceiling_heights_mm=heights,
                                        nonrectangular_height_resolver=resolve_height,
-                                       ceiling_height_receipts=height_receipts)
+                                       ceiling_height_receipts=height_receipts,
+                                       include_native_jamb_reference=include_native_jamb_reference)
     return records, sheet_of, doors, faces
 
 
@@ -300,11 +302,12 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
             continue
         record = matched[0]
         entity = entity_of(face.general_ring_bbox)
+        native_gap_evidence=tuple(d.record_id for d in owned if getattr(d,"native_gap_proof",None))
         issue("wall_net_area", entity, float(face.net_area_m2), page=general_page_no, where=face.general_ring_bbox,
               element="Net wall faces inside room", location=face.room_name, section="Walls",
               semantic=f"wall_net_area:{entity}",
               figured=(*record.width_dimension_ids, *record.depth_dimension_ids),
-              **({"additional_evidence_ids":height_evidence,**height_meta} if physical_reference_only and height_evidence else {}),
+              **({"additional_evidence_ids":(*height_evidence,*native_gap_evidence),**height_meta} if physical_reference_only and height_evidence else {}),
               width_mm=record.width_mm, depth_mm=record.depth_mm, perimeter_mm=face.perimeter_mm,
               ceiling_height_mm=face.height_mm, gross_area_m2=face.gross_area_m2, deduction_m2=face.deduction_m2,
               perimeter_basis=face.perimeter_basis,
@@ -316,7 +319,9 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
                  if physical_reference_only else {}),
               door_marks=list(face.door_marks),
               doors=[{"mark": d.mark, "record_id": d.record_id, "width_mm": d.width_mm,
-                      "height_mm": d.height_mm, "gap_mm": d.gap_mm} for d in owned],
+                      "height_mm": d.height_mm, "gap_mm": d.gap_mm,
+                      **({"source_native_jamb_gap":dict(d.native_gap_proof)}
+                         if getattr(d,"native_gap_proof",None) else {})} for d in owned],
               finish_sheet_page=str(sheet_of[record.record_id] + 1), chain_record_id=record.record_id,
               wall_face_record_id=face.record_id)
 
@@ -409,7 +414,8 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             source_bbox=tuple(float(v) for v in where))
         authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figured_ids)
 
-    wall_evidence = _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings)
+    wall_evidence = _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings,
+        independent_wall_scope)
     # width x depth is the room's area only when the room is that rectangle (outer boundary, holes aside)
     not_rectangle = {face.general_ring_bbox for face in wall_evidence[3]
                      if face.reason_code in NOT_RECTANGLE

@@ -142,13 +142,14 @@ def _positive_metric(value):
     return (type(value) in (int, float) and math.isfinite(value) and value > 0)
 
 
-def _valid_door_roster(mine, ring, perimeter, height):
+def _valid_door_roster(mine, ring, perimeter, height, source_sha256):
     """Deduct a physical opening once, never a negative or over-height void.
 
     A source doorway can have several closure fragments (and two adjacent
     faces). Different door records must not share any of those fragments.
     """
     from pb_doorway_tag_opening_shadow import REASON_FACE
+    from pb_chain_wall_native_jamb_gap import valid_native_gap_receipt
     claimed = set()
     ring_closures = set(ring.bounding_closure_ids)
     for d in mine:
@@ -160,7 +161,8 @@ def _valid_door_roster(mine, ring, perimeter, height):
         if (not all(closures) or len(set(closures)) != len(closures)
                 or claimed.intersection(closures)
                 or (not ring_closures.intersection(closures)
-                    and getattr(d, "reason_code", None) != REASON_FACE)):
+                    and getattr(d, "reason_code", None) != REASON_FACE
+                    and not valid_native_gap_receipt(d,ring,source_sha256))):
             return False
         claimed.update(closures)
     return math.fsum(d.width_mm for d in mine) <= perimeter
@@ -232,13 +234,15 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
                             and proof.get("chain_record_id")==room.record_id
                             and proof.get("ceiling_height_mm")==float(height)):
                         fields["height_source_receipt"] = dict(proof)
-            if not ring.bounding_closure_ids:
+            from pb_chain_wall_native_jamb_gap import valid_native_gap_receipt
+            native_gap_owned = bool(mine) and all(valid_native_gap_receipt(d,ring,source_sha256) for d in mine)
+            if not ring.bounding_closure_ids and not native_gap_owned:
                 reason = REASON_NO_DOORWAY
             elif open_ids or len({d.record_id for d in mine}) != len(mine):
                 reason = REASON_OPENING
             elif not _positive_metric(gross):
                 reason = REASON_HEIGHT
-            elif not _valid_door_roster(mine, ring, perimeter, height):
+            elif not _valid_door_roster(mine, ring, perimeter, height, source_sha256):
                 reason = REASON_OPENING_GEOMETRY
             else:
                 deduction = round(sum(float(d.width_mm) * float(d.height_mm) for d in mine) / 1e6, 4)
@@ -292,7 +296,8 @@ def opening_schedule(source_bytes: bytes) -> tuple:
 
 def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page_index: int,
                         chain_records: Sequence[Any], ceiling_heights_mm: Mapping[str, Optional[float]],
-                        nonrectangular_height_resolver=None, ceiling_height_receipts=None):
+                        nonrectangular_height_resolver=None, ceiling_height_receipts=None,
+                        include_native_jamb_reference=False):
     """Doors and wall faces of one general plan, building its rings once. Returns (door records, wall faces)."""
     import hashlib
 
@@ -307,6 +312,7 @@ def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page
     schedule = opening_schedule(source_bytes)
     with fitz.open(stream=source_bytes, filetype="pdf") as document:
         words = document[general_page_index].get_text("words")
+        drawings = document[general_page_index].get_drawings() if include_native_jamb_reference else ()
     marks = {str(e.type_mark).strip().upper() for e in schedule}
     tags = sorted((str(w[4]).strip().upper(), tuple(float(v) for v in w[:4])) for w in words
                   if str(w[4]).strip().upper() in marks)
@@ -317,6 +323,13 @@ def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page
     doors = bind_door_tags(tags, built.closures, rings, schedule, mm_per_point=sheet_ratio(chain_records),
                            source_sha256=source_sha256, page_index=general_page_index)
     polygons = {r.record_id: g.polygon_pdf_pts for r in rings for g in built.rings if g.record_id == r.ring_record_id}
+    if include_native_jamb_reference:
+        from pb_chain_wall_native_jamb_gap import recover_closed_ring_native_gaps
+        recovered=recover_closed_ring_native_gaps(drawings,tags,rings,schedule,doors,
+            source_sha256=source_sha256,page_index=general_page_index,
+            mm_per_point=sheet_ratio(chain_records),ring_polygons=polygons)
+        recovered_keys={(d.mark,d.tag_bbox) for d in recovered}
+        doors=tuple(d for d in doors if (d.mark,d.tag_bbox) not in recovered_keys)+recovered
     heights = dict(ceiling_heights_mm)
     height_receipts = dict(ceiling_height_receipts or {})
     if nonrectangular_height_resolver is not None:
