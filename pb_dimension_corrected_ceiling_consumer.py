@@ -37,7 +37,7 @@ def review_corrected_ceiling(*, correction, room_face_record_id, footprint,
     inputs=dict(profile_kind=profile_kind,pitch=pitch,bulkheads=bulkheads,
                 coffers=coffers,access_hatches=access_hatches)
     previous=measure_source_ceiling_shadow(footprint=footprint,**inputs)
-    if previous.status is not Status.CORROBORATED:
+    if previous.status is not Status.CANDIDATE:
         return None
     corrected=Polygon(new[0])
     if not corrected.is_valid or corrected.area<=0:
@@ -55,6 +55,6 @@ def review_corrected_ceiling(*, correction, room_face_record_id, footprint,
                     footprint_evidence_ids=tuple(dict.fromkeys(
                         (*footprint.footprint_evidence_ids,correction.record_id))))
     result=measure_source_ceiling_shadow(footprint=updated,**inputs)
-    if result.status is not Status.CORROBORATED:
+    if result.status is not Status.CANDIDATE:
         return None
     return result
