@@ -193,6 +193,8 @@ class LivePhysicalNetWallClaim:
     section_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_geometry_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_metric_runtime: tuple[Any, ...] = field(default=(), repr=False, compare=False)
+    # Runtime-only derived geometry, never an original-source quantity seal.
+    dimension_corrected_geometry_receipts: tuple[Any, ...] = field(default=(), repr=False, compare=False)
 
 
 def release_live_section_runtime(claim):
@@ -895,6 +897,8 @@ def _collect_live_physical_net_wall_claim(
     source_owned_floor_scale_receipts: list[LiveFloorScaleSourceReceipt] = []
     same_view_area = None
     cross_view_area = None
+    dimension_geometry_receipts = []
+    dimension_geometry_status = []
     if canonical_rooms.rooms:
         same_view_area = SameViewRoomAreaProducer.from_source(
             source=source,
@@ -1215,6 +1219,38 @@ def _collect_live_physical_net_wall_claim(
                     and scale_bridge.calibration is not None
                 ):
                     scale_calibration = scale_bridge.calibration
+
+            # Run the new receipt producer only where the existing scale and
+            # room scope have already independently resolved. Keep original
+            # source quantities intact until corrected consumers are proven.
+            if (scale_calibration is not None
+                    and selected_scale_selector.viewport_id is None
+                    and decision_scope_id == f"wall-source:page-{page_id}"):
+                try:
+                    from pb_dimension_corrected_geometry_authority import issue_corrected_geometry
+                    from pb_physical_wall_candidate_authority import PhysicalWallCandidateSelector
+                    from pb_opening_universe_completeness_authority import OpeningUniverseSelector
+                    scope = (scope_rooms[0].document_id, scope_rooms[0].revision_id,
+                             scope_rooms[0].source_sha256, snapshot_id, page_id, decision_scope_id)
+                    universe_authority = wall_opening.opening_universe_completeness_authorities.get(page_id)
+                    if universe_authority is not None:
+                        receipt = issue_corrected_geometry(
+                            source, wall_opening.physical_wall_candidate_authority,
+                            scale_producer.authority(), PhysicalWallCandidateSelector(*scope),
+                            room_face_authority, wall_opening.opening_host_frame_authority,
+                            opening_selectors=tuple(s for s in wall_opening.host_frame_selectors.values()
+                                                    if s.page_id == page_id and s.decision_scope_id == decision_scope_id),
+                            opening_universe_authority=universe_authority,
+                            opening_universe_selector=OpeningUniverseSelector(*scope[:4],scope[5]),
+                            physical_opening_authority=wall_opening.physical_opening_authority,
+                        )
+                        if receipt is not None:
+                            dimension_geometry_receipts.append(receipt)
+                        dimension_geometry_status.append((page_id, "issued" if receipt else "abstained"))
+                    else:
+                        dimension_geometry_status.append((page_id, "opening_universe_unavailable"))
+                except Exception as exc:
+                    dimension_geometry_status.append((page_id, "error:" + type(exc).__name__))
 
             if scale_calibration is None:
                 # A documented figured area can resolve without physical
@@ -1663,7 +1699,21 @@ def _collect_live_physical_net_wall_claim(
                 )
             )
 
+    from pb_dimension_corrected_quantity_recalculation import recalculate_receipt_rooms
+    dimension_room_metric_reviews = []
+    for receipt in dimension_geometry_receipts:
+        try:
+            dimension_room_metric_reviews.append({
+                "receipt_id": receipt.record_id,
+                "room_metrics": recalculate_receipt_rooms(receipt),
+                "commercial_projection_allowed": False,
+            })
+        except (ValueError, TypeError) as exc:
+            dimension_geometry_status.append((receipt.scope[4], "metric_error:" + type(exc).__name__))
     surface_pipeline_diagnostics = {
+        "dimension_corrected_room_metric_reviews": tuple(dimension_room_metric_reviews),
+        "dimension_corrected_geometry_receipt_status": tuple(dimension_geometry_status),
+        "dimension_corrected_geometry_receipt_ids": tuple(r.record_id for r in dimension_geometry_receipts),
         **({"floor_grid_cell_veto": floor_grid_withheld} if floor_grid_cell_veto_shadow else {}),
         "source_green_hatched_physical_rooms_count": len(green_hatch_witnesses),
         "ordinary_hatched_ceiling_excluded_quantity_ids": tuple(
@@ -1901,6 +1951,7 @@ def _collect_live_physical_net_wall_claim(
             layered_finished_face_receipts=tuple(finished_face_receipts),
             layered_finished_face_statement_diagnostics=finished_face_statement_diagnostics,
             correspondence_resolution_status=correspondence_status,
+            dimension_corrected_geometry_receipts=tuple(dimension_geometry_receipts),
             surface_pipeline_diagnostics=MappingProxyType(surface_pipeline_diagnostics),
         )
 
@@ -1968,6 +2019,7 @@ def _collect_live_physical_net_wall_claim(
         layered_finished_face_receipts=tuple(finished_face_receipts),
         layered_finished_face_statement_diagnostics=finished_face_statement_diagnostics,
         correspondence_resolution_status=correspondence_status,
+        dimension_corrected_geometry_receipts=tuple(dimension_geometry_receipts),
         surface_pipeline_diagnostics=MappingProxyType(surface_pipeline_diagnostics),
     )
 
