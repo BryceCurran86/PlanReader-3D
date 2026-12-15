@@ -1113,6 +1113,72 @@ def _canonical_source_recognition_summary(
     return summaries
 
 
+
+def _physical_gross_ceiling_reference_rows(reviews, *, workspace_id, source_sha256):
+    """Re-verify separate gross-host seals; never treat them as priced lining."""
+    from pb_customer_output_verification import verify_sealed_customer_output
+    from pb_source_closed_run_export import sealed_source_closed_run_from_dict
+    out,seen=[],set()
+    for review in reviews:
+        scope=review.get("source_ceiling_review",{})
+        if not scope.get("gross_reference_authenticated"):
+            continue
+        row=scope.get("gross_reference_row",{})
+        run=sealed_source_closed_run_from_dict(scope["gross_reference_seal"])
+        checked=verify_sealed_customer_output(run,(row,))
+        meta=row.get("commercial_projection_provenance",{}).get("quantity",{}).get("metadata",{})
+        qid=row.get("quantity_id")
+        if (not qid or qid in seen or set(checked.verified_quantity_ids)!={qid}
+                or set(run.source_sha256s)!={source_sha256}
+                or scope.get("source_sha256")!=source_sha256 or row.get("source_sha256")!=source_sha256
+                or row.get("workspace_id")!=int(workspace_id) or row.get("quantity_family")!="ceiling_gross_area"
+                or row.get("origin")!="AI" or row.get("quantity_status")!="To review"
+                or row.get("inclusion_status")!="EXCLUSION" or row.get("row_role")!="reference_only"
+                or meta.get("commercial_finish_permission") is not False or meta.get("net_ceiling_authorized") is not False
+                or not _is_finite_number(row.get("quantity")) or float(row["quantity"])<=0
+                or not row.get("source_reference")):
+            raise ValueError("invalid physical gross ceiling reference")
+        seen.add(qid)
+        out.append(_takeoff_row(workspace_id=int(workspace_id),section="Ceilings",
+            element=str(row["element"]),location=str(row["location"]),substrate="Ceiling",
+            quantity=float(row["quantity"]),status="To review",source_page=str(row["source_page"]),
+            source_reference=f"{SOURCE_PREFIX} · {row['source_reference']}",confidence="Documented",
+            notes=str(row["notes"]),row_role="reference_only",inclusion_status="EXCLUSION",
+            unit="m²",preserve_quantity=True))
+    return out
+
+
+def _physical_wall_reference_rows(items, *, workspace_id, source_sha256, section):
+    """Only verified source projection rows, never additional priced work."""
+    references, seen, source_refs = [], set(), set()
+    for item in items:
+        qid = item.get("quantity_id")
+        family = item.get("quantity_family")
+        quantity = item.get("quantity")
+        meta = item.get("commercial_projection_provenance", {}).get("quantity", {}).get("metadata", {})
+        source_ref = item.get("source_reference")
+        if (not qid or qid in seen or family not in ("wall_gross_area", "wall_net_area")
+                or item.get("origin")!="AI" or item.get("quantity_status")!="To review"
+                or item.get("inclusion_status")!="EXCLUSION" or item.get("row_role")!="reference_only"
+                or item.get("source_sha256")!=source_sha256 or not source_ref or source_ref in source_refs
+                or item.get("workspace_id")!=int(workspace_id)
+                or meta.get("commercial_finish_permission") is not False
+                or not _is_finite_number(quantity) or float(quantity)<=0):
+            raise ValueError("invalid physical wall reference")
+        seen.add(qid)
+        source_refs.add(source_ref)
+        profile = "Gross" if family=="wall_gross_area" else "Net"
+        references.append(_takeoff_row(
+            workspace_id=int(workspace_id), section=section,
+            element=f"{profile} {section.lower()} wall faces (physical reference)",
+            location=str(item["location"]), substrate="Wall", quantity=float(quantity),
+            status="To review", source_page=str(item["source_page"]),
+            source_reference=f"{SOURCE_PREFIX} · {item['source_reference']}",
+            confidence="Documented",
+            notes="Source-owned physical wall geometry. Reference only, not a trade finish or additional charge.",
+            row_role="reference_only", inclusion_status="EXCLUSION", unit="m²", preserve_quantity=True))
+    return references
+
 def _try_physical_net_wall_rows(
     app: Any, workspace_id: int, pages: Sequence[Dict[str, Any]], facades: Sequence[Dict[str, Any]]
 ) -> Optional[List[Tuple[Any, ...]]]:
@@ -1139,6 +1205,11 @@ def _try_physical_net_wall_rows(
         "blocked_commercial_claim_keys": [],
     }
     workspace_coverage[int(workspace_id)] = current_coverage
+    mixed_batches_by_workspace = getattr(app, "_live_registered_wall_finish_batches_by_workspace", None)
+    if not isinstance(mixed_batches_by_workspace, dict):
+        mixed_batches_by_workspace = {}
+        app._live_registered_wall_finish_batches_by_workspace = mixed_batches_by_workspace
+    mixed_batches_by_workspace[int(workspace_id)] = []
 
     opening_rows_by_workspace = getattr(
         app, "_live_opening_takeoff_rows_by_workspace", None
@@ -1650,6 +1721,8 @@ def _try_physical_net_wall_rows(
         # ownership or unrepresented evidence blocks the additional rows.
         review_fallback_ids = set()
         chain_ceiling_clear = False
+        unresolved_ceiling_reviews = []
+        gross_ceiling_references = []
         ceiling_source_evidence = (
             *(getattr(claim, "ceiling_lining_quantity_evidence", ()) or ()),
             *(getattr(legacy_result, "quantity_evidence", ()) or ()),
@@ -1658,8 +1731,19 @@ def _try_physical_net_wall_rows(
             try:
                 from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
                 chain_source_rows = tuple(chain_rows())
-                chain_ceiling_clear = not any(row.get("quantity_family") == "ceiling_lining"
-                                              for row in chain_source_rows)
+                unresolved_ceiling_reviews = [
+                    item for item in current_coverage.get("commercial_recovery_reviews", ())
+                    if isinstance(item,dict)
+                    and isinstance(item.get("source_ceiling_review"),dict)
+                    and item["source_ceiling_review"].get("source_sha256")==source_sha256
+                ]
+                chain_ceiling_clear = (not unresolved_ceiling_reviews and
+                    not any(row.get("quantity_family") == "ceiling_lining" for row in chain_source_rows))
+                if unresolved_ceiling_reviews:
+                    gross_ceiling_references = _physical_gross_ceiling_reference_rows(
+                        unresolved_ceiling_reviews,workspace_id=workspace_id,source_sha256=source_sha256)
+                    current_coverage["family_gaps"].setdefault("ceiling", []).extend(
+                        str(item["reason"]) for item in unresolved_ceiling_reviews)
                 recovered = admit_disjoint_chain_ceiling_rows(
                     chain_source_rows, projected, source_evidence=ceiling_source_evidence)
                 review_fallback_ids = {r["quantity_id"] for r in recovered}
@@ -1673,10 +1757,12 @@ def _try_physical_net_wall_rows(
         # The finish-sheet chain publisher's independent figured RCP recovery
         # must also reach normal application output, not only benchmark handoff.
         # Preserve all prior ceilings and require the same disjoint admission gate.
-        if source_scope is not None and source_sha256 and native_area_rows:
+        if source_scope is not None and source_sha256:
             try:
                 from pb_chain_room_publication import project_scoped_registered_chain_ceilings
-                from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
+                from pb_chain_room_ceiling_publication import (
+                    admit_disjoint_chain_ceiling_rows,reject_unresolved_chain_ceiling_scope,
+                )
                 wall_references = []
                 registered = project_scoped_registered_chain_ceilings(
                     source_path, source_sha256=source_sha256, source_scope=source_scope,
@@ -1684,31 +1770,12 @@ def _try_physical_net_wall_rows(
                     workspace_id=int(workspace_id),
                     existing_rows=(*native_area_rows, *projected),
                     wall_review_sink=wall_references)
-                references = []
-                seen = set()
-                for item in wall_references:
-                    qid = item.get("quantity_id")
-                    if (not qid or qid in seen or item.get("origin")!="AI"
-                            or item.get("quantity_status")!="To review"
-                            or item.get("inclusion_status")!="EXCLUSION"
-                            or item.get("row_role")!="reference_only"
-                            or item.get("source_sha256")!=source_sha256
-                            or not item.get("source_reference")):
-                        raise ValueError("invalid internal wall reference")
-                    seen.add(qid)
-                    references.append(_takeoff_row(
-                        workspace_id=int(workspace_id),section="Internal",
-                        element="Net internal wall faces (physical reference)",
-                        location=str(item["location"]),substrate="Wall",
-                        quantity=float(item["quantity"]),status="To review",
-                        source_page=str(item["source_page"]),
-                        source_reference=f"{SOURCE_PREFIX} · {item['source_reference']}",
-                        confidence="Documented",notes="Orthogonal room perimeter, independent RCP height and exact door deductions. Physical reference only.",
-                        row_role="reference_only",inclusion_status="EXCLUSION",
-                        unit="m²",preserve_quantity=True))
+                references = _physical_wall_reference_rows(
+                    wall_references,workspace_id=workspace_id,source_sha256=source_sha256,section="Internal")
                 internal_wall_review_by_workspace[int(workspace_id)].extend(references)
                 recovered = admit_disjoint_chain_ceiling_rows(
-                    registered, projected, source_evidence=ceiling_source_evidence)
+                    reject_unresolved_chain_ceiling_scope(registered,unresolved_ceiling_reviews),
+                    projected, source_evidence=ceiling_source_evidence)
                 review_fallback_ids.update(row["quantity_id"] for row in recovered)
                 projected.extend(recovered)
             except Exception as exc:
@@ -1827,7 +1894,7 @@ def _try_physical_net_wall_rows(
                         "live_ceiling_coverage_collection_failed:"
                         f"{type(exc).__name__}"
                     )
-            return rows
+            return rows + gross_ceiling_references
 
         # Preserve the older review-eligible path only where no final sealed
         # ceiling quantity exists at all.
@@ -1870,10 +1937,17 @@ def _try_physical_net_wall_rows(
                     "live_ceiling_coverage_collection_failed:"
                     f"{type(exc).__name__}"
                 )
+        candidates=bundle.candidates
+        if unresolved_ceiling_reviews:
+            from pb_chain_room_ceiling_publication import reject_unresolved_chain_ceiling_scope
+            # The older fallback is not an escape hatch for a known feature
+            # gap. Only proven disjoint same-source candidate scopes survive.
+            candidates=tuple(c for c in candidates
+                if getattr(c,"review_row",{}).get("source_sha256")==source_sha256
+                and reject_unresolved_chain_ceiling_scope((c.review_row,),unresolved_ceiling_reviews))
         return _ceiling_review_rows_from_candidates(
-            int(workspace_id),
-            bundle.candidates,
-        )
+            int(workspace_id), candidates,
+        ) + gross_ceiling_references
 
     def record_coverage(claim: Any, row: Optional[Tuple[Any, ...]] = None) -> None:
         from pb_live_physical_net_wall_integration import LivePhysicalNetWallClaim
@@ -2114,6 +2188,10 @@ def _try_physical_net_wall_rows(
                     "live_ceiling_customer_projection_failed:"
                     f"{type(ceiling_output_exc).__name__}"
                 )
+            mixed_batches_by_workspace[int(workspace_id)].extend(
+                getattr(claim,"mixed_wall_finish_batches",()))
+            source_report["registered_wall_finish_diagnostics"]=tuple(
+                getattr(claim,"surface_pipeline_diagnostics",{}).get("registered_wall_finish_diagnostics",()))
             from pb_live_physical_net_wall_integration import release_live_section_runtime
             claim = release_live_section_runtime(claim)
             status_val = getattr(claim.status, "value", str(claim.status))
@@ -2182,6 +2260,31 @@ def _try_physical_net_wall_rows(
             source_report.update(status="review", reason_codes=["conflicting_quantity_identity_across_sources"])
             record_coverage(claim)
             continue
+        # Reuse the already authenticated per-wall producer, rather than
+        # manufacturing gross values from a legacy elevation/area fallback.
+        # These distinct references are excluded from billing; the aggregate
+        # net external row and all existing commercial finish rows stay intact.
+        from pb_live_external_physical_net_wall_publication import LiveExternalPhysicalNetWallPublication
+        from pb_live_external_wall_surface_area_quantity_publication import project_live_per_wall_surface_review_rows
+        publication = getattr(claim,"publication",None)
+        if type(publication) is LiveExternalPhysicalNetWallPublication:
+            try:
+                external_refs = project_live_per_wall_surface_review_rows(
+                    publication,workspace_id=int(workspace_id),
+                    project_id=f"customer-workspace:{int(workspace_id)}",include_gross=True)
+                if external_refs:
+                    internal_wall_review_by_workspace[int(workspace_id)].extend(
+                        _physical_wall_reference_rows(
+                            external_refs,workspace_id=workspace_id,
+                            source_sha256=source_report["source_sha256"],section="External"))
+                    source_report["external_physical_reference_row_count"] = len(external_refs)
+                    source_report["external_gross_reference_status"] = (
+                        "resolved" if any(item.get("quantity_family")=="wall_gross_area" for item in external_refs)
+                        else "unresolved")
+                else:
+                    source_report["external_physical_reference_reason"] = "external_gross_net_reference_unresolved"
+            except Exception as exc:
+                source_report["external_physical_reference_reason"] = f"external_gross_net_reference_failed:{type(exc).__name__}"
         direct_rows.append(row)
         current_coverage["physical_net_document_ids"].extend(source_report["document_ids"])
         record_coverage(claim, row)
@@ -2617,12 +2720,62 @@ def _build_bound_wall_finish_rows(
         return [], []
 
 
+def _registered_wall_finish_rows(app, workspace_id, *, existing_finish_rows,
+                                 existing_finish_reports, other_rows):
+    """Normal Analyse writer: only source-sealed mixed finish AI review rows."""
+    batches=getattr(app,"_live_registered_wall_finish_batches_by_workspace",{}).pop(int(workspace_id),())
+    if not batches:
+        return [], []
+    coverage=getattr(app,"_ag09_family_coverage_by_workspace",{}).get(int(workspace_id),{})
+    gaps=coverage.setdefault("family_gaps",{}).setdefault("wall_finish",[])
+    role_index=TAKEOFF_ROW_FIELDS.index("row_role")
+    if (len(existing_finish_rows)!=len(existing_finish_reports)
+            or any(row[role_index]=="wall_finish" for row in other_rows)
+            or (not existing_finish_rows and (
+                callable(getattr(app,"resolve_bound_wall_finishes",None))
+                or getattr(app,"source_bound_wall_finish_authority",None) is not None))):
+        gaps.append("existing_wall_finish_ownership_unresolved")
+        return [], []
+    try:
+        from pb_live_registered_wall_finish_composition import project_live_registered_wall_finish_batches
+        projected, diagnostics = project_live_registered_wall_finish_batches(
+            batches,workspace_id=int(workspace_id),project_id=f"customer-workspace:{int(workspace_id)}",
+            existing_finish_reports=existing_finish_reports)
+        gaps.extend(diagnostics)
+        rows=[]; reports=[]
+        for item in projected:
+            if (item["workspace_id"]!=int(workspace_id) or item["origin"]!="AI"
+                    or item["quantity_status"]!="To review" or item["row_role"]!="wall_finish"):
+                raise ValueError("invalid registered wall finish customer review state")
+            rows.append(_takeoff_row(workspace_id=int(workspace_id),section=item["section"],
+                element=item["element"],location=item["location"],substrate=item["substrate"],
+                finish_system=item["finish_system"],quantity=float(item["quantity"]),
+                status="To review",source_page=item["source_page"],
+                source_reference=f"{SOURCE_PREFIX} · registered_wall_finish:{item['quantity_id']}",
+                confidence="Documented",notes=item["notes"],row_role="wall_finish",unit="m²",
+                inclusion_status="PROVISIONAL",preserve_quantity=True))
+            meta=item["commercial_projection_provenance"]["quantity"]["metadata"]
+            reports.append({"quantity_id":item["quantity_id"],
+                "record_id":item["quantity_id"],"physical_face_ids":[meta["physical_face_id"]],
+                "physical_wall_ids":[meta["physical_wall_id"],meta["physical_wall_frame_id"]],
+                "physical_surface_ids":item["canonical_entity_ids"],"finish_material":item["finish_system"],
+                "quantity_m2":item["quantity"],"page_id":item["source_page"],
+                "publication_state":"AI review","status":"review_required"})
+        return rows,reports
+    except Exception as exc:
+        gaps.append("registered_wall_finish_customer_projection_failed:"+type(exc).__name__)
+        return [], []
+
+
 from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope as _canonical_trace_reuse_scope
 
 
 @_canonical_trace_reuse_scope()
 def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
     """Run the automatic non-AI geometry pipeline on selected, rendered sheets."""
+    # Clear any interrupted prior run's optional producer-owned batches.
+    if isinstance(getattr(app,"_live_registered_wall_finish_batches_by_workspace",None),dict):
+        app._live_registered_wall_finish_batches_by_workspace.pop(int(workspace_id),None)
     pages = app.lquery(
         """SELECT p.*,d.file_name FROM pages p JOIN documents d ON d.id=p.document_id
            WHERE p.workspace_id=? AND COALESCE(p.selected,0)=1 ORDER BY p.id""",
@@ -2675,6 +2828,13 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
             int(workspace_id), ()
         )
     )
+    whole_face_finishes = finishes
+    mixed_rows, mixed_finishes = _registered_wall_finish_rows(
+        app,int(workspace_id),existing_finish_rows=finish_rows,existing_finish_reports=finishes,
+        other_rows=(*unit_rows,*facade_rows,*partition_rows,*opening_rows,*room_area_rows,
+                    *floor_finish_rows,*ceiling_rows))
+    finish_rows = finish_rows + mixed_rows
+    finishes = finishes + mixed_finishes
     # Invalid legacy polygons have no numeric measurement authority. Keep
     # their diagnostics, but do not issue a second floor where a sealed source
     # floor on the same document/page carries the same displayed room label.
@@ -2707,7 +2867,9 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
 
     conflicts = collect_runtime_semantic_conflicts(
         app,
-        finishes=finishes,
+        # Whole-face semantic conflicts must remain unchanged. The new
+        # source-sealed subsection partition has its own exact overlap guard.
+        finishes=whole_face_finishes,
     )
     if conflicts:
         all_auto_rows = annotate_rows_with_conflicts(

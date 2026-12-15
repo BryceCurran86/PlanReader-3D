@@ -885,16 +885,21 @@ def canonical_spatial_review_report(
     )
     regions = []
     for room in model["rooms"]:
+        # _validate_trace already requires a valid shell, valid interior rings,
+        # exact candidate identity and the original owner/content receipts.
+        # Account for every validated record without inventing missing walls.
         polygon = [
             [float(point[0]), float(point[1])]
-            for point in (room.get("polygon_pdf_pts") or ())
+            for point in room["polygon_pdf_pts"]
         ]
-        owners = [
-            int(value)
-            for value in (room.get("bounding_wall_path_indices") or ())
+        holes = [
+            [[float(point[0]), float(point[1])] for point in hole]
+            for hole in room["interior_hole_rings_pdf_pts"]
         ]
-        if len(polygon) < 3 or not owners:
-            continue
+        owners = list(room["bounding_wall_path_indices"])
+        hole_owners = room.get("bounding_wall_path_indices_per_hole")
+        canonical_status = room.get("status")
+        unresolved = not owners or canonical_status != "candidate"
         bounds = room.get("bbox_pdf_pts") or ()
         if len(bounds) != 4:
             xs = [point[0] for point in polygon]
@@ -902,37 +907,72 @@ def canonical_spatial_review_report(
             bounds = [min(xs), min(ys), max(xs), max(ys)]
         regions.append({
             "region_id": str(room["trace_room_id"]),
-            "kind": "unverified_enclosed_candidate",
+            "kind": ("unresolved_space_candidate" if unresolved
+                     else "unverified_enclosed_candidate"),
             "bounds_pdf_pts": [float(value) for value in bounds],
             "polygon_pdf_pts": polygon,
+            "interior_hole_rings_pdf_pts": holes,
+            "interior_hole_ring_count": len(holes),
+            # Absence of per-hole receipts is not evidence of ownerless or
+            # authenticated holes. Keep the distinction explicitly.
+            **({"bounding_wall_path_indices_per_hole": [list(ids) for ids in hole_owners]}
+               if hole_owners is not None else {}),
+            "unresolved_interior_hole_ring_count": (
+                len(holes) if hole_owners is None
+                else sum(not ids for ids in hole_owners)
+            ),
             "area_pdf_pts": float(room.get("area_pt2") or 0.0),
-            "label": "CANONICAL ROOM CANDIDATE",
-            "semantic_role": "canonical_source_room_candidate_not_authority",
+            "label": ("UNRESOLVED CANONICAL SPACE" if unresolved
+                      else "CANONICAL ROOM CANDIDATE"),
+            "semantic_role": ("canonical_source_space_unresolved_not_authority"
+                              if unresolved else "canonical_source_room_candidate_not_authority"),
             "bounding_wall_body_ids": [],
             "bounding_native_path_ids": owners,
+            "bounding_closure_ids": list(room["bounding_closure_ids"]),
+            "edge_owner_ids": [list(ids) for ids in room["edge_owner_ids"]],
+            # A hole in a candidate room must not be confused with an
+            # independently authenticated courtyard/outside building face.
             "is_hole_in_building": False,
             "is_conditioned_living": False,
-            "status": "candidate",
-            "reason": "canonical_source_trace_room_candidate",
+            "canonical_room_status": canonical_status,
+            "canonical_room_reason_codes": list(room["reason_codes"]),
+            "status": "abstained" if unresolved else "candidate",
+            "reason": (
+                "canonical_source_space_wall_owners_missing" if not owners
+                else "canonical_source_space_status_unresolved" if unresolved
+                else "canonical_source_trace_room_candidate"
+            ),
             "physical_space_authenticated": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
         })
+    unresolved_count = sum(row["status"] == "abstained" for row in regions)
+    unowned_count = sum(not row["bounding_native_path_ids"] for row in regions)
+    enclosed_count = len(regions) - unresolved_count
     return {
-        "status": "candidate" if regions else "abstained",
+        "status": "candidate" if enclosed_count else "abstained",
         "reason": (
-            "canonical_source_trace_room_candidates"
-            if regions else "canonical_source_trace_room_candidate_unavailable"
+            "canonical_source_trace_room_candidates" if enclosed_count
+            else "canonical_source_trace_spaces_unresolved" if regions
+            else "canonical_source_trace_room_candidate_unavailable"
         ),
         "canonical_trace_model_id": str(model["trace_model_id"]),
+        "canonical_room_content_receipt": model["content_receipts"]["rooms"],
         "source_sha256": source_sha256,
         "page_index": page_index,
         "total_region_count": len(regions),
+        "canonical_room_record_count": len(model["rooms"]),
+        "unresolved_space_count": unresolved_count,
+        "unowned_space_count": unowned_count,
+        "interior_hole_ring_count": sum(row["interior_hole_ring_count"] for row in regions),
+        "unresolved_interior_hole_ring_count": sum(
+            row["unresolved_interior_hole_ring_count"] for row in regions
+        ),
         "interior_room_count": 0,
         "courtyard_hole_count": 0,
         "attached_outdoor_count": 0,
         "disconnected_decoy_count": 0,
-        "unverified_enclosed_count": len(regions),
+        "unverified_enclosed_count": enclosed_count,
         "source_topology_barrier_count": len(model["openings"]),
         "regions": regions,
         "boundary_faces": [],

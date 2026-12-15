@@ -1,5 +1,4 @@
 """Source-index-preserving exclusion of explicitly nonstructural CAD layers."""
-import re
 from pb_source_layer_roles import source_wall_layer_role, layer_words
 
 _NONSTRUCTURAL = frozenset("furniture furnishings sanitary plumbing fixtures fixture equipment cabinetry joinery grid grids setout hatch hatching landscape landscaping kerb curbing annotation annotations dimension dimensions".split())
@@ -22,9 +21,14 @@ def blank_named_nonstructural_paths(original, candidates):
     result=[];count=0
     for row,candidate in zip(original,candidates):
         layer=row.get("layer") or ""
-        tokens=set(re.findall(r"[a-z]+",str(layer).lower()))
+        tokens=set(layer_words(layer))
+        # A source-scoped post classifier may have assigned a protected
+        # structural role to an originally anonymous or fixture-named path.
+        candidate_tokens=set(layer_words(candidate.get("layer")))
         if (candidate.get("items") and tokens & _NONSTRUCTURAL and not tokens & _PROTECTED
-                and source_wall_layer_role(layer) is None):
+                and not candidate_tokens & _PROTECTED
+                and source_wall_layer_role(layer) is None
+                and source_wall_layer_role(candidate.get("layer")) is None):
             result.append({"layer":"","fill":None,"color":None,"items":()});count+=1
         else:
             result.append(candidate)

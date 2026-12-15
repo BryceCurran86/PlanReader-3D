@@ -11,8 +11,10 @@ from dataclasses import dataclass
 import math
 from typing import Mapping, Optional
 
-from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
-from pb_source_roof_covering_authority import SourceRoofCoveringMeasurement
+from pb_migration_contracts import EvidenceResolutionStatus
+from pb_source_roof_covering_authority import (
+    SourceRoofCoveringMeasurement, physical_gable_roof_id,
+)
 
 
 LIVE_CANONICAL_ROOF_SCHEMA_VERSION = "1.1.0"
@@ -98,6 +100,83 @@ def _finite_positive(value: object) -> bool:
     return math.isfinite(number) and number > 0.0
 
 
+
+def _matches_source_roof_quantity(measurement, evidence, quantity) -> bool:
+    """A canonical parametric roof must retain the producer's exact lineage.
+
+    This is a consistency check of existing receipts, not authentication of the
+    underlying document or new metric authority. Never remeasure or alter the
+    producer's quantity; plan geometry remains incomplete.
+    """
+    metadata = measurement.metadata
+    if not isinstance(metadata, Mapping) or not isinstance(quantity.metadata, Mapping):
+        return False
+    if metadata != quantity.metadata:
+        return False
+    if (
+        not isinstance(measurement.document_id, str)
+        or not measurement.document_id.strip()
+        or not isinstance(measurement.source_sha256, str)
+        or len(measurement.source_sha256) != 64
+        or any(ch not in "0123456789abcdef" for ch in measurement.source_sha256.lower())
+        or quantity.family != "roof_covering"
+        or quantity.semantic_key != "roof_covering"
+        or quantity.unit != "SM"
+        or quantity.authority != "source_native_elevation_vector_pitch"
+        or measurement.physical_roof_id != physical_gable_roof_id(measurement.document_id)
+        or measurement.pitch_deg != evidence.pitch_deg
+        or metadata.get("matched_footprint_axis") not in ("length", "width")
+        or metadata.get("excludes_eaves_overhang") is not True
+        or not _finite_positive(metadata.get("scaled_structural_span_m"))
+    ):
+        return False
+
+    expected = {
+        "physical_roof_id": measurement.physical_roof_id,
+        "document_id": measurement.document_id,
+        "revision_id": measurement.revision_id,
+        "source_sha256": measurement.source_sha256,
+        "snapshot_id": measurement.snapshot_id,
+        "pitch_deg": measurement.pitch_deg,
+        "cross_ridge_span_m": measurement.cross_ridge_span_m,
+        "ridge_length_m": measurement.ridge_length_m,
+        "slope_length_m": measurement.slope_length_m,
+        "source_page": evidence.source_page,
+        "source_viewport_id": evidence.source_viewport_id,
+        "source_scale_denominator": evidence.source_scale_denominator,
+        "left_run_pt": evidence.left_run_pt,
+        "right_run_pt": evidence.right_run_pt,
+        "material_annotations": list(evidence.material_annotations),
+    }
+    if any(metadata.get(key) != value for key, value in expected.items()):
+        return False
+    atom = metadata.get("evidence_atom")
+    if not isinstance(atom, Mapping):
+        return False
+    atom_id = atom.get("evidence_id")
+    if (
+        not isinstance(atom_id, str) or not atom_id
+        or quantity.evidence_ids != (atom_id,)
+        or atom.get("document_id") != measurement.document_id
+        or atom.get("page_id") != f"page_{evidence.source_page}"
+        or atom.get("viewport_id") != evidence.source_viewport_id
+        or atom.get("normalized_value") != evidence.pitch_deg
+        or atom.get("kind") != "gable_roof_apex_geometry"
+        or atom.get("method") != "elevation_vector_roofline"
+        or atom.get("status") != EvidenceResolutionStatus.CORROBORATED.value
+        or atom.get("unit") != "deg"
+    ):
+        return False
+    geometry = atom.get("metadata")
+    return isinstance(geometry, Mapping) and geometry == {
+        "apex_xy": list(evidence.apex_xy),
+        "left_run_pt": evidence.left_run_pt,
+        "right_run_pt": evidence.right_run_pt,
+        "left_support_xy": list(evidence.left_support_xy),
+        "right_support_xy": list(evidence.right_support_xy),
+        "material_annotations": list(evidence.material_annotations),
+    }
+
 def project_source_gable_roof(
     measurement: SourceRoofCoveringMeasurement,
 ) -> LiveCanonicalRoofProjection:
@@ -164,6 +243,11 @@ def project_source_gable_roof(
             reason_codes=(LIVE_CANONICAL_ROOF_LINEAGE_INVALID,),
         )
 
+    if not _matches_source_roof_quantity(measurement, evidence, quantity):
+        return LiveCanonicalRoofProjection(
+            object=None,
+            reason_codes=(LIVE_CANONICAL_ROOF_LINEAGE_INVALID,),
+        )
     metadata = dict(measurement.metadata or {})
     matched_axis = metadata.get("matched_footprint_axis")
     scaled_span = metadata.get("scaled_structural_span_m")

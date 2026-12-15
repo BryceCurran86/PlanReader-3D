@@ -567,6 +567,72 @@ def _aperture_admits_plan_tag_bbox(aperture: _OpeningAperture, bbox: BBox) -> bo
     )
 
 
+def _matching_rows_from_door_schedule_authority(
+    source_visibility_producer: SourceVisibilityProducer,
+    published,
+    *,
+    tag_mark: str,
+) -> tuple[tuple[ScheduleEntry, tuple[str, ...], str], ...]:
+    """Fallback when generic table parsing misses a source-authenticated door schedule."""
+    from pb_source_door_schedule_authority import inspect_published_door_schedule
+
+    if not tag_mark.startswith("D"):
+        return ()
+    matches: list[tuple[ScheduleEntry, tuple[str, ...], str]] = []
+    decoded = tuple(int(page) for page in (published.coverage.decoded_pages or ()))
+    for page_no in decoded:
+        page_id = str(page_no)
+        try:
+            schedule = inspect_published_door_schedule(
+                source_visibility_producer,
+                revision_id=published.revision.revision_id,
+                page_id=page_id,
+            )
+        except Exception:
+            # An unreadable rival schedule cannot establish uniqueness.
+            return ()
+        if not getattr(schedule, "title_source_trusted", False):
+            continue
+        for row in getattr(schedule, "rows", ()) or ():
+            normalized = normalize_opening_tag(getattr(row, "code", None))
+            if normalized is None or normalized.tag != tag_mark:
+                continue
+            if not getattr(row, "source_dimension_column_roles_authenticated", False):
+                # A matching but unproven row is a rival, not an omission.
+                return ()
+            width_literal = getattr(row, "original_width_literal", None)
+            height_literal = getattr(row, "original_height_literal", None)
+            try:
+                width_mm = int(str(width_literal).strip()) if width_literal not in (None, "") else None
+            except (TypeError, ValueError):
+                width_mm = None
+            try:
+                height_mm = int(str(height_literal).strip()) if height_literal not in (None, "") else None
+            except (TypeError, ValueError):
+                height_mm = None
+            if width_mm is None or height_mm is None or width_mm <= 0 or height_mm <= 0:
+                return ()
+            observation_ids = tuple(
+                str(value)
+                for value in (getattr(row, "observation_ids", ()) or ())
+                if str(value or "").strip()
+            )
+            if not observation_ids or not set(observation_ids) <= set(published.text_observation_ids):
+                return ()
+            entry = ScheduleEntry(
+                type_mark=str(getattr(row, "code", "") or tag_mark),
+                width_mm=width_mm,
+                height_mm=height_mm,
+                description=str(getattr(row, "door_kind_candidate", "") or ""),
+                page_no=page_no,
+                parse_source="source_door_schedule_authority",
+                dimension_basis="leaf",
+                basis_source="source_door_schedule_authority",
+            )
+            matches.append((entry, observation_ids, page_id))
+    return tuple(matches)
+
+
 def _source_owned_description(
     parsed_description: str,
     row_ids: Sequence[str],
@@ -1318,7 +1384,9 @@ class ScheduleOpeningInstanceBindingProducer:
                 ),
             )
 
-        if published.coverage.state != "complete" or published.coverage.failed_pages:
+        if not self._source_visibility_producer.schedule_binding_scope_complete(
+            opening.revision_id
+        ):
             return self._store(
                 key,
                 _blocked(
@@ -1466,6 +1534,10 @@ class ScheduleOpeningInstanceBindingProducer:
                 discovered.setdefault(provenance, (entry, tuple(ids), page_id))
 
         matching_rows = tuple(discovered.values())
+        if not matching_rows:
+            matching_rows = _matching_rows_from_door_schedule_authority(
+                self._source_visibility_producer, published, tag_mark=tag_mark,
+            )
         if not matching_rows:
             return self._store(
                 key,

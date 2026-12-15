@@ -6,14 +6,15 @@ from pb_migration_contracts import EvidenceResolutionStatus as Status
 RING=((0,0),(10,0),(10,10),(0,10))
 
 def mark(**kw):
-    fields=dict(page_id="1",viewport_id="v",revision_id="r",snapshot_id="s",
+    fields=dict(document_id="doc",source_sha256="a"*64,page_id="1",viewport_id="v",revision_id="r",snapshot_id="s",
                 record_id="mark",raw_text="FT1",bbox_pdf_pts=(1,1,2,2))
     fields.update(kw)
     return NS(**fields)
 
-def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED,interior_holes=()):
+def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED,interior_holes=(),failed_pages=()):
     source=NS(published_snapshot_for_revision=lambda revision: NS(
-        snapshot=NS(snapshot_id="s"),coverage=NS(decoded_pages=("1",)))
+        snapshot=NS(snapshot_id="s"),revision=NS(document_id="doc",source_sha256="a"*64),
+        coverage=NS(decoded_pages=("1",),failed_pages=failed_pages))
         if revision=="r" else None)
     class Producer:
         def __init__(self): self._source=source
@@ -21,9 +22,12 @@ def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED,interi
         def from_source_visibility_producer(cls,actual):
             assert actual is source
             return cls()
-        def publish(self,revision): assert revision=="r"
-        def published_occurrence_results(self):
-            return (NS(records=marks,status=status,scope_complete=complete),)
+        def publish(self,revision):
+            assert revision=="r"
+            def resolve(selector):
+                assert selector.key==("doc","r","a"*64,"s","1","v")
+                return NS(records=marks,status=status,scope_complete=complete)
+            return NS(resolve_occurrences=resolve)
     monkeypatch.setattr(module,"SourceMaterialSemanticProducer",Producer)
     return module.discover_native_section_ownership(source=source,revision_id="r",
         snapshot_id="s",page_id="1",viewport_id="v",physical_room_id="room",parent_ring=RING,
@@ -52,3 +56,13 @@ def test_discovery_excludes_marks_inside_or_crossing_parent_island(monkeypatch):
                                mark(record_id="cross",bbox_pdf_pts=(3.5,4.5,4.5,5.5))],
                   interior_holes=(hole,))
     assert [r["section_id"] for r in rows["sections"]]==["mark"]
+
+
+@pytest.mark.parametrize("fields",[{"source_sha256":"b"*64},{"document_id":"other"}])
+def test_foreign_material_lineage_cannot_discover_section(monkeypatch,fields):
+    assert not discover(monkeypatch,[mark(**fields)])["sections"]
+
+
+def test_failed_page_and_empty_blocked_scope_do_not_issue(monkeypatch):
+    assert not discover(monkeypatch,[mark()],failed_pages=("1",))["sections"]
+    assert not discover(monkeypatch,[],complete=False,status=Status.ABSTAINED)["sections"]

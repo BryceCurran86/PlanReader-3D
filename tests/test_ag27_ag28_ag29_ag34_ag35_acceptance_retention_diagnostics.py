@@ -105,7 +105,7 @@ def test_acacia_private_originals_remain_review_only_without_scale_witnesses():
 # --- AG27 / AG29 / AG34 / AG35: Multi-project protected-65 & separate Acacia acceptance harness ---
 
 
-def _make_project_run(project_id: str, count: int, *, add_competing: bool = False):
+def _make_project_run(project_id: str, count: int, *, add_competing: bool = False, value_offset: float = 0):
     quantities = []
     traces = {}
     rows = []
@@ -117,7 +117,7 @@ def _make_project_run(project_id: str, count: int, *, add_competing: bool = Fals
             quantity_id=qid,
             family="ceiling_lining",
             semantic_key=f"ceiling_lining:{ent}",
-            value=10.0 + i,
+            value=10.0 + i + value_offset,
             unit="m2",
             input_entity_ids=(ent,),
             evidence_ids=(f"ev_{i}",),
@@ -210,10 +210,12 @@ def test_ag34_ag35_acceptance_harness_tracks_four_projects_and_acacia_separately
 
     snaps = (
         audit_project_sealed_acceptance(
-            project_id="au_qld_lot16", expected_protected_rows=9, sealed_run=s_lot, customer_rows=r_lot, protected_quantity_ids=p_lot
+            project_id="au_qld_lot16", expected_protected_rows=9, sealed_run=s_lot, customer_rows=r_lot, protected_quantity_ids=p_lot,
+            baseline_run=s_lot, baseline_customer_rows=r_lot
         ),
         audit_project_sealed_acceptance(
-            project_id="au_qld_3laurel", expected_protected_rows=52, sealed_run=s_3l, customer_rows=r_3l, protected_quantity_ids=p_3l
+            project_id="au_qld_3laurel", expected_protected_rows=52, sealed_run=s_3l, customer_rows=r_3l, protected_quantity_ids=p_3l,
+            baseline_run=s_3l, baseline_customer_rows=r_3l
         ),
         audit_project_sealed_acceptance(
             project_id="au_qld_maryborough",
@@ -221,6 +223,7 @@ def test_ag34_ag35_acceptance_harness_tracks_four_projects_and_acacia_separately
             sealed_run=s_mb,
             customer_rows=r_mb,
             protected_quantity_ids=p_mb,
+            baseline_run=s_mb, baseline_customer_rows=r_mb,
         ),
         audit_project_sealed_acceptance(
             project_id="au_qld_q5446_armstrong32_harlequin",
@@ -228,6 +231,7 @@ def test_ag34_ag35_acceptance_harness_tracks_four_projects_and_acacia_separately
             sealed_run=s_q,
             customer_rows=r_q,
             protected_quantity_ids=p_q,
+            baseline_run=s_q, baseline_customer_rows=r_q,
         ),
     )
     acacia_rec = evaluate_acacia_production_admission(_acacia_pkg("Brisbane")).to_dict()
@@ -247,6 +251,89 @@ def test_ag34_ag35_acceptance_harness_tracks_four_projects_and_acacia_separately
         sealed_run=s_bad,
         customer_rows=r_bad,
         protected_quantity_ids=p_bad,
+        baseline_run=s_q, baseline_customer_rows=r_q,
     )
     assert snap_bad.status == "CONFLICT"
     assert snap_bad.competing_additive_ids == ("au_qld_q5446_armstrong32_harlequin_q_competing",)
+
+
+def test_candidate_bijection_without_historical_bodies_never_claims_retention():
+    project = "au_qld_lot16"
+    run, rows, ids = _make_project_run(project, 9)
+    snap = audit_project_sealed_acceptance(
+        project_id=project, expected_protected_rows=9,
+        sealed_run=run, customer_rows=rows, protected_quantity_ids=ids,
+    )
+    assert snap.bijection_verified
+    assert snap.candidate_verified_rows == 9
+    assert not snap.exact_historical_bodies_compared
+    assert snap.verified_protected_rows == 0
+    assert snap.status == "PARTIAL_OR_BLOCKED"
+
+
+def test_valid_new_seals_with_same_ids_and_new_values_do_not_count_as_retained():
+    project = "au_qld_lot16"
+    old, old_rows, ids = _make_project_run(project, 2)
+    new, new_rows, new_ids = _make_project_run(project, 2, value_offset=0.5)
+    assert new_ids == ids
+    snap = audit_project_sealed_acceptance(
+        project_id=project, expected_protected_rows=2,
+        sealed_run=new, customer_rows=new_rows, protected_quantity_ids=ids,
+        baseline_run=old, baseline_customer_rows=old_rows,
+    )
+    assert snap.bijection_verified and snap.exact_historical_bodies_compared
+    assert snap.verified_protected_rows == 0
+    assert snap.changed_protected_ids == tuple(sorted(ids))
+    assert snap.status == "CONFLICT"
+
+
+def test_missing_rows_are_not_replaced_by_new_quantity_ids():
+    project = "au_qld_lot16"
+    old, old_rows, ids = _make_project_run(project, 2)
+    new, new_rows, _ = _make_project_run(project, 1)
+    snap = audit_project_sealed_acceptance(
+        project_id=project, expected_protected_rows=2,
+        sealed_run=new, customer_rows=new_rows, protected_quantity_ids=ids,
+        baseline_run=old, baseline_customer_rows=old_rows,
+    )
+    assert snap.verified_protected_rows == 1
+    assert snap.missing_protected_ids == (ids[1],)
+    assert snap.status == "PARTIAL_OR_BLOCKED"
+
+
+@pytest.mark.parametrize("wrong_scope", ["foreign_candidate", "foreign_baseline", "duplicate_ids"])
+def test_historical_comparison_rejects_foreign_scope_or_invalid_roster(wrong_scope):
+    project = "au_qld_lot16"
+    baseline, old_rows, ids = _make_project_run(project, 2)
+    candidate, rows, _ = _make_project_run(project, 2)
+    if wrong_scope == "foreign_candidate":
+        candidate, rows, _ = _make_project_run("au_qld_maryborough", 2)
+    elif wrong_scope == "foreign_baseline":
+        baseline, old_rows, _ = _make_project_run("au_qld_maryborough", 2)
+    else:
+        ids = [ids[0], ids[0]]
+    snap = audit_project_sealed_acceptance(
+        project_id=project, expected_protected_rows=2,
+        sealed_run=candidate, customer_rows=rows, protected_quantity_ids=ids,
+        baseline_run=baseline, baseline_customer_rows=old_rows,
+    )
+    assert snap.status == "CONFLICT"
+    assert snap.verified_protected_rows == 0
+
+
+def test_aggregate_does_not_grant_four_project_retention_for_partial_or_duplicate_scope():
+    project = "au_qld_lot16"
+    run, rows, ids = _make_project_run(project, 65)
+    snap = audit_project_sealed_acceptance(
+        project_id=project, expected_protected_rows=65,
+        sealed_run=run, customer_rows=rows, protected_quantity_ids=ids,
+        baseline_run=run, baseline_customer_rows=rows,
+    )
+    assert snap.status == "PROTECTED_RETAINED"
+    for incomplete in ((snap,), (snap, snap)):
+        summary = build_ag35_acceptance_report(
+            four_project_snapshots=incomplete)["four_project_summary"]
+        assert not summary["four_project_scope_complete"]
+        assert not summary["all_protected_rows_retained"]
+        assert not summary["original_source_bytes_verified"]
+        assert not summary["fresh_replay_verified"]

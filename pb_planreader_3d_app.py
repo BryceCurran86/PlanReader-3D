@@ -6878,7 +6878,15 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         # Source-native closed geometry is a read-only REVIEW lane. Reuse the
         # canonical page trace already shown above: no second exterior/room
         # tracer is permitted to create competing candidate identities.
-        spatial_key=f"native_spatial_review_{int(page['id'])}"
+        # The room content receipt also binds holes/owners which some legacy
+        # canonical room IDs do not bind. Invalidate old review overlays when
+        # their exact room payload changes even if the PDF digest is unchanged.
+        spatial_key=f"native_spatial_review_v2_{int(page['id'])}"
+        spatial_model=native_report.get("canonical_source_trace_model") or {}
+        spatial_review_identity=(
+            spatial_model.get("trace_model_id"),
+            (spatial_model.get("content_receipts") or {}).get("rooms"),
+        )
         with st.expander("Source-enclosed regions — unverified review", expanded=False):
             st.caption(
                 "Inspect original PDF wall geometry, not estimated floor areas. "
@@ -6919,11 +6927,13 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                                 )
                         st.session_state[spatial_key]={
                             "digest":source_digest,"report":spatial_report,
+                            "review_identity":spatial_review_identity,
                             "png":spatial_overlay_png,
                         }
                     except Exception as spatial_error:
                         st.session_state[spatial_key]={
                             "digest":source_digest,
+                            "review_identity":spatial_review_identity,
                             "report":{
                                 "status":"abstained",
                                 "reason":"source_spatial_review_failed:"
@@ -6931,7 +6941,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                             },
                         }
             spatial_cached=st.session_state.get(spatial_key) or {}
-            if spatial_cached.get("digest")==native_trace.get("digest"):
+            if (spatial_cached.get("digest")==native_trace.get("digest")
+                    and spatial_cached.get("review_identity")==spatial_review_identity):
                 spatial_summary=spatial_cached.get("report") or {}
                 room_witnesses=spatial_summary.get("source_room_opening_review") or {}
                 if room_witnesses.get("ambiguous_opening_count",0):
@@ -7043,32 +7054,40 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 if spatial_cached.get("png"):
                     st.image(
                         spatial_cached["png"],use_container_width=True,
-                        caption="Coloured source-enclosed candidates only. "
-                        "Not proven rooms or billable floor/wall areas.",
+                        caption="Filled colours: source-enclosed candidates; amber outlines: unresolved spaces. "
+                        "Interior-hole rings remain unfilled. Not proven rooms or billable areas.",
                     )
                 st.caption(
-                    "Source room candidates: "
-                    +str(spatial_summary.get("interior_room_count",0))
-                    +"; uniquely hosted internal door closures: "
-                    +str(spatial_summary.get("internal_swing_room_barrier_count",0))
-                    +"; other unverified enclosed shapes: "
+                    "Canonical space records accounted for: "
+                    +str(spatial_summary.get("total_region_count",0))
+                    +"; enclosed candidates: "
                     +str(spatial_summary.get("unverified_enclosed_count",0))
-                    +"; small wall-ink voids (not rooms): "
-                    +str(spatial_summary.get("micro_source_void_count",0))
-                    +". No physical rooms authenticated or quantities released."
+                    +"; unresolved spaces: "
+                    +str(spatial_summary.get("unresolved_space_count",0))
+                    +" (without wall owners: "
+                    +str(spatial_summary.get("unowned_space_count",0))
+                    +"); interior-hole rings: "
+                    +str(spatial_summary.get("interior_hole_ring_count",0))
+                    +" (without complete hole-owner receipts: "
+                    +str(spatial_summary.get("unresolved_interior_hole_ring_count",0))
+                    +"). No physical rooms authenticated or quantities released."
                 )
                 spatial_rows=[
                     {
                         "Region":rec.get("region_id"),
                         "Status":rec.get("status"),
                         "Kind":rec.get("kind"),
+                        "Interior-hole rings":rec.get("interior_hole_ring_count",0),
+                        "Unresolved hole ownership":rec.get("unresolved_interior_hole_ring_count",0),
+                        "Review reason":rec.get("reason"),
                         "Original path IDs":", ".join(
                             map(str,(rec.get("bounding_native_path_ids") or [])[:16])
                         ),
                     }
                     for rec in (spatial_summary.get("regions") or [])
                     if rec.get("kind") in (
-                        "unverified_enclosed_candidate", "interior_enclosed_room"
+                        "unverified_enclosed_candidate", "interior_enclosed_room",
+                        "unresolved_space_candidate",
                     )
                 ]
                 if spatial_rows:

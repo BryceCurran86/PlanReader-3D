@@ -220,6 +220,11 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
             record = _same_view_record(claim.section_metric_runtime,metric)
         feature_review_sink.append(review_original_rcp_features(
             source=source, ceiling=ceiling, metric_record=record, metric_id=metric))
+        from pb_dimension_corrected_ceiling_consumer import review_live_rcp_correction
+        feature_review_sink.extend(review_live_rcp_correction(
+            source=source, ceiling=ceiling, room=rooms[0], metric_record=record,
+            metric_id=metric, corrections=getattr(claim,"dimension_corrected_geometry_receipts",())))
+
     parent=replace(upstream,quantity_id=stable_contract_id("section_ceiling_parent",{
         "ceiling":ceiling_id,"area":upstream.quantity_id,"metric":metric}),
         family="ceiling_area",semantic_key="ceiling_area:"+ceiling_id,

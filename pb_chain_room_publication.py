@@ -26,7 +26,7 @@ from pb_migration_contracts import EvidenceResolutionStatus, QuantityEvidence, s
 
 SCHEMA_VERSION = "chain_room_publication/1.0.0"
 RUN_NAMES = {"floor_area": "floor_area", "ceiling_lining": "ceiling_area", "floor_finish_area": "floor_finish_area",
-             "wall_net_area": "wall_net_area"}
+             "wall_net_area": "wall_net_area", "wall_gross_area": "wall_gross_area"}
 BASIS = ("printed width x printed depth: the room's walls, carried across from the general plan, meet the ticks of the "
          "finish sheet's dimension chain; the figures between them are added together")
 
@@ -182,7 +182,8 @@ def _floor_finish_codes(source_bytes: bytes, source_sha256: str, page_index: int
     return tuple(sorted(out, key=lambda item: (item[0], item[1], item[3].record_id)))
 
 
-def _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings):
+def _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings,
+                        include_native_jamb_reference=False):
     """Doors and wall faces of every chain-measured room (``pb_chain_room_wall_face_shadow``), built once."""
     from pb_chain_room_wall_face_shadow import wall_faces_for_page
     from pb_source_rcp_ceiling_correspondence_registrar import STATUS_RESOLVED, assign_ceiling_to_footprint
@@ -193,24 +194,38 @@ def _wall_face_evidence(source_bytes, digest, general, general_page_no, every_ro
         if good and len({(r.width_mm, r.depth_mm) for _s, r in good}) == 1:
             records.append(good[0][1])
             sheet_of[good[0][1].record_id] = good[0][0]
-    heights = {}
-    for record in records:
-        x0, y0, x1, y1 = record.general_ring_bbox
-        ceiling = assign_ceiling_to_footprint(ceilings, target_page_no=general_page_no,
-                                              room_polygon_pdf_pts=((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
-                                              footprint_area_m2=float(record.rectangle_area_m2))
-        heights[record.record_id] = (ceiling.parts[0].ceiling_height_mm
-                                     if ceiling.status == STATUS_RESOLVED and len(ceiling.parts) == 1 else None)
-    def native_ring_height(polygon):
-        result = assign_ceiling_to_footprint(ceilings, target_page_no=general_page_no,
-                                              room_polygon_pdf_pts=polygon)
-        if result.status != STATUS_RESOLVED or len(result.parts) != 1:
-            return None
-        return result.parts[0].ceiling_height_mm
+    heights, height_receipts = {}, {}
+    def resolve_height(polygon, footprint_area_m2=None):
+        ceiling = assign_ceiling_to_footprint(
+            ceilings,target_page_no=general_page_no,room_polygon_pdf_pts=polygon,
+            footprint_area_m2=footprint_area_m2)
+        if (ceiling.status != STATUS_RESOLVED or len(ceiling.parts)!=1
+                or getattr(ceilings,"source_sha256",None)!=digest
+                or type(ceiling.rcp_page_no) is not int or ceiling.rcp_page_no<=0):
+            return None,None
+        part = ceiling.parts[0]
+        height = float(part.ceiling_height_mm)
+        import math
+        if not math.isfinite(height) or height<=0:
+            return None,None
+        return height, {"source_sha256":digest,"source_plan_page":str(general_page_no),
+                       "rcp_page":str(ceiling.rcp_page_no),"ceiling_height_mm":height,
+                       "room_polygon_pdf_pts":tuple(polygon),"ceiling_part_polygon_pdf_pts":part.polygon_pdf_pts,
+                       "material_code":part.material_code,"material_description":part.material_description,
+                       "correspondence_reason":ceiling.reason}
 
-    doors, faces = wall_faces_for_page(source_bytes, source_sha256=digest, general_page_index=general,
-                                       chain_records=records, ceiling_heights_mm=heights,
-                                       nonrectangular_height_resolver=native_ring_height)
+    for record in records:
+        x0,y0,x1,y1=record.general_ring_bbox
+        height, proof = resolve_height(((x0,y0),(x1,y0),(x1,y1),(x0,y1)),float(record.rectangle_area_m2))
+        heights[record.record_id] = height
+        if proof is not None:
+            height_receipts[record.record_id] = {**proof,"chain_record_id":record.record_id}
+
+    doors, faces = wall_faces_for_page(source_bytes,source_sha256=digest,general_page_index=general,
+                                       chain_records=records,ceiling_heights_mm=heights,
+                                       nonrectangular_height_resolver=resolve_height,
+                                       ceiling_height_receipts=height_receipts,
+                                       include_native_jamb_reference=include_native_jamb_reference)
     return records, sheet_of, doors, faces
 
 
@@ -221,44 +236,92 @@ def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, enti
                       physical_reference_only=False) -> None:
     """Net wall faces of every measured room the run has no wall row for."""
     records, sheet_of, doors, faces = evidence
-    by_box = {tuple(r.general_ring_bbox): r for r in records}
+    by_owner = {}
+    for r in records:
+        by_owner.setdefault((r.room_name,tuple(r.general_ring_bbox)),[]).append(r)
     # A schedule mark can occur at several physical doorways. Resolve the
     # exact opening roster for this room, not the last occurrence of a mark.
     import math
-    door_by_id = {d.record_id: d for d in doors if d.status is EvidenceResolutionStatus.CANDIDATE}
+    door_by_id = {}
+    for d in doors:
+        if d.status is EvidenceResolutionStatus.CANDIDATE:
+            door_by_id.setdefault(d.record_id,[]).append(d)
     for face in faces:
         if face.room_name in walled:
             continue
+        matched = by_owner.get((face.room_name,face.general_ring_bbox), ())
+        # Gross is an independent perimeter/height fact. A complete original
+        # RCP-height receipt can support a NONBILLABLE gross reference even
+        # when net opening coverage has abstained.
+        proof = getattr(face,"height_source_receipt",None)
+        height_meta = {}
+        height_evidence = ()
+        if (len(matched)==1 and isinstance(proof,Mapping)
+                and proof.get("chain_record_id")==matched[0].record_id
+                and proof.get("source_plan_page")==str(general_page_no)
+                and proof.get("ceiling_height_mm")==getattr(face,"height_mm",None)):
+            height_id=stable_contract_id("chain_room_rcp_wall_height",proof,digest_chars=32)
+            height_meta={"source_rcp_height_evidence":dict(proof),"source_rcp_height_evidence_id":height_id}
+            height_evidence=(height_id,)
+        if (physical_reference_only and height_evidence and len(matched)==1
+                and all(type(v) in (int,float) and math.isfinite(v) and v>0
+                        for v in (face.gross_area_m2,face.height_mm,face.perimeter_mm))
+                and math.isclose(face.perimeter_mm*face.height_mm/1e6,face.gross_area_m2,
+                                 abs_tol=0.000051,rel_tol=0)):
+            record=matched[0]
+            entity=entity_of(face.general_ring_bbox)
+            issue("wall_gross_area", entity, float(face.gross_area_m2),page=general_page_no,
+                  where=face.general_ring_bbox,element="Gross wall faces inside room",
+                  location=face.room_name,section="Walls",semantic=f"wall_gross_area:{entity}",
+                  figured=(*record.width_dimension_ids,*record.depth_dimension_ids),
+                  additional_evidence_ids=height_evidence,
+                  perimeter_mm=face.perimeter_mm,ceiling_height_mm=face.height_mm,
+                  perimeter_basis=face.perimeter_basis,wall_face_record_id=face.record_id,
+                  chain_record_id=record.record_id,finish_sheet_page=str(sheet_of[record.record_id]+1),
+                  inclusion_status="EXCLUSION",row_role="reference_only",commercial_finish_permission=False,
+                  measurement_basis="original room perimeter x independently registered RCP height",**height_meta)
         if face.status is not EvidenceResolutionStatus.CANDIDATE:
             missing.append({"item": f"{face.room_name}: wall faces", "reason": face.reason_code,
                             "unresolved": list(face.unresolved_closure_ids)})
             continue
-        record = by_box[face.general_ring_bbox]
-        owned = [door_by_id.get(key) for key in getattr(face, "door_record_ids", ())]
-        if (not owned or any(d is None for d in owned)
+        door_groups = [door_by_id.get(key,()) for key in getattr(face, "door_record_ids", ())]
+        owned = [items[0] for items in door_groups if len(items)==1]
+        if (len(matched)!=1 or not owned or len(owned)!=len(door_groups)
+                or any(type(v) not in (int,float) or not math.isfinite(v) or v <= 0
+                       for v in (face.gross_area_m2, face.net_area_m2, face.height_mm, face.perimeter_mm, face.deduction_m2))
                 or len({d.record_id for d in owned}) != len(owned)
                 or tuple(sorted(d.mark for d in owned)) != face.door_marks
                 or not math.isclose(sum(float(d.width_mm)*float(d.height_mm) for d in owned)/1e6,
                                     face.deduction_m2, abs_tol=0.000051, rel_tol=0)
-                or not math.isfinite(face.net_area_m2) or face.net_area_m2 <= 0):
+                or not math.isclose(face.gross_area_m2-face.deduction_m2, face.net_area_m2,
+                                    abs_tol=0.00011, rel_tol=0)
+                or not math.isclose(face.perimeter_mm*face.height_mm/1e6, face.gross_area_m2,
+                                    abs_tol=0.000051, rel_tol=0)):
             missing.append({"item": f"{face.room_name}: wall faces",
                             "reason": "exact_room_opening_roster_unresolved"})
             continue
+        record = matched[0]
         entity = entity_of(face.general_ring_bbox)
+        native_gap_evidence=tuple(d.record_id for d in owned if getattr(d,"native_gap_proof",None))
         issue("wall_net_area", entity, float(face.net_area_m2), page=general_page_no, where=face.general_ring_bbox,
               element="Net wall faces inside room", location=face.room_name, section="Walls",
               semantic=f"wall_net_area:{entity}",
               figured=(*record.width_dimension_ids, *record.depth_dimension_ids),
+              **({"additional_evidence_ids":(*height_evidence,*native_gap_evidence),**height_meta} if physical_reference_only and height_evidence else {}),
               width_mm=record.width_mm, depth_mm=record.depth_mm, perimeter_mm=face.perimeter_mm,
               ceiling_height_mm=face.height_mm, gross_area_m2=face.gross_area_m2, deduction_m2=face.deduction_m2,
               perimeter_basis=face.perimeter_basis,
               **({"inclusion_status":"EXCLUSION", "row_role":"reference_only",
                   "commercial_finish_permission":False,
-                  "measurement_basis":"original orthogonal ring perimeter x RCP height less exact door roster"}
+                  "measurement_basis":("original orthogonal ring perimeter x RCP height less exact door roster"
+                                      if face.perimeter_basis=="orthogonal_native_ring"
+                                      else "original figured room perimeter x RCP height less exact door roster")}
                  if physical_reference_only else {}),
               door_marks=list(face.door_marks),
               doors=[{"mark": d.mark, "record_id": d.record_id, "width_mm": d.width_mm,
-                      "height_mm": d.height_mm, "gap_mm": d.gap_mm} for d in owned],
+                      "height_mm": d.height_mm, "gap_mm": d.gap_mm,
+                      **({"source_native_jamb_gap":dict(d.native_gap_proof)}
+                         if getattr(d,"native_gap_proof",None) else {})} for d in owned],
               finish_sheet_page=str(sheet_of[record.record_id] + 1), chain_record_id=record.record_id,
               wall_face_record_id=face.record_id)
 
@@ -267,7 +330,9 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
                         existing_rows: Sequence[Mapping[str, Any]],
                         registered_ceiling_only: bool = False,
                         allowed_support_pages: Optional[Sequence[int]] = None,
-                        include_orthogonal_wall_review: bool = False) -> ChainRoomPublication:
+                        include_orthogonal_wall_review: bool = False,
+                        registered_wall_plan_page: Optional[int] = None,
+                        admitted_finish_support_pages: Sequence[int] = ()) -> ChainRoomPublication:
     from pb_customer_output_verification import verify_sealed_customer_output
     from pb_labelled_chain_room_dimension_shadow import measure_registered_sheet
     from pb_quantity_takeoff_adapter import (
@@ -280,10 +345,25 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
 
     digest = hashlib.sha256(source_bytes).hexdigest()
     general_page_no, covered = _general_page(existing_rows)
+    # The independently scoped source-plan wall review must not depend on a
+    # commercial floor row. Only the review-only lane may carry a page from
+    # the original document scope; never grant floor/ceiling authority here.
+    independent_wall_scope = (
+        registered_ceiling_only and include_orthogonal_wall_review
+        and type(registered_wall_plan_page) is int and registered_wall_plan_page>0
+    )
+    if independent_wall_scope and general_page_no != registered_wall_plan_page:
+        general_page_no, covered = registered_wall_plan_page, set()
     if general_page_no is None:
         return ChainRoomPublication("abstained", "run_has_no_single_floor_plan_page")
     general = general_page_no - 1
     sheets = _finish_sheet_pages(source_bytes, digest, general)
+    if registered_ceiling_only:
+        # Positive plan-like support titles are only candidate-page admission.
+        # The existing registered dimension producer below must still prove
+        # cross-sheet geometry, legitimate figured axes and named ring owners.
+        sheets = tuple(sorted(set(sheets) | {p for p in admitted_finish_support_pages
+                                             if type(p) is int and p>=0 and p!=general}))
     if allowed_support_pages is not None:
         sheets = tuple(s for s in sheets if s in allowed_support_pages)
     measured: dict[tuple, list] = {}
@@ -313,8 +393,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
     finish_codes = ({} if registered_ceiling_only else
                     {sheet: _floor_finish_codes(source_bytes, digest, sheet) for sheet in sheets})
 
-    def issue(family, entity, value, *, page, where, element, location, section, semantic, figured, **meta):
-        evidence = tuple(sorted(set(figured)))
+    def issue(family, entity, value, *, page, where, element, location, section, semantic, figured,
+              additional_evidence_ids=(), **meta):
+        figured_ids = tuple(sorted(set(figured)))
+        evidence = tuple(sorted(set((*figured_ids,*additional_evidence_ids))))
         qid = stable_contract_id(f"chain_room_{family}", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)
         quantities.append(QuantityEvidence(
@@ -330,9 +412,10 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             source_page=str(page), viewport_id=f"page-{page}", revision_id=revision_id,
             current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=evidence,
             source_bbox=tuple(float(v) for v in where))
-        authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=evidence)
+        authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figured_ids)
 
-    wall_evidence = _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings)
+    wall_evidence = _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings,
+        independent_wall_scope)
     # width x depth is the room's area only when the room is that rectangle (outer boundary, holes aside)
     not_rectangle = {face.general_ring_bbox for face in wall_evidence[3]
                      if face.reason_code in NOT_RECTANGLE
@@ -442,10 +525,18 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
         # These independently sealed physical references are separate from
         # existing partition length, wall lining and finish quantities.
         records, sheet_of, doors, faces = wall_evidence
-        own = tuple(f for f in faces if f.perimeter_basis=="orthogonal_native_ring"
-                    and _owned_floor_matches(existing_rows,digest,general_page_no,
-                                             f.room_name,f.general_ring_bbox)
+        from collections import Counter
+        physical_roster = Counter(tuple(r.general_ring_bbox) for r in records)
+        own = tuple(f for f in faces if f.perimeter_basis in ("orthogonal_native_ring", "figured_rectangle")
+                    and physical_roster[tuple(f.general_ring_bbox)]==1
+                    and (_owned_floor_matches(existing_rows,digest,general_page_no,
+                                              f.room_name,f.general_ring_bbox)
+                         or (independent_wall_scope
+                             and isinstance(f.height_source_receipt, Mapping)
+                             and f.height_source_receipt.get("source_sha256")==digest))
                     and _existing_family_scope_clear(existing_rows,"wall_net_area",
+                                                     digest,general_page_no,f.general_ring_bbox)
+                    and _existing_family_scope_clear(existing_rows,"wall_gross_area",
                                                      digest,general_page_no,f.general_ring_bbox))
         _issue_wall_faces((records,sheet_of,doors,own),general_page_no,walled,issue,missing,
                           physical_reference_only=True,
@@ -480,25 +571,35 @@ def project_scoped_registered_chain_ceilings(source_path, *, source_sha256, sour
     branch or mint another floor or wall quantity from this adapter.
     """
     from pathlib import Path
-    from pb_source_floor_plan_page_scope import SourceFloorPlanPageScope
+    from pb_source_floor_plan_page_scope import SourceFloorPlanPageScope, NOT_FLOOR_PLAN
     from pb_customer_output_verification import verify_sealed_customer_output
 
-    if not isinstance(source_scope, SourceFloorPlanPageScope) or not existing_rows:
+    if not isinstance(source_scope, SourceFloorPlanPageScope) or (not existing_rows and wall_review_sink is None):
         return ()
     if tuple(selected_page_indices) != source_scope.selected_page_indices:
         return ()
     packet = source_scope.build_source_set_admission_packet()
     floors = tuple(packet.floor_plan_pages)
-    support = tuple(sorted(set(packet.floor_finish_plan_pages) | set(packet.rcp_pages)))
-    if (len(floors) != 1 or not packet.floor_finish_plan_pages or not packet.rcp_pages
+    # The scope's existing plan-like support census also recognizes
+    # finishes-and-partitions sheets with a legend/schedule, even when the
+    # narrower viewport-role classifier leaves the sheet as other_drawing.
+    # Do not treat title/role alone as a dimension or room authority.
+    finish_support = tuple(sorted(set(packet.floor_finish_plan_pages) | {
+        d.page_index for d in source_scope.decisions
+        if d.page_index in source_scope.room_area_support_page_indices
+        and d.classification==NOT_FLOOR_PLAN
+        and ("finish" in str(d.title or "").casefold() or "partition" in str(d.title or "").casefold())
+        and not ((set(d.view_types)|set(d.viewport_types)) -
+                 {"floor_finish_plan","setting_out_plan","partition_plan","legend","schedule"})
+    }))
+    support = tuple(sorted(set(finish_support) | set(packet.rcp_pages)))
+    if (len(floors) != 1 or not finish_support or not packet.rcp_pages
             or not set((*floors, *support)).issubset(selected_page_indices)):
         return ()
     plan = next((d for d in source_scope.decisions if d.page_index == floors[0]), None)
     if plan is None or (set(plan.view_types) | set(plan.viewport_types)) - {"floor_plan", "legend"}:
         return ()
     page, _ = _general_page(existing_rows)
-    if page != floors[0] + 1:
-        return ()
     payload = Path(source_path).read_bytes()
     if hashlib.sha256(payload).hexdigest() != source_sha256:
         return ()
@@ -507,17 +608,23 @@ def project_scoped_registered_chain_ceilings(source_path, *, source_sha256, sour
     import fitz
     with fitz.open(stream=payload,filetype="pdf") as doc:
         full_selection = set(selected_page_indices)==set(range(len(doc)))
+    independent_wall_scope = wall_review_sink is not None and full_selection
+    if page != floors[0] + 1 and not independent_wall_scope:
+        return ()
     result = publish_chain_rooms(payload, project_id=project_id, workspace_id=workspace_id,
         existing_rows=existing_rows, registered_ceiling_only=True, allowed_support_pages=support,
-        include_orthogonal_wall_review=wall_review_sink is not None and full_selection)
+        include_orthogonal_wall_review=independent_wall_scope,
+        registered_wall_plan_page=floors[0]+1 if independent_wall_scope else None,
+        admitted_finish_support_pages=finish_support)
     if result.status != "published":
         return ()
     runs = dict(result.family_runs)
-    if len(runs)!=len(result.family_runs) or set(runs)-{"ceiling_area","wall_net_area"}:
+    if len(runs)!=len(result.family_runs) or set(runs)-{"ceiling_area","wall_net_area","wall_gross_area"}:
         raise ValueError("registered chain surface family conflict")
     output = {}
     verified_ids = set()
-    for key,family in (("ceiling_area","ceiling_lining"),("wall_net_area","wall_net_area")):
+    for key,family in (("ceiling_area","ceiling_lining"),("wall_net_area","wall_net_area"),
+                       ("wall_gross_area","wall_gross_area")):
         rows = tuple(r for r in result.customer_rows if r.get("quantity_family")==family)
         quantities = tuple(q for q in result.quantities if q.family==family)
         if key not in runs:
@@ -536,7 +643,7 @@ def project_scoped_registered_chain_ceilings(source_path, *, source_sha256, sour
                 raise ValueError("registered chain ceiling is not independently measured")
         else:
             if (wall_review_sink is None or not full_selection
-                    or any(q.metadata.get("perimeter_basis")!="orthogonal_native_ring"
+                    or any(q.metadata.get("perimeter_basis") not in ("orthogonal_native_ring", "figured_rectangle")
                            or q.metadata.get("commercial_finish_permission") is not False
                            or q.metadata.get("inclusion_status")!="EXCLUSION" for q in quantities)
                     or any(r.get("inclusion_status")!="EXCLUSION"
@@ -547,7 +654,7 @@ def project_scoped_registered_chain_ceilings(source_path, *, source_sha256, sour
     if verified_ids!={q.quantity_id for q in result.quantities} or sum(map(len,output.values()))!=len(result.customer_rows):
         raise ValueError("registered chain surface inventory incomplete")
     if wall_review_sink is not None:
-        wall_review_sink.extend(output.get("wall_net_area",()))
+        wall_review_sink.extend((*output.get("wall_net_area",()), *output.get("wall_gross_area",())))
     return output.get("ceiling_lining",())
 
 

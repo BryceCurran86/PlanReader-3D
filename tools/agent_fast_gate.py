@@ -25,6 +25,11 @@ class Lane:
 
 
 LANES: Mapping[str, Lane] = {
+    "accuracy2-h51": Lane(("tests/test_source_shopfront_glazing_continuity.py", "tests/test_outside_wall_band_census.py",)),
+    "accuracy2-h52": Lane(("tests/test_source_historical_wall_recovery_review.py", "tests/test_canonical_room_hole_identity_contract.py",)),
+    "accuracy2-h53": Lane(("tests/test_drawn_opening_source_semantics.py", "tests/test_opening_corner_terminated_host_shadow_v1.py",)),
+    "accuracy2-h54": Lane(("tests/test_dimension_referenced_room_stage.py", "tests/test_source_structural_cleanup.py",)),
+    "accuracy2-h58": Lane(("tests/test_canonical_source_trace_runtime.py",)),
     "claude-corner": Lane(
         ("tests/test_opening_corner_terminated_host_shadow_v1.py",)
     ),
@@ -42,6 +47,57 @@ LANES: Mapping[str, Lane] = {
         "tests/test_source_role_customer_aggregation.py",
         "tests/test_full_project_customer_handoff.py",
         "tests/test_q5446_source_role_customer_runtime.py",
+    )),
+    # Accuracy 3: use the existing production publishers/consumers and their
+    # regression cases. Never run the original-source benchmark from this lane.
+    "accuracy3-h55-surfaces": Lane((
+        "tests/test_authenticated_section_metric.py",
+        "tests/test_live_floor_area_quantity_publication_integrity.py",
+        "tests/test_live_ceiling_area_quantity_publication.py",
+        "tests/test_live_grouped_section_metric_plane.py",
+        "tests/test_live_independent_rcp_section_parent.py",
+        "tests/test_live_section_customer_output.py",
+        "tests/test_live_section_floor_connection_scope.py",
+        "tests/test_live_section_ceiling_connection.py",
+        "tests/test_live_section_discovery.py",
+        "tests/test_section_material_region_connection.py",
+        "tests/test_tc05_flat_raked_feature_ceilings.py",
+        "tests/test_tc06_h34_material_hatch_authority.py",
+        "tests/test_live_ceiling_feature_source_review.py",
+        "tests/test_layered_building_ceiling_totals.py",
+        "tests/test_source_chain_bounded_room_shadow.py",
+        "tests/test_chain_room_wall_face_shadow.py",
+        "tests/test_chain_wall_native_jamb_gap.py",
+        "tests/test_live_gross_wall_geometry_composition.py",
+        "tests/test_live_external_physical_net_wall_publication.py",
+        "tests/test_live_net_wall_boolean_composition.py",
+        "tests/test_opening_deduction_applicability_production_v1.py",
+    )),
+    "accuracy3-h60-roof": Lane((
+        "tests/test_live_canonical_roof_projection.py",
+        "tests/test_source_roof_covering_authority.py",
+        "tests/test_roof_ceiling_authority_v3.py",
+        "tests/test_source_external_soffit_eaves_shadow.py",
+        "tests/test_source_eaves_strut_fascia_outrigger_shadow.py",
+        "tests/test_source_roof_drainage_gutter_downpipe_shadow.py",
+    )),
+    "accuracy3-h61-installation": Lane((
+        "tests/test_live_floor_installation_costing.py",
+        "tests/test_live_prequarantine_finished_face_links.py",
+        "tests/test_r06_r08_floor_finish_threshold_continuity_shadow.py",
+        "tests/test_live_floor_finish_area_source_closed_export.py",
+    )),
+    "accuracy3-h64-commercial": Lane((
+        "tests/test_gpt3_verified_customer_quote.py",
+        "tests/test_gpt3_customer_quote_scenarios.py",
+        "tests/test_canonical_costing_contract_hardening.py",
+        "tests/test_h36_h45_h50_editable_geometry_costing.py",
+        "tests/test_phase6d_commercial_export_preflight.py",
+    )),
+    "accuracy3-h68-retention": Lane((
+        "tests/test_ag27_ag28_ag29_ag34_ag35_acceptance_retention_diagnostics.py",
+        "tests/test_audit_owner_retention_receipts.py",
+        "tests/test_customer_output_verification.py",
     )),
 }
 

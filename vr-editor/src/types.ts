@@ -1,4 +1,6 @@
 // Browser DTO mirrors pb_vr_editor_scene_manifest.py, never the geometry source of truth.
+import {validatedWallFinishRegions} from "./sourceWallFinishRegions.ts";
+import type {WallFinishRegion} from "./sourceWallFinishRegions.ts";
 import {importSiteBoundary} from "./siteFence.ts";
 import { validatedSourceSurfaces } from "./sourceSurfaces.ts";
 import type { SourceSurface } from "./sourceSurfaces";
@@ -53,6 +55,7 @@ export interface SceneManifest {
   readOnly: true;
   objects: EditorObject[];
   sourceSurfaces?: SourceSurface[];
+  sourceWallFinishRegions?: WallFinishRegion[];
   siteBoundary?: unknown;
   siteBoundaryStatus?: "unresolved";
   commercialQuantityPublicationAllowed: false;
@@ -137,6 +140,7 @@ export function isSceneManifest(value: unknown): value is SceneManifest {
     if(x.siteBoundary!==undefined)importSiteBoundary(x.siteBoundary,(s as WorkspaceScope).sourceSha256);
     validatedSourceSurfaces(x.objects as EditorObject[], s as WorkspaceScope,
       x.sourceSurfaces);
+    validatedWallFinishRegions(x.objects as EditorObject[],s as WorkspaceScope,x.sourceWallFinishRegions);
   } catch {
     return false;
   }
