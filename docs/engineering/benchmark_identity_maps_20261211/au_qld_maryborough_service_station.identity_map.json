@@ -13,6 +13,34 @@
       "production_object_identity_refs": [
         "physical_room_ceiling_surface_f273d9cb312978a068a594633e407969"
       ]
+    },
+    {
+      "benchmark_item_id": "maryborough-pwd-ft2-floor-area",
+      "production_family": "floor_finish_area",
+      "production_object_identity_refs": [
+        "chain_room_7eb048249ec45c5b95e0f6820d385ff9"
+      ]
+    },
+    {
+      "benchmark_item_id": "maryborough-pwd-wfpb-ceiling-area",
+      "production_family": "ceiling_lining",
+      "production_object_identity_refs": [
+        "chain_room_7eb048249ec45c5b95e0f6820d385ff9"
+      ]
+    },
+    {
+      "benchmark_item_id": "maryborough-airlock-ft2-floor-area",
+      "production_family": "floor_finish_area",
+      "production_object_identity_refs": [
+        "chain_room_f2d682c1efc500789abb1be02e17a3ac"
+      ]
+    },
+    {
+      "benchmark_item_id": "maryborough-airlock-wfpb-ceiling-area",
+      "production_family": "ceiling_lining",
+      "production_object_identity_refs": [
+        "chain_room_f2d682c1efc500789abb1be02e17a3ac"
+      ]
     }
   ],
   "project_id": "au_qld_maryborough_service_station",
