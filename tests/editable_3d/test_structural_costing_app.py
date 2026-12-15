@@ -17,7 +17,8 @@ SECTION = "90x45 MGP10 H2 CUT LENGTH: 2397 mm"
 
 
 def _app(*, authenticated=True, csrf=True, viewer=False, stale=False,
-         missing_rate=False, test_key=False, missing_length=False):
+         missing_rate=False, test_key=False, missing_length=False,
+         dedicated=False, foreign_catalogue=False):
     principal, ws, ledger, _ = _fixture()
     if viewer:
         principal = replace(principal, allowed_preview_workspace_ids=frozenset())
@@ -46,6 +47,25 @@ def _app(*, authenticated=True, csrf=True, viewer=False, stale=False,
     def load_book(p, w):
         calls.append("book")
         return book
+    from pb_structural_company_stock_catalogue import StructuralStockCatalogue
+    from pb_material_stock_cut_review import StockOption
+    import sqlite3
+    from contextlib import closing
+
+    def load_catalogue(p, w):
+        if not dedicated:
+            return [(SECTION, 4800, key)]
+        # Isolated fictional company stock records. Never access the app DB.
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE stock (tenant TEXT, material TEXT, length INTEGER, cents INTEGER, evidence TEXT)')
+            db.execute('INSERT INTO stock VALUES (?,?,?,?,?)', (ws.tenant_id, SECTION, 4800, 2350, 'fixture-demo-stock-v1'))
+            options = tuple(StockOption(material, length, cents, evidence, 'AUD')
+                for material, length, cents, evidence in db.execute(
+                    'SELECT material,length,cents,evidence FROM stock WHERE tenant=?', (p.tenant_id,)))
+        return StructuralStockCatalogue('foreign-company' if foreign_catalogue else ws.tenant_id,
+            ws.scope.workspace_id, ws.scope.source_sha256, ws.scope.snapshot_id,
+            'demo-catalogue-v1', 'AUD', options, 3)
+
     app = make_structural_costing_app(
         authenticate_session=lambda env: principal if authenticated else None,
         load_authorized_workspace=lambda p, wid: ws,
@@ -53,7 +73,7 @@ def _app(*, authenticated=True, csrf=True, viewer=False, stale=False,
         verify_csrf=lambda env, p: csrf,
         load_authorized_cost_book=load_book,
         load_member_resolution=load_resolution,
-        load_stock_catalogue=lambda p, w: [(SECTION, 4800, key)],
+        load_stock_catalogue=load_catalogue,
         load_kerf_mm=lambda p, w: 3,
     )
     return app, calls, ledger
@@ -99,3 +119,20 @@ def test_structural_missing_data_and_stale_source():
     for kwargs in ({"stale": True}, {"test_key": True}):
         app, _, _ = _app(**kwargs)
         assert _request(app, {}, path=PATH)[0].startswith("409")
+
+
+def test_dedicated_demo_company_catalogue_database_to_authenticated_endpoint():
+    app, calls, ledger = _app(dedicated=True)
+    status, headers, result = _request(app, {}, path=PATH)
+    assert status.startswith("200"), result
+    assert calls == ["resolution"]
+    assert result["allocated_cost_cents"] == 2350
+    assert not result["missing_lengths"]
+    assert not result["stock_review"]["unresolved"]
+    assert not result["commercial_projection_allowed"]
+    assert ledger.events == ()
+
+
+def test_demo_catalogue_never_crosses_tenant():
+    app, _, _ = _app(dedicated=True, foreign_catalogue=True)
+    assert _request(app, {}, path=PATH)[0].startswith("409")
