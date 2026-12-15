@@ -52,6 +52,32 @@ def exterior_checkpoint(page, attempt, *, page_index, source_sha256):
                           rings=(), outer_polygon=points, source_sha256=source_sha256,
                           companion_plans="auto")
     report["dimensions"] = dims.to_dict()
+    # A printed overall figure can include outdoor columns or porch slabs.
+    # Only figures whose two endpoints refer to the actual exterior extrema
+    # can corroborate the structural span; never stretch the wall ring to fit.
+    scale = dims.scale.get("mm_per_pt")
+    if scale:
+        from pb_dimension_referenced_room_stage import FACE_TOLERANCE_PT
+        for i, axis in enumerate(("x", "y")):
+            lo, hi = min(p[i] for p in points), max(p[i] for p in points)
+            aligned, other = [], []
+            for figure in report["dimensions"]["figures"]:
+                a, b = sorted(figure["endpoints"], key=lambda p: p[i])
+                if abs(a[1-i]-b[1-i]) > FACE_TOLERANCE_PT or b[i]-a[i] <= FACE_TOLERANCE_PT:
+                    continue
+                if (abs(a[i]-lo) <= FACE_TOLERANCE_PT and abs(b[i]-hi) <= FACE_TOLERANCE_PT
+                        and all(any(ref.outer_bound and figure["observation_id"] in ref.observation_ids
+                                    and abs(ref.point[i]-end[i]) <= FACE_TOLERANCE_PT
+                                    and abs(ref.direction[i]) <= 0.02
+                                    for ref in dims.reference_lines) for end in (a,b))):
+                    aligned.append(figure["value_mm"])
+                elif b[i]-a[i] > hi-lo+FACE_TOLERANCE_PT:
+                    other.append(figure["value_mm"])
+            report.setdefault("endpoint_checked_extents", {})[axis] = {
+                "drawn_span_mm": round((hi-lo)*scale, 1),
+                "endpoint_aligned_figures_mm": sorted(set(aligned)),
+                "longer_nonmatching_figures_mm": sorted(set(other)),
+            }
     witness = dims.exterior_role_witness
     registration = dims.perimeter_registration
     if dims.status != "CANDIDATE" or registration.get("status") != "REGISTERED":
