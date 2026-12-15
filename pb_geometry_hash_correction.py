@@ -17,7 +17,7 @@ def reconstruct_hash_geometry(stage, original, recorder, outer_polygon, rerun):
     def fail(reason):
         return {"status": "ABSTAINED", "reason": reason,
                 "source_trace_unchanged": True, "takeoff_eligible": False}
-    proposal = propose_stage_wall_positions(stage, recorder.strips)
+    proposal = propose_stage_wall_positions(stage, recorder.strips, allow_registered_companions=True)
     if proposal["rejected"]:
         return fail("wall_dimension_component_conflict")
     factor = stage.get("scale", {}).get("mm_per_pt")
