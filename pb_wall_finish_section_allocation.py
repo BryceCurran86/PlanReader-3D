@@ -5,10 +5,11 @@ and net wall polygons must come from authenticated producers in one metric
 frame. Never multiply a finish height by the entire wall length unless that
 extent is independently supplied. Do not re-subtract individual openings.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 import math
 
-from shapely.geometry import Polygon, MultiPolygon
+from shapely.geometry import Polygon, MultiPolygon, box
+from shapely.affinity import affine_transform
 from shapely.ops import unary_union
 
 _AREA_EPS = 1e-9
@@ -89,3 +90,30 @@ def allocate_wall_finish_regions(*, gross, net, regions):
                               gross.difference(net).area)):
         raise ValueError("wall finish partition does not conserve host area")
     return tuple(out)
+
+
+def allocate_elevation_finish_regions(*, gross, net, host, source_regions, metres_per_point):
+    """Map elevation-local source extents; never silently choose an orientation."""
+    if (type(metres_per_point) not in (int,float) or not math.isfinite(metres_per_point)
+            or metres_per_point<=0 or not _valid_polygon(host) or not _valid_polygon(gross)
+            or not _valid_polygon(net)):
+        raise ValueError("invalid elevation metric or host")
+    x0,y0,x1,y1=host.bounds
+    gx0,gy0,gx1,gy1=gross.bounds
+    if (not host.equals(box(*host.bounds)) or not gross.equals(box(*gross.bounds))
+            or not math.isclose((x1-x0)*metres_per_point,gx1-gx0,rel_tol=0,abs_tol=1e-9)
+            or not math.isclose((y1-y0)*metres_per_point,gy1-gy0,rel_tol=0,abs_tol=1e-9)):
+        raise ValueError("independent elevation metric does not equal gross wall")
+    s=metres_per_point
+    frames=((s,0,0,-s,gx0-s*x0,gy1+s*y0),
+            (-s,0,0,-s,gx1+s*x0,gy1+s*y0))
+    rows=[]
+    for frame in frames:
+        regions=tuple(WallFinishRegion(r.region_id,r.finish_code,r.semantic_finish,
+                                       affine_transform(r.geometry,frame)) for r in source_regions)
+        rows.append(allocate_wall_finish_regions(gross=gross,net=net,regions=regions))
+    if any(not math.isclose(a.net_area_m2,b.net_area_m2,rel_tol=0,abs_tol=1e-9)
+           for a,b in zip(*rows)):
+        raise ValueError("wall face horizontal orientation affects opening allocation")
+    # No local WKB may imply an orientation we have not proved.
+    return tuple({k:v for k,v in asdict(r).items() if k!="net_geometry_wkb_hex"} for r in rows[0])
