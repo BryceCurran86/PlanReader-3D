@@ -18,6 +18,7 @@ closure. Diagnostic only: no customer row.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Mapping, Optional, Sequence
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
@@ -31,6 +32,7 @@ REASON_RING = "room_ring_not_found_once"
 REASON_OPENING = "room_has_an_opening_without_a_bound_door"
 REASON_HEIGHT = "ceiling_height_not_resolved"
 REASON_NO_DOORWAY = "room_ring_closes_no_doorway"
+REASON_OPENING_GEOMETRY = "room_opening_metric_or_coverage_conflict"
 TAG_MARGIN_PT = 12.0   # an opening tag printed on the room's wall line, inside or just outside its face
 
 
@@ -50,6 +52,7 @@ class ChainRoomWallFace:
     deduction_m2: Optional[float] = None
     net_area_m2: Optional[float] = None
     unresolved_closure_ids: tuple[str, ...] = ()
+    height_source_receipt: Optional[Mapping[str, Any]] = None
     schema_version: str = SCHEMA_VERSION
     diagnostic_only: bool = True
     takeoff_eligible: bool = False
@@ -134,10 +137,39 @@ def _authenticated_orthogonal_perimeter_mm(room, ring, points):
         return None
 
 
+
+def _positive_metric(value):
+    return (type(value) in (int, float) and math.isfinite(value) and value > 0)
+
+
+def _valid_door_roster(mine, ring, perimeter, height):
+    """Deduct a physical opening once, never a negative or over-height void.
+
+    A source doorway can have several closure fragments (and two adjacent
+    faces). Different door records must not share any of those fragments.
+    """
+    from pb_doorway_tag_opening_shadow import REASON_FACE
+    claimed = set()
+    ring_closures = set(ring.bounding_closure_ids)
+    for d in mine:
+        if (not _positive_metric(d.width_mm) or not _positive_metric(d.height_mm)
+                or d.height_mm > height or d.width_mm > perimeter
+                or type(d.closure_id) is not str):
+            return False
+        closures = d.closure_id.split("+")
+        if (not all(closures) or len(set(closures)) != len(closures)
+                or claimed.intersection(closures)
+                or (not ring_closures.intersection(closures)
+                    and getattr(d, "reason_code", None) != REASON_FACE)):
+            return False
+        claimed.update(closures)
+    return math.fsum(d.width_mm for d in mine) <= perimeter
+
 def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequence[Any],
                        ceiling_heights_mm: Mapping[str, Optional[float]], *, source_sha256: str,
                        opening_tags: Sequence[tuple[str, tuple]] = (),
                        ring_polygons: Optional[Mapping[str, Sequence[tuple[float, float]]]] = None,
+                       ceiling_height_receipts: Optional[Mapping[str, Mapping[str, Any]]] = None,
                        ) -> tuple[ChainRoomWallFace, ...]:
     """``rooms``: chain records; ``rings``: ring bindings; ``doors``: doorway tag records;
     ``ceiling_heights_mm``: chain record id -> the one covering ceiling region's height (None when unresolved);
@@ -159,7 +191,8 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
         if len(matching) == 1 and not _rectangular(room, matching[0], box, outer_areas_pt2):
             nonrect_perimeter = _authenticated_orthogonal_perimeter_mm(
                 room, matching[0], (ring_polygons or {}).get(matching[0].record_id, ()))
-        if room.status is not EvidenceResolutionStatus.CANDIDATE or not room.width_mm or not room.depth_mm:
+        if (room.status is not EvidenceResolutionStatus.CANDIDATE
+                or not _positive_metric(room.width_mm) or not _positive_metric(room.depth_mm)):
             reason = REASON_SIZE
         elif len(matching) != 1:
             reason = REASON_RING
@@ -185,22 +218,41 @@ def measure_wall_faces(rooms: Sequence[Any], rings: Sequence[Any], doors: Sequen
                           door_marks=tuple(sorted(d.mark for d in mine)),
                           door_record_ids=tuple(sorted(d.record_id for d in mine)),
                           unresolved_closure_ids=open_ids)
+            # Gross perimeter × independent ceiling height is not a net
+            # measurement. Preserve it as diagnostic even when an opening is
+            # unresolved, but never publish gross as net or force a deduction.
+            gross = None
+            if _positive_metric(height) and _positive_metric(perimeter):
+                gross = round(perimeter * float(height) / 1e6, 4)
+                if _positive_metric(gross):
+                    fields.update(height_mm=float(height), gross_area_m2=gross)
+                    proof = (ceiling_height_receipts or {}).get(room.record_id)
+                    if (isinstance(proof, Mapping)
+                            and proof.get("source_sha256")==source_sha256
+                            and proof.get("chain_record_id")==room.record_id
+                            and proof.get("ceiling_height_mm")==float(height)):
+                        fields["height_source_receipt"] = dict(proof)
             if not ring.bounding_closure_ids:
                 reason = REASON_NO_DOORWAY
             elif open_ids or len({d.record_id for d in mine}) != len(mine):
                 reason = REASON_OPENING
-            elif not height or height <= 0:
+            elif not _positive_metric(gross):
                 reason = REASON_HEIGHT
+            elif not _valid_door_roster(mine, ring, perimeter, height):
+                reason = REASON_OPENING_GEOMETRY
             else:
-                gross = round(perimeter * float(height) / 1e6, 4)
                 deduction = round(sum(float(d.width_mm) * float(d.height_mm) for d in mine) / 1e6, 4)
-                fields.update(height_mm=float(height), gross_area_m2=gross, deduction_m2=deduction,
-                              net_area_m2=round(gross - deduction, 4))
-                reason = REASON_OK
+                net = round(gross - deduction, 4)
+                if not math.isfinite(deduction) or deduction < 0 or net <= 0:
+                    reason = REASON_OPENING_GEOMETRY
+                else:
+                    fields.update(deduction_m2=deduction, net_area_m2=net)
+                    reason = REASON_OK
         status = EvidenceResolutionStatus.CANDIDATE if reason == REASON_OK else EvidenceResolutionStatus.ABSTAINED
         record_id = stable_contract_id("chain_room_wall_face", {
             "source_sha256": source_sha256, "room": room.record_id, "reason": reason,
-            "doors": list(fields.get("door_marks", ())), "height": fields.get("height_mm"),
+            "doors": list(fields.get("door_marks", ())),
+            "height": fields.get("height_mm") if reason == REASON_OK else None,
             **({"perimeter_basis": "orthogonal_native_ring",
                 "perimeter_mm": fields.get("perimeter_mm"),
                 "ring_record_id": matching[0].ring_record_id,
@@ -240,7 +292,7 @@ def opening_schedule(source_bytes: bytes) -> tuple:
 
 def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page_index: int,
                         chain_records: Sequence[Any], ceiling_heights_mm: Mapping[str, Optional[float]],
-                        nonrectangular_height_resolver=None):
+                        nonrectangular_height_resolver=None, ceiling_height_receipts=None):
     """Doors and wall faces of one general plan, building its rings once. Returns (door records, wall faces)."""
     import hashlib
 
@@ -266,6 +318,7 @@ def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page
                            source_sha256=source_sha256, page_index=general_page_index)
     polygons = {r.record_id: g.polygon_pdf_pts for r in rings for g in built.rings if g.record_id == r.ring_record_id}
     heights = dict(ceiling_heights_mm)
+    height_receipts = dict(ceiling_height_receipts or {})
     if nonrectangular_height_resolver is not None:
         for record in chain_records:
             own = [r for r in rings if tuple(r.ring_bbox_pdf_pts)==tuple(record.general_ring_bbox)
@@ -275,9 +328,17 @@ def wall_faces_for_page(source_bytes: bytes, *, source_sha256: str, general_page
             polygon = polygons.get(own[0].record_id, ())
             if polygon and not _rectangular(record, own[0], record.general_ring_bbox,
                                              {own[0].record_id: outer_area_pt2(polygon)}):
-                heights[record.record_id] = nonrectangular_height_resolver(polygon)
+                resolved = nonrectangular_height_resolver(polygon)
+                height_receipts.pop(record.record_id,None)
+                if isinstance(resolved, tuple) and len(resolved)==2:
+                    heights[record.record_id], proof = resolved
+                    if proof is not None:
+                        height_receipts[record.record_id] = {**proof,"chain_record_id":record.record_id}
+                else:
+                    heights[record.record_id] = resolved
     faces = measure_wall_faces(chain_records, rings, doors, heights, source_sha256=source_sha256,
-                               opening_tags=opening_tags_on_page(words), ring_polygons=polygons)
+                               opening_tags=opening_tags_on_page(words), ring_polygons=polygons,
+                               ceiling_height_receipts=height_receipts)
     return doors, faces
 
 

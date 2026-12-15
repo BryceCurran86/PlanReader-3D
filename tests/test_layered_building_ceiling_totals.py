@@ -461,3 +461,13 @@ def test_detail_finish_replaces_only_its_paired_room_frame_floor(monkeypatch):
     assert not any(q.family=="floor_finish_area" and q.metadata["source_page"]=="2" for q in ambiguous.quantities)
     assert any(q.family=="floor_finish_area" and q.metadata["location"]==target.where
                for q in ambiguous.quantities)
+
+
+def test_explicit_pitched_tag_excluded_from_flat_building_scope():
+    from types import SimpleNamespace
+    from shapely.geometry import box
+    from pb_layered_plan_publication import _explicit_raked_rooms
+    a,b=SimpleNamespace(),SimpleNamespace()
+    plan=SimpleNamespace(rooms=(a,b))
+    words=[(3,3,8,4,"[PITCHED",1,0,0),(8,3,10,4,"CEILING]",1,0,1)]
+    assert _explicit_raked_rooms(plan,words,(box(0,0,12,12),box(20,20,40,40)))=={id(a)}

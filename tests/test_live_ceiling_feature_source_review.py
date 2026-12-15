@@ -101,8 +101,11 @@ def test_unresolved_feature_cannot_publish_undifferentiated_gross_ceiling(label,
     assert len(result.quantities)==1
     assert result.quantities[0].family=="floor_area"
     assert len(result.customer_rows)==1
-    assert any(r["reason"]=="native_ceiling_feature_present_but_composition_unresolved"
-               for r in result.not_published)
+    review, = [r["source_ceiling_review"] for r in result.not_published
+               if r["reason"]=="native_ceiling_feature_present_but_composition_unresolved"]
+    assert review["gross_host_with_allowance_m2"]==5.587
+    assert review["feature_mentions"] and not review["measurement_authorized"]
+    assert not review["commercial_publishable"]
     verify_sealed_customer_output(result.sealed_run, result.customer_rows)
 
 

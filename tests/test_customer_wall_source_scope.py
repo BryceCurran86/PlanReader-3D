@@ -181,12 +181,12 @@ def test_scope_filters_stale_global_extractor_and_other_workspace_attachments(tm
     assert auto._runtime_coverage_registry_summaries(app, 1) == []
 
 
-def _typed_publication_claim(path):
+def _typed_publication_claim(path, *, valid_gross_polygon=False):
     """Existing synthetic authority fixture; never a source closure assertion."""
     # Native PDF generation assigns a new trailer id on each call. Reuse the
     # uploaded bytes so both fixture routes retain the same actual source hash.
     with patch("tests.test_live_external_physical_net_wall_publication._complete_void_pdf", return_value=path.read_bytes()):
-        wall_opening, physical_void, gross, roles, _, _ = _chain()
+        wall_opening, physical_void, gross, roles, _, _ = _chain(valid_gross_polygon=valid_gross_polygon)
     publication = compose_live_external_physical_net_wall_publication(
         wall_opening_composition=wall_opening, physical_void_composition=physical_void,
         gross_wall_composition=gross, whole_wall_role_composition=roles,
@@ -269,3 +269,20 @@ def test_verified_precision_survives_actual_sqlite_writer_and_failed_publication
         stored = ws.app.lquery("SELECT * FROM takeoff_rows WHERE workspace_id=1")
         assert len(stored) == 1 and stored[0]["quantity"] == 12.123456
         assert "original-q" in stored[0]["source_reference"]
+
+
+def test_actual_wall_app_projection_keeps_gross_net_references_outside_chargeable_quantity():
+    with _test_workspace() as ws:
+        path=ws.root/"drawing.pdf";path.write_bytes(_complete_void_pdf())
+        ws.add_document(path);ws.add_page(1,"Elevation","North","NORTH ELEVATION")
+        claim=_typed_publication_claim(path,valid_gross_polygon=True)
+        for _ in range(2):
+            with patch(CLAIM_TOOL,return_value=claim):
+                rows,_=auto._build_facade_rows(ws.app,1,ws.pages())
+            assert len(rows)==1
+            assert _named(rows)[0]["quantity"]==claim.quantity_m2
+            refs=_named(ws.app._live_internal_wall_review_by_workspace[1])
+            assert len(refs)==2
+            assert {r["quantity"] for r in refs}=={claim.canonical_walls[0].gross_area_m2,claim.canonical_walls[0].net_area_m2}
+            assert all(r["inclusion_status"]=="EXCLUSION" and r["row_role"]=="reference_only" for r in refs)
+            assert len({r["source_reference"] for r in refs})==2
