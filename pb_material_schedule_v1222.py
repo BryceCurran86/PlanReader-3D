@@ -827,6 +827,8 @@ def apply(app: Any) -> None:
     def _panel_with_review(app_obj: Any, workspace: Dict[str, Any]):
         base_panel(app_obj, workspace)
         review_panel(app_obj, workspace)
+        from pb_structural_procurement_panel import render_structural_procurement_review
+        render_structural_procurement_review(app_obj, workspace)
 
     auto.auto_geometry_panel = _panel_with_review
 
