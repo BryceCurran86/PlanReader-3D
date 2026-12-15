@@ -10,12 +10,16 @@ from pb_vr_live_costing_wsgi import make_vr_live_costing_wsgi_app
 def make_structural_costing_app(*, authenticate_session, load_authorized_workspace,
         load_authorized_ledger, verify_csrf, load_authorized_cost_book,
         load_member_resolution, load_stock_catalogue, load_kerf_mm,
-        load_catalogue_rate=None, load_member_geometry=None):
+        load_catalogue_rate=None, load_member_geometry=None,
+        load_roof_axis_registration=None):
     if not all(callable(p) for p in (load_member_resolution, load_stock_catalogue, load_kerf_mm)):
         raise ValueError("structural costing requires server-owned providers")
 
     if load_member_geometry is not None and not callable(load_member_geometry):
         raise TypeError('geometry provider must be callable')
+
+    if load_roof_axis_registration is not None and not callable(load_roof_axis_registration):
+        raise TypeError('roof registration provider must be callable')
 
     def load_structural_procurement(principal, workspace):
         if principal.tenant_id != workspace.tenant_id or workspace.scope.workspace_id not in principal.allowed_preview_workspace_ids:
@@ -25,6 +29,10 @@ def make_structural_costing_app(*, authenticate_session, load_authorized_workspa
             raise ValueError("physical structural resolution required")
         from pb_structural_company_stock_catalogue import StructuralStockCatalogue
         geometry = tuple(load_member_geometry(principal, workspace)) if load_member_geometry is not None else ()
+        if load_roof_axis_registration is not None:
+            from pb_structural_roof_xyz_registration import convert_registered_roof_axes
+            candidates, registrations = load_roof_axis_registration(principal, workspace)
+            geometry += convert_registered_roof_axes(resolution, candidates, registrations)
         supplied = load_stock_catalogue(principal, workspace)
         if type(supplied) is StructuralStockCatalogue:
             return resolution, supplied, geometry
