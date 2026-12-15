@@ -58,3 +58,78 @@ def review_corrected_ceiling(*, correction, room_face_record_id, footprint,
     if result.status is not Status.CANDIDATE:
         return None
     return result
+
+    
+def review_live_rcp_correction(*, source, ceiling, room, metric_record, metric_id, corrections):
+    """Live RCP review adapter, called after native viewport and metric gates.
+
+    Require explicit native ceiling profile and an independent chain-bounded
+    ceiling rectangle. Do not infer a flat profile from room area.
+    """
+    import hashlib
+    import math
+    import fitz
+    from shapely.geometry import box
+    from pb_cross_view_ceiling_finish_authority import _source_bytes
+    from pb_source_chain_bounded_room_shadow import room_tags
+    from pb_live_ceiling_feature_source_review import discover_native_ceiling_features
+    from pb_source_feature_raked_ceiling_authority_shadow import (
+        CeilingProfileKind, CeilingAccessHatchSpec, CofferRecessSpec,
+    )
+    matching=[c for c in corrections if c.scope[:5]==(
+        ceiling.document_id,ceiling.revision_id,ceiling.source_sha256,
+        ceiling.snapshot_id,str(ceiling.source_page))]
+    if not matching:
+        return ()
+    def blocked(reason):
+        return ({"status":"ABSTAINED","reason":reason,
+                 "commercial_publishable":False,"ceiling_id":ceiling.canonical_ceiling_id},)
+    if len(matching)!=1 or metric_record is None:
+        return blocked("corrected_ceiling_scope_or_metric_unresolved")
+    correction=matching[0]
+    payload=_source_bytes(source,ceiling.revision_id)
+    if type(payload) is not bytes or hashlib.sha256(payload).hexdigest()!=ceiling.source_sha256:
+        return blocked("corrected_ceiling_source_lineage_mismatch")
+    host=Polygon(ceiling.polygon_pdf_pts)
+    x0,y0,x1,y1=host.bounds
+    if not host.equals(box(*host.bounds)) or x1<=x0 or y1<=y0:
+        return blocked("corrected_ceiling_independent_rectangle_unavailable")
+    meta=metric_record.area_evidence.metadata
+    sx=meta["horizontal_value_mm"]/(x1-x0)
+    sy=meta["vertical_value_mm"]/(y1-y0)
+    if not all(math.isclose(v,correction.mm_per_pt,rel_tol=1e-6,abs_tol=1e-6) for v in (sx,sy)):
+        return blocked("corrected_ceiling_metric_scale_conflict")
+    with fitz.open(stream=payload,filetype="pdf") as doc:
+        page=doc[int(ceiling.source_page)-1]
+        words=page.get_text("words")
+        tags=[(tag,bounds) for tag,bounds in room_tags(words) if host.intersects(box(*bounds))]
+        if len(tags)!=1 or tags[0][0]!="[FLAT CEILING]" or not host.contains(box(*tags[0][1])):
+            return blocked("corrected_ceiling_explicit_flat_profile_unavailable")
+        specs,reason=discover_native_ceiling_features(page.get_drawings(),words,
+            host=host,sx=sx,sy=sy,source_sha256=ceiling.source_sha256,
+            page_id=str(ceiling.source_page),metric_id=metric_id)
+    if not specs and reason!="no_explicit_native_feature":
+        return blocked(reason)
+    hatches=[];coffers=[]
+    for spec in specs:
+        points=tuple((x*sx,y*sy) for x,y in spec["original_feature_proof"]["polygon_pdf_pts"][:-1])
+        if spec["kind"]=="ACCESS_HATCH" and spec["ceiling_opening_explicit"]:
+            hatches.append(CeilingAccessHatchSpec(spec["feature_id"],points,tuple(spec["evidence_ids"])))
+        elif spec["kind"]=="COFFER":
+            coffers.append(CofferRecessSpec(spec["feature_id"],points,
+                spec["vertical_drop_or_depth_m"]*1000,tuple(spec["evidence_ids"])))
+        else:
+            return blocked("corrected_ceiling_feature_profile_requires_independent_replay")
+    footprint=CorroboratedCeilingFootprint(
+        ceiling.canonical_ceiling_id,ceiling.document_id,ceiling.revision_id,
+        ceiling.source_sha256,str(ceiling.source_page),ceiling.viewport_id,
+        tuple((x*sx,y*sy) for x,y in host.exterior.coords[:-1]),
+        (metric_id,))
+    result=review_corrected_ceiling(correction=correction,
+        room_face_record_id=room.source_room_face_record_id,footprint=footprint,
+        profile_kind=CeilingProfileKind.COFFERED if coffers else CeilingProfileKind.FLAT,
+        coffers=tuple(coffers),access_hatches=tuple(hatches))
+    if result is None:
+        return blocked("corrected_ceiling_boundary_or_feature_conflict")
+    return ({**result.to_dict(),"corrected_geometry_receipt_id":correction.record_id,
+             "commercial_publishable":False},)
