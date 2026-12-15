@@ -59,3 +59,59 @@ def recalculate_receipt_rooms(receipt):
     if type(receipt) is not CorrectedGeometryReceipt:
         raise TypeError("correction receipt required")
     return tuple((rid,room_metrics(shell,holes)) for rid,shell,holes in receipt.room_polygons_mm)
+
+
+def corrected_room_wall_faces(receipt, canonical_walls):
+    """Recalculate complete, unambiguous room-side wall faces.
+
+    Keep the existing authenticated height and void inventory. Only a full
+    single-member wall with unchanged longitudinal length is eligible here;
+    shorter room-side segments and altered opening stationing need a new
+    independently resolved longitudinal frame. Never spread a whole-wall
+    deduction over multiple room edges.
+    """
+    from pb_dimension_corrected_geometry_authority import CorrectedGeometryReceipt
+    from math import hypot, isclose
+    if type(receipt) is not CorrectedGeometryReceipt:
+        raise TypeError("correction receipt required")
+    owners=dict(receipt.room_edge_owners)
+    result=[]
+    for rid,shell,holes in receipt.room_polygons_mm:
+        edges=owners.get(rid,())
+        if holes or len(edges)!=len(shell):
+            continue
+        for index,(a,b,owner) in enumerate(zip(shell,shell[1:]+shell[:1],edges)):
+            length=hypot(b[0]-a[0],b[1]-a[1])/1000
+            matches=[w for w in canonical_walls
+                     if (w.document_id,w.revision_id,w.source_sha256,w.snapshot_id,
+                         str(w.page_id),w.decision_scope_id)==receipt.scope
+                     and tuple(w.member_wall_candidate_ids)==(owner,)]
+            if len(matches)!=1:
+                continue
+            w=matches[0]
+            if (not w.quantity_complete or not w.metric_geometry_complete
+                    or not w.gross_geometry_record_id or not w.whole_wall_role_record_id
+                    or w.length_m is None or not isclose(length,w.length_m,abs_tol=1e-8)
+                    or len(w.plan_members)!=1):
+                continue
+            voids=tuple(w.opening_voids)
+            ids={v.opening_identity_id for v in voids}
+            corrected_ids={row[0] for row in receipt.opening_origins_pt}
+            if (len(ids)!=len(voids) or ids!=set(w.opening_identity_ids)
+                    or not ids<=corrected_ids
+                    or any(v.coordinate_unit!="m" or v.profile_kind!="rectangle"
+                           or v.wall_local_frame_id!=w.wall_local_frame_id
+                           or not v.physical_void_record_id for v in voids)):
+                continue
+            try:
+                metrics=wall_face_metrics(length_m=length,height_m=w.height_m,
+                    openings=[(v.u0,v.u1,v.z0,v.z1) for v in voids])
+            except (ValueError,TypeError):
+                continue
+            result.append({"room_face_record_id":rid,"edge_index":index,
+                           "wall_candidate_id":owner,"canonical_wall_id":w.canonical_wall_id,
+                           "correction_receipt_id":receipt.record_id,
+                           "gross_geometry_record_id":w.gross_geometry_record_id,
+                           "opening_void_record_ids":tuple(v.physical_void_record_id for v in voids),
+                           "length_m":length,**metrics,"commercial_projection_allowed":False})
+    return tuple(result)
