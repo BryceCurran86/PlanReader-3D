@@ -31,8 +31,8 @@ def grouped_rcp_parent_candidates(claim):
     from pb_cross_view_ceiling_quantity_authority import _ceiling_id
     rooms = tuple(getattr(claim, "canonical_rooms", ()))
     counts = Counter(r.canonical_room_id for r in rooms)
-    physical_counts = Counter((r.document_id,r.physical_room_id) for r in rooms)
-    face_counts = Counter((r.document_id,r.source_room_face_record_id) for r in rooms)
+    physical_counts = Counter((getattr(r,"document_id",None),getattr(r,"physical_room_id",None)) for r in rooms)
+    face_counts = Counter((getattr(r,"document_id",None),getattr(r,"source_room_face_record_id",None)) for r in rooms)
     existing = tuple(getattr(claim, "canonical_ceilings", ()))
     quantities = tuple(getattr(claim, "ceiling_lining_quantity_evidence", ()))
     for room in rooms:
