@@ -14,7 +14,7 @@ from pb_migration_contracts import stable_contract_id
 from pb_section_source_authentication import _native_closed_polygon
 from pb_cursor_feature_ceiling_commercial_integration_shadow import integrate_feature_ceiling_measurement_for_commercial
 
-_LABEL = re.compile(r"^(ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\s+(\d+(?:\.\d+)?)\s*[X×]\s*(\d+(?:\.\d+)?)\s*MM(?:\s+(LINED SHAFT))?(?:\s+(DROP|DEPTH)\s+(\d+(?:\.\d+)?)\s*MM)?(?:\s+(PARALLEL TO CEILING|CEILING OPENING))?$")
+_LABEL = re.compile(r"^(ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\s+(\d+(?:\.\d+)?)\s*[X×]\s*(\d+(?:\.\d+)?)\s*MM(?:\s+(LINED SHAFT|UNLINED OPENING))?(?:\s+(DROP|DEPTH)\s+(\d+(?:\.\d+)?)\s*MM)?(?:\s+(PARALLEL TO CEILING|CEILING OPENING))?$")
 _FEATURE = re.compile(r"\b(?:ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\b")
 
 
@@ -83,14 +83,19 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
     specs=[]
     used=[]
     for address,line,glyph,match in candidates:
-        kind,a,b,lined_shaft,vertical,depth,profile=match.groups()
+        kind,a,b,shaft_type,vertical,depth,profile=match.groups()
+        lined_shaft = shaft_type == "LINED SHAFT"
+        unlined_opening = shaft_type == "UNLINED OPENING"
         a,b=sorted((float(a),float(b)))
-        if min(a,b)<=0 or (kind!="ACCESS HATCH" and (depth is None or float(depth)<=0)):
+        if min(a,b)<=0 or (kind!="ACCESS HATCH" and not unlined_opening
+                           and (depth is None or float(depth)<=0)):
             return (), "explicit_native_feature_dimensions_or_depth_missing"
         if kind=="ACCESS HATCH" and (depth is not None or lined_shaft):
             return (), "unsupported_hatch_vertical_lining"
-        if lined_shaft and kind!="SKYLIGHT":
+        if shaft_type and kind!="SKYLIGHT":
             return (), "feature_shaft_type_mismatch"
+        if unlined_opening and depth is not None:
+            return (), "conflicting_unlined_opening_depth"
         hits=[]
         for index,poly in outlines:
             if not poly.contains(glyph) or not poly.equals(box(*poly.bounds)):
@@ -120,6 +125,7 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
                       "vertical_drop_or_depth_m":float(depth or 0)/1000,
                       "evidence_ids":(metric_id,fid),"original_feature_proof":proof,
                       "lined_shaft_explicit":bool(lined_shaft),
+                      "unlined_opening_explicit":unlined_opening,
                       "parallel_to_ceiling_explicit":profile=="PARALLEL TO CEILING",
                       "ceiling_opening_explicit":profile=="CEILING OPENING"})
     return tuple(specs), "native_feature_geometry_candidate"
@@ -226,7 +232,7 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
     for s in specs:
         kind=s["kind"]
         if kind=="SKYLIGHT":
-            if not s["lined_shaft_explicit"]:
+            if not (s["lined_shaft_explicit"] or s["unlined_opening_explicit"]):
                 return None
         elif kind=="ACCESS_HATCH":
             if not s["ceiling_opening_explicit"]:
