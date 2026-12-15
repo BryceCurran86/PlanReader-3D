@@ -1624,7 +1624,19 @@ def _collect_live_physical_net_wall_claim(
                 )
             )
 
+    from pb_dimension_corrected_quantity_recalculation import recalculate_receipt_rooms
+    dimension_room_metric_reviews = []
+    for receipt in dimension_geometry_receipts:
+        try:
+            dimension_room_metric_reviews.append({
+                "receipt_id": receipt.record_id,
+                "room_metrics": recalculate_receipt_rooms(receipt),
+                "commercial_projection_allowed": False,
+            })
+        except (ValueError, TypeError) as exc:
+            dimension_geometry_status.append((receipt.scope[4], "metric_error:" + type(exc).__name__))
     surface_pipeline_diagnostics = {
+        "dimension_corrected_room_metric_reviews": tuple(dimension_room_metric_reviews),
         "dimension_corrected_geometry_receipt_status": tuple(dimension_geometry_status),
         "dimension_corrected_geometry_receipt_ids": tuple(r.record_id for r in dimension_geometry_receipts),
         **({"floor_grid_cell_veto": floor_grid_withheld} if floor_grid_cell_veto_shadow else {}),
