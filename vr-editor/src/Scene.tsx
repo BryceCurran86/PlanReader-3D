@@ -42,6 +42,7 @@ import type { LightingMood, RenderQuality } from "./visualRealism";
 import { createPresentationRoughnessTile, sourceWallUV } from "./surfaceDetail";
 import type { SurfaceDetail } from "./surfaceDetail";
 import type { SourceSurface } from "./sourceSurfaces";
+import {displayWallFinishRegion} from "./sourceWallFinishRegions";
 import { activeStart, buildGuide, newPlacementId, rotatedDraftWall,
   translatedDraftWall, validWallLength, viewRelativeNudge, aimOpening, validEditedWall } from "./buildPlacement";
 import type { WallAxis, WallRotationPivot } from "./buildPlacement";
@@ -1303,11 +1304,20 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const verifiedFloorMeshes: THREE.Object3D[] = [];
     const sourceOpeningLines: THREE.Line[] = [];
     const sourceById = new Map(manifest.objects.map(row => [row.objectId, row]));
+    const finishesByObject=new Map<string,NonNullable<SceneManifest["sourceWallFinishRegions"]>>();
+    for(const region of manifest.sourceWallFinishRegions??[]){
+      const list=finishesByObject.get(region.objectId)??[];list.push(region);
+      finishesByObject.set(region.objectId,list);
+    }
     for (const row of manifest.objects) {
       const item = displayObject(row, initialPreset.materialRoughness);
       if (!item) continue;
       physical.add(item);
       pickables.push(item);
+      for(const region of finishesByObject.get(row.objectId)??[]){
+        const overlay=displayWallFinishRegion(region,row);
+        if(overlay)item.add(overlay);
+      }
       // Keep the original review material as the fallback after any study clears.
       if (item instanceof THREE.Mesh && item.material instanceof THREE.MeshStandardMaterial) {
         item.userData.originalReviewColor = item.material.color.getHex();
@@ -3343,6 +3353,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           obj.material.visible = visible;
           obj.material.wireframe = !kind && framing;
           for(const child of obj.children)if(child.userData.openingReview)child.visible=visible&&!resize.current.projection&&layerVisible(construction.current.layers,"openings",currentStage!=="slab")&&!draftMap.current.get(obj.userData.objectId)?.heightM;
+          for(const child of obj.children)if(child.userData.wallFinishReview)child.visible=visible&&currentStage==="finished"&&!resize.current.projection&&!draftMap.current.get(obj.userData.objectId)?.heightM;
           if (kind === "roof") obj.castShadow = visible;
         } else obj.visible = displayed && visible;
       }

@@ -149,7 +149,24 @@ def faces_left_out(zones, faces):
             if len(own) == 1 and len(backs) == 1 and z.deduction_mm.count(size) == 1:
                 niches += [f for f in backs if f not in niches]
     left, unsure = [], []
+    # Different finish heights on the same elevation must remain independent
+    # when their native face bounds are disjoint. Partial competing outlines
+    # cannot be added simply because neither covers 90% of the other.
+    # Preserve the established exact-zone/niche ownership above; quarantine
+    # unallocated crossing outlines rather than choosing a larger one.
+    unallocated = [f for f in faces
+                   if not any(_overlap(f.box, prior.box) >= 0.9 for prior in carried)]
+    crossing = set()
+    for i, a in enumerate(unallocated):
+        for j in range(i+1,len(unallocated)):
+            b = unallocated[j]
+            ab, ba = _overlap(a.box,b.box), _overlap(b.box,a.box)
+            if 0 < ab < 0.9 and 0 < ba < 0.9:
+                crossing.update((id(a),id(b)))
     for face in sorted(faces, key=lambda f: (-f.area_m2, f.box)):
+        if id(face) in crossing:
+            unsure.append(face)
+            continue
         if any(_overlap(face.box, f.box) >= 0.9 for f in carried + [f for f, _a, _p in left]):
             continue
         within = [z for z in done if _overlap(z.zone_pdf_pts, face.box) >= 0.9]
@@ -275,7 +292,7 @@ def _explicit_raked_rooms(plan, words, room_shapes):
 
     blocked = set()
     for tag, bounds in room_tags(words):
-        if tag != "[RAKED CEILING]":
+        if tag not in ("[RAKED CEILING]", "[PITCHED CEILING]"):
             continue
         centre = Point((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2)
         owners = [id(room) for room, shape in zip(plan.rooms, room_shapes or ()) if shape.covers(centre)]

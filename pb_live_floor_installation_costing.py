@@ -310,9 +310,23 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
             if x.get("status")=="ABSTAINED":
                 return None,"source_opening_inventory_unresolved"
             continue
-        if any(p.boundary.intersects(box(*b)) for p in faces.values()) and x.get("closed_leaf_source_evidence_id"):
-            if x["closed_leaf_source_evidence_id"] not in used:
-                return None,"source_door_canonical_owner_unresolved"
+        if any(p.boundary.intersects(box(*b)) for p in faces.values()):
+            if x.get("closed_leaf_source_evidence_id"):
+                if x["closed_leaf_source_evidence_id"] not in used:
+                    return None,"source_door_canonical_owner_unresolved"
+            else:
+                # The source review can see an opening even when canonical
+                # tracing omitted it. Absence of a closed-leaf receipt is
+                # not evidence of absence. Only an exact already-resolved
+                # door aperture or source-owned window can discharge it.
+                known_doors = [d for d in doors
+                               if tuple(Polygon(d["aperture_ring_pdf_pts"]).bounds)==b]
+                known_windows = [o for o in native if o.opening_kind=="window"
+                                 and o.geometry_complete and o.host_frame_record_id
+                                 and o.host_binding_record_id
+                                 and b in {_bounds(raw) for raw in o.source_geometries}]
+                if len(known_doors)+len(known_windows)!=1:
+                    return None,"source_opening_inventory_unresolved"
     # Preserve the canonical tracer's unresolved closure inventory as a
     # negative gate. A missing physical opening cannot become a proof of
     # absence merely because the commercial opening publisher abstained.

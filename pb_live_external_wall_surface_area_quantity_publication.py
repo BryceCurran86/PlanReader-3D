@@ -258,6 +258,51 @@ def publish_live_per_wall_surface_area_quantities(
     return tuple(sorted(output, key=lambda q:q.quantity_id))
 
 
+
+def _gross_review_quantities(publication, net_quantities):
+    """Reuse the exact validated net universe and original gross polygons.
+
+    The gross/reference family is deliberately separate from existing net
+    quantity identities and from the frozen benchmark's surface rows.
+    """
+    from dataclasses import replace
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    walls = {w.canonical_wall_id:w for w in publication.canonical_walls}
+    gross = []
+    for q in net_quantities:
+        wall = walls[q.input_entity_ids[0]]
+        length, height = _positive(wall.length_m), _positive(wall.height_m)
+        area = _positive(wall.gross_area_m2)
+        if (length is None or height is None or area is None
+                or wall.coordinate_unit!="metre"
+                or any(v.coordinate_unit!="metre" or v.wall_local_frame_id!=wall.wall_local_frame_id
+                       for v in wall.opening_voids)):
+            return ()
+        try:
+            gross_shape = wkb.loads(bytes.fromhex(wall.gross_polygon_wkb_hex))
+            net_shape = wkb.loads(bytes.fromhex(wall.net_polygon_wkb_hex))
+            frame = box(0,0,length,height)
+            voids = [box(v.u0,v.z0,v.u1,v.z1) for v in wall.opening_voids]
+            if (not gross_shape.is_valid or not gross_shape.equals(frame)
+                    or not math.isclose(gross_shape.area,area,rel_tol=0,abs_tol=0.000002)
+                    or any(not gross_shape.covers(v) or v.is_empty for v in voids)
+                    or not gross_shape.difference(unary_union(voids)).equals(net_shape)):
+                return ()
+        except Exception:
+            return ()
+        qid = stable_contract_id("wall_gross_area", {
+            "physical_wall_id":wall.physical_wall_id, "source_revision":wall.revision_id,
+            "source_sha256":wall.source_sha256.lower(), "gross_geometry_record_id":wall.gross_geometry_record_id,
+            "wall_gross_polygon_hex":wall.gross_polygon_wkb_hex, "area_m2":area,
+        })
+        gross.append(replace(q, quantity_id=qid, family="wall_gross_area",
+            semantic_key=f"wall_gross_area:{wall.physical_wall_id}", value=area,
+            formula="original_external_wall_gross_polygon_area",
+            reason_codes=("source_closed_single_external_wall_gross_area",)))
+    return tuple(sorted(gross,key=lambda q:q.quantity_id))
+
 def _original_wall_traces(publication, quantities, *, workspace_id, project_id):
     """The source sealer and review adapter use the exact same wall trace."""
     walls = {w.canonical_wall_id:w for w in publication.canonical_walls}
@@ -307,7 +352,7 @@ def seal_live_per_wall_surface_area_run(
     return run
 
 
-def project_live_per_wall_surface_review_rows(publication, *, workspace_id, project_id):
+def project_live_per_wall_surface_review_rows(publication, *, workspace_id, project_id, include_gross=False):
     """Show the independently sealed net physical wall areas for review only.
 
     These are one-face geometric measurements, not paint/plaster/cladding
@@ -322,13 +367,20 @@ def project_live_per_wall_surface_review_rows(publication, *, workspace_id, proj
     quantities = publish_live_per_wall_surface_area_quantities(publication)
     if not quantities:
         return ()
+    if include_gross is True:
+        gross = _gross_review_quantities(publication, quantities)
+        # A missing gross geometry receipt cannot revoke an otherwise
+        # independently verified net reference. Report only proved families.
+        quantities = (*quantities, *gross)
     traces = _original_wall_traces(publication, quantities,
                                    workspace_id=workspace_id, project_id=project_id)
     sealed = seal_source_closed_run(quantities, project_id=project_id, traces_by_quantity_id=traces)
     if len(sealed.quantities) != len(quantities) or any(not q.lineage_ok or q.abstained for q in sealed.quantities):
         raise ValueError("original per-wall source lineage could not seal")
     projected = tuple(replace(q, metadata={
-        **q.metadata, "section": "Walls", "element": "Net external wall area (physical reference)",
+        **q.metadata, "section": "Walls",
+        "element": ("Gross external wall area (physical reference)" if q.family=="wall_gross_area"
+                    else "Net external wall area (physical reference)"),
         "location": q.input_entity_ids[0], "substrate": "Wall", "finish_system": "",
         "inclusion_status": "EXCLUSION", "row_role": "reference_only",
         "commercial_projection_allowed": True, "commercial_finish_permission": False,
