@@ -1167,6 +1167,17 @@ def source_native_trace_preview(
                 staged = read_dimension_stage()
             if staged is not None:
                 dimension_reference_block = staged.to_dict()
+                # DH03.2 review suggestions are nested under the existing diagnostic
+                # stage; they must not alter signed or canonical geometry.
+                try:
+                    from pb_dimension_wall_position_review import propose_stage_wall_positions
+                    dimension_reference_block["wall_position_review"] = propose_stage_wall_positions(
+                        dimension_reference_block, dict(recorder.strips))
+                except Exception as exc:
+                    dimension_reference_block["wall_position_review"] = {
+                        "status": "ERROR", "error": type(exc).__name__,
+                        "diagnostic_only": True, "takeoff_eligible": False,
+                        "tracer_geometry_changed": False}
                 if progress_callback is not None:
                     from pb_dimension_referenced_room_stage import ANIMATION_FRAMES, draw_stage_frame
                     for stage_name, fraction in ANIMATION_FRAMES:
