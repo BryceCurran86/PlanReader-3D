@@ -153,7 +153,7 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             feature_reviews=[]
             allowance_reviews=[]
             try:
-                quantities,traces,sealed,_=export(source=selected_source,
+                quantities,traces,sealed,remaining=export(source=selected_source,
                     claim=floor_claim if key == "floor_id" else claim,
                     workspace_id=workspace_id,project_id=project_id,material_session=material_session,
                     **({"allowance_review_sink":allowance_reviews} if key=="floor_id"
@@ -169,6 +169,22 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             if not quantities:
                 diagnostics.append((entity_id,"no authenticated bounded section quantities"))
                 continue
+            # Existing partial-section seals remain valid. For a grouped
+            # physical room, separately expose the unallocated parent area
+            # so a partial finish schedule cannot masquerade as coverage.
+            grouped = key == "rcp_room_id" or len(set(getattr(parent,"section_labels",()))) >= 2
+            if not grouped and key == "floor_id":
+                grouped = any(
+                    r.canonical_room_id == getattr(parent,"room_entity_id",None)
+                    and len(set(getattr(r,"section_labels",()))) >= 2
+                    for r in getattr(floor_claim,"canonical_rooms",()))
+            if grouped:
+                import math
+                if not math.isfinite(float(remaining)) or float(remaining)<0:
+                    diagnostics.append((entity_id,"invalid grouped finish remainder"))
+                    continue
+                if not math.isclose(float(remaining),0,rel_tol=0,abs_tol=1e-9):
+                    diagnostics.append((entity_id,"grouped finish coverage incomplete"))
             pending=[]
             marks=set()
             batch_ids=set()
@@ -369,6 +385,13 @@ def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
                     or finish_metadata_marks(meta) & finish_metadata_marks(old_meta)):
                 conflict=True; break
             if str(old.get("source_page")) != str(row.get("source_page")):
+                # A previously sealed section on another sheet can own the
+                # same physical parent without exposing that parent in its
+                # canonical_entity_ids (which identify the section itself).
+                # Page-local polygons cannot establish cross-view separation.
+                parent_id = meta.get("parent_surface_id")
+                if parent_id and parent_id == old_meta.get("parent_surface_id"):
+                    conflict=True; break
                 # Cross-view whole-ceiling rows may own the same physical room.
                 # Without a common plane or independent room proof, keep the old row.
                 if row.get("quantity_family")=="ceiling_lining":

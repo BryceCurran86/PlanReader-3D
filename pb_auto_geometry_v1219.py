@@ -1205,6 +1205,11 @@ def _try_physical_net_wall_rows(
         "blocked_commercial_claim_keys": [],
     }
     workspace_coverage[int(workspace_id)] = current_coverage
+    mixed_batches_by_workspace = getattr(app, "_live_registered_wall_finish_batches_by_workspace", None)
+    if not isinstance(mixed_batches_by_workspace, dict):
+        mixed_batches_by_workspace = {}
+        app._live_registered_wall_finish_batches_by_workspace = mixed_batches_by_workspace
+    mixed_batches_by_workspace[int(workspace_id)] = []
 
     opening_rows_by_workspace = getattr(
         app, "_live_opening_takeoff_rows_by_workspace", None
@@ -2183,6 +2188,10 @@ def _try_physical_net_wall_rows(
                     "live_ceiling_customer_projection_failed:"
                     f"{type(ceiling_output_exc).__name__}"
                 )
+            mixed_batches_by_workspace[int(workspace_id)].extend(
+                getattr(claim,"mixed_wall_finish_batches",()))
+            source_report["registered_wall_finish_diagnostics"]=tuple(
+                getattr(claim,"surface_pipeline_diagnostics",{}).get("registered_wall_finish_diagnostics",()))
             from pb_live_physical_net_wall_integration import release_live_section_runtime
             claim = release_live_section_runtime(claim)
             status_val = getattr(claim.status, "value", str(claim.status))
@@ -2711,12 +2720,62 @@ def _build_bound_wall_finish_rows(
         return [], []
 
 
+def _registered_wall_finish_rows(app, workspace_id, *, existing_finish_rows,
+                                 existing_finish_reports, other_rows):
+    """Normal Analyse writer: only source-sealed mixed finish AI review rows."""
+    batches=getattr(app,"_live_registered_wall_finish_batches_by_workspace",{}).pop(int(workspace_id),())
+    if not batches:
+        return [], []
+    coverage=getattr(app,"_ag09_family_coverage_by_workspace",{}).get(int(workspace_id),{})
+    gaps=coverage.setdefault("family_gaps",{}).setdefault("wall_finish",[])
+    role_index=TAKEOFF_ROW_FIELDS.index("row_role")
+    if (len(existing_finish_rows)!=len(existing_finish_reports)
+            or any(row[role_index]=="wall_finish" for row in other_rows)
+            or (not existing_finish_rows and (
+                callable(getattr(app,"resolve_bound_wall_finishes",None))
+                or getattr(app,"source_bound_wall_finish_authority",None) is not None))):
+        gaps.append("existing_wall_finish_ownership_unresolved")
+        return [], []
+    try:
+        from pb_live_registered_wall_finish_composition import project_live_registered_wall_finish_batches
+        projected, diagnostics = project_live_registered_wall_finish_batches(
+            batches,workspace_id=int(workspace_id),project_id=f"customer-workspace:{int(workspace_id)}",
+            existing_finish_reports=existing_finish_reports)
+        gaps.extend(diagnostics)
+        rows=[]; reports=[]
+        for item in projected:
+            if (item["workspace_id"]!=int(workspace_id) or item["origin"]!="AI"
+                    or item["quantity_status"]!="To review" or item["row_role"]!="wall_finish"):
+                raise ValueError("invalid registered wall finish customer review state")
+            rows.append(_takeoff_row(workspace_id=int(workspace_id),section=item["section"],
+                element=item["element"],location=item["location"],substrate=item["substrate"],
+                finish_system=item["finish_system"],quantity=float(item["quantity"]),
+                status="To review",source_page=item["source_page"],
+                source_reference=f"{SOURCE_PREFIX} · registered_wall_finish:{item['quantity_id']}",
+                confidence="Documented",notes=item["notes"],row_role="wall_finish",unit="m²",
+                inclusion_status="PROVISIONAL",preserve_quantity=True))
+            meta=item["commercial_projection_provenance"]["quantity"]["metadata"]
+            reports.append({"quantity_id":item["quantity_id"],
+                "record_id":item["quantity_id"],"physical_face_ids":[meta["physical_face_id"]],
+                "physical_wall_ids":[meta["physical_wall_id"],meta["physical_wall_frame_id"]],
+                "physical_surface_ids":item["canonical_entity_ids"],"finish_material":item["finish_system"],
+                "quantity_m2":item["quantity"],"page_id":item["source_page"],
+                "publication_state":"AI review","status":"review_required"})
+        return rows,reports
+    except Exception as exc:
+        gaps.append("registered_wall_finish_customer_projection_failed:"+type(exc).__name__)
+        return [], []
+
+
 from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope as _canonical_trace_reuse_scope
 
 
 @_canonical_trace_reuse_scope()
 def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
     """Run the automatic non-AI geometry pipeline on selected, rendered sheets."""
+    # Clear any interrupted prior run's optional producer-owned batches.
+    if isinstance(getattr(app,"_live_registered_wall_finish_batches_by_workspace",None),dict):
+        app._live_registered_wall_finish_batches_by_workspace.pop(int(workspace_id),None)
     pages = app.lquery(
         """SELECT p.*,d.file_name FROM pages p JOIN documents d ON d.id=p.document_id
            WHERE p.workspace_id=? AND COALESCE(p.selected,0)=1 ORDER BY p.id""",
@@ -2769,6 +2828,13 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
             int(workspace_id), ()
         )
     )
+    whole_face_finishes = finishes
+    mixed_rows, mixed_finishes = _registered_wall_finish_rows(
+        app,int(workspace_id),existing_finish_rows=finish_rows,existing_finish_reports=finishes,
+        other_rows=(*unit_rows,*facade_rows,*partition_rows,*opening_rows,*room_area_rows,
+                    *floor_finish_rows,*ceiling_rows))
+    finish_rows = finish_rows + mixed_rows
+    finishes = finishes + mixed_finishes
     # Invalid legacy polygons have no numeric measurement authority. Keep
     # their diagnostics, but do not issue a second floor where a sealed source
     # floor on the same document/page carries the same displayed room label.
@@ -2801,7 +2867,9 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
 
     conflicts = collect_runtime_semantic_conflicts(
         app,
-        finishes=finishes,
+        # Whole-face semantic conflicts must remain unchanged. The new
+        # source-sealed subsection partition has its own exact overlap guard.
+        finishes=whole_face_finishes,
     )
     if conflicts:
         all_auto_rows = annotate_rows_with_conflicts(

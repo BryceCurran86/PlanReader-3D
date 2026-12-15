@@ -14,7 +14,7 @@ from pb_migration_contracts import stable_contract_id
 from pb_section_source_authentication import _native_closed_polygon
 from pb_cursor_feature_ceiling_commercial_integration_shadow import integrate_feature_ceiling_measurement_for_commercial
 
-_LABEL = re.compile(r"^(ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\s+(\d+(?:\.\d+)?)\s*[X×]\s*(\d+(?:\.\d+)?)\s*MM(?:\s+(LINED SHAFT))?(?:\s+(DROP|DEPTH)\s+(\d+(?:\.\d+)?)\s*MM)?(?:\s+(PARALLEL TO CEILING|CEILING OPENING))?$")
+_LABEL = re.compile(r"^(ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\s+(\d+(?:\.\d+)?)\s*[X×]\s*(\d+(?:\.\d+)?)\s*MM(?:\s+(LINED SHAFT|UNLINED OPENING))?(?:\s+(DROP|DEPTH)\s+(\d+(?:\.\d+)?)\s*MM)?(?:\s+(PARALLEL TO CEILING|CEILING OPENING))?$")
 _FEATURE = re.compile(r"\b(?:ACCESS HATCH|BULKHEAD|COFFER|SOFFIT|SKYLIGHT)\b")
 
 
@@ -83,14 +83,19 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
     specs=[]
     used=[]
     for address,line,glyph,match in candidates:
-        kind,a,b,lined_shaft,vertical,depth,profile=match.groups()
+        kind,a,b,shaft_type,vertical,depth,profile=match.groups()
+        lined_shaft = shaft_type == "LINED SHAFT"
+        unlined_opening = shaft_type == "UNLINED OPENING"
         a,b=sorted((float(a),float(b)))
-        if min(a,b)<=0 or (kind!="ACCESS HATCH" and (depth is None or float(depth)<=0)):
+        if min(a,b)<=0 or (kind!="ACCESS HATCH" and not unlined_opening
+                           and (depth is None or float(depth)<=0)):
             return (), "explicit_native_feature_dimensions_or_depth_missing"
         if kind=="ACCESS HATCH" and (depth is not None or lined_shaft):
             return (), "unsupported_hatch_vertical_lining"
-        if lined_shaft and kind!="SKYLIGHT":
+        if shaft_type and kind!="SKYLIGHT":
             return (), "feature_shaft_type_mismatch"
+        if unlined_opening and depth is not None:
+            return (), "conflicting_unlined_opening_depth"
         hits=[]
         for index,poly in outlines:
             if not poly.contains(glyph) or not poly.equals(box(*poly.bounds)):
@@ -120,6 +125,7 @@ def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sh
                       "vertical_drop_or_depth_m":float(depth or 0)/1000,
                       "evidence_ids":(metric_id,fid),"original_feature_proof":proof,
                       "lined_shaft_explicit":bool(lined_shaft),
+                      "unlined_opening_explicit":unlined_opening,
                       "parallel_to_ceiling_explicit":profile=="PARALLEL TO CEILING",
                       "ceiling_opening_explicit":profile=="CEILING OPENING"})
     return tuple(specs), "native_feature_geometry_candidate"
@@ -175,14 +181,31 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
     """
     from pb_source_chain_bounded_room_shadow import STATUS_RESOLVED, CEILING_TAG_PROFILES, room_tags
     if (room.status != STATUS_RESOLVED or room.tag not in CEILING_TAG_PROFILES
-            or room.parts or len(room.figure_boxes)!=2):
+            or (not room.parts and len(room.figure_boxes)!=2)):
         return None
     raked=CEILING_TAG_PROFILES[room.tag] in ("raked","pitched")
     if raked and (type(pitch_degrees) not in (int,float) or not math.isfinite(pitch_degrees)
                   or not 0<pitch_degrees<90):
         return None
     slope_factor=1/math.cos(math.radians(pitch_degrees)) if raked else 1.
-    host=box(*room.rect_pdf_pts)
+    # Reuse the chain producer's independently figured L-shaped room;
+    # never fill the missing corner of its bounding rectangle.
+    if room.parts:
+        from shapely.ops import unary_union
+        if (room.reason != "printed_chain_l_shape_bounded_by_walls"
+                or len(room.parts) != 2 or len(set(room.figure_boxes)) < 4):
+            return None
+        parts = [box(*part) for part in room.parts]
+        if any(not p.is_valid or p.area <= 0 for p in parts):
+            return None
+        if parts[0].intersection(parts[1]).area > 1e-9:
+            return None
+        host = unary_union(parts)
+        if (host.geom_type != "Polygon" or host.interiors
+                or tuple(host.bounds) != tuple(room.rect_pdf_pts)):
+            return None
+    else:
+        host=box(*room.rect_pdf_pts)
     if not host.is_valid or not host.contains(box(*room.tag_box)):
         return None
     tags=[(tag,b) for tag,b in room_tags(words) if host.intersects(box(*b))]
@@ -190,8 +213,15 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
         return None
     sx=room.width_mm/(host.bounds[2]-host.bounds[0])
     sy=room.depth_mm/(host.bounds[3]-host.bounds[1])
-    if not math.isclose(sx,sy,rel_tol=1e-6,abs_tol=1e-6):
+    if (not all(math.isfinite(v) and v>0 for v in (sx,sy))
+            or not math.isclose(sx,sy,rel_tol=1e-6,abs_tol=1e-6)):
         return None
+    if room.parts:
+        # Figured area is rounded to four decimal places by the chain
+        # producer; the polygon and figured dimensions must corroborate it.
+        if not math.isclose(host.area*sx*sy/1e6, float(room.area_m2),
+                            rel_tol=0, abs_tol=0.000051):
+            return None
     specs,reason=discover_native_ceiling_features(page.get_drawings(),words,
         host=host,sx=sx,sy=sy,source_sha256=source_sha256,page_id=str(page_no),metric_id=metric_id)
     if not specs:
@@ -202,7 +232,7 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
     for s in specs:
         kind=s["kind"]
         if kind=="SKYLIGHT":
-            if not s["lined_shaft_explicit"]:
+            if not (s["lined_shaft_explicit"] or s["unlined_opening_explicit"]):
                 return None
         elif kind=="ACCESS_HATCH":
             if not s["ceiling_opening_explicit"]:
@@ -238,5 +268,7 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
            "feature_horizontal_m2":rec.total_feature_horizontal_m2,
            "feature_vertical_m2":rec.total_vertical_fascia_and_shaft_m2,
            "measured_lining_m2":area}
+    if room.parts:
+        proof["host_parts"] = tuple(room.parts)
     eid=stable_contract_id("source_flat_feature_lining",proof,digest_chars=32)
     return area,proof,eid

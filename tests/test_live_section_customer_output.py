@@ -330,3 +330,32 @@ def test_registered_ceiling_cross_sheet_admission(monkeypatch, case, expected):
         receipts[("snapshot", "rival")] = replace(rec, record_id="rival")
     monkeypatch.setattr(registry, "_REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT", receipts)
     assert module._registered_rcp_disjoint(old, incoming, shape) is expected
+
+
+def test_cross_sheet_section_with_same_exact_floor_parent_is_not_a_second_finish(monkeypatch):
+    claim=setup(monkeypatch)
+    run,rows,_=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    row,=rows
+    meta=row["commercial_projection_provenance"]["quantity"]["metadata"]
+    old=dict(row,quantity_id="other-section",source_page="2",
+             canonical_entity_ids=["other-section"],source_bbox=[100,100,200,200],
+             commercial_projection_provenance={"quantity":{"metadata":{
+                 "parent_surface_id":meta["parent_surface_id"]}}})
+    assert module.admit_nonoverlapping_section_rows(run,rows,(old,))==()
+    # Distinct independently owned parents on different sheets retain
+    # existing floor admission behaviour.
+    old["commercial_projection_provenance"]["quantity"]["metadata"]["parent_surface_id"]="other-parent"
+    assert module.admit_nonoverlapping_section_rows(run,rows,(old,))==rows
+
+
+def test_grouped_partial_finish_coverage_is_explicit_without_altering_sealed_rows(monkeypatch):
+    claim=setup(monkeypatch)
+    original_run,original_rows,_=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    claim.canonical_floors[0].section_labels=("A","B")
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is not None and rows==original_rows
+    assert run.quantities==original_run.quantities
+    assert ("floor","grouped finish coverage incomplete") in diagnostics
