@@ -10,9 +10,12 @@ from pb_vr_live_costing_wsgi import make_vr_live_costing_wsgi_app
 def make_structural_costing_app(*, authenticate_session, load_authorized_workspace,
         load_authorized_ledger, verify_csrf, load_authorized_cost_book,
         load_member_resolution, load_stock_catalogue, load_kerf_mm,
-        load_catalogue_rate=None):
+        load_catalogue_rate=None, load_member_geometry=None):
     if not all(callable(p) for p in (load_member_resolution, load_stock_catalogue, load_kerf_mm)):
         raise ValueError("structural costing requires server-owned providers")
+
+    if load_member_geometry is not None and not callable(load_member_geometry):
+        raise TypeError('geometry provider must be callable')
 
     def load_structural_procurement(principal, workspace):
         if principal.tenant_id != workspace.tenant_id or workspace.scope.workspace_id not in principal.allowed_preview_workspace_ids:
@@ -21,9 +24,10 @@ def make_structural_costing_app(*, authenticate_session, load_authorized_workspa
         if type(resolution) is not StructuralMemberResolution:
             raise ValueError("physical structural resolution required")
         from pb_structural_company_stock_catalogue import StructuralStockCatalogue
+        geometry = tuple(load_member_geometry(principal, workspace)) if load_member_geometry is not None else ()
         supplied = load_stock_catalogue(principal, workspace)
         if type(supplied) is StructuralStockCatalogue:
-            return resolution, supplied
+            return resolution, supplied, geometry
         catalog = tuple(supplied)
         kerf = load_kerf_mm(principal, workspace)
         if len(catalog) > 100 or type(kerf) is not int or kerf < 0:
@@ -31,7 +35,7 @@ def make_structural_costing_app(*, authenticate_session, load_authorized_workspa
         for material, length, key in catalog:
             if not isinstance(key, str) or key.startswith("TEST-ONLY:"):
                 raise ValueError("test pricing forbidden in production provider")
-        return resolution, catalog, kerf
+        return resolution, catalog, kerf, geometry
 
     return make_vr_live_costing_wsgi_app(
         authenticate_session, load_authorized_workspace, load_authorized_ledger,
