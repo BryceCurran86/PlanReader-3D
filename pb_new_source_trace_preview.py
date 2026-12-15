@@ -975,31 +975,33 @@ def source_native_trace_preview(
         preliminary_topology = (result, recorder)
         historical_wall_recovery = None
         historical_room_recorder = None
-        if source_modality.route == "native_vector" and len(drawings) > 20000:
+        retry_needed = False
+        hash_gap_retry = False
+        if source_modality.route == "native_vector":
             from pb_source_historical_wall_recovery_review import needs_historical_wall_retry
-            retry_needed = needs_historical_wall_retry(
-                result, viewports=outer_wall.viewport_pdf_pts or (),
-                source_words=frame_words)
-            # A dimension-supported open gap is a reason to inspect original
-            # native evidence, never permission to create a wall or closure.
-            if not retry_needed and outer_wall.viewport_pdf_pts and dimension_reference_stage:
+            if len(drawings) > 20000:
+                retry_needed = needs_historical_wall_retry(
+                    result, viewports=outer_wall.viewport_pdf_pts or (),
+                    source_words=frame_words)
+            # Hash evidence guides source recovery on every native plan,
+            # not just dense drawings. Read once, reuse if topology survives.
+            if outer_wall.viewport_pdf_pts and dimension_reference_stage:
                 from pb_source_historical_wall_recovery_review import dimension_gap_requests_native_review
                 preliminary_dimension_read = True
                 try:
                     preliminary_dimension_stage = read_dimension_stage()
-                    retry_needed = dimension_gap_requests_native_review(preliminary_dimension_stage)
+                    hash_gap_retry = dimension_gap_requests_native_review(preliminary_dimension_stage)
+                    retry_needed = retry_needed or hash_gap_retry
                 except Exception as exc:
                     preliminary_dimension_error = {"status": "ERROR", "error": type(exc).__name__,
                                                    "diagnostic_only": True, "takeoff_eligible": False}
-        else:
-            retry_needed = False
         if retry_needed:
             from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
             try:
                 historical_wall_recovery = recover_historical_wall_candidate_review(
                     source_bytes, strict_wall_drawings, source_sha256=sha,
                     page_index=page_index)
-                if preliminary_dimension_read:
+                if hash_gap_retry:
                     historical_wall_recovery["retry_trigger"] = "dimension_reference_gap_review"
             except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
                 historical_wall_recovery = {
@@ -1037,7 +1039,16 @@ def source_native_trace_preview(
                 accepted = accepts_paired_jamb_retry(
                     result, retried, recorder, retry_recorder,
                     viewport=retry_viewport, source_words=source_words_for_retry)
+                hash_split = False
+                if not accepted and hash_gap_retry and result is preliminary_topology[0]:
+                    from pb_source_historical_wall_recovery_review import accepts_dimension_gap_split
+                    hash_split = accepts_dimension_gap_split(
+                        result, retried, recorder, retry_recorder,
+                        viewport=retry_viewport, source_words=source_words_for_retry,
+                        dimension_stage=preliminary_dimension_stage)
+                    accepted = hash_split
                 historical_wall_recovery[retry_name] = {
+                    "hash_supported_native_room_split": hash_split,
                     "accepted": accepted,
                     "wall_strip_count": retried.wall_strip_count,
                     "unresolved_gap_count": retried.unresolved_gap_count,
