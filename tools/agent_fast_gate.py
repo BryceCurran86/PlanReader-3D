@@ -25,6 +25,11 @@ class Lane:
 
 
 LANES: Mapping[str, Lane] = {
+    "accuracy2-h51": Lane(("tests/test_source_shopfront_glazing_continuity.py", "tests/test_outside_wall_band_census.py",)),
+    "accuracy2-h52": Lane(("tests/test_source_historical_wall_recovery_review.py", "tests/test_canonical_room_hole_identity_contract.py",)),
+    "accuracy2-h53": Lane(("tests/test_drawn_opening_source_semantics.py", "tests/test_opening_corner_terminated_host_shadow_v1.py",)),
+    "accuracy2-h54": Lane(("tests/test_dimension_referenced_room_stage.py", "tests/test_source_structural_cleanup.py",)),
+    "accuracy2-h58": Lane(("tests/test_canonical_source_trace_runtime.py",)),
     "claude-corner": Lane(
         ("tests/test_opening_corner_terminated_host_shadow_v1.py",)
     ),

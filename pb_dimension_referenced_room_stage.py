@@ -318,12 +318,24 @@ def recover_rail_points(figures: Sequence[AcceptedFigure], observations: Sequenc
         colours = {getattr(by_id.get(f.dimension_line_id), "stroke_color_rgb", None) for f in rail["figures"]}
         colours.discard(None)
         low, high = rail["low"], rail["high"]
-        for s, s0, s1, length in seg_rows:   # collinear continuation of the rail
-            if length > TICK_MAX_PT and _parallel(_unit(_sub(s1, s0)), u, 0.5) \
-                    and _distance_to_line(s0, origin, u) <= 0.5:
-                t0, t1 = sorted((_dot(_sub(s0, origin), u), _dot(_sub(s1, origin), u)))
-                if t1 >= low - 0.5 and t0 <= high + 0.5:
-                    low, high = min(low, t0), max(high, t1)
+        # Extend only along the same drawn rail and stroke colour. Resolve
+        # connected intervals to a fixed point so PDF path order cannot
+        # change which legitimate terminal hashes are visible.
+        continuations = []
+        for s, s0, s1, length in seg_rows:
+            if colours and getattr(s, "stroke_color_rgb", None) not in colours:
+                continue
+            if (length > TICK_MAX_PT and _parallel(_unit(_sub(s1, s0)), u, 0.5)
+                    and _distance_to_line(s0, origin, u) <= 0.5
+                    and _distance_to_line(s1, origin, u) <= 0.5):
+                continuations.append(sorted((_dot(_sub(s0, origin), u),
+                                             _dot(_sub(s1, origin), u))))
+        for t0, t1 in sorted(continuations):
+            if t1 >= low - 0.5 and t0 <= high + 0.5:
+                low, high = min(low, t0), max(high, t1)
+        for t0, t1 in sorted(continuations, reverse=True):
+            if t1 >= low - 0.5 and t0 <= high + 0.5:
+                low, high = min(low, t0), max(high, t1)
         ticks = []
         for s, s0, s1, length in seg_rows:
             if length > TICK_MAX_PT or length <= 0 or _parallel(_unit(_sub(s1, s0)), u, 10.0):
