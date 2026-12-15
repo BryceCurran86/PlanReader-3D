@@ -7,6 +7,7 @@ on:
       - 'pb_material_schedule_v1222.py'
       - 'pb_vr_live_costing_wsgi.py'
       - 'tests/test_structural*.py'
+      - 'tests/editable_3d/test_structural_costing_app.py'
       - 'tests/test_material_stock_cut_review.py'
       - 'tests/test_synthetic_material_catalogue.py'
       - 'tests/fixtures/synthetic_material_catalogue.py'
@@ -29,4 +30,4 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -r requirements.txt -r requirements-ci-v1228.txt
       - run: python -m pytest -q tests/test_material_stock_cut_review.py tests/test_structural_schedule_material_review.py tests/test_structural_procurement_panel.py tests/test_structural_authorized_procurement.py tests/test_synthetic_material_catalogue.py
-      - run: python -m pytest -q tests/editable_3d/test_vr_live_costing_wsgi.py tests/editable_3d/test_vr_live_ratebook_store.py tests/test_structural_member_quantity.py
+      - run: python -m pytest -q tests/editable_3d/test_structural_costing_app.py tests/editable_3d/test_vr_live_costing.py tests/editable_3d/test_vr_live_costing_wsgi.py tests/editable_3d/test_vr_live_ratebook_store.py tests/test_structural_member_quantity.py
