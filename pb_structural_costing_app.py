@@ -20,7 +20,11 @@ def make_structural_costing_app(*, authenticate_session, load_authorized_workspa
         resolution = load_member_resolution(principal, workspace)
         if type(resolution) is not StructuralMemberResolution:
             raise ValueError("physical structural resolution required")
-        catalog = tuple(load_stock_catalogue(principal, workspace))
+        from pb_structural_company_stock_catalogue import StructuralStockCatalogue
+        supplied = load_stock_catalogue(principal, workspace)
+        if type(supplied) is StructuralStockCatalogue:
+            return resolution, supplied
+        catalog = tuple(supplied)
         kerf = load_kerf_mm(principal, workspace)
         if len(catalog) > 100 or type(kerf) is not int or kerf < 0:
             raise ValueError("invalid procurement policy")
