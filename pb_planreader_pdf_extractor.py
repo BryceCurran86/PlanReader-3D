@@ -2034,7 +2034,6 @@ class GenericPlanReaderExtractor:
             # Review-only fabrication extraction from the existing physical census.
             # Never changes issued quantities or substitutes bbox length for a cut.
             try:
-                from dataclasses import asdict
                 from pb_structural_authorized_procurement import resolve_fabrication_lengths
                 from pb_structural_member_procurement_bridge import reconcile_member_lengths
                 cuts, missing = reconcile_member_lengths(

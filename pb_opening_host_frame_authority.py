@@ -91,7 +91,15 @@ def _local_frame_scope_ready(
             scope.proposition == PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
             and scope.equivalence is not None
         )
-    boundary = scope.boundary_evaluation
+    # An incomplete scope must carry an explicit source crop reason, not
+    # merely a clean boundary evaluation retained from a complete scope.
+    boundary = getattr(scope, "boundary_evaluation", None)
+    crop_reasons = {
+        PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_PAGE_BOUNDARY,
+        PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_VIEWPORT_BOUNDARY,
+    }
+    if not crop_reasons.intersection(getattr(scope, "reason_codes", ())):
+        return False
     permitted_reasons = {
         PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
         PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_PAGE_BOUNDARY,
