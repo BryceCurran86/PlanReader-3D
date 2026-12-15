@@ -369,6 +369,13 @@ def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
                     or finish_metadata_marks(meta) & finish_metadata_marks(old_meta)):
                 conflict=True; break
             if str(old.get("source_page")) != str(row.get("source_page")):
+                # A previously sealed section on another sheet can own the
+                # same physical parent without exposing that parent in its
+                # canonical_entity_ids (which identify the section itself).
+                # Page-local polygons cannot establish cross-view separation.
+                parent_id = meta.get("parent_surface_id")
+                if parent_id and parent_id == old_meta.get("parent_surface_id"):
+                    conflict=True; break
                 # Cross-view whole-ceiling rows may own the same physical room.
                 # Without a common plane or independent room proof, keep the old row.
                 if row.get("quantity_family")=="ceiling_lining":
