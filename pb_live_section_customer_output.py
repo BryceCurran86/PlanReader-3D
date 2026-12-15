@@ -153,7 +153,7 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             feature_reviews=[]
             allowance_reviews=[]
             try:
-                quantities,traces,sealed,_=export(source=selected_source,
+                quantities,traces,sealed,remaining=export(source=selected_source,
                     claim=floor_claim if key == "floor_id" else claim,
                     workspace_id=workspace_id,project_id=project_id,material_session=material_session,
                     **({"allowance_review_sink":allowance_reviews} if key=="floor_id"
@@ -169,6 +169,22 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             if not quantities:
                 diagnostics.append((entity_id,"no authenticated bounded section quantities"))
                 continue
+            # Existing partial-section seals remain valid. For a grouped
+            # physical room, separately expose the unallocated parent area
+            # so a partial finish schedule cannot masquerade as coverage.
+            grouped = key == "rcp_room_id" or len(set(getattr(parent,"section_labels",()))) >= 2
+            if not grouped and key == "floor_id":
+                grouped = any(
+                    r.canonical_room_id == getattr(parent,"room_entity_id",None)
+                    and len(set(getattr(r,"section_labels",()))) >= 2
+                    for r in getattr(floor_claim,"canonical_rooms",()))
+            if grouped:
+                import math
+                if not math.isfinite(float(remaining)) or float(remaining)<0:
+                    diagnostics.append((entity_id,"invalid grouped finish remainder"))
+                    continue
+                if not math.isclose(float(remaining),0,rel_tol=0,abs_tol=1e-9):
+                    diagnostics.append((entity_id,"grouped finish coverage incomplete"))
             pending=[]
             marks=set()
             batch_ids=set()
