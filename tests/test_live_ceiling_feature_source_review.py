@@ -153,58 +153,6 @@ def test_reentrant_room_feature_scope_does_not_consume_label_in_missing_corner()
     assert chain_room_has_native_feature_mention(label(35,60),room)
 
 
-@pytest.mark.parametrize("label,duplicate,width", [
-    ("COFFER 1200 X 600 MM", False, 1200),
-    ("COFFER 1200 X 600 MM DEPTH 200 MM", True, 1200),
-    ("COFFER 1200 X 600 MM DEPTH 200 MM", False, 1250),
-    ("ACCESS HATCH 1200 X 600 MM", False, 1200),
-    ("SKYLIGHT 1200 X 600 MM DEPTH 200 MM", False, 1200),
-])
-def test_unresolved_feature_cannot_publish_undifferentiated_gross_ceiling(label, duplicate, width):
-    from test_source_chain_bounded_room_shadow import sheet, PT
-    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
-    from pb_customer_output_verification import verify_sealed_customer_output
-    with fitz.open(stream=sheet(), filetype="pdf") as doc:
-        page=doc[0]; x,y=128.,128.
-        rect=fitz.Rect(x,y,x+width*PT,y+600*PT)
-        page.draw_rect(rect,color=(0,0,0),width=.1)
-        if duplicate:
-            page.draw_rect(rect,color=(0,0,0),width=.1)
-        page.insert_text((x+1,y+5),label,fontsize=1.1)
-        payload=doc.tobytes()
-    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1)
-    assert len(result.quantities)==1
-    assert result.quantities[0].family=="floor_area"
-    assert len(result.customer_rows)==1
-    assert any(r["reason"]=="native_ceiling_feature_present_but_composition_unresolved"
-               for r in result.not_published)
-    verify_sealed_customer_output(result.sealed_run, result.customer_rows)
-
-
-def test_unrelated_native_feature_note_outside_host_does_not_block_plain_ceiling():
-    from test_source_chain_bounded_room_shadow import sheet
-    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
-    with fitz.open(stream=sheet(),filetype="pdf") as doc:
-        doc[0].insert_text((350,250),"ACCESS HATCH",fontsize=6)
-        payload=doc.tobytes()
-    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1)
-    q,=[q for q in result.quantities if q.family=="ceiling_lining"]
-    assert q.value==5.587
-    assert not any(r["reason"]=="native_ceiling_feature_present_but_composition_unresolved"
-                   for r in result.not_published)
-
-
-def test_reentrant_room_feature_scope_does_not_consume_label_in_missing_corner():
-    from types import SimpleNamespace
-    from pb_live_ceiling_feature_source_review import chain_room_has_native_feature_mention
-    room=SimpleNamespace(rect_pdf_pts=(0,0,100,100),parts=((0,0,100,40),(0,40,40,100)))
-    def label(x,y):
-        return [(x,y,x+10,y+4,"SKYLIGHT",0,0,0)]
-    assert not chain_room_has_native_feature_mention(label(60,60),room)
-    assert chain_room_has_native_feature_mention(label(10,60),room)
-    assert chain_room_has_native_feature_mention(label(35,60),room)
-
-
 @pytest.mark.parametrize("position,expected", [
     ((10, 15), 0.64),    # fully inside the independently figured arm
     ((65, 65), None),    # missing corner, not part of the host
