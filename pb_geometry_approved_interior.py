@@ -100,7 +100,7 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None):
             return build_layered_wall_doorway_room_rings(rows,**opts,barrier_view=scope_hook(recorder)),recorder
         def stage(result,recorder):
             return stage_for_page(page,page_index=page_index,strips=recorder.strips,rings=result.rings,
-                outer_polygon=tuple(outer.exterior.coords)[:-1],words=words,source_sha256=digest,page_role=decision,companion_plans='auto')
+                outer_polygon=tuple(outer.exterior.coords)[:-1],words=words,source_sha256=digest,page_role=decision,companion_plans='auto',register_on_exterior_first=True)
         result,recorder=run(options)
         progress(f'initial trace: {len(recorder.strips)} strips, {len(result.rings)} regions, {result.unresolved_gap_count} gaps')
         dims=stage(result,recorder)
