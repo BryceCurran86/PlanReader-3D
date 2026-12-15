@@ -31,6 +31,8 @@ def grouped_rcp_parent_candidates(claim):
     from pb_cross_view_ceiling_quantity_authority import _ceiling_id
     rooms = tuple(getattr(claim, "canonical_rooms", ()))
     counts = Counter(r.canonical_room_id for r in rooms)
+    physical_counts = Counter((r.document_id,r.physical_room_id) for r in rooms)
+    face_counts = Counter((r.document_id,r.source_room_face_record_id) for r in rooms)
     existing = tuple(getattr(claim, "canonical_ceilings", ()))
     quantities = tuple(getattr(claim, "ceiling_lining_quantity_evidence", ()))
     for room in rooms:
@@ -38,6 +40,9 @@ def grouped_rcp_parent_candidates(claim):
         evidence = tuple(getattr(room, "section_label_evidence_ids", ()))
         if (len(set(labels)) < 2 or not evidence
                 or counts[room.canonical_room_id] != 1
+                or not room.physical_room_id
+                or physical_counts[(room.document_id,room.physical_room_id)] != 1
+                or face_counts[(room.document_id,room.source_room_face_record_id)] != 1
                 or room.geometry_complete is not True
                 or room.wall_relationships_complete is not True
                 or not room.viewport_id or not room.source_room_face_record_id
@@ -68,6 +73,18 @@ def _same_native_region(mapped, region):
     return (mapped.hausdorff_distance(shape) <= _COORD_EPS
             and mapped.symmetric_difference(shape).area
                 <= _COORD_EPS * (mapped.length + shape.length))
+
+
+def _grouped_rcp_feature_review(words, shape):
+    """A sectional area is not proof of an uninterrupted feature ceiling."""
+    from pb_live_ceiling_feature_source_review import _native_feature_labels
+    mentions=tuple({"label":text,"bounds_pdf_pts":tuple(glyph.bounds)}
+                   for _,_,glyph,text in _native_feature_labels(words,shape))
+    if mentions:
+        return {"reason":"grouped_rcp_native_feature_composition_unresolved",
+                "feature_mentions":mentions,"measurement_authorized":False,
+                "commercial_publishable":False}
+    return None
 
 
 def _exact_native_wall_support(region, drawings):
@@ -250,6 +267,11 @@ def seal_independent_rcp_sections(*, source, claim, rcp_room_id, workspace_id,
         native_shape = Polygon(native_ring)
         if not native_shape.is_valid or native_shape.area <= 0:
             raise SourceClosedRunConflictError("independent RCP native parent invalid")
+        feature_review = _grouped_rcp_feature_review(page.get_text("words"),native_shape)
+        if feature_review is not None:
+            if feature_review_sink is not None:
+                feature_review_sink.append(feature_review)
+            raise SourceClosedRunConflictError(feature_review["reason"])
         view = _unique_rcp_view(source,room.revision_id,page,native_shape)
     if view is None:
         raise SourceClosedRunConflictError("independent RCP native viewport unavailable")
