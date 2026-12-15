@@ -1,7 +1,7 @@
 """Company-owned structural stock catalogue, separate from installed trade rates."""
 from dataclasses import dataclass
 from pb_material_stock_cut_review import StockOption, plan_stock_cuts
-from pb_structural_authorized_procurement import extract_definition_lengths
+from pb_structural_authorized_procurement import resolve_fabrication_lengths
 from pb_structural_member_procurement_bridge import reconcile_member_lengths
 from pb_vr_editor_readonly_wsgi import EditorPrincipal, AuthorizedSceneWorkspace
 
@@ -32,7 +32,7 @@ class StructuralStockCatalogue:
                 raise ValueError("duplicate stock SKU")
             keys.add(key)
 
-def review_company_stock(principal, workspace, resolution, catalogue):
+def review_company_stock(principal, workspace, resolution, catalogue, *, geometry=()):
     if (not isinstance(principal, EditorPrincipal) or
             not isinstance(workspace, AuthorizedSceneWorkspace) or
             principal.tenant_id != workspace.tenant_id or
@@ -48,7 +48,7 @@ def review_company_stock(principal, workspace, resolution, catalogue):
     if (resolution.selector.source_sha256, resolution.selector.snapshot_id) != (
             scope.source_sha256, scope.snapshot_id):
         raise ValueError("member source scope conflict")
-    cuts, missing = reconcile_member_lengths(resolution, extract_definition_lengths(resolution))
+    cuts, missing = reconcile_member_lengths(resolution, resolve_fabrication_lengths(resolution, geometry))
     return {"missing_lengths": missing,
             "stock_review": plan_stock_cuts(cuts, catalogue.options, kerf_mm=catalogue.kerf_mm),
             "catalogue_revision": catalogue.revision,
