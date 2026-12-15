@@ -34,6 +34,8 @@ class CorrectedGeometryReceipt:
     mm_per_pt: float
     room_edge_owners: tuple
     wall_translations_mm: tuple
+    original_room_polygons_mm: tuple
+    opening_plan_frames: tuple
     _seal: object=field(repr=False,compare=False)
 
     def __post_init__(self):
@@ -202,6 +204,8 @@ def issue_corrected_geometry(source, wall_authority, scale_authority, selector,
                  mm_per_pt=factor,
                  room_edge_owners=tuple((r.room_id,r.shell.edge_wall_ids) for r in owned),
                  wall_translations_mm=tuple(sorted(result.translations_mm.items())),
+                 original_room_polygons_mm=tuple((r.room_id,r.shell.vertices_mm) for r in owned),
+                 opening_plan_frames=tuple((k,v.host_member_ids,v.origin_pt,v.axis_unit,v.u0_pt,v.u1_pt) for k,v in sorted(openings.items())),
                  opening_origins_pt=tuple((k,v.origin_pt,v.u0_pt,v.u1_pt) for k,v in sorted(openings.items())))
     return CorrectedGeometryReceipt(stable_contract_id("corrected_dimension_geometry",payload,
                                     digest_chars=32),**payload,_seal=_SEAL)
