@@ -35,15 +35,18 @@ def _native_feature_labels(words, host):
             yield address,line,glyph,text
 
 
-def chain_room_has_native_feature_mention(words, room):
-    """Detect unresolved source features only within the actual room parts.
-
-    A bounding rectangle around a reentrant room includes another space;
-    using that rectangle would wrongly block an unrelated ceiling.
-    """
+def chain_room_native_feature_mentions(words, room):
+    """Retain source-only feature marks in the actual room, not its envelope."""
     from shapely.ops import unary_union
     host = unary_union([box(*part) for part in (room.parts or (room.rect_pdf_pts,))])
-    return any(_native_feature_labels(words, host))
+    return tuple({"label":text, "bounds_pdf_pts":tuple(glyph.bounds),
+                  "native_words":tuple(tuple(w) for w in line)}
+                 for _address,line,glyph,text in _native_feature_labels(words, host))
+
+
+def chain_room_has_native_feature_mention(words, room):
+    """Detect unresolved source features only within the actual room parts."""
+    return bool(chain_room_native_feature_mentions(words,room))
 
 
 def discover_native_ceiling_features(drawings, words, *, host, sx, sy, source_sha256, page_id, metric_id):
@@ -176,11 +179,11 @@ def compose_documented_flat_chain_features(*,page,words,room,source_sha256,page_
     and depth, and nonoverlapping interior features. The resulting net
     generic lining area is one surface measurement (not extra billable rows).
     """
-    from pb_source_chain_bounded_room_shadow import STATUS_RESOLVED, room_tags
-    if (room.status != STATUS_RESOLVED or room.tag not in ("[FLAT CEILING]","[RAKED CEILING]")
+    from pb_source_chain_bounded_room_shadow import STATUS_RESOLVED, CEILING_TAG_PROFILES, room_tags
+    if (room.status != STATUS_RESOLVED or room.tag not in CEILING_TAG_PROFILES
             or (not room.parts and len(room.figure_boxes)!=2)):
         return None
-    raked=room.tag=="[RAKED CEILING]"
+    raked=CEILING_TAG_PROFILES[room.tag] in ("raked","pitched")
     if raked and (type(pitch_degrees) not in (int,float) or not math.isfinite(pitch_degrees)
                   or not 0<pitch_degrees<90):
         return None

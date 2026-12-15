@@ -46,7 +46,9 @@ _DIVIDER_SHARE = 0.5
 _GAP_MAX_MM = 300.0          # a longer run with no wall behind it must be a labelled opening, else the room goes on
 _LABEL_REACH_MM = 1000.0
 _DPI = 300
-_TAGS = ("[RAKED CEILING]", "[FLAT CEILING]")
+CEILING_TAG_PROFILES = {"[RAKED CEILING]": "raked", "[PITCHED CEILING]": "pitched",
+                        "[FLAT CEILING]": "flat"}
+_TAGS = tuple(CEILING_TAG_PROFILES)
 _OPENING_LABEL = re.compile(r"^(\d{3,4}|PANEL|LIFT|STACK|STACKER|CSD|SGD|SLIDER|ROLLER|NICHE)$")
 
 Rect = tuple[float, float, float, float]
@@ -504,7 +506,7 @@ def room_tags(words) -> list[tuple[str, Rect]]:
         box = (min(w[0] for w in line), min(w[1] for w in line), max(w[2] for w in line), max(w[3] for w in line))
         texts.append((" ".join(str(w[4]) for w in line).upper(), box))
     out = [(t, b) for t, b in texts if t in _TAGS]
-    heads = [(t, b) for t, b in texts if t in ("[RAKED", "[FLAT")]
+    heads = [(t, b) for t, b in texts if t in ("[RAKED", "[PITCHED", "[FLAT")]
     tails = [b for t, b in texts if t == "CEILING]"]
     for t, b in heads:
         below = [c for c in tails if 0 <= c[1] - b[3] <= (b[3] - b[1]) and min(b[2], c[2]) - max(b[0], c[0]) > 0]
@@ -522,13 +524,15 @@ class RakedPitchWitness:
     pitch_word: tuple
 
 
-def raked_pitch_witnesses(section_pages):
+def ceiling_pitch_witnesses(section_pages, *, profile):
     """Retain the actual source note and angle, not merely a numeric pitch.
 
     Each input is (zero-based source page index, original native words).
     Competing angles over any note, or different angles across notes,
     invalidate the shared pitch. Never use unrelated roof-angle text.
     """
+    if profile not in ("raked", "pitched"):
+        raise ValueError("explicit sloped ceiling profile required")
     found = []
     for page_index, words in section_pages:
         words = tuple(words)
@@ -538,7 +542,7 @@ def raked_pitch_witnesses(section_pages):
         for line in lines.values():
             line = sorted(line, key=lambda w: w[7])
             text = [str(w[4]).upper() for w in line]
-            if len(text) < 2 or text[0] != "RAKED" or not text[1].startswith("CEILING"):
+            if len(text) < 2 or text[0] != profile.upper() or not text[1].startswith("CEILING"):
                 continue
             x0, x1, top = min(w[0] for w in line), max(w[2] for w in line), min(w[1] for w in line)
             over = []
@@ -556,6 +560,11 @@ def raked_pitch_witnesses(section_pages):
     if len({w.degrees for w in found}) != 1:
         return ()
     return tuple(sorted(set(found), key=lambda w: (w.page_index, w.note_words, w.pitch_word)))
+
+
+def raked_pitch_witnesses(section_pages):
+    """Historical raked-only path: never substitute a pitched/roof note."""
+    return ceiling_pitch_witnesses(section_pages, profile="raked")
 
 
 def raked_pitch_degrees(section_pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
