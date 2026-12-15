@@ -156,13 +156,16 @@ def make_vr_live_costing_wsgi_app(
                 from pb_structural_authorized_procurement import review_with_authorized_book
                 supplied = load_structural_procurement(principal, workspace)
                 from pb_structural_company_stock_catalogue import StructuralStockCatalogue, review_company_stock
-                if len(supplied) == 2 and isinstance(supplied[1], StructuralStockCatalogue):
-                    review = review_company_stock(principal, workspace, *supplied)
+                if isinstance(supplied[1], StructuralStockCatalogue):
+                    resolution, catalogue = supplied[:2]
+                    geometry = supplied[2] if len(supplied) == 3 else ()
+                    review = review_company_stock(principal, workspace, resolution, catalogue, geometry=geometry)
                 else:
-                    resolution, catalog, kerf_mm = supplied
+                    resolution, catalog, kerf_mm = supplied[:3]
+                    geometry = supplied[3] if len(supplied) == 4 else ()
                     review = review_with_authorized_book(
                         workspace, resolution, catalog,
-                        load_authorized_cost_book(principal, workspace), kerf_mm=kerf_mm,
+                        load_authorized_cost_book(principal, workspace), kerf_mm=kerf_mm, geometry=geometry,
                     )
                 stock = review["stock_review"]
                 return respond("200 OK", {
