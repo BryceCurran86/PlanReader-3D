@@ -27,3 +27,36 @@ def test_stock_rate_exact_key_and_units():
     assert len(result) == 1
     assert result[0].price_cents == 4525
     assert result[0].length_mm == 4800
+
+
+import pytest
+from dataclasses import replace
+from pb_migration_contracts import EvidenceResolutionStatus
+from pb_structural_geometry_fabrication import RoofMemberGeometryLength, derive_geometry_lengths
+
+@pytest.mark.parametrize("kind,host,end,expected", [
+    ("rafter", "individual_roof_member_axis", (3000,0,4000),5000),
+    ("hip_rafter", "individual_roof_member_axis", (2000,3000,6000),7000),
+    ("valley_rafter", "individual_roof_member_axis", (2000,3000,-6000),7000),
+    ("jack_rafter", "individual_roof_member_axis", (1200,0,900),1500),
+    ("truss_top_chord", "individual_truss_component_axis", (2400,0,1800),3000),
+    ("truss_bottom_chord", "individual_truss_component_axis", (4800,0,0),4800),
+    ("truss_web", "individual_truss_component_axis", (0,0,1800),1800),
+])
+def test_roof_member_exact_axis_and_end_evidence(kind,host,end,expected):
+    resolution = NS(status=EvidenceResolutionStatus.CORROBORATED,
+        unresolved_observation_ids=(), selector=NS(source_sha256="a"*64,snapshot_id="s"),
+        members=(NS(physical_member_id="p",member_kind=kind,definition_ids=("d",),
+                    source_evidence_ids=("axis","start","end")),),
+        definitions=(NS(definition_id="d",member_kind=kind,section_spec="90x45 MGP10",
+                        source_evidence_ids=("spec",)),))
+    row = RoofMemberGeometryLength("p","a"*64,"s","d",host,(0,0,0),end,20,-10,
+                                   "axis","start","end","spec")
+    assert derive_geometry_lengths(resolution,(row,))[0].length_mm == expected+10
+    for invalid in (replace(row,snapshot_id="stale"),replace(row,end_xyz_mm=(0,0,0)),
+                    replace(row,start_connection_evidence_id="foreign"),
+                    replace(row,host_kind="truss_spacing"),replace(row,specification_evidence_id="foreign")):
+        with pytest.raises(ValueError):
+            derive_geometry_lengths(resolution,(invalid,))
+    with pytest.raises(ValueError):
+        derive_geometry_lengths(resolution,(row,row))
