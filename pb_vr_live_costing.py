@@ -109,7 +109,7 @@ class FinishRegionRateBinding:
                (self.canonical_object_id,self.physical_face_id,self.region_id,
                 self.finish_code,self.definition_record_id)):
             raise ValueError("finish_rate_identity_required")
-        if (type(self.rate) is not CanonicalCompanyRate or self.rate.unit!="m2"
+        if (type(self.rate) is not CanonicalCompanyRate or self.rate.unit!=normalise_trade_unit("m2")
                 or not self.rate.evidence_ids):
             raise ValueError("finish_rate_requires_proven_m2_company_rate")
         evidence=require_evidence_ids(self.binding_evidence_ids,"finish_rate_binding_evidence")

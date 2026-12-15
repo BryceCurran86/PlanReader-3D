@@ -40,6 +40,7 @@ jobs:
             tests/editable_3d/test_vr_live_ratebook_store.py \
             tests/editable_3d/test_vr_live_costing.py \
             tests/editable_3d/test_vr_registered_finish_costing.py \
+            tests/editable_3d/test_vr_registered_wall_finish_scene.py \
             tests/editable_3d/test_vr_editor_readonly_wsgi.py
   renderer:
     runs-on: ubuntu-latest

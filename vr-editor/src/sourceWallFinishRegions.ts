@@ -19,6 +19,7 @@ export function validatedWallFinishRegions(rows:readonly EditorObject[],scope:Wo
   if(!Array.isArray(raw)||raw.length>20000)throw Error("invalid wall finish regions");
   const owners=new Map(rows.map(o=>[o.objectId,o])), seen=new Set<string>();
   const out:WallFinishRegion[]=[]; let triangles=0;
+  const sides=new Map<string,string>();
   for(const item of raw){
     if(!item||typeof item!=="object"||Array.isArray(item))throw Error("invalid finish region");
     const r=item as WallFinishRegion, row=owners.get(r.objectId), g=row?.geometry;
@@ -39,6 +40,10 @@ export function validatedWallFinishRegions(rows:readonly EditorObject[],scope:Wo
     if(length<=1e-8||!r.localTriangles.every(p=>Array.isArray(p)&&p.length===2
       &&p.every(finite)&&p[0]>=-1e-8&&p[0]<=length+1e-8&&p[1]>=-1e-8&&p[1]<=g.heightM+1e-8))
       throw Error("finish region outside wall");
+    const sideKey=JSON.stringify([r.objectId,r.faceSide]);
+    const faceKey=JSON.stringify([r.physicalFaceId,r.wallLocalFrameId,r.originAtStart]);
+    if(sides.has(sideKey)&&sides.get(sideKey)!==faceKey)throw Error('competing finish face side');
+    sides.set(sideKey,faceKey);
     let area=0;
     for(let i=0;i<r.localTriangles.length;i+=3){
       const a=Math.abs(signedArea(...r.localTriangles.slice(i,i+3) as [[number,number],[number,number],[number,number]]));
@@ -76,7 +81,7 @@ export function displayWallFinishRegion(region:WallFinishRegion,row:EditorObject
   const tile=/tile|ceramic/i.test(region.semanticFinish);
   const paint=/paint/i.test(region.semanticFinish);
   const material=new THREE.MeshStandardMaterial({color:tile?0x9aaeb4:paint?0xe8dfcb:0xb6ada3,
-      roughness:tile?.45:.85,side:THREE.FrontSide,polygonOffset:true,
+      roughness:tile ? .45 : .85,side:THREE.FrontSide,polygonOffset:true,
       polygonOffsetFactor:-1,polygonOffsetUnits:-1});
   const mesh=new THREE.Mesh(geometry,material);
   mesh.userData.wallFinishReview=true;

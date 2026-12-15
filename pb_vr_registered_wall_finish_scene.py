@@ -54,7 +54,7 @@ def attach_registered_finish_reviews(scene, *, workspace, principal, records, bo
     records=tuple(records)
     if len(records)>2000:
         raise ValueError("finish_review_cap")
-    used=set(); ids=set(); overlays=[]; priced=[]; triangle_count=0
+    used=set(); occupied_sides=set(); ids=set(); overlays=[]; priced=[]; triangle_count=0
     for r in records:
         if type(r) is not RegisteredWallFinishSceneReview:
             raise TypeError("registered wall finish review required")
@@ -92,6 +92,15 @@ def attach_registered_finish_reviews(scene, *, workspace, principal, records, bo
         if not geom or geom["kind"]!="wallFace":
             continue
         length=math.dist(geom["start"],geom["end"]); height=geom["heightM"]
+        if (type(review.get("gross_wall_length_m")) not in (int,float)
+                or type(review.get("gross_wall_height_m")) not in (int,float)
+                or not math.isclose(length,review["gross_wall_length_m"],rel_tol=0,abs_tol=1e-8)
+                or not math.isclose(height,review["gross_wall_height_m"],rel_tol=0,abs_tol=1e-8)):
+            continue
+        side_key=(r.canonical_object_id,r.face_side)
+        if side_key in occupied_sides:
+            raise ValueError("competing_physical_finish_face_side")
+        occupied_sides.add(side_key)
         host=box(0,0,length,height)
         previous=[]
         source_geometries=dict(review.get("region_geometry",()))

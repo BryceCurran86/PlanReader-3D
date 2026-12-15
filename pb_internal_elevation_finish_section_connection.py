@@ -270,6 +270,8 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
             "physical_net_geometry":physical_net_receipt is not None,
             "original_host_outline_path":host_index,
             "wall_local_frame_id":g.wall_local_frame_id,
+            "gross_wall_length_m":g.length_m,"gross_wall_height_m":g.height_m,
+            "gross_wall_physical_id":g.physical_wall_id,
             "source_sha256":selector.source_sha256,"revision_id":selector.revision_id,
             "snapshot_id":selector.snapshot_id,"document_id":selector.document_id,
             "coordinate_status":allocation["coordinate_status"],
