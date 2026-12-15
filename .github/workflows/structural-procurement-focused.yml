@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'pb_structural*.py'
+      - 'tools/structural_project_pricing_replay.py'
       - 'pb_planreader_pdf_extractor.py'
       - 'pb_material_stock_cut_review.py'
       - 'pb_material_schedule_v1222.py'
