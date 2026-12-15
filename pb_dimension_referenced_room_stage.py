@@ -987,8 +987,20 @@ def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[Accepted
 def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segments: Sequence[Any] = (),
               strips: Mapping[Any, Sequence], rings: Sequence[Any], outer_polygon: Sequence = (),
               words: Sequence[Sequence[Any]] = (), source_sha256: str = "", page_index: int = 0,
-              companions: Sequence[CompanionPlan] = (), structural_linework: Sequence = ()
+              companions: Sequence[CompanionPlan] = (), structural_linework: Sequence = (),
+              register_on_exterior_first: bool = False
               ) -> DimensionReferenceStageResult:
+    def register(companion, factor):
+        # A reviewed exterior is a stable datum. Reuse the original full
+        # offset/rotation/linework gates; never reuse a guessed transform.
+        # Only registration uses this datum. The transformed endpoints below
+        # must still bind to genuine current wall faces, not the polygon.
+        if register_on_exterior_first and len(outer_polygon) >= 4:
+            outer_row = register_companion(companion, {"exterior": outer_polygon}, factor, structural_linework)
+            if outer_row["status"] == "REGISTERED":
+                return dict(outer_row, registration_datum="reviewed_exterior")
+        row = register_companion(companion, strips, factor, structural_linework)
+        return dict(row, registration_datum="traced_wall_faces") if register_on_exterior_first else row
     scale, accepted = consensus_scale(observations)
     proven_companions = {}
     if scale["status"] != SCALE_CONSENSUS:
@@ -1003,7 +1015,7 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
                 if companion.scale.get("status") != SCALE_CONSENSUS:
                     continue
                 hypothesis = float(companion.scale["mm_per_pt"])
-                row = register_companion(companion, strips, hypothesis, structural_linework)
+                row = register(companion, hypothesis)
                 if row["status"] != "REGISTERED":
                     continue
                 c_figures, _, _ = transform_companion(companion, row, strips)
@@ -1030,7 +1042,7 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
     for companion in companions:
         row = proven_companions.get((companion.page_index, mm_per_pt))
         if row is None:
-            row = register_companion(companion, strips, mm_per_pt, structural_linework)
+            row = register(companion, mm_per_pt)
         if row["status"] == "REGISTERED":
             c_figures, c_ticks, pages = transform_companion(companion, row, strips)
             figures = figures + c_figures
@@ -1536,7 +1548,8 @@ def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence]
                    outer_polygon: Sequence = (), words: Sequence[Sequence[Any]] = (),
                    source_sha256: str = "", floor_plan_page: Optional[bool] = None,
                    page_role: Any = None, companion_plans: Any = "auto",
-                   raster_segments: Sequence[Sequence[float]] = ()) -> DimensionReferenceStageResult:
+                   raster_segments: Sequence[Sequence[float]] = (),
+                   register_on_exterior_first: bool = False) -> DimensionReferenceStageResult:
     """Read the page's figured dimensions with the existing extractor, then run the stage on a structural floor plan.
 
     ``page_role`` takes the caller's existing page-role decision (``SourceFloorPlanPageDecision``); without it the
@@ -1594,7 +1607,8 @@ def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence]
     result = run_stage(observations=observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
                        strips=strips, rings=rings, outer_polygon=outer_polygon, words=words,
                        source_sha256=source_sha256, page_index=page_index, companions=companions,
-                       structural_linework=page_linework(page) if companions else ())
+                       structural_linework=page_linework(page) if companions else (),
+                       register_on_exterior_first=register_on_exterior_first)
     result.page_role = role
     return result
 
