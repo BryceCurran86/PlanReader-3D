@@ -936,3 +936,25 @@ def test_dimensionless_page_does_not_borrow_unregistered_companion_scale():
     assert result.status == "ABSTAINED"
     assert result.scale["status"] == SCALE_ABSTAINED
     assert not result.reference_lines
+
+
+def test_exterior_first_registration_does_not_bind_to_reviewed_polygon(monkeypatch):
+    plan = Plan(mm_per_pt=K100, style="tick", bind_small=True)
+    companion = _companion(plan)
+    registered = register_companion(companion, plan.strips, K100, _structural_linework(plan))
+    assert registered["status"] == "REGISTERED"
+    calls = []
+    def exterior_registration(candidate, strips, factor, linework):
+        calls.append(strips)
+        assert strips == {"exterior": plan.outer}
+        return dict(registered)
+    monkeypatch.setattr(stage, "register_companion", exterior_registration)
+    result = plan.run(observations=_vertical_only(plan), companions=[companion],
+                      structural_linework=_structural_linework(plan),
+                      register_on_exterior_first=True)
+    assert len(calls) == 1
+    assert result.companion_registrations[0]["registration_datum"] == "reviewed_exterior"
+    companion_lines = [line for line in result.reference_lines if line.companion_page_indices]
+    assert companion_lines
+    assert all(line.status == STATUS_FACE_BOUND and
+               set(line.bound_strip_keys) <= set(plan.strips) for line in companion_lines)
