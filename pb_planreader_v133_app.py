@@ -53,6 +53,8 @@ verify_opening_production_v175(app)
 apply_3d_canonical_integration(app)
 # Phase 6A is presentation/read-only and wraps the shared workspace hero only.
 apply_commercial_workspace_v160(app)
+from pb_structural_workspace_integration import apply as apply_structural_workspace
+apply_structural_workspace(app)
 # Preserve the production compatibility contract; Phase 6A has its own module VERSION.
 app.APP_VERSION = "1.5.1"
 

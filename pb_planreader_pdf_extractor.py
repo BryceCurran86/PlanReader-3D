@@ -2031,6 +2031,27 @@ class GenericPlanReaderExtractor:
                 "members": canonical_structural_member_objects,
             }
 
+            # Review-only fabrication extraction from the existing physical census.
+            # Never changes issued quantities or substitutes bbox length for a cut.
+            try:
+                from dataclasses import asdict
+                from pb_structural_authorized_procurement import extract_definition_lengths
+                from pb_structural_member_procurement_bridge import reconcile_member_lengths
+                cuts, missing = reconcile_member_lengths(
+                    structural_support, extract_definition_lengths(structural_support)
+                )
+                self.canonical_structural_members_live["fabrication_review"] = {
+                    "cuts": [asdict(cut) for cut in cuts],
+                    "missing_lengths": list(missing),
+                    "commercial_projection_allowed": False,
+                }
+            except Exception:
+                self.canonical_structural_members_live["fabrication_review"] = {
+                    "status": "abstained",
+                    "reason": "fabrication_review_unavailable",
+                    "commercial_projection_allowed": False,
+                }
+
             # Structural coverage SHADOW only. It reissues the already-resolved
             # producer-owned member universe and quantity trace. Failure here is
             # diagnostic only and must never change live prediction publication.
