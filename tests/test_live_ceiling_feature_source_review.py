@@ -192,3 +192,23 @@ def test_compose_features_in_figured_l_shaped_ceiling(position, expected):
             assert compose_documented_flat_chain_features(page=p,words=words,
                 room=replace(room,area_m2=Decimal("0.6500")),source_sha256="a"*64,
                 page_no=1,metric_id="metric") is None
+
+
+def test_explicit_unlined_skylight_deducts_opening_without_assuming_shaft():
+    from test_source_chain_bounded_room_shadow import sheet, PT
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+    with fitz.open(stream=sheet(),filetype="pdf") as doc:
+        page=doc[0];x,y=128.,128.
+        page.draw_rect(fitz.Rect(x,y,x+1200*PT,y+600*PT),color=(0,0,0),width=.1)
+        page.insert_text((x+1,y+5),"SKYLIGHT 1200 X 600 MM UNLINED OPENING",fontsize=1.1)
+        payload=doc.tobytes()
+    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1)
+    q,=[q for q in result.quantities if q.family=="ceiling_lining"]
+    assert q.value==4.867
+    proof=q.metadata["source_flat_feature_lining"]
+    assert proof["feature_vertical_m2"]==0
+    assert proof["feature_horizontal_m2"]==0
+    assert q.metadata["source_flat_feature_lining_id"] in q.evidence_ids
+    assert not read("SKYLIGHT 1200 X 600 MM UNLINED OPENING DEPTH 200 MM")[0]
+    assert not read("COFFER 1200 X 600 MM UNLINED OPENING")[0]
+    assert not read("SKYLIGHT 1200 X 600 MM")[0]
