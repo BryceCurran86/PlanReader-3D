@@ -1078,6 +1078,17 @@ def source_native_trace_preview(
                                             if source_modality.route == "tiled_raster_underlay"
                                             and raster_trace.status == "CANDIDATE" else ()))
                 dimension_reference_block = staged.to_dict()
+                # DH03.2 review suggestions are nested under the existing diagnostic
+                # stage; they must not alter signed or canonical geometry.
+                try:
+                    from pb_dimension_wall_position_review import propose_stage_wall_positions
+                    dimension_reference_block["wall_position_review"] = propose_stage_wall_positions(
+                        dimension_reference_block, dict(recorder.strips))
+                except Exception as exc:
+                    dimension_reference_block["wall_position_review"] = {
+                        "status": "ERROR", "error": type(exc).__name__,
+                        "diagnostic_only": True, "takeoff_eligible": False,
+                        "tracer_geometry_changed": False}
                 if progress_callback is not None:
                     for stage_name, fraction in ANIMATION_FRAMES:
                         stage_doc = fitz.open()
