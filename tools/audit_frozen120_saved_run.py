@@ -11,17 +11,30 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from benchmarks.frozen_holdout.full_plan_v2.development_scoreboard import (
-    _scorable_manifest,
-)
-from benchmarks.frozen_holdout.full_plan_v2.evaluator import evaluate_project_v2
-from benchmarks.frozen_holdout.full_plan_v2.manifest_io import load_suite_manifests
-from benchmarks.frozen_holdout.full_plan_v2.sealed_reconciliation import (
-    identity_map_from_dict,
-    reconcile_sealed_run_v2,
-)
+import importlib
+import importlib.util
+import math
+import sys
 
+# Use the same isolated package-loading pattern as the official evidence
+# reporter: pytest's tests/benchmarks package can shadow the frozen package.
 FROZEN_ROOT = Path(__file__).resolve().parents[1] / "benchmarks/frozen_holdout/full_plan_v2"
+_PACKAGE = "_accuracy1_saved_frozen_v2"
+if _PACKAGE not in sys.modules:
+    spec = importlib.util.spec_from_file_location(
+        _PACKAGE, FROZEN_ROOT / "__init__.py",
+        submodule_search_locations=[str(FROZEN_ROOT)],
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("frozen V2 package unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_PACKAGE] = module
+    spec.loader.exec_module(module)
+_evaluator = importlib.import_module(f"{_PACKAGE}.evaluator")
+_development = importlib.import_module(f"{_PACKAGE}.development_scoreboard")
+_manifest_io = importlib.import_module(f"{_PACKAGE}.manifest_io")
+_reconciliation = importlib.import_module(f"{_PACKAGE}.sealed_reconciliation")
+
 COUNT_FIELDS = (
     "denominator", "matched_within_tolerance", "matched_outside_tolerance",
     "missed", "partial", "unresolved", "unsupported_extra",
@@ -80,21 +93,21 @@ def audit_project(manifest, run, maps, expected_app, entry):
             or report["source_sha_verified"] is not True
             or report["reconciliation_complete"] is not True):
         raise ValueError(f"{project}: report does not match sealed evidence")
-    mapping = identity_map_from_dict(raw_map)
+    mapping = _reconciliation.identity_map_from_dict(raw_map)
     expected_hashes = {doc.sha256 for doc in manifest.source_documents}
     if (set(mapping.source_sha256s) != expected_hashes
             or set(sealed["source_sha256s"]) != expected_hashes
             or set(report["source_sha256s"]) != expected_hashes):
         raise ValueError(f"{project}: source document envelope mismatch")
-    produced = reconcile_sealed_run_v2(manifest, sealed, mapping)
+    produced = _reconciliation.reconcile_sealed_run_v2(manifest, sealed, mapping)
     actual_rows = _normalized_rows(asdict(row) for row in produced)
     saved_rows = report["produced_items"]
     if len(saved_rows) != len(actual_rows) or _normalized_rows(saved_rows) != actual_rows:
         raise ValueError(f"{project}: reconciled rows differ from saved score")
-    scorable = _scorable_manifest(manifest)
+    scorable = _development._scorable_manifest(manifest)
     if scorable is None:
         raise ValueError(f"{project}: no independently verified development truth")
-    result = evaluate_project_v2(scorable, produced)
+    result = _evaluator.evaluate_project_v2(scorable, produced)
     counts = {name: getattr(result, name) for name in COUNT_FIELDS}
     if any(report.get(name) != value for name, value in counts.items()):
         raise ValueError(f"{project}: frozen evaluator counts differ from saved score")
@@ -113,6 +126,12 @@ def audit_project(manifest, run, maps, expected_app, entry):
         ]
         ledger.append({
             **asdict(row),
+            # A nonzero result for zero truth has infinite fractional error.
+            # Keep the state, but serialize the non-finite diagnostic explicitly.
+            "error_fraction": (
+                "infinite" if row.error_fraction is not None
+                and math.isinf(row.error_fraction) else row.error_fraction
+            ),
             "description": item.description,
             "trade_category": item.trade_category,
             "unit": item.unit,
@@ -144,7 +163,7 @@ def audit_saved_run(run, maps, expected_app):
     if identity["app_identity"] != expected_app:
         raise ValueError("saved run belongs to a different app commit")
     score, score_digest = _read(run / "frozen120_score.json")
-    manifests = load_suite_manifests(FROZEN_ROOT)
+    manifests = _manifest_io.load_suite_manifests(FROZEN_ROOT)
     entries = {entry["project_id"]: entry for entry in score["projects"]}
     if (len(manifests) != 4 or len(score["projects"]) != 4
             or set(entries) != {manifest.project_id for manifest in manifests}
