@@ -44,7 +44,7 @@ from pb_whole_wall_role_authority import (
 from tests.test_live_physical_opening_void_composition import _complete_void_pdf
 
 
-def _chain():
+def _chain(*, valid_gross_polygon=False):
     source = SourceVisibilityProducer(
         producer_method="external-physical-net-wall-publication-test",
         producer_version="1",
@@ -98,6 +98,7 @@ def _chain():
         decision_scope_id=void_record.decision_scope_id,
         physical_wall_id=wall_id,
     )
+    from shapely.geometry import box
     gross_record = GrossWallGeometryRecord(
         record_id="gross-external-wall",
         document_id=gross_selector.document_id,
@@ -111,7 +112,7 @@ def _chain():
         length_m=length_m,
         height_m=height_m,
         gross_area_m2=length_m * height_m,
-        polygon_wkb_hex="01030000",
+        polygon_wkb_hex=(box(0,0,length_m,height_m).wkb_hex if valid_gross_polygon else "01030000"),
         member_wall_candidate_ids=member_wall_candidate_ids,
     )
     gross_authority = GrossWallGeometryAuthority(
