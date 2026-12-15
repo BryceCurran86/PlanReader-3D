@@ -809,6 +809,13 @@ def apply(app: Any) -> None:
         _apply_unique_page_finishes(app_obj, int(workspace_id), state)
         issues = build_review_issues(app_obj, int(workspace_id), report, state)
         state["review_issues"] = issues
+        from pb_structural_callout_discovery import workspace_structural_callouts
+        try:
+            state["structural_callouts"] = workspace_structural_callouts(app_obj, int(workspace_id))
+            state["structural_callout_status"] = "candidate_only"
+        except Exception:
+            state["structural_callouts"] = []
+            state["structural_callout_status"] = "unavailable"
         state["analysed_at"] = app_obj.now_stamp()
         _setting_set(app_obj, int(workspace_id), state)
         report["material_codes"] = len(state.get("dictionary") or {})

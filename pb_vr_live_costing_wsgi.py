@@ -26,7 +26,7 @@ from pb_vr_live_costing import (
     LiveCostBook, price_catalogue_selection, price_live_correction_preview, resolve_catalogue_quantity,
 )
 
-_PATH = re.compile(r"/api/editor/workspaces/([^/]+)/costing/(preview|catalogue)\Z")
+_PATH = re.compile(r"/api/editor/workspaces/([^/]+)/costing/(preview|catalogue|structural)\Z")
 _MAX_REQUEST_BYTES = 32 * 1024
 _HEADERS = [
     ("Content-Type", "application/json; charset=utf-8"),
@@ -48,6 +48,7 @@ def make_vr_live_costing_wsgi_app(
     verify_csrf: Callable,
     load_authorized_cost_book: Callable,
     *, load_catalogue_rate: Callable | None = None,
+    load_structural_procurement: Callable | None = None,
 ):
     """All five required providers are owned by the production application.
 
@@ -60,6 +61,8 @@ def make_vr_live_costing_wsgi_app(
         raise ValueError("live_costing_requires_five_authenticated_providers")
     if load_catalogue_rate is not None and not callable(load_catalogue_rate):
         raise TypeError("catalogue_rate_provider_invalid")
+    if load_structural_procurement is not None and not callable(load_structural_procurement):
+        raise TypeError("structural_procurement_provider_invalid")
     legacy = make_editor_preview_wsgi_app(
         authenticate_session, load_authorized_workspace,
         load_authorized_ledger, verify_csrf,
@@ -144,6 +147,33 @@ def make_vr_live_costing_wsgi_app(
             if (workspace.tenant_id != principal.tenant_id or
                 workspace.scope.workspace_id != workspace_id):
                 return respond("403 Forbidden", {"error": "workspace_scope_mismatch"})
+            if match.group(2) == "structural":
+                if command:
+                    return respond("422 Unprocessable Entity", {"error": "structural_review_requires_empty_request"})
+                if load_structural_procurement is None:
+                    return respond("409 Conflict", {"error": "structural_schedule_catalogue_not_connected"})
+                from dataclasses import asdict
+                from pb_structural_authorized_procurement import review_with_authorized_book
+                supplied = load_structural_procurement(principal, workspace)
+                from pb_structural_company_stock_catalogue import StructuralStockCatalogue, review_company_stock
+                if isinstance(supplied[1], StructuralStockCatalogue):
+                    resolution, catalogue = supplied[:2]
+                    geometry = supplied[2] if len(supplied) == 3 else ()
+                    review = review_company_stock(principal, workspace, resolution, catalogue, geometry=geometry)
+                else:
+                    resolution, catalog, kerf_mm = supplied[:3]
+                    geometry = supplied[3] if len(supplied) == 4 else ()
+                    review = review_with_authorized_book(
+                        workspace, resolution, catalog,
+                        load_authorized_cost_book(principal, workspace), kerf_mm=kerf_mm, geometry=geometry,
+                    )
+                stock = review["stock_review"]
+                return respond("200 OK", {
+                    "missing_lengths": review["missing_lengths"],
+                    "stock_review": asdict(stock),
+                    "allocated_cost_cents": stock.allocated_cost_cents,
+                    "commercial_projection_allowed": False,
+                })
             ledger, rows = load_authorized_ledger(principal, workspace)
             if not isinstance(ledger, Editable3DCorrectionLedger):
                 raise TypeError("ledger_provider_invalid")
