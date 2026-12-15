@@ -13,15 +13,15 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from dataclasses import asdict
 
 import fitz
 from shapely import wkb
+from shapely.errors import GEOSException
 from shapely.affinity import affine_transform
 from shapely.geometry import box, LineString
 
 from pb_migration_contracts import EvidenceResolutionStatus as Status, stable_contract_id
-from pb_wall_finish_section_allocation import WallFinishRegion, allocate_wall_finish_regions
+from pb_wall_finish_section_allocation import WallFinishRegion, allocate_elevation_finish_regions
 
 
 def _blocked(reason):
@@ -46,29 +46,6 @@ def _native_shapes(page, viewport):
         if stroke or paint:
             result.append((index,shape,stroke,paint))
     return result
-
-
-def _metric_regions(*, gross, net, host, source_regions, metres_per_point):
-    """Map elevation-local source extents; never silently choose an orientation."""
-    x0,y0,x1,y1=host.bounds
-    gx0,gy0,gx1,gy1=gross.bounds
-    if (not host.equals(box(*host.bounds)) or not gross.equals(box(*gross.bounds))
-            or not math.isclose((x1-x0)*metres_per_point,gx1-gx0,rel_tol=0,abs_tol=1e-9)
-            or not math.isclose((y1-y0)*metres_per_point,gy1-gy0,rel_tol=0,abs_tol=1e-9)):
-        raise ValueError("independent elevation metric does not equal gross wall")
-    s=metres_per_point
-    frames=((s,0,0,-s,gx0-s*x0,gy1+s*y0),
-            (-s,0,0,-s,gx1+s*x0,gy1+s*y0))
-    rows=[]
-    for frame in frames:
-        regions=tuple(WallFinishRegion(r.region_id,r.finish_code,r.semantic_finish,
-                                       affine_transform(r.geometry,frame)) for r in source_regions)
-        rows.append(allocate_wall_finish_regions(gross=gross,net=net,regions=regions))
-    if any(not math.isclose(a.net_area_m2,b.net_area_m2,rel_tol=0,abs_tol=1e-9)
-           for a,b in zip(*rows)):
-        raise ValueError("wall face horizontal orientation affects opening allocation")
-    # No local WKB may imply an orientation we have not proved.
-    return tuple({k:v for k,v in asdict(r).items() if k!="net_geometry_wkb_hex"} for r in rows[0])
 
 
 def review_registered_wall_finish_sections(*, selector, source, wall_face_authority,
@@ -124,7 +101,7 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
                 or not math.isclose(net.area,n.net_area_m2,rel_tol=0,abs_tol=1e-9)
                 or not math.isclose(gross.area-net.area,n.void_union_area_m2,rel_tol=0,abs_tol=1e-9)):
             return _blocked("gross_net_wall_geometry_parity_conflict")
-    except (TypeError,ValueError):
+    except (TypeError,ValueError,GEOSException):
         return _blocked("gross_net_wall_geometry_invalid")
     target=dict(**common,page_id=selector.target_page_id,viewport_id=face.target_viewport_id)
     wall_selector=physical_wall_authority.selector_for_viewport(**target)
@@ -155,15 +132,16 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     payload=source._producer._store.source_bytes_by_revision.get(selector.revision_id)
     if payload is None or hashlib.sha256(payload).hexdigest()!=selector.source_sha256:
         return _blocked("original_elevation_source_digest_conflict")
-    # This initial route uses the producer's native unrotated metric frame.
-    # A rotated view must supply a separately authenticated frame transform.
+    # Use the immutable PDF page rotation, not an inferred wall orientation.
+    # All geometry originates in the same native PDF coordinate system.
     with fitz.open(stream=payload,filetype="pdf") as doc:
         page=doc[int(selector.target_page_id)-1]
-        if page.rotation:
-            return _blocked("registered_elevation_rotation_unresolved")
-        shapes=_native_shapes(page,box(*wall_scope.viewport_bbox))
+        matrix=page.rotation_matrix
+        transform=(matrix.a,matrix.c,matrix.b,matrix.d,matrix.e,matrix.f)
+        shapes=[(i,affine_transform(p,transform),stroke,paint)
+                for i,p,stroke,paint in _native_shapes(page,box(*wall_scope.viewport_bbox))]
     metre=scale.mm_per_point/1000
-    centreline=LineString(wall_scope.records[0].wall_candidate.centerline_pts)
+    centreline=affine_transform(LineString(wall_scope.records[0].wall_candidate.centerline_pts),transform)
     hosts=[(i,p) for i,p,stroke,_ in shapes if stroke and p.covers(centreline)
            and p.equals(box(*p.bounds))
            and math.isclose((p.bounds[2]-p.bounds[0])*metre,g.length_m,rel_tol=0,abs_tol=1e-9)
@@ -175,7 +153,7 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     for occurrence in scope.records:
         if tuple(getattr(occurrence,k) for k in target)!=tuple(target.values()):
             return _blocked("original_elevation_finish_occurrence_lineage_conflict")
-        glyph=box(*occurrence.bbox_pdf_pts)
+        glyph=affine_transform(box(*occurrence.bbox_pdf_pts),transform)
         if not host.intersects(glyph):
             continue
         result=material_authority.resolve_definition(SourceMaterialDefinitionSelector(**common,code=occurrence.code))
@@ -212,7 +190,7 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
         proof={"face_id":face.physical_face_id,"source_sha256":selector.source_sha256,
                "target_page":selector.target_page_id,"viewport":face.target_viewport_id,
                "original_outline_path":index,"original_paint_path":paint[0],
-               "original_region_wkb_hex":shape.wkb_hex,"occurrence_ids":ids,
+               "display_region_wkb_hex":shape.wkb_hex,"native_to_display_transform":transform,"occurrence_ids":ids,
                "definition_id":o.definition_record_id}
         rid=stable_contract_id("original_wall_finish_region",proof,digest_chars=32)
         regions.append(WallFinishRegion(rid,o.code,o.semantic_finish,shape))
@@ -220,7 +198,7 @@ def review_registered_wall_finish_sections(*, selector, source, wall_face_author
     if len({r.finish_code for r in regions})<2 or used!={o.record_id for o,_ in marks}:
         return _blocked("complete_mixed_wall_finish_partition_unresolved")
     try:
-        rows=_metric_regions(gross=gross,net=net,host=host,source_regions=regions,metres_per_point=metre)
+        rows=allocate_elevation_finish_regions(gross=gross,net=net,host=host,source_regions=regions,metres_per_point=metre)
     except ValueError as exc:
         return _blocked(str(exc))
     return {"status":"CANDIDATE","reason":"registered_wall_finish_sections_net_reconciled",
