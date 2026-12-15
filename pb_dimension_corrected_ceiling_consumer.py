@@ -74,7 +74,7 @@ def review_live_rcp_correction(*, source, ceiling, room, metric_record, metric_i
     from pb_source_chain_bounded_room_shadow import room_tags
     from pb_live_ceiling_feature_source_review import discover_native_ceiling_features
     from pb_source_feature_raked_ceiling_authority_shadow import (
-        CeilingProfileKind, CeilingAccessHatchSpec, CofferRecessSpec,
+        CeilingProfileKind, CeilingAccessHatchSpec, CofferRecessSpec, DocumentedCeilingPitchSpec,
     )
     matching=[c for c in corrections if c.scope[:5]==(
         ceiling.document_id,ceiling.revision_id,ceiling.source_sha256,
@@ -103,14 +103,34 @@ def review_live_rcp_correction(*, source, ceiling, room, metric_record, metric_i
         page=doc[int(ceiling.source_page)-1]
         words=page.get_text("words")
         tags=[(tag,bounds) for tag,bounds in room_tags(words) if host.intersects(box(*bounds))]
-        if len(tags)!=1 or tags[0][0]!="[FLAT CEILING]" or not host.contains(box(*tags[0][1])):
-            return blocked("corrected_ceiling_explicit_flat_profile_unavailable")
+        if len(tags)!=1 or tags[0][0] not in ("[FLAT CEILING]","[RAKED CEILING]") or not host.contains(box(*tags[0][1])):
+            return blocked("corrected_ceiling_explicit_profile_unavailable")
+        raked=tags[0][0]=="[RAKED CEILING]"
+        pitch=None
+        if raked:
+            # Same-page, host-local witnesses only. A cross-sheet angle needs
+            # its own registered ceiling-to-section correspondence.
+            from pb_source_chain_bounded_room_shadow import raked_pitch_witnesses
+            from pb_migration_contracts import stable_contract_id
+            local=[w for w in words if host.covers(box(*w[:4]))]
+            witnesses=raked_pitch_witnesses(((int(ceiling.source_page)-1,local),))
+            if not witnesses:
+                return blocked("corrected_ceiling_documented_pitch_unavailable")
+            ids=tuple(stable_contract_id("corrected_ceiling_native_pitch",{
+                "sha":ceiling.source_sha256,"page":str(ceiling.source_page),
+                "note":w.note_words,"angle":w.pitch_word},digest_chars=32) for w in witnesses)
+            pitch=DocumentedCeilingPitchSpec(
+                ceiling.canonical_ceiling_id,ceiling.document_id,ceiling.revision_id,
+                ceiling.source_sha256,str(ceiling.source_page),ids,
+                slope_degrees=witnesses[0].degrees)
         specs,reason=discover_native_ceiling_features(page.get_drawings(),words,
             host=host,sx=sx,sy=sy,source_sha256=ceiling.source_sha256,
             page_id=str(ceiling.source_page),metric_id=metric_id)
     if not specs and reason!="no_explicit_native_feature":
         return blocked(reason)
     hatches=[];coffers=[]
+    if raked and specs:
+        return blocked("corrected_raked_features_require_independent_plane_replay")
     for spec in specs:
         points=tuple((x*sx,y*sy) for x,y in spec["original_feature_proof"]["polygon_pdf_pts"][:-1])
         if spec["kind"]=="ACCESS_HATCH" and spec["ceiling_opening_explicit"]:
@@ -127,7 +147,8 @@ def review_live_rcp_correction(*, source, ceiling, room, metric_record, metric_i
         (metric_id,))
     result=review_corrected_ceiling(correction=correction,
         room_face_record_id=room.source_room_face_record_id,footprint=footprint,
-        profile_kind=CeilingProfileKind.COFFERED if coffers else CeilingProfileKind.FLAT,
+        profile_kind=CeilingProfileKind.RAKED if raked else (CeilingProfileKind.COFFERED if coffers else CeilingProfileKind.FLAT),
+        pitch=pitch,
         coffers=tuple(coffers),access_hatches=tuple(hatches))
     if result is None:
         return blocked("corrected_ceiling_boundary_or_feature_conflict")
