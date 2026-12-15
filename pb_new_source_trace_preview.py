@@ -483,6 +483,7 @@ def source_native_trace_preview(
     piece_cache: LayeredPieceCache | None = None,
     dimension_reference_stage: bool = True,
     include_preview_png: bool = True,
+    hash_geometry_correction: bool = False,
 ) -> tuple[dict, bytes | None]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -1202,6 +1203,24 @@ def source_native_trace_preview(
         except Exception as exc:
             dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
                                          "diagnostic_only": True, "takeoff_eligible": False}
+        hash_correction_block = None
+        if hash_geometry_correction:
+            hash_correction_block = {"status": "ABSTAINED", "reason": "source_geometry_correction_unavailable",
+                                     "source_trace_unchanged": True, "takeoff_eligible": False}
+            if (dimension_reference_block and source_modality.route == "native_vector"
+                    and historical_room_recorder is None):
+                try:
+                    from pb_geometry_hash_correction import reconstruct_hash_geometry
+                    def rerun_hash_barriers(hook):
+                        return build_layered_wall_doorway_room_rings(
+                            wall_drawings, source_native_cs_jamb_closure=False,
+                            source_native_internal_swing_closure=False,
+                            **tracer_kwargs, barrier_view=hook)
+                    hash_correction_block = reconstruct_hash_geometry(
+                        dimension_reference_block, result, recorder,
+                        outer_wall.polygon_pdf_pts, rerun_hash_barriers)
+                except (ValueError, TypeError, RuntimeError, AttributeError, KeyError, IndexError) as exc:
+                    hash_correction_block["reason"] = "hash_geometry_correction_error:" + type(exc).__name__
         preview = fitz.open() if render_overlay else None
         canvas = _new_native_frame_canvas(preview, document, page_index, frame) if preview is not None else None
         clean_doc = fitz.open() if progress_callback is not None else None
@@ -1834,5 +1853,7 @@ def source_native_trace_preview(
             summary["user_assisted_review"] = review_block
         if dimension_reference_block is not None:
             summary["dimension_reference_stage"] = dimension_reference_block
+        if hash_correction_block is not None:
+            summary["hash_corrected_geometry"] = hash_correction_block
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))
         return summary, png
