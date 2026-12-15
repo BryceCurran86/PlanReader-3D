@@ -127,6 +127,8 @@ def trace_structural_document(pdf_path, output_dir):
         raise RuntimeError("original PDF changed during trace")
     report["status"] = "CANDIDATE" if any(
         p["status"] == "CANDIDATE" for p in report["pages"]) else "ABSTAINED"
+    # Return the same JSON-compatible report that is persisted on disk.
+    report = json.loads(json.dumps(report, allow_nan=False))
     (output / "geometry-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 
