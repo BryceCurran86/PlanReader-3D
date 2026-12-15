@@ -30,5 +30,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Package exact tracked source for private local replay
+        if: matrix.python == '3.13'
+        run: git archive --format=zip --output=/tmp/geometry-source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.13'
+        with:
+          name: geometry-source
+          path: /tmp/geometry-source.zip
+          retention-days: 1
       - run: python -m pip install -r requirements.txt -r requirements-ci-v1228.txt
       - run: python -m pytest -q tests/test_geometry_only_engine.py tests/test_geometry_hash_correction.py tests/test_dimension_wall_position_review.py tests/test_dimension_referenced_room_stage.py tests/test_source_historical_wall_recovery_review.py
