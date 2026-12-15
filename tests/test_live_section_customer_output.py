@@ -330,3 +330,20 @@ def test_registered_ceiling_cross_sheet_admission(monkeypatch, case, expected):
         receipts[("snapshot", "rival")] = replace(rec, record_id="rival")
     monkeypatch.setattr(registry, "_REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT", receipts)
     assert module._registered_rcp_disjoint(old, incoming, shape) is expected
+
+
+def test_cross_sheet_section_with_same_exact_floor_parent_is_not_a_second_finish(monkeypatch):
+    claim=setup(monkeypatch)
+    run,rows,_=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    row,=rows
+    meta=row["commercial_projection_provenance"]["quantity"]["metadata"]
+    old=dict(row,quantity_id="other-section",source_page="2",
+             canonical_entity_ids=["other-section"],source_bbox=[100,100,200,200],
+             commercial_projection_provenance={"quantity":{"metadata":{
+                 "parent_surface_id":meta["parent_surface_id"]}}})
+    assert module.admit_nonoverlapping_section_rows(run,rows,(old,))==()
+    # Distinct independently owned parents on different sheets retain
+    # existing floor admission behaviour.
+    old["commercial_projection_provenance"]["quantity"]["metadata"]["parent_surface_id"]="other-parent"
+    assert module.admit_nonoverlapping_section_rows(run,rows,(old,))==rows
