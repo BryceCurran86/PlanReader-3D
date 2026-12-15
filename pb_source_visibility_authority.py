@@ -2351,6 +2351,50 @@ class SourceVisibilityProducer:
         self._text_integrity_receipts.update(upgrades)
         return result
 
+    def schedule_binding_scope_complete(self, revision_id: str) -> bool:
+        """Recovered #660: omitted pages must be proven irrelevant BOQ pages.
+
+        Re-read immutable producer bytes; no caller-supplied page roles.
+        Do not grant document-wide schedule uniqueness from local decode alone.
+        """
+        import re
+        published = self.published_snapshot_for_revision(revision_id)
+        if published is None:
+            return False
+        coverage = published.coverage
+        decoded = tuple(coverage.decoded_pages)
+        total = coverage.total_pages
+        if (coverage.failed_pages or type(total) is not int or total < 1
+                or not decoded or any(type(n) is not int or not 1 <= n <= total for n in decoded)
+                or len(set(decoded)) != len(decoded)):
+            return False
+        if coverage.state == "complete":
+            return len(decoded) == total
+        if coverage.state != "partial":
+            return False
+        payload = self._producer._store.source_bytes_by_revision.get(revision_id)
+        if not payload or hashlib.sha256(payload).hexdigest() != published.revision.source_sha256:
+            return False
+        boq = re.compile(r"bills?\\s*of\\s*quantit|\\brate\\b.{0,80}\\bamount\\b", re.I | re.S)
+        drawing = re.compile(r"\\b(?:door|window|glazing|opening|schedule|plan|elevation|section|drawing|sheet)\\b", re.I)
+        try:
+            with fitz.open(stream=payload, filetype="pdf") as pdf:
+                if pdf.page_count != total:
+                    return False
+                for number in sorted(set(range(1, total + 1)) - set(decoded)):
+                    page = pdf.load_page(number - 1)
+                    text = page.get_text("text") or ""
+                    if not boq.search(text) or drawing.search(text):
+                        return False
+                    # Stricter than the archived 25% raster threshold: an
+                    # omitted page containing image or vector drawing ink is
+                    # not a proven text-only BOQ exclusion.
+                    if page.get_images(full=True) or page.get_image_info() or page.get_drawings():
+                        return False
+        except Exception:
+            return False
+        return True
+
     def published_snapshot_for_revision(
         self, revision_id: str
     ) -> Optional[PublishedVisibleSourceSnapshot]:
