@@ -88,3 +88,38 @@ def test_native_roof_axis_discovery_and_scope():
         assert row["commercial_projection_allowed"] is False
         assert "metric_xyz_registration" in row["missing_authorities"]
         assert discover_roof_member_endpoints(doc,[1],lambda i:doc[i].get_text(),digest)["status"] == "abstained"
+
+
+def test_registered_roof_xyz_to_fabrication_and_rejection():
+    from pb_migration_contracts import stable_contract_id
+    from pb_structural_member_authority import (
+        StructuralMemberResolution, StructuralMemberSelector,
+        PhysicalStructuralMember, StructuralMemberDefinition)
+    from pb_structural_roof_xyz_registration import RoofAxisRegistration, convert_registered_roof_axes
+    from pb_structural_authorized_procurement import resolve_fabrication_lengths
+    sha = "a"*64
+    payload = dict(source_sha256=sha, page=1, path_index=0, member_kind="rafter",
+                   endpoints_source_pts=((0.,0.),(100.,0.)),source_layer="RAFTER AXIS")
+    cid = stable_contract_id("roof_axis_candidate_v1",payload)
+    candidate = dict(payload,candidate_id=cid)
+    selector = StructuralMemberSelector("doc","rev",sha,"snap","roof","rafter")
+    evidence = (cid,"cal-a","cal-b","cal-c","start","end")
+    member = PhysicalStructuralMember("p","rafter",("obs",),evidence,("axis",),("1",),("plan",),("d",))
+    definition = StructuralMemberDefinition("d","rafter","90x45 MGP10",("spec",),"1","plan")
+    resolution = StructuralMemberResolution(EvidenceResolutionStatus.CORROBORATED,(),selector,(member,),(definition,),())
+    reg = RoofAxisRegistration("p",cid,sha,"snap",1,"d",
+        ((0,0),(100,0),(0,100)),((0,0,2500),(3000,0,4000),(0,3000,2500)),
+        "roof_plan",("cal-a","cal-b","cal-c"),10,-5,"start","end","spec")
+    rows = convert_registered_roof_axes(resolution,[candidate],[reg])
+    assert rows[0].start_xyz_mm == (0,0,2500)
+    assert rows[0].end_xyz_mm == (3000,0,4000)
+    assert resolve_fabrication_lengths(resolution,rows)[0].length_mm == 3359
+    for invalid in (replace(reg,snapshot_id="old"),
+                    replace(reg,calibration_evidence_ids=("cal-a","cal-b","wrong")),
+                    replace(reg,metric_controls_mm=((0,0,2500),(3000,0,4000),(0,2000,2500))),
+                    replace(reg,source_controls=((0,0),(50,0),(0,50))),
+                    replace(reg,end_connection_evidence_id="wrong")):
+        with pytest.raises(ValueError):
+            convert_registered_roof_axes(resolution,[candidate],[invalid])
+    with pytest.raises(ValueError):
+        convert_registered_roof_axes(resolution,[dict(candidate,page=2)],[reg])
