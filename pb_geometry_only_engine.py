@@ -37,7 +37,7 @@ def render_hash_markout(model, correction):
         return page.get_pixmap(matrix=fitz.Matrix(2,2), alpha=False).tobytes("png")
 
 
-def trace_structural_document(pdf_path, output_dir):
+def trace_structural_document(pdf_path, output_dir, *, exterior_only=False):
     """Select structural pages automatically; retain each page's original frame."""
     source = Path(pdf_path)
     output = Path(output_dir)
@@ -72,9 +72,21 @@ def trace_structural_document(pdf_path, output_dir):
             continue
         page = decision.page_index + 1
         try:
+            if exterior_only:
+                from pb_new_source_trace_preview import source_native_trace_preview
+                exterior, png = source_native_trace_preview(source, decision.page_index,
+                    exterior_only=True, include_preview_png=True)
+                stem = output / f"page-{page:03d}-exterior"
+                stem.with_suffix(".json").write_text(json.dumps(exterior, indent=2, allow_nan=False), encoding="utf-8")
+                if png is not None:
+                    stem.with_suffix(".png").write_bytes(png)
+                report["pages"].append({"page": page, "status": exterior["status"],
+                    "reason": exterior["reason"], "interior_tracing_allowed": exterior["interior_tracing_allowed"],
+                    "native_preflight_status": exterior["native_preflight_status"]})
+                continue
             trace = trace_canonical_source_page(source, decision.page_index,
                 expected_source_sha256=digest, include_preview_png=True,
-                hash_geometry_correction=True)
+                hash_geometry_correction=True, require_exterior_checkpoint=True)
         except (ValueError, RuntimeError, OSError) as exc:
             report["pages"].append({"page": page, "status": "ABSTAINED",
                                     "reason": str(exc)})
@@ -138,5 +150,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf")
     parser.add_argument("output_dir")
+    parser.add_argument("--include-interior", action="store_true",
+                        help="Only trace rooms after the exterior checkpoint passes")
     args = parser.parse_args()
-    print(json.dumps(trace_structural_document(args.pdf, args.output_dir), indent=2))
+    print(json.dumps(trace_structural_document(args.pdf, args.output_dir,
+                      exterior_only=not args.include_interior), indent=2))
