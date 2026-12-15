@@ -193,6 +193,8 @@ class LivePhysicalNetWallClaim:
     section_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_geometry_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_metric_runtime: tuple[Any, ...] = field(default=(), repr=False, compare=False)
+    # Runtime-only derived geometry, never an original-source quantity seal.
+    dimension_corrected_geometry_receipts: tuple[Any, ...] = field(default=(), repr=False, compare=False)
 
 
 def release_live_section_runtime(claim):
@@ -1862,6 +1864,7 @@ def _collect_live_physical_net_wall_claim(
             layered_finished_face_receipts=tuple(finished_face_receipts),
             layered_finished_face_statement_diagnostics=finished_face_statement_diagnostics,
             correspondence_resolution_status=correspondence_status,
+            dimension_corrected_geometry_receipts=tuple(dimension_geometry_receipts),
             surface_pipeline_diagnostics=MappingProxyType(surface_pipeline_diagnostics),
         )
 
@@ -1929,6 +1932,7 @@ def _collect_live_physical_net_wall_claim(
         layered_finished_face_receipts=tuple(finished_face_receipts),
         layered_finished_face_statement_diagnostics=finished_face_statement_diagnostics,
         correspondence_resolution_status=correspondence_status,
+        dimension_corrected_geometry_receipts=tuple(dimension_geometry_receipts),
         surface_pipeline_diagnostics=MappingProxyType(surface_pipeline_diagnostics),
     )
 
