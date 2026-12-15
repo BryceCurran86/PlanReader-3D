@@ -5,7 +5,8 @@ must be supplied by a separate trusted source schedule reader; this bridge
 checks scope and correspondence, not engineering adequacy.
 """
 from dataclasses import dataclass
-from pb_structural_member_quantity import build_structural_member_count_quantity
+from pb_structural_member_authority import StructuralMemberResolution
+from pb_migration_contracts import EvidenceResolutionStatus
 from pb_live_canonical_structural_member_projection import project_structural_member_resolution
 from pb_vr_live_ratebook_store import load_authorized_cost_book
 from pb_material_stock_cut_review import MemberCut
@@ -23,12 +24,27 @@ class FabricationLength:
 
 def reconcile_member_lengths(resolution, lengths):
     """Return review cuts and explicit missing identities; never infer length."""
-    count = build_structural_member_count_quantity(resolution)
-    projection = project_structural_member_resolution(resolution)
-    if count.abstained or not projection.objects:
+    if type(resolution) is not StructuralMemberResolution:
+        raise TypeError("structural resolution required")
+    if resolution.status is not EvidenceResolutionStatus.CORROBORATED or resolution.unresolved_observation_ids:
         raise ValueError("structural member census unresolved")
+    selector = resolution.selector
+    import re
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", selector.source_sha256) or not all(
+        isinstance(v, str) and v.strip() for v in (
+            selector.document_id, selector.revision_id, selector.snapshot_id,
+            selector.decision_scope_id, selector.member_kind
+        )
+    ):
+        raise ValueError("structural source lineage invalid")
+    member_ids = tuple(m.physical_member_id for m in resolution.members)
+    if (not member_ids or any(not isinstance(i, str) or not i or i != i.strip() for i in member_ids)
+            or len(set(member_ids)) != len(member_ids)
+            or any(m.member_kind != selector.member_kind or not m.source_evidence_ids for m in resolution.members)):
+        raise ValueError("structural member census conflict")
+    projection = project_structural_member_resolution(resolution)
     by_id = {o.physical_member_id: o for o in projection.objects}
-    if set(by_id) != set(count.input_entity_ids):
+    if set(by_id) != set(member_ids):
         raise ValueError("structural member census conflict")
     cuts = {}
     for item in lengths:
