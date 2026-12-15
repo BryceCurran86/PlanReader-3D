@@ -8,6 +8,137 @@ from shapely.geometry import Polygon
 from pb_dimension_referenced_room_stage import stage_for_page
 
 
+def _resolve_hosted_aperture_faces(page, points, missing, opening_bridges):
+    """Use the old native aperture producer, never a hash-only extrapolation.
+
+    At a real opening, the exterior follows the two structural jamb hosts.
+    A window-frame/trim projection beyond their common plane is not a wall.
+    The source trace stays immutable; only a separate exterior candidate may
+    lose a small outward projection across the exact witnessed aperture.
+    """
+    from shapely.geometry import Point, box
+    from pb_shared_native_vector_inventory import shared_native_drawings
+    from pb_source_layer_roles import is_source_wall_layer
+
+    polygon = Polygon(points)
+    rows = list(shared_native_drawings(page))
+    tolerance = 0.08  # native contact/rounding tolerance, not a wall join
+    receipts, unresolved = [], []
+    for edge in missing:
+        a, b = edge["start"], edge["end"]
+        along = 0 if abs(a[1]-b[1]) <= tolerance else 1 if abs(a[0]-b[0]) <= tolerance else None
+        if along is None:
+            unresolved.append(edge)
+            continue
+        normal = 1-along
+        lo, hi = sorted((a[along], b[along]))
+        old = (a[normal]+b[normal])/2
+        midpoint = [(a[i]+b[i])/2 for i in range(2)]
+        left, right = list(midpoint), list(midpoint)
+        left[normal] -= tolerance
+        right[normal] += tolerance
+        minus, plus = polygon.contains(Point(left)), polygon.contains(Point(right))
+        if minus == plus:
+            unresolved.append(edge)
+            continue
+        sign = 1 if minus else -1
+        matches = []
+        for kind in ("windows", "swing"):
+            for bridge in opening_bridges.get(kind, ()):
+                bounds = bridge["bounds_pdf_pts"]
+                if (bridge.get("axis") != ("h" if along == 0 else "v")
+                        or abs(bounds[along]-lo) > tolerance
+                        or abs(bounds[along+2]-hi) > tolerance):
+                    continue
+                ids = ((bridge.get("left_host_path_id"), bridge.get("right_host_path_id"))
+                       if kind == "windows" else
+                       (bridge.get("first_host_path_id"), bridge.get("second_host_path_id")))
+                if (len(set(ids)) != 2 or any(type(i) is not int or not 0 <= i < len(rows) for i in ids)):
+                    continue
+                hosts = [rows[i] for i in ids]
+                if any(not is_source_wall_layer(str(r.get("layer") or ""))
+                       or not r.get("fill") or max(r["fill"][:3]) >= .3 for r in hosts):
+                    continue
+                host_bounds = sorted([tuple(r["rect"]) for r in hosts], key=lambda q:q[along])
+                if (abs(host_bounds[0][along+2]-bounds[along]) > tolerance
+                        or abs(host_bounds[1][along]-bounds[along+2]) > tolerance):
+                    continue
+                side = normal+2 if sign == 1 else normal
+                plane = bounds[side]
+                if any(abs(r[side]-plane) > tolerance for r in host_bounds):
+                    continue
+                outward = sign*(old-plane)
+                thickness = bounds[normal+2]-bounds[normal]
+                if outward < -tolerance or outward > thickness+tolerance:
+                    continue
+                # The native window marker itself must trace this full face.
+                # For a swing, both real jamb caps and the swing arc are already
+                # proved by the historical source-hosted door producer.
+                if kind == "windows":
+                    markers = bridge.get("marker_path_ids", ())
+                    def marker_on_face(i):
+                        if type(i) is not int or not 0 <= i < len(rows):
+                            return False
+                        for item in rows[i].get("items", ()):
+                            if item[0] != "l":
+                                continue
+                            x, y = tuple(item[1]), tuple(item[2])
+                            if (abs(x[normal]-plane) <= tolerance and abs(y[normal]-plane) <= tolerance
+                                    and abs(min(x[along],y[along])-bounds[along]) <= tolerance
+                                    and abs(max(x[along],y[along])-bounds[along+2]) <= tolerance):
+                                return True
+                        return False
+                    # Exact marker is required for a geometric correction.
+                    if outward > tolerance and not any(marker_on_face(i) for i in markers):
+                        continue
+                elif outward > tolerance:
+                    # Do not move a swing aperture on a projected reference.
+                    continue
+                matches.append((kind, bridge, ids, plane, outward))
+        if len(matches) != 1:
+            unresolved.append(edge)
+            continue
+        kind, bridge, ids, plane, outward = matches[0]
+        changed = False
+        if outward > tolerance:
+            # Subtract only the protrusion over the exact aperture span. Reject
+            # if any original dark fill occupies that strip: never erase wall ink.
+            bounds = bridge["bounds_pdf_pts"]
+            limits = [0.0]*4
+            limits[along], limits[along+2] = bounds[along], bounds[along+2]
+            limits[normal], limits[normal+2] = sorted((plane, old+sign*tolerance))
+            cut = box(*limits)
+            occupied = False
+            for row in rows:
+                fill = row.get("fill")
+                if not fill or max(fill[:3]) >= .3:
+                    continue
+                rect = row.get("rect")
+                if rect is None:
+                    continue
+                b = tuple(rect)
+                if (min(b[along+2],limits[along+2])-max(b[along],limits[along]) > tolerance
+                        and min(b[normal+2],limits[normal+2])-max(b[normal],limits[normal]) > tolerance):
+                    occupied = True
+                    break
+            candidate = polygon.difference(cut)
+            if (occupied or candidate.geom_type != "Polygon" or not candidate.is_valid
+                    or candidate.is_empty or candidate.interiors
+                    or not polygon.covers(candidate)
+                    or polygon.area-candidate.area > cut.area+tolerance):
+                unresolved.append(edge)
+                continue
+            polygon = candidate
+            changed = True
+        start, end = list(a), list(b)
+        start[normal] = end[normal] = plane if changed else old
+        receipts.append({"kind": kind, "native_host_path_ids": list(ids),
+                         "original_edge": edge, "corrected_edge": [start,end],
+                         "normal_offset_pt": round(outward,6),
+                         "geometry_changed": changed, "physical_wall_authenticated": False})
+    return tuple(polygon.exterior.coords)[:-1], receipts, unresolved
+
+
 def exterior_checkpoint(page, attempt, *, page_index, source_sha256):
     points = attempt.polygon_pdf_pts
     walk = attempt.source_outside_face_walk
@@ -84,9 +215,22 @@ def exterior_checkpoint(page, attempt, *, page_index, source_sha256):
         report["reason"] = "exterior_dimension_registration_unresolved"
         return report
     if witness.get("status") != "WITNESSED":
-        report["status"] = "PARTIAL"
-        report["reason"] = "exterior_edges_require_source_dimension_review"
-        return report
+        missing = witness.get("unwitnessed_edges", ())
+        corrected, receipts, unresolved = _resolve_hosted_aperture_faces(
+            page, points, missing, report["opening_bridges"]) if missing else (points, [], [])
+        report["source_topology_polygon_pdf_pts"] = points
+        report["polygon_pdf_pts"] = corrected
+        report["native_aperture_face_receipts"] = receipts
+        report["remaining_unwitnessed_edges"] = unresolved
+        report["exterior_candidate_geometry_changed"] = any(r["geometry_changed"] for r in receipts)
+        # A changed candidate must be reviewed independently of the immutable
+        # source topology before the interior consumer can use it.
+        if unresolved or not receipts or report["exterior_candidate_geometry_changed"]:
+            report["status"] = "PARTIAL"
+            report["reason"] = ("corrected_aperture_faces_pending_exterior_validation"
+                                if not unresolved and receipts else
+                                "exterior_edges_require_source_dimension_review")
+            return report
     report.update(status="CANDIDATE", reason="native_perimeter_and_long_edge_hashes_corroborated",
                   interior_tracing_allowed=True)
     return report
@@ -106,6 +250,10 @@ def render_exterior_checkpoint(page, report):
         points = report.get("polygon_pdf_pts") or report.get("review_only_polygon_pdf_pts")
         if points:
             draw([*points, points[0]], (0.0, 0.48, 0.78), 1.8)
-        for edge in report.get("dimensions", {}).get("exterior_role_witness", {}).get("unwitnessed_edges", ()):
+        remaining = report.get("remaining_unwitnessed_edges",
+            report.get("dimensions", {}).get("exterior_role_witness", {}).get("unwitnessed_edges", ()))
+        for edge in remaining:
             draw([edge["start"], edge["end"]], (0.9, 0.08, 0.05), 3)
+        for receipt in report.get("native_aperture_face_receipts", ()):
+            draw(receipt["corrected_edge"], (0.08, 0.58, 0.22), 2.7)
         return target.get_pixmap(matrix=fitz.Matrix(2,2), alpha=False).tobytes("png")
