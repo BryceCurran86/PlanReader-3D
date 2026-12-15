@@ -31,6 +31,9 @@ class CorrectedGeometryReceipt:
     wall_positions_mm: tuple
     room_polygons_mm: tuple
     opening_origins_pt: tuple
+    mm_per_pt: float
+    room_edge_owners: tuple
+    wall_translations_mm: tuple
     _seal: object=field(repr=False,compare=False)
 
     def __post_init__(self):
@@ -48,6 +51,8 @@ def _endpoint_matches(faces, axis, point):
 
 def _owned_ring(record, faces, factor):
     pts=tuple(record.polygon_pdf_pts)
+    if len(pts)>1 and pts[0]==pts[-1]:
+        pts=pts[:-1]
     if len(pts)<4:
         return None
     by_edge={}
@@ -194,6 +199,9 @@ def issue_corrected_geometry(source, wall_authority, scale_authority, selector,
                  original_opening_frame_ids=tuple(sorted(f.record_id for f in frames)),
                  wall_positions_mm=tuple(sorted(rebuilt.wall_positions_mm.items())),
                  room_polygons_mm=tuple((k,v["shell_mm"],v["holes_mm"]) for k,v in sorted(rebuilt.rooms.items())),
+                 mm_per_pt=factor,
+                 room_edge_owners=tuple((r.room_id,r.shell.edge_wall_ids) for r in owned),
+                 wall_translations_mm=tuple(sorted(result.translations_mm.items())),
                  opening_origins_pt=tuple((k,v.origin_pt,v.u0_pt,v.u1_pt) for k,v in sorted(openings.items())))
     return CorrectedGeometryReceipt(stable_contract_id("corrected_dimension_geometry",payload,
                                     digest_chars=32),**payload,_seal=_SEAL)
