@@ -55,6 +55,25 @@ def trace_structural_document(pdf_path, output_dir):
             continue
         model = trace.model
         dims = trace.summary.get("dimension_reference_stage")
+        # The existing dimension stage authenticates companion registration.
+        # Record where the actual dimension evidence came from, separately
+        # from the page supplying the canonical structural linework.
+        dimension_pages = set()
+        if dims and dims.get("status") == "CANDIDATE":
+            for line in dims.get("reference_lines", ()):
+                if line.get("status") != "FACE_BOUND":
+                    continue
+                sources = line.get("companion_page_indices", ())
+                if sources:
+                    dimension_pages.update(i + 1 for i in sources)
+                else:
+                    dimension_pages.add(page)
+            for registration in dims.get("companion_registrations", ()):
+                if registration.get("status") == "REGISTERED" and (
+                    registration.get("figures_on_traced_faces", 0)
+                    or registration.get("ticks_on_traced_faces", 0)
+                ):
+                    dimension_pages.add(registration["companion_page_index"] + 1)
         stem = output / f"page-{page:03d}"
         stem.with_suffix(".json").write_text(json.dumps({
             "model": model, "dimension_reference_stage": dims,
@@ -69,6 +88,7 @@ def trace_structural_document(pdf_path, output_dir):
             "closed_room_candidates": sum(r["status"] == "candidate" for r in model["rooms"]),
             "unresolved_wall_gap_count": trace.summary.get("unresolved_wall_gap_count"),
             "dimension_status": dims.get("status") if dims else "UNAVAILABLE",
+            "selected_dimension_pages": sorted(dimension_pages),
             "hash_corrected_room_closure_verified": False})
     if sha256(source.read_bytes()).hexdigest() != digest:
         raise RuntimeError("original PDF changed during trace")
