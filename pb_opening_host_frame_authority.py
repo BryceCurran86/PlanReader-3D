@@ -1156,9 +1156,9 @@ class OpeningHostFrameProducer:
         )
         if (
             wall_scope.status is not EvidenceResolutionStatus.CORROBORATED
-            or not wall_scope.scope_complete
-            or wall_scope.proposition != PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
-            or wall_scope.equivalence is None
+            or not _local_frame_scope_ready(
+                wall_scope, tuple(binding.member_wall_candidate_ids)
+            )
             # Query success is not a substitute for returned source identity.
             # This single-wall raster path must enforce the same six keys as
             # the shared connected-wall frame source reader.
@@ -1317,9 +1317,9 @@ class OpeningHostFrameProducer:
         )
         if (
             wall_scope.status is not EvidenceResolutionStatus.CORROBORATED
-            or not wall_scope.scope_complete
-            or wall_scope.proposition != PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED
-            or wall_scope.equivalence is None
+            or not _local_frame_scope_ready(
+                wall_scope, tuple(binding.member_wall_candidate_ids)
+            )
         ):
             return fail("opening_host_frame_complete_wall_scope_unavailable")
 
@@ -1362,6 +1362,10 @@ class OpeningHostFrameProducer:
         )
         if not component_ids or any(wall_id not in records_by_id for wall_id in component_ids):
             return None
+        # Reuse the newer component boundary gate on the entire connected
+        # frame, not merely its initially selected opening's two flanks.
+        if not _local_frame_scope_ready(wall_scope, component_ids):
+            return fail("opening_host_frame_complete_wall_scope_unavailable")
         if any(
             wall_id in _source_equivalence_group_overlap_members(
                 wall_scope.equivalence
