@@ -60,3 +60,31 @@ def test_roof_member_exact_axis_and_end_evidence(kind,host,end,expected):
             derive_geometry_lengths(resolution,(invalid,))
     with pytest.raises(ValueError):
         derive_geometry_lengths(resolution,(row,row))
+
+
+def test_native_roof_axis_discovery_and_scope():
+    import fitz
+    from pb_structural_roof_endpoint_discovery import discover_roof_member_endpoints
+    import hashlib
+    with fitz.open() as source:
+        layer = source.add_ocg("STRUCTURAL ROOF HIP RAFTER AXIS")
+        page = source.new_page()
+        page.insert_text((72,72), "ROOF FRAMING PLAN")
+        page.draw_line((100,100),(200,200),oc=layer)
+        page.draw_line((100,200),(200,100))
+        other = source.new_page()
+        other.insert_text((72,72),"GENERAL NOTES")
+        other.draw_line((100,100),(200,200),oc=layer)
+        raw = source.tobytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    with fitz.open(stream=raw,filetype="pdf") as doc:
+        report = discover_roof_member_endpoints(doc,[0,1],lambda i:doc[i].get_text(),digest)
+        assert report["examined_pages"] == [1]
+        assert len(report["candidates"]) == 1
+        row = report["candidates"][0]
+        assert row["member_kind"] == "hip_rafter"
+        assert row["endpoints_source_pts"] == ((100.,100.),(200.,200.))
+        assert row["source_sha256"] == digest
+        assert row["commercial_projection_allowed"] is False
+        assert "metric_xyz_registration" in row["missing_authorities"]
+        assert discover_roof_member_endpoints(doc,[1],lambda i:doc[i].get_text(),digest)["status"] == "abstained"
