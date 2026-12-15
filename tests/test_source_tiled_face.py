@@ -243,3 +243,22 @@ def test_a_porch_takes_the_area_table_when_every_one_is_accounted_for():
 ])
 def test_a_porch_that_is_not_settled_gets_no_area(words, rooms):
     assert open_spaces(ROWS, words, rooms) == []
+
+
+def test_independent_finish_heights_share_one_elevation_without_merging():
+    floor=(0,99,100,100)
+    tall=drawn((0,0,40,100),900,2400,floor=floor)
+    band=drawn((40,90,100,100),1350,200,floor=floor)
+    entries,_,unsure=faces_left_out([], [tall,band])
+    assert not unsure
+    assert sorted((e[3],e[2]) for e in entries)==[(200,0.27),(2400,2.16)]
+
+
+def test_crossing_unallocated_finish_heights_are_not_double_counted():
+    a=drawn((0,0,60,100),900,2400)
+    b=drawn((40,80,100,100),900,480)
+    independent=drawn((150,90,180,100),450,200)
+    for faces in ([a,b,independent],[independent,b,a]):
+        entries,_,unsure=faces_left_out([],faces)
+        assert len(entries)==1 and entries[0][1]==(independent.box,)
+        assert {f.box for f in unsure}=={a.box,b.box}
