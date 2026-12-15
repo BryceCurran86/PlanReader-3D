@@ -210,11 +210,13 @@ def test_live_spatial_review_reuses_canonical_candidate_identities(tmp_path):
     expected = [
         room["trace_room_id"]
         for room in trace.model["rooms"]
-        if len(room.get("polygon_pdf_pts") or ()) >= 3
-        and room.get("bounding_wall_path_indices")
     ]
     assert [row["region_id"] for row in report["regions"]] == expected
     assert report["canonical_trace_model_id"] == trace.trace_model_id
+    assert report["canonical_room_content_receipt"] == trace.model["content_receipts"]["rooms"]
+    assert report["total_region_count"] == len(expected)
+    assert report["canonical_room_record_count"] == len(expected)
+    assert report["unverified_enclosed_count"] + report["unresolved_space_count"] == len(expected)
     assert report["physical_space_authenticated"] is False
     assert report["measurement_authorized"] is False
     assert report["commercial_publishable"] is False
@@ -324,6 +326,17 @@ def test_canonical_room_preserves_native_interior_wall_island(tmp_path):
     polygon = Polygon(canonical["polygon_pdf_pts"], canonical["interior_hole_rings_pdf_pts"])
     assert polygon.area == pytest.approx(canonical["area_pt2"])
     assert not canonical["measurement_authorized"] and not canonical["commercial_publishable"]
+    report = canonical_spatial_review_report(trace.summary, source_sha256=sha, page_index=0)
+    region, = [row for row in report["regions"] if row["region_id"] == canonical["trace_room_id"]]
+    assert region["interior_hole_rings_pdf_pts"] == canonical["interior_hole_rings_pdf_pts"]
+    assert region["area_pdf_pts"] == pytest.approx(polygon.area)
+    assert region["interior_hole_ring_count"] == 1
+    assert report["interior_hole_ring_count"] >= 1
+    assert not region["is_hole_in_building"]
+    assert report["courtyard_hole_count"] == 0
+    from pb_source_spatial_candidate_overlay import render_unverified_enclosures
+    with fitz.open(path) as doc:
+        assert render_unverified_enclosures(doc[0], report)
 
 
 def test_headless_trace_does_not_build_overlay_and_keeps_exact_summary(tmp_path, monkeypatch):
@@ -364,3 +377,138 @@ def test_run_scoped_headless_candidate_cache_is_exact_and_private(tmp_path, monk
     with canonical_trace_reuse_scope():
         assert trace_canonical_source_page(path, 0, include_preview_png=False).summary == first.summary
     assert len(calls) == 3
+
+
+def _review_fixture_summary(trace, rooms):
+    """Construct a valid transport fixture, not claims about the source PDF."""
+    from pb_migration_contracts import layered_room_ring_identity, stable_contract_id
+    from pb_new_source_trace_preview import canonical_trace_content_receipts
+    summary = deepcopy(trace.summary)
+    model = summary["canonical_source_trace_model"]
+    model["rooms"] = rooms
+    for room in rooms:
+        room["trace_room_id"] = layered_room_ring_identity(
+            source_sha256=room["source_sha256"], page_index=room["page_index"],
+            polygon=room["polygon_pdf_pts"], closures=room["bounding_closure_ids"],
+            reasons=room["reason_codes"], owners=room["edge_owner_ids"],
+            interior_hole_rings=room["interior_hole_rings_pdf_pts"],
+            interior_wall_paths=room.get("bounding_wall_path_indices_per_hole"),
+        )
+    model["trace_model_id"] = stable_contract_id("canonical_source_trace", {
+        "source_sha256": trace.source_sha256, "page_index": 0,
+        "producer": model["producer"], "native_page_frame": model["native_page_frame"],
+        "exterior": {k:model["exterior"][k] for k in (
+            "source_sha256", "page_index", "native_path_indices", "polygon_pdf_pts")},
+        "wall_ids": [w["trace_wall_id"] for w in model["walls"]],
+        "opening_ids": [o["trace_opening_id"] for o in model["openings"]],
+        "room_ids": [r["trace_room_id"] for r in rooms],
+    }, digest_chars=32)
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    return summary
+
+
+@pytest.mark.parametrize("all_unresolved", [False, True])
+def test_spatial_review_accounts_for_unowned_and_abstained_spaces_without_authority(tmp_path, all_unresolved):
+    from shapely.geometry import Polygon
+
+    trace = trace_canonical_source_page(_plan(tmp_path / "space-accounting.pdf"), 0, include_preview_png=False)
+    def candidate(x, *, owned, status, hole_receipt=False):
+        shell = [[x, 10.],[x+30., 10.],[x+30.,40.],[x,40.]]
+        holes = [[[x+5.,15.],[x+10.,15.],[x+10.,20.],[x+5.,20.]]] if owned else []
+        return {
+            "source_sha256":trace.source_sha256, "page_index":0,
+            "polygon_pdf_pts":shell, "interior_hole_rings_pdf_pts":holes,
+            "area_pt2":Polygon(shell, holes).area,
+            "bounding_wall_path_indices":[1,2] if owned else [],
+            "bounding_closure_ids":[],
+            "edge_owner_ids":[["layered_wall_strip:1"] for _ in shell] if owned else [[] for _ in shell],
+            "status":status, "reason_codes":["fixture_unresolved" if status=="abstained" else "fixture_candidate"],
+            "physical_room_authenticated":False, "metric_area_issued":False,
+            "measurement_authorized":False, "commercial_publishable":False,
+            **({"bounding_wall_path_indices_per_hole":[[2]]} if hole_receipt else {}),
+        }
+    owned = candidate(10., owned=True, status="abstained" if all_unresolved else "candidate", hole_receipt=True)
+    unowned = candidate(60., owned=False, status="abstained")
+    incomplete_hole = candidate(110., owned=True, status="abstained")
+    summary = _review_fixture_summary(trace, [owned, unowned, incomplete_hole])
+    immutable = deepcopy(summary)
+    report = canonical_spatial_review_report(summary, source_sha256=trace.source_sha256, page_index=0)
+    assert summary == immutable
+    assert report["total_region_count"] == report["canonical_room_record_count"] == 3
+    assert report["unowned_space_count"] == 1
+    assert report["unresolved_space_count"] == (3 if all_unresolved else 2)
+    assert report["unverified_enclosed_count"] == (0 if all_unresolved else 1)
+    assert report["status"] == ("abstained" if all_unresolved else "candidate")
+    assert report["interior_hole_ring_count"] == 2
+    assert report["unresolved_interior_hole_ring_count"] == 1
+    rows = report["regions"]
+    assert [row["region_id"] for row in rows] == [room["trace_room_id"] for room in (owned,unowned,incomplete_hole)]
+    assert rows[0]["bounding_wall_path_indices_per_hole"] == [[2]]
+    assert rows[0]["interior_hole_rings_pdf_pts"] == owned["interior_hole_rings_pdf_pts"]
+    assert rows[1]["kind"] == "unresolved_space_candidate"
+    assert rows[1]["reason"] == "canonical_source_space_wall_owners_missing"
+    assert rows[1]["bounding_native_path_ids"] == []
+    assert rows[1]["canonical_room_reason_codes"] == ["fixture_unresolved"]
+    assert rows[2]["reason"] == "canonical_source_space_status_unresolved"
+    assert "bounding_wall_path_indices_per_hole" not in rows[2]
+    assert all(not row["physical_space_authenticated"] and not row["measurement_authorized"]
+               and not row["commercial_publishable"] for row in rows)
+
+
+def test_spatial_review_cannot_admit_invalid_unowned_candidate(tmp_path):
+    trace = trace_canonical_source_page(_plan(tmp_path / "invalid-space.pdf"), 0, include_preview_png=False)
+    room = {
+        "source_sha256":trace.source_sha256, "page_index":0,
+        "polygon_pdf_pts":[[0.,0.],[10.,0.],[10.,10.],[0.,10.]],
+        "interior_hole_rings_pdf_pts":[], "area_pt2":100.,
+        "bounding_wall_path_indices":[], "bounding_closure_ids":[],
+        "edge_owner_ids":[[],[],[],[]], "status":"candidate", "reason_codes":["fixture_invalid"],
+        "physical_room_authenticated":False, "metric_area_issued":False,
+        "measurement_authorized":False, "commercial_publishable":False,
+    }
+    summary = _review_fixture_summary(trace,[room])
+    with pytest.raises(CanonicalSourceTraceRouteError, match="room_edge_owner_invalid"):
+        canonical_spatial_review_report(summary,source_sha256=trace.source_sha256,page_index=0)
+
+
+def test_closure_only_canonical_candidate_is_accounted_for_but_not_a_room(tmp_path):
+    from dataclasses import replace
+    from pb_migration_contracts import stable_contract_id
+
+    trace = trace_canonical_source_page(_plan(tmp_path / "closure-only.pdf"),0,include_preview_png=False)
+    summary = deepcopy(trace.summary)
+    model = summary["canonical_source_trace_model"]
+    opening_payload = {
+        "source_sha256":trace.source_sha256, "page_index":0,
+        "kind":"source_owned_doorway_chord", "horizontal":True, "band":[2.,4.],
+        "gap":[1.,3.], "native":[1],
+    }
+    closure_id = stable_contract_id("layered_doorway_closure", opening_payload,digest_chars=24)
+    model["openings"] = [{
+        "trace_opening_id":closure_id, "source_sha256":trace.source_sha256,
+        "page_index":0, "kind":"source_owned_doorway_chord","horizontal":True,
+        "bounds_pdf_pts":[1.,2.,3.,4.],"native_word_refs":[],"native_path_indices":[1],
+        "wall_path_indices":[],"physical_opening_authenticated":False,
+        "measurement_authorized":False,"commercial_publishable":False,
+    }]
+    room = {
+        "source_sha256":trace.source_sha256, "page_index":0,
+        "polygon_pdf_pts":[[0.,0.],[10.,0.],[10.,10.],[0.,10.]],
+        "interior_hole_rings_pdf_pts":[], "area_pt2":100.,
+        "bounding_wall_path_indices":[], "bounding_closure_ids":[closure_id],
+        "edge_owner_ids":[[f"layered_doorway_closure:{closure_id}"] for _ in range(4)],
+        "status":"candidate", "reason_codes":["fixture_closure_only"],
+        "physical_room_authenticated":False,"metric_area_issued":False,
+        "measurement_authorized":False,"commercial_publishable":False,
+    }
+    report = canonical_spatial_review_report(
+        _review_fixture_summary(replace(trace,summary=summary),[room]),
+        source_sha256=trace.source_sha256,page_index=0)
+    assert report["total_region_count"] == report["unresolved_space_count"] == 1
+    assert report["unowned_space_count"] == 1
+    row, = report["regions"]
+    assert row["canonical_room_status"] == "candidate"
+    assert row["status"] == "abstained"
+    assert row["bounding_closure_ids"] == [closure_id]
+    assert row["edge_owner_ids"] == room["edge_owner_ids"]
+    assert not row["measurement_authorized"]
