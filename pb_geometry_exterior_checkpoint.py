@@ -105,7 +105,10 @@ def _resolve_hosted_aperture_faces(page, points, missing, opening_bridges):
             # if any original dark fill occupies that strip: never erase wall ink.
             bounds = bridge["bounds_pdf_pts"]
             limits = [0.0]*4
-            limits[along], limits[along+2] = bounds[along], bounds[along+2]
+            # Include both exact source ends and the old rounded perimeter
+            # vertices, so a sub-millipoint endpoint remnant cannot retain
+            # the incorrect exterior extent.
+            limits[along], limits[along+2] = min(lo,bounds[along]), max(hi,bounds[along+2])
             limits[normal], limits[normal+2] = sorted((plane, old+sign*tolerance))
             cut = box(*limits)
             occupied = False
@@ -116,9 +119,9 @@ def _resolve_hosted_aperture_faces(page, points, missing, opening_bridges):
                 rect = row.get("rect")
                 if rect is None:
                     continue
-                b = tuple(rect)
-                if (min(b[along+2],limits[along+2])-max(b[along],limits[along]) > tolerance
-                        and min(b[normal+2],limits[normal+2])-max(b[normal],limits[normal]) > tolerance):
+                ink_bounds = tuple(rect)
+                if (min(ink_bounds[along+2],limits[along+2])-max(ink_bounds[along],limits[along]) > tolerance
+                        and min(ink_bounds[normal+2],limits[normal+2])-max(ink_bounds[normal],limits[normal]) > tolerance):
                     occupied = True
                     break
             candidate = polygon.difference(cut)
