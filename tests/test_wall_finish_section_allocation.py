@@ -64,3 +64,37 @@ def test_net_outside_host_cannot_be_allocated():
     with pytest.raises(ValueError):
         allocate_wall_finish_regions(gross=box(0,0,4,2),net=box(0,0,5,2),
                                      regions=(region("a",box(0,0,4,2)),))
+
+
+def test_elevation_frames_with_horizontal_material_bands_are_orientation_invariant():
+    from pb_wall_finish_section_allocation import allocate_elevation_finish_regions
+    host=box(100,200,500,440)
+    gross=box(0,0,4,2.4)
+    net=gross.difference(box(.5,0,1.3,2.1))
+    regions=(region("tile",box(100,320,500,440)),
+             region("paint",box(100,200,500,320),"IPF2"))
+    rows=allocate_elevation_finish_regions(gross=gross,net=net,host=host,
+        source_regions=regions,metres_per_point=.01)
+    got={r["region_id"]:r for r in rows}
+    assert got["tile"]["net_area_m2"]==pytest.approx(3.84)
+    assert got["paint"]["net_area_m2"]==pytest.approx(4.08)
+    assert all("net_geometry_wkb_hex" not in r for r in rows)
+
+
+def test_asymmetric_openings_cannot_choose_a_wall_orientation_by_guessing():
+    from pb_wall_finish_section_allocation import allocate_elevation_finish_regions
+    host=box(0,0,400,240)
+    gross=box(0,0,4,2.4)
+    net=gross.difference(box(.5,0,1.3,2.1))
+    regions=(region("tile",box(0,0,150,240)),
+             region("paint",box(150,0,400,240),"IPF2"))
+    with pytest.raises(ValueError,match="orientation affects"):
+        allocate_elevation_finish_regions(gross=gross,net=net,host=host,
+            source_regions=regions,metres_per_point=.01)
+    # Without an opening, per-material quantities are invariant.
+    rows=allocate_elevation_finish_regions(gross=gross,net=gross,host=host,
+        source_regions=regions,metres_per_point=.01)
+    assert sum(r["net_area_m2"] for r in rows)==pytest.approx(9.6)
+    with pytest.raises(ValueError,match="independent elevation metric"):
+        allocate_elevation_finish_regions(gross=gross,net=net,host=host,
+            source_regions=regions,metres_per_point=.012)
