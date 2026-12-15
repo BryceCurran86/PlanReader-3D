@@ -193,6 +193,7 @@ class LivePhysicalNetWallClaim:
     section_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_geometry_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_metric_runtime: tuple[Any, ...] = field(default=(), repr=False, compare=False)
+    mixed_wall_finish_batches: tuple[Any, ...] = field(default=(), repr=False, compare=False)
 
 
 def release_live_section_runtime(claim):
@@ -204,11 +205,11 @@ def release_live_section_runtime(claim):
         return claim
     if (claim.section_source_runtime is None
             and claim.section_geometry_source_runtime is None
-            and not claim.section_metric_runtime):
+            and not claim.section_metric_runtime and not claim.mixed_wall_finish_batches):
         return claim
     from dataclasses import replace
     return replace(claim, section_source_runtime=None,
-                   section_geometry_source_runtime=None, section_metric_runtime=())
+                   section_geometry_source_runtime=None, section_metric_runtime=(), mixed_wall_finish_batches=())
 
 
 def _selected_page_indices(
@@ -1759,7 +1760,20 @@ def _collect_live_physical_net_wall_claim(
         physical_void_composition=physical_void,
         gross_wall_composition=gross,
         whole_wall_role_composition=roles,
+        **({"retain_finish_geometry":True} if retain_section_runtime and include_surface_finishes else {}),
     )
+    mixed_wall_finish_batches=()
+    if retain_section_runtime and include_surface_finishes:
+        try:
+            from pb_live_registered_wall_finish_composition import collect_live_registered_wall_finish_batches
+            mixed_wall_finish_batches, finish_diagnostics = collect_live_registered_wall_finish_batches(
+                source=source,gross=gross,publication=publication)
+            surface_pipeline_diagnostics["registered_wall_finish_diagnostics"]=finish_diagnostics
+            surface_pipeline_diagnostics["registered_wall_finish_batch_count"]=len(mixed_wall_finish_batches)
+        except Exception as exc:
+            surface_pipeline_diagnostics["registered_wall_finish_diagnostics"]=(
+                "registered_wall_finish_composition_failed:"+type(exc).__name__,)
+        mark_stage("registered_wall_finish_sections")
     # Owner 2100 mm estimate needs EXTERNAL whole-wall identity, which exists
     # only after roles. Figured two-axis areas are unchanged.
     physical_void = apply_live_external_door_height_estimates(
@@ -1880,6 +1894,7 @@ def _collect_live_physical_net_wall_claim(
             floor_finish_scope_recoveries=floor_finish_scope_recoveries,
             section_source_runtime=surface_semantic_source if retain_section_runtime else None,
             section_geometry_source_runtime=source if retain_section_runtime else None,
+            mixed_wall_finish_batches=mixed_wall_finish_batches,
             section_metric_runtime=(tuple(x for x in (same_view_area, cross_view_area) if x is not None) if retain_section_runtime else ()),
             ceiling_lining_quantity_evidence=tuple(
                 ceiling_lining_quantity_evidence
@@ -1947,6 +1962,7 @@ def _collect_live_physical_net_wall_claim(
         floor_finish_scope_recoveries=floor_finish_scope_recoveries,
         section_source_runtime=surface_semantic_source if retain_section_runtime else None,
         section_geometry_source_runtime=source if retain_section_runtime else None,
+            mixed_wall_finish_batches=mixed_wall_finish_batches,
         section_metric_runtime=(tuple(x for x in (same_view_area, cross_view_area) if x is not None) if retain_section_runtime else ()),
         ceiling_lining_quantity_evidence=tuple(
             ceiling_lining_quantity_evidence
