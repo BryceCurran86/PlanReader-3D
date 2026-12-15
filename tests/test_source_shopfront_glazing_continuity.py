@@ -198,3 +198,247 @@ def test_a_real_wall_between_two_windows_still_cuts_the_run():
     apart = [r for r in rows if r["items"][0][1][0] == 167] + [
         _line(lo, y, hi, y) for y in (102.0, 104.0) for lo, hi in ((100, 160), (239, 300))]
     assert detect_exterior_shopfront_glazing_bridges(apart, words, wall_bars=bars) == ()
+
+
+def test_nonfinite_glazing_stroke_metadata_is_not_evidence():
+    rows, bars = _horizontal_scene()
+    for field, value in (("width", float("nan")), ("width", None),
+                         ("width", 10 ** 10000),
+                         ("color", (float("nan"), 0, 0)),
+                         ("color", (10 ** 10000, 0, 0))):
+        corrupt = [dict(row, **{field: value}) for row in rows]
+        assert not detect_exterior_shopfront_glazing_bridges(
+            corrupt, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_equidistant_competing_structural_hosts_abstain():
+    rows, bars = _horizontal_scene()
+    bars.append(_bar(0, 98, 100, 106, 3))
+    for candidates in (bars, bars[::-1]):
+        assert not detect_exterior_shopfront_glazing_bridges(
+            rows, [_word("W01", 250, 120)], wall_bars=candidates)
+
+
+def test_same_source_path_cannot_own_both_glazing_hosts():
+    rows, bars = _horizontal_scene()
+    bars[1].path_index = bars[0].path_index
+    assert not detect_exterior_shopfront_glazing_bridges(
+        rows, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_overlapping_composite_host_path_ownership_abstains():
+    rows, bars = _horizontal_scene()
+    bars[0].native_path_indices = lambda: (1, 7)
+    bars[1].native_path_indices = lambda: (2, 7)
+    assert not detect_exterior_shopfront_glazing_bridges(
+        rows, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_invalid_composite_host_path_abstains():
+    rows, bars = _horizontal_scene()
+    bars[0].native_path_indices = lambda: (1, -1)
+    assert not detect_exterior_shopfront_glazing_bridges(
+        rows, [_word("W01", 250, 120)], wall_bars=bars)
+
+
+def test_shared_frontage_run_does_not_claim_the_first_window_or_absorb_door():
+    rows, bars = _horizontal_scene()
+    first = _word("W01", 180, 120)
+    second = _word("W02", 320, 120)
+    entrance = _word("D01", 250, 82)
+    for labels in ([first, second], [second, first],
+                   [first, entrance], [entrance, first]):
+        assert not detect_exterior_shopfront_glazing_bridges(rows, labels, wall_bars=bars)
+    # A duplicated extraction of the exact same native word is harmless.
+    assert len(detect_exterior_shopfront_glazing_bridges(rows, [first, first], wall_bars=bars)) == 1
+    # A different opening beyond the run cannot veto this unique assembly.
+    assert len(detect_exterior_shopfront_glazing_bridges(
+        rows, [first, _word("D01", 470, 120)], wall_bars=bars)) == 1
+
+
+def test_two_independently_hosted_panel_runs_keep_separate_window_tags():
+    # A true solid wall separates the two source-defined glazing runs.
+    rows = _panels("v", (102., 106.), 100., 400.) + _panels("v", (102., 106.), 450., 750.)
+    bars = [_bar(100, 0, 108, 100, 40), _bar(100, 400, 108, 450, 41),
+            _bar(100, 750, 108, 850, 42)]
+    tags = [_word("W01", 125, 250), _word("W02", 125, 600)]
+    for words in (tags, tags[::-1]):
+        bridges = detect_exterior_shopfront_glazing_bridges(rows, words, wall_bars=bars)
+        assert {b.label_text for b in bridges} == {"W01", "W02"}
+        assert all(not b.physical_wall_authenticated and not b.measurement_authorized for b in bridges)
+
+
+def _compound_scene(*, entrance=False, axis="h"):
+    """Two windows separated by an explicitly labelled, closed native column.
+
+    The second window encloses a separately framed two-leaf entrance when
+    requested. Neither the column label nor aperture labels create cuts.
+    """
+    rows = _panels("h", (100., 104.), 100., 246., panel=32.)
+    rows += _panels("h", (100.,104.), 254., 500., panel=32.)
+    # An independent, opaque-back structural column symbol projects
+    # beyond the glazing band; both sides also have native glazing jambs.
+    rows.append({"fill":(1.,1.,1.),"fill_opacity":1.,"items":[("re",(246.,96.,254.,104.))]})
+    blue=(0.,0.,1.)
+    for a,b in (((246,96),(254,96)),((254,96),(254,104)),
+                ((254,104),(246,104)),((246,104),(246,96))):
+        rows.append(_line(*a,*b,color=blue))
+    rows += [_line(246,100,246,104), _line(254,100,254,104)]
+    tags=[_word("W01",170,120),_word("W02",320,120),_word("COL",250,85)]
+    if entrance:
+        # True frame caps and threshold rails; two separate partly-open
+        # leaf tracks cross opposite jambs. The W02 assembly contains D01.
+        rows += [_line(365,98,365,104),_line(435,98,435,104),
+                 _line(365,98,435,98),_line(365,104,435,104)]
+        for c in (95.,96.):
+            rows += [_line(350,c,382,c),_line(418,c,450,c)]
+        tags.append(_word("D01",400,82))
+    bars=[_bar(0,95,100,109,1000),_bar(500,95,600,109,1001)]
+    if axis=="v":
+        def swap(row):
+            r=dict(row)
+            r["items"]=[("l",(item[1][1],item[1][0]),(item[2][1],item[2][0]))
+                        if item[0]=="l" else
+                        ("re",(item[1][1],item[1][0],item[1][3],item[1][2]))
+                        for item in r["items"]]
+            return r
+        rows=[swap(r) for r in rows]
+        tags=[(y,x,Y,X,s,*rest) for x,y,X,Y,s,*rest in tags]
+        bars=[_bar(b.polygon.bounds[1],b.polygon.bounds[0],
+                   b.polygon.bounds[3],b.polygon.bounds[2],b.path_index) for b in bars]
+    return rows,tags,bars
+
+
+def test_compound_frontage_uses_native_column_faces_not_tag_centres():
+    for axis in ("h","v"):
+        rows,tags,bars=_compound_scene(axis=axis)
+        assemblies=[]
+        assert not detect_exterior_shopfront_glazing_bridges(rows,tags,wall_bars=bars,
+                                                             framed_assemblies=assemblies)
+        assert len(assemblies)==1
+        assembly=assemblies[0]
+        assert [b.window_label for b in assembly.bays]==["W01","W02"]
+        assert assembly.axis==axis
+        assert not assembly.physical_wall_authenticated and not assembly.measurement_authorized
+        first,second=assembly.bays
+        along=0 if axis=="h" else 1
+        assert first.bounds_pdf_pts[along+2]==246.
+        assert second.bounds_pdf_pts[along]==254.
+        assert assembly.column_path_ids and first.frame_path_ids and second.frame_path_ids
+
+
+def test_compound_frontage_requires_native_post_outline_and_uncontested_tags():
+    rows,tags,bars=_compound_scene()
+    for candidate_rows,candidate_tags in (
+        (rows,[w for w in tags if w[4]!="COL"]),
+        ([r for r in rows if r.get("color")!=(0.,0.,1.)],tags),
+        (rows,[*tags,_word("W03",210,120)]),
+    ):
+        assemblies=[]
+        detect_exterior_shopfront_glazing_bridges(candidate_rows,candidate_tags,wall_bars=bars,
+                                                  framed_assemblies=assemblies)
+        assert not assemblies
+
+
+def test_compound_frontage_door_has_independent_native_jambs_and_leaf_paths():
+    rows,tags,bars=_compound_scene(entrance=True)
+    assemblies=[]
+    detect_exterior_shopfront_glazing_bridges(rows,tags,wall_bars=bars,framed_assemblies=assemblies)
+    assert len(assemblies)==1
+    entrance=assemblies[0].bays[1]
+    assert entrance.window_label=="W02" and entrance.entrance_label=="D01"
+    assert entrance.entrance_bounds_pdf_pts[0]==365.
+    assert entrance.entrance_bounds_pdf_pts[2]==435.
+    assert entrance.entrance_path_ids
+    # Removing a native jamb or both sliding leaf tracks cannot leave an
+    # otherwise valid-looking but fabricated doorway in the assembly.
+    for cut in (4,1):
+        missing=rows[:-cut]
+        rejected=[]
+        detect_exterior_shopfront_glazing_bridges(missing,tags,wall_bars=bars,
+                                                  framed_assemblies=rejected)
+        assert not rejected
+
+
+def test_compound_assembly_in_normal_exterior_preflight_is_topology_only():
+    import fitz
+    from pb_new_exterior_wall_preflight import attempt_source_native_outer_wall_first
+    rows,tags,_ = _compound_scene()
+    def wall(bounds):
+        return {"layer":"Enclosure_WallExternal","fill":(0.,0.,0.),
+                "fill_opacity":1.,"color":None,"rect":fitz.Rect(bounds),
+                "items":(("re",fitz.Rect(bounds)),)}
+    # Real source wall bodies on each side of the compound opening, and the
+    # rest of an enclosed plan. No synthetic wall is supplied across the gap.
+    structural=[wall((0,95,100,109)),wall((500,95,600,109)),
+                wall((0,400,600,414)),wall((0,95,14,414)),wall((586,95,600,414))]
+    for r in rows:
+        if "rect" not in r:
+            item=r["items"][0]
+            if item[0]=="re":
+                r["rect"]=fitz.Rect(item[1])
+            else:
+                r["rect"]=fitz.Rect(min(item[1][0],item[2][0]),min(item[1][1],item[2][1]),
+                                    max(item[1][0],item[2][0]),max(item[1][1],item[2][1]))
+    attempt=attempt_source_native_outer_wall_first(structural,
+        window_source_drawings=[*structural,*rows],source_ink_already_scoped=True,
+        source_words=tags,source_page_index=0)
+    assert len(attempt.framed_shopfront_assemblies)==1
+    assert not attempt.window_footprint_bridges
+    assert attempt.status=="CANDIDATE"
+    assert not attempt.physical_wall_authenticated and not attempt.measurement_authorized
+    # An unlabelled post may never be used to close this otherwise open plan.
+    no_post=attempt_source_native_outer_wall_first(structural,
+        window_source_drawings=[*structural,*rows],source_ink_already_scoped=True,
+        source_words=[w for w in tags if w[4]!="COL"],source_page_index=0)
+    assert not no_post.framed_shopfront_assemblies
+    assert no_post.status=="ABSTAINED"
+
+
+def test_shared_terminal_representations_keep_independent_single_window_hosts():
+    # One genuine terminal can have several coincident wall-strip
+    # representations, including a composite path reused at the opposite
+    # terminal. Only the two independent local witnesses can own the bridge.
+    rows, bars = _horizontal_scene()
+    bars[0].native_path_indices = lambda: (1, 31)
+    bars[1].native_path_indices = lambda: (2, 32)
+    left_alias = _bar(0, 98, 100, 105, 50)
+    right_alias = _bar(400, 98, 500, 105, 50)
+    left_alias.native_path_indices = lambda: (50, 31)
+    right_alias.native_path_indices = lambda: (50, 32)
+    for candidates in ([*bars, left_alias, right_alias],
+                       [right_alias, left_alias, *bars[::-1]]):
+        found = detect_exterior_shopfront_glazing_bridges(
+            rows, [_word("W01", 250, 120)], wall_bars=candidates,
+        )
+        assert len(found) == 1
+        assert (found[0].left_host_path_id, found[0].right_host_path_id) == (1, 2)
+        assert found[0].measurement_authorized is False
+
+
+def test_terminal_aliases_with_distinct_native_stations_still_abstain():
+    from pb_source_shopfront_glazing_continuity import _coincident_terminal_candidates
+
+    a = _bar(0, 98, 100, 105, 1)
+    b = _bar(0, 98, 100.01, 105, 2)
+    a.native_path_indices = lambda: (1, 3)
+    b.native_path_indices = lambda: (2, 3)
+    assert not _coincident_terminal_candidates(
+        [(0.01, a), (0., b)], axis="h", outward=-1.,
+    )
+
+
+def test_vertical_terminal_aliases_require_native_contact_at_station():
+    from pb_source_shopfront_glazing_continuity import _coincident_terminal_candidates
+
+    a = _bar(0, 0, 4, 100, 1)
+    b = _bar(4, 0, 8, 100, 2)
+    a.native_path_indices = lambda: (1, 3)
+    b.native_path_indices = lambda: (2, 3)
+    assert len(_coincident_terminal_candidates(
+        [(0., a), (0., b)], axis="v", outward=-1.,
+    )) == 2
+    b.polygon = box(4.1, 0, 8, 100)
+    assert not _coincident_terminal_candidates(
+        [(0., a), (0., b)], axis="v", outward=-1.,
+    )

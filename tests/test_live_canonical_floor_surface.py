@@ -672,3 +672,33 @@ def test_complementary_wall_witnesses_do_not_dispute_an_independent_owner():
     three=SimpleNamespace(canonical_wall_id="wall",physical_wall_id="physical",revision_id="rev")
     for order in permutations((one,two,three)):
         assert ambiguous_canonical_wall_owner_ids(tuple((w,) for w in order))==frozenset()
+
+
+def test_conflicted_floor_does_not_block_later_independent_metric_bridge(tmp_path):
+    path = tmp_path / "scoped-metric-conflict.pdf"
+    _write_plan(path)
+    published, room_faces, selector = _authority(path)
+    bridge = build_source_room_area_bridge(
+        room_face_authority=room_faces, selector=selector,
+        context=_context(published), document=_document(published),
+        viewport=_viewport(published), page_no=1,
+        scale_calibration=_firm_scale(published),
+    )
+    original = _floor_composition_from_bridge(published, bridge)
+    a, b = tuple(q for q in bridge.quantities if not q.abstained)
+    first = replace(bridge, quantities=(a,))
+    other = replace(bridge, quantities=(b,))
+    competing = replace(bridge, quantities=(replace(a, quantity_id="competing", value=a.value+1),))
+    measured = enrich_live_canonical_floor_metric_areas(original, first)
+    disputed = enrich_live_canonical_floor_metric_areas(measured, competing)
+    assert disputed.status is EvidenceResolutionStatus.CONFLICT
+    assert len(disputed.metric_conflicted_floor_ids) == 1
+    recovered = enrich_live_canonical_floor_metric_areas(disputed, other)
+    assert recovered.status is EvidenceResolutionStatus.CONFLICT
+    assert recovered.metric_conflicted_floor_ids == disputed.metric_conflicted_floor_ids
+    assert [f.metric_area_quantity_id for f in recovered.floors if f.metric_area_quantity_id] == [b.quantity_id]
+    assert enrich_live_canonical_floor_metric_areas(recovered, first) == recovered
+    # Reversing the order of the independent bridge does not alter the result.
+    assert enrich_live_canonical_floor_metric_areas(
+        enrich_live_canonical_floor_metric_areas(measured, other), competing
+    ) == recovered

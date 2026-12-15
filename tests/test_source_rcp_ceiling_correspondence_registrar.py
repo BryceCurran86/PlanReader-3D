@@ -279,3 +279,40 @@ def test_rcp_skip_uses_parent_ring_and_label_rows(monkeypatch):
         room_polygon_pdf_pts=parent,
     )
     assert exclusive is False
+
+
+def test_uniform_ceiling_uses_one_physical_footprint_across_repeated_patches(source):
+    from dataclasses import replace
+    evidence = rcp_set_evidence(source[0])
+    reg = evidence.registered[2][0]
+    # Model two same-specification RCP patches separated by a thin drafting
+    # band. The caller supplies ONE physical room, not two named sections.
+    first = next(r for r in reg.regions if r.material_code == "GRID" and r.ceiling_height_mm == 2400)
+    left = replace(first, ring_pdf_pts=((100,100),(189.95,100),(189.95,240),(100,240)),
+                   hole_rings_pdf_pts=())
+    right = replace(first, ring_pdf_pts=((190.05,100),(280,100),(280,240),(190.05,240)),
+                    hole_rings_pdf_pts=())
+    split = replace(evidence, registered={2: (replace(reg, regions=(left,right)),)})
+    a = assign_ceiling_to_footprint(split, target_page_no=2,
+                                    room_polygon_pdf_pts=_on_plan(100,100,280,240),
+                                    footprint_area_m2=7.9112)
+    assert (a.status, a.reason) == ("RESOLVED", FOOTPRINT_SINGLE)
+    assert len(a.parts) == 1
+    assert a.parts[0].horizontal_area_m2 == 7.9112
+    from shapely.geometry import Polygon
+    assert Polygon(a.parts[0].polygon_pdf_pts).equals(Polygon(_on_plan(100,100,280,240)))
+
+
+def test_uniform_ceiling_does_not_override_missing_coverage(source):
+    from dataclasses import replace
+    evidence = rcp_set_evidence(source[0])
+    reg = evidence.registered[2][0]
+    first = next(r for r in reg.regions if r.material_code == "GRID" and r.ceiling_height_mm == 2400)
+    patch = replace(first, ring_pdf_pts=((100,100),(140,100),(140,240),(100,240)),
+                    hole_rings_pdf_pts=())
+    incomplete = replace(evidence, registered={2:(replace(reg, regions=(patch,)),)})
+    a = assign_ceiling_to_footprint(incomplete, target_page_no=2,
+                                    room_polygon_pdf_pts=_on_plan(100,100,280,240),
+                                    footprint_area_m2=7.9112)
+    assert a.status == "ABSTAINED"
+    assert a.reason == "footprint_not_covered_by_rcp_ceiling"

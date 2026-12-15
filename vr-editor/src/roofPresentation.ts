@@ -1,3 +1,4 @@
+import {rawSectionGeometry,intersectRoofSections} from "./roofSectionUnion.ts";
 import {localOutline} from "./localOutline.ts";
 import {validSkylights} from "./skylightGeometry.ts";
 import type {SkylightSpec} from "./skylightGeometry.ts";
@@ -8,9 +9,11 @@ export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe"
 export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
 export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition"|"ridgeWidthM"|"bargeHeightM"|"facePitchDeg";
 export type VerandahOptions={postPositions?:Record<string,number>;side:"north"|"south"|"east"|"west";depthM:number;postWidthM:number;beamHeightM:number;beamWidthM:number};
-export type RoofOptions={skylights?:SkylightSpec[];verandah?:VerandahOptions;componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
+export type GableDraft={id:string;vertices:V[];connection?:{sectionId:string;end:"start"|"end"}};
+export type RoofSection={id:string;levelId:string;kind:"flat"|"gable"|"skillion"|"hip";x:number;z:number;y:number;width:number;depth:number;pitch:number;ridge:"x"|"z"};
+export type RoofOptions={gables?:GableDraft[];sections?:RoofSection[];skylights?:SkylightSpec[];verandah?:VerandahOptions;componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
-export function validRoofOptions(o:RoofOptions){return (o.skylights===undefined||validSkylights(o.skylights))&&validVerandah(o.verandah)&&validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard|flashing|verandah-post|verandah-beam|verandah-roof|verandah-base|verandah-cap)@(west|east|north|south)(?:~\d{1,2})?$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
+export function validRoofOptions(o:RoofOptions){return validGableDrafts(o.gables)&&validRoofSections(o.sections)&&validRoofConnections(o)&&(o.skylights===undefined||validSkylights(o.skylights))&&validVerandah(o.verandah)&&validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard|flashing|verandah-post|verandah-beam|verandah-roof|verandah-base|verandah-cap)@(west|east|north|south)(?:~\d{1,2})?$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
 export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
@@ -561,4 +564,118 @@ export function verandahQuantities(shell:DraftShell,options:RoofOptions):Veranda
  let roofM2=0;
  for(let i=0;i<roof.vertices.length;i+=3){const [a,b,c]=roof.vertices.slice(i,i+3),u=b.map((x,j)=>x-a[j]),v=c.map((x,j)=>x-a[j]);roofM2+=Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;}
  return {posts:posts.length,postLm:posts.reduce((n,p)=>n+extent(p,1),0),beamLm:extent(beam,axis),roofM2,connections:parts.filter(p=>p.kind==="verandah-base"||p.kind==="verandah-cap").length};
+}
+
+/** Independent, explicitly installed local wall infill. Stored in metres,
+ * not regenerated from roof settings. No inferred structural authority. */
+export function validGableDrafts(gables:unknown):boolean{
+ if(gables===undefined)return true;
+ if(!Array.isArray(gables)||gables.length>64)return false;
+ const ids=new Set<string>();
+ return gables.every(g=>{
+  if(!g||typeof g.id!=="string"||!/^gable@(west|east|north|south)(?:~\d{1,2})?$/.test(g.id)||ids.has(g.id)||!Array.isArray(g.vertices)||g.vertices.length<3||g.vertices.length>300||g.vertices.length%3!==0)return false;
+  ids.add(g.id);
+  return g.vertices.every((v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(n=>typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<=10000))&&g.vertices.every((_:unknown,i:number)=>i%3!==0||gableTriangleArea(g.vertices[i],g.vertices[i+1],g.vertices[i+2])>1e-9);
+ });
+}
+function gableTriangleArea(a:V,b:V,c:V):number{
+ const u=b.map((n,i)=>n-a[i]),v=c.map((n,i)=>n-a[i]);
+ return Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;
+}
+export function gableArea(g:GableDraft):number{
+ let area=0;for(let i=0;i<g.vertices.length;i+=3)area+=gableTriangleArea(g.vertices[i],g.vertices[i+1],g.vertices[i+2]);return area;
+}
+export function addGableDraft(o:RoofOptions,g:GableDraft):RoofOptions{
+ const next={...o,gables:[...(o.gables??[]),{id:g.id,vertices:g.vertices.map(v=>[...v] as V)}]};
+ return validRoofOptions(next)?next:o;
+}
+export function removeGableDraft(o:RoofOptions,id:string):RoofOptions{
+ return {...o,gables:(o.gables??[]).filter(g=>g.id!==id)};
+}
+export function transformGableDraft(o:RoofOptions,id:string,dx:number,dy:number,dz:number,widthScale:number,heightScale:number):RoofOptions{
+ if(![dx,dy,dz,widthScale,heightScale].every(Number.isFinite)||widthScale<=0||heightScale<=0)return o;
+ const next={...o,gables:(o.gables??[]).map(g=>{
+  if(g.id!==id)return g;
+  if(g.connection)return g;
+  const x=g.vertices.reduce((s,v)=>s+v[0],0)/g.vertices.length,z=g.vertices.reduce((s,v)=>s+v[2],0)/g.vertices.length,y=Math.min(...g.vertices.map(v=>v[1]));
+  return {...g,vertices:g.vertices.map(v=>[x+(v[0]-x)*widthScale+dx,y+(v[1]-y)*heightScale+dy,z+(v[2]-z)*widthScale+dz] as V)};
+ })};
+ return validRoofOptions(next)?next:o;
+}
+
+/** Group actual independent gable wall face areas by selected finish.
+ * Unspecified stays unpriced unless a user explicitly supplies a rate. */
+export function gableFinishQuantities(gables:readonly GableDraft[],options:RoofOptions):Partial<Record<RoofMaterial|"unspecified",number>>{
+ const totals:Partial<Record<RoofMaterial|"unspecified",number>>={};
+ for(const g of gables){const material=roofComponentMaterial(options,g.id)?.material??"unspecified";totals[material]=(totals[material]??0)+gableArea(g);}
+ return totals;
+}
+
+/** Independent local roof sections. The visible envelope resolves overlap without double-counting. */
+export function validRoofSections(raw:unknown):boolean{
+ if(raw===undefined)return true;
+ if(!Array.isArray(raw)||raw.length>32)return false;
+ const ids=new Set<string>();
+ for(const s of raw){
+  if(!s||typeof s.id!=="string"||!/^roof@north~\d{1,2}$/.test(s.id)||ids.has(s.id)||typeof s.levelId!=="string"||!s.levelId||!["flat","gable","skillion","hip"].includes(s.kind)||!["x","z"].includes(s.ridge))return false;
+  ids.add(s.id);
+  if(![s.x,s.z,s.y,s.width,s.depth,s.pitch].every(Number.isFinite)||Math.abs(s.x)>10000||Math.abs(s.z)>10000||s.y<0||s.y>100||s.width<.2||s.width>200||s.depth<.2||s.depth>200||s.pitch<0||s.pitch>60||(s.kind!=="flat"&&s.pitch<5))return false;
+ }
+ return [...new Set(raw.map(s=>s.levelId))].every(level=>!!intersectRoofSections(raw.filter(s=>s.levelId===level)));
+}
+export function sectionGeometry(s:RoofSection):V[]{return rawSectionGeometry(s);}
+export function sectionArea(s:RoofSection):number{
+ return s.width*s.depth/(s.kind==="flat"?1:Math.cos(s.pitch*Math.PI/180));
+}
+export function sectionGable(s:RoofSection,end:"start"|"end"):V[]|null{
+ if(s.kind!=="gable")return null;
+ const span=s.ridge==="x"?s.depth:s.width,run=s.ridge==="x"?s.width:s.depth,u=end==="start"?0:run;
+ const at=(v:number,y:number):V=>[s.x+(s.ridge==="x"?u:v),y,s.z+(s.ridge==="x"?v:u)];
+ return [at(0,s.y),at(span,s.y),at(span/2,s.y+span/2*Math.tan(s.pitch*Math.PI/180))];
+}
+function validRoofConnections(o:RoofOptions):boolean{
+ const used=new Set<string>();
+ return (o.gables??[]).every(g=>{
+  if(g.connection===undefined)return true;
+  const c=g.connection;if(!c||!["start","end"].includes(c.end))return false;
+  const s=o.sections?.find(s=>s.id===c.sectionId),key=c.sectionId+":"+c.end;
+  if(!s||s.kind!=="gable"||used.has(key))return false;
+  used.add(key);const expected=sectionGable(s,c.end)!;
+  return g.vertices.length===3&&g.vertices.every((v,i)=>v.every((n,j)=>Math.abs(n-expected[i][j])<1e-6));
+ });
+}
+export function upsertRoofSection(o:RoofOptions,s:RoofSection):RoofOptions{
+ const sections=[...(o.sections??[]).filter(v=>v.id!==s.id),{...s}];
+ const gables=o.gables?.map(g=>{
+  if(g.connection?.sectionId!==s.id)return g;
+  const vertices=sectionGable(s,g.connection.end);
+  return vertices?{...g,vertices}:{id:g.id,vertices:g.vertices};
+ });
+ const next={...o,sections,gables};return validRoofOptions(next)?next:o;
+}
+export function removeRoofSection(o:RoofOptions,id:string):RoofOptions{
+ return {...o,sections:(o.sections??[]).filter(s=>s.id!==id),gables:o.gables?.map(g=>g.connection?.sectionId===id?{id:g.id,vertices:g.vertices}:g)};
+}
+export function connectSectionGable(o:RoofOptions,id:string,sectionId:string,end:"start"|"end"):RoofOptions{
+ const s=o.sections?.find(s=>s.id===sectionId),g=o.gables?.find(g=>g.id===id);
+ if(!s||!g)return o;const vertices=sectionGable(s,end);if(!vertices)return o;
+ const next={...o,gables:o.gables!.map(v=>v.id===id?{...v,vertices,connection:{sectionId,end}}:v)};
+ return validRoofOptions(next)?next:o;
+}
+export function disconnectSectionGable(o:RoofOptions,id:string):RoofOptions{
+ return {...o,gables:o.gables?.map(g=>g.id===id?{id:g.id,vertices:g.vertices}:g)};
+}
+/** Exact touching edges with equal endpoint elevations share a seam.
+ * Mismatched elevations or partial edge contacts are not silently welded. */
+export function sectionSeams(sections:readonly RoofSection[]):{a:string;b:string;vertices:V[]}[]{
+ const out:{a:string;b:string;vertices:V[]}[]=[];
+ const edges=(s:RoofSection)=>{
+  const span=s.ridge==="x"?s.depth:s.width,run=s.ridge==="x"?s.width:s.depth;
+  const at=(u:number,v:number):V=>[s.x+(s.ridge==="x"?u:v),s.y+ (s.kind==="flat"?0:s.kind==="skillion"?v*Math.tan(s.pitch*Math.PI/180):Math.min(v,span-v)*Math.tan(s.pitch*Math.PI/180)),s.z+(s.ridge==="x"?v:u)];
+  const cuts=s.kind==="gable"?[0,span/2,span]:[0,span];
+  return [[at(0,0),at(run,0)],[at(0,span),at(run,span)],...([0,run].flatMap(u=>cuts.slice(1).map((v,i)=>[at(u,cuts[i]),at(u,v)])))];
+ };
+ const same=(a:V,b:V)=>a.every((v,i)=>Math.abs(v-b[i])<1e-6);
+ for(let i=0;i<sections.length;i++)for(const b of sections.slice(i+1)){const a=sections[i];if(a.levelId!==b.levelId)continue;for(const e of edges(a))for(const f of edges(b))if(same(e[0],f[0])&&same(e[1],f[1])||same(e[0],f[1])&&same(e[1],f[0]))out.push({a:a.id,b:b.id,vertices:e});}
+ return out;
 }

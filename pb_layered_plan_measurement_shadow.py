@@ -39,6 +39,19 @@ _FLOOR_MARKS = frozenset({"FFL", "SSL", "FLOOR"})
 _FLOOR_FINISHES = frozenset({"TILES", "TILE", "VINYL", "CARPET", "CONCRETE", "TIMBER", "LAMINATE", "HYBRID", "EPOXY"})
 _CEILING_MARKS = frozenset({"FCL", "CEILING", "CL"})
 
+PointRing = tuple[tuple[float, float], ...]
+PolygonRings = tuple[PointRing, ...]
+
+
+@dataclass(frozen=True)
+class CeilingHeightWitness:
+    page_no: int
+    height_mm: float
+    figure_word: tuple
+    dimension_line: tuple[float, float, float, float]
+    ceiling_words: tuple[tuple, ...]
+    floor_words: tuple[tuple, ...]
+
 
 @dataclass(frozen=True)
 class PlanOpening:
@@ -114,6 +127,12 @@ class LayeredPlanMeasurement:
     # per room, the index in ``enclosed_m2`` of the one closed building outline it lies in, or -1. Not in to_dict(),
     # so the review output stays as it was; only the opt-in building ceiling totals read it.
     room_buildings: tuple[int, ...] = ()
+    # Retain actual producer-owned boundaries and the vertical source witness
+    # for the ceiling issuer. These are not a second room graph or public
+    # measurement schema; the legacy shadow review shape stays unchanged.
+    room_rings_pdf_pts: tuple[PolygonRings, ...] = ()
+    building_rings_pdf_pts: tuple[PolygonRings, ...] = ()
+    ceiling_height_witnesses: tuple[CeilingHeightWitness, ...] = ()
 
     def totals(self) -> dict:
         """Sums of what was measured, each with how many members could not be."""
@@ -155,6 +174,9 @@ class LayeredPlanMeasurement:
     def to_dict(self) -> dict:
         own = asdict(self)
         own.pop("room_buildings")
+        own.pop("room_rings_pdf_pts")
+        own.pop("building_rings_pdf_pts")
+        own.pop("ceiling_height_witnesses")
         return {**own, "totals": self.totals()}
 
 
@@ -569,9 +591,9 @@ def pair_labels(fits: Sequence[tuple[int, int]], figures: Sequence[tuple[float, 
     return paired
 
 
-def printed_ceiling_height(doc) -> tuple[Optional[float], tuple[int, ...]]:
-    """The floor-to-ceiling figure every elevation and section of the document prints, or None."""
-    values: dict[float, set] = {}
+def printed_ceiling_height_witnesses(doc) -> tuple[CeilingHeightWitness, ...]:
+    """The original figure, upright line and both owned datum marks."""
+    witnesses = set()
     for number, page in enumerate(doc, 1):
         words = page.get_text("words")
         ceilings = [w for w in words if w[4].strip(".:").upper() in _CEILING_MARKS]
@@ -593,13 +615,40 @@ def printed_ceiling_height(doc) -> tuple[Optional[float], tuple[int, ...]]:
                 if min(abs(x - word[2]), abs(x - word[0])) > 0.5 * size or abs((top + bottom) / 2 - middle) > 0.5 * size:
                     continue
                 # the ceiling mark belongs to this line only when it is printed directly against it, at its top end
-                if (any(abs(c[0] - x) <= size and abs((c[1] + c[3]) / 2 - top) <= 2 * size for c in ceilings)
-                        and any(abs((f[1] + f[3]) / 2 - bottom) <= 2 * size and abs(f[0] - x) <= 4 * size for f in floors)):
-                    values.setdefault(float(token), set()).add(number)
-    if len(values) != 1:
-        return None, ()
-    value, pages = next(iter(values.items()))
-    return value, tuple(sorted(pages))
+                top_marks = tuple(sorted(tuple(c) for c in ceilings if abs(c[0] - x) <= size
+                                         and abs((c[1] + c[3]) / 2 - top) <= 2 * size))
+                bottom_marks = tuple(sorted(tuple(f) for f in floors if abs((f[1] + f[3]) / 2 - bottom) <= 2 * size
+                                            and abs(f[0] - x) <= 4 * size))
+                if top_marks and bottom_marks:
+                    value = float(token)
+                    if value <= 0:
+                        return ()
+                    witnesses.add(CeilingHeightWitness(number, value, tuple(word), (x, top, x, bottom),
+                                                       top_marks, bottom_marks))
+    if len({w.height_mm for w in witnesses}) != 1:
+        return ()
+    return tuple(sorted(witnesses, key=lambda w: (w.page_no, w.figure_word, w.dimension_line,
+                                                 w.ceiling_words, w.floor_words)))
+
+
+def printed_ceiling_height(doc) -> tuple[Optional[float], tuple[int, ...]]:
+    """Compatibility numeric view of the unanimously witnessed height."""
+    witnesses = printed_ceiling_height_witnesses(doc)
+    return (witnesses[0].height_mm, tuple(sorted({w.page_no for w in witnesses}))) if witnesses else (None, ())
+
+
+def _polygon_rings(shape) -> PolygonRings:
+    """Canonical order of the original polygon's exterior and real holes."""
+    normalized = shape.normalize()
+    return tuple(tuple((float(x), float(y)) for x, y in ring.coords)
+                 for ring in (normalized.exterior, *normalized.interiors))
+
+
+def _unique_building_membership(region, outlines) -> int:
+    """The full room must be covered by one outline, with no second owner."""
+    covered = [i for i, outline in enumerate(outlines) if outline.covers(region)]
+    intersected = [i for i, outline in enumerate(outlines) if outline.intersection(region).area > 0]
+    return covered[0] if len(covered) == 1 and covered == intersected else -1
 
 
 def dispose_wall_candidates(pdf_bytes: bytes, page_no: int, candidates: Sequence[dict],
@@ -721,7 +770,9 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
             return LayeredPlanMeasurement("abstained", "no_solid_walls_on_a_named_wall_layer", page_no)
         labels = printed_sizes(page)
         lines = _lines(page)
-        height, height_pages = printed_ceiling_height(doc)
+        height_witnesses = printed_ceiling_height_witnesses(doc)
+        height = height_witnesses[0].height_mm if height_witnesses else None
+        height_pages = tuple(sorted({w.page_no for w in height_witnesses}))
         table = read_balanced_area_table(page, page_no)
     shapes = [s for group in bodies.values() for s in group]
     thickness = median(t for t in map(_thickness, shapes) if t > 0)
@@ -817,8 +868,7 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
                        if any(p.intersects(region) for region in regions if region.area >= least)),
                       key=lambda p: (-p.area, p.bounds))
 
-    inside = [region.representative_point() for region in room_regions]
-    buildings = [[i for i, p in enumerate(outlines) if p.contains(point)] for point in inside]
+    buildings = tuple(_unique_building_membership(region, outlines) for region in room_regions)
 
     def _own_face(shape, every):
         near_by = unary_union([q.buffer(2 * thickness) for q in every if q is not shape] or [Point(0, 0).buffer(0)])
@@ -836,7 +886,10 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
                                       if i not in paired and (label[2] is not None or any(i == k for k, _j in fits)))),
         open_interruptions=len(gaps) - len(used), rooms=tuple(rooms),
         walls=straight_walls(bodies, openings, mm, height),
-        room_buildings=tuple(own[0] if len(own) == 1 else -1 for own in buildings))
+        room_buildings=buildings,
+        room_rings_pdf_pts=tuple(_polygon_rings(region) for region in room_regions),
+        building_rings_pdf_pts=tuple(_polygon_rings(outline) for outline in outlines),
+        ceiling_height_witnesses=height_witnesses)
 
 
 __all__ = ["LayeredPlanMeasurement", "PlanOpening", "PlanRoom", "dispose_wall_candidates", "measure_layered_plan", "PlanWall", "pair_labels", "printed_ceiling_height",

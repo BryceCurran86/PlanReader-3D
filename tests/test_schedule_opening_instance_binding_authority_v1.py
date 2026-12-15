@@ -34,6 +34,7 @@ from pb_schedule_opening_instance_binding_authority import (
     BINDING_NO_MATCHING_ROW,
     BINDING_OPENING_UNRESOLVED,
     BINDING_PARTIAL_SOURCE_COVERAGE,
+    BINDING_SHARED_TAG_OBSERVATION,
     ScheduleOpeningInstanceBindingAuthority,
     ScheduleOpeningInstanceBindingProducer,
     ScheduleOpeningInstanceBindingSelector,
@@ -114,6 +115,27 @@ def _opening_selector(published, visibility) -> ObservationSelector:
         if physical.prove_existence(selector).proposition == PHYSICAL_OPENING_EXISTS:
             return selector
     raise AssertionError("fixture must prove one opening")
+
+
+def _opening_selectors(published, visibility) -> tuple[ObservationSelector, ...]:
+    physical = PhysicalOpeningAuthority(visibility)
+    by_record_id = {}
+    for observation_id in published.visible_observation_ids:
+        selector = ObservationSelector(
+            document_id=published.revision.document_id,
+            revision_id=published.revision.revision_id,
+            source_sha256=published.revision.source_sha256,
+            snapshot_id=published.snapshot.snapshot_id,
+            observation_id=observation_id,
+        )
+        result = physical.prove_existence(selector)
+        if (
+            result.status is EvidenceResolutionStatus.CORROBORATED
+            and result.proposition == PHYSICAL_OPENING_EXISTS
+            and result.existence_record is not None
+        ):
+            by_record_id[result.existence_record.record_id] = selector
+    return tuple(by_record_id[key] for key in sorted(by_record_id))
 
 
 def _bind(source_visibility_producer: SourceVisibilityProducer, opening_selector: ObservationSelector):
@@ -340,6 +362,118 @@ def test_attack_partial_source_coverage_abstains() -> None:
     assert BINDING_PARTIAL_SOURCE_COVERAGE in result.reason_codes
 
 
+def test_omitted_competing_schedule_page_keeps_binding_abstained() -> None:
+    doc = fitz.open()
+    plan = doc.new_page(width=700, height=650)
+    _draw_opening(plan, x0=20.0, gap0=100.0, gap1=140.0, x1=220.0, y0=100.0, y1=110.0)
+    plan.insert_text(fitz.Point(112.0, TAG_Y), "D03", color=(0, 0, 0))
+    _insert_schedule_table(plan, (("MARK", "WIDTH", "HEIGHT"),))
+    first_schedule = doc.new_page(width=700, height=650)
+    _insert_schedule_table(
+        first_schedule,
+        (("MARK", "WIDTH", "HEIGHT"), ("D03", "900", "2100")),
+    )
+    second_schedule = doc.new_page(width=700, height=650)
+    _insert_schedule_table(
+        second_schedule,
+        (("MARK", "WIDTH", "HEIGHT"), ("D03", "900", "2400")),
+    )
+    payload = doc.tobytes()
+    doc.close()
+
+    src = SourceVisibilityProducer(
+        producer_method="sched-bind-partial-universe-test",
+        producer_version="1.0",
+    )
+    published = src.ingest_native_pdf_bytes(
+        document_id="sched-partial-universe",
+        source_bytes=payload,
+        source_locator="memory://sched-partial-universe.pdf",
+        page_ids=("1", "2"),
+    )
+    opening_selector = _opening_selector(published, src.authority())
+    result = _bind(src, opening_selector)
+
+    assert published.coverage.state != "complete"
+    assert result.status is EvidenceResolutionStatus.ABSTAINED
+    assert BINDING_PARTIAL_SOURCE_COVERAGE in result.reason_codes
+
+
+def test_tag_immediately_beside_aperture_is_admitted_from_source_text() -> None:
+    doc = fitz.open()
+    page = doc.new_page(width=700, height=650)
+    _draw_opening(page, x0=20.0, gap0=100.0, gap1=140.0, x1=220.0, y0=100.0, y1=110.0)
+    page.insert_text(fitz.Point(112.0, 130.0), "D03", color=(0, 0, 0))
+    _insert_schedule_table(page, (("MARK", "WIDTH", "HEIGHT"), ("D03", "900", "2100")))
+    payload = doc.tobytes()
+    doc.close()
+
+    src = SourceVisibilityProducer(
+        producer_method="sched-bind-adjacent-tag-test",
+        producer_version="1.0",
+    )
+    published = _ingest(src, payload, "sched-adjacent-tag")
+    result = _bind(src, _opening_selector(published, src.authority()))
+
+    assert result.status is EvidenceResolutionStatus.CORROBORATED, result.reason_codes
+    assert result.record is not None
+    assert result.record.tag_mark == "D3"
+
+
+def test_one_tag_observation_cannot_bind_two_physical_openings() -> None:
+    doc = fitz.open()
+    page = doc.new_page(width=700, height=650)
+    for y0, y1 in ((100.0, 110.0), (120.0, 130.0)):
+        _draw_opening(
+            page,
+            x0=20.0,
+            gap0=100.0,
+            gap1=140.0,
+            x1=220.0,
+            y0=y0,
+            y1=y1,
+        )
+    page.insert_text(fitz.Point(112.0, 126.0), "D03", color=(0, 0, 0))
+    _insert_schedule_table(page, (("MARK", "WIDTH", "HEIGHT"), ("D03", "900", "2100")))
+    payload = doc.tobytes()
+    doc.close()
+
+    src = SourceVisibilityProducer(
+        producer_method="sched-bind-shared-tag-test",
+        producer_version="1.0",
+    )
+    published = _ingest(src, payload, "sched-shared-tag")
+    opening_selectors = _opening_selectors(published, src.authority())
+    assert len(opening_selectors) == 2
+    producer = ScheduleOpeningInstanceBindingProducer.from_source_visibility_producer(src)
+    results = tuple(
+        producer.publish_scope(opening_selector=selector, decision_scope_id=SCOPE)
+        for selector in opening_selectors
+    )
+    assert all(result.status is EvidenceResolutionStatus.CORROBORATED for result in results)
+    assert all(result.record is not None for result in results)
+    authority = producer.authority()
+
+    resolved = tuple(
+        authority.resolve(
+            ScheduleOpeningInstanceBindingSelector(
+                document_id=result.record.document_id,
+                revision_id=result.record.revision_id,
+                source_sha256=result.record.source_sha256,
+                snapshot_id=result.record.snapshot_id,
+                decision_scope_id=result.record.decision_scope_id,
+                opening_record_id=result.record.opening_record_id,
+            )
+        )
+        for result in results
+    )
+    assert authority.shared_tag_observation_ids() == frozenset(
+        (results[0].record.tag_observation_id,)
+    )
+    assert all(result.status is EvidenceResolutionStatus.CONFLICT for result in resolved)
+    assert all(BINDING_SHARED_TAG_OBSERVATION in result.reason_codes for result in resolved)
+
+
 def test_attack_a_omitted_second_tag_is_impossible_conflict() -> None:
     """A. Two real, trusted tags inside one physical opening's footprint.
     There is no caller-side id list left to omit the second one with --
@@ -414,16 +548,13 @@ def test_real_centered_tag_is_contained() -> None:
     assert result.status is EvidenceResolutionStatus.CORROBORATED
 
 
-def test_attack_bbox_normal_grazing_tag_is_not_contained() -> None:
+def test_attack_tag_well_outside_aperture_is_not_admitted() -> None:
     doc = fitz.open()
     page = doc.new_page(width=700, height=650)
     # normal_min=100, normal_max=110
     _draw_opening(page, x0=20.0, gap0=100.0, gap1=140.0, x1=220.0, y0=100.0, y1=110.0)
     
-    # Tag W1 inserted at y=112 (baseline). Normal center will be ~107-108.
-    # We want it to be > 110. Let's insert at y=118, which pushes centroid well outside [100, 110]
-    # but still has some overlap (since bbox min y is ~118 - 12 = 106, which is <= 110).
-    page.insert_text(fitz.Point(112, 118), "W1", color=(0, 0, 0))
+    page.insert_text(fitz.Point(112, 160), "W1", color=(0, 0, 0))
     _insert_schedule_table(page, (("MARK", "WIDTH", "HEIGHT"), ("W1", "900", "2100")))
     payload = doc.tobytes()
     doc.close()

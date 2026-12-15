@@ -135,6 +135,9 @@ class LiveCanonicalFloorSurfaceComposition:
     floors: tuple[LiveCanonicalFloorSurfaceObject, ...]
     source_pages: tuple[int, ...]
     schema_version: str = LIVE_CANONICAL_FLOOR_SURFACE_SCHEMA_VERSION
+    # A conflicted floor stays quarantined across subsequent independent
+    # page/room bridges. This is in-process rejection state, not authority.
+    metric_conflicted_floor_ids: frozenset[str] = frozenset()
 
 
 def floor_finish_boundary_wall_failure(
@@ -563,10 +566,12 @@ def enrich_live_canonical_floor_metric_areas(
         raise TypeError("room_area_bridge must be SourceRoomAreaBridgeResult")
     if not floor_composition.floors:
         return floor_composition
-    if floor_composition.status is EvidenceResolutionStatus.CONFLICT:
-        # A conflicted physical floor must not regain FIRM quantity merely
-        # because a third producer's bridge happens to arrive later. Keep
-        # the fail-closed composition immutable across sequential replays.
+    quarantined = set(floor_composition.metric_conflicted_floor_ids)
+    if floor_composition.status is EvidenceResolutionStatus.CONFLICT and (
+        not quarantined
+        or floor_composition.reason_codes != (LIVE_CANONICAL_FLOOR_METRIC_AREA_CONFLICT,)
+    ):
+        # Unknown/topology-wide conflicts cannot be localized safely.
         return floor_composition
 
     quantities_by_room: dict[str, list] = {}
@@ -581,14 +586,22 @@ def enrich_live_canonical_floor_metric_areas(
             source_entities_by_face_record.setdefault(evidence_id, []).append(entity)
 
     enriched: list[LiveCanonicalFloorSurfaceObject] = []
-    conflict = False
+    conflict = bool(quarantined)
     for floor in floor_composition.floors:
+        if floor.canonical_floor_id in quarantined:
+            # Never restore a contested metric from a third bridge.
+            enriched.append(replace(
+                floor, metric_viewport_id=None, metric_area_m2=None,
+                metric_area_quantity_id=None, metric_area_authority=None,
+            ))
+            continue
         source_entities = source_entities_by_face_record.get(
             floor.source_room_face_record_id,
             (),
         )
         if len(source_entities) > 1:
             conflict = True
+            quarantined.add(floor.canonical_floor_id)
             enriched.append(
                 replace(
                     floor,
@@ -622,6 +635,7 @@ def enrich_live_canonical_floor_metric_areas(
         candidates = unique_candidates
         if len(candidates) > 1:
             conflict = True
+            quarantined.add(floor.canonical_floor_id)
             # No quantity may escape for a face with competing FIRM claims.
             enriched.append(
                 replace(
@@ -669,6 +683,7 @@ def enrich_live_canonical_floor_metric_areas(
                 same_claim = False
             if not same_claim:
                 conflict = True
+                quarantined.add(floor.canonical_floor_id)
                 # Retain physical identity and provenance, but revoke the
                 # contested metric measurement from this claim's output.
                 # Otherwise the downstream floor quantity publisher could
@@ -707,8 +722,13 @@ def enrich_live_canonical_floor_metric_areas(
         return LiveCanonicalFloorSurfaceComposition(
             status=EvidenceResolutionStatus.CONFLICT,
             reason_codes=(LIVE_CANONICAL_FLOOR_METRIC_AREA_CONFLICT,),
-            floors=tuple(enriched),
+            # All aliases of a quarantined canonical floor are withheld.
+            floors=tuple(replace(floor, metric_viewport_id=None, metric_area_m2=None,
+                                 metric_area_quantity_id=None, metric_area_authority=None)
+                         if floor.canonical_floor_id in quarantined else floor
+                         for floor in enriched),
             source_pages=floor_composition.source_pages,
+            metric_conflicted_floor_ids=frozenset(quarantined),
         )
 
     # Each input bridge covers one exact page/scope; a canonical floor may

@@ -1,10 +1,7 @@
 name: Isolated full Python shard pilot (not release CI)
+# Main CI now executes and verifies the same complete shards on both versions.
+# Keep the duplicate pilot available for explicit experiments only.
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/ci-shard-pilot.yml'
-      - 'scripts/ci_pytest_shard.py'
-      - 'tests/test_ci_pytest_shard.py'
   workflow_dispatch:
 
 permissions:

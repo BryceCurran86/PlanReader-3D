@@ -314,9 +314,10 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     from pb_new_source_dark_ink_scope import include_source_neutral_dark_strokes
     from pb_new_source_annotation_layer_scope import blank_explicit_annotation_layers, blank_text_frame_strokes
     from pb_source_ocr_glyph_fastpath import get_source_words_with_glyph_fastpath
+    from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
     from pb_new_exterior_wall_preflight import attempt_source_native_outer_wall_first
     from pb_wall_topology_diagnostics import list_page_viewports
-    drawings = page.get_drawings()
+    drawings = list(shared_native_drawings(page))
     if classify_source_page_modality(page, vector_path_count=len(drawings)).route == "tiled_raster_underlay":
         return None
     views = [r for r in list_page_viewports(page, page_number=index + 1)
@@ -329,7 +330,7 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     scoped = without_wall_mounted_diagonal_boxes(scoped)
     strict, _, _ = _source_wall_ink_candidate_drawings(scoped)
     walls, added = include_source_neutral_dark_strokes(scoped, strict)
-    words = page.get_text("words")
+    words = list(shared_native_words(page))
     strict, _ = blank_explicit_annotation_layers(scoped, strict)
     walls, _ = blank_explicit_annotation_layers(scoped, walls)
     strict, _ = blank_text_frame_strokes(scoped, strict, words)

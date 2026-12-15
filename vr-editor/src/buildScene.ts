@@ -227,6 +227,30 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       for(const detail of openingAccessoryVisual(wall,opening))group.add(detail);
       door.userData.localDoorMotion=localDoorMotion(wall,opening,wallAssembly(wall.assembly).thicknessMm/2000);
       door.userData.doorHinge=door.userData.localDoorMotion?.kind==="swing"?new THREE.Vector3(...door.userData.localDoorMotion.pivot):atOffset(wall,opening.offsetM,opening.sillHeightM);
+      // Render a moving latch and leaf-side hinge plates independently of
+      // the fixed jamb accessories. These are nominal visual details only.
+      let movingHardware:THREE.BufferGeometry|null=null;
+      if((opening.doorMechanism??"swing")==="swing"&&opening.widthM>=.4&&opening.heightM>=1.2&&door instanceof THREE.Mesh){
+        const width=opening.doorLeafWidthM??(opening.widthM-.014);
+        const end=opening.doorHingeEnd==="end",sign=end?-1:1;
+        const hinge=(opening.widthM-width)/2+(end?width:0);
+        const latch=(opening.widthM-width)/2+(end?0:width);
+        const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
+        const face=opening.doorSwingSide==="left"?1:-1;
+        const parts:THREE.BufferGeometry[]=[];
+        function detail(g:THREE.BufferGeometry,x:number,y:number,z:number){
+          const pos=atOffset(wall,opening.offsetM+x,opening.sillHeightM+y).addScaledVector(normal,z);
+          g.rotateY(angle);g.translate(pos.x,pos.y,pos.z);if(g.index){const flat=g.toNonIndexed();g.dispose();parts.push(flat);}else parts.push(g);
+        }
+        for(const y of [.18,opening.heightM*.5,opening.heightM-.18]){
+          detail(new RoundedBoxGeometry(.025,.071,.0025,1,.001),hinge+sign*.014,y,face*.020);
+          for(const dy of [-.023,.023])detail(new THREE.SphereGeometry(.003,8,5).scale(1,1,.25),hinge+sign*.016,y+dy,face*.022);
+        }
+        const y=Math.min(1.02,opening.heightM*.6);
+        detail(new RoundedBoxGeometry(.0025,.052,.024,1,.001),latch+sign*.001,y,0);
+        detail(new RoundedBoxGeometry(.009,.011,.013,1,.002),latch+sign*.005,y,0);
+        movingHardware=mergeGeometries(parts,false);parts.forEach(g=>g.dispose());
+      }
       if(opening.doorMechanism!=="garage"&&opening.widthM>=.4&&opening.heightM>=1.2){
 
         const material=hardwareMaterial(opening.doorHardware);
@@ -240,7 +264,28 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
           const escutcheon=new RoundedBoxGeometry(.027,.026,.008,2,.003).translate(0,-.065,0);
           const combinedPlate=mergeGeometries([plate.geometry,escutcheon],false);escutcheon.dispose();
           if(combinedPlate){plate.geometry.dispose();plate.geometry=combinedPlate;plate.userData.detailParts=["Backplate","Door lock escutcheon"];}
+          if(movingHardware){
+            // Convert world-coordinate nominal hardware into this backplate's
+            // local coordinates; all pieces then follow the same leaf pivot.
+            plate.updateMatrix();
+            const local=movingHardware.clone().applyMatrix4(plate.matrix.clone().invert());
+            const base=plate.geometry.index?plate.geometry.toNonIndexed():plate.geometry.clone();
+            const joined=mergeGeometries([base,local],false);
+            base.dispose();local.dispose();
+            if(joined){
+              plate.geometry.dispose();plate.geometry=joined;movingHardware.dispose();movingHardware=null;
+              plate.userData.detailParts=[...(plate.userData.detailParts??["Backplate"]),
+                "Moving hinge leaves, fasteners and latch"];
+            }
+          }
         }
+      }
+      if(movingHardware){
+        // Conservative fallback: never drop detail if the geometry layouts
+        // cannot be merged.
+        const detail=new THREE.Mesh(movingHardware,hardwareMaterial(opening.doorHardware));
+        detail.name="Moving hinge leaves, fasteners and latch";
+        detail.userData.openingComponent={openingId:opening.openingId,part:"hardware"};door.add(detail);
       }
     }
   }

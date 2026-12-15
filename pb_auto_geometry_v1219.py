@@ -1075,6 +1075,44 @@ def _physical_wall_claim_problem(claim: Any, source_sha256: str, page_indices: S
     return None
 
 
+def _canonical_source_recognition_summary(
+    claim: Any, source_sha256: str
+) -> List[Dict[str, Any]]:
+    """Retain candidate-only canonical recognition counts with exact source lineage."""
+    from pb_canonical_source_trace_runtime import validate_canonical_source_trace_model
+
+    summaries: List[Dict[str, Any]] = []
+    for trace in getattr(claim, "canonical_source_traces", ()):
+        if getattr(trace, "source_sha256", None) != source_sha256:
+            raise ValueError("canonical recognition source SHA mismatch")
+        page_index = getattr(trace, "page_index", None)
+        if type(page_index) is not int or page_index < 0:
+            raise ValueError("canonical recognition page index invalid")
+        model = validate_canonical_source_trace_model(
+            getattr(trace, "model", None),
+            source_sha256=source_sha256,
+            page_index=page_index,
+        )
+        exterior = model["exterior"]
+        summaries.append({
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "trace_model_id": str(model["trace_model_id"]),
+            "exterior_candidate_status": str(exterior.get("status") or "ABSTAINED"),
+            "exterior_candidate_reason": str(exterior.get("reason") or ""),
+            "exterior_candidate_path_count": len(
+                exterior.get("native_path_indices") or ()
+            ),
+            "wall_candidate_count": len(model["walls"]),
+            "opening_candidate_count": len(model["openings"]),
+            "room_ring_candidate_count": len(model["rooms"]),
+            "physical_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+    return summaries
+
+
 def _try_physical_net_wall_rows(
     app: Any, workspace_id: int, pages: Sequence[Dict[str, Any]], facades: Sequence[Dict[str, Any]]
 ) -> Optional[List[Tuple[Any, ...]]]:
@@ -1135,6 +1173,11 @@ def _try_physical_net_wall_rows(
         ceiling_rows_by_workspace = {}
         app._live_ceiling_takeoff_rows_by_workspace = ceiling_rows_by_workspace
     ceiling_rows_by_workspace[int(workspace_id)] = []
+    internal_wall_review_by_workspace = getattr(app, "_live_internal_wall_review_by_workspace", None)
+    if not isinstance(internal_wall_review_by_workspace, dict):
+        internal_wall_review_by_workspace = {}
+        app._live_internal_wall_review_by_workspace = internal_wall_review_by_workspace
+    internal_wall_review_by_workspace[int(workspace_id)] = []
 
     seen_opening_quantity_ids: set[str] = set()
 
@@ -1478,9 +1521,11 @@ def _try_physical_net_wall_rows(
         claim: Any,
         topology_pages: Optional[Sequence[int]] = None,
         *, source_scope: Any = None, source_sha256: Optional[str] = None, chain_rows=None,
+        native_area_rows=(),
     ) -> List[Tuple[Any, ...]]:
         """Project every final sealed ceiling; use review replay only as fallback."""
         from dataclasses import replace
+        from pb_migration_contracts import EvidenceResolutionStatus
 
         from pb_live_ceiling_area_customer_projection import (
             project_live_ceiling_area_customer_rows,
@@ -1579,6 +1624,7 @@ def _try_physical_net_wall_rows(
 
         # Independently sealed sections can coexist with disjoint existing finishes.
         # Preserve legacy and current ceiling rows through the common overlap gate.
+        section_ceiling_clear = True
         if (getattr(claim, "section_source_runtime", None) is not None
                 or getattr(claim, "section_geometry_source_runtime", None) is not None):
             try:
@@ -1587,12 +1633,14 @@ def _try_physical_net_wall_rows(
                     claim=claim, workspace_id=int(workspace_id), project_id=project_id,
                     families=("ceiling_lining",),
                 )
+                section_ceiling_clear = not section_rows and not getattr(section_run, "quantities", ()) and not section_diagnostics
                 from pb_live_section_customer_output import admit_nonoverlapping_section_rows
                 projected.extend(admit_nonoverlapping_section_rows(section_run, section_rows, projected))
                 current_coverage["family_gaps"].setdefault("ceiling", []).extend(
                     f"section_recovery:{code}" for _, code in section_diagnostics
                 )
             except Exception as exc:
+                section_ceiling_clear = False
                 current_coverage["family_gaps"].setdefault("ceiling", []).append(
                     f"section_customer_projection_failed:{type(exc).__name__}"
                 )
@@ -1600,21 +1648,92 @@ def _try_physical_net_wall_rows(
         # Preserve existing ceiling authority and recover additional independently
         # documented, same-plane disjoint ceiling coverage. Unknown cross-view
         # ownership or unrepresented evidence blocks the additional rows.
-        chain_ids = set()
+        review_fallback_ids = set()
+        chain_ceiling_clear = False
+        ceiling_source_evidence = (
+            *(getattr(claim, "ceiling_lining_quantity_evidence", ()) or ()),
+            *(getattr(legacy_result, "quantity_evidence", ()) or ()),
+        )
         if source_scope is not None and source_sha256 and chain_rows is not None:
             try:
                 from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
+                chain_source_rows = tuple(chain_rows())
+                chain_ceiling_clear = not any(row.get("quantity_family") == "ceiling_lining"
+                                              for row in chain_source_rows)
                 recovered = admit_disjoint_chain_ceiling_rows(
-                    chain_rows(), projected,
-                    source_evidence=(
-                        *getattr(claim, "ceiling_lining_quantity_evidence", ()),
-                        *getattr(legacy_result, "quantity_evidence", ()),
-                    ))
-                chain_ids = {r["quantity_id"] for r in recovered}
+                    chain_source_rows, projected, source_evidence=ceiling_source_evidence)
+                review_fallback_ids = {r["quantity_id"] for r in recovered}
+                projected.extend(recovered)
+            except Exception as exc:
+                chain_ceiling_clear = False
+                current_coverage["family_gaps"].setdefault("ceiling", []).append(
+                    f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
+                )
+
+        # The finish-sheet chain publisher's independent figured RCP recovery
+        # must also reach normal application output, not only benchmark handoff.
+        # Preserve all prior ceilings and require the same disjoint admission gate.
+        if source_scope is not None and source_sha256 and native_area_rows:
+            try:
+                from pb_chain_room_publication import project_scoped_registered_chain_ceilings
+                from pb_chain_room_ceiling_publication import admit_disjoint_chain_ceiling_rows
+                wall_references = []
+                registered = project_scoped_registered_chain_ceilings(
+                    source_path, source_sha256=source_sha256, source_scope=source_scope,
+                    selected_page_indices=claim_pages, project_id=project_id,
+                    workspace_id=int(workspace_id),
+                    existing_rows=(*native_area_rows, *projected),
+                    wall_review_sink=wall_references)
+                references = []
+                seen = set()
+                for item in wall_references:
+                    qid = item.get("quantity_id")
+                    if (not qid or qid in seen or item.get("origin")!="AI"
+                            or item.get("quantity_status")!="To review"
+                            or item.get("inclusion_status")!="EXCLUSION"
+                            or item.get("row_role")!="reference_only"
+                            or item.get("source_sha256")!=source_sha256
+                            or not item.get("source_reference")):
+                        raise ValueError("invalid internal wall reference")
+                    seen.add(qid)
+                    references.append(_takeoff_row(
+                        workspace_id=int(workspace_id),section="Internal",
+                        element="Net internal wall faces (physical reference)",
+                        location=str(item["location"]),substrate="Wall",
+                        quantity=float(item["quantity"]),status="To review",
+                        source_page=str(item["source_page"]),
+                        source_reference=f"{SOURCE_PREFIX} · {item['source_reference']}",
+                        confidence="Documented",notes="Orthogonal room perimeter, independent RCP height and exact door deductions. Physical reference only.",
+                        row_role="reference_only",inclusion_status="EXCLUSION",
+                        unit="m²",preserve_quantity=True))
+                internal_wall_review_by_workspace[int(workspace_id)].extend(references)
+                recovered = admit_disjoint_chain_ceiling_rows(
+                    registered, projected, source_evidence=ceiling_source_evidence)
+                review_fallback_ids.update(row["quantity_id"] for row in recovered)
+                projected.extend(recovered)
+            except Exception as exc:
+                chain_ceiling_clear = False
+                current_coverage["family_gaps"].setdefault("ceiling", []).append(
+                    f"registered_chain_ceiling_projection_failed:{type(exc).__name__}")
+        
+        # The layered whole-building ceiling issuer was previously reachable
+        # only from the source-closed handoff. Invoke the same scoped issuer
+        # here only on an empty, conflict-free ceiling route. Never use a
+        # building total to replace native, section or chain review rows.
+        if (not projected and section_ceiling_clear and chain_ceiling_clear
+                and not any(not q.abstained or getattr(q, "status", None) == EvidenceResolutionStatus.CONFLICT.value
+                            for q in ceiling_source_evidence)):
+            try:
+                from pb_layered_plan_publication import project_scoped_layered_ceiling_rows
+                recovered = project_scoped_layered_ceiling_rows(
+                    source_path, source_sha256=source_sha256, source_scope=source_scope,
+                    selected_page_indices=claim_pages, project_id=project_id,
+                    workspace_id=int(workspace_id))
+                review_fallback_ids.update(row["quantity_id"] for row in recovered)
                 projected.extend(recovered)
             except Exception as exc:
                 current_coverage["family_gaps"].setdefault("ceiling", []).append(
-                    f"chain_ceiling_customer_projection_failed:{type(exc).__name__}"
+                    f"layered_ceiling_customer_projection_failed:{type(exc).__name__}"
                 )
 
         if projected:
@@ -1626,7 +1745,7 @@ def _try_physical_net_wall_rows(
                     or str(item.get("quantity_status") or "") != "To review"
                     or str(item.get("quantity_family") or "") != "ceiling_lining"
                     or (str(item.get("row_role") or "") != "ceiling_area"
-                        and item.get("quantity_id") not in chain_ids)
+                        and item.get("quantity_id") not in review_fallback_ids)
                 ):
                     raise ValueError(
                         "ceiling projection bypassed customer review state"
@@ -1635,7 +1754,7 @@ def _try_physical_net_wall_rows(
                     name: str(item.get(name) or "").strip()
                     for name in ("section", "element", "location", "substrate")
                 }
-                if item.get("quantity_id") in chain_ids and not required["substrate"]:
+                if item.get("quantity_id") in review_fallback_ids and not required["substrate"]:
                     required["substrate"] = "Ceiling"  # display element only
                 if not all(required.values()):
                     raise ValueError(
@@ -1869,6 +1988,7 @@ def _try_physical_net_wall_rows(
             claim_kwargs: Dict[str, Any] = {
                 "pages": claim_pages,
                 "recover_supported_opening_areas": True,
+                "source_native_finish_text_shadow": True,
             }
             # Physical topology belongs only to positively source-classified
             # floor-plan sheets. Other positively titled drawing sheets remain
@@ -1902,6 +2022,9 @@ def _try_physical_net_wall_rows(
                     claim_kwargs["room_area_support_pages"] = support_pages
             claim = collect_live_physical_net_wall_claim(
                 group["path"], retain_section_runtime=True, **claim_kwargs
+            )
+            source_report["canonical_recognition"] = (
+                _canonical_source_recognition_summary(claim, sha256)
             )
             from pb_takeoff_output_supersedence import blocked_commercial_claim_key
             for blocked_quantity in (
@@ -1971,16 +2094,20 @@ def _try_physical_net_wall_rows(
                     f"{type(floor_finish_output_exc).__name__}"
                 )
             try:
-                ceiling_rows_by_workspace[int(workspace_id)].extend(
-                    ceiling_rows_for_source(
-                        group["path"],
-                        claim_pages,
-                        claim,
-                        topology_pages=claim_kwargs.get("topology_pages"),
-                        source_scope=page_scope, source_sha256=sha256, chain_rows=chain_rows,
-                    )
+                source_ceiling_rows = ceiling_rows_for_source(
+                    group["path"],
+                    claim_pages,
+                    claim,
+                    topology_pages=claim_kwargs.get("topology_pages"),
+                    source_scope=page_scope, source_sha256=sha256, chain_rows=chain_rows,
+                    native_area_rows=native_area_rows if source_floor_rows is not None else (),
                 )
+                ceiling_rows_by_workspace[int(workspace_id)].extend(source_ceiling_rows)
+                source_report["ceiling_review_row_count"] = len(source_ceiling_rows)
             except Exception as ceiling_output_exc:
+                source_report["ceiling_review_error"] = (
+                    type(ceiling_output_exc).__name__
+                )
                 current_coverage["family_gaps"].setdefault(
                     "ceiling", []
                 ).append(
@@ -2490,6 +2617,10 @@ def _build_bound_wall_finish_rows(
         return [], []
 
 
+from pb_canonical_source_trace_runtime import canonical_trace_reuse_scope as _canonical_trace_reuse_scope
+
+
+@_canonical_trace_reuse_scope()
 def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
     """Run the automatic non-AI geometry pipeline on selected, rendered sheets."""
     pages = app.lquery(
@@ -2561,6 +2692,7 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
         + room_area_rows
         + floor_finish_rows
         + ceiling_rows
+        + list(getattr(app, "_live_internal_wall_review_by_workspace", {}).get(int(workspace_id), ()))
         + partition_rows
         + finish_rows
     )
@@ -2681,6 +2813,22 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
                 retained_reviewed_source_closed_row_ids
             ),
             "semantic_conflicts": [c.to_dict() if hasattr(c, "to_dict") else dict(c) for c in conflicts],
+            "source_recognition": [
+                {
+                    "source_sha256": source_report["source_sha256"],
+                    "document_ids": source_report["document_ids"],
+                    "canonical_pages": source_report.get("canonical_recognition"),
+                    "ceiling_review_row_count": source_report.get(
+                        "ceiling_review_row_count"
+                    ),
+                    "ceiling_review_error": source_report.get(
+                        "ceiling_review_error"
+                    ),
+                    "status": source_report["status"],
+                    "reason_codes": source_report.get("reason_codes", []),
+                }
+                for source_report in coverage.get("source_reports", ())
+            ],
             "coverage_lifecycle": coverage_lifecycle,
             "auto_takeoff_rows": (
                 len(all_auto_rows)
@@ -2781,6 +2929,57 @@ def auto_geometry_panel(app: Any, workspace: Dict[str, Any]) -> None:
             )
             app.st.rerun()
         if report:
+            source_recognition = report.get("source_recognition") or []
+            if source_recognition:
+                with app.st.expander(
+                    "Canonical source recognition · review only",
+                    expanded=False,
+                ):
+                    app.st.caption(
+                        "Source-native exterior, wall, opening and room-ring "
+                        "recognition receipts are candidate evidence only. "
+                        "They do not authorize measurements or customer quantities."
+                    )
+                    for source in source_recognition:
+                        app.st.caption(
+                            f"Source SHA-256: {source['source_sha256']} · "
+                            f"documents: {', '.join(map(str, source['document_ids']))} · "
+                            f"physical claim: {source['status']}"
+                        )
+                        if source["reason_codes"]:
+                            app.st.caption(
+                                "Physical claim reasons: "
+                                + ", ".join(source["reason_codes"])
+                            )
+                        if source["canonical_pages"] is None:
+                            app.st.caption(
+                                "Canonical source trace recognition is unavailable "
+                                "for this source."
+                            )
+                        else:
+                            for trace in source["canonical_pages"]:
+                                app.st.write({
+                                    "Page index": trace["page_index"],
+                                    "Trace model": trace["trace_model_id"],
+                                    "Exterior candidate": trace["exterior_candidate_status"],
+                                    "Exterior source paths": trace["exterior_candidate_path_count"],
+                                    "Wall candidates": trace["wall_candidate_count"],
+                                    "Opening candidates": trace["opening_candidate_count"],
+                                    "Room-ring candidates": trace["room_ring_candidate_count"],
+                                })
+                        ceiling_count = source["ceiling_review_row_count"]
+                        ceiling_status = (
+                            str(ceiling_count)
+                            if ceiling_count is not None
+                            else "Unavailable"
+                        )
+                        if source["ceiling_review_error"]:
+                            ceiling_status += (
+                                f" ({source['ceiling_review_error']})"
+                            )
+                        app.st.caption(
+                            "Ceiling rows staged for review: " + ceiling_status
+                        )
             methods: Dict[str, int] = {}
             for item in report.get("calibrations") or []:
                 method = str(item.get("method") or "Other")

@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import shutil
 
 import pytest
 
@@ -105,7 +107,6 @@ def test_compare_verified_retention_same_count_is_not_retention():
 
 
 def test_protected_roster_exact_and_missing_candidate(setup):
-    import shutil
     _, root, _, _, _ = setup
     candidate = root / "candidate"
     for name in ("sealed", "customer"):
@@ -121,12 +122,40 @@ def test_protected_roster_exact_and_missing_candidate(setup):
     assert not result["exact_protected_rows_retained"]
 
 
+def test_protected_roster_refuses_same_directory(setup):
+    _, root, _, _, _ = setup
+    with pytest.raises(ValueError, match="directories must differ"):
+        audit.compare_protected_roster(root, root / ".", root,
+            {"project-7": ["qty-1", "qty-2"]}, expected_count=2)
+
+
+@pytest.mark.parametrize("hardlinked_role", ["sealed", "customer"])
+def test_protected_roster_refuses_reused_hardlinked_receipt(setup, hardlinked_role):
+    _, root, _, _, _ = setup
+    candidate = root / "candidate"
+    for name in ("sealed", "customer"):
+        (candidate / name).mkdir(parents=True, exist_ok=True)
+        original = next((root / name).iterdir())
+        target = candidate / name / original.name
+        if name == hardlinked_role:
+            try:
+                os.link(original, target)
+            except OSError as exc:
+                pytest.skip(f"hardlinks unavailable: {exc}")
+        else:
+            shutil.copyfile(original, target)
+    result = audit.compare_protected_roster(root, candidate, root,
+        {"project-7": ["qty-1", "qty-2"]}, expected_count=2)
+    assert not result["exact_protected_rows_retained"]
+    assert result["retained_rows"] == 0
+
+
 @pytest.mark.parametrize("manifest,count", [({"project-7": ["qty-1"]}, 2),
     ({"project-7": ["qty-1", "qty-1"]}, 2), ({"../foreign": ["qty-1"]}, 1)])
 def test_protected_roster_rejects_invalid_scope(setup, manifest, count):
     _, root, _, _, _ = setup
     with pytest.raises(ValueError):
-        audit.compare_protected_roster(root, root, root, manifest, expected_count=count)
+        audit.compare_protected_roster(root, root / "candidate", root, manifest, expected_count=count)
 
 @pytest.mark.parametrize("mode", ["empty", "duplicate"])
 def test_both_audits_refuse_incomplete_or_duplicate_source_roster(setup, monkeypatch, mode):
@@ -135,13 +164,16 @@ def test_both_audits_refuse_incomplete_or_duplicate_source_roster(setup, monkeyp
     monkeypatch.setattr(audit, "original_roster",
                         lambda *_: [] if mode == "empty" else [row, row])
     assert not audit.audit_receipts(baseline, root, root)["full_hash_retention_verified"]
-    result = audit.compare_protected_roster(root, root, root,
+    result = audit.compare_protected_roster(root, root / "candidate", root,
         {"project-7": ["qty-1", "qty-2"]}, expected_count=2)
     assert not result["exact_protected_rows_retained"]
 
 
 def test_repeated_receipt_read_cannot_overwrite_initial_identity(setup, monkeypatch):
     _, root, _, customer, _ = setup
+    candidate = root / "candidate"
+    for name in ("sealed", "customer"):
+        shutil.copytree(root / name, candidate / name)
     stable = audit._stable_original_digest
     reads = 0
     def changed(path):
@@ -154,7 +186,7 @@ def test_repeated_receipt_read_cannot_overwrite_initial_identity(setup, monkeypa
                 identity = (*identity, 1)
         return digest, identity
     monkeypatch.setattr(audit, "_stable_original_digest", changed)
-    result = audit.compare_protected_roster(root, root, root,
+    result = audit.compare_protected_roster(root, candidate, root,
         {"project-7": ["qty-1", "qty-2"]}, expected_count=2)
     assert reads >= 2
     assert not result["exact_protected_rows_retained"]

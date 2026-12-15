@@ -88,7 +88,35 @@ def _safe_memory_diagnostics(value):
 _STAGE_NAMES = frozenset(("source_preflight_and_scope", "physical_claim_and_gc",
     "physical_claim_failed", "section_recovery_and_gc", "claim_diagnostics",
     "floor_wall_opening_families", "ceiling_families", "source_and_family_reconciliation",
-    "customer_verification", "publish_and_review"))
+    "customer_verification", "publish_and_review", "opening_reconciliation_and_gc",
+    "layered_plan_measurement_and_gc",
+    "physical_canonical_room_composition",
+    "physical_canonical_space_floor_composition",
+    "physical_canonical_wall_composition",
+    "physical_floor_grid_veto",
+    "physical_footprint_trace",
+    "physical_native_source_ingestion",
+    "physical_physical_publication",
+    "physical_room_area_authority",
+    "physical_surface_authority",
+    "physical_opening_void_authority",
+    "physical_opening_count_authority",
+    "physical_gross_wall_authority",
+    "physical_surface_ceiling_cache_release",
+    "physical_surface_ceiling_finishes",
+    "physical_surface_floor_cache_release",
+    "physical_surface_floor_correspondence",
+    "physical_surface_floor_finishes",
+    "physical_surface_geometry_cache_release",
+    "physical_surface_semantic_ingestion",
+    "physical_wall_host_binding",
+    "physical_wall_host_frames",
+    "physical_wall_opening_authority",
+    "physical_wall_ordinary_w4",
+    "physical_wall_raster_opening_capture",
+    "physical_wall_semantic_inventory",
+    "physical_wall_supplemental_w4",
+))
 
 
 def _safe_stage_telemetry(rows):
@@ -490,7 +518,7 @@ def produce_all_source_roles(
     source_role_abstention_receipts: bool = False,
     viewport_wall_identity_links: bool = False,
     layered_building_ceiling_totals: bool = True,
-    chain_room_areas: bool = False,
+    chain_room_areas: bool | None = None,
     source_grid_local_lattice_shadow: bool = False,
     checkpoint_app_identity: str | None = None,
     role_resume_from: tuple[Path, ...] = (),
@@ -508,10 +536,11 @@ def produce_all_source_roles(
         raise ValueError("layered_building_ceiling_totals must be an explicit boolean")
     if layered_building_ceiling_totals:
         requested_controls["layered_building_ceiling_totals"] = True
-    if type(chain_room_areas) is not bool:
-        raise ValueError("chain_room_areas must be an explicit boolean")
-    if chain_room_areas:
+    if chain_room_areas is not None and type(chain_room_areas) is not bool:
+        raise ValueError("chain_room_areas must be a boolean or None")
+    if chain_room_areas is True:
         requested_controls["chain_room_areas"] = True
+    effective_chain_room_areas = chain_room_areas is not False
     if type(source_grid_local_lattice_shadow) is not bool:
         raise ValueError("source_grid_local_lattice_shadow must be an explicit boolean")
     if source_grid_local_lattice_shadow:
@@ -568,6 +597,7 @@ def produce_all_source_roles(
         "benchmark_score_granted": False,
         "official_four_project_accuracy": None,
         "layered_building_ceiling_totals": layered_building_ceiling_totals,
+        "chain_room_areas": effective_chain_room_areas,
         "status": "INCOMPLETE",
     }
     if any(requested_controls.values()):
@@ -624,8 +654,11 @@ def produce_all_source_roles(
         forwarded_controls = None
         # The child defaults to enabled. Always propagate the effective mode,
         # including explicit OFF, instead of letting omission change behavior.
-        if producer_module == "tools.run_source_closed_project_handoff" and not layered_building_ceiling_totals:
-            command.append("--no-layered-building-ceiling-totals")
+        if producer_module == "tools.run_source_closed_project_handoff":
+            if not layered_building_ceiling_totals:
+                command.append("--no-layered-building-ceiling-totals")
+            if not effective_chain_room_areas:
+                command.append("--no-chain-room-areas")
         if any(requested_controls.values()):
             if producer_module == "tools.run_source_closed_project_handoff":
                 for name, enabled in requested_controls.items():
@@ -651,7 +684,9 @@ def produce_all_source_roles(
             checkpoint_context = _role_checkpoint_context(
                 checkpoint_app_identity, project_id, role, index + 1, producer_module,
                 {**requested_controls, "source_role_abstention_receipts": source_role_abstention_receipts,
-                 "family_group": family_group},
+                 "family_group": family_group, "publication_controls_schema": 2,
+                 "effective_layered_building_ceiling_totals": layered_building_ceiling_totals,
+                 "effective_chain_room_areas": effective_chain_room_areas},
             )
             restored = _restore_role_checkpoint(role_resume_from, role_dir, checkpoint_context, native_input)
         from time import perf_counter
@@ -894,8 +929,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Whole-building ceiling rows with the owner's 10 mm allowance (default on; --no-layered-building-ceiling-totals disables)",
     )
     p.add_argument(
-        "--chain-room-areas", action="store_true",
-        help="Forward --chain-room-areas to generic roles. The handoff now issues these rooms by default (owner approved 12 Dec 2026), so this flag only records the request",
+        "--chain-room-areas", action=argparse.BooleanOptionalAction, default=None,
+        help="Generic roles default on; --no-chain-room-areas explicitly disables the chain-room publication path",
     )
     p.add_argument(
         "--source-role-abstention-receipts", action="store_true",
@@ -917,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
         **({"viewport_wall_identity_links": True}
            if args.viewport_wall_identity_links else {}),
         layered_building_ceiling_totals=args.layered_building_ceiling_totals,
-        **({"chain_room_areas": True} if args.chain_room_areas else {}),
+        chain_room_areas=args.chain_room_areas,
         **({"source_grid_local_lattice_shadow": True}
            if args.source_grid_local_lattice_shadow else {}),
         **({"source_role_abstention_receipts": True}

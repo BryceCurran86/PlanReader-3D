@@ -31,6 +31,95 @@ def _overlaps(a, b, pad: float) -> bool:
     return not (a[2] + pad < b[0] or b[2] + pad < a[0] or a[3] + pad < b[1] or b[3] + pad < a[1])
 
 
+def _issued_aperture_contact(item, box):
+    """Classify issued geometry along the resolved aperture's own axis.
+
+    Canonical source geometry can be a zero-width line. Require positive
+    longitudinal coverage, not padded rectangle contact. Partial coverage
+    is ambiguous and must remain quarantined rather than issue twice.
+    """
+    a = item.opening_box
+    if item.axis not in {"horizontal", "vertical"}:
+        return "ambiguous" if _overlaps(a, box, _SAME_OPENING_PT) else None
+    along = 0 if item.axis == "horizontal" else 1
+    across = 1 - along
+    if (a[across + 2] + _SAME_OPENING_PT < box[across]
+            or box[across + 2] + _SAME_OPENING_PT < a[across]):
+        return None
+    span = a[along + 2] - a[along]
+    coverage = min(a[along + 2], box[along + 2]) - max(a[along], box[along])
+    if coverage <= 0:
+        return None
+    if span <= 0:
+        return "ambiguous"
+    if coverage >= 0.8 * span:
+        return "covered"
+    return "ambiguous"
+
+
+def _arbitrate_new_openings(resolved, existing):
+    """Return unique source-owned claims, preserving prior issued quantities.
+
+    Exact redundant observations are not new quantities. Conflicting claims
+    must all abstain, irrespective of their discovery order. Compare complete
+    observations (including axis, candidates and closed-leaf source evidence),
+    not just equal dimensions or bounding boxes.
+    """
+    unique, kept, missing = [], [], []
+    for page_no, item in resolved:
+        contacts = {_issued_aperture_contact(item, box)
+                    for box in existing.get(page_no, ())}
+        if "covered" in contacts:
+            kept.append({"item": f"{item.label} on page {page_no}",
+                         "reason": "an issued opening is drawn here; kept as it is"})
+        elif "ambiguous" in contacts:
+            missing.append({"item": f"{item.label} on page {page_no}",
+                            "reason": "partial issued aperture coverage requires unique source ownership"})
+        elif any(page_no == other_page and item == other for other_page, other in unique):
+            kept.append({"item": f"{item.label} on page {page_no}",
+                         "reason": "exact duplicate drawn opening observation"})
+        else:
+            unique.append((page_no, item))
+    conflicts = set()
+    for i, (page_no, item) in enumerate(unique):
+        for j in range(i + 1, len(unique)):
+            other_page, other = unique[j]
+            if page_no == other_page and _overlaps(item.opening_box, other.opening_box, 0.0):
+                conflicts.update((i, j))
+    accepted = []
+    for i, (page_no, item) in enumerate(unique):
+        if i in conflicts:
+            missing.append({"item": f"{item.label} on page {page_no}",
+                            "reason": "overlapping new opening claims require unique source ownership"})
+        else:
+            accepted.append((page_no, item))
+    return accepted, kept, missing
+
+
+
+def _source_opening_kind(item):
+    """A resolved leaf or explicit door-type label owns door semantics.
+
+    A bare slider, corner, or stack label can describe glazing of either
+    kind. Require a door-specific designation, or the compound corner
+    stack designation used for a traversable corner stacking door frame.
+    Do not classify from dimensions, expected takeoff trade or identity map.
+    """
+    if item.kind == "door" and item.leaf in {"hinged", "sliding"}:
+        return "door"
+    if item.kind != "coded_opening":
+        return None
+    import re
+    words = set(re.findall(r"[A-Z]+", item.label.upper()))
+    if words & {"WINDOW", "SGW", "FG", "AWNING"}:
+        return None
+    if words & {"SGD", "DOOR", "DOORS"}:
+        return "door"
+    if words & {"CRNR", "CORNER"} and words & {"STACK", "STACKER", "STACKING"}:
+        return "door"
+    return None
+
+
 def document_head_height(pdf_bytes: bytes) -> Optional[tuple[float, str]]:
     """``(head height mm, evidence id)`` of the document's corroborated AFL joinery head height, else None."""
     import fitz
@@ -100,18 +189,13 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
     for page_no, item in found:
         if item.status != STATUS_RESOLVED:
             missing.append({"item": f"{item.label} on page {page_no}", "reason": item.reason})
+    resolved, preserved, conflicting = _arbitrate_new_openings(resolved, existing)
+    kept.extend(preserved)
+    missing.extend(conflicting)
     if resolved and any(o.kind != CODED for _p, o in resolved) and head_height is None:
         head_height = document_head_height(pdf_bytes)
-    seen_boxes: dict[int, list] = {}
     for page_no, item in resolved:
         box = item.opening_box
-        if any(_overlaps(box, other, _SAME_OPENING_PT) for other in existing.get(page_no, ())):
-            kept.append({"item": f"{item.label} on page {page_no}", "reason": "an issued opening is drawn here; kept as it is"})
-            continue
-        if any(_overlaps(box, other, 0.0) for other in seen_boxes.get(page_no, ())):
-            missing.append({"item": f"{item.label} on page {page_no}", "reason": "two labels claim one drawn opening"})
-            continue
-        seen_boxes.setdefault(page_no, []).append(box)
         if item.kind == CODED:
             height_mm, height_id, basis = item.height_mm, None, CODED_BASIS
         elif head_height is None:
@@ -127,8 +211,8 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
                                                               "box": [round(v, 2) for v in item.label_box]},
                                       digest_chars=32)
         evidence = (label_id,) + ((height_id,) if height_id else ())
-        kind = "door" if item.kind != CODED else "window or door (coded)"
-        semantic = f"opening_area:{entity}"
+        kind = _source_opening_kind(item) or "window or door (coded)"
+        semantic = f"door_area:{entity}" if kind == "door" else f"opening_area:{entity}"
         qid = stable_contract_id("drawn_opening_area", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)
         quantities.append(QuantityEvidence(
@@ -138,7 +222,7 @@ def publish_drawn_openings(pdf_bytes: bytes, *, project_id: str, workspace_id: i
                 "document_id": document_id, "revision_id": revision_id, "project_id": project_id,
                 "source_sha256": digest, "workspace_id": workspace_id, "source_page": str(page_no),
                 "commercial_projection_allowed": True, "section": "Openings",
-                "element": "Door" if item.kind != CODED else "Opening (coded size)", "location": item.label,
+                "element": "Door" if kind == "door" else "Opening (coded size)", "location": item.label,
                 "measurement_basis": basis, "opening_kind": kind, "width_mm": item.width_mm, "height_mm": height_mm,
                 "drawn_symbol": item.leaf or "frame", "opening_box_pt": list(box), "label": item.label}))
         traces[qid] = CommercialTakeoffSourceTrace(

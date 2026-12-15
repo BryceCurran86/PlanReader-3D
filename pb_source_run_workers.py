@@ -303,6 +303,8 @@ def source_run_workers(pdf_path: Path, *, workers: Optional[int] = None) -> Iter
             workers = int(os.environ.get("PB_SOURCE_RUN_WORKERS", ""))
         except ValueError:
             workers = min(3, (os.cpu_count() or 1) - 1)
+        from pb_source_memory_budget import available_physical_bytes, automatic_source_workers
+        workers = automatic_source_workers(workers, available_physical_bytes(), os.cpu_count())
     if workers < 1 or _ACTIVE is not None:
         yield _ACTIVE
         return

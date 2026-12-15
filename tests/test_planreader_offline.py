@@ -10,7 +10,9 @@ import math
 import re
 import sys
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 # Ensure repo root is importable
@@ -18,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import fitz
 
+import pb_planreader_offline as offline
 from pb_planreader_offline import classify_page_offline, detect_dimensions, detect_scale
 from pb_planreader_shared import (
     SCALE_RE,
@@ -27,6 +30,94 @@ from pb_planreader_shared import (
     dimension_value_m,
     extract_scale_ratio,
 )
+
+
+class TestOfflineAnalysisDetectorOptions(unittest.TestCase):
+    def test_detector_options_skip_disabled_work_and_default_to_enabled(self):
+        detector_names = (
+            "detect_dimensions",
+            "detect_walls",
+            "detect_rooms",
+            "detect_materials",
+            "detect_colours",
+            "detect_grid_lines",
+        )
+        detector_options = {
+            "include_dimensions": False,
+            "include_walls": True,
+            "include_rooms": False,
+            "include_materials": False,
+            "include_colours": False,
+            "include_grid": False,
+        }
+        with TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "blank.pdf"
+            pdf = fitz.open()
+            pdf.new_page()
+            pdf.save(pdf_path)
+            pdf.close()
+
+            with ExitStack() as stack:
+                detectors = {
+                    name: stack.enter_context(
+                        patch.object(offline, name, return_value=[])
+                    )
+                    for name in detector_names
+                }
+                detectors["detect_grid_lines"].return_value = {
+                    "horizontal": [],
+                    "vertical": [],
+                    "grid_detected": False,
+                }
+                result = offline.analyze_page_offline(
+                    pdf_path, 1, use_ocr=False, **detector_options
+                )
+
+            for name, detector in detectors.items():
+                if name == "detect_walls":
+                    detector.assert_called_once()
+                else:
+                    detector.assert_not_called()
+
+            self.assertEqual(result["wall_count"], 0)
+            self.assertEqual(result["dimensions"], [])
+            self.assertEqual(result["grid"], {
+                "horizontal": [],
+                "vertical": [],
+                "grid_detected": False,
+            })
+            self.assertEqual(result["detectors_run"], {
+                "dimensions": False,
+                "walls": True,
+                "rooms": False,
+                "materials": False,
+                "colours": False,
+                "grid": False,
+            })
+            report = offline.generate_report(result)
+            self.assertIn("Dimensions found: Not analyzed", report)
+            self.assertIn("Grid lines: Not analyzed", report)
+            self.assertIn("Total rooms: Not analyzed", report)
+
+            with ExitStack() as stack:
+                detectors = {
+                    name: stack.enter_context(
+                        patch.object(offline, name, return_value=[])
+                    )
+                    for name in detector_names
+                }
+                detectors["detect_grid_lines"].return_value = {
+                    "horizontal": [],
+                    "vertical": [],
+                    "grid_detected": False,
+                }
+                default_result = offline.analyze_page_offline(
+                    pdf_path, 1, use_ocr=False
+                )
+
+            for detector in detectors.values():
+                detector.assert_called_once()
+            self.assertTrue(all(default_result["detectors_run"].values()))
 
 
 class TestDetectScaleAbstains(unittest.TestCase):

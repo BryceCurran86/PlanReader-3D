@@ -317,6 +317,21 @@ def accepts_paired_jamb_retry(before, after, original_barriers, retried_barriers
     return True
 
 
+def needs_labelled_dark_room_retry(result, *, viewport, source_words):
+    """Retry only for uncovered literal room labels inside the source extent."""
+    from shapely.geometry import Polygon, box
+
+    prior = [r for r in result.rings if r.status.value == "candidate"]
+    if not prior:
+        return True  # preserve the established zero-room recovery path
+    extent = box(*viewport)
+    polys = [Polygon(r.polygon_pdf_pts, r.interior_hole_rings_pdf_pts) for r in prior]
+    if any(p.is_empty or not p.is_valid for p in polys):
+        return False
+    return any(extent.covers(label) and not any(p.covers(label) for p in polys)
+               for label in _room_label_boxes(source_words))
+
+
 def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words):
     """Transfer labelled dark-painted room candidates without legend/title pockets.
 
@@ -335,46 +350,80 @@ def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words)
     extent = box(*viewport)
     prior_closures = {c.closure_id: c for c in before.closures}
     dark_closures = {c.closure_id: c for c in dark.closures}
-    old = {r.record_id for r in before.rings if r.status.value == "candidate"}
-    # Next and dark-painted builders mint independent closure identities.
-    # When the Next path already owns candidate rooms, dark recovery must
-    # retain every prior closure id. When Next left zero rooms, labelled
-    # dark-painted rooms may supply room topology while prior Next closures
-    # are retained additively for opening continuity.
-    if old and not set(prior_closures) <= set(dark_closures):
-        return None, "dark_painted_recovery_dropped_prior_closures"
-    kept = []
+    old_rings = [r for r in before.rings if r.status.value == "candidate"]
+    old = {r.record_id: r for r in old_rings}
+    if len(old) != len(old_rings):
+        return None, "dark_painted_recovery_prior_identity_conflict"
+    if any(not set(r.bounding_closure_ids) <= set(prior_closures) for r in old_rings):
+        return None, "labelled_room_closure_lineage_incomplete"
+    # Keep the actual original records, not a replacement built by another
+    # producer. This also makes overlap checking independent of ring order.
+    kept = list(old_rings)
     polygons = []
+    for ring in old_rings:
+        poly = Polygon(ring.polygon_pdf_pts, getattr(ring, "interior_hole_rings_pdf_pts", ()))
+        if not poly.is_valid or poly.is_empty:
+            return None, "dark_painted_recovery_prior_identity_conflict"
+        if any(poly.intersection(other).area > 1e-6 for other in polygons):
+            return None, "labelled_dark_painted_rooms_overlap"
+        polygons.append(poly)
+    new_rings = []
+    seen = set(old)
     for ring in dark.rings:
         if ring.status.value != "candidate":
+            continue
+        if ring.record_id in old:
+            if ring != old[ring.record_id]:
+                return None, "dark_painted_recovery_prior_identity_conflict"
             continue
         poly = Polygon(ring.polygon_pdf_pts, getattr(ring, "interior_hole_rings_pdf_pts", ()))
         if not poly.is_valid or poly.is_empty or not extent.contains(poly):
             continue
-        if ring.record_id in old:
-            kept.append(ring)
-            polygons.append(poly)
-            continue
         if not any(poly.covers(label) for label in labels):
             continue
-        if any(poly.intersection(other).area > 1e-6 for other in polygons):
+        # An independently minted duplicate of an already retained room
+        # contributes no new geometry or identity. Never replace the old one.
+        if any(poly.equals(other) for other in polygons[:len(old_rings)]):
+            continue
+        if ring.record_id in seen or any(poly.intersection(other).area > 1e-6 for other in polygons):
             return None, "labelled_dark_painted_rooms_overlap"
+        seen.add(ring.record_id)
+        new_rings.append(ring)
         kept.append(ring)
         polygons.append(poly)
-    if not kept or not {r.record_id for r in kept} - old:
+    if not new_rings:
         return None, "labelled_dark_painted_room_candidates_unavailable"
-    if not old <= {r.record_id for r in kept}:
-        return None, "dark_painted_recovery_dropped_prior_rooms"
-    needed = set()
-    for ring in kept:
-        needed.update(str(v) for v in ring.bounding_closure_ids)
+    needed = {str(v) for ring in new_rings for v in ring.bounding_closure_ids}
     if not needed <= set(dark_closures):
         return None, "labelled_room_closure_lineage_incomplete"
-    closures = list(dark_closures[i] for i in sorted(needed))
-    for cid, closure in prior_closures.items():
-        if cid not in needed:
-            closures.append(closure)
-            needed.add(cid)
+    # Preserve existing closures exactly, including ones unrelated to these
+    # rooms. For nonempty prior topology, do not add a second identity at a
+    # physically overlapping closure. Missing geometry is not proof.
+    def closure_shape(c):
+        try:
+            a, b = c.gap_interval
+            lo, hi = c.band
+            shape = box(a, lo, b, hi) if c.horizontal else box(lo, a, hi, b)
+            return shape if shape.is_valid and shape.area > 0 else None
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    prior_shapes = [closure_shape(c) for c in prior_closures.values()]
+    closures = []
+    for cid in sorted(needed):
+        closure = dark_closures[cid]
+        if cid in prior_closures:
+            if closure != prior_closures[cid]:
+                return None, "dark_painted_recovery_prior_closure_conflict"
+            closures.append(prior_closures[cid])
+            continue
+        if old and prior_closures:
+            shape = closure_shape(closure)
+            if shape is None or any(p is None or shape.intersection(p).area > 1e-6
+                                    for p in prior_shapes):
+                return None, "dark_painted_recovery_prior_closure_conflict"
+        closures.append(closure)
+    closures.extend(c for cid, c in prior_closures.items() if cid not in needed)
     closures = tuple(closures)
     if hasattr(dark, "__dataclass_fields__"):
         recovered = replace(dark, rings=tuple(kept), closures=closures)
@@ -394,3 +443,69 @@ def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words)
             ambiguous_swing_count=getattr(dark, "ambiguous_swing_count", 0),
         )
     return recovered, "labelled_dark_painted_rooms_recovered_for_review"
+
+
+def retain_recovered_room_barriers(before, recovered, strips, fills, *, prior_room_ids=()):
+    """Reconcile the exact original barriers for accepted historical rooms.
+
+    Do not promote the entire dense historical ink inventory. A strip must
+    both contact a selected ring and carry native path ownership declared by
+    that ring's producer. Preserve all prior pieces, and retain composite
+    source ordinals rather than reducing a paired wall to its first path.
+    Ambiguous same-key geometry or incomplete room lineage abstains.
+    """
+    from shapely.geometry import Polygon
+    from pb_layered_wall_doorway_room_ring_shadow import NOISE_PT
+    from pb_user_assisted_review_topology import BarrierRecorder, _piece_key
+
+    merged = BarrierRecorder(
+        strips=dict(before.strips), fills=dict(before.fills),
+        closures=dict(before.closures),
+        recovered_strip_paths=dict(before.recovered_strip_paths),
+    )
+    # The prior candidate objects and their existing recorder have already
+    # been retained unchanged by the caller. Authenticate every newly added
+    # room against the dark producer's own pieces, not against prior ink.
+    prior_ids = frozenset(prior_room_ids)
+    for ring in recovered.rings:
+        if ring.status.value != "candidate" or getattr(ring, "record_id", None) in prior_ids:
+            continue
+        face = Polygon(ring.polygon_pdf_pts, ring.interior_hole_rings_pdf_pts)
+        if not face.is_valid or face.is_empty:
+            return None
+        # Match-only representation noise, identical to the original
+        # ring builder's boundary inventory. The actual piece is unchanged.
+        local = face.buffer(NOISE_PT * 2)
+        required = set(ring.bounding_wall_path_indices)
+        required_fills = {
+            int(owner.rsplit(":", 1)[1])
+            for owners in ring.edge_owner_ids for owner in owners
+            if owner.startswith("layered_wall_fill:")
+        }
+        found = set()
+        found_fills = set()
+        for strip in strips:
+            ids = set(strip.native_path_indices())
+            if not ids.intersection(required) or not strip.polygon.intersects(local):
+                continue
+            key = _piece_key(strip.path_index, strip.polygon)
+            previous = merged.strips.get(key)
+            if previous is not None and not previous.equals(strip.polygon):
+                return None
+            merged.strips[key] = strip.polygon
+            merged.recovered_strip_paths[key] = tuple(sorted(
+                ids | set(merged.recovered_strip_paths.get(key, ()))
+            ))
+            found.update(ids)
+        for index, polygon in fills:
+            if index not in required_fills or not polygon.intersects(local):
+                continue
+            key = _piece_key(index, polygon)
+            previous = merged.fills.get(key)
+            if previous is not None and not previous.equals(polygon):
+                return None
+            merged.fills[key] = polygon
+            found_fills.add(index)
+        if not required.issubset(found) or not required_fills.issubset(found_fills):
+            return None
+    return merged

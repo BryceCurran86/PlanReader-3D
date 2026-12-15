@@ -18,13 +18,15 @@ def room(width=2536.0, depth=3570.0, outline=None, status=S.CANDIDATE, box=BOX, 
 
 
 def ring(closures=("c1",), box=BOX, name="OFFICE"):
-    return SimpleNamespace(record_id=f"ring_{name}_{box[0]}", ring_bbox_pdf_pts=box, room_names=(name,),
+    return SimpleNamespace(record_id=f"ring_{name}_{box[0]}", ring_record_id=f"native_{name}_{box[0]}",
+                           ring_bbox_pdf_pts=box, room_names=(name,),
                            bounding_closure_ids=tuple(closures))
 
 
 def door(mark="D15", rings=("ring_OFFICE_100.0",), closure="c1", status=S.CANDIDATE, at=(170.0, 302.0)):
     x, y = at
-    return SimpleNamespace(mark=mark, status=status, ring_record_ids=tuple(rings), closure_id=closure,
+    return SimpleNamespace(record_id=f"door_{mark}_{closure}_{x}_{y}", mark=mark,
+                           status=status, ring_record_ids=tuple(rings), closure_id=closure,
                            width_mm=920.0, height_mm=2040.0, tag_bbox=(x - 6, y - 8, x + 6, y + 8))
 
 
@@ -143,3 +145,65 @@ def test_tag_on_an_inner_partition_line_is_not_a_wall_opening():
 
 def test_outer_area_is_the_shoelace_area():
     assert outer_area_pt2([(0, 0), (4, 0), (4, 3), (0, 3)]) == 12.0
+
+def test_nonrectangular_native_perimeter_uses_actual_edges_and_exact_door_roster():
+    # A U-shaped recess adds real wall length, so the rectangular perimeter
+    # would be wrong even though both figured axes and bounds agree.
+    box = (100.,100.,200.,200.)
+    polygon = [(100.,100.),(200.,100.),(200.,200.),(170.,200.),
+               (170.,160.),(130.,160.),(130.,200.),(100.,200.)]
+    r=room(width=2000.,depth=2000.,outline=3.36,box=box)
+    r.chain_mm_per_point=20.
+    r.width_dimension_ids=("horizontal",)
+    r.depth_dimension_ids=("vertical",)
+    binding=ring(box=box)
+    d=door(at=(180.,200.))
+    def run_shape(points=polygon, doors=(d,)):
+        return measure_wall_faces([r],[binding],doors,{r.record_id:2400.},
+             source_sha256="s",ring_polygons={binding.record_id:points})[0]
+    face=run_shape()
+    assert face.status is S.CANDIDATE
+    assert face.perimeter_basis=="orthogonal_native_ring"
+    assert face.perimeter_mm==9600.
+    assert face.gross_area_m2==23.04
+    assert face.door_record_ids==(d.record_id,)
+    assert face.net_area_m2==21.1632
+    assert run_shape(doors=(d,d)).status is S.ABSTAINED
+    diagonal=list(polygon)
+    diagonal[4]=(160.,160.)
+    assert run_shape(diagonal).status is S.ABSTAINED
+    r.chain_mm_per_point=18.
+    assert run_shape().status is S.ABSTAINED
+
+
+def test_orthogonal_reentrant_room_measures_actual_perimeter():
+    from pb_chain_room_wall_face_shadow import _authenticated_orthogonal_perimeter_mm
+    # A notch adds two 1 m returns to a 4 x 4 m bounding rectangle.
+    points = ((0,0),(40,0),(40,40),(25,40),(25,30),(15,30),(15,40),(0,40))
+    r = room(width=4000, depth=4000, outline=15.0, box=(0,0,40,40))
+    r.chain_mm_per_point = 100.0
+    r.width_dimension_ids = ("x",)
+    r.depth_dimension_ids = ("y",)
+    assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) == 18000.0
+    b = ring(box=r.general_ring_bbox)
+    d = door(rings=(b.record_id,), at=(8,0))
+    (face,) = measure_wall_faces([r], [b], [d], {r.record_id:2400}, source_sha256="s",
+                                ring_polygons={b.record_id:points})
+    assert face.status is S.CANDIDATE
+    assert face.perimeter_basis == "orthogonal_native_ring"
+    assert face.gross_area_m2 == 43.2
+    assert face.net_area_m2 == 41.3232
+    assert face.door_record_ids == (d.record_id,)
+
+
+def test_nonrectangular_perimeter_refuses_inconsistent_scale_or_axis_receipt():
+    from pb_chain_room_wall_face_shadow import _authenticated_orthogonal_perimeter_mm
+    points = ((0,0),(40,0),(40,40),(25,40),(25,30),(15,30),(15,40),(0,40))
+    r = room(width=4000, depth=4000, outline=15.0, box=(0,0,40,40))
+    r.chain_mm_per_point = 90.0
+    r.width_dimension_ids = ("x",)
+    r.depth_dimension_ids = ("y",)
+    assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) is None
+    r.chain_mm_per_point = 100.0
+    r.depth_dimension_ids = ("x",)
+    assert _authenticated_orthogonal_perimeter_mm(r, ring(box=r.general_ring_bbox), points) is None

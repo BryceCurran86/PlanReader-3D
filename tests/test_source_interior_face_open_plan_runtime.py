@@ -135,3 +135,17 @@ def test_generic_native_section_discovery_and_physical_ring_ownership():
     assert {s["label"] for s in audit.source_section_ownership[0]["sections"]} == set(labels)
     assert audit.invented_partition_count == 0
     assert not audit.measurement_authorized
+
+
+def test_grouped_section_discovery_excludes_openings_and_equipment_keeps_room_semantics():
+    from pb_source_interior_face_open_plan_runtime import _open_section_labels_present
+    names = ("FOOD PREP", "WASH UP", "DRY STORE", "FOOD SERVICE", "POS COUNTER",
+             "SALES", "M-AMB", "F-AMB", "D01", "W06", "FOOD", "DISPLAY", "BED 2")
+    words = tuple((10 + i * 12, 10 + row * 10, 20 + i * 12, 18 + row * 10,
+                   token, row, 0, i)
+                  for row, name in enumerate(names) for i, token in enumerate(name.split()))
+    assert _open_section_labels_present(words) == tuple(
+        name for name in names if name not in ("D01", "W06", "FOOD", "DISPLAY"))
+    # An identically named room elsewhere does not establish unique section ownership.
+    duplicate = (*words, (10, 200, 20, 208, "SALES", 40, 0, 0))
+    assert "SALES" not in _open_section_labels_present(duplicate)

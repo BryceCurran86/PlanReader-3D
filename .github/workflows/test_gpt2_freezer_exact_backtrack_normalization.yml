@@ -12,8 +12,8 @@ on:
       - ".github/workflows/test_gpt2_freezer_exact_backtrack_normalization.yml"
 
 concurrency:
-  group: gpt2-freezer-backtrack-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: gpt2-freezer-backtrack-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

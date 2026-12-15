@@ -52,6 +52,7 @@ from pb_physical_opening_void_authority import (
 )
 from pb_physical_scale_authority import PhysicalScaleProducer, PhysicalScaleSelector
 from pb_schedule_opening_instance_binding_authority import (
+    _competing_plan_tag_observation_ids,
     ScheduleOpeningInstanceBindingProducer,
 )
 from pb_schedule_row_height_authority import (
@@ -560,6 +561,7 @@ def compose_live_physical_opening_voids(
                 decision_scope_id=binding_selector.decision_scope_id,
             )
     schedule_binding_authority = schedule_binding_producer.authority()
+    competing_elevation_tags = schedule_binding_authority.shared_tag_observation_ids()
 
     row_height_producer = ScheduleRowHeightProducer.from_source_visibility_producer(
         source_visibility_producer
@@ -882,7 +884,13 @@ def compose_live_physical_opening_voids(
         )
         opening_kind = kind_resolution.opening_kind
         elevation_frame_record = None
-        if type_mark and opening_kind in {"door", "window"}:
+        # A reused observation is a contested plan instance, even if the
+        # elevation type itself has a fully authenticated frame. Keep the
+        # independent physical-void and schedule paths unchanged.
+        if (type_mark and opening_kind in {"door", "window"}
+                and tag_observation_id
+                and tag_observation_id == tag_observation_id.strip()
+                and tag_observation_id not in competing_elevation_tags):
             elevation_frame_result = elevation_frame_area_authority.resolve(
                 OpeningElevationFrameAreaSelector(
                     document_id=published.revision.document_id,

@@ -67,9 +67,11 @@ def test_handoff_issues_chain_rooms_by_default_and_runners_only_forward_requests
     # owner approved switching the chain-room rows on (12 Dec 2026)
     for function in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked):
         assert inspect.signature(function).parameters["chain_room_areas"].default is True
-    # the outer runners forward an explicit request only; absent, the handoff's own default applies
-    for function in (roles.produce_all_source_roles, bench._produce_project):
-        assert inspect.signature(function).parameters["chain_room_areas"].default is False
+    # Omission resolves to ON for fresh extraction, explicit OFF is preserved,
+    # and saved-run scoring must not reinterpret an extraction mode.
+    assert inspect.signature(roles.produce_all_source_roles).parameters["chain_room_areas"].default is None
+    assert inspect.signature(bench._produce_project).parameters["chain_room_areas"].default is True
+    assert inspect.signature(bench.run_benchmark).parameters["chain_room_areas"].default is None
 
 
 def test_handoff_cli_switch_is_on_unless_turned_off():
@@ -84,23 +86,26 @@ def test_handoff_cli_switch_is_on_unless_turned_off():
 def test_all_roles_runner_forwards_the_switch_as_a_requested_control():
     from tools import gpt3_owner_all_source_role_handoff as roles
 
-    with pytest.raises(ValueError, match="chain_room_areas must be an explicit boolean"):
+    with pytest.raises(ValueError, match="chain_room_areas must be a boolean or None"):
         roles.produce_all_source_roles(project_id="p", source_dir=".", output_dir=".", chain_room_areas="yes")
 
 
 def test_benchmark_runner_refuses_the_switch_when_only_rescoring(tmp_path):
     from tools import run_frozen120_owner_benchmark as bench
 
-    with pytest.raises(ValueError, match="chain room rows require fresh extraction"):
-        bench.run_benchmark(source_dir=tmp_path, identity_map_dir=tmp_path, output_dir=tmp_path,
-                            saved_run_dir=tmp_path, timeout_min=1, chain_room_areas=True)
+    for mode in (True, False):
+        with pytest.raises(ValueError, match="chain_room_areas requires fresh extraction"):
+            bench.run_benchmark(source_dir=tmp_path, identity_map_dir=tmp_path, output_dir=tmp_path,
+                                saved_run_dir=tmp_path, timeout_min=1, chain_room_areas=mode)
 
 
-def test_benchmark_checkpoint_context_only_names_the_switch_when_on(tmp_path):
+def test_benchmark_checkpoint_context_names_both_effective_modes(tmp_path):
     from tools import run_frozen120_owner_benchmark as bench
 
-    off = bench._checkpoint_context("app", tmp_path, (), False)
-    assert "chain_room_areas" not in off
+    off = bench._checkpoint_context("app", tmp_path, (), False, False, False)
+    assert off["chain_room_areas"] is False and off["layered_building_ceiling_totals"] is False
+    assert off["publication_controls_schema"] == 2
+    assert bench._checkpoint_context("app", tmp_path, (), False)["chain_room_areas"] is True
     assert bench._checkpoint_context("app", tmp_path, (), False, False, True)["chain_room_areas"] is True
 
 
@@ -131,3 +136,17 @@ def test_a_room_that_is_not_its_chains_rectangle_gets_no_area_rows(monkeypatch):
     result = publication.publish_chain_rooms(b"x", project_id="p", workspace_id=1, existing_rows=[_row(7, "Office")])
     assert result.status == "abstained"
     assert {"item": "LAUNDRY", "reason": "room_not_the_rectangle_of_its_chains"} in result.not_published
+
+def test_existing_floor_owner_requires_exact_source_plane_and_unique_location():
+    row = {"quantity_family":"floor_area", "source_sha256":"a"*64,
+           "source_page":"7","source_bbox":(0,0,10,10),"quantity_id":"q",
+           "canonical_entity_ids":("floor",),
+           "commercial_projection_provenance":{"quantity":{
+               "quantity_id":"q","family":"floor_area","abstained":False,
+               "blocking_reasons":(),"input_entity_ids":("floor",),
+               "metadata":{"location":"Office"}}}}
+    args = ("a"*64,7,"OFFICE",(0,0,10,10))
+    assert publication._owned_floor_matches((row,), *args)
+    assert not publication._owned_floor_matches((row,row), *args)
+    assert not publication._owned_floor_matches((dict(row,source_page="8"),), *args)
+    assert not publication._owned_floor_matches((dict(row,source_bbox=(0,0,5,10)),), *args)
