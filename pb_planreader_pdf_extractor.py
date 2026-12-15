@@ -5157,6 +5157,21 @@ class GenericPlanReaderExtractor:
             self.extraction_status["roof_covering_shadow"] = "failed"
         self._mark_performance("roof_covering_shadow_complete")
 
+        # Native roof framing axis discovery is source-scoped review evidence.
+        # It cannot establish a physical member census or metric 3D endpoints.
+        try:
+            from pb_structural_roof_endpoint_discovery import discover_roof_member_endpoints
+            self.canonical_structural_members_live["roof_endpoint_review"] = (
+                discover_roof_member_endpoints(doc, target_pages, _native_text, _source_sha256())
+            )
+        except Exception as exc:
+            self.canonical_structural_members_live["roof_endpoint_review"] = {
+                "status": "abstained",
+                "reason": f"roof_endpoint_discovery_failed:{type(exc).__name__}",
+                "commercial_projection_allowed": False,
+            }
+
+
         # Assemble the source-revision canonical Building -> Level graph only
         # after every live object family has completed. Storey ownership is
         # propagated solely through proven level IDs / physical relationships;
