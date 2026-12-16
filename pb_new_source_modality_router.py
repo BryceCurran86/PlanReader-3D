@@ -20,11 +20,13 @@ class SourcePageModality:
     raster_image_instances: int
     raster_unique_xrefs: tuple[int, ...]
     original_vector_path_count: int
+    format_kind: str = "native_vector"
     commercial_publishable: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return dict(
             route=self.route,reason=self.reason,
+            format_kind=self.format_kind,
             raster_coverage_fraction=round(self.raster_coverage_fraction,5),
             raster_image_instances=self.raster_image_instances,
             raster_unique_xrefs=list(self.raster_unique_xrefs),
@@ -73,15 +75,31 @@ def classify_source_page_modality(
     fraction=min(1.,float(union.area/page_area)) if union else 0.
     # Two gates: high raster COVERAGE and multiple substantial image tiles.
     # A photo/logo plus CAD geometry cannot hijack the source-native route.
-    raster=fraction>=.74 and len(polygons)>=4
+    tiled_raster = fraction >= .74 and len(polygons) >= 4
+    single_raster_scan = (
+        not tiled_raster
+        and fraction >= .74
+        and len(polygons) >= 1
+        and vector_path_count < 100
+    )
+    if tiled_raster:
+        route = "tiled_raster_underlay"
+        reason = "source_architectural_geometry_dominantly_tiled_image"
+        format_kind = "mixed_format" if vector_path_count >= 250 else "raster_backed"
+    elif single_raster_scan:
+        route = "raster_backed_scan"
+        reason = "source_architectural_geometry_single_raster_scan"
+        format_kind = "raster_backed"
+    else:
+        route = "native_vector"
+        reason = "source_native_vector_geometry_preferred"
+        format_kind = "mixed_format" if (fraction >= .20 and vector_path_count >= 250) else "native_vector"
     return SourcePageModality(
-        route="tiled_raster_underlay" if raster else "native_vector",
-        reason=(
-            "source_architectural_geometry_dominantly_tiled_image"
-            if raster else "source_native_vector_geometry_preferred"
-        ),
+        route=route,
+        reason=reason,
         raster_coverage_fraction=fraction,
         raster_image_instances=len(polygons),
         raster_unique_xrefs=tuple(sorted(xrefs)),
         original_vector_path_count=vector_path_count,
+        format_kind=format_kind,
     )

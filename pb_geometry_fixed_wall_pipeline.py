@@ -148,22 +148,42 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     from pb_new_source_trace_preview import source_native_trace_preview
     from pb_geometry_approved_interior import trace_approved_interior
     from pb_new_source_modality_router import classify_source_page_modality
+    from pb_residential_cross_sheet_registration import (
+        audit_dimension_chain_authority,
+        register_residential_drawing_set,
+    )
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
     with fitz.open(source) as doc:
-        decisions=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True).decisions
-        raster_pages={d.page_index for d in decisions if d.classification==FLOOR_PLAN
-                      and classify_source_page_modality(doc[d.page_index],vector_path_count=0).route=='tiled_raster_underlay'}
+        scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True)
+        decisions=scope.decisions
+        page_modalities={
+            d.page_index: classify_source_page_modality(doc[d.page_index])
+            for d in decisions if d.classification==FLOOR_PLAN
+        }
+        raster_pages={
+            idx for idx, mod in page_modalities.items()
+            if mod.route in ('tiled_raster_underlay', 'raster_backed_scan')
+        }
+        page_words_by_index={
+            d.page_index: tuple(doc[d.page_index].get_text('words'))
+            for d in decisions if d.classification==FLOOR_PLAN
+        }
+    drawing_set_registration=register_residential_drawing_set(
+        source, expected_source_sha256=digest, allow_corroborated_ocr_titles=False,
+    )
     reports=[]
     for d in decisions:
         if d.classification!=FLOOR_PLAN: continue
         raster=d.page_index in raster_pages
+        modality=page_modalities[d.page_index]
+        source_format=modality.to_dict() if hasattr(modality,'to_dict') else dict(route=getattr(modality,'route','native_vector'))
         # A bound floor plan accompanied only by its legend is not a second
         # physical drawing. All real mixed drawing types remain blocked.
         from pb_geometry_approved_interior import structural_plan_with_legend_only
         if not structural_plan_with_legend_only(d):
-            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason='mixed_sheet_requires_isolation')); continue
+            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason='mixed_sheet_requires_isolation',source_format=source_format)); continue
         stages=[]
         def done(s): stages.append(s); progress(f'Page {d.page_index+1}: {s}')
         try:
@@ -174,7 +194,14 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                 if trace.get('source_sha256')!=digest or trace.get('page_index')!=d.page_index:
                     raise ValueError('raster_source_identity_mismatch')
                 result=trace.get('raster_ordered_geometry_review') or dict(status='ABSTAINED',reason='raster_ordered_review_unavailable')
+                dim_audit=audit_dimension_chain_authority(
+                    d.page_index,
+                    trace.get('dimension_reference_stage'),
+                    page_words=page_words_by_index.get(d.page_index, ()),
+                )
                 result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True,
+                            source_format=source_format,
+                            dimension_authority=dim_audit.to_dict(),
                             physical_exterior_authenticated=False,quantity_authorized=False,commercial_publishable=False)
                 reports.append(result)
                 continue
@@ -185,12 +212,21 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
             baseline=trace_approved_interior(source,exterior,progress=progress)
             done('native_wall_inventory_and_hashes_locked')
             result=complete_fixed_wall_stage(source,baseline,progress=done)
-            result.update(exterior=exterior,baseline=baseline,stage_order=stages)
+            outer_bounds=polygon(baseline['approved_exterior']).bounds if isinstance(baseline,dict) and baseline.get('approved_exterior') else None
+            dim_audit=audit_dimension_chain_authority(
+                d.page_index,
+                baseline.get('dimension_reference_stage') if isinstance(baseline,dict) else None,
+                page_words=page_words_by_index.get(d.page_index, ()),
+                outer_bounds_pdf_pts=outer_bounds,
+            )
+            result.update(exterior=exterior,baseline=baseline,stage_order=stages,
+                          source_format=source_format,
+                          dimension_authority=dim_audit.to_dict())
             reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
-            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=str(exc),stage_order=stages))
+            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=str(exc),stage_order=stages,source_format=source_format))
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
-    return dict(source_sha256=digest,pages=reports,quantity_authorized=False,commercial_publishable=False)
+    return dict(source_sha256=digest,drawing_set_registration=drawing_set_registration,pages=reports,quantity_authorized=False,commercial_publishable=False)
 
 
 def render_fixed_regions(page, result):
