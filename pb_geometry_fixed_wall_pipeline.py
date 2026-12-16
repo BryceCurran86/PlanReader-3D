@@ -153,6 +153,10 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         register_residential_drawing_set,
     )
     from pb_residential_opening_rules import build_opening_completeness_audit
+    from pb_residential_heights_ceilings import (
+        extract_ceiling_pitches_and_features,
+        extract_floor_and_ceiling_heights,
+    )
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
@@ -173,6 +177,17 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         }
     drawing_set_registration=register_residential_drawing_set(
         source, expected_source_sha256=digest, allow_corroborated_ocr_titles=False,
+    )
+    adm_pkt=drawing_set_registration.get('admission_packet') or {}
+    height_evidence_pages=sorted(set(adm_pkt.get('elevation_pages', ())) | set(adm_pkt.get('section_pages', ())))
+    heights_evidence=extract_floor_and_ceiling_heights(
+        source,
+        evidence_page_indices=height_evidence_pages if height_evidence_pages else None,
+    )
+    ceiling_pages=sorted(set(adm_pkt.get('floor_plan_pages', ())) | set(height_evidence_pages) | set(adm_pkt.get('roof_plan_pages', ())))
+    ceiling_features=extract_ceiling_pitches_and_features(
+        source,
+        page_indices=ceiling_pages if ceiling_pages else None,
     )
     reports=[]
     for d in decisions:
@@ -204,11 +219,15 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                     result.get('openings', ()),
                     result.get('rejected_openings', ()),
                     mm_per_pt=dim_audit.mm_per_pt,
+                    default_head_height_mm=heights_evidence.joinery_head_height_mm,
+                    wall_height_mm=heights_evidence.ceiling_height_mm or heights_evidence.plate_height_mm,
                 )
                 result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True,
                             source_format=source_format,
                             dimension_authority=dim_audit.to_dict(),
                             opening_completeness_audit=opening_audit,
+                            heights_evidence=heights_evidence.to_dict(),
+                            ceiling_features=ceiling_features,
                             physical_exterior_authenticated=False,quantity_authorized=False,commercial_publishable=False)
                 reports.append(result)
                 continue
@@ -230,11 +249,15 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                 result.get('openings', ()),
                 result.get('rejected_openings', ()),
                 mm_per_pt=dim_audit.mm_per_pt,
+                default_head_height_mm=heights_evidence.joinery_head_height_mm,
+                wall_height_mm=heights_evidence.ceiling_height_mm or heights_evidence.plate_height_mm,
             )
             result.update(exterior=exterior,baseline=baseline,stage_order=stages,
                           source_format=source_format,
                           dimension_authority=dim_audit.to_dict(),
-                          opening_completeness_audit=opening_audit)
+                          opening_completeness_audit=opening_audit,
+                          heights_evidence=heights_evidence.to_dict(),
+                          ceiling_features=ceiling_features)
             reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=str(exc),stage_order=stages,source_format=source_format))
