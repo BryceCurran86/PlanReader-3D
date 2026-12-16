@@ -426,3 +426,174 @@ def compute_independent_residential_measurements(
             "rooms": wall_room_rows,
         },
     }
+
+
+MIN_FLOORING_EXTENSION_MM = 11.0
+_FRAMED_WALL_CONSTRUCTIONS = frozenset({"framed_plasterboard", "timber_stud", "steel_stud"})
+_NO_EXTENSION_CONSTRUCTIONS = frozenset({"solid_masonry", "concrete_wall", "tiled_hob", "explicit_no_undercut"})
+
+
+def compute_flooring_installation_allowance(
+    inside_face_area_m2: float,
+    boundary_segments: Sequence[Mapping[str, Any]],
+    *,
+    extension_mm: float = MIN_FLOORING_EXTENSION_MM,
+) -> dict[str, Any]:
+    """AG42: apply owner's >= 11 mm flooring extension beyond inside plasterboard face where applicable."""
+    if not isinstance(inside_face_area_m2, (int, float)) or inside_face_area_m2 <= 0:
+        return {"status": "ABSTAINED", "reason": "invalid_inside_face_area"}
+    eff_ext_mm = max(MIN_FLOORING_EXTENSION_MM, float(extension_mm))
+
+    eligible_m = 0.0
+    exempt_m = 0.0
+    segment_details: list[dict[str, Any]] = []
+    for seg in boundary_segments:
+        length_m = float(seg.get("length_m") or 0.0)
+        if length_m <= 0:
+            continue
+        construction = str(seg.get("wall_construction") or "framed_plasterboard").lower()
+        explicit_exception = bool(seg.get("explicit_drawing_exception"))
+        if explicit_exception or construction in _NO_EXTENSION_CONSTRUCTIONS:
+            exempt_m += length_m
+            seg_ext = 0.0
+            reason = "explicit_drawing_exception" if explicit_exception else f"wall_construction_{construction}"
+        elif construction in _FRAMED_WALL_CONSTRUCTIONS:
+            eligible_m += length_m
+            seg_ext = eff_ext_mm
+            reason = "framed_plasterboard_minimum_11mm_extension"
+        else:
+            exempt_m += length_m
+            seg_ext = 0.0
+            reason = "unverified_wall_construction_no_invented_extension"
+        segment_details.append({
+            "segment_id": seg.get("segment_id"),
+            "length_m": round(length_m, 4),
+            "wall_construction": construction,
+            "applied_extension_mm": seg_ext,
+            "extension_area_m2": round(length_m * (seg_ext / 1000.0), 5),
+            "reason": reason,
+        })
+
+    ext_area_m2 = round(eligible_m * (eff_ext_mm / 1000.0), 4)
+    return {
+        "status": "COMPUTED",
+        "inside_face_area_m2": round(float(inside_face_area_m2), 4),
+        "minimum_extension_rule_mm": MIN_FLOORING_EXTENSION_MM,
+        "applied_extension_mm": eff_ext_mm,
+        "eligible_framed_perimeter_m": round(eligible_m, 4),
+        "exempt_perimeter_m": round(exempt_m, 4),
+        "extension_area_m2": ext_area_m2,
+        "installation_area_m2": round(float(inside_face_area_m2) + ext_area_m2, 4),
+        "segments": segment_details,
+    }
+
+
+def compute_closed_door_flooring_transition(
+    opening: Mapping[str, Any],
+    room_a_id: str,
+    room_b_id: str,
+    *,
+    finish_a: str,
+    finish_b: str,
+    mm_per_pt: float,
+) -> dict[str, Any]:
+    """AG43: split doorway threshold at actual closed-door line without gap, overlap or double count."""
+    b = opening.get("bounds_pdf_pts")
+    if not (isinstance(b, (list, tuple)) and len(b) == 4) or mm_per_pt <= 0:
+        return {"status": "ABSTAINED", "reason": "invalid_opening_bounds_or_scale"}
+    x0, y0, x1, y1 = map(float, b)
+    scale_m = float(mm_per_pt) / 1000.0
+    total_thresh_m2 = (x1 - x0) * (y1 - y0) * (scale_m * scale_m)
+
+    closed_line = opening.get("closed_leaf_line_pdf_pts")
+    if not closed_line and isinstance(opening.get("closed_leaf_source_evidence"), Mapping):
+        closed_line = opening["closed_leaf_source_evidence"].get("closed_leaf_line_pdf_pts")
+
+    frac_a = 0.5
+    basis = "jamb_centerline_fallback"
+    if isinstance(closed_line, (list, tuple)) and len(closed_line) == 2:
+        (lx0, ly0), (lx1, ly1) = closed_line
+        horizontal_opening = (x1 - x0) >= (y1 - y0)
+        if horizontal_opening and (y1 - y0) > 1e-6:
+            leaf_y = (float(ly0) + float(ly1)) / 2.0
+            frac_a = min(1.0, max(0.0, (leaf_y - y0) / (y1 - y0)))
+            basis = "authenticated_closed_leaf_line"
+        elif (not horizontal_opening) and (x1 - x0) > 1e-6:
+            leaf_x = (float(lx0) + float(lx1)) / 2.0
+            frac_a = min(1.0, max(0.0, (leaf_x - x0) / (x1 - x0)))
+            basis = "authenticated_closed_leaf_line"
+
+    area_a = round(total_thresh_m2 * frac_a, 5)
+    area_b = round(total_thresh_m2 - area_a, 5)
+    return {
+        "status": "COMPUTED",
+        "opening_id": opening.get("opening_id"),
+        "room_a": room_a_id,
+        "room_b": room_b_id,
+        "finish_a": finish_a,
+        "finish_b": finish_b,
+        "transition_basis": basis,
+        "total_threshold_area_m2": round(total_thresh_m2, 5),
+        "room_a_extension_m2": area_a,
+        "room_b_extension_m2": area_b,
+        "gap_m2": 0.0,
+        "overlap_m2": 0.0,
+        "double_counting_prevented": True,
+    }
+
+
+def compute_feature_ceiling_surface_area(
+    flat_footprint_m2: float,
+    *,
+    profile: str = "flat",
+    pitch_degrees: Optional[float] = None,
+    bulkhead_perimeter_m: float = 0.0,
+    bulkhead_drop_mm: float = 0.0,
+    skylight_opening_area_m2: float = 0.0,
+    source_sha256: str = "residential-source",
+    surface_id: str = "ceiling-feature-001",
+) -> dict[str, Any]:
+    """AG44 + AG45: calculate actual ceiling surface area with rake, bulkheads and skylights."""
+    if not isinstance(flat_footprint_m2, (int, float)) or flat_footprint_m2 <= 0:
+        return {"status": "ABSTAINED", "reason": "invalid_flat_footprint"}
+    prof = str(profile or "flat").lower()
+    if prof == "excluded_unlined":
+        return {
+            "status": "COMPUTED",
+            "profile": prof,
+            "flat_footprint_m2": round(float(flat_footprint_m2), 4),
+            "base_surface_area_m2": 0.0,
+            "bulkhead_drop_area_m2": 0.0,
+            "skylight_deduction_m2": 0.0,
+            "net_ceiling_surface_area_m2": 0.0,
+        }
+
+    if prof in ("raked", "pitched"):
+        if pitch_degrees is None or pitch_degrees <= 0:
+            return {"status": "ABSTAINED", "reason": "authenticated_pitch_required_for_sloped_ceiling"}
+        raked = calculate_raked_ceiling_geometry(
+            flat_footprint_m2,
+            pitch_degrees=pitch_degrees,
+            source_sha256=source_sha256,
+            surface_id=surface_id,
+        )
+        if raked.get("status") != "AUTHENTICATED":
+            return {"status": "ABSTAINED", "reason": raked.get("reason", "raked_calculation_abstained")}
+        base_area = float(raked["sloped_area_m2"])
+    else:
+        base_area = float(flat_footprint_m2)
+
+    bulkhead_area = max(0.0, float(bulkhead_perimeter_m)) * max(0.0, float(bulkhead_drop_mm) / 1000.0)
+    skylight_deduct = min(base_area, max(0.0, float(skylight_opening_area_m2)))
+    net_area = max(0.0, base_area + bulkhead_area - skylight_deduct)
+    return {
+        "status": "COMPUTED",
+        "profile": prof,
+        "pitch_degrees": pitch_degrees if prof in ("raked", "pitched") else 0.0,
+        "flat_footprint_m2": round(float(flat_footprint_m2), 4),
+        "base_surface_area_m2": round(base_area, 4),
+        "bulkhead_drop_area_m2": round(bulkhead_area, 4),
+        "skylight_deduction_m2": round(skylight_deduct, 4),
+        "net_ceiling_surface_area_m2": round(net_area, 4),
+        "measured_independently_of_floor": True,
+    }
