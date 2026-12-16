@@ -15,6 +15,7 @@ on:
       - 'pb_new_source_modality_router.py'
       - 'pb_source_floor_plan_page_scope.py'
       - 'tests/test_residential_phase*.py'
+      - 'tools/review_residential_reference_discrepancies.py'
       - 'pb_ordered_geometry_review_ui.py'
       - 'tests/test_ordered_geometry_review_ui.py'
       - 'pb_raster_hash_short_wall_review.py'
