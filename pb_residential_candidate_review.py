@@ -24,6 +24,7 @@ from pb_residential_materials_measurements import (
     _polygon_from_region,
 )
 from pb_residential_opening_rules import build_opening_completeness_audit
+from pb_residential_structural_authentication import authenticate_residential_structure
 
 _REVIEW_ROLES = frozenset(("named_region", "circulation_candidate", "fixture_supported_wc_candidate"))
 REVIEW_EVIDENCE_STAGES = (
@@ -88,6 +89,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     scale=dims.mm_per_pt if dims.authority_status=="AUTHENTICATED" else None
     if scale is not None and (not math.isfinite(scale) or scale<=0):
         scale=None
+    structural_auth=authenticate_residential_structure(
+        result,
+        dimension_stage=dimension_stage,
+        baseline=result.get("baseline"),
+        mm_per_pt=scale,
+    ).to_dict()
     openings=build_opening_completeness_audit(
         result.get("openings",()),result.get("rejected_openings",()),
         mm_per_pt=scale,default_head_height_mm=None,wall_height_mm=None,
@@ -151,6 +158,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     return dict(
         status="CANDIDATE_ONLY",source_sha256=digest,page_index=page_index,
         source_format=sheet,dimension_authority=dimension,
+        structural_authentication=structural_auth,
         heights_evidence=heights,ceiling_features=features,wall_finishes=finishes,
         opening_completeness_audit=openings,measurements=measured,
         completed_review_evidence_stages=stages,

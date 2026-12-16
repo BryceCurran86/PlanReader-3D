@@ -41,13 +41,16 @@ def remove_isolated_printed_glyph_barriers(rgb, lines, protected_geometry, words
         if not all(math.isfinite(v) for v in bounds):
             continue
         x0,y0,x1,y1=bounds
-        # Restrict to horizontal text, not rotation-dependent guesswork.
-        if x1<=x0 or y1<=y0 or (x1-x0)<(y1-y0):
+        if x1<=x0 or y1<=y0:
             continue
-        h=(y1-y0)*sy
+        is_horizontal=(x1-x0)>=(y1-y0)
+        # Support both horizontal and 90-degree vertical printed architectural labels
+        # while still requiring multiple detached character-shaped ink islands.
+        char_extent=(y1-y0)*sy if is_horizontal else (x1-x0)*sx
+        word_span=(x1-x0)*sx if is_horizontal else (y1-y0)*sy
         a=max(0,math.floor(x0*sx));b=max(0,math.floor(y0*sy))
         c=min(ink.shape[1],math.ceil(x1*sx));d=min(ink.shape[0],math.ceil(y1*sy))
-        if a>=c or b>=d:
+        if a>=c or b>=d or char_extent<=0 or word_span<=0:
             continue
         inside=[]
         for i in np.unique(ids[b:d,a:c]):
@@ -57,10 +60,12 @@ def remove_isolated_printed_glyph_barriers(rgb, lines, protected_geometry, words
             x,y,w,hh,area=stats[i]
             if not (a<=x and b<=y and x+w<=c and y+hh<=d):
                 continue
-            # Glyph islands have vertical extent, not a lone horizontal dash
-            # or dimension tick; prohibit wide bars and tiny noise.
-            if not (.25*h<=hh<=h and .10*h<=w<=.95*h and area>=4
-                    and area<=.72*w*hh):
+            # Glyph islands have character proportions along the text axis,
+            # prohibiting wide structural bars and tiny noise.
+            primary=hh if is_horizontal else w
+            secondary=w if is_horizontal else hh
+            if not (.25*char_extent<=primary<=char_extent and .10*char_extent<=secondary<=.95*char_extent
+                    and area>=4 and area<=.72*w*hh):
                 continue
             inside.append(i)
         # Multiple independently detached character-shaped components, spread
@@ -68,8 +73,13 @@ def remove_isolated_printed_glyph_barriers(rgb, lines, protected_geometry, words
         # or an underline alone is never enough.
         if len(inside)<max(3,math.ceil(chars*.6)):
             continue
-        span=max(stats[i,0]+stats[i,2] for i in inside)-min(stats[i,0] for i in inside)
-        if span<.6*(c-a):
+        if is_horizontal:
+            span=max(stats[i,0]+stats[i,2] for i in inside)-min(stats[i,0] for i in inside)
+            box_span=c-a
+        else:
+            span=max(stats[i,1]+stats[i,3] for i in inside)-min(stats[i,1] for i in inside)
+            box_span=d-b
+        if span<.6*box_span:
             continue
         chosen.update(inside)
         matched+=1
