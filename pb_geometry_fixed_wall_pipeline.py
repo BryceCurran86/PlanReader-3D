@@ -1,0 +1,136 @@
+"""Ordered source-native candidate geometry: no wall mutation after hash binding."""
+from collections import defaultdict
+from hashlib import sha256
+import json
+import re
+from pathlib import Path
+import fitz
+from shapely.geometry import Polygon, box
+from pb_next_wall_ring_preview import _closed_union
+from pb_source_layer_roles import source_wall_layer_role, layer_words
+
+
+def polygon(row):
+    return Polygon(row['polygon_pdf_pts'], row.get('interior_hole_rings_pdf_pts', ()))
+
+
+def shape(p):
+    return dict(polygon_pdf_pts=list(p.exterior.coords)[:-1],
+                interior_hole_rings_pdf_pts=[list(h.coords)[:-1] for h in p.interiors])
+
+
+def native_lines(words):
+    groups = defaultdict(list)
+    for w in words:
+        groups[w[5], w[6]].append(w)
+    for ws in groups.values():
+        yield (' '.join(str(w[4]) for w in sorted(ws,key=lambda w:w[7])),
+               box(min(w[0] for w in ws), min(w[1] for w in ws), max(w[2] for w in ws), max(w[3] for w in ws)))
+
+
+def open_frames(rows, words, wall_ids, outer, scale, occupied):
+    """Printed height x width, unique aligned original wall ends, no leaf overlap.
+
+    These are topological zone thresholds, not solid walls or physical doors.
+    Never add a threshold merely because two walls have an unlabelled gap.
+    """
+    if not scale or scale <= 0:
+        return []
+    bands = defaultdict(list)
+    for i, r in enumerate(rows):
+        if i not in wall_ids or source_wall_layer_role(r.get('layer')) != 'internal' or not r.get('fill') or max(r['fill'][:3]) >= .3:
+            continue
+        x0,y0,x1,y1 = q = tuple(r['rect'])
+        if x1<=x0 or y1<=y0: continue
+        for axis in (0,1):
+            n=1-axis
+            bands[axis,round(q[n],1),round(q[n+2],1)].append((i,q))
+    lines=list(native_lines(words)); found={}
+    for text, label in lines:
+        m=re.fullmatch(r'([\d,]+)\s+[xX×]\s*([\d,]*)', text)
+        if not m or not 1800<=int(m[1].replace(',',''))<=3000: continue
+        widths=[(int(m[2].replace(',','')),label)] if m[2] else [(int(t.replace(',','')),label.union(p).envelope) for t,p in lines if re.fullmatch(r'[\d,]+',t) and label.distance(p)<1 and abs(p.centroid.x-label.centroid.x)<7 and p.centroid.y>label.centroid.y]
+        for mm, labelbox in widths:
+            if not 600<=mm<=2000: continue
+            candidates={}
+            for (axis,_,__), items in bands.items():
+                n=1-axis
+                for i,a in items:
+                    for j,z in items:
+                        lo,hi=a[axis+2],z[axis]; l,h=max(a[n],z[n]),min(a[n+2],z[n+2])
+                        if hi<=lo or h-l<.8 or abs((hi-lo)*scale-mm)>3 or abs(a[n]-z[n])>.05 or abs(a[n+2]-z[n+2])>.05: continue
+                        bounds=(lo,l,hi,h) if axis==0 else (l,lo,h,hi); q=box(*bounds)
+                        lc=labelbox.centroid.coords[0][axis]
+                        if abs(lc-(lo+hi)/2)>max(3,(hi-lo)*.18) or labelbox.distance(q)>1 or not outer.covers(q) or any(q.intersection(p).area>.25*q.area for p in occupied): continue
+                        candidates[tuple(round(v,4) for v in bounds)]=(i,j,bounds)
+            if len(candidates)==1:
+                k,(i,j,bounds)=next(iter(candidates.items()))
+                found[k]=dict(kind='open_frame',bounds_pdf_pts=bounds,native_path_ids=[i,j],printed_width_mm=mm,source_callout_bounds=labelbox.bounds)
+    return list(found.values())
+
+
+def collect_openings(rows, words, baseline):
+    from pb_source_window_footprint_continuity import detect_exterior_window_footprint_bridges
+    from pb_source_swing_door_footprint_continuity import detect_exterior_swing_door_footprint_bridges
+    from pb_source_sliding_door_footprint_continuity import detect_exterior_sliding_door_footprint_bridges
+    from pb_source_garage_door_footprint_continuity import detect_exterior_garage_door_footprint_bridges
+    from pb_source_internal_swing_room_barrier import detect_source_internal_swing_room_barriers
+    from pb_source_native_cavity_slider_jamb_shadow import match_source_native_cavity_sliders
+    outer=polygon(baseline['approved_exterior']); marks=[]; page=baseline['page_index']
+    def add(kind,bounds,ids):
+        q=box(*bounds)
+        if q.area>0 and outer.buffer(.1).covers(q):
+            marks.append(dict(kind=kind,bounds_pdf_pts=list(bounds),native_path_ids=list(ids)))
+    for kind, fn in [('window',detect_exterior_window_footprint_bridges),('swing',detect_exterior_swing_door_footprint_bridges),('sliding',detect_exterior_sliding_door_footprint_bridges),('garage',detect_exterior_garage_door_footprint_bridges),('swing',detect_source_internal_swing_room_barriers)]:
+        for obj in fn(rows,words,page_index=page):
+            r=obj.to_dict(); add(kind,r['bounds_pdf_pts'],[v for k,v in r.items() if k.endswith('_path_id') and type(v) is int])
+    for obj in match_source_native_cavity_sliders(rows,words,page_index=page):
+        r=obj.to_dict(); lo,hi=r['clear_interval_pdf_pts']; a,z=r['band_pdf_pts']; add('cavity',(lo,a,hi,z) if r['horizontal'] else (a,lo,z,hi),r['host_path_ids']+r['jamb_path_ids']+[r['leaf_path_id']])
+    for r in baseline['openings']:
+        if r['kind']=='sliding_leaf_frame_closure': add('robe_slider',r['bounds_pdf_pts'],r['native_path_indices'])
+    scale=baseline['dimension_reference_stage']['scale']; marks+=open_frames(rows,words,{r['native_path_index'] for r in baseline['walls']},outer,scale.get('mm_per_pt') if scale.get('status')=='CONSENSUS' else None,[box(*r['bounds_pdf_pts']) for r in marks])
+    for i,r in enumerate(marks): r['opening_id']=f'aperture-{i+1:03d}';r['physical_opening_authenticated']=False
+    return marks
+
+
+def form_fixed_rooms(baseline, marks, rows, words):
+    """Keep every bounded region, even if its literal room label is absent."""
+    outer=polygon(baseline['approved_exterior']); domain=outer.envelope.buffer(5)
+    wall_rows=baseline['walls']+baseline['fills']; before=sha256(json.dumps(wall_rows,sort_keys=True).encode()).hexdigest()
+    apertures=[box(*r['bounds_pdf_pts']) for r in marks]
+    barrier=_closed_union([polygon(r) for r in wall_rows]+apertures)
+    free=domain.difference(barrier)
+    rooms=sorted([p for p in getattr(free,'geoms',[free]) if p.geom_type=='Polygon' and p.area>0 and not p.boundary.intersects(domain.boundary.buffer(.01)) and outer.buffer(.1).covers(p)],key=lambda p:p.bounds)
+    labels=list(baseline['room_labels']); known={(r['label'],tuple(r['bbox_pdf_pts'])) for r in labels}
+    for text,p in native_lines(words):
+        if text in ('KIT','WIP','MASTER BED','LIN','BR') and (text,p.bounds) not in known and outer.covers(p.centroid): labels.append(dict(label=text,bbox_pdf_pts=p.bounds))
+    assigned=defaultdict(list); missed=[]
+    for r in labels:
+        hits=[i for i,p in enumerate(rooms) if p.covers(box(*r['bbox_pdf_pts']).centroid)]
+        if len(hits)==1: assigned[hits[0]].append(r['label'])
+        else: missed.append(r)
+    links=[[j for j,a in enumerate(apertures) if p.boundary.intersection(a.buffer(.1)).length>1] for p in rooms]
+    scale=baseline['dimension_reference_stage']['scale'].get('mm_per_pt') or 0
+    regions=[]
+    for i,p in enumerate(rooms):
+        names=assigned[i]; adjacent={name for j in range(len(rooms)) if i!=j and set(links[i]).intersection(links[j]) for name in assigned[j]}
+        fixture_ids=[j for j,r in enumerate(rows) if {'plumbing','fixture'}<=set(layer_words(r.get('layer'))) and r.get('rect') is not None and p.covers(box(*r['rect']).centroid)]
+        text=[str(w[4]).upper() for w in words if p.covers(box(*w[:4]).centroid)]
+        if names: role='named_region'; name=' / '.join(names)
+        elif fixture_ids and 'ROLL' in text and len(links[i])==1 and 'ENS' in adjacent: role='fixture_supported_wc_candidate'; name='Ensuite toilet'
+        elif not fixture_ids and len(links[i])>=3 and any(marks[j]['kind']=='open_frame' for j in links[i]) and len(adjacent)>=2: role='circulation_candidate'; name='Laundry hall' if 'LAUNDRY' in adjacent else 'Bathroom / WC hall' if {'WC','BATH'}<=adjacent else 'Hallway'
+        elif scale and p.buffer(-150/scale).is_empty: role='narrow_void_review'; name='Narrow residual — review'
+        else: role='unclassified_enclosed_region'; name='Unlabelled region — review'
+        regions.append(dict(shape(p),region_id=f'region-{i+1:03d}',labels=names,display_name=name,role=role,opening_ids=[marks[j]['opening_id'] for j in links[i]],fixture_native_path_ids=fixture_ids,adjacent_labels=sorted(adjacent),physical_room_authenticated=False))
+    assert before==sha256(json.dumps(wall_rows,sort_keys=True).encode()).hexdigest()
+    return dict(status='CANDIDATE',wall_inventory_sha256=before,wall_count=len(wall_rows),regions=regions,unbound_labels=missed,quantity_authorized=False,commercial_publishable=False)
+
+
+def complete_fixed_wall_stage(pdf_path, baseline):
+    from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
+    data=Path(pdf_path).read_bytes()
+    if sha256(data).hexdigest()!=baseline['source_sha256']: raise ValueError('source_digest_mismatch')
+    with fitz.open(stream=data,filetype='pdf') as doc:
+        page=doc[baseline['page_index']]; rows=list(shared_native_drawings(page)); words=list(shared_native_words(page))
+        marks=collect_openings(rows,words,baseline)
+        return dict(form_fixed_rooms(baseline,marks,rows,words),openings=marks,source_sha256=baseline['source_sha256'],page_index=baseline['page_index'])
