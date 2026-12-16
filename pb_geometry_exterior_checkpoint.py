@@ -173,6 +173,10 @@ def exterior_checkpoint(page, attempt, *, page_index, source_sha256):
             report["residual_role_review"] = audit
     if getattr(attempt, "framed_shopfront_assemblies", ()):
         report["framed_shopfront_assemblies"] = [r.to_dict() for r in attempt.framed_shopfront_assemblies]
+        from pb_geometry_nested_entrance_rail_review import review_nested_entrance_rail
+        rail_review = review_nested_entrance_rail(page, report)
+        if rail_review is not None:
+            report["nested_entrance_rail_review"] = rail_review
     if attempt.status != "CANDIDATE" or len(points) < 4 or len(attempt.source_wall_path_ids) < 4:
         return report
     polygon = Polygon(points)
