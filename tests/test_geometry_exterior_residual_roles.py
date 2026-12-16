@@ -44,3 +44,24 @@ def test_missing_header_or_dates_or_real_wall_preserves_entire_grid(monkeypatch)
         result=review_exterior_band_roles(p,receipt)
         assert result["source_proven_annotation_count"]==0,mutation
         assert result["remaining_structural_review_count"]==4
+
+
+def test_screen_panel_rail_owners_keep_kerb_and_column_paths():
+    from shapely.geometry import box
+    from pb_geometry_exterior_residual_roles import review_screen_panel_rails
+    def line(a,b,**kw):
+        return dict({"items":[("l",fitz.Point(*a),fitz.Point(*b))],
+                     "color":(0,0,0),"fill":None,"layer":""},**kw)
+    rows=[line((x,20),(x,80)) for x in (100,100,101,102,103,103)]
+    rows.extend([line((106,0),(106,120)),line((100,18),(103,18))])
+    words=[(92,45,98,55,"SES",1,0,0)]
+    bands=[dict(band_index=0,native_path_ids=list(range(8)))]
+    def run(outer=box(0,0,80,100),tags=words,codes={"SES"}):
+        return review_screen_panel_rails(rows,tags,bands,outer,codes,set())
+    result=run()
+    assert len(result)==1 and result[0]["native_path_ids"]==list(range(6))
+    assert not result[0]["geometry_removed"]
+    assert not run(tags=[]) and not run(codes=set())
+    assert not run(outer=box(0,0,102,100))
+    rows[0]["layer"]="Enclosure_WallExternal"
+    assert not run()
