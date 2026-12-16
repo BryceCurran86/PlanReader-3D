@@ -608,6 +608,7 @@ def source_native_trace_preview(
         )
         raster_inside_face = ()
         raster_boundary_evidence = {}
+        raster_pixel_lattice = {}
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
         cur_b01_review_census = None
@@ -770,6 +771,7 @@ def source_native_trace_preview(
                 page, source_raster_xrefs=source_modality.raster_unique_xrefs,
                 boundary_evidence=raster_boundary_evidence,
                 viewport_pdf_pts=viewport_pdf_pts,
+                source_pixel_lattice=raster_pixel_lattice if dimension_reference_stage else None,
             )
             # Preserve every native path offset, but mask ALL native-vector
             # wall candidates for this image-backed plan page.
@@ -1189,6 +1191,11 @@ def source_native_trace_preview(
                 staged = read_dimension_stage()
             if staged is not None:
                 dimension_reference_block = staged.to_dict()
+                if raster_pixel_lattice:
+                    from pb_raster_hash_short_wall_review import review_short_hash_bands
+                    dimension_reference_block["short_raster_hash_band_review"] = review_short_hash_bands(
+                        **raster_pixel_lattice, stage=dimension_reference_block,
+                        segments=raster_trace.candidate_axis_segments_pdf_pts, outer_polygon=raster_inside_face)
                 # DH03.2 review suggestions are nested under the existing diagnostic
                 # stage; they must not alter signed or canonical geometry.
                 try:
