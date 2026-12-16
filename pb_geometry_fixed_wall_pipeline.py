@@ -8,6 +8,7 @@ import fitz
 from shapely.geometry import Polygon, box
 from pb_next_wall_ring_preview import _closed_union
 from pb_source_layer_roles import source_wall_layer_role, layer_words
+from pb_shared_native_vector_inventory import shared_native_inventory_scope
 
 
 # This is the controller contract, not another geometry or measurement engine.
@@ -242,6 +243,7 @@ def complete_fixed_wall_stage(pdf_path, baseline, *, progress=lambda stage:None)
         return result
 
 
+@shared_native_inventory_scope()
 def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """Automatic document classification, then one locked pipeline per plan.
 

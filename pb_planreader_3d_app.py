@@ -6430,6 +6430,25 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 break
     chosen=st.selectbox("Drawing page",labels,index=default_page_index,key=f"plan_mapper_page_select_{workspace['id']}")
     page=pages.iloc[labels.index(chosen)].to_dict()
+    # Exactly one review route per interaction. Do not run the legacy
+    # canonical page trace, page image render, or 3D tools after ordered
+    # document review. Legacy guided/manual tools retain their own evidence
+    # contract and remain explicitly selectable until quantity integration.
+    from pb_ordered_geometry_review_ui import ORDERED_REVIEW, EXISTING_TOOLS, REVIEW_MODES, render_ordered_geometry_review
+    review_mode=st.radio("Plan Mapper mode",REVIEW_MODES,index=0,
+                         key=f"plan_mapper_review_mode_{workspace['id']}")
+    if review_mode==ORDERED_REVIEW:
+        source_rows=lquery("SELECT path,sha256 FROM documents WHERE id=? AND workspace_id=?",
+                           (int(page["document_id"]),int(workspace["id"])))
+        source=source_rows[0] if source_rows else {}
+        render_ordered_geometry_review(st,path=source.get("path"),workspace_id=int(workspace["id"]),
+            document_id=int(page["document_id"]),registered_sha=source.get("sha256"),
+            selected_page_index=int(page["page_no"])-1)
+        return
+    if review_mode!=EXISTING_TOOLS:
+        st.error("Unknown Plan Mapper mode. No geometry route launched.")
+        return
+    st.caption("Existing guided/manual tools: separate source-evidence contract; ordered review is not run here.")
     from pb_memory_stability_v1220 import regular_file
     if regular_file(page.get("image_path")) is None:
         with st.spinner("Rendering the selected drawing only..."):
@@ -6555,41 +6574,6 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     "room outlines page by page. This can be slow on detailed "
                     "drawings. No source preview becomes a measured quantity."
                 )
-        # Separate candidate geometry workflow. Its output is intentionally
-        # not written into the ordinary measurement / signed trace state.
-        with st.expander("Ordered geometry — exterior, hashes, openings and rooms", expanded=False):
-            st.caption("Automatically selects original plan sheets, checks the exterior, locks native walls, then applies typed openings and groups connected spaces. Review only.")
-            ordered_key=f"ordered_fixed_geometry_{int(page['document_id'])}_{digest}"
-            if st.button("Run ordered geometry", key=f"ordered_fixed_run_{int(page['document_id'])}"):
-                if stored_sha and stored_sha != digest:
-                    st.error("Original PDF changed since registration.")
-                else:
-                    from pb_geometry_fixed_wall_pipeline import run_ordered_geometry
-                    stage_progress=st.empty()
-                    try:
-                        with st.spinner("Running ordered source-native geometry stages..."):
-                            ordered=run_ordered_geometry(doc_path,expected_source_sha256=digest,
-                                progress=lambda message:stage_progress.info(message))
-                        st.session_state[ordered_key]=ordered
-                    except (ValueError,RuntimeError,OSError) as exc:
-                        st.error(f"Ordered geometry stopped: {exc}")
-            ordered=st.session_state.get(ordered_key)
-            if ordered:
-                from pb_geometry_fixed_wall_pipeline import render_fixed_regions
-                for candidate in ordered["pages"]:
-                    st.write(f"PDF page {candidate['page_index']+1}: {candidate['status']}")
-                    if candidate["status"]!="CANDIDATE":
-                        st.caption(candidate.get("reason","Review required"))
-                        continue
-                    if candidate.get("review_only"):
-                        st.warning("Raster topology review only: exterior wall and fixture classification are not authenticated.")
-                    st.caption(" → ".join(candidate["stage_order"]))
-                    st.write(f"{len(candidate['openings'])} aperture candidates · {len(candidate['regions'])} bounded regions · {len(candidate['unbound_labels'])} unresolved labels")
-                    if candidate["page_index"]==selected_pdf_page-1:
-                        with fitz.open(doc_path) as geometry_doc:
-                            st.image(render_fixed_regions(geometry_doc[candidate["page_index"]],candidate),use_container_width=True)
-                        st.dataframe([{"Region":r["display_name"],"Review role":r["role"]} for r in candidate["regions"]],use_container_width=True)
-                    st.caption("Candidate geometry only; not a quantity or authenticated physical room.")
         if batch_clicked and (not stored_sha or stored_sha==digest):
             st.session_state[history_key]=()
             from pb_canonical_source_trace_runtime import (

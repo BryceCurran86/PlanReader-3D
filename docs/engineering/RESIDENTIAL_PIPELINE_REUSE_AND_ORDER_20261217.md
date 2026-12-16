@@ -140,3 +140,56 @@ multi-plan reference verification.
   Python 3.12.16 with repository-pinned Shapely 2.1.2, PyMuPDF 1.28.0,
   OpenCV 4.14.0 and NumPy 2.3.5. This is replay retention, not signed
   residential benchmark accuracy or production/CI approval.
+
+## GPT06 — remove duplicate residential review work (17 Dec 2026)
+
+Observed duplicate: the Plan Mapper ordered geometry expander ran the
+document controller, then fell through to an independent automatic legacy
+page trace. Changing a selected drawing could start a second geometry
+producer even when the ordered document was already reviewed. The result
+schemas are not interchangeable, so promoting the ordered topology to the
+canonical quantity contract would be unsafe.
+
+Implemented:
+- Plan Mapper defaults to the residential ordered review mode. It returns
+  before selected-page image generation, legacy canonical tracing, guided
+  manual measurement tools and the old 3D preview. The existing guided/manual
+  tools are still explicitly selectable and do not launch the ordered review.
+  No old code or signed customer records removed; invalid mode fails closed.
+- The same ordered document controller runs once on explicit launch. Page
+  selection, display reruns and repeat requests reuse a session-private,
+  bounded cache (existing SharedPdfGeometryCache, 6 entries/32 MiB). Report
+  keys include exact source SHA, workspace/document scope, controller version
+  and runtime library version; cached JSON is immutable and decoded to a
+  fresh object on read. An explicit Refresh intentionally recomputes; source
+  changes invalidate admission. Only the selected candidate overlay is
+  rendered, and repeated rendering is cached with the exact page-receipt
+  digest. On abstention no competing geometry detector is called.
+- Reused the existing bounded shared-native-inventory scope over the full
+  ordered document execution (rather than only within the source preview).
+  Exact untouched ordinary drawing/word extraction can now be shared across
+  controller, exterior and interior consumers. No change to independent
+  physical/metric source verification, OCR source authority, or geometry
+  algorithms. Do not share differently configured/mutable input evidence.
+
+Verification: 217 selected local tests passed, including duplicate launch
+and overlay reuse, session/workspace/document isolation, changed original,
+abstention/no fallback, attempted authority escalation, explicit legacy route
+and unknown-mode rejection. Actual app dispatcher executed in an isolated
+test; no full running Streamlit browser session or customer delivery tested.
+
+| Original | Controller runtime | Observed raw drawing/word cache hits | Opening/region candidates | Full GPT05 report and PNG |
+| --- | ---: | ---: | --- | --- |
+| Lot16 (raster) | 13.743 s | 1 / 1 | 15 / 30 | identical |
+| 3Laurel (native) | 43.298 s | 2 / 4 | 46 / 29 | identical |
+
+Raw cache hit counts are observations inside the new run (not a measured
+difference against the previous run). Runtime is one local observation, not
+a general speedup benchmark. The main saving is avoiding an extra legacy
+trace and repeating a complete ordered review on UI interaction.
+
+GPT06 review-route consolidation is not GPT29 normal Analyse integration:
+ordinary production/customer and legacy guided tools retain their original
+canonical evidence contracts. Authenticating and wiring a single physical
+measurement graph is still required; no quantities or VR access are promoted.
+Maryborough and Frozen120 original-source benchmark remain shelved.

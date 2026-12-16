@@ -1,0 +1,183 @@
+"""Exclusive Plan Mapper ordered-review UI; no metric or legacy trace authority.
+
+Use the existing bounded geometry cache for immutable candidate reports and
+overlays within one session. The ordered controller is the only producer.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import json
+
+import fitz
+
+from pb_geometry_fixed_wall_pipeline import (
+    CONTROLLER_VERSION, REVIEW_STAGES, render_fixed_regions, run_ordered_geometry,
+)
+from pb_shared_pdf_geometry_cache import GeometryCacheKey, SharedPdfGeometryCache
+
+ORDERED_REVIEW = "Residential ordered geometry review"
+EXISTING_TOOLS = "Existing guided and manual measurement tools"
+REVIEW_MODES = (ORDERED_REVIEW, EXISTING_TOOLS)
+_CACHE_KEY = "_pb_residential_ordered_review_cache_v1"
+
+
+@dataclass(frozen=True)
+class ReviewSource:
+    path: Path
+    digest: str
+    workspace_id: int
+    document_id: int
+
+    def cache_key(self, kind, page_index=0):
+        return GeometryCacheKey(
+            self.digest, page_index,
+            f"workspace:{self.workspace_id}:document:{self.document_id}:{CONTROLLER_VERSION}",
+            f"local-review-{CONTROLLER_VERSION}-pymupdf-{fitz.VersionBind}", kind,
+        )
+
+
+def registered_review_source(path, *, workspace_id, document_id, registered_sha):
+    source = Path(path) if path else None
+    if source is None or source.suffix.lower() != ".pdf" or not source.is_file():
+        raise ValueError("Registered original PDF required.")
+    digest = sha256(source.read_bytes()).hexdigest()
+    expected = str(registered_sha or "").strip().lower()
+    if expected and expected != digest:
+        raise ValueError("Original PDF changed since registration.")
+    return ReviewSource(source, digest, int(workspace_id), int(document_id))
+
+
+def _session_cache(session):
+    cache = session.get(_CACHE_KEY)
+    if not isinstance(cache, SharedPdfGeometryCache):
+        cache = SharedPdfGeometryCache(max_entries=6, max_bytes=32*1024*1024)
+        session[_CACHE_KEY] = cache
+    return cache
+
+
+def _validated_candidate_report(report, source):
+    if (report.get("controller") != CONTROLLER_VERSION
+            or report.get("source_sha256") != source.digest
+            or report.get("quantity_authorized") is not False
+            or report.get("commercial_publishable") is not False
+            or not isinstance(report.get("pages"), list)
+            or not isinstance(report.get("page_selection"), list)):
+        raise ValueError("Ordered geometry report source or authority mismatch.")
+    for page in report["pages"]:
+        receipt = page.get("pipeline_receipt") or {}
+        if (receipt.get("controller") != CONTROLLER_VERSION
+                or receipt.get("source_sha256") != source.digest
+                or receipt.get("page_index") != page.get("page_index")
+                or page.get("quantity_authorized", False) is not False
+                or page.get("commercial_publishable", False) is not False
+                or page.get("physical_exterior_authenticated", False) is not False
+                or page.get("physical_wall_authenticated", False) is not False):
+            raise ValueError("Ordered geometry page receipt mismatch.")
+        if page.get("status") == "CANDIDATE":
+            if (receipt.get("accepted_candidate") is not True
+                    or receipt.get("completed_review_stages") != list(REVIEW_STAGES)
+                    or page.get("source_sha256") != source.digest):
+                raise ValueError("Ordered geometry review stages incomplete.")
+        elif page.get("status") != "ABSTAINED" or receipt.get("accepted_candidate") is not False:
+            raise ValueError("Unexpected ordered geometry page status.")
+    return report
+
+
+def ordered_review_report(session, source, *, launch=False, refresh=False, progress=lambda _: None):
+    """Lookup first, compute only on explicit launch; refresh is intentional.
+
+    Cache immutable JSON, not shared mutable objects, and never cache a
+    raised failure. A review abstention is a result, not an invitation to
+    launch a different detector.
+    """
+    if sha256(source.path.read_bytes()).hexdigest() != source.digest:
+        raise ValueError("Original PDF changed since review selection.")
+    cache = _session_cache(session)
+    key = source.cache_key("ordered-document-review")
+    if refresh:
+        if not launch:
+            raise ValueError("Refresh requires an explicit ordered review launch.")
+        cache.release_source_runtime_memory(source_sha256=source.digest)
+    else:
+        saved = cache.get(key)
+        if saved is not None:
+            return _validated_candidate_report(json.loads(saved), source)
+    if not launch:
+        return None
+    result = _validated_candidate_report(
+        run_ordered_geometry(source.path, expected_source_sha256=source.digest, progress=progress),
+        source,
+    )
+    payload = json.dumps(result, allow_nan=False, separators=(",", ":")).encode()
+    cache.put(key, payload)
+    # Return the same JSON representation as subsequent session reads.
+    return json.loads(payload)
+
+
+def ordered_review_overlay(session, source, report, page_index):
+    """Render only the selected candidate page; never launch another trace."""
+    _validated_candidate_report(report, source)
+    page = next((row for row in report["pages"]
+                 if row["page_index"] == page_index and row["status"] == "CANDIDATE"), None)
+    if page is None:
+        raise ValueError("No accepted geometry review candidate on this page.")
+    payload = source.path.read_bytes()
+    if sha256(payload).hexdigest() != source.digest:
+        raise ValueError("Original PDF changed since review selection.")
+    report_digest = sha256(json.dumps(page, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    key = source.cache_key("ordered-review-overlay-" + report_digest, page_index)
+    cache = _session_cache(session)
+    def render():
+        with fitz.open(stream=payload, filetype="pdf") as doc:
+            return render_fixed_regions(doc[page_index], page)
+    return cache.get_or_compute(key, render)
+
+
+def render_ordered_geometry_review(st, *, path, workspace_id, document_id, registered_sha,
+                                   selected_page_index):
+    """Ordered review does not enter the old guided/quantity/VR UI path."""
+    st.caption("Original-source residential geometry review. Quantities and costing are not authorised.")
+    try:
+        source = registered_review_source(path, workspace_id=workspace_id, document_id=document_id,
+                                          registered_sha=registered_sha)
+        report = ordered_review_report(st.session_state, source)
+        if st.button("Run ordered geometry" if report is None else "Refresh ordered geometry",
+                     key=f"ordered_review_run_{workspace_id}_{document_id}"):
+            live = st.empty()
+            with st.spinner("Running ordered source geometry..."):
+                report = ordered_review_report(st.session_state, source, launch=True,
+                                               refresh=report is not None,
+                                               progress=lambda message:live.info(message))
+            live.empty()
+        if report is None:
+            st.info("Run the review once. Changing pages will reuse the same document result.")
+            return
+        st.dataframe([{"PDF page": row["page_index"]+1, "Classification": row["classification"],
+                       "Source route": row["source_route"] or "Evidence only"}
+                      for row in report["page_selection"]], use_container_width=True)
+        for page in report["pages"]:
+            st.write(f"PDF page {page['page_index']+1}: {page['status']}")
+            if page["status"] == "CANDIDATE":
+                st.caption(" → ".join(page["pipeline_receipt"]["completed_review_stages"]))
+                st.write(f"{len(page['openings'])} aperture candidates · {len(page['regions'])} bounded regions · "
+                         f"{len(page['unbound_labels'])} unresolved recognised labels")
+                if page.get("review_only"):
+                    st.warning("Raster topology review only: physical exterior and fixture classification remain unverified.")
+            else:
+                st.warning(page.get("reason") or "Review required")
+        candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
+        if not candidates:
+            st.info("No accepted review candidates. No alternate detector was launched.")
+            return
+        # Even when the manually selected drawing is an elevation, display
+        # the actual automatically selected floor plan, not an elevation trace.
+        chosen = st.selectbox("Reviewed floor plan", candidates,
+                              index=candidates.index(selected_page_index) if selected_page_index in candidates else 0,
+                              format_func=lambda n:f"PDF page {n+1}",
+                              key=f"ordered_review_sheet_{workspace_id}_{document_id}_{source.digest}")
+        row = next(p for p in report["pages"] if p["page_index"] == chosen)
+        st.image(ordered_review_overlay(st.session_state, source, report, chosen), use_container_width=True)
+        st.dataframe([{"Region": r["display_name"], "Review role": r["role"]}
+                      for r in row["regions"]], use_container_width=True)
+    except (ValueError, RuntimeError, OSError) as exc:
+        st.error(f"Ordered geometry stopped: {exc}")
