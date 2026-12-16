@@ -82,3 +82,11 @@ def test_invalid_contour_fallback_keeps_original_label_and_wall_digest(monkeypat
     assert fixed['exact_pixel_polygon_recoveries']==1
     assert not fixed['unbound_labels'] and fixed['regions'][0]['labels']==['BATH']
     assert fixed['wall_inventory_sha256']==normal['wall_inventory_sha256']
+
+
+def test_ordered_labels_are_literal_abbreviations_not_note_fragments():
+    from pb_raster_ordered_geometry_review import _ordered_room_label
+    assert _ordered_room_label("P'TRY")=="PANTRY"
+    assert _ordered_room_label("L’DRY")=="LAUNDRY"
+    assert _ordered_room_label("L'DRY DOOR TO BE REMOVED") is None
+    assert _ordered_room_label("P'TRY 1200") is None

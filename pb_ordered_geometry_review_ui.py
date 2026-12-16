@@ -167,6 +167,19 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                         st.caption(f"Source cleanup: {cleanup['excluded_barrier_pixel_count']} corroborated raster barrier pixels excluded.")
                     if cleanup.get("fixture_removal_complete") is not True:
                         st.caption("Unclassified fixture and drawing ink remains subject to review.")
+                evidence=page.get("residential_review") or {}
+                if evidence.get("status")=="CANDIDATE_ONLY":
+                    audit=evidence.get("opening_completeness_audit") or {}
+                    st.caption(f"Opening review: {audit.get('admitted_count',0)} unique candidates; {audit.get('rejected_count',0)} rejected. Not authenticated openings.")
+                    heights=evidence.get("heights_evidence") or {}
+                    if heights.get("plate_height_mm") is not None or heights.get("joinery_head_height_mm") is not None:
+                        st.caption(f"Printed datum observations: plate {heights.get('plate_height_mm')} mm; joinery head {heights.get('joinery_head_height_mm')} mm. Room heights not assigned.")
+                    quantities=evidence.get("measurements") or {}
+                    if quantities.get("raw_floor_candidate_total_m2") is not None:
+                        st.caption(f"Raw candidate area: {quantities['raw_floor_candidate_total_m2']:.2f} m²; {len(quantities.get('unmeasured_regions',[]))} unclassified regions retained. Not a finished floor, ceiling or wall takeoff.")
+                elif evidence.get("status")=="ABSTAINED":
+                    st.caption("Additional residential evidence requires review.")
+
 
                 st.write(f"{len(page['openings'])} aperture candidates · {len(page['regions'])} bounded regions · "
                          f"{len(page['unbound_labels'])} unresolved recognised labels")

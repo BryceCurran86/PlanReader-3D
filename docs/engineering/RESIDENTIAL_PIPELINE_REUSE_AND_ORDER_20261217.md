@@ -256,3 +256,63 @@ retention verified; GPT07 **partial** overall pending safe raster semantic
 fixture removal and independent structural review. No Maryborough or
 Frozen120 source benchmark reactivation. No quantities, publication,
 commercial authority or VR changes.
+
+## Consolidated residential review — Antigravity AG01–AG25 + GPT04–GPT07
+
+Reconciled all five Antigravity commits (head
+`e9a38909f5903989332160fb8200d6f0bb0e9a30`) into the GPT geometry review
+(head `36c415ca82d28d27f3e78bbd5f777a9d9140b000`). Preserve both histories
+and one active ordered controller. The old door-candidate API and source
+modality routing defaults remain unchanged; residential extensions require
+explicit opt-in. The active ordered UI, not the superseded legacy route,
+displays the evidence review.
+
+Actual producer order: source role selection and cleanup, accepted exterior
+review, fixed wall/hash inventory, typed apertures/contacts, bounded regions,
+then companion-sheet evidence, dimension consensus/jamb audit, height/pitch/
+finish observations, and raw region calculations. Producer callbacks are
+recorded only when they execute. If the physical geometry is not accepted,
+stop; if the read-only residential evidence step fails, preserve the accepted
+geometry and report abstention. No evidence sidecar may mutate locked walls,
+openings or region polygons. No quantities are authorised merely by a scale
+consensus, a proposed jamb box, or a printed height. Independent physical
+authentication remains the next gate. Nominal plate datums are not a
+finished ceiling assignment; roof pitch alone is not room-ceiling pitch.
+No default plasterboard deduction, doorway threshold extension, or flat
+ceiling fallback is enabled for ordered review. Existing donor math is
+retained for future authenticated inputs.
+
+Private original-source replays (unchanged source hashes; sheet 3 each):
+
+| Retention control | Lot16 | 3Laurel |
+| --- | ---: | ---: |
+| Locked wall inventory digest | unchanged | unchanged |
+| Existing opening IDs, kinds, labels, bounds and existing fields | 15/15 | 46/46 |
+| Additional opening candidates | 10 | 0 |
+| Exact existing region polygons and interior rings | 30/30 | 29/29 |
+| Raw floor candidate regions | 15 | 25 |
+| Explicitly unresolved regions | 15 | 4 |
+| Raw floor candidate subtotal (m², not installed flooring) | 176.2201 | 245.0905 |
+| Authorised finished floor, ceiling or wall totals | none | none |
+
+Lot16 extends the source-symbol evidence with the entry, garage,
+corner stacker, square-set open passage and six windows; these are review
+candidates, not new topology thresholds. Previously recognised opening
+fields remain identical; extra evidence is additive. Exact pantry and
+laundry abbreviations label two existing regions without moving a boundary.
+3Laurel exterior, wall inventory, openings, regions and native baseline
+are unchanged. Counts are retention controls, not ground-truth counts.
+The selected local regression suite passed 339 tests and one private-source
+test skipped; the skipped test separately passed on the actual Lot16 PDF.
+A compare-only independent reference review found remaining room area
+differences, so no commercial or publication gate has been lifted.
+
+Next single-engine work: authenticate references and faces for the discrepant
+Lot16 bedroom/WIR polygons, resolve the whole L-shaped ensuite and separate
+finish subregions, resolve narrow hall/fixture/short-wall ambiguities, review
+every new aperture's true jamb hosts and the rejected obscured window, verify
+companion-sheet spatial alignment, and then enable only source-supported
+finished quantities. Complete 3Laurel independent references rather than
+assuming previous benchmark totals are correct. Keep the prior engine
+history; reuse individual proven modules as inputs become authenticated.
+Maryborough, Frozen120, commercial releases and VR integration remain shelved.

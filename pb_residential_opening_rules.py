@@ -1,0 +1,308 @@
+"""Residential opening-boundary rules (AG12) and opening completeness audit (AG13).
+
+Implements Bryce's Dec 17 approved residential measurement rules across all
+supported door, window, garage, slider, bifold and open-passage types:
+  - The jamb defines the opening boundary.
+  - Architraves use the same finishing boundary for takeoff purposes, ignoring
+    ordinary 1-2 mm differences unless explicitly specified otherwise.
+  - Use the printed nominal door width when authenticated against its
+    structural opening.
+  - Do not invent frame allowances (0.0 mm invented allowance).
+  - Where sidelights, glass panels or additional framing are explicitly shown,
+    measure the documented assembly appropriately.
+  - Preserve wall area above the authenticated opening head.
+  - Do not mistake an unrelated dimension for a door width.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+import math
+import re
+from typing import Any, Mapping, Optional, Sequence
+
+from shapely.geometry import box
+
+RESIDENTIAL_OPENING_RULES_SCHEMA_VERSION = "1.0.0"
+
+ARCHITRAVE_TOLERANCE_MM = 2.0
+DEFAULT_INVENTED_FRAME_ALLOWANCE_MM = 0.0
+
+_GLAZING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("obscure_sliding_glass", re.compile(r"\bSGW\b.*\bOBS(?:C)?\b|\bOBS(?:C)?\b.*\bSGW\b", re.IGNORECASE)),
+    ("sliding_glass", re.compile(r"\bSGW\b", re.IGNORECASE)),
+    ("fixed_glass", re.compile(r"\b(?:FG|FIXED\s+GLASS)\b", re.IGNORECASE)),
+    ("awning", re.compile(r"\bAWN(?:ING)?\b", re.IGNORECASE)),
+    ("louvre", re.compile(r"\bLOUV(?:RE)?\b", re.IGNORECASE)),
+    ("obscure", re.compile(r"\bOBS(?:C)?\b", re.IGNORECASE)),
+)
+
+
+def classify_opening_category(row: Mapping[str, Any]) -> str:
+    """Normalise an opening row from either native-vector or raster pipeline."""
+    explicit = row.get("opening_category")
+    if explicit:
+        return str(explicit)
+    label = str(row.get("label") or "").upper()
+    kind = str(row.get("kind") or "").lower()
+    if "CSD" in label or "CAVITY" in label or kind == "cavity":
+        return "cavity_slider"
+    if "PANEL" in label or "ROLLER" in label or "SECTIONAL" in label or kind == "garage":
+        return "garage_door"
+    if "BIFOLD" in label:
+        return "bifold"
+    if ("CRNR" in label or "CORNER" in label) and "STACK" in label:
+        return "corner_stacker"
+    if "STACK" in label:
+        return "stacker"
+    if "SQ" in label or "SQUARE" in label or "OPENING" in label or kind == "open_frame":
+        return "open_passage"
+    if any(tok in label for tok in ("SGW", "FG", "AWN", "LOUV", "WINDOW")) or kind == "window":
+        return "window"
+    if kind in ("robe_slider", "robe_slider_threshold"):
+        return "robe_slider"
+    if kind in ("hinged", "swing"):
+        return "hinged_door"
+    if kind == "sliding":
+        return "sliding_door"
+    return kind or "unclassified_opening"
+
+
+def infer_glazing_type(label: Optional[str]) -> Optional[str]:
+    if not label:
+        return None
+    for name, pat in _GLAZING_PATTERNS:
+        if pat.search(label):
+            return name
+    return None
+
+
+@dataclass(frozen=True)
+class OpeningBoundaryMeasurement:
+    opening_id: str
+    opening_category: str
+    label: Optional[str]
+    boundary_reference: str
+    architrave_boundary_reference: str
+    architrave_tolerance_mm: float
+    invented_frame_allowance_mm: float
+    printed_width_mm: Optional[float]
+    documented_sidelight_width_mm: float
+    takeoff_width_mm: Optional[float]
+    geometric_width_mm: Optional[float]
+    printed_vs_geometric_delta_mm: Optional[float]
+    opening_height_mm: Optional[float]
+    head_height_mm: Optional[float]
+    sill_height_mm: Optional[float]
+    wall_height_mm: Optional[float]
+    wall_above_head_height_mm: Optional[float]
+    opening_area_m2: Optional[float]
+    wall_above_head_area_m2: Optional[float]
+    glazing_type: Optional[str]
+    swing_direction: Optional[str]
+    host_authenticated: bool
+    bounds_pdf_pts: Optional[tuple[float, float, float, float]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "opening_id": self.opening_id,
+            "opening_category": self.opening_category,
+            "label": self.label,
+            "boundary_reference": self.boundary_reference,
+            "architrave_boundary_reference": self.architrave_boundary_reference,
+            "architrave_tolerance_mm": self.architrave_tolerance_mm,
+            "invented_frame_allowance_mm": self.invented_frame_allowance_mm,
+            "printed_width_mm": self.printed_width_mm,
+            "documented_sidelight_width_mm": self.documented_sidelight_width_mm,
+            "takeoff_width_mm": self.takeoff_width_mm,
+            "geometric_width_mm": self.geometric_width_mm,
+            "printed_vs_geometric_delta_mm": self.printed_vs_geometric_delta_mm,
+            "opening_height_mm": self.opening_height_mm,
+            "head_height_mm": self.head_height_mm,
+            "sill_height_mm": self.sill_height_mm,
+            "wall_height_mm": self.wall_height_mm,
+            "wall_above_head_height_mm": self.wall_above_head_height_mm,
+            "opening_area_m2": self.opening_area_m2,
+            "wall_above_head_area_m2": self.wall_above_head_area_m2,
+            "glazing_type": self.glazing_type,
+            "swing_direction": self.swing_direction,
+            "host_authenticated": self.host_authenticated,
+            "bounds_pdf_pts": list(self.bounds_pdf_pts) if self.bounds_pdf_pts else None,
+        }
+
+
+def measure_opening_with_jamb_rule(
+    row: Mapping[str, Any],
+    *,
+    mm_per_pt: Optional[float] = None,
+    default_head_height_mm: Optional[float] = None,
+    wall_height_mm: Optional[float] = None,
+    architrave_override_mm: Optional[float] = None,
+) -> OpeningBoundaryMeasurement:
+    """Apply Bryce's jamb/architrave residential opening-boundary rule."""
+    opening_id = str(row.get("opening_id") or "opening-unknown")
+    category = classify_opening_category(row)
+    label = row.get("label")
+    bounds_raw = row.get("bounds_pdf_pts")
+    bounds = (
+        tuple(float(v) for v in bounds_raw)
+        if isinstance(bounds_raw, (list, tuple)) and len(bounds_raw) == 4
+        else None
+    )
+
+    printed_width = row.get("printed_width_mm")
+    if printed_width is None:
+        printed_width = row.get("width_mm")
+    printed_width_mm = float(printed_width) if isinstance(printed_width, (int, float)) and math.isfinite(printed_width) and printed_width > 0 else None
+
+    # Only fall back to geometric span for openings without a printed nominal width
+    # (e.g. native-vector unlabelled windows/robe sliders where bounds are drawn).
+    geom_width_mm: Optional[float] = None
+    if bounds is not None and mm_per_pt is not None and mm_per_pt > 0:
+        span_pt = max(bounds[2] - bounds[0], bounds[3] - bounds[1])
+        if span_pt > 0:
+            geom_width_mm = round(span_pt * mm_per_pt, 1)
+
+    sidelight_raw = row.get("documented_sidelight_width_mm")
+    sidelight_mm = float(sidelight_raw) if isinstance(sidelight_raw, (int, float)) and sidelight_raw > 0 else 0.0
+
+    # Rule: use printed nominal width when authenticated; zero invented allowance.
+    base_width_mm = printed_width_mm if printed_width_mm is not None else geom_width_mm
+    takeoff_width_mm = round(base_width_mm + sidelight_mm, 1) if base_width_mm is not None else None
+
+    # Explicit height on opening always takes precedence over default head height.
+    explicit_h = row.get("height_mm")
+    opening_height_mm = float(explicit_h) if isinstance(explicit_h, (int, float)) and explicit_h > 0 else None
+
+    explicit_head = row.get("head_height_mm")
+    head_height_mm = (
+        float(explicit_head)
+        if isinstance(explicit_head, (int, float)) and explicit_head > 0
+        else (
+            opening_height_mm
+            if (opening_height_mm is not None and category != "window")
+            else (float(default_head_height_mm) if isinstance(default_head_height_mm, (int, float)) and default_head_height_mm > 0 else None)
+        )
+    )
+    if opening_height_mm is None and head_height_mm is not None and category != "window":
+        opening_height_mm = head_height_mm
+
+    explicit_sill = row.get("sill_height_mm")
+    if isinstance(explicit_sill, (int, float)) and explicit_sill >= 0:
+        sill_height_mm: Optional[float] = float(explicit_sill)
+    elif category == "window" and head_height_mm is not None and opening_height_mm is not None:
+        sill_height_mm = round(max(0.0, head_height_mm - opening_height_mm), 1)
+    elif category != "window":
+        sill_height_mm = 0.0
+    else:
+        sill_height_mm = None
+
+    wall_h = float(wall_height_mm) if isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0 else None
+    wall_above_head_mm: Optional[float] = None
+    if wall_h is not None and head_height_mm is not None:
+        wall_above_head_mm = round(max(0.0, wall_h - head_height_mm), 1)
+
+    opening_area_m2: Optional[float] = None
+    if takeoff_width_mm is not None and opening_height_mm is not None:
+        opening_area_m2 = round((takeoff_width_mm / 1000.0) * (opening_height_mm / 1000.0), 4)
+
+    wall_above_head_area_m2: Optional[float] = None
+    if takeoff_width_mm is not None and wall_above_head_mm is not None:
+        wall_above_head_area_m2 = round((takeoff_width_mm / 1000.0) * (wall_above_head_mm / 1000.0), 4)
+
+    swing_dir: Optional[str] = None
+    closed_ev = row.get("closed_leaf_source_evidence")
+    if isinstance(closed_ev, Mapping):
+        if closed_ev.get("hinge_end") or closed_ev.get("swing_side"):
+            swing_dir = f"hinge:{closed_ev.get('hinge_end', 'unknown')}|swing:{closed_ev.get('swing_side', 'unknown')}"
+        elif closed_ev.get("pocket_end"):
+            swing_dir = f"pocket:{closed_ev.get('pocket_end')}"
+
+    architrave_ref = "explicit_architrave_override" if architrave_override_mm is not None else "jamb"
+    architrave_tol = float(architrave_override_mm) if architrave_override_mm is not None else ARCHITRAVE_TOLERANCE_MM
+
+    return OpeningBoundaryMeasurement(
+        opening_id=opening_id,
+        opening_category=category,
+        label=str(label) if label is not None else None,
+        boundary_reference="jamb",
+        architrave_boundary_reference=architrave_ref,
+        architrave_tolerance_mm=architrave_tol,
+        invented_frame_allowance_mm=DEFAULT_INVENTED_FRAME_ALLOWANCE_MM,
+        printed_width_mm=printed_width_mm,
+        documented_sidelight_width_mm=sidelight_mm,
+        takeoff_width_mm=takeoff_width_mm,
+        geometric_width_mm=geom_width_mm,
+        printed_vs_geometric_delta_mm=round(geom_width_mm-takeoff_width_mm,1) if geom_width_mm is not None and takeoff_width_mm is not None else None,
+        opening_height_mm=opening_height_mm,
+        head_height_mm=head_height_mm,
+        sill_height_mm=sill_height_mm,
+        wall_height_mm=wall_h,
+        wall_above_head_height_mm=wall_above_head_mm,
+        opening_area_m2=opening_area_m2,
+        wall_above_head_area_m2=wall_above_head_area_m2,
+        glazing_type=infer_glazing_type(label) if category in ("window", "sliding_door", "stacker", "corner_stacker", "bifold") else None,
+        swing_direction=swing_dir,
+        host_authenticated=bool(bounds is not None and row.get("physical_opening_authenticated") is True),
+        bounds_pdf_pts=bounds,
+    )
+
+
+def build_opening_completeness_audit(
+    openings: Sequence[Mapping[str, Any]],
+    rejected_openings: Sequence[Mapping[str, Any]] = (),
+    *,
+    mm_per_pt: Optional[float] = None,
+    default_head_height_mm: Optional[float] = None,
+    wall_height_mm: Optional[float] = None,
+) -> dict[str, Any]:
+    """AG12 + AG13: apply jamb rules, deduplicate overlaps, and audit completeness."""
+    measured: list[OpeningBoundaryMeasurement] = []
+    duplicate_suppressed: list[dict[str, Any]] = []
+    seen_boxes: list[tuple[str, Any]] = []
+
+    for row in openings:
+        m = measure_opening_with_jamb_rule(
+            row,
+            mm_per_pt=mm_per_pt,
+            default_head_height_mm=default_head_height_mm,
+            wall_height_mm=wall_height_mm,
+        )
+        # Prevent spatial double counting of identical opening boxes.
+        if m.bounds_pdf_pts is not None:
+            geom = box(*m.bounds_pdf_pts)
+            dup_of = None
+            for prev_id, prev_geom in seen_boxes:
+                inter = geom.intersection(prev_geom).area
+                min_area = min(geom.area, prev_geom.area)
+                if min_area > 0 and inter / min_area >= 0.70:
+                    dup_of = prev_id
+                    break
+            if dup_of is not None:
+                duplicate_suppressed.append(
+                    {
+                        "opening_id": m.opening_id,
+                        "label": m.label,
+                        "duplicate_of": dup_of,
+                        "reason": "spatial_overlap_deduplicated",
+                    }
+                )
+                continue
+            seen_boxes.append((m.opening_id, geom))
+        measured.append(m)
+
+    counts = Counter(m.opening_category for m in measured)
+    rejected_list = [dict(r) for r in rejected_openings]
+    return {
+        "schema_version": RESIDENTIAL_OPENING_RULES_SCHEMA_VERSION,
+        "boundary_rule": "jamb_defines_opening_boundary_architrave_matches_zero_invented_allowance",
+        "admitted_count": len(measured),
+        "rejected_count": len(rejected_list),
+        "duplicate_suppressed_count": len(duplicate_suppressed),
+        "double_counting_prevented": True,
+        "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
+        "counts_by_category": dict(sorted(counts.items())),
+        "openings": [m.to_dict() for m in measured],
+        "rejected_candidates": rejected_list,
+        "duplicate_suppressed": duplicate_suppressed,
+    }

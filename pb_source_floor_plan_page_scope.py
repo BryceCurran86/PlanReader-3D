@@ -139,6 +139,7 @@ class SourceSetAdmissionPacket:
     slab_plan_pages: tuple[int, ...] = ()
     structural_plan_pages: tuple[int, ...] = ()
     roof_plan_pages: tuple[int, ...] = ()
+    electrical_plan_pages: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -159,6 +160,7 @@ class SourceSetAdmissionPacket:
             "slab_plan_pages": list(self.slab_plan_pages),
             "structural_plan_pages": list(self.structural_plan_pages),
             "roof_plan_pages": list(self.roof_plan_pages),
+            "electrical_plan_pages": list(self.electrical_plan_pages),
         }
 
 
@@ -288,6 +290,8 @@ class SourceFloorPlanPageScope:
                                         if d.sheet_role == "structural_plan"),
             roof_plan_pages=tuple(d.page_index for d in self.decisions
                                   if d.sheet_role == DrawingViewType.ROOF_PLAN.value),
+            electrical_plan_pages=tuple(d.page_index for d in self.decisions
+                                        if d.sheet_role == "electrical_plan"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -493,6 +497,12 @@ def _infer_sheet_role(
             return "slab_plan"
         if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:BRACING|FRAMING|STRUCTURAL)\s+PLAN", title.strip(), re.IGNORECASE):
             return "structural_plan"
+        if re.fullmatch(
+            r"(?:[A-Z0-9]+\s+)*(?:ELECTRICAL|LIGHTING)(?:\s*(?:&|AND|/|\+)\s*(?:ELECTRICAL|LIGHTING|POWER|DATA|COMMUNICATIONS))*\s+PLAN",
+            title.strip(),
+            re.IGNORECASE,
+        ):
+            return "electrical_plan"
     for candidate in (
         DrawingViewType.SCHEDULE.value,
         DrawingViewType.LEGEND.value,

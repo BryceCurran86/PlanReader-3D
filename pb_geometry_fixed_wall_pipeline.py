@@ -13,7 +13,7 @@ from pb_shared_native_vector_inventory import shared_native_inventory_scope
 
 # This is the controller contract, not another geometry or measurement engine.
 # Each source modality must complete the same checkpoints in the same order.
-CONTROLLER_VERSION = "residential-geometry-review-v2"
+CONTROLLER_VERSION = "residential-geometry-review-v3"
 REVIEW_STAGES = (
     "isolated_plan_selected",
     "exterior_source_review_checked",
@@ -253,16 +253,24 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     from pb_new_source_trace_preview import source_native_trace_preview
     from pb_geometry_approved_interior import trace_approved_interior, structural_plan_with_legend_only
     from pb_new_source_modality_router import classify_source_page_modality
+    from pb_shared_native_vector_inventory import shared_native_drawings
+    from pb_residential_candidate_review import register_candidate_evidence, collect_candidate_evidence
+    from copy import deepcopy
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
     with fitz.open(source) as doc:
-        decisions=tuple(classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True).decisions)
+        source_scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True)
+        decisions=tuple(source_scope.decisions)
         if sorted(d.page_index for d in decisions) != list(range(len(doc))):
             raise ValueError('ordered_geometry_document_page_scope_invalid')
-        routes={d.page_index:classify_source_page_modality(doc[d.page_index],vector_path_count=0).route
+        routes={d.page_index:classify_source_page_modality(doc[d.page_index],
+                    vector_path_count=len(shared_native_drawings(doc[d.page_index])),
+                    residential_format_review=True).route
                 for d in decisions if d.classification==FLOOR_PLAN}
     reports=[]
+    registration=None
+    registration_error=None
     for d in decisions:
         if d.classification!=FLOOR_PLAN: continue
         route=routes[d.page_index]
@@ -286,6 +294,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                 result=trace.get('raster_ordered_geometry_review') or dict(status='ABSTAINED',reason='raster_ordered_review_unavailable')
                 result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True)
                 stages.require_candidate(result)
+                dimension_stage=trace.get("dimension_reference_stage")
             else:
                 exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
                 stages.require_identity(exterior)
@@ -303,7 +312,32 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                     raise ValueError('ordered_geometry_wall_inventory_changed')
                 result.update(exterior=exterior,baseline=baseline,stage_order=list(stages.raw))
                 stages.require_candidate(result)
+                dimension_stage=baseline.get('dimension_reference_stage')
             result['pipeline_receipt']=stages.receipt(accepted=True)
+            # The sole geometry controller remains the producer. A failed
+            # diagnostic donor cannot discard an accepted locked geometry.
+            try:
+                if registration is None:
+                    if registration_error is not None:
+                        raise ValueError(registration_error)
+                    try:
+                        registration=register_candidate_evidence(source,digest,source_scope)
+                    except (ValueError,RuntimeError,OSError,AttributeError,TypeError,KeyError) as exc:
+                        registration_error=str(exc)
+                        raise
+                original_geometry=sha256(json.dumps([result.get('openings'),result.get('regions'),result.get('wall_inventory_sha256')],sort_keys=True).encode()).hexdigest()
+                sidecar=collect_candidate_evidence(source,digest,deepcopy(result),deepcopy(dimension_stage),deepcopy(registration),
+                    progress=lambda stage:progress(f'Page {d.page_index+1}: {stage}'))
+                if original_geometry!=sha256(json.dumps([result.get('openings'),result.get('regions'),result.get('wall_inventory_sha256')],sort_keys=True).encode()).hexdigest():
+                    raise RuntimeError('residential_evidence_mutated_locked_geometry')
+                if (sidecar.get('source_sha256')!=digest or sidecar.get('page_index')!=d.page_index
+                        or sidecar.get('quantity_authorized') is not False or sidecar.get('commercial_publishable') is not False):
+                    raise ValueError('residential_evidence_receipt_identity_or_authority_mismatch')
+                result['residential_review']=sidecar
+            except (ValueError,RuntimeError,OSError,AttributeError,TypeError,KeyError) as exc:
+                if str(exc)=='residential_evidence_mutated_locked_geometry':
+                    raise
+                result['residential_review']=dict(status='ABSTAINED',reason=str(exc),quantity_authorized=False,commercial_publishable=False)
             reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
             reason=str(exc)
@@ -312,7 +346,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                                 pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     selected=[r['page_index'] for r in reports]
-    return dict(source_sha256=digest,pages=reports,quantity_authorized=False,commercial_publishable=False,
+    return dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,
                 controller=CONTROLLER_VERSION,
                 page_selection=[dict(page_index=d.page_index,classification=d.classification,
                                      selected=d.page_index in selected,source_route=routes.get(d.page_index))

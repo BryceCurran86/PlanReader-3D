@@ -21,24 +21,54 @@ def _pixel_bounds(bounds, scale, shape):
             min(shape[1], round(x1*sx)+1), min(shape[0], round(y1*sy)+1))
 
 
-def _contact_threshold(wall, bounds, axis, scale, thickness_mm, mm_per_pt):
-    """Both original wall ends must touch the proposed threshold band."""
+def _contact_threshold(wall, bounds, axis, scale, thickness_mm, mm_per_pt, *, allow_corner_contact=False, line_mask=None):
+    """Both original wall ends must touch the proposed threshold band (or one wall + one corner return/frame for corner assemblies)."""
     x0,y0,x1,y1 = _pixel_bounds(bounds,scale,wall.shape)
     if x1<=x0 or y1<=y0 or axis not in ('vertical','horizontal'):
         return None
     if axis == 'vertical':
         target=wall.T
+        lines=line_mask.T if line_mask is not None else None
         x0,y0,x1,y1=y0,x0,y1,x1
         scale=scale[::-1]
     else:
         target=wall
+        lines=line_mask
     reach=max(2,round(thickness_mm/mm_per_pt*scale[0]))
     side0=target[y0:y1,max(0,x0-reach):x0+1]
     side1=target[y0:y1,x1-1:min(target.shape[1],x1+reach)]
-    if not (side0.any(axis=1) & side1.any(axis=1)).any():
-        return None
-    # The full proposed band is a topology-only threshold, never wall paint.
-    return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
+    if (side0.any(axis=1) & side1.any(axis=1)).any():
+        # The full proposed band is a topology-only threshold, never wall paint.
+        return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
+    if allow_corner_contact:
+        has0 = bool(side0.any())
+        has1 = bool(side1.any())
+        if has0 ^ has1:
+            # Corner opening: one end contacts a source wall, the open corner end
+            # must contact a perpendicular source wall or drawn frame line.
+            open_x = x1 if has0 else x0
+            band_y0 = max(0, y0 - reach * 2)
+            band_y1 = min(target.shape[0], y1 + reach * 2)
+            band_x0 = max(0, open_x - reach)
+            band_x1 = min(target.shape[1], open_x + reach + 1)
+            # A pixel somewhere nearby is not a perpendicular return. Require
+            # a continuous column touching the opening-end band and extending
+            # beyond it by at least a wall-thickness witness.
+            import numpy as np
+            witness=target[band_y0:band_y1,band_x0:band_x1].copy()
+            if lines is not None:
+                witness |= lines[band_y0:band_y1,band_x0:band_x1]
+            touching=False
+            for column in witness.T:
+                edges=np.flatnonzero(np.diff(column.astype(np.int8),prepend=0,append=0))
+                for a,b in zip(edges[::2],edges[1::2]):
+                    a+=band_y0;b+=band_y0
+                    if a<y1 and b>y0 and (a<=y0-reach or b>=y1+reach):
+                        touching=True;break
+                if touching:break
+            if touching:
+                return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
+    return None
 
 
 def _exact_component_polygon(crop, x, y, scale):
@@ -73,6 +103,16 @@ def _exact_component_polygon(crop, x, y, scale):
     return scale_geometry(merged, xfact=1/sx, yfact=1/sy, origin=(0,0))
 
 
+def _ordered_room_label(text):
+    """Whole-line drafting abbreviations; do not harvest words from notes."""
+    from pb_source_room_label_authority import _normalized_room_line
+    name=_normalized_room_line(text)
+    if name:
+        return name
+    token=" ".join(str(text or "").strip().upper().replace("’","'").split())
+    return {"P'TRY":"PANTRY","L'DRY":"LAUNDRY"}.get(token)
+
+
 def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
                                    outer_polygon, boundary_evidence, progress=lambda _:None):
     import cv2
@@ -81,7 +121,6 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
     from pb_raster_perimeter_candidate import source_neutral_line_barrier
     from pb_drawn_opening_symbol_shadow import find_drawn_openings, STATUS_RESOLVED, DOOR, _wall_mask
     from pb_raster_fixed_wall_contacts import recover_raster_contacts
-    from pb_source_room_label_authority import _normalized_room_line
 
     if (not isinstance(rgb,np.ndarray) or rgb.ndim!=3 or rgb.shape[2]!=3 or
             rgb.dtype!=np.uint8 or len(pixels_per_pt)!=2 or
@@ -130,7 +169,7 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
     inventory_digest=sha256(walls.tobytes()).hexdigest()
     done('raster_wall_candidates_and_hashes_locked')
     words=page.get_text('words')
-    marks=tuple(find_drawn_openings(page,words=words))
+    marks=tuple(find_drawn_openings(page,words=words,residential_extensions=True))
     # Protect the witnessed exterior contour and each observed aperture
     # symbol box as well as the immutable wall and short-hash inventory.
     # This is a veto mask only; no protection pixel becomes wall paint.
@@ -145,27 +184,53 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
         rgb,original_lines,protect,words,pixels_per_pt=pixels_per_pt)
     barriers=walls | cleaned_lines
     opening_rows=[]
+    added_review_openings=[]
     rejected=[]
     for mark in marks:
         bounds=mark.opening_box
         if mark.status!=STATUS_RESOLVED or not bounds:
-            rejected.append(dict(label=mark.label,reason=mark.reason))
+            rejected.append(dict(label=mark.label,reason=mark.reason,
+                                 opening_category=getattr(mark,'opening_category',None)))
             continue
+        is_corner=getattr(mark,'opening_category',None)=='corner_stacker'
         threshold=_contact_threshold(walls,bounds,mark.axis,pixels_per_pt,thickness,factor)
+        corner_only=False
+        if threshold is None and is_corner:
+            threshold=_contact_threshold(walls,bounds,mark.axis,pixels_per_pt,thickness,factor,
+                                         allow_corner_contact=True,line_mask=original_lines)
+            corner_only=threshold is not None
         if threshold is None:
-            rejected.append(dict(label=mark.label,reason='missing_two_source_wall_contacts'))
+            rejected.append(dict(label=mark.label,reason='missing_two_source_wall_contacts',
+                                 opening_category=getattr(mark,'opening_category',None)))
             continue
         x0,y0,x1,y1=threshold
         if not band[y0:y1,x0:x1].all():
-            rejected.append(dict(label=mark.label,reason='outside_inside_face_review_scope'))
+            rejected.append(dict(label=mark.label,reason='outside_inside_face_review_scope',
+                                 opening_category=getattr(mark,'opening_category',None)))
             continue
-        barriers[y0:y1,x0:x1]=True
-        opening_rows.append(dict(kind=mark.leaf if mark.kind==DOOR else 'coded_frame',
-                                 label=mark.label,bounds_pdf_pts=list(bounds),
+        extended=corner_only or bool(getattr(mark,'ordered_extension',False))
+        # New AG symbols are retained as aperture candidates, but must not
+        # silently change an accepted GPT room partition. Existing reviewed
+        # thresholds are replayed first; independent topology approval can
+        # subsequently enable the additional candidates.
+        if not extended:
+            barriers[y0:y1,x0:x1]=True
+        destination=added_review_openings if extended else opening_rows
+        destination.append(dict(kind=mark.leaf if mark.kind==DOOR else 'coded_frame',
+                                 topology_threshold_applied=not extended,
+                                 source_extension_candidate=extended,
+                                 opening_category=getattr(mark,'opening_category',None),
+                                 label=mark.label,
+                                 width_mm=getattr(mark,'width_mm',None),
+                                 height_mm=getattr(mark,'height_mm',None),
+                                 axis=getattr(mark,'axis',None),
+                                 bounds_pdf_pts=list(bounds),
+                                 closed_leaf_source_evidence=getattr(mark,'closed_leaf_source_evidence',None),
                                  physical_opening_authenticated=False))
     barriers,seam,robes=recover_raster_contacts(rgb,walls,barriers,words,
                                 pixels_per_pt=pixels_per_pt,mm_per_pt=factor)
     opening_rows.extend(robes)
+    opening_rows.extend(added_review_openings)
     for i,r in enumerate(opening_rows):
         r['opening_id']=f'raster-aperture-{i+1:03}'
     done('source_symbol_thresholds_and_contact_recovery')
@@ -181,7 +246,7 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
     missed=[]
     for w in words: lines[w[5],w[6]].append(w)
     for line in lines.values():
-        name=_normalized_room_line(' '.join(str(w[4]) for w in sorted(line,key=lambda w:w[7])))
+        name=_ordered_room_label(' '.join(str(w[4]) for w in sorted(line,key=lambda w:w[7])))
         if not name: continue
         bounds=(min(w[0] for w in line),min(w[1] for w in line),
                 max(w[2] for w in line),max(w[3] for w in line))
@@ -232,6 +297,7 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
                 wall_candidate_pixel_count=int(walls.sum()),nominal_wall_figure_mm=thickness,
                 short_hash_band_count=len(short),seam_pixel_count=int(seam.sum()),
                 openings=opening_rows,rejected_openings=rejected,regions=regions,
+                added_opening_review_count=len(added_review_openings),
                 unbound_labels=missed,narrow_residual_count=residuals,invalid_region_count=invalid,exact_pixel_polygon_recoveries=exact_recoveries,
                 physical_exterior_authenticated=False,physical_wall_authenticated=False,
                 source_cleanup=cleanup,fixture_removal_complete=False,quantity_authorized=False,commercial_publishable=False)
