@@ -3,7 +3,7 @@
 Diagnostic outline only. Original wall paths, column geometry and the native
 exterior veto remain untouched. Never generalise from a rectangular bulge alone.
 """
-from shapely.geometry import Polygon, box, LineString
+from shapely.geometry import Polygon, box, Point
 
 
 def review_nested_entrance_rail(page, report):
@@ -101,18 +101,25 @@ def review_nested_entrance_rail(page, report):
                 for r in rows:
                     rr=r.get("rect")
                     if rr is None:continue
-                    overlap=box(*rr).intersection(cut).area
-                    if overlap>.05 and ((r.get("fill") is not None and max(r["fill"][:3])<.3) or "wall" in str(r.get("layer") or "").lower()):
+                    if not ((r.get("fill") is not None and max(r["fill"][:3])<.3) or "wall" in str(r.get("layer") or "").lower()):
+                        continue
+                    # Wall-layer strokes can be zero-area; preserve those too.
+                    if box(*rr).intersection(cut.buffer(-.01)).area>.05 or ("wall" in str(r.get("layer") or "").lower() and cut.buffer(-.01).intersects(box(*rr))):
                         blocked=True;break
                 if blocked:continue
                 changed=polygon.difference(cut)
                 if changed.geom_type!="Polygon" or not changed.is_valid or changed.is_empty or changed.interiors or changed.area>=polygon.area:
                     continue
+                # The new edge must actually lie on the source entrance face.
+                start,end=list(a),list(b)
+                start[normal]=end[normal]=plane
+                if not all(changed.boundary.distance(Point(p))<=.05 for p in (start,end)):
+                    continue
                 polygon=changed
                 receipts.append(dict(window_label=bay["window_label"],entrance_label=bay["entrance_label"],
                     native_frame_path_ids=[i for i,_ in faces],dimension_rail_path_ids=rail_ids,
                     dimension_tick_path_ids=sorted(set(ticks[0]+ticks[1])),
-                    corrected_span_pdf_pts=[list(v) for v in LineString([a,b]).coords],
+                    original_rail_span_pdf_pts=[list(a),list(b)], corrected_span_pdf_pts=[start,end],
                     frame_plane_pdf_pt=plane,normal_axis=normal,
                     removed_review_area_pdf_pt2=original.area-polygon.area,
                     structural_inventory_changed=False))
