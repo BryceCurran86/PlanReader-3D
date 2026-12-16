@@ -41,6 +41,38 @@ def _contact_threshold(wall, bounds, axis, scale, thickness_mm, mm_per_pt):
     return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
 
 
+def _exact_component_polygon(crop, x, y, scale):
+    """Union the exact occupied pixel cells; never bridge diagonals or smooth.
+
+    OpenCV contours through pixel centres can self-touch at a one-pixel
+    neck or a hole. Row-run rectangles preserve the four-connected source
+    component, including every hole, with no inferred space.
+    """
+    import numpy as np
+    from shapely import box, union_all
+    from shapely.affinity import scale as scale_geometry
+    sx, sy = scale
+    active = {}
+    rectangles = []
+    for j, row in enumerate(crop):
+        edges = np.flatnonzero(np.diff(row.astype(np.int8), prepend=0, append=0))
+        current = set(zip(edges[::2], edges[1::2]))
+        for a,b in list(active):
+            if (a,b) not in current:
+                rectangles.append((x+a-.5, y+active.pop((a,b))-.5, x+b-.5, y+j-.5))
+        for span in current:
+            active.setdefault(span,j)
+    for (a,b), start in active.items():
+        rectangles.append((x+a-.5,y+start-.5,x+b-.5,y+len(crop)-.5))
+    if not rectangles:
+        return None
+    merged = union_all(box(*np.asarray(rectangles).T))
+    if (merged.geom_type != 'Polygon' or not merged.is_valid or merged.is_empty
+            or abs(merged.area-int(crop.sum())) > 1e-6):
+        return None
+    return scale_geometry(merged, xfact=1/sx, yfact=1/sy, origin=(0,0))
+
+
 def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
                                    outer_polygon, boundary_evidence, progress=lambda _:None):
     import cv2
@@ -145,7 +177,7 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
         idx=int(groups[y,x])
         if idx in inside_ids: labels[idx].append(receipt)
         else: missed.append(receipt)
-    regions=[]; residuals=0; invalid=0
+    regions=[]; residuals=0; invalid=0; exact_recoveries=0
     min_area=(150/factor)**2*sx*sy
     for i in sorted(inside_ids):
         x,y,w,h,area=map(int,stats[i])
@@ -155,17 +187,23 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
         crop=(groups[y:y+h,x:x+w]==i).astype(np.uint8)
         contours,hierarchy=cv2.findContours(crop,cv2.RETR_CCOMP,cv2.CHAIN_APPROX_SIMPLE,offset=(x,y))
         roots=[] if hierarchy is None else [j for j,hrow in enumerate(hierarchy[0]) if hrow[3]==-1]
-        if len(roots)!=1:
-            invalid+=1;missed.extend(labels[i]);continue
-        def ring(j):
-            return (contours[j].reshape(-1,2)/[sx,sy]).tolist()
-        root=roots[0]; exterior=ring(root)
-        holes=[ring(j) for j,hrow in enumerate(hierarchy[0]) if hrow[3]==root and len(contours[j])>=4]
-        if len(exterior)<4:
-            invalid+=1;missed.extend(labels[i]);continue
-        p=Polygon(exterior,holes)
-        if not p.is_valid or p.area<=0:
-            invalid+=1;missed.extend(labels[i]);continue
+        p=None
+        if len(roots)==1:
+            def ring(j):
+                return (contours[j].reshape(-1,2)/[sx,sy]).tolist()
+            root=roots[0]; exterior=ring(root)
+            holes=[ring(j) for j,hrow in enumerate(hierarchy[0]) if hrow[3]==root and len(contours[j])>=4]
+            if len(exterior)>=4:
+                candidate=Polygon(exterior,holes)
+                if candidate.is_valid and candidate.area>0:
+                    p=candidate
+        if p is None:
+            p=_exact_component_polygon(crop,x,y,pixels_per_pt)
+            if p is None:
+                invalid+=1;missed.extend(labels[i]);continue
+            exact_recoveries+=1
+            exterior=list(p.exterior.coords)[:-1]
+            holes=[list(h.coords)[:-1] for h in p.interiors]
         names=[r['label'] for r in labels[i]]
         regions.append(dict(region_id=f'raster-region-{i}',polygon_pdf_pts=exterior,
                             interior_hole_rings_pdf_pts=holes,labels=names,
@@ -180,6 +218,6 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
                 wall_candidate_pixel_count=int(walls.sum()),nominal_wall_figure_mm=thickness,
                 short_hash_band_count=len(short),seam_pixel_count=int(seam.sum()),
                 openings=opening_rows,rejected_openings=rejected,regions=regions,
-                unbound_labels=missed,narrow_residual_count=residuals,invalid_region_count=invalid,
+                unbound_labels=missed,narrow_residual_count=residuals,invalid_region_count=invalid,exact_pixel_polygon_recoveries=exact_recoveries,
                 physical_exterior_authenticated=False,physical_wall_authenticated=False,
                 fixture_removal_complete=False,quantity_authorized=False,commercial_publishable=False)
