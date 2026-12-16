@@ -98,6 +98,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     openings=build_opening_completeness_audit(
         result.get("openings",()),result.get("rejected_openings",()),
         mm_per_pt=scale,default_head_height_mm=None,wall_height_mm=None,
+        page_words=words,
     )
     openings["physical_opening_authority"]=False
     done("dimension_consensus_and_jamb_candidates_reviewed")
