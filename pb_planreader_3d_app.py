@@ -6584,7 +6584,29 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     if candidate.get("review_only"):
                         st.warning("Raster topology review only: exterior wall and fixture classification are not authenticated.")
                     st.caption(" → ".join(candidate["stage_order"]))
+                    if candidate.get("ordered_pipeline_stages"):
+                        st.caption("11-stage order: " + " → ".join(candidate["ordered_pipeline_stages"]))
                     st.write(f"{len(candidate['openings'])} aperture candidates · {len(candidate['regions'])} bounded regions · {len(candidate['unbound_labels'])} unresolved labels")
+                    audit_summary = candidate.get("opening_completeness_audit")
+                    if audit_summary:
+                        st.caption(
+                            f"Opening audit (jamb rule): {audit_summary.get('admitted_count', 0)} admitted, "
+                            f"{audit_summary.get('rejected_count', 0)} rejected · {audit_summary.get('counts_by_category', {})}"
+                        )
+                    heights_info = candidate.get("heights_evidence")
+                    if heights_info and heights_info.get("status") == "AUTHENTICATED":
+                        st.caption(
+                            f"Heights: ceiling/plate {heights_info.get('ceiling_height_mm')} mm · "
+                            f"joinery head {heights_info.get('joinery_head_height_mm')} mm"
+                        )
+                    meas_info = candidate.get("measurements")
+                    if meas_info and meas_info.get("status") == "COMPUTED":
+                        wall_m = meas_info.get("wall_measurements") or {}
+                        st.caption(
+                            f"Independent quantities (review): floor by finish {meas_info.get('floor_totals_by_finish_m2', {})} · "
+                            f"ceiling {meas_info.get('total_ceiling_area_m2')} m² · "
+                            f"wall gross/net {wall_m.get('total_gross_wall_area_m2')}/{wall_m.get('total_net_wall_area_m2')} m²"
+                        )
                     if candidate["page_index"]==selected_pdf_page-1:
                         with fitz.open(doc_path) as geometry_doc:
                             st.image(render_fixed_regions(geometry_doc[candidate["page_index"]],candidate),use_container_width=True)
