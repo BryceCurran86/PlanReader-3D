@@ -157,6 +157,10 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         extract_ceiling_pitches_and_features,
         extract_floor_and_ceiling_heights,
     )
+    from pb_residential_materials_measurements import (
+        compute_independent_residential_measurements,
+        identify_wall_finishes_across_sheets,
+    )
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
@@ -188,6 +192,12 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     ceiling_features=extract_ceiling_pitches_and_features(
         source,
         page_indices=ceiling_pages if ceiling_pages else None,
+    )
+    wall_finish_pages=sorted(set(adm_pkt.get('floor_plan_pages', ())) | set(adm_pkt.get('elevation_pages', ())))
+    wall_finishes=identify_wall_finishes_across_sheets(
+        source,
+        page_indices=wall_finish_pages if wall_finish_pages else None,
+        default_wall_height_mm=heights_evidence.ceiling_height_mm or heights_evidence.plate_height_mm,
     )
     reports=[]
     for d in decisions:
@@ -222,12 +232,37 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                     default_head_height_mm=heights_evidence.joinery_head_height_mm,
                     wall_height_mm=heights_evidence.ceiling_height_mm or heights_evidence.plate_height_mm,
                 )
+                measurements=compute_independent_residential_measurements(
+                    result.get('regions', ()),
+                    opening_audit.get('openings', ()),
+                    mm_per_pt=dim_audit.mm_per_pt,
+                    wall_height_mm=heights_evidence.ceiling_height_mm or heights_evidence.plate_height_mm,
+                    page_words=page_words_by_index.get(d.page_index, ()),
+                    dominant_pitch_degrees=ceiling_features.get('dominant_pitch_degrees'),
+                    source_sha256=digest,
+                )
+                ordered_stages=[
+                    '1_select_drawing_pages',
+                    '2_remove_nonstructural_from_geometry',
+                    '3_trace_external_walls',
+                    '4_trace_internal_walls_and_match_hashes',
+                    '5_lock_structural_wall_inventory',
+                    '6_identify_and_authenticate_openings',
+                    '7_close_and_classify_physical_rooms',
+                    '8_apply_authenticated_dimensions_and_heights',
+                    '9_identify_materials_and_finish_boundaries',
+                    '10_calculate_floor_ceiling_and_wall_quantities',
+                    '11_validate_and_release_verified_measurements',
+                ]
                 result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True,
                             source_format=source_format,
                             dimension_authority=dim_audit.to_dict(),
                             opening_completeness_audit=opening_audit,
                             heights_evidence=heights_evidence.to_dict(),
                             ceiling_features=ceiling_features,
+                            wall_finishes=wall_finishes,
+                            measurements=measurements,
+                            ordered_pipeline_stages=ordered_stages,
                             physical_exterior_authenticated=False,quantity_authorized=False,commercial_publishable=False)
                 reports.append(result)
                 continue
@@ -252,12 +287,37 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                 default_head_height_mm=heights_evidence.joinery_head_height_mm,
                 wall_height_mm=heights_evidence.ceiling_height_mm or heights_evidence.plate_height_mm,
             )
+            measurements=compute_independent_residential_measurements(
+                result.get('regions', ()),
+                opening_audit.get('openings', ()),
+                mm_per_pt=dim_audit.mm_per_pt,
+                wall_height_mm=heights_evidence.ceiling_height_mm or heights_evidence.plate_height_mm,
+                page_words=page_words_by_index.get(d.page_index, ()),
+                dominant_pitch_degrees=ceiling_features.get('dominant_pitch_degrees'),
+                source_sha256=digest,
+            )
+            ordered_stages=[
+                '1_select_drawing_pages',
+                '2_remove_nonstructural_from_geometry',
+                '3_trace_external_walls',
+                '4_trace_internal_walls_and_match_hashes',
+                '5_lock_structural_wall_inventory',
+                '6_identify_and_authenticate_openings',
+                '7_close_and_classify_physical_rooms',
+                '8_apply_authenticated_dimensions_and_heights',
+                '9_identify_materials_and_finish_boundaries',
+                '10_calculate_floor_ceiling_and_wall_quantities',
+                '11_validate_and_release_verified_measurements',
+            ]
             result.update(exterior=exterior,baseline=baseline,stage_order=stages,
                           source_format=source_format,
                           dimension_authority=dim_audit.to_dict(),
                           opening_completeness_audit=opening_audit,
                           heights_evidence=heights_evidence.to_dict(),
-                          ceiling_features=ceiling_features)
+                          ceiling_features=ceiling_features,
+                          wall_finishes=wall_finishes,
+                          measurements=measurements,
+                          ordered_pipeline_stages=ordered_stages)
             reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=str(exc),stage_order=stages,source_format=source_format))

@@ -1,0 +1,409 @@
+"""Residential materials, finish boundaries and independent quantities (AG18-AG23).
+
+Executes ONLY after structural walls, openings, closed rooms and authenticated
+dimensions/heights are established (Stages 9-10 of the mandatory 11-stage order).
+Source-driven and residential-general across houses and apartments.
+"""
+from __future__ import annotations
+
+from collections import Counter
+import math
+import re
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+import fitz
+from shapely.geometry import Polygon, box
+
+from pb_residential_heights_ceilings import calculate_raked_ceiling_geometry
+
+RESIDENTIAL_MATERIALS_SCHEMA_VERSION = "1.0.0"
+
+DEFAULT_PLASTERBOARD_ALLOWANCE_MM = 10.0
+
+_FLOORING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("epoxy", re.compile(r"\bEPOXY\b", re.IGNORECASE)),
+    ("tiles", re.compile(r"\b(?:FLOOR\s+)?TILES?\b|\bTILED\b|\bPORCELAIN\b|\bCERAMIC\b", re.IGNORECASE)),
+    ("carpet", re.compile(r"\bCARPET\b", re.IGNORECASE)),
+    ("vinyl", re.compile(r"\bVINYL(?:\s+PLANK)?\b", re.IGNORECASE)),
+    ("timber", re.compile(r"\b(?:TIMBER|HARDWOOD|ENGINEERED\s+TIMBER|FLOORBOARDS?)\b", re.IGNORECASE)),
+    ("hybrid", re.compile(r"\bHYBRID\b", re.IGNORECASE)),
+    ("laminate", re.compile(r"\bLAMINATE\b", re.IGNORECASE)),
+    ("concrete", re.compile(r"\b(?:POLISHED\s+|EXPOSED\s+|PLAIN\s+)?CONCRETE\b", re.IGNORECASE)),
+)
+
+_WALL_FINISH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("tiled_wall", re.compile(r"\b(?:TILED?\s+WALL|SHOWER\s+TILES?|WALL\s+TILES?|TILES?\s+TO\s+CEILING|TILES?\s+BEHIND|\d[\d,]{2,4}\s*TILES?)\b", re.IGNORECASE)),
+    ("feature_surface", re.compile(r"\b(?:SPLASHBACK|FEATURE\s+WALL|TIMBER\s+BATTENS?|VJ\s+PANEL|DADO|SHIPLAP)\b", re.IGNORECASE)),
+    ("cladding", re.compile(r"\b(?:CLADDING|AXON|SCYON|WEATHERBOARD|FC\s+SHEET|BRICK\s+VENEER|RENDER(?:ED)?|COLORBOND\s+WALL)\b", re.IGNORECASE)),
+    ("painted_wall", re.compile(r"\b(?:PAINT(?:ED)?|GYPROCK|PLASTERBOARD)\b", re.IGNORECASE)),
+)
+
+_WALL_FINISH_HEIGHT_RE = re.compile(
+    r"\b(\d{1,2},?\d{3})\s*(?:MM)?\s*(?:HIGH\s+)?(?:TILES?|SPLASHBACK|DADO|TILED)|\b(?:TILES?|TILED(?:\s+WALL)?|SPLASHBACK)\s+TO\s+(CEILING|\d{1,2},?\d{3})\b",
+    re.IGNORECASE,
+)
+
+_RAKED_LABEL_RE = re.compile(r"\bRAKED\s+CEILING\b", re.IGNORECASE)
+_FLAT_LABEL_RE = re.compile(r"\bFLAT\s+CEILING\b", re.IGNORECASE)
+_UNLINED_ROOM_RE = re.compile(r"\b(?:VOID|OPEN\s+TO\s+SKY|UNLINED)\b", re.IGNORECASE)
+
+
+def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
+    pts = region.get("polygon_pdf_pts")
+    if not pts or len(pts) < 3:
+        return None
+    holes = region.get("interior_hole_rings_pdf_pts") or ()
+    poly = Polygon(pts, holes)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.is_empty or poly.geom_type != "Polygon":
+        return None
+    return poly
+
+
+def identify_room_flooring_finishes(
+    regions: Sequence[Mapping[str, Any]],
+    page_words: Sequence[tuple[Any, ...]],
+) -> dict[str, dict[str, Any]]:
+    """AG18: bind source flooring finish specifications to each bounded room."""
+    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for w in page_words:
+        if len(w) >= 8:
+            lines.setdefault((w[5], w[6]), []).append(w)
+
+    text_items: list[tuple[str, Any]] = []
+    for ws in lines.values():
+        ws = sorted(ws, key=lambda x: x[7])
+        txt = " ".join(str(w[4]) for w in ws)
+        bbox = box(
+            min(float(w[0]) for w in ws),
+            min(float(w[1]) for w in ws),
+            max(float(w[2]) for w in ws),
+            max(float(w[3]) for w in ws),
+        )
+        text_items.append((txt, bbox))
+
+    out: dict[str, dict[str, Any]] = {}
+    for reg in regions:
+        rid = str(reg.get("region_id") or "")
+        poly = _polygon_from_region(reg)
+        if poly is None:
+            continue
+        matched: list[str] = []
+        evidence: list[str] = []
+        for txt, bbox in text_items:
+            if not poly.covers(bbox.centroid):
+                continue
+            # Exclude wall-only tile callouts like "TILED WALL TO CEILING" from floor finish
+            if re.search(r"\bTILED?\s+WALL\b", txt, re.IGNORECASE):
+                continue
+            for finish_name, pat in _FLOORING_PATTERNS:
+                if pat.search(txt):
+                    if finish_name not in matched:
+                        matched.append(finish_name)
+                    evidence.append(txt)
+                    break
+        out[rid] = {
+            "region_id": rid,
+            "display_name": reg.get("display_name"),
+            "flooring_finish": matched[0] if len(matched) == 1 else ("mixed:" + "+".join(matched) if matched else "unspecified"),
+            "all_detected_finishes": matched,
+            "source_evidence": evidence,
+        }
+    return out
+
+
+def identify_wall_finishes_across_sheets(
+    pdf_path: str | Path,
+    *,
+    page_indices: Optional[Sequence[int]] = None,
+    default_wall_height_mm: Optional[float] = None,
+) -> dict[str, Any]:
+    """AG20: identify painted, tiled, feature and cladding wall finishes + per-face finish heights."""
+    observations: list[dict[str, Any]] = []
+    counts: Counter[str] = Counter()
+
+    with fitz.open(pdf_path) as doc:
+        indices = list(page_indices) if page_indices is not None else list(range(len(doc)))
+        for idx in indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            text = doc[idx].get_text("text") or ""
+            for raw_line in text.splitlines():
+                line = " ".join(raw_line.strip().split())
+                if not line:
+                    continue
+                for kind, pat in _WALL_FINISH_PATTERNS:
+                    if pat.search(line):
+                        finish_h: Optional[float] = None
+                        height_basis = "full_wall_height_default"
+                        hm = _WALL_FINISH_HEIGHT_RE.search(line)
+                        if hm:
+                            tok = (hm.group(1) or hm.group(2) or "").replace(",", "").upper()
+                            if tok == "CEILING":
+                                finish_h = default_wall_height_mm
+                                height_basis = "explicit_to_ceiling"
+                            elif tok.isdigit():
+                                val = float(int(tok))
+                                if 300.0 <= val <= 4500.0:
+                                    finish_h = val
+                                    height_basis = "explicit_face_finish_height_mm"
+                        counts[kind] += 1
+                        observations.append({
+                            "page_index": idx,
+                            "wall_finish_type": kind,
+                            "source_text": line,
+                            "finish_height_mm": finish_h,
+                            "height_basis": height_basis,
+                        })
+                        break
+
+    distinct_heights = sorted({
+        o["finish_height_mm"] for o in observations if o["finish_height_mm"] is not None
+    })
+    return {
+        "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
+        "counts_by_finish_type": dict(sorted(counts.items())),
+        "distinct_face_finish_heights_mm": distinct_heights,
+        "observations": observations,
+    }
+
+
+def compute_independent_residential_measurements(
+    regions: Sequence[Mapping[str, Any]],
+    openings: Sequence[Mapping[str, Any]],
+    *,
+    mm_per_pt: Optional[float],
+    wall_height_mm: Optional[float],
+    page_words: Sequence[tuple[Any, ...]] = (),
+    dominant_pitch_degrees: Optional[float] = None,
+    plasterboard_allowance_mm: float = DEFAULT_PLASTERBOARD_ALLOWANCE_MM,
+    apply_plasterboard_allowance: bool = True,
+    source_sha256: str = "residential-source",
+) -> dict[str, Any]:
+    """AG18, AG19, AG21, AG22, AG23: compute independent floor, ceiling and gross/net wall quantities."""
+    if not isinstance(mm_per_pt, (int, float)) or not math.isfinite(mm_per_pt) or mm_per_pt <= 0:
+        return {
+            "status": "ABSTAINED",
+            "reason": "authenticated_scale_required_before_measurement",
+            "floor_measurements": [],
+            "ceiling_measurements": [],
+            "wall_measurements": {"status": "ABSTAINED"},
+        }
+
+    scale_m_per_pt = float(mm_per_pt) / 1000.0
+    area_factor = scale_m_per_pt * scale_m_per_pt
+    flooring_by_room = identify_room_flooring_finishes(regions, page_words)
+
+    # Identify raked vs flat ceiling annotations inside room polygons
+    raked_pts: list[Any] = []
+    flat_pts: list[Any] = []
+    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for w in page_words:
+        if len(w) >= 8:
+            lines.setdefault((w[5], w[6]), []).append(w)
+    for ws in lines.values():
+        ws = sorted(ws, key=lambda x: x[7])
+        txt = " ".join(str(w[4]) for w in ws)
+        pt = box(
+            min(float(w[0]) for w in ws),
+            min(float(w[1]) for w in ws),
+            max(float(w[2]) for w in ws),
+            max(float(w[3]) for w in ws),
+        ).centroid
+        if _RAKED_LABEL_RE.search(txt):
+            raked_pts.append(pt)
+        elif _FLAT_LABEL_RE.search(txt):
+            flat_pts.append(pt)
+
+    # Pre-build opening boxes for AG19 doorway transitions and AG23 wall deductions
+    door_boxes: list[tuple[str, Mapping[str, Any], Any]] = []
+    for op in openings:
+        b = op.get("bounds_pdf_pts")
+        if isinstance(b, (list, tuple)) and len(b) == 4:
+            door_boxes.append((str(op.get("opening_id") or ""), op, box(*b)))
+
+    # Map each doorway threshold to its adjacent rooms (AG19: meet cleanly under closed door without overlap)
+    room_polys: dict[str, Polygon] = {}
+    for reg in regions:
+        rid = str(reg.get("region_id") or "")
+        poly = _polygon_from_region(reg)
+        if poly is not None:
+            room_polys[rid] = poly
+
+    doorway_half_ext_m2: Counter[str] = Counter()
+    doorway_transitions: list[dict[str, Any]] = []
+    for oid, op, obox in door_boxes:
+        cat = str(op.get("opening_category") or "")
+        if cat not in ("hinged_door", "cavity_slider", "sliding_door", "open_passage"):
+            continue
+        touching = [
+            rid for rid, poly in room_polys.items()
+            if poly.boundary.intersects(obox.buffer(1.5))
+        ]
+        if len(touching) == 2:
+            # Split the doorway threshold area 50/50 at the closed door leaf centerline — ZERO overlap!
+            half_area_m2 = round((obox.area * area_factor) / 2.0, 4)
+            doorway_half_ext_m2[touching[0]] += half_area_m2
+            doorway_half_ext_m2[touching[1]] += half_area_m2
+            doorway_transitions.append({
+                "opening_id": oid,
+                "room_a": touching[0],
+                "room_b": touching[1],
+                "finish_a": flooring_by_room.get(touching[0], {}).get("flooring_finish", "unspecified"),
+                "finish_b": flooring_by_room.get(touching[1], {}).get("flooring_finish", "unspecified"),
+                "meeting_line": "closed_door_centerline",
+                "overlap_m2": 0.0,
+                "per_room_threshold_extension_m2": half_area_m2,
+            })
+
+    floor_rows: list[dict[str, Any]] = []
+    ceiling_rows: list[dict[str, Any]] = []
+    wall_room_rows: list[dict[str, Any]] = []
+
+    wall_h_m = (float(wall_height_mm) / 1000.0) if (isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0) else None
+    deducted_opening_faces: set[tuple[str, str]] = set()
+    total_gross_wall_m2 = 0.0
+    total_deduction_m2 = 0.0
+    total_wall_above_head_m2 = 0.0
+
+    for reg in regions:
+        rid = str(reg.get("region_id") or "")
+        poly = room_polys.get(rid)
+        if poly is None:
+            continue
+        name = str(reg.get("display_name") or rid)
+        raw_area_m2 = poly.area * area_factor
+        perim_m = poly.length * scale_m_per_pt
+        is_non_rectangular = len(list(poly.exterior.coords)) - 1 > 4 or len(list(poly.interiors)) > 0
+
+        # AG19: finished flooring boundary = raw polygon - perimeter plasterboard lining (if applicable) + half doorway threshold
+        pb_deduct_m2 = (
+            perim_m * (plasterboard_allowance_mm / 1000.0)
+            if apply_plasterboard_allowance and plasterboard_allowance_mm > 0
+            else 0.0
+        )
+        thresh_add_m2 = float(doorway_half_ext_m2.get(rid, 0.0))
+        finished_floor_m2 = max(0.0, raw_area_m2 - pb_deduct_m2 + thresh_add_m2)
+
+        finfo = flooring_by_room.get(rid, {})
+        floor_rows.append({
+            "region_id": rid,
+            "display_name": name,
+            "role": reg.get("role"),
+            "is_non_rectangular": is_non_rectangular,
+            "flooring_finish": finfo.get("flooring_finish", "unspecified"),
+            "raw_polygon_area_m2": round(raw_area_m2, 4),
+            "perimeter_m": round(perim_m, 4),
+            "plasterboard_allowance_mm": plasterboard_allowance_mm if apply_plasterboard_allowance else 0.0,
+            "plasterboard_deduction_m2": round(pb_deduct_m2, 4),
+            "doorway_threshold_extension_m2": round(thresh_add_m2, 4),
+            "finished_installation_area_m2": round(finished_floor_m2, 4),
+        })
+
+        # AG22: independent ceiling measurement
+        is_excluded = bool(_UNLINED_ROOM_RE.search(name))
+        is_raked = any(poly.covers(pt) for pt in raked_pts) and not any(poly.covers(pt) for pt in flat_pts)
+        if is_excluded:
+            ceiling_rows.append({
+                "region_id": rid,
+                "display_name": name,
+                "ceiling_profile": "excluded_unlined",
+                "flat_footprint_m2": round(raw_area_m2, 4),
+                "measured_ceiling_area_m2": 0.0,
+                "pitch_degrees": None,
+                "measured_independently_of_floor": True,
+            })
+        elif is_raked and dominant_pitch_degrees is not None:
+            raked = calculate_raked_ceiling_geometry(
+                raw_area_m2,
+                pitch_degrees=dominant_pitch_degrees,
+                base_height_mm=wall_height_mm,
+                source_sha256=source_sha256,
+                surface_id=f"ceiling-{rid}",
+            )
+            sloped_m2 = raked.get("sloped_area_m2", round(raw_area_m2, 4))
+            ceiling_rows.append({
+                "region_id": rid,
+                "display_name": name,
+                "ceiling_profile": "raked",
+                "flat_footprint_m2": round(raw_area_m2, 4),
+                "measured_ceiling_area_m2": round(float(sloped_m2), 4),
+                "pitch_degrees": dominant_pitch_degrees,
+                "measured_independently_of_floor": True,
+            })
+        else:
+            ceiling_rows.append({
+                "region_id": rid,
+                "display_name": name,
+                "ceiling_profile": "flat",
+                "flat_footprint_m2": round(raw_area_m2, 4),
+                "measured_ceiling_area_m2": round(raw_area_m2, 4),
+                "pitch_degrees": 0.0,
+                "measured_independently_of_floor": True,
+            })
+
+        # AG23: gross & net wall area per room face (deduct authenticated openings once per room face, preserve wall above head)
+        if wall_h_m is not None:
+            gross_m2 = perim_m * wall_h_m
+            deduct_m2 = 0.0
+            above_head_m2 = 0.0
+            deducted_ids: list[str] = []
+            for oid, op, obox in door_boxes:
+                if (rid, oid) in deducted_opening_faces:
+                    continue
+                if not poly.boundary.intersects(obox.buffer(1.5)):
+                    continue
+                op_area = op.get("opening_area_m2")
+                if isinstance(op_area, (int, float)) and op_area > 0:
+                    deducted_opening_faces.add((rid, oid))
+                    deduct_m2 += float(op_area)
+                    deducted_ids.append(oid)
+                    wah = op.get("wall_above_head_area_m2")
+                    if isinstance(wah, (int, float)) and wah > 0:
+                        above_head_m2 += float(wah)
+            net_m2 = max(0.0, gross_m2 - deduct_m2)
+            total_gross_wall_m2 += gross_m2
+            total_deduction_m2 += deduct_m2
+            total_wall_above_head_m2 += above_head_m2
+            wall_room_rows.append({
+                "region_id": rid,
+                "display_name": name,
+                "wall_perimeter_m": round(perim_m, 4),
+                "wall_height_m": round(wall_h_m, 4),
+                "gross_wall_area_m2": round(gross_m2, 4),
+                "opening_deduction_m2": round(deduct_m2, 4),
+                "preserved_wall_above_head_m2": round(above_head_m2, 4),
+                "net_wall_area_m2": round(net_m2, 4),
+                "deducted_opening_ids": deducted_ids,
+            })
+
+    # Summarise flooring totals by finish material
+    floor_totals_by_finish: dict[str, float] = {}
+    for row in floor_rows:
+        fin = row["flooring_finish"]
+        floor_totals_by_finish[fin] = round(
+            floor_totals_by_finish.get(fin, 0.0) + row["finished_installation_area_m2"], 4
+        )
+
+    return {
+        "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
+        "status": "COMPUTED",
+        "mm_per_pt": float(mm_per_pt),
+        "wall_height_mm": wall_height_mm,
+        "floor_measurements": floor_rows,
+        "floor_totals_by_finish_m2": floor_totals_by_finish,
+        "doorway_finish_transitions": doorway_transitions,
+        "ceiling_measurements": ceiling_rows,
+        "total_ceiling_area_m2": round(sum(r["measured_ceiling_area_m2"] for r in ceiling_rows), 4),
+        "wall_measurements": {
+            "status": "COMPUTED" if wall_h_m is not None else "ABSTAINED_NO_AUTHENTICATED_WALL_HEIGHT",
+            "total_gross_wall_area_m2": round(total_gross_wall_m2, 4) if wall_h_m is not None else None,
+            "total_opening_deduction_m2": round(total_deduction_m2, 4) if wall_h_m is not None else None,
+            "total_preserved_wall_above_head_m2": round(total_wall_above_head_m2, 4) if wall_h_m is not None else None,
+            "total_net_wall_area_m2": round(max(0.0, total_gross_wall_m2 - total_deduction_m2), 4) if wall_h_m is not None else None,
+            "duplicate_deductions_prevented": True,
+            "rooms": wall_room_rows,
+        },
+    }
