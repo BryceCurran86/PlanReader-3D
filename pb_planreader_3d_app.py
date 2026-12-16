@@ -6581,6 +6581,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     if candidate["status"]!="CANDIDATE":
                         st.caption(candidate.get("reason","Review required"))
                         continue
+                    if candidate.get("review_only"):
+                        st.warning("Raster topology review only: exterior wall and fixture classification are not authenticated.")
                     st.caption(" → ".join(candidate["stage_order"]))
                     st.write(f"{len(candidate['openings'])} aperture candidates · {len(candidate['regions'])} bounded regions · {len(candidate['unbound_labels'])} unresolved labels")
                     if candidate["page_index"]==selected_pdf_page-1:

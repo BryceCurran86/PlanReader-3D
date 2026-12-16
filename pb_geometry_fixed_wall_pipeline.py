@@ -147,20 +147,38 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages, FLOOR_PLAN
     from pb_new_source_trace_preview import source_native_trace_preview
     from pb_geometry_approved_interior import trace_approved_interior
+    from pb_new_source_modality_router import classify_source_page_modality
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
     with fitz.open(source) as doc:
         decisions=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True).decisions
+        raster_pages={d.page_index for d in decisions if d.classification==FLOOR_PLAN
+                      and classify_source_page_modality(doc[d.page_index],vector_path_count=0).route=='tiled_raster_underlay'}
     reports=[]
     for d in decisions:
         if d.classification!=FLOOR_PLAN: continue
-        if d.is_mixed_sheet:
+        raster=d.page_index in raster_pages
+        # A bound floor plan accompanied only by its legend is not a second
+        # physical drawing. All real mixed drawing types remain blocked.
+        views=set(getattr(d,'view_types',()))|set(getattr(d,'viewport_types',()))
+        legend_only=raster and FLOOR_PLAN in views and views<={FLOOR_PLAN,'legend'} and getattr(d,'title',None)
+        if d.is_mixed_sheet and not legend_only:
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason='mixed_sheet_requires_isolation')); continue
         stages=[]
         def done(s): stages.append(s); progress(f'Page {d.page_index+1}: {s}')
         try:
             progress(f'Page {d.page_index+1}: clean source and trace exterior')
+            if raster:
+                trace,_=source_native_trace_preview(source,d.page_index,include_preview_png=False,raster_ordered_review=True,
+                    raster_review_progress=lambda s:progress(f"Page {d.page_index+1}: {s}"))
+                if trace.get('source_sha256')!=digest or trace.get('page_index')!=d.page_index:
+                    raise ValueError('raster_source_identity_mismatch')
+                result=trace.get('raster_ordered_geometry_review') or dict(status='ABSTAINED',reason='raster_ordered_review_unavailable')
+                result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True,
+                            physical_exterior_authenticated=False,quantity_authorized=False,commercial_publishable=False)
+                reports.append(result)
+                continue
             exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
             done('exterior_candidate_checked')
             # A changed source candidate is replayed by reviewed_outer, not

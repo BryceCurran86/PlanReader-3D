@@ -486,6 +486,8 @@ def source_native_trace_preview(
     hash_geometry_correction: bool = False,
     exterior_only: bool = False,
     require_exterior_checkpoint: bool = False,
+    raster_ordered_review: bool = False,
+    raster_review_progress: Callable[[str], None] | None = None,
 ) -> tuple[dict, bytes | None]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -526,6 +528,8 @@ def source_native_trace_preview(
     use it, so a later call for the same page and options forms rooms again without reading the walls again. The output is the
     same with or without it. Only the room tracer is cached; the earlier steps on the page still run on every call.
     """
+    if type(raster_ordered_review) is not bool:
+        raise ValueError("raster_ordered_review_must_be_bool")
     pdf_path = Path(pdf_path)
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError("new_trace_original_pdf_required_no_legacy_fallback")
@@ -1220,6 +1224,19 @@ def source_native_trace_preview(
         except Exception as exc:
             dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
                                          "diagnostic_only": True, "takeoff_eligible": False}
+        raster_ordered_block = None
+        if raster_ordered_review and source_modality.route == "tiled_raster_underlay":
+            from pb_raster_ordered_geometry_review import review_raster_ordered_geometry
+            if raster_pixel_lattice and dimension_reference_block:
+                raster_ordered_block = review_raster_ordered_geometry(
+                    page, **raster_pixel_lattice, stage=dimension_reference_block,
+                    outer_polygon=raster_inside_face, boundary_evidence=raster_boundary_evidence,
+                    progress=raster_review_progress or (lambda _: None))
+            else:
+                raster_ordered_block = {
+                    "status": "ABSTAINED", "reason": "raster_source_lattice_or_hashes_unavailable",
+                    "physical_exterior_authenticated": False, "quantity_authorized": False,
+                    "commercial_publishable": False}
         hash_correction_block = None
         if hash_geometry_correction:
             hash_correction_block = {"status": "ABSTAINED", "reason": "source_geometry_correction_unavailable",
@@ -1872,6 +1889,8 @@ def source_native_trace_preview(
             summary["exterior_checkpoint"] = exterior_review
         if dimension_reference_block is not None:
             summary["dimension_reference_stage"] = dimension_reference_block
+        if raster_ordered_block is not None:
+            summary["raster_ordered_geometry_review"] = raster_ordered_block
         if hash_correction_block is not None:
             summary["hash_corrected_geometry"] = hash_correction_block
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))

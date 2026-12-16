@@ -1,0 +1,185 @@
+"""Ordered raster geometry review using the canonical source pixel lattice.
+
+This is a noncommercial diagnostic. A witnessed inside-face contour is not
+an authenticated exterior and the neutral line mask can still include
+fixture ink. Temporary thresholds are kept separate from wall candidates.
+"""
+from collections import Counter, defaultdict
+from hashlib import sha256
+import math
+
+
+def _abstain(reason):
+    return dict(status='ABSTAINED', reason=reason, physical_exterior_authenticated=False,
+                quantity_authorized=False, commercial_publishable=False)
+
+
+def _pixel_bounds(bounds, scale, shape):
+    sx, sy = scale
+    x0, y0, x1, y1 = bounds
+    return (max(0, round(x0*sx)), max(0, round(y0*sy)),
+            min(shape[1], round(x1*sx)+1), min(shape[0], round(y1*sy)+1))
+
+
+def _contact_threshold(wall, bounds, axis, scale, thickness_mm, mm_per_pt):
+    """Both original wall ends must touch the proposed threshold band."""
+    x0,y0,x1,y1 = _pixel_bounds(bounds,scale,wall.shape)
+    if x1<=x0 or y1<=y0 or axis not in ('vertical','horizontal'):
+        return None
+    if axis == 'vertical':
+        target=wall.T
+        x0,y0,x1,y1=y0,x0,y1,x1
+        scale=scale[::-1]
+    else:
+        target=wall
+    reach=max(2,round(thickness_mm/mm_per_pt*scale[0]))
+    side0=target[y0:y1,max(0,x0-reach):x0+1]
+    side1=target[y0:y1,x1-1:min(target.shape[1],x1+reach)]
+    if not (side0.any(axis=1) & side1.any(axis=1)).any():
+        return None
+    # The full proposed band is a topology-only threshold, never wall paint.
+    return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
+
+
+def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
+                                   outer_polygon, boundary_evidence, progress=lambda _:None):
+    import cv2
+    import numpy as np
+    from shapely.geometry import Polygon
+    from pb_raster_perimeter_candidate import source_neutral_line_barrier
+    from pb_drawn_opening_symbol_shadow import find_drawn_openings, STATUS_RESOLVED, DOOR, _wall_mask
+    from pb_raster_fixed_wall_contacts import recover_raster_contacts
+    from pb_source_room_label_authority import _normalized_room_line
+
+    if (not isinstance(rgb,np.ndarray) or rgb.ndim!=3 or rgb.shape[2]!=3 or
+            rgb.dtype!=np.uint8 or len(pixels_per_pt)!=2 or
+            not all(math.isfinite(v) and v>0 for v in pixels_per_pt)):
+        return _abstain('raster_review_frame_invalid')
+    factor=stage.get('scale',{}).get('mm_per_pt')
+    if (stage.get('scale',{}).get('status')!='CONSENSUS' or
+            not isinstance(factor,(int,float)) or not math.isfinite(factor) or factor<=0):
+        return _abstain('raster_hash_scale_unresolved')
+    if (not boundary_evidence.get('all_steps_paint_witnessed') or
+            boundary_evidence.get('frame_rgb_sha256')!=sha256(np.ascontiguousarray(rgb).tobytes()).hexdigest()):
+        return _abstain('raster_exterior_source_paint_witness_incomplete')
+    outer=Polygon(outer_polygon)
+    if not outer.is_valid or outer.is_empty:
+        return _abstain('raster_review_invalid_inside_face')
+    stages=['raster_inside_face_paint_witness_checked']
+    def done(s):
+        stages.append(s); progress(s)
+    # Use the same original printed chain observations used for hash binding.
+    counts=Counter(f['value_mm'] for f in stage.get('figures',())
+                   if 60<=f['value_mm']<=300)
+    ranked=counts.most_common()
+    if not ranked or len(ranked)>1 and ranked[0][1]==ranked[1][1]:
+        return _abstain('raster_wall_thickness_figure_ambiguous')
+    thickness=float(ranked[0][0])
+    sx,sy=pixels_per_pt
+    hi,lo=rgb.max(2),rgb.min(2)
+    solid=(hi<100)|(hi-lo>=100)
+    original_lines=source_neutral_line_barrier(rgb,pixels_per_pt=min(sx,sy)).astype(bool)
+    walls=_wall_mask(solid,thickness/factor*min(sx,sy)) & solid
+    # Limit wall review to the observed closed envelope and its wall-depth
+    # surroundings. The envelope is never painted into the room barriers.
+    scope=np.zeros(walls.shape,np.uint8)
+    cv2.fillPoly(scope,[np.rint(np.asarray(outer_polygon)*[sx,sy]).astype(np.int32)],1)
+    width=max(3,round(300/factor*max(sx,sy))*2+1)
+    if width>min(scope.shape):
+        return _abstain('raster_wall_depth_exceeds_frame')
+    band=cv2.dilate(scope,np.ones((width,width),np.uint8)).astype(bool)
+    walls &= band
+    neutral=(hi<=125)&(hi-lo<=20)
+    short=stage.get('short_raster_hash_band_review',{}).get('candidates',())
+    for r in short:
+        x0,y0,x1,y1=_pixel_bounds(r['bounds_pdf_pts'],pixels_per_pt,walls.shape)
+        walls[y0:y1,x0:x1] |= neutral[y0:y1,x0:x1] & band[y0:y1,x0:x1]
+    inventory_digest=sha256(walls.tobytes()).hexdigest()
+    done('raster_wall_candidates_and_hashes_locked')
+    barriers=walls | original_lines
+    words=page.get_text('words')
+    opening_rows=[]
+    rejected=[]
+    for mark in find_drawn_openings(page,words=words):
+        bounds=mark.opening_box
+        if mark.status!=STATUS_RESOLVED or not bounds:
+            rejected.append(dict(label=mark.label,reason=mark.reason))
+            continue
+        threshold=_contact_threshold(walls,bounds,mark.axis,pixels_per_pt,thickness,factor)
+        if threshold is None:
+            rejected.append(dict(label=mark.label,reason='missing_two_source_wall_contacts'))
+            continue
+        x0,y0,x1,y1=threshold
+        if not band[y0:y1,x0:x1].all():
+            rejected.append(dict(label=mark.label,reason='outside_inside_face_review_scope'))
+            continue
+        barriers[y0:y1,x0:x1]=True
+        opening_rows.append(dict(kind=mark.leaf if mark.kind==DOOR else 'coded_frame',
+                                 label=mark.label,bounds_pdf_pts=list(bounds),
+                                 physical_opening_authenticated=False))
+    barriers,seam,robes=recover_raster_contacts(rgb,walls,barriers,words,
+                                pixels_per_pt=pixels_per_pt,mm_per_pt=factor)
+    opening_rows.extend(robes)
+    for i,r in enumerate(opening_rows):
+        r['opening_id']=f'raster-aperture-{i+1:03}'
+    done('source_symbol_thresholds_and_contact_recovery')
+    count,groups,stats,_=cv2.connectedComponentsWithStats((~barriers).astype(np.uint8),connectivity=4)
+    border=set(np.unique(np.concatenate([groups[0],groups[-1],groups[:,0],groups[:,-1]])))
+    # No crop or polygon is used as an artificial closure; components must
+    # actually be isolated on the entire stitched source image.
+    inside_ids=set(np.unique(groups[scope!=0]))-border-{0}
+    outside_ids=set(np.unique(groups[scope==0]))
+    inside_ids-=outside_ids
+    labels=defaultdict(list)
+    lines=defaultdict(list)
+    missed=[]
+    for w in words: lines[w[5],w[6]].append(w)
+    for line in lines.values():
+        name=_normalized_room_line(' '.join(str(w[4]) for w in sorted(line,key=lambda w:w[7])))
+        if not name: continue
+        bounds=(min(w[0] for w in line),min(w[1] for w in line),
+                max(w[2] for w in line),max(w[3] for w in line))
+        x=round((bounds[0]+bounds[2])/2*sx);y=round((bounds[1]+bounds[3])/2*sy)
+        if not (0<=x<scope.shape[1] and 0<=y<scope.shape[0] and scope[y,x]): continue
+        receipt=dict(label=name,bbox_pdf_pts=bounds)
+        idx=int(groups[y,x])
+        if idx in inside_ids: labels[idx].append(receipt)
+        else: missed.append(receipt)
+    regions=[]; residuals=0; invalid=0
+    min_area=(150/factor)**2*sx*sy
+    for i in sorted(inside_ids):
+        x,y,w,h,area=map(int,stats[i])
+        if area<min_area and not labels[i]:
+            residuals+=1
+            continue
+        crop=(groups[y:y+h,x:x+w]==i).astype(np.uint8)
+        contours,hierarchy=cv2.findContours(crop,cv2.RETR_CCOMP,cv2.CHAIN_APPROX_SIMPLE,offset=(x,y))
+        roots=[] if hierarchy is None else [j for j,hrow in enumerate(hierarchy[0]) if hrow[3]==-1]
+        if len(roots)!=1:
+            invalid+=1;missed.extend(labels[i]);continue
+        def ring(j):
+            return (contours[j].reshape(-1,2)/[sx,sy]).tolist()
+        root=roots[0]; exterior=ring(root)
+        holes=[ring(j) for j,hrow in enumerate(hierarchy[0]) if hrow[3]==root and len(contours[j])>=4]
+        if len(exterior)<4:
+            invalid+=1;missed.extend(labels[i]);continue
+        p=Polygon(exterior,holes)
+        if not p.is_valid or p.area<=0:
+            invalid+=1;missed.extend(labels[i]);continue
+        names=[r['label'] for r in labels[i]]
+        regions.append(dict(region_id=f'raster-region-{i}',polygon_pdf_pts=exterior,
+                            interior_hole_rings_pdf_pts=holes,labels=names,
+                            display_name=' / '.join(names) if names else 'Unlabelled region — review',
+                            role='named_region' if names else 'unclassified_enclosed_region',
+                            physical_room_authenticated=False))
+    if sha256(walls.tobytes()).hexdigest()!=inventory_digest:
+        raise RuntimeError('raster_wall_inventory_mutated')
+    done('bounded_regions_and_shared_spaces')
+    return dict(status='CANDIDATE',reason='raster_inside_face_review_not_physical_exterior',
+                stage_order=stages,wall_inventory_sha256=inventory_digest,
+                wall_candidate_pixel_count=int(walls.sum()),nominal_wall_figure_mm=thickness,
+                short_hash_band_count=len(short),seam_pixel_count=int(seam.sum()),
+                openings=opening_rows,rejected_openings=rejected,regions=regions,
+                unbound_labels=missed,narrow_residual_count=residuals,invalid_region_count=invalid,
+                physical_exterior_authenticated=False,physical_wall_authenticated=False,
+                fixture_removal_complete=False,quantity_authorized=False,commercial_publishable=False)

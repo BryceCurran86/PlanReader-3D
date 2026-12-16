@@ -2,6 +2,27 @@
 from __future__ import annotations
 
 
+def source_neutral_line_barrier(rgb, *, pixels_per_pt):
+    """Original neutral ink barrier; never extends or closes unpainted runs."""
+    import cv2
+    import numpy as np
+    hi, lo = rgb.max(axis=2), rgb.min(axis=2)
+    dark = ((hi <= 125) & (hi - lo <= 20)).astype(np.uint8)
+    length = max(3, round(8.4 * pixels_per_pt))
+    thickness = max(2, round(1.2 * pixels_per_pt))
+    h = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((thickness, length), np.uint8)) & dark
+    v = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((length, thickness), np.uint8)) & dark
+    barrier = h | v
+    neutral = ((hi <= 150) & (hi - lo <= 22)).astype(np.uint8)
+    for ink, anchor, dest in ((neutral, h, barrier), (neutral.T, v.T, barrier.T)):
+        for i, line in enumerate(ink):
+            edges = np.flatnonzero(np.diff(line, prepend=0, append=0))
+            for a, b in zip(edges[::2], edges[1::2]):
+                if b-a >= length and anchor[i, a:b].sum() >= max(2, round(4.8*pixels_per_pt)):
+                    dest[i, a:b] = 1
+    return barrier
+
+
 def trace_closed_inside_face_pixels(rgb, *, pixels_per_pt, boundary_evidence=None):
     """Trace bounded free space using observed neutral ink, without gap closing.
 
@@ -18,20 +39,7 @@ def trace_closed_inside_face_pixels(rgb, *, pixels_per_pt, boundary_evidence=Non
             not math.isfinite(pixels_per_pt) or pixels_per_pt <= 0 or
             rgb.shape[0] * rgb.shape[1] > 25_000_000):
         return (), "raster_perimeter_invalid_frame"
-    hi, lo = rgb.max(axis=2), rgb.min(axis=2)
-    dark = ((hi <= 125) & (hi - lo <= 20)).astype(np.uint8)
-    length = max(3, round(8.4 * pixels_per_pt))
-    thickness = max(2, round(1.2 * pixels_per_pt))
-    h = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((thickness, length), np.uint8)) & dark
-    v = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((length, thickness), np.uint8)) & dark
-    barrier = h | v
-    neutral = ((hi <= 150) & (hi - lo <= 22)).astype(np.uint8)
-    for ink, anchor, dest in ((neutral, h, barrier), (neutral.T, v.T, barrier.T)):
-        for i, line in enumerate(ink):
-            edges = np.flatnonzero(np.diff(line, prepend=0, append=0))
-            for a, b in zip(edges[::2], edges[1::2]):
-                if b-a >= length and anchor[i, a:b].sum() >= max(2, round(4.8*pixels_per_pt)):
-                    dest[i, a:b] = 1
+    barrier = source_neutral_line_barrier(rgb, pixels_per_pt=pixels_per_pt)
     # All barrier pixels remain actual source ink. No morphological closing,
     # Hough extension, guessed door closure, or enclosing box is used.
     _, labels, _, _ = cv2.connectedComponentsWithStats(1-barrier, connectivity=4)

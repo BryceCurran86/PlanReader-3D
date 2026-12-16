@@ -68,3 +68,34 @@ def test_ordered_document_launch_and_failed_exterior_stops_later_stages(tmp_path
     calls.clear()
     report=fixed.run_ordered_geometry(p)
     assert report["pages"][0]["status"]=="ABSTAINED" and calls==["exterior"]
+
+
+def test_raster_legend_route_is_candidate_only_and_mixed_views_still_blocked(tmp_path,monkeypatch):
+    import pb_source_floor_plan_page_scope as scope
+    import pb_new_source_modality_router as router
+    import pb_new_source_trace_preview as preview
+    import pb_geometry_approved_interior as interior
+    from hashlib import sha256
+    p=tmp_path/"source.pdf"
+    with fitz.open() as doc:
+        doc.new_page();doc.new_page();doc.save(p)
+    decisions=[SimpleNamespace(page_index=0,classification=scope.FLOOR_PLAN,is_mixed_sheet=True,
+                               title="FLOOR PLAN",view_types=("floor_plan",),viewport_types=("legend",)),
+               SimpleNamespace(page_index=1,classification=scope.FLOOR_PLAN,is_mixed_sheet=True,
+                               title="FLOOR PLAN",view_types=("floor_plan",),viewport_types=("section",))]
+    monkeypatch.setattr(scope,"classify_source_floor_plan_pages",lambda *a,**k:SimpleNamespace(decisions=decisions))
+    monkeypatch.setattr(router,"classify_source_page_modality",lambda *a,**k:SimpleNamespace(route='tiled_raster_underlay'))
+    calls=[]
+    def fake(*a,**k):
+        calls.append(a[1])
+        assert k["raster_ordered_review"] and not k.get("exterior_only")
+        return dict(source_sha256=sha256(p.read_bytes()).hexdigest(),page_index=a[1],
+                    raster_ordered_geometry_review=dict(status="CANDIDATE",stage_order=["raster_review"],
+                                                       quantity_authorized=True)),None
+    monkeypatch.setattr(preview,"source_native_trace_preview",fake)
+    monkeypatch.setattr(interior,"trace_approved_interior",lambda *a,**k:(_ for _ in ()).throw(AssertionError("native stage called")))
+    report=fixed.run_ordered_geometry(p)
+    first,second=report["pages"]
+    assert calls==[0] and first["review_only"] and not first["physical_exterior_authenticated"]
+    assert not first["quantity_authorized"] and not first["commercial_publishable"]
+    assert second["status"]=="ABSTAINED"
