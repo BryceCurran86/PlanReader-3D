@@ -1,0 +1,355 @@
+"""Residential heights, opening heads/sills, raked/pitched and feature ceilings (AG14-AG17).
+
+Extracts authenticated floor levels, plate heights, ceiling heights, joinery
+head heights, sill heights, roof/ceiling pitches and ceiling features directly
+from registered residential elevations, sections, roof plans and floor plans.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+import math
+import re
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+import fitz
+
+from pb_gpt1_documented_raked_ceiling_shadow import (
+    DocumentedSourceCeilingPitch,
+    measure_figured_raked_ceiling_shadow,
+)
+from pb_gpt1_figured_chain_metric_shadow import FiguredPolygonMetricShadow
+from pb_migration_contracts import EvidenceResolutionStatus
+from pb_residential_opening_rules import measure_opening_with_jamb_rule
+
+RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION = "1.0.0"
+
+_DATUM_VALUE_RE = re.compile(
+    r"\b(FSL|FFL|FCL|CL|TP|JL)\s*[:=]?\s*(\d{4,6})\b",
+    re.IGNORECASE,
+)
+_DIRECT_JOINERY_HEAD_RE = re.compile(
+    r"\b(?:JOINERY|DOOR|WINDOW)\s+(?:HEAD\s+)?HEIGHTS?\s+(?:TO\s+BE\s+|[:=]\s*)?(\d{4})\s*(?:MM|AFL)?\b",
+    re.IGNORECASE,
+)
+_DIRECT_CEILING_HEIGHT_RE = re.compile(
+    r"\b(\d{4})\s*(?:MM)?\s*(?:HIGH\s+)?(?:CEILING|PLATE)\s*HEIGHT|\b(?:CEILING|PLATE)\s*HEIGHT\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{4})\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_SILL_RE = re.compile(
+    r"\b(\d{3,4})\s*(?:MM)?\s*SILL\s*HEIGHT|\bSILL\s*HEIGHTS?\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{3,4})\b",
+    re.IGNORECASE,
+)
+_PITCH_DEG_RE = re.compile(
+    r"(?:@\s*)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:°|DEG(?:REES?)?)(?:\s*PITCH)?",
+    re.IGNORECASE,
+)
+_FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bulkhead", re.compile(r"\b(?:PLASTER\s+)?BULKHEAD(?:\s+OVER)?\b", re.IGNORECASE)),
+    ("dropped_ceiling", re.compile(r"\b(?:DROPPED|LOWERED|STEPPED)\s+CEILING\b", re.IGNORECASE)),
+    ("recessed_ceiling", re.compile(r"\b(?:RECESSED|COFFERED)\s+CEILING\b", re.IGNORECASE)),
+    ("skylight", re.compile(r"\bSKYLIGHT(?:\s+(?:OVER|SHAFT))?\b", re.IGNORECASE)),
+    ("raked_ceiling_zone", re.compile(r"\[?\bRAKED\s+CEILING\b\]?", re.IGNORECASE)),
+    ("flat_ceiling_zone", re.compile(r"\[?\bFLAT\s+CEILING\b\]?", re.IGNORECASE)),
+    ("squareset_ceiling", re.compile(r"\bSQUARE[\s-]?SET\s+CEILING\b", re.IGNORECASE)),
+)
+
+
+@dataclass(frozen=True)
+class FloorAndCeilingHeights:
+    status: str
+    floor_level_mm: Optional[float]
+    floor_level_tag: Optional[str]
+    ceiling_level_mm: Optional[float]
+    plate_level_mm: Optional[float]
+    joinery_level_mm: Optional[float]
+    plate_height_mm: Optional[float]
+    ceiling_height_mm: Optional[float]
+    joinery_head_height_mm: Optional[float]
+    ceiling_height_basis: str
+    evidence_pages: tuple[int, ...]
+    evidence_notes: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "floor_level_mm": self.floor_level_mm,
+            "floor_level_tag": self.floor_level_tag,
+            "ceiling_level_mm": self.ceiling_level_mm,
+            "plate_level_mm": self.plate_level_mm,
+            "joinery_level_mm": self.joinery_level_mm,
+            "plate_height_mm": self.plate_height_mm,
+            "ceiling_height_mm": self.ceiling_height_mm,
+            "joinery_head_height_mm": self.joinery_head_height_mm,
+            "ceiling_height_basis": self.ceiling_height_basis,
+            "evidence_pages": list(self.evidence_pages),
+            "evidence_notes": list(self.evidence_notes),
+        }
+
+
+def extract_floor_and_ceiling_heights(
+    pdf_path: str | Path,
+    *,
+    evidence_page_indices: Optional[Sequence[int]] = None,
+) -> FloorAndCeilingHeights:
+    """AG14: recover authenticated floor levels, ceiling heights and plate heights."""
+    datum_counts: dict[str, Counter[int]] = {
+        tag: Counter() for tag in ("FSL", "FFL", "FCL", "CL", "TP", "JL")
+    }
+    direct_heads: Counter[int] = Counter()
+    direct_ceilings: Counter[int] = Counter()
+    used_pages: set[int] = set()
+    notes: list[str] = []
+
+    with fitz.open(pdf_path) as doc:
+        indices = list(evidence_page_indices) if evidence_page_indices is not None else list(range(len(doc)))
+        for idx in indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            text = doc[idx].get_text("text") or ""
+            page_hit = False
+            for m in _DATUM_VALUE_RE.finditer(text):
+                tag = m.group(1).upper()
+                val = int(m.group(2))
+                if 0 <= val <= 500000:
+                    datum_counts[tag][val] += 1
+                    page_hit = True
+            for m in _DIRECT_JOINERY_HEAD_RE.finditer(text):
+                val = int(m.group(1))
+                if 1800 <= val <= 3000:
+                    direct_heads[val] += 1
+                    page_hit = True
+            for m in _DIRECT_CEILING_HEIGHT_RE.finditer(text):
+                raw = m.group(1) or m.group(2)
+                if raw:
+                    val = int(raw)
+                    if 2100 <= val <= 4500:
+                        direct_ceilings[val] += 1
+                        page_hit = True
+            if page_hit:
+                used_pages.add(idx)
+
+    def _consensus(counter: Counter[int]) -> Optional[float]:
+        if not counter:
+            return None
+        ranked = counter.most_common()
+        if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+            return None
+        return float(ranked[0][0])
+
+    fsl = _consensus(datum_counts["FSL"])
+    ffl = _consensus(datum_counts["FFL"])
+    floor_lvl = fsl if fsl is not None else ffl
+    floor_tag = "FSL" if fsl is not None else ("FFL" if ffl is not None else None)
+
+    fcl = _consensus(datum_counts["FCL"])
+    cl = _consensus(datum_counts["CL"])
+    ceil_lvl = fcl if fcl is not None else cl
+    tp_lvl = _consensus(datum_counts["TP"])
+    jl_lvl = _consensus(datum_counts["JL"])
+
+    plate_h = round(tp_lvl - floor_lvl, 1) if (tp_lvl is not None and floor_lvl is not None and 2000 <= tp_lvl - floor_lvl <= 5000) else None
+    ceil_h: Optional[float] = None
+    basis = "unresolved"
+    if ceil_lvl is not None and floor_lvl is not None and 2000 <= ceil_lvl - floor_lvl <= 5000:
+        ceil_h = round(ceil_lvl - floor_lvl, 1)
+        basis = "datum_difference_FCL_minus_floor"
+    elif _consensus(direct_ceilings) is not None:
+        ceil_h = _consensus(direct_ceilings)
+        basis = "direct_printed_ceiling_height"
+    elif plate_h is not None:
+        ceil_h = plate_h
+        basis = "nominal_datum_difference_TP_minus_floor"
+        notes.append("ceiling_height_derived_from_TP_minus_floor_nominal_not_universal")
+
+    joinery_h: Optional[float] = None
+    if jl_lvl is not None and floor_lvl is not None and 1800 <= jl_lvl - floor_lvl <= 3000:
+        joinery_h = round(jl_lvl - floor_lvl, 1)
+    elif _consensus(direct_heads) is not None:
+        joinery_h = _consensus(direct_heads)
+
+    status = "AUTHENTICATED" if (ceil_h is not None or joinery_h is not None or plate_h is not None) else "ABSTAINED"
+    return FloorAndCeilingHeights(
+        status=status,
+        floor_level_mm=floor_lvl,
+        floor_level_tag=floor_tag,
+        ceiling_level_mm=ceil_lvl,
+        plate_level_mm=tp_lvl,
+        joinery_level_mm=jl_lvl,
+        plate_height_mm=plate_h,
+        ceiling_height_mm=ceil_h,
+        joinery_head_height_mm=joinery_h,
+        ceiling_height_basis=basis,
+        evidence_pages=tuple(sorted(used_pages)),
+        evidence_notes=tuple(notes),
+    )
+
+
+def bind_opening_heights_and_sills(
+    openings: Sequence[Mapping[str, Any]],
+    heights: FloorAndCeilingHeights,
+    *,
+    mm_per_pt: Optional[float] = None,
+    explicit_sill_notes_mm: Optional[Sequence[float]] = None,
+) -> list[dict[str, Any]]:
+    """AG15: bind head and sill heights to openings without overriding explicit dimensions."""
+    bound: list[dict[str, Any]] = []
+    default_head = heights.joinery_head_height_mm
+    wall_h = heights.ceiling_height_mm or heights.plate_height_mm
+    fallback_sill = (
+        float(explicit_sill_notes_mm[0])
+        if explicit_sill_notes_mm and len(set(explicit_sill_notes_mm)) == 1
+        else None
+    )
+    for row in openings:
+        enriched = dict(row)
+        if enriched.get("sill_height_mm") is None and fallback_sill is not None:
+            # Never override a window whose explicit height + head already yields a sill.
+            if not (enriched.get("height_mm") and default_head):
+                enriched["sill_height_mm"] = fallback_sill
+        m = measure_opening_with_jamb_rule(
+            enriched,
+            mm_per_pt=mm_per_pt,
+            default_head_height_mm=default_head,
+            wall_height_mm=wall_h,
+        )
+        bound.append(m.to_dict())
+    return bound
+
+
+def calculate_raked_ceiling_geometry(
+    flat_area_m2: float,
+    *,
+    pitch_degrees: Optional[float] = None,
+    rise_mm: Optional[float] = None,
+    run_mm: Optional[float] = None,
+    base_height_mm: Optional[float] = None,
+    source_sha256: str = "residential-source",
+    surface_id: str = "ceiling-raked-001",
+    evidence_ids: Sequence[str] = ("source-pitch",),
+) -> dict[str, Any]:
+    """AG16: calculate actual sloped ceiling geometry via documented raked shadow."""
+    if not isinstance(flat_area_m2, (int, float)) or not math.isfinite(flat_area_m2) or flat_area_m2 <= 0:
+        return {"status": "ABSTAINED", "reason": "invalid_flat_area_m2"}
+
+    footprint = FiguredPolygonMetricShadow(
+        status=EvidenceResolutionStatus.CANDIDATE,
+        reason_codes=("residential_ceiling_footprint",),
+        candidate_area_m2=float(flat_area_m2),
+        metric_vertices_mm=(),
+        source_figure_ids=(),
+        closure_inferred_side_ids=(),
+        source_sha256=source_sha256,
+        revision_id="rev-active",
+        page_id="floor-plan",
+        physical_room_id=surface_id,
+        diagnostic_only=True,
+    )
+    use_rise_run = rise_mm is not None and run_mm is not None
+    pitch = DocumentedSourceCeilingPitch(
+        physical_ceiling_surface_id=surface_id,
+        source_pitch_evidence_ids=tuple(evidence_ids),
+        source_sha256=source_sha256,
+        revision_id="rev-active",
+        page_id="floor-plan",
+        slope_degrees=pitch_degrees,
+        documented_rise_mm=rise_mm if use_rise_run else None,
+        documented_run_mm=run_mm if use_rise_run else None,
+    )
+    shadow = measure_figured_raked_ceiling_shadow(footprint, pitch)
+    if shadow.status is not EvidenceResolutionStatus.CANDIDATE or shadow.candidate_surface_m2 is None:
+        return {
+            "status": "ABSTAINED",
+            "reason": ",".join(shadow.reason_codes),
+            "flat_area_m2": round(float(flat_area_m2), 4),
+        }
+
+    angle_deg = float(shadow.resolved_pitch_degrees or 0.0)
+    apex_height_mm: Optional[float] = None
+    if base_height_mm is not None and run_mm is not None and run_mm > 0:
+        apex_height_mm = round(float(base_height_mm) + float(run_mm) * math.tan(math.radians(angle_deg)), 1)
+    elif base_height_mm is not None and rise_mm is not None and rise_mm >= 0:
+        apex_height_mm = round(float(base_height_mm) + float(rise_mm), 1)
+
+    return {
+        "status": "AUTHENTICATED",
+        "surface_id": surface_id,
+        "flat_area_m2": round(float(flat_area_m2), 4),
+        "pitch_degrees": round(angle_deg, 3),
+        "sloped_area_m2": round(float(shadow.candidate_surface_m2), 4),
+        "slope_factor": round(1.0 / math.cos(math.radians(angle_deg)), 6),
+        "base_height_mm": base_height_mm,
+        "apex_height_mm": apex_height_mm,
+    }
+
+
+def extract_ceiling_pitches_and_features(
+    pdf_path: str | Path,
+    *,
+    page_indices: Optional[Sequence[int]] = None,
+) -> dict[str, Any]:
+    """AG16 + AG17: extract documented roof/ceiling pitches and feature ceiling annotations."""
+    pitches: list[dict[str, Any]] = []
+    features: list[dict[str, Any]] = []
+    explicit_sills: list[float] = []
+
+    with fitz.open(pdf_path) as doc:
+        indices = list(page_indices) if page_indices is not None else list(range(len(doc)))
+        for idx in indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            page = doc[idx]
+            words = page.get_text("words")
+            lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+            for w in words:
+                lines.setdefault((w[5], w[6]), []).append(w)
+            for ws in lines.values():
+                ws = sorted(ws, key=lambda x: x[7])
+                line_text = " ".join(str(w[4]) for w in ws)
+                bbox = [
+                    round(min(float(w[0]) for w in ws), 2),
+                    round(min(float(w[1]) for w in ws), 2),
+                    round(max(float(w[2]) for w in ws), 2),
+                    round(max(float(w[3]) for w in ws), 2),
+                ]
+                for m in _PITCH_DEG_RE.finditer(line_text):
+                    deg = float(m.group(1))
+                    if 1.0 <= deg <= 60.0:
+                        pitches.append({
+                            "page_index": idx,
+                            "pitch_degrees": deg,
+                            "source_text": line_text,
+                            "bbox_pdf_pts": bbox,
+                        })
+                for m in _EXPLICIT_SILL_RE.finditer(line_text):
+                    raw = m.group(1) or m.group(2)
+                    if raw:
+                        val = float(int(raw))
+                        if 300.0 <= val <= 2100.0:
+                            explicit_sills.append(val)
+                for feat_kind, pat in _FEATURE_PATTERNS:
+                    if pat.search(line_text):
+                        features.append({
+                            "page_index": idx,
+                            "feature_type": feat_kind,
+                            "source_text": line_text,
+                            "bbox_pdf_pts": bbox,
+                        })
+
+    pitch_counts = Counter(p["pitch_degrees"] for p in pitches)
+    dominant_pitch = pitch_counts.most_common(1)[0][0] if pitch_counts else None
+    feature_counts = Counter(f["feature_type"] for f in features)
+    has_raked = feature_counts.get("raked_ceiling_zone", 0) > 0
+    has_flat = feature_counts.get("flat_ceiling_zone", 0) > 0
+    has_transitions = has_raked and has_flat
+
+    return {
+        "schema_version": RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION,
+        "dominant_pitch_degrees": dominant_pitch,
+        "pitch_observations": pitches,
+        "explicit_sill_heights_mm": sorted(set(explicit_sills)),
+        "feature_counts": dict(sorted(feature_counts.items())),
+        "has_ceiling_height_transitions": has_transitions,
+        "features": features,
+    }

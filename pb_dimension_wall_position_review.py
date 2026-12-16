@@ -11,7 +11,7 @@ from pb_dimension_wall_position_correction import (
 )
 
 
-def propose_stage_wall_positions(stage, strips):
+def propose_stage_wall_positions(stage, strips, *, allow_registered_companions=False):
     out = {"status": "ABSTAINED", "diagnostic_only": True,
            "takeoff_eligible": False, "tracer_geometry_changed": False,
            "translations_mm": {}, "corrected_positions_mm": {}, "rejected": {}}
@@ -42,9 +42,15 @@ def propose_stage_wall_positions(stage, strips):
     refs = stage.get("reference_lines", ())
     anchors = set()
     spans = []
+    registered = {row.get("companion_page_index")
+                  for row in stage.get("companion_registrations", ())
+                  if row.get("status") == "REGISTERED"
+                  and row.get("linework", {}).get("corroborated") is True}
     for figure in stage.get("figures", ()):
+        source_page = figure.get("companion_page_index")
         if (figure.get("small_figure") or figure.get("recovered_from_rail_gap")
-                or figure.get("companion_page_index") is not None):
+                or (source_page is not None and
+                    (not allow_registered_companions or source_page not in registered))):
             continue
         oid = figure.get("observation_id")
         ends = figure.get("endpoints", ())
@@ -61,6 +67,7 @@ def propose_stage_wall_positions(stage, strips):
             for ref in refs:
                 if (ref.get("status") != "FACE_BOUND" or oid not in ref.get("observation_ids", ())
                         or len(ref.get("bound_strip_keys", ())) != 1
+                        or (source_page is not None and source_page not in ref.get("companion_page_indices", ()))
                         or abs(ref["direction"][i]) > 0.01
                         or abs(ref["point"][i]-end[i]) > 0.01):
                     continue

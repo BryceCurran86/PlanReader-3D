@@ -37,7 +37,11 @@ _DOOR_LABEL = re.compile(r"^\d{3,4}$")
 _DOOR_MIN_MM, _DOOR_MAX_MM = 500, 1200
 _DOOR_KIND_WORDS = frozenset({"CSD", "SGD", "SLIDER", "SLIDING", "CAVITY"})
 _CODE = re.compile(r"^(\d{2})(\d{2})$")
-_CODE_WORDS = frozenset({"STACK", "STACKER", "CRNR", "CORNER", "SGD", "SLIDER", "SLIDING", "BIFOLD", "STACKING"})
+_DOOR_CODE_WORDS = frozenset({"STACK", "STACKER", "CRNR", "CORNER", "SGD", "SLIDER", "SLIDING", "BIFOLD", "STACKING"})
+_GARAGE_CODE_WORDS = frozenset({"PANEL", "LIFT", "ROLLER", "SECTIONAL", "GARAGE"})
+_WINDOW_CODE_WORDS = frozenset({"SGW", "FG", "AWN", "AWNING", "LOUV", "LOUVRE", "FIXED", "WINDOW", "OBS", "OBSC"})
+_PASSAGE_CODE_WORDS = frozenset({"OPENING", "PASSAGE", "CASED", "SQUARE", "SQ", "SQ."})
+_CODE_WORDS = _DOOR_CODE_WORDS | _GARAGE_CODE_WORDS | _WINDOW_CODE_WORDS | _PASSAGE_CODE_WORDS
 _GAP_MIN, _GAP_MAX = 0.9, 1.35            # gap (leaf to frame to frame) over the printed door width
 _JAMB_WALLS = 1.5                         # a jamb runs at least this many wall thicknesses along the wall
 _BAND_MIN, _BAND_MAX = 0.4, 1.6           # wall band thickness over the plan's wall figure
@@ -63,6 +67,8 @@ class DrawnOpening:
     candidates: tuple[tuple[float, float, float, float], ...] = field(default_factory=tuple)
     closed_leaf_line_pdf_pts: tuple[tuple[float,float], ...] = ()
     closed_leaf_source_evidence: Optional[dict] = None
+    opening_category: Optional[str] = None
+    ordered_extension: bool = False
 
 
 def _centre(box) -> tuple[float, float]:
@@ -114,7 +120,36 @@ def _wall_figure_mm(chains) -> Optional[float]:
     return float(ranked[0][0])
 
 
-def _door_gaps(mask, k: float, wall_px: float, label_box, width_px: float):
+def _merge_small_jamb_seams(runs: list[tuple[int, int]], max_seam_px: int = 2) -> list[tuple[int, int]]:
+    """Bridge 1-2px internal raster seams inside a continuous wall jamb run."""
+    if not runs:
+        return []
+    merged = [runs[0]]
+    for a, b in runs[1:]:
+        pa, pb = merged[-1]
+        if a - pb <= max_seam_px:
+            merged[-1] = (pa, b)
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _has_corner_wall_return(mask, r: int, start: int, end: int, wall_px: float) -> bool:
+    """True when a shorter jamb (>= 0.85 * wall_px) meets a perpendicular wall return."""
+    if end - start < 0.85 * wall_px:
+        return False
+    reach = int(round(wall_px * 2.0))
+    r0 = max(0, r - reach)
+    r1 = min(mask.shape[0], r + reach + 1)
+    c0 = max(0, start)
+    c1 = min(mask.shape[1], end)
+    if c1 <= c0 or r1 <= r0:
+        return False
+    perp_span = mask[r0:r1, c0:c1].any(axis=1)
+    return any(b - a >= 1.5 * wall_px for a, b in _runs(perp_span))
+
+
+def _door_gaps(mask, k: float, wall_px: float, label_box, width_px: float, *, allow_corner_jamb: bool = False):
     """Every wall gap that can hold this label: ``[(axis, gap box pt)]`` (rows of one gap merged)."""
     cx, cy = (v * k for v in _centre(label_box))
     found = []
@@ -125,7 +160,14 @@ def _door_gaps(mask, k: float, wall_px: float, label_box, width_px: float):
         s0, s1 = int(max(0, along - 1.6 * width_px)), int(min(m.shape[1], along + 1.6 * width_px))
         rows: list[tuple[int, int, int]] = []
         for r in range(lo, hi):
-            jambs = [(a + s0, b + s0) for a, b in _runs(m[r, s0:s1]) if b - a >= _JAMB_WALLS * wall_px]
+            if allow_corner_jamb:
+                raw_runs = _merge_small_jamb_seams([(a + s0, b + s0) for a, b in _runs(m[r, s0:s1])])
+                jambs = [
+                    (a, b) for a, b in raw_runs
+                    if b - a >= _JAMB_WALLS * wall_px or _has_corner_wall_return(m, r, a, b, wall_px)
+                ]
+            else:
+                jambs = [(a + s0, b + s0) for a, b in _runs(m[r, s0:s1]) if b - a >= _JAMB_WALLS * wall_px]
             for (_a, end), (start, _b) in zip(jambs, jambs[1:]):
                 if _GAP_MIN * width_px <= start - end <= _GAP_MAX * width_px and end - 2 <= along <= start + 2:
                     rows.append((r, end, start))
@@ -354,7 +396,7 @@ def _closed_cavity_leaf_source(dark, mask, k, axis, gap, width_px, mm_per_px):
     return hits[0] if len(hits)==1 else ((),None)
 
 
-def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpening, ...]:
+def find_drawn_openings(page, *, words=None, text_dict=None, residential_extensions=False) -> tuple[DrawnOpening, ...]:
     """Every door width label and opening code label on the page, each resolved to its one drawn symbol or abstained."""
     from pb_source_chain_bounded_room_shadow import chain_scale, dimension_chains, word_directions
 
@@ -383,9 +425,12 @@ def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpeni
                     and tuple(round(v, 2) for v in w[:4]) not in figures):
                 door_labels.append((w, " ".join(texts)))
             code = _CODE.match(t)
-            if (code and rest & _CODE_WORDS and 18 <= int(code.group(1)) <= 30 and 3 <= int(code.group(2)) <= 60
-                    and tuple(round(v, 2) for v in w[:4]) not in figures):
-                code_labels.append((w, " ".join(texts), line, directions[words.index(w)] if w in words else None))
+            if code and rest & (_CODE_WORDS if residential_extensions else _DOOR_CODE_WORDS) and tuple(round(v, 2) for v in w[:4]) not in figures:
+                hh, ww = int(code.group(1)), int(code.group(2))
+                is_window_code = residential_extensions and bool(rest & _WINDOW_CODE_WORDS)
+                min_hh = 3 if is_window_code else 18
+                if min_hh <= hh <= 30 and 3 <= ww <= 60:
+                    code_labels.append((w, " ".join(texts), line, directions[words.index(w)] if w in words else None))
     if not door_labels and not code_labels:
         return ()
     solid, dark, k = page_paint(page, words)
@@ -396,21 +441,33 @@ def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpeni
         width_mm = float(int(str(w[4])))
         width_px = width_mm * pt_per_mm * k
         box = tuple(float(v) for v in w[:4])
-        gaps = _door_gaps(mask, k, wall_px, box, width_px)
+        gaps = _door_gaps(mask, k, wall_px, box, width_px, allow_corner_jamb=False)
         drawn = [(axis, gap, _leaf(dark, mask, k, axis, gap, width_px)) for axis, gap in gaps]
         drawn = [d for d in drawn if d[2] is not None]
+        extension=False
+        if not drawn and residential_extensions:
+            corner_gaps = _door_gaps(mask, k, wall_px, box, width_px, allow_corner_jamb=True)
+            corner_drawn = [(axis, gap, _leaf(dark, mask, k, axis, gap, width_px)) for axis, gap in corner_gaps]
+            corner_drawn = [d for d in corner_drawn if d[2] is not None]
+            if corner_drawn:
+                gaps, drawn = corner_gaps, corner_drawn
+                extension=True
         if len(drawn) == 1:
             axis, gap, leaf = drawn[0]
             if leaf=="hinged":
                 closed_line,closed_proof=_closed_leaf_source(dark,mask,k,axis,gap)
+                cat="hinged_door"
             elif set(text.split()) & {"CSD","CAVITY"}:
                 closed_line,closed_proof=_closed_cavity_leaf_source(
                     dark,mask,k,axis,gap,width_px,1/(pt_per_mm*k))
+                cat="cavity_slider"
             else:
                 closed_line,closed_proof=(),None
+                cat="sliding_door"
             out.append(DrawnOpening(DOOR, text, box, STATUS_RESOLVED, "one_drawn_door_gap_of_the_printed_width",
                                     width_mm, axis=axis, opening_box=gap, leaf=leaf, candidates=(gap,),
-                                    closed_leaf_line_pdf_pts=closed_line,closed_leaf_source_evidence=closed_proof))
+                                    closed_leaf_line_pdf_pts=closed_line,closed_leaf_source_evidence=closed_proof,
+                                    opening_category=cat if residential_extensions else None, ordered_extension=extension))
         else:
             reason = "no_drawn_door_gap_of_the_printed_width" if not drawn else "several_drawn_door_gaps_tie"
             out.append(DrawnOpening(DOOR, text, box, STATUS_ABSTAINED, reason, width_mm,
@@ -422,15 +479,39 @@ def find_drawn_openings(page, *, words=None, text_dict=None) -> tuple[DrawnOpeni
         x1 = max(v[2] for v in line); y1 = max(v[3] for v in line)
         label_box = (float(x0), float(y0), float(x1), float(y1))
         axis = "vertical" if direction is not None and abs(direction[1]) > abs(direction[0]) else "horizontal"
+        toks = set(text.upper().split())
+        if toks & _WINDOW_CODE_WORDS:
+            cat = "window"
+        elif toks & _GARAGE_CODE_WORDS:
+            cat = "garage_door"
+        elif toks & _PASSAGE_CODE_WORDS:
+            cat = "open_passage"
+        elif toks & {"BIFOLD"}:
+            cat = "bifold"
+        elif (toks & {"CRNR", "CORNER"}) and (toks & {"STACK", "STACKER", "STACKING"}):
+            cat = "corner_stacker"
+        elif toks & {"STACK", "STACKER", "STACKING"}:
+            cat = "stacker"
+        else:
+            cat = "sliding_door"
         frames = _coded_frames(dark, mask, k, wall_px, label_box, axis, width_mm * pt_per_mm * k,
                                _FRAME_REACH_MM * pt_per_mm * k, _FRAME_DEPTH_MM * pt_per_mm * k)
+        # The historical code vocabulary remains the default for signed/publication callers.
+        extension=not bool(toks & _DOOR_CODE_WORDS) or not (18 <= int(str(w[4])[:2]) <= 30)
+        if residential_extensions and not frames and cat in ("open_passage", "garage_door", "window"):
+            # Open passages and some exterior openings are drawn as clean wall gaps without a double-line frame.
+            gap_matches = [g for ax, g in _door_gaps(mask, k, wall_px, label_box, width_mm * pt_per_mm * k) if ax == axis]
+            if len(gap_matches) == 1:
+                frames = gap_matches
+                extension=True
         if len(frames) == 1:
             out.append(DrawnOpening(CODED, text, label_box, STATUS_RESOLVED, "one_drawn_frame_of_the_coded_width",
-                                    width_mm, height_mm, axis=axis, opening_box=frames[0], candidates=tuple(frames)))
+                                    width_mm, height_mm, axis=axis, opening_box=frames[0], candidates=tuple(frames),
+                                    opening_category=cat if residential_extensions else None, ordered_extension=extension if residential_extensions else False))
         else:
             reason = "no_drawn_frame_of_the_coded_width" if not frames else "several_drawn_frames_tie"
             out.append(DrawnOpening(CODED, text, label_box, STATUS_ABSTAINED, reason, width_mm, height_mm,
-                                    axis=axis, candidates=tuple(frames)))
+                                    axis=axis, candidates=tuple(frames), opening_category=cat if residential_extensions else None, ordered_extension=extension if residential_extensions else False))
     return tuple(out)
 
 

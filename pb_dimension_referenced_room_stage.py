@@ -987,18 +987,62 @@ def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[Accepted
 def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segments: Sequence[Any] = (),
               strips: Mapping[Any, Sequence], rings: Sequence[Any], outer_polygon: Sequence = (),
               words: Sequence[Sequence[Any]] = (), source_sha256: str = "", page_index: int = 0,
-              companions: Sequence[CompanionPlan] = (), structural_linework: Sequence = ()
+              companions: Sequence[CompanionPlan] = (), structural_linework: Sequence = (),
+              register_on_exterior_first: bool = False
               ) -> DimensionReferenceStageResult:
+    def register(companion, factor):
+        # A reviewed exterior is a stable datum. Reuse the original full
+        # offset/rotation/linework gates; never reuse a guessed transform.
+        # Only registration uses this datum. The transformed endpoints below
+        # must still bind to genuine current wall faces, not the polygon.
+        if register_on_exterior_first and len(outer_polygon) >= 4:
+            outer_row = register_companion(companion, {"exterior": outer_polygon}, factor, structural_linework)
+            if outer_row["status"] == "REGISTERED":
+                return dict(outer_row, registration_datum="reviewed_exterior")
+        row = register_companion(companion, strips, factor, structural_linework)
+        return dict(row, registration_datum="traced_wall_faces") if register_on_exterior_first else row
     scale, accepted = consensus_scale(observations)
+    proven_companions = {}
     if scale["status"] != SCALE_CONSENSUS:
-        return DimensionReferenceStageResult("ABSTAINED", ["no_consensus_plan_scale"], scale)
+        # No native dimension bars is not a reason to discard a registered
+        # dimension sheet. Reuse the existing registration authority with a
+        # same-scale hypothesis; it must independently prove offsets, rotation,
+        # coincident native linework and wall-face endpoints. Never override a
+        # conflicting native scale or infer a differently scaled plan here.
+        if scale["status"] == SCALE_ABSTAINED:
+            proven_scales = []
+            for companion in companions:
+                if companion.scale.get("status") != SCALE_CONSENSUS:
+                    continue
+                hypothesis = float(companion.scale["mm_per_pt"])
+                row = register(companion, hypothesis)
+                if row["status"] != "REGISTERED":
+                    continue
+                c_figures, _, _ = transform_companion(companion, row, strips)
+                if len(c_figures) < MIN_SCALE_SUPPORT:
+                    continue
+                proven_companions[(companion.page_index, hypothesis)] = row
+                proven_scales.append((hypothesis, companion.page_index))
+            if proven_scales:
+                proven_scales.sort()
+                hypothesis = proven_scales[len(proven_scales) // 2][0]
+                if all(abs(value / hypothesis - 1.0) <= SCALE_TOLERANCE
+                       for value, _ in proven_scales):
+                    scale = {**scale, "status": SCALE_CONSENSUS, "mm_per_pt": hypothesis,
+                             "drawing_scale_denominator": round(72.0 / 25.4 * hypothesis, 1),
+                             "scale_source": "same_scale_registered_companion",
+                             "source_page_indices": sorted({page for _, page in proven_scales})}
+        if scale["status"] != SCALE_CONSENSUS:
+            return DimensionReferenceStageResult("ABSTAINED", ["no_consensus_plan_scale"], scale)
     mm_per_pt = float(scale["mm_per_pt"])
     figures = _attach_dimension_lines(accepted, bindings)
     unlabelled, recovered = recover_rail_points(figures, observations, segments, mm_per_pt)
     figures = figures + recovered
     registrations, companion_pages = [], {}
     for companion in companions:
-        row = register_companion(companion, strips, mm_per_pt, structural_linework)
+        row = proven_companions.get((companion.page_index, mm_per_pt))
+        if row is None:
+            row = register(companion, mm_per_pt)
         if row["status"] == "REGISTERED":
             c_figures, c_ticks, pages = transform_companion(companion, row, strips)
             figures = figures + c_figures
@@ -1504,7 +1548,8 @@ def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence]
                    outer_polygon: Sequence = (), words: Sequence[Sequence[Any]] = (),
                    source_sha256: str = "", floor_plan_page: Optional[bool] = None,
                    page_role: Any = None, companion_plans: Any = "auto",
-                   raster_segments: Sequence[Sequence[float]] = ()) -> DimensionReferenceStageResult:
+                   raster_segments: Sequence[Sequence[float]] = (),
+                   register_on_exterior_first: bool = False) -> DimensionReferenceStageResult:
     """Read the page's figured dimensions with the existing extractor, then run the stage on a structural floor plan.
 
     ``page_role`` takes the caller's existing page-role decision (``SourceFloorPlanPageDecision``); without it the
@@ -1562,7 +1607,8 @@ def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence]
     result = run_stage(observations=observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
                        strips=strips, rings=rings, outer_polygon=outer_polygon, words=words,
                        source_sha256=source_sha256, page_index=page_index, companions=companions,
-                       structural_linework=page_linework(page) if companions else ())
+                       structural_linework=page_linework(page) if companions else (),
+                       register_on_exterior_first=register_on_exterior_first)
     result.page_role = role
     return result
 

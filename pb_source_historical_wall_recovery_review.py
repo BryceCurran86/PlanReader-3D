@@ -373,6 +373,78 @@ def dimension_gap_requests_native_review(stage):
     return False
 
 
+
+def accepts_dimension_gap_split(before, after, original_barriers, retried_barriers,
+                                *, viewport, source_words, dimension_stage):
+    """Accept a source-backed split of an erroneous joined candidate ring.
+
+    Hashes select the gap for investigation; only new native wall pieces from
+    the existing recovery producer can partition it. All old wall/fill and
+    opening evidence survives. Unrelated rooms may not disappear or move.
+    """
+    from shapely.geometry import Polygon, LineString, box
+    from shapely.ops import unary_union
+
+    if not dimension_gap_requests_native_review(dimension_stage):
+        return False
+    if not all(set(getattr(original_barriers, k)) <= set(getattr(retried_barriers, k))
+               for k in ("strips", "fills", "closures")):
+        return False
+    if not {c.closure_id for c in before.closures} <= {c.closure_id for c in after.closures}:
+        return False
+    added = [poly for key, poly in retried_barriers.strips.items()
+             if key not in original_barriers.strips]
+    if not added or any(p.is_empty or not p.is_valid for p in added):
+        return False
+    new_wall = unary_union(added)
+    def polygons(result):
+        return {r.record_id: Polygon(r.polygon_pdf_pts, r.interior_hole_rings_pdf_pts)
+                for r in result.rings if r.status.value == "candidate"}
+    old, new = polygons(before), polygons(after)
+    removed = set(old) - set(new)
+    introduced = set(new) - set(old)
+    if not removed or not introduced:
+        return False
+    if any(p.is_empty or not p.is_valid for p in (*old.values(), *new.values())):
+        return False
+    if any(not old[k].equals(new[k]) for k in set(old) & set(new)):
+        return False
+    extent = box(*viewport)
+    labels = _room_label_boxes(source_words)
+    used = set()
+    bound = {line.line_id for line in dimension_stage.reference_lines
+             if line.status == "FACE_BOUND" and line.bound_strip_keys}
+    for rid in removed:
+        parent = old[rid]
+        gaps = [g for g in dimension_stage.boundary_gaps
+                if rid in g.get("ring_record_ids", ())
+                and g.get("reference_line_id") in bound
+                and g.get("status") == "OPEN_GAP_ON_REFERENCE_LINE"
+                and g.get("closed_here") is False]
+        # Require full span coverage, not just a nearby piece or midpoint.
+        if not any(new_wall.buffer(0.05).covers(LineString([g["start"], g["end"]]))
+                   for g in gaps):
+            return False
+        children = {k: new[k] for k in introduced if parent.buffer(1e-6).covers(new[k])}
+        if len(children) < 2 or used.intersection(children):
+            return False
+        if any(not extent.covers(p) or not any(p.covers(label) for label in labels)
+               for p in children.values()):
+            return False
+        # Exact partition: the only lost room area is occupied by the new
+        # source-backed wall. Do not silently discard another room or space.
+        remaining = parent.difference(new_wall)
+        combined = unary_union(list(children.values()))
+        if remaining.symmetric_difference(combined).area > 1e-5:
+            return False
+        used.update(children)
+    if used != introduced:
+        return False
+    values = list(new.values())
+    return not any(p.intersection(q).area > 1e-6 for i, p in enumerate(values)
+                   for q in values[i+1:])
+
+
 def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words):
     """Transfer labelled dark-painted room candidates without legend/title pockets.
 

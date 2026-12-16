@@ -21,10 +21,12 @@ class SourcePageModality:
     raster_unique_xrefs: tuple[int, ...]
     original_vector_path_count: int
     commercial_publishable: bool = False
+    format_kind: str = "native_vector"
 
     def to_dict(self) -> dict[str, Any]:
         return dict(
             route=self.route,reason=self.reason,
+            format_kind=self.format_kind,
             raster_coverage_fraction=round(self.raster_coverage_fraction,5),
             raster_image_instances=self.raster_image_instances,
             raster_unique_xrefs=list(self.raster_unique_xrefs),
@@ -35,7 +37,7 @@ class SourcePageModality:
 
 
 def classify_source_page_modality(
-    page: Any, *, vector_path_count: int | None = None,
+    page: Any, *, vector_path_count: int | None = None, residential_format_review: bool = False,
 ) -> SourcePageModality:
     if vector_path_count is None:
         vector_path_count=len(page.get_drawings())
@@ -73,15 +75,31 @@ def classify_source_page_modality(
     fraction=min(1.,float(union.area/page_area)) if union else 0.
     # Two gates: high raster COVERAGE and multiple substantial image tiles.
     # A photo/logo plus CAD geometry cannot hijack the source-native route.
-    raster=fraction>=.74 and len(polygons)>=4
+    tiled_raster = fraction >= .74 and len(polygons) >= 4
+    single_raster_scan = (
+        not tiled_raster
+        and fraction >= .74
+        and len(polygons) >= 1
+        and vector_path_count < 100
+    )
+    if tiled_raster:
+        route = "tiled_raster_underlay"
+        reason = "source_architectural_geometry_dominantly_tiled_image"
+        format_kind = "mixed_format" if vector_path_count >= 250 else "raster_backed"
+    elif single_raster_scan:
+        route = "raster_backed_scan" if residential_format_review else "native_vector"
+        reason = "source_architectural_geometry_single_raster_scan" if residential_format_review else "source_native_vector_geometry_preferred"
+        format_kind = "raster_backed"
+    else:
+        route = "native_vector"
+        reason = "source_native_vector_geometry_preferred"
+        format_kind = "mixed_format" if (fraction >= .20 and vector_path_count >= 250) else "native_vector"
     return SourcePageModality(
-        route="tiled_raster_underlay" if raster else "native_vector",
-        reason=(
-            "source_architectural_geometry_dominantly_tiled_image"
-            if raster else "source_native_vector_geometry_preferred"
-        ),
+        route=route,
+        reason=reason,
         raster_coverage_fraction=fraction,
         raster_image_instances=len(polygons),
         raster_unique_xrefs=tuple(sorted(xrefs)),
         original_vector_path_count=vector_path_count,
+        format_kind=format_kind,
     )

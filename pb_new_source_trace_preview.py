@@ -483,6 +483,11 @@ def source_native_trace_preview(
     piece_cache: LayeredPieceCache | None = None,
     dimension_reference_stage: bool = True,
     include_preview_png: bool = True,
+    hash_geometry_correction: bool = False,
+    exterior_only: bool = False,
+    require_exterior_checkpoint: bool = False,
+    raster_ordered_review: bool = False,
+    raster_review_progress: Callable[[str], None] | None = None,
 ) -> tuple[dict, bytes | None]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -523,6 +528,8 @@ def source_native_trace_preview(
     use it, so a later call for the same page and options forms rooms again without reading the walls again. The output is the
     same with or without it. Only the room tracer is cached; the earlier steps on the page still run on every call.
     """
+    if type(raster_ordered_review) is not bool:
+        raise ValueError("raster_ordered_review_must_be_bool")
     pdf_path = Path(pdf_path)
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError("new_trace_original_pdf_required_no_legacy_fallback")
@@ -605,6 +612,7 @@ def source_native_trace_preview(
         )
         raster_inside_face = ()
         raster_boundary_evidence = {}
+        raster_pixel_lattice = {}
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
         cur_b01_review_census = None
@@ -767,6 +775,7 @@ def source_native_trace_preview(
                 page, source_raster_xrefs=source_modality.raster_unique_xrefs,
                 boundary_evidence=raster_boundary_evidence,
                 viewport_pdf_pts=viewport_pdf_pts,
+                source_pixel_lattice=raster_pixel_lattice if dimension_reference_stage else None,
             )
             # Preserve every native path offset, but mask ALL native-vector
             # wall candidates for this image-backed plan page.
@@ -833,6 +842,14 @@ def source_native_trace_preview(
                 live_doc.close()
         else:
             _report("outer_boundary_evidence_ready", .38)
+        exterior_review = None
+        if exterior_only or require_exterior_checkpoint:
+            from pb_geometry_exterior_checkpoint import exterior_checkpoint, render_exterior_checkpoint
+            exterior_review = exterior_checkpoint(page, outer_wall, page_index=page_index, source_sha256=sha)
+            if exterior_only:
+                return exterior_review, render_exterior_checkpoint(page, exterior_review) if include_preview_png else None
+            if not exterior_review["interior_tracing_allowed"]:
+                raise ValueError("exterior_checkpoint:" + exterior_review["reason"])
         # The same original-native preview also exposes independently paired
         # printed two-axis window figures ↔ native hosted aperture witnesses.
         # This stage is deliberately non-authoritative and cannot alter wall,
@@ -975,31 +992,33 @@ def source_native_trace_preview(
         preliminary_topology = (result, recorder)
         historical_wall_recovery = None
         historical_room_recorder = None
-        if source_modality.route == "native_vector" and len(drawings) > 20000:
+        retry_needed = False
+        hash_gap_retry = False
+        if source_modality.route == "native_vector":
             from pb_source_historical_wall_recovery_review import needs_historical_wall_retry
-            retry_needed = needs_historical_wall_retry(
-                result, viewports=outer_wall.viewport_pdf_pts or (),
-                source_words=frame_words)
-            # A dimension-supported open gap is a reason to inspect original
-            # native evidence, never permission to create a wall or closure.
-            if not retry_needed and outer_wall.viewport_pdf_pts and dimension_reference_stage:
+            if len(drawings) > 20000:
+                retry_needed = needs_historical_wall_retry(
+                    result, viewports=outer_wall.viewport_pdf_pts or (),
+                    source_words=frame_words)
+            # Hash evidence guides source recovery on every native plan,
+            # not just dense drawings. Read once, reuse if topology survives.
+            if outer_wall.viewport_pdf_pts and dimension_reference_stage:
                 from pb_source_historical_wall_recovery_review import dimension_gap_requests_native_review
                 preliminary_dimension_read = True
                 try:
                     preliminary_dimension_stage = read_dimension_stage()
-                    retry_needed = dimension_gap_requests_native_review(preliminary_dimension_stage)
+                    hash_gap_retry = dimension_gap_requests_native_review(preliminary_dimension_stage)
+                    retry_needed = retry_needed or hash_gap_retry
                 except Exception as exc:
                     preliminary_dimension_error = {"status": "ERROR", "error": type(exc).__name__,
                                                    "diagnostic_only": True, "takeoff_eligible": False}
-        else:
-            retry_needed = False
         if retry_needed:
             from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
             try:
                 historical_wall_recovery = recover_historical_wall_candidate_review(
                     source_bytes, strict_wall_drawings, source_sha256=sha,
                     page_index=page_index)
-                if preliminary_dimension_read:
+                if hash_gap_retry:
                     historical_wall_recovery["retry_trigger"] = "dimension_reference_gap_review"
             except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
                 historical_wall_recovery = {
@@ -1037,7 +1056,16 @@ def source_native_trace_preview(
                 accepted = accepts_paired_jamb_retry(
                     result, retried, recorder, retry_recorder,
                     viewport=retry_viewport, source_words=source_words_for_retry)
+                hash_split = False
+                if not accepted and hash_gap_retry and result is preliminary_topology[0]:
+                    from pb_source_historical_wall_recovery_review import accepts_dimension_gap_split
+                    hash_split = accepts_dimension_gap_split(
+                        result, retried, recorder, retry_recorder,
+                        viewport=retry_viewport, source_words=source_words_for_retry,
+                        dimension_stage=preliminary_dimension_stage)
+                    accepted = hash_split
                 historical_wall_recovery[retry_name] = {
+                    "hash_supported_native_room_split": hash_split,
                     "accepted": accepted,
                     "wall_strip_count": retried.wall_strip_count,
                     "unresolved_gap_count": retried.unresolved_gap_count,
@@ -1167,6 +1195,11 @@ def source_native_trace_preview(
                 staged = read_dimension_stage()
             if staged is not None:
                 dimension_reference_block = staged.to_dict()
+                if raster_pixel_lattice:
+                    from pb_raster_hash_short_wall_review import review_short_hash_bands
+                    dimension_reference_block["short_raster_hash_band_review"] = review_short_hash_bands(
+                        **raster_pixel_lattice, stage=dimension_reference_block,
+                        segments=raster_trace.candidate_axis_segments_pdf_pts, outer_polygon=raster_inside_face)
                 # DH03.2 review suggestions are nested under the existing diagnostic
                 # stage; they must not alter signed or canonical geometry.
                 try:
@@ -1191,6 +1224,37 @@ def source_native_trace_preview(
         except Exception as exc:
             dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
                                          "diagnostic_only": True, "takeoff_eligible": False}
+        raster_ordered_block = None
+        if raster_ordered_review and source_modality.route == "tiled_raster_underlay":
+            from pb_raster_ordered_geometry_review import review_raster_ordered_geometry
+            if raster_pixel_lattice and dimension_reference_block:
+                raster_ordered_block = review_raster_ordered_geometry(
+                    page, **raster_pixel_lattice, stage=dimension_reference_block,
+                    outer_polygon=raster_inside_face, boundary_evidence=raster_boundary_evidence,
+                    progress=raster_review_progress or (lambda _: None))
+            else:
+                raster_ordered_block = {
+                    "status": "ABSTAINED", "reason": "raster_source_lattice_or_hashes_unavailable",
+                    "physical_exterior_authenticated": False, "quantity_authorized": False,
+                    "commercial_publishable": False}
+        hash_correction_block = None
+        if hash_geometry_correction:
+            hash_correction_block = {"status": "ABSTAINED", "reason": "source_geometry_correction_unavailable",
+                                     "source_trace_unchanged": True, "takeoff_eligible": False}
+            if (dimension_reference_block and source_modality.route == "native_vector"
+                    and historical_room_recorder is None):
+                try:
+                    from pb_geometry_hash_correction import reconstruct_hash_geometry
+                    def rerun_hash_barriers(hook):
+                        return build_layered_wall_doorway_room_rings(
+                            wall_drawings, source_native_cs_jamb_closure=False,
+                            source_native_internal_swing_closure=False,
+                            **tracer_kwargs, barrier_view=hook)
+                    hash_correction_block = reconstruct_hash_geometry(
+                        dimension_reference_block, result, recorder,
+                        outer_wall.polygon_pdf_pts, rerun_hash_barriers)
+                except (ValueError, TypeError, RuntimeError, AttributeError, KeyError, IndexError) as exc:
+                    hash_correction_block["reason"] = "hash_geometry_correction_error:" + type(exc).__name__
         preview = fitz.open() if render_overlay else None
         canvas = _new_native_frame_canvas(preview, document, page_index, frame) if preview is not None else None
         clean_doc = fitz.open() if progress_callback is not None else None
@@ -1821,7 +1885,13 @@ def source_native_trace_preview(
             summary["external_wall_joint_paint_count"] = len(outer_wall.source_wall_joint_paint)
         if review_block is not None:
             summary["user_assisted_review"] = review_block
+        if exterior_review is not None:
+            summary["exterior_checkpoint"] = exterior_review
         if dimension_reference_block is not None:
             summary["dimension_reference_stage"] = dimension_reference_block
+        if raster_ordered_block is not None:
+            summary["raster_ordered_geometry_review"] = raster_ordered_block
+        if hash_correction_block is not None:
+            summary["hash_corrected_geometry"] = hash_correction_block
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))
         return summary, png

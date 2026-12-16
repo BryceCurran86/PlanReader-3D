@@ -6430,6 +6430,25 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 break
     chosen=st.selectbox("Drawing page",labels,index=default_page_index,key=f"plan_mapper_page_select_{workspace['id']}")
     page=pages.iloc[labels.index(chosen)].to_dict()
+    # Exactly one review route per interaction. Do not run the legacy
+    # canonical page trace, page image render, or 3D tools after ordered
+    # document review. Legacy guided/manual tools retain their own evidence
+    # contract and remain explicitly selectable until quantity integration.
+    from pb_ordered_geometry_review_ui import ORDERED_REVIEW, EXISTING_TOOLS, REVIEW_MODES, render_ordered_geometry_review
+    review_mode=st.radio("Plan Mapper mode",REVIEW_MODES,index=0,
+                         key=f"plan_mapper_review_mode_{workspace['id']}")
+    if review_mode==ORDERED_REVIEW:
+        source_rows=lquery("SELECT path,sha256 FROM documents WHERE id=? AND workspace_id=?",
+                           (int(page["document_id"]),int(workspace["id"])))
+        source=source_rows[0] if source_rows else {}
+        render_ordered_geometry_review(st,path=source.get("path"),workspace_id=int(workspace["id"]),
+            document_id=int(page["document_id"]),registered_sha=source.get("sha256"),
+            selected_page_index=int(page["page_no"])-1)
+        return
+    if review_mode!=EXISTING_TOOLS:
+        st.error("Unknown Plan Mapper mode. No geometry route launched.")
+        return
+    st.caption("Existing guided/manual tools: separate source-evidence contract; ordered review is not run here.")
     from pb_memory_stability_v1220 import regular_file
     if regular_file(page.get("image_path")) is None:
         with st.spinner("Rendering the selected drawing only..."):

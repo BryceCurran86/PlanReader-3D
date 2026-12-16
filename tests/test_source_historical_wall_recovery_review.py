@@ -375,3 +375,42 @@ def test_dimension_gap_triggers_only_independent_native_review():
     line.status = "PROJECTED_UNAUTHENTICATED"
     assert not review.dimension_gap_requests_native_review(stage)
     assert not review.dimension_gap_requests_native_review(None)
+
+
+def test_hash_recovery_splits_joined_room_only_with_native_wall_and_complete_partition():
+    from types import SimpleNamespace as NS
+    def room(key, bounds):
+        return NS(record_id=key, status=NS(value="candidate"),
+                  polygon_pdf_pts=tuple(box(*bounds).exterior.coords)[:-1],
+                  interior_hole_rings_pdf_pts=())
+    def result(*rooms):
+        return NS(rings=rooms, closures=[])
+    def recorder(**strips):
+        return NS(strips=strips, fills={}, closures={})
+    original = recorder(a=box(9, -5, 11, 0), b=box(9, 20, 11, 25))
+    retry = recorder(**original.strips, recovered=box(9, 0, 11, 20))
+    before = result(room("joined", (0, 0, 20, 20)),
+                    room("unrelated", (22, 0, 30, 20)))
+    after = result(room("left", (0, 0, 9, 20)), room("right", (11, 0, 20, 20)),
+                   before.rings[1])
+    line = NS(line_id="ref", status="FACE_BOUND", bound_strip_keys=("a", "b"))
+    gap = dict(status="OPEN_GAP_ON_REFERENCE_LINE", reference_line_id="ref",
+               closed_here=False, physical_wall_authenticated=False, gap_mm=700.,
+               ring_record_ids=["joined"], strip_keys_either_side=[["a"], ["b"]],
+               start=(9, 0), end=(9, 20))
+    stage = NS(status="CANDIDATE", reference_lines=[line], boundary_gaps=[gap])
+    kw = dict(viewport=(-1, -1, 31, 21), dimension_stage=stage,
+              source_words=[(2, 2, 5, 5, "OFFICE", 0, 0, 0),
+                            (13, 2, 16, 5, "KITCHEN", 1, 0, 0)])
+    assert not review.accepts_paired_jamb_retry(before, after, original, retry,
+                    viewport=kw["viewport"], source_words=kw["source_words"])
+    assert review.accepts_dimension_gap_split(before, after, original, retry, **kw)
+    assert not review.accepts_dimension_gap_split(before, after, original, original, **kw)
+    short = recorder(**original.strips, recovered=box(9, 0, 11, 8))
+    assert not review.accepts_dimension_gap_split(before, after, original, short, **kw)
+    assert not review.accepts_dimension_gap_split(before, result(*after.rings[:2]),
+                                                    original, retry, **kw)
+    lost = result(after.rings[0], room("right", (12, 0, 20, 20)), after.rings[2])
+    assert not review.accepts_dimension_gap_split(before, lost, original, retry, **kw)
+    line.status = "PROJECTED_UNAUTHENTICATED"
+    assert not review.accepts_dimension_gap_split(before, after, original, retry, **kw)
