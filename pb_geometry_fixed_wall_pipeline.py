@@ -161,9 +161,8 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         raster=d.page_index in raster_pages
         # A bound floor plan accompanied only by its legend is not a second
         # physical drawing. All real mixed drawing types remain blocked.
-        views=set(getattr(d,'view_types',()))|set(getattr(d,'viewport_types',()))
-        legend_only=raster and FLOOR_PLAN in views and views<={FLOOR_PLAN,'legend'} and getattr(d,'title',None)
-        if d.is_mixed_sheet and not legend_only:
+        from pb_geometry_approved_interior import structural_plan_with_legend_only
+        if not structural_plan_with_legend_only(d):
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason='mixed_sheet_requires_isolation')); continue
         stages=[]
         def done(s): stages.append(s); progress(f'Page {d.page_index+1}: {s}')
