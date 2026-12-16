@@ -14,6 +14,17 @@ from pb_next_wall_ring_preview import build_layered_wall_doorway_room_rings, Lay
 from pb_dimension_referenced_room_stage import stage_for_page
 
 
+def structural_plan_with_legend_only(decision):
+    """A positively titled plan and its legend are not two physical views."""
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN
+    if decision is None or decision.classification != FLOOR_PLAN:
+        return False
+    if not decision.is_mixed_sheet:
+        return True
+    views=set(getattr(decision,'view_types',()))|set(getattr(decision,'viewport_types',()))
+    return bool(FLOOR_PLAN in views and views<={FLOOR_PLAN,'legend'} and getattr(decision,'title',None))
+
+
 def reviewed_outer(page, receipt, digest, page_index):
     if (receipt.get('source_sha256') != digest or receipt.get('page_index') != page_index
             or receipt.get('native_preflight_status') != 'CANDIDATE'
@@ -70,7 +81,7 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None):
         page=doc[page_index]
         scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True)
         decision=next((d for d in scope.decisions if d.page_index==page_index),None)
-        if decision is None or decision.classification!=FLOOR_PLAN or decision.is_mixed_sheet:
+        if not structural_plan_with_legend_only(decision):
             raise ValueError('reviewed_exterior_not_on_isolated_structural_plan')
         outer=reviewed_outer(page,receipt,digest,page_index)
         progress('approved exterior replayed')
