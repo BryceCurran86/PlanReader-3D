@@ -5,7 +5,6 @@ Screen tags identify a review group, not a licence to erase column or wall
 ink. No coordinate crop, project name, source ID or geometry mutation.
 """
 import re
-from collections import defaultdict
 
 
 def review_exterior_band_roles(page, report):
@@ -31,16 +30,20 @@ def review_exterior_band_roles(page, report):
     required = {"REV","DATE","DRN","DESCRIPTION","APPR"}
     # Group only full-width row bands belonging to the same exact native grid.
     # Quarter-point tolerance is PDF coordinate rounding, not wall snapping.
-    groups = defaultdict(list)
+    groups = []
     for b in raw:
         if b.get("disposition") != "unresolved_veto":
             continue
         q = display(b["bounds_pdf_pts"])
         if q[2]-q[0] <= 4*(q[3]-q[1]) or outer.intersects(box(*b["bounds_pdf_pts"])):
             continue
-        groups[round(q[0]),round(q[2])].append((b,q))
+        matches=[g for g in groups if abs(g[0][1][0]-q[0])<=.35 and abs(g[0][1][2]-q[2])<=.35]
+        if len(matches)==1:
+            matches[0].append((b,q))
+        elif not matches:
+            groups.append([(b,q)])
     proven = {}
-    for group in groups.values():
+    for group in groups:
         group.sort(key=lambda v:v[1][1])
         if len(group)<4:
             continue
