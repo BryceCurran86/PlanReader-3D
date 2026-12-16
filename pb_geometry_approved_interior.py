@@ -17,7 +17,7 @@ from pb_dimension_referenced_room_stage import stage_for_page
 def reviewed_outer(page, receipt, digest, page_index):
     if (receipt.get('source_sha256') != digest or receipt.get('page_index') != page_index
             or receipt.get('native_preflight_status') != 'CANDIDATE'
-            or receipt.get('remaining_unwitnessed_edges') != []
+            or receipt.get('remaining_unwitnessed_edges', [] if receipt.get('interior_tracing_allowed') is True else None) != []
             or receipt.get('physical_exterior_authenticated') is not False
             or receipt.get('quantity_authorized') is not False):
         raise ValueError('reviewed_exterior_scope_or_evidence_mismatch')
