@@ -43,3 +43,37 @@ def test_raster_review_no_painted_envelope_or_authority(monkeypatch):
     # A blank wall gap cannot be filled by using the supplied outer polygon.
     rgb[60:100,15:21]=255
     assert len(run()['regions'])==1
+
+
+def test_exact_component_polygon_preserves_one_pixel_neck_and_hole():
+    from pb_raster_ordered_geometry_review import _exact_component_polygon
+    from shapely.geometry import Point
+    crop=np.zeros((14,20),np.uint8)
+    crop[1:12,1:8]=1; crop[1:12,12:19]=1
+    crop[6,8:12]=1; crop[3:6,3:6]=0
+    p=_exact_component_polygon(crop,0,0,(2,4))
+    assert p.is_valid and abs(p.area-int(crop.sum())/8)<1e-9
+    assert len(p.interiors)==1 and not p.covers(Point(2,1))
+    assert p.covers(Point(5,1.5))
+    assert _exact_component_polygon(np.eye(4,dtype=np.uint8),0,0,(1,1)) is None
+
+
+def test_invalid_contour_fallback_keeps_original_label_and_wall_digest(monkeypatch):
+    import cv2
+    import pb_drawn_opening_symbol_shadow as openings
+    rgb=np.full((100,100,3),255,np.uint8)
+    rgb[10:16,10:90]=0; rgb[84:90,10:90]=0
+    rgb[10:90,10:16]=0; rgb[10:90,84:90]=0
+    page=SimpleNamespace(get_text=lambda _: [(10,10,14,14,'BATH',0,0,0)])
+    monkeypatch.setattr(openings,'find_drawn_openings',lambda *a,**k:())
+    stage=dict(scale=dict(status='CONSENSUS',mm_per_pt=35),figures=[dict(value_mm=70)])
+    def run():
+        return review_raster_ordered_geometry(page,rgb=rgb,pixels_per_pt=(4,4),stage=stage,
+            outer_polygon=[(4,4),(20.75,4),(20.75,20.75),(4,20.75)],
+            boundary_evidence=dict(all_steps_paint_witnessed=True,frame_rgb_sha256=sha256(rgb.tobytes()).hexdigest()))
+    normal=run()
+    monkeypatch.setattr(cv2,'findContours',lambda *a,**k:([],None))
+    fixed=run()
+    assert fixed['exact_pixel_polygon_recoveries']==1
+    assert not fixed['unbound_labels'] and fixed['regions'][0]['labels']==['BATH']
+    assert fixed['wall_inventory_sha256']==normal['wall_inventory_sha256']
