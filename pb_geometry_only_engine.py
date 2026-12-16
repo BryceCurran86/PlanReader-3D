@@ -1,4 +1,7 @@
-"""Geometry-only entry point: classify the full original PDF, then trace floor plans.
+"""Legacy diagnostic entry point: classify the full original PDF, then trace floor plans.
+For the residential ordered app/CLI controller use pb_geometry_fixed_wall_pipeline.
+This diagnostic purposely retains its independent exterior checkpoint and does
+not select the tiled-raster ordered review route.
 No quantity, finish, price or VR consumer is invoked. Canonical candidates remain
 candidates; dimension review is not yet a corrected-geometry receipt.
 """

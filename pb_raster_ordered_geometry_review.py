@@ -97,9 +97,10 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
     outer=Polygon(outer_polygon)
     if not outer.is_valid or outer.is_empty:
         return _abstain('raster_review_invalid_inside_face')
-    stages=['raster_inside_face_paint_witness_checked']
+    stages=[]
     def done(s):
         stages.append(s); progress(s)
+    done('raster_inside_face_paint_witness_checked')
     # Use the same original printed chain observations used for hash binding.
     counts=Counter(f['value_mm'] for f in stage.get('figures',())
                    if 60<=f['value_mm']<=300)

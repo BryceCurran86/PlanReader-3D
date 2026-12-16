@@ -66,7 +66,8 @@ def structural_rows(rows):
     return tuple(kept), dict(counts)
 
 
-def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None):
+def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None,
+                            on_exterior_replayed=lambda:None):
     from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages, FLOOR_PLAN
     from pb_layered_wall_doorway_room_ring_shadow import mask_native_outline_recovery_drawings
     from pb_source_room_label_authority import _normalized_room_line
@@ -84,6 +85,7 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None):
         if not structural_plan_with_legend_only(decision):
             raise ValueError('reviewed_exterior_not_on_isolated_structural_plan')
         outer=reviewed_outer(page,receipt,digest,page_index)
+        on_exterior_replayed()
         progress('approved exterior replayed')
         words=list(shared_native_words(page)); raw=list(shared_native_drawings(page))
         rows,excluded=structural_rows(mask_native_outline_recovery_drawings(raw,words,page.get_text('text').splitlines()))

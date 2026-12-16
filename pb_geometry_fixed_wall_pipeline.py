@@ -10,6 +10,109 @@ from pb_next_wall_ring_preview import _closed_union
 from pb_source_layer_roles import source_wall_layer_role, layer_words
 
 
+# This is the controller contract, not another geometry or measurement engine.
+# Each source modality must complete the same checkpoints in the same order.
+CONTROLLER_VERSION = "residential-geometry-review-v1"
+REVIEW_STAGES = (
+    "isolated_plan_selected",
+    "exterior_source_review_checked",
+    "wall_inventory_and_hashes_locked",
+    "opening_candidates_collected",
+    "bounded_region_candidates_formed",
+)
+PRODUCER_STAGES = {
+    "native_vector": (
+        "exterior_candidate_checked",
+        "native_wall_inventory_and_hashes_locked",
+        "typed_openings_and_open_frames",
+        "bounded_regions_and_shared_spaces",
+    ),
+    "tiled_raster_underlay": (
+        "raster_inside_face_paint_witness_checked",
+        "raster_wall_candidates_and_hashes_locked",
+        "source_symbol_thresholds_and_contact_recovery",
+        "bounded_regions_and_shared_spaces",
+    ),
+}
+# These are explicit handoff gates, not executed stubs. They cannot run on
+# candidate topology. Their existing producers remain owned by their lanes.
+DOWNSTREAM_STAGES = (
+    "physical_geometry_authentication",
+    "metric_dimensions_and_heights",
+    "material_and_finish_boundaries",
+    "independent_quantity_issuers",
+    "costing_and_customer_publication",
+    "vr_integration",
+)
+
+
+class _PageStageOrder:
+    def __init__(self, source_digest, page_index, route, progress):
+        self.source_digest = source_digest
+        self.page_index = page_index
+        self.route = route
+        self.progress = progress
+        self.raw = []
+        self.selected = False
+
+    def select(self):
+        self.selected = True
+
+    def done(self, stage):
+        expected = PRODUCER_STAGES[self.route]
+        if not self.selected or len(self.raw) >= len(expected) or stage != expected[len(self.raw)]:
+            raise ValueError("ordered_geometry_stage_sequence_violation")
+        self.raw.append(stage)
+        self.progress(f"Page {self.page_index+1}: {stage}")
+
+    def require_identity(self, row):
+        if row.get("source_sha256") != self.source_digest or row.get("page_index") != self.page_index:
+            raise ValueError("ordered_geometry_source_identity_mismatch")
+
+    def require_candidate(self, row):
+        self.require_identity(row)
+        if row.get("status") != "CANDIDATE":
+            raise ValueError(row.get("reason") or "ordered_geometry_candidate_unavailable")
+        if (tuple(self.raw) != PRODUCER_STAGES[self.route]
+                or tuple(row.get("stage_order", ())) != tuple(self.raw)):
+            raise ValueError("ordered_geometry_stage_receipt_incomplete_or_inconsistent")
+        if (row.get("quantity_authorized") is not False
+                or row.get("commercial_publishable") is not False
+                or row.get("physical_exterior_authenticated", False) is not False
+                or row.get("physical_wall_authenticated", False) is not False):
+            raise ValueError("ordered_geometry_candidate_authority_violation")
+        digest = row.get("wall_inventory_sha256", "")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("ordered_geometry_wall_lock_digest_missing")
+
+    def receipt(self, *, accepted, reason=None):
+        completed = REVIEW_STAGES[:1+len(self.raw)] if self.selected else ()
+        next_stage = REVIEW_STAGES[len(completed)] if len(completed) < len(REVIEW_STAGES) else None
+        return {
+            "controller": CONTROLLER_VERSION,
+            "source_sha256": self.source_digest,
+            "page_index": self.page_index,
+            "source_route": self.route,
+            "completed_review_stages": list(completed),
+            "next_review_stage": next_stage,
+            "accepted_candidate": accepted,
+            "stop_reason": reason,
+            "downstream_stages": [
+                {"stage": stage, "status": "BLOCKED",
+                 "reason": "authenticated_geometry_required_before_measurement"}
+                if stage != "vr_integration" else
+                {"stage": stage, "status": "DEFERRED", "reason": "owner_deferred_vr"}
+                for stage in DOWNSTREAM_STAGES
+            ],
+        }
+
+
+def _wall_inventory_digest(baseline):
+    if not baseline.get("walls") and not baseline.get("fills"):
+        raise ValueError("ordered_geometry_wall_inventory_empty")
+    return sha256(json.dumps(baseline["walls"]+baseline["fills"],sort_keys=True).encode()).hexdigest()
+
+
 def polygon(row):
     return Polygon(row['polygon_pdf_pts'], row.get('interior_hole_rings_pdf_pts', ()))
 
@@ -146,51 +249,72 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     """
     from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages, FLOOR_PLAN
     from pb_new_source_trace_preview import source_native_trace_preview
-    from pb_geometry_approved_interior import trace_approved_interior
+    from pb_geometry_approved_interior import trace_approved_interior, structural_plan_with_legend_only
     from pb_new_source_modality_router import classify_source_page_modality
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
     with fitz.open(source) as doc:
-        decisions=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True).decisions
-        raster_pages={d.page_index for d in decisions if d.classification==FLOOR_PLAN
-                      and classify_source_page_modality(doc[d.page_index],vector_path_count=0).route=='tiled_raster_underlay'}
+        decisions=tuple(classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True).decisions)
+        if sorted(d.page_index for d in decisions) != list(range(len(doc))):
+            raise ValueError('ordered_geometry_document_page_scope_invalid')
+        routes={d.page_index:classify_source_page_modality(doc[d.page_index],vector_path_count=0).route
+                for d in decisions if d.classification==FLOOR_PLAN}
     reports=[]
     for d in decisions:
         if d.classification!=FLOOR_PLAN: continue
-        raster=d.page_index in raster_pages
+        route=routes[d.page_index]
+        stages=_PageStageOrder(digest,d.page_index,route,progress)
         # A bound floor plan accompanied only by its legend is not a second
         # physical drawing. All real mixed drawing types remain blocked.
-        from pb_geometry_approved_interior import structural_plan_with_legend_only
         if not structural_plan_with_legend_only(d):
-            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason='mixed_sheet_requires_isolation')); continue
-        stages=[]
-        def done(s): stages.append(s); progress(f'Page {d.page_index+1}: {s}')
+            reason='mixed_sheet_requires_isolation'
+            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,
+                                stage_order=[],pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
+            continue
+        stages.select()
         try:
+            if route not in PRODUCER_STAGES:
+                raise ValueError('ordered_geometry_source_route_unsupported')
             progress(f'Page {d.page_index+1}: clean source and trace exterior')
-            if raster:
+            if route=='tiled_raster_underlay':
                 trace,_=source_native_trace_preview(source,d.page_index,include_preview_png=False,raster_ordered_review=True,
-                    raster_review_progress=lambda s:progress(f"Page {d.page_index+1}: {s}"))
-                if trace.get('source_sha256')!=digest or trace.get('page_index')!=d.page_index:
-                    raise ValueError('raster_source_identity_mismatch')
+                    raster_review_progress=stages.done)
+                stages.require_identity(trace)
                 result=trace.get('raster_ordered_geometry_review') or dict(status='ABSTAINED',reason='raster_ordered_review_unavailable')
-                result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True,
-                            physical_exterior_authenticated=False,quantity_authorized=False,commercial_publishable=False)
-                reports.append(result)
-                continue
-            exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
-            done('exterior_candidate_checked')
-            # A changed source candidate is replayed by reviewed_outer, not
-            # accepted from an arbitrary user polygon or fabricated wall.
-            baseline=trace_approved_interior(source,exterior,progress=progress)
-            done('native_wall_inventory_and_hashes_locked')
-            result=complete_fixed_wall_stage(source,baseline,progress=done)
-            result.update(exterior=exterior,baseline=baseline,stage_order=stages)
+                result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True)
+                stages.require_candidate(result)
+            else:
+                exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
+                stages.require_identity(exterior)
+                # Only the historical exterior replay validator can admit the
+                # interior. Its callback records actual acceptance, not launch.
+                baseline=trace_approved_interior(source,exterior,progress=progress,
+                    on_exterior_replayed=lambda:stages.done('exterior_candidate_checked'))
+                stages.require_identity(baseline)
+                if baseline.get('status')!='CANDIDATE' or baseline.get('quantity_authorized') is not False or baseline.get('commercial_publishable') is not False:
+                    raise ValueError('ordered_geometry_wall_inventory_unavailable')
+                locked=_wall_inventory_digest(baseline)
+                stages.done('native_wall_inventory_and_hashes_locked')
+                result=complete_fixed_wall_stage(source,baseline,progress=stages.done)
+                if locked!=_wall_inventory_digest(baseline) or locked!=result.get('wall_inventory_sha256'):
+                    raise ValueError('ordered_geometry_wall_inventory_changed')
+                result.update(exterior=exterior,baseline=baseline,stage_order=list(stages.raw))
+                stages.require_candidate(result)
+            result['pipeline_receipt']=stages.receipt(accepted=True)
             reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
-            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=str(exc),stage_order=stages))
+            reason=str(exc)
+            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
+                                quantity_authorized=False,commercial_publishable=False,
+                                pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
-    return dict(source_sha256=digest,pages=reports,quantity_authorized=False,commercial_publishable=False)
+    selected=[r['page_index'] for r in reports]
+    return dict(source_sha256=digest,pages=reports,quantity_authorized=False,commercial_publishable=False,
+                controller=CONTROLLER_VERSION,
+                page_selection=[dict(page_index=d.page_index,classification=d.classification,
+                                     selected=d.page_index in selected,source_route=routes.get(d.page_index))
+                                for d in decisions])
 
 
 def render_fixed_regions(page, result):

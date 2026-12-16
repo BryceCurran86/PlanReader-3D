@@ -27,10 +27,13 @@ def test_raster_review_no_painted_envelope_or_authority(monkeypatch):
     page=SimpleNamespace(get_text=lambda _: words)
     monkeypatch.setattr(openings,'find_drawn_openings',lambda *a,**k:())
     stage=dict(scale=dict(status='CONSENSUS',mm_per_pt=35),figures=[dict(value_mm=70)])
+    emitted=[]
     def run(witness=True):
+        emitted.clear()
         return review_raster_ordered_geometry(page,rgb=rgb,pixels_per_pt=(4,4),stage=stage,
             outer_polygon=[(5.25,5.25),(34.5,5.25),(34.5,34.5),(5.25,34.5)],
-            boundary_evidence=dict(all_steps_paint_witnessed=witness,frame_rgb_sha256=sha256(rgb.tobytes()).hexdigest()))
+            boundary_evidence=dict(all_steps_paint_witnessed=witness,frame_rgb_sha256=sha256(rgb.tobytes()).hexdigest()),
+            progress=emitted.append)
     result=run()
     assert result['status']=='CANDIDATE'
     assert len(result['regions'])==2 and not result['unbound_labels']
@@ -38,8 +41,10 @@ def test_raster_review_no_painted_envelope_or_authority(monkeypatch):
     assert not result['openings']
     assert result['stage_order']==['raster_inside_face_paint_witness_checked','raster_wall_candidates_and_hashes_locked',
         'source_symbol_thresholds_and_contact_recovery','bounded_regions_and_shared_spaces']
+    assert emitted==result['stage_order']
     assert result['wall_inventory_sha256']==run()['wall_inventory_sha256']
     assert run(False)['status']=='ABSTAINED'
+    assert emitted==[]
     # A blank wall gap cannot be filled by using the supplied outer polygon.
     rgb[60:100,15:21]=255
     assert len(run()['regions'])==1
