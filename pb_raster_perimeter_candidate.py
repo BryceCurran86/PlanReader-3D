@@ -319,7 +319,7 @@ def _single_raster_viewport(value, page_rect):
     return x0, y0, x1, y1
 
 
-def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boundary_evidence=None, viewport_pdf_pts=None):
+def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boundary_evidence=None, viewport_pdf_pts=None, source_pixel_lattice=None):
     """Use the native image tile lattice, excluding unrelated vector overlays."""
     import math
     from io import BytesIO
@@ -327,6 +327,8 @@ def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boun
     import numpy as np
     if boundary_evidence is not None:
         boundary_evidence.clear()
+    if source_pixel_lattice is not None:
+        source_pixel_lattice.clear()
     rect = page.rect
     if page.rotation != 0 or rect.x0 != 0 or rect.y0 != 0 or rect.width <= 0 or rect.height <= 0:
         return (), "raster_perimeter_frame_unavailable"
@@ -390,4 +392,6 @@ def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boun
             for span in edge["spans"]:
                 span["pdf_start"] = [round(span["pixel_start"][0]/sx,6),round(span["pixel_start"][1]/sy,6)]
                 span["pdf_end"] = [round(span["pixel_end"][0]/sx,6),round(span["pixel_end"][1]/sy,6)]
+    if source_pixel_lattice is not None and ring:
+        source_pixel_lattice.update(rgb=np.asarray(stitched), pixels_per_pt=(sx,sy))
     return tuple((round(x/sx,6),round(y/sy,6)) for x,y in ring),reason
