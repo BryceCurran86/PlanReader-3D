@@ -134,3 +134,73 @@ def complete_fixed_wall_stage(pdf_path, baseline):
         page=doc[baseline['page_index']]; rows=list(shared_native_drawings(page)); words=list(shared_native_words(page))
         marks=collect_openings(rows,words,baseline)
         return dict(form_fixed_rooms(baseline,marks,rows,words),openings=marks,source_sha256=baseline['source_sha256'],page_index=baseline['page_index'])
+
+
+def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
+    """Automatic document classification, then one locked pipeline per plan.
+
+    Review candidates only: no fallback to a guessed envelope or old takeoff.
+    """
+    from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages, FLOOR_PLAN
+    from pb_new_source_trace_preview import source_native_trace_preview
+    from pb_geometry_approved_interior import trace_approved_interior
+    source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
+    if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
+    progress('Select structural and dimension pages')
+    with fitz.open(source) as doc:
+        decisions=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True).decisions
+    reports=[]
+    for d in decisions:
+        if d.classification!=FLOOR_PLAN: continue
+        if d.is_mixed_sheet:
+            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason='mixed_sheet_requires_isolation')); continue
+        stages=[]
+        def done(s): stages.append(s); progress(f'Page {d.page_index+1}: {s}')
+        try:
+            progress(f'Page {d.page_index+1}: clean source and trace exterior')
+            exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
+            done('exterior_candidate_checked')
+            # A changed source candidate is replayed by reviewed_outer, not
+            # accepted from an arbitrary user polygon or fabricated wall.
+            baseline=trace_approved_interior(source,exterior,progress=progress)
+            done('native_wall_inventory_and_hashes_locked')
+            result=complete_fixed_wall_stage(source,baseline)
+            done('typed_openings_and_open_frames')
+            done('bounded_regions_and_shared_spaces')
+            result.update(exterior=exterior,baseline=baseline,stage_order=stages)
+            reports.append(result)
+        except (ValueError,RuntimeError,OSError) as exc:
+            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=str(exc),stage_order=stages))
+    if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
+    return dict(source_sha256=digest,pages=reports,quantity_authorized=False,commercial_publishable=False)
+
+
+def render_fixed_regions(page, result):
+    """Display all enclosed region candidates, with narrow residuals distinct."""
+    colors={'named_region':(.15,.55,.42),'circulation_candidate':(.18,.38,.82),'fixture_supported_wc_candidate':(.66,.25,.68),'narrow_void_review':(.75,.45,.08),'unclassified_enclosed_region':(.75,.45,.08)}
+    with fitz.open() as out:
+        target=out.new_page(width=page.rect.width,height=page.rect.height)
+        target.show_pdf_page(target.rect,page.parent,page.number)
+        for r in result['regions']:
+            col=colors[r['role']]; p=polygon(r); sh=target.new_shape()
+            for ring in [p.exterior,*p.interiors]: sh.draw_polyline([fitz.Point(*v)*page.rotation_matrix for v in ring.coords])
+            sh.finish(color=col,fill=col,fill_opacity=.22,width=.7,even_odd=True);sh.commit()
+            if r['role'] in ('circulation_candidate','fixture_supported_wc_candidate'):
+                a=fitz.Point(*p.representative_point().coords[0])*page.rotation_matrix
+                target.insert_text(a,r['display_name'],fontsize=6,color=col)
+        return target.get_pixmap(matrix=fitz.Matrix(2,2),alpha=False).tobytes('png')
+
+
+if __name__ == "__main__":
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pdf")
+    parser.add_argument("output_dir")
+    args=parser.parse_args()
+    output=Path(args.output_dir); output.mkdir(parents=True,exist_ok=True)
+    report=run_ordered_geometry(args.pdf,progress=lambda s:print(s,flush=True))
+    (output/"fixed-wall-report.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
+    with fitz.open(args.pdf) as doc:
+        for row in report["pages"]:
+            if row["status"]=="CANDIDATE":
+                (output/f'page-{row["page_index"]+1:03d}-fixed-regions.png').write_bytes(render_fixed_regions(doc[row["page_index"]],row))
