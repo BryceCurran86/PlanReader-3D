@@ -99,3 +99,14 @@ def test_raster_legend_route_is_candidate_only_and_mixed_views_still_blocked(tmp
     assert calls==[0] and first["review_only"] and not first["physical_exterior_authenticated"]
     assert not first["quantity_authorized"] and not first["commercial_publishable"]
     assert second["status"]=="ABSTAINED"
+
+
+def test_legend_only_vector_admission_keeps_real_mixed_views_blocked():
+    from pb_geometry_approved_interior import structural_plan_with_legend_only
+    base=dict(classification="floor_plan",is_mixed_sheet=True,title="PROP. FLOOR PLAN",
+              view_types=("floor_plan",))
+    for views in (("legend",),("floor_plan","legend")):
+        assert structural_plan_with_legend_only(SimpleNamespace(**base,viewport_types=views))
+    for views in (("legend","section"),("elevation",),("detail",)):
+        assert not structural_plan_with_legend_only(SimpleNamespace(**base,viewport_types=views))
+    assert not structural_plan_with_legend_only(SimpleNamespace(**dict(base,title=None),viewport_types=("legend",)))
