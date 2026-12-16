@@ -164,6 +164,15 @@ def exterior_checkpoint(page, attempt, *, page_index, source_sha256):
         "interior_tracing_allowed": False, "physical_exterior_authenticated": False,
         "quantity_authorized": False, "commercial_publishable": False,
     }
+    # A separate audit of unresolved original bands. This never changes
+    # the source preflight decision or removes any wall from the inventory.
+    if any(row.get("disposition") == "unresolved_veto" for row in report["outside_band_reviews"]):
+        from pb_geometry_exterior_residual_roles import review_exterior_band_roles
+        audit = review_exterior_band_roles(page, report)
+        if audit is not None:
+            report["residual_role_review"] = audit
+    if getattr(attempt, "framed_shopfront_assemblies", ()):
+        report["framed_shopfront_assemblies"] = [r.to_dict() for r in attempt.framed_shopfront_assemblies]
     if attempt.status != "CANDIDATE" or len(points) < 4 or len(attempt.source_wall_path_ids) < 4:
         return report
     polygon = Polygon(points)
