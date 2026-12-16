@@ -129,11 +129,24 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
         walls[y0:y1,x0:x1] |= neutral[y0:y1,x0:x1] & band[y0:y1,x0:x1]
     inventory_digest=sha256(walls.tobytes()).hexdigest()
     done('raster_wall_candidates_and_hashes_locked')
-    barriers=walls | original_lines
     words=page.get_text('words')
+    marks=tuple(find_drawn_openings(page,words=words))
+    # Protect the witnessed exterior contour and each observed aperture
+    # symbol box as well as the immutable wall and short-hash inventory.
+    # This is a veto mask only; no protection pixel becomes wall paint.
+    protect=walls.copy().astype(np.uint8)
+    cv2.polylines(protect,[np.rint(np.asarray(outer_polygon)*[sx,sy]).astype(np.int32)],True,1,3)
+    for mark in marks:
+        if mark.opening_box:
+            a,b,c,d=_pixel_bounds(mark.opening_box,pixels_per_pt,walls.shape)
+            protect[b:d,a:c]=1
+    from pb_raster_ordered_source_cleanup import remove_isolated_printed_glyph_barriers
+    cleaned_lines,cleanup=remove_isolated_printed_glyph_barriers(
+        rgb,original_lines,protect,words,pixels_per_pt=pixels_per_pt)
+    barriers=walls | cleaned_lines
     opening_rows=[]
     rejected=[]
-    for mark in find_drawn_openings(page,words=words):
+    for mark in marks:
         bounds=mark.opening_box
         if mark.status!=STATUS_RESOLVED or not bounds:
             rejected.append(dict(label=mark.label,reason=mark.reason))
@@ -221,4 +234,4 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
                 openings=opening_rows,rejected_openings=rejected,regions=regions,
                 unbound_labels=missed,narrow_residual_count=residuals,invalid_region_count=invalid,exact_pixel_polygon_recoveries=exact_recoveries,
                 physical_exterior_authenticated=False,physical_wall_authenticated=False,
-                fixture_removal_complete=False,quantity_authorized=False,commercial_publishable=False)
+                source_cleanup=cleanup,fixture_removal_complete=False,quantity_authorized=False,commercial_publishable=False)

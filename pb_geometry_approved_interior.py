@@ -7,7 +7,7 @@ import json
 import fitz
 from shapely.geometry import Polygon, box
 from pb_geometry_exterior_checkpoint import _resolve_hosted_aperture_faces
-from pb_source_layer_roles import is_floor_finish_layer, is_source_wall_layer
+from pb_source_layer_roles import is_floor_finish_layer, is_source_wall_layer, layer_words
 from pb_source_structural_cleanup import explicitly_nonwall_layer
 from pb_user_assisted_review_topology import BarrierRecorder
 from pb_next_wall_ring_preview import build_layered_wall_doorway_room_rings, LayeredBaseStripCache
@@ -57,7 +57,10 @@ def structural_rows(rows):
     counts, kept = Counter(), []
     for row in rows:
         layer = row.get('layer') or ''
-        if not is_source_wall_layer(layer) and (is_floor_finish_layer(layer) or explicitly_nonwall_layer(layer)):
+        if row.get('source_typed_role') != 'post' and not is_source_wall_layer(layer) and (
+                is_floor_finish_layer(layer) or explicitly_nonwall_layer(layer)
+                or ('marker' in layer_words(layer) and set(layer_words(layer)) & {'section','elevation','detail'}
+                    and not set(layer_words(layer)) & {'wall','door','window','opening','jamb','column'})):
             if row.get('items'):
                 counts[layer] += 1
             kept.append(blank)
@@ -66,10 +69,60 @@ def structural_rows(rows):
     return tuple(kept), dict(counts)
 
 
+def clean_ordered_native_rows(page, raw, words):
+    """Reuse established native drafting masks before interior tracing.
+
+    The unmodified source inventory remains available to figure, hash and
+    semantic readers. All exclusions retain native indices; never delete
+    structural/opening owners or source-typed posts in the additional passes.
+    """
+    from pb_layered_wall_doorway_room_ring_shadow import mask_native_outline_recovery_drawings
+    from pb_new_typed_vector_ink_scope import scope_outlined_vector_lettering
+    from pb_new_source_annotation_layer_scope import blank_explicit_annotation_layers, blank_text_frame_strokes
+    from pb_source_structural_cleanup import anonymous_drafting_path_groups, blank_anonymous_drafting_paths
+    from pb_source_grouped_trace_filter import _is_protected_structural_or_opening_layer
+
+    rows = tuple(mask_native_outline_recovery_drawings(raw, words, page.get_text('text').splitlines()))
+    if len(rows)!=len(raw):
+        raise ValueError('ordered_cleanup_native_path_identity_mismatch')
+    counts={'historical_fixture_and_grouped_drafting':sum(bool(a.get('items')) and not b.get('items') for a,b in zip(raw,rows))}
+    protected = tuple(_is_protected_structural_or_opening_layer(r.get('layer'))
+                     or bool(set(layer_words(r.get('layer'))) & {'door','doors','window','windows','opening','openings','jamb','jambs','glazing','column','columns','frame','frames'})
+                     for r in raw)
+    # Cleanup is exclusion-only. An existing typed post remains protected,
+    # but do not introduce new post/strip candidates in the cleanup stage.
+    typed_posts=sum(r.get('source_typed_role')=='post' for r in rows)
+    protected=tuple(p or r.get('source_typed_role')=='post' for p,r in zip(protected,rows))
+
+    def admit(name, proposed):
+        nonlocal rows
+        if len(proposed)!=len(raw):
+            raise ValueError('ordered_cleanup_native_path_identity_mismatch')
+        kept=tuple(old if p else new for old,new,p in zip(rows,proposed,protected))
+        counts[name]=sum(bool(a.get('items')) and not b.get('items') for a,b in zip(rows,kept))
+        rows=kept
+
+    vector=scope_outlined_vector_lettering(page,raw)
+    admit('outlined_lettering',tuple(old if v.get('items') else v for old,v in zip(rows,vector.drawings)))
+    admit('named_annotation',blank_explicit_annotation_layers(raw,rows)[0])
+    admit('text_frames',blank_text_frame_strokes(raw,rows,words)[0])
+    groups=anonymous_drafting_path_groups(raw,words)
+    for name,ids in groups.items():
+        admit(name,blank_anonymous_drafting_paths(raw,rows,{name:ids})[0])
+    rows, excluded=structural_rows(rows)
+    counts['typed_nonwall_layers']=sum(excluded.values())
+    removed=[i for i,(a,b) in enumerate(zip(raw,rows)) if a.get('items') and not b.get('items')]
+    return rows, excluded, dict(
+        source_path_count=len(raw), excluded_path_count=len(removed),
+        excluded_path_indices=removed, exclusions_by_stage=counts,
+        source_typed_post_count=typed_posts, original_source_retained=True,
+        unclassified_ink_retained=True, fixture_removal_complete=False,
+        quantity_authorized=False)
+
+
 def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None,
                             on_exterior_replayed=lambda:None):
     from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages, FLOOR_PLAN
-    from pb_layered_wall_doorway_room_ring_shadow import mask_native_outline_recovery_drawings
     from pb_source_room_label_authority import _normalized_room_line
     from pb_source_owned_doorway_chord_preview_shadow import source_owned_doorway_chord_shadow
     from pb_geometry_hash_correction import reconstruct_hash_geometry
@@ -88,7 +141,8 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None,
         on_exterior_replayed()
         progress('approved exterior replayed')
         words=list(shared_native_words(page)); raw=list(shared_native_drawings(page))
-        rows,excluded=structural_rows(mask_native_outline_recovery_drawings(raw,words,page.get_text('text').splitlines()))
+        rows,excluded,cleanup=clean_ordered_native_rows(page,raw,words)
+        progress(f'native nonstructural exclusions: {cleanup["excluded_path_count"]} paths')
         viewport=tuple(outer.buffer(.1).bounds)
         chords=source_owned_doorway_chord_shadow(rows,source_sha256=digest,page_index=page_index,viewport_pdf_pts=(viewport,))
         progress('historical native wall and opening inputs ready')
@@ -150,7 +204,7 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None,
                 'unresolved_ids':[r.record_id for r in owners if r.status.value!='candidate']})
         def shape(p): return {'polygon_pdf_pts':tuple(p.exterior.coords)[:-1],'interior_hole_rings_pdf_pts':[tuple(h.coords)[:-1] for h in p.interiors]}
         return {'source_sha256':digest,'page_index':page_index,'status':'CANDIDATE','approved_exterior':shape(outer),
-            'scope':'owner_reviewed_source_candidate_not_automatic_authority','removed_nonstructural_paths':excluded,
+            'scope':'owner_reviewed_source_candidate_not_automatic_authority','removed_nonstructural_paths':excluded,'source_cleanup':cleanup,
             'walls':[dict(shape(p),native_path_index=k[0]) for k,p in recorder.strips.items()],
             'fills':[dict(shape(p),native_path_index=k[0]) for k,p in recorder.fills.items()],
             'openings':[{'closure_id':c.closure_id,'kind':c.kind,'native_path_indices':c.native_path_indices,'bounds_pdf_pts':recorder.closures[c.closure_id].bounds} for c in result.closures if c.closure_id in recorder.closures],

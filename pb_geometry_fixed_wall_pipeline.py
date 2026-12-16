@@ -13,7 +13,7 @@ from pb_shared_native_vector_inventory import shared_native_inventory_scope
 
 # This is the controller contract, not another geometry or measurement engine.
 # Each source modality must complete the same checkpoints in the same order.
-CONTROLLER_VERSION = "residential-geometry-review-v1"
+CONTROLLER_VERSION = "residential-geometry-review-v2"
 REVIEW_STAGES = (
     "isolated_plan_selected",
     "exterior_source_review_checked",

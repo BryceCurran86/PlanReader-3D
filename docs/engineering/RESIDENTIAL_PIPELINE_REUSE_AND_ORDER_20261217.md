@@ -193,3 +193,66 @@ ordinary production/customer and legacy guided tools retain their original
 canonical evidence contracts. Authenticating and wiring a single physical
 measurement graph is still required; no quantities or VR access are promoted.
 Maryborough and Frozen120 original-source benchmark remain shelved.
+
+## GPT07 — Automatic nonstructural source cleanup (residential review)
+
+Observed before change: the native exterior preview already uses original
+outlined-lettering, named annotation, text-frame and anonymous drafting
+exclusions. The separately replayed native interior only reused the
+wheel-stop/fixture/grouped fallback plus named nonwall layers. Native
+section/elevation marker layers were not explicitly excluded in that
+interior pass. Raster review separated walls from thin line barriers but
+had no positively corroborated detached printed-glyph exclusion. Flattened
+image pixels do not identify semantic fixture, wall or aperture ownership.
+
+Implemented:
+- Native ordered interior reuses the existing historical glyph, annotation,
+  text-frame, dimension/leader and sheet-frame donors rather than a new
+  tracer. Exclude explicit section/elevation/detail markers in the interior
+  mask. Preserve original path ordinals, original raw words/drawings, and
+  protected wall/opening/typed-post evidence. Record exact excluded native
+  path indices and per-stage counts. No new structural role is assigned.
+- Raster ordered review can discard only barrier pixels belonging to a
+  separately connected character-shaped island corroborated by multiple
+  detached glyphs inside an original printed word box. No bounding-box paint
+  erasure or deletion by colour/size alone. The existing wall inventory,
+  short hash bands, exterior contour and aperture symbol boxes veto the
+  exclusion; source pixels and opening readers stay unchanged. Ambiguous
+  fixtures/ink explicitly remain unresolved. This is a barrier cleanup, not
+  a physical wall classifier or proof that raster fixtures are gone.
+- UI reports the actual exclusion count and the incomplete fixture review.
+  Controller version v2 prevents older cached v1 results being reused.
+  Exterior replay, locked walls, opening and region stage order is unchanged.
+
+Private original-source replays: selected structural sheet 3 in both
+documents, original source hashes unchanged, candidate-only review.
+
+| Observation | Lot16 raster | 3Laurel native |
+| --- | ---: | ---: |
+| Source cleanup | 0 safely excluded glyph barrier pixels | 8,540 of 11,030 native paths excluded |
+| Native additional exclusions | not applicable | 123 more than previous 8,417-path exclusion |
+| Opening review candidates (before/after) | 15/15 | 46/46 |
+| Bounded regions (before/after) | 30/30 | 29/29 |
+| Unbound recognised labels | 0 | 0 |
+
+3Laurel exclusions: 39 historical fixture/grouped paths, 1,127 named
+annotation paths, 7,374 remaining typed nonwall paths. New interior
+exclusion catches the additional view-marker paths. Native strip inventory
+504→505 (one extra existing-source strip witness, no added wall area), fills
+25→25. Exact geometric union symmetric difference zero for both wall
+strips and fills. All 29 named/role-labelled region polygons have exact
+geometry matches; accepted exterior and opening records unchanged. Lot16
+wall digest, opening and region records unchanged. Both rendered candidate
+PNG byte digests match GPT06. Counts and exact geometry retention are
+regression controls, NOT an independently verified total room/door count.
+
+Lot16 source inspection: no corroborated glyph barrier pixels could be
+safely erased. Compact detached neutral-line components were not found in
+the inspected building interior; do not assume fixtures therefore vanish.
+Remaining raster fixture, joinery and ambiguous wall-like ink must be
+resolved with positive symbol/source ownership rather than masking by room
+labels or deleting all short lines. Native cleanup wired and original
+retention verified; GPT07 **partial** overall pending safe raster semantic
+fixture removal and independent structural review. No Maryborough or
+Frozen120 source benchmark reactivation. No quantities, publication,
+commercial authority or VR changes.

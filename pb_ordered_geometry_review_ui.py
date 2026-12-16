@@ -159,6 +159,15 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             if page["status"] == "CANDIDATE":
                 st.caption(" → ".join(page["pipeline_receipt"]["completed_review_stages"]))
+                cleanup=page.get("source_cleanup") or page.get("baseline",{}).get("source_cleanup")
+                if cleanup:
+                    if "excluded_path_count" in cleanup:
+                        st.caption(f"Source cleanup: {cleanup['excluded_path_count']} native paths excluded.")
+                    else:
+                        st.caption(f"Source cleanup: {cleanup['excluded_barrier_pixel_count']} corroborated raster barrier pixels excluded.")
+                    if cleanup.get("fixture_removal_complete") is not True:
+                        st.caption("Unclassified fixture and drawing ink remains subject to review.")
+
                 st.write(f"{len(page['openings'])} aperture candidates · {len(page['regions'])} bounded regions · "
                          f"{len(page['unbound_labels'])} unresolved recognised labels")
                 if page.get("review_only"):
