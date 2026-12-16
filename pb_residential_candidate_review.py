@@ -24,6 +24,11 @@ from pb_residential_materials_measurements import (
     _polygon_from_region,
 )
 from pb_residential_opening_rules import build_opening_completeness_audit
+from pb_residential_room_geometry import (
+    audit_complete_space_accounting,
+    authenticate_multi_sheet_alignment,
+    reconcile_wall_faces,
+)
 from pb_residential_structural_authentication import authenticate_residential_structure
 
 _REVIEW_ROLES = frozenset(("named_region", "circulation_candidate", "fixture_supported_wc_candidate"))
@@ -95,6 +100,18 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         baseline=result.get("baseline"),
         mm_per_pt=scale,
     ).to_dict()
+    wall_face_reconciliation=reconcile_wall_faces(
+        nominal_internal_thickness_mm=structural_auth.get("nominal_wall_thickness_mm"),
+        wall_inventory_sha256=structural_auth.get("wall_inventory_sha256"),
+    )
+    space_accounting=audit_complete_space_accounting(
+        result.get("regions", ()),
+        mm_per_pt=scale,
+    )
+    multi_sheet_alignment=authenticate_multi_sheet_alignment(
+        registration,
+        floor_plan_page_index=page_index,
+    )
     openings=build_opening_completeness_audit(
         result.get("openings",()),result.get("rejected_openings",()),
         mm_per_pt=scale,default_head_height_mm=None,wall_height_mm=None,
@@ -160,6 +177,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         status="CANDIDATE_ONLY",source_sha256=digest,page_index=page_index,
         source_format=sheet,dimension_authority=dimension,
         structural_authentication=structural_auth,
+        wall_face_reconciliation=wall_face_reconciliation,
+        space_accounting=space_accounting,
+        multi_sheet_alignment=multi_sheet_alignment,
         heights_evidence=heights,ceiling_features=features,wall_finishes=finishes,
         opening_completeness_audit=openings,measurements=measured,
         completed_review_evidence_stages=stages,
