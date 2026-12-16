@@ -7,6 +7,52 @@ ink. No coordinate crop, project name, source ID or geometry mutation.
 import re
 
 
+def review_screen_panel_rails(rows, words, bands, outer, screen_codes, legend_blocks):
+    """Identify panel rail owners, not whole mixed outside-band polygons.
+
+    Require a uniquely associated native legend tag, four parallel coextensive
+    rails with duplicate outer faces and source linework wholly outside the
+    main enclosure. Other owners (including columns and kerbs) stay unresolved.
+    """
+    from collections import defaultdict
+    from shapely.geometry import box
+    groups=defaultdict(list)
+    ids={i for b in bands for i in b.get('native_path_ids',())}
+    for i in sorted(ids):
+        if type(i) is not int or not 0<=i<len(rows): continue
+        row=rows[i]; items=row.get('items') or (); col=row.get('color')
+        if (row.get('layer') or row.get('fill') is not None or not col or max(col)>.1
+                or len(items)!=1 or items[0][0]!='l'): continue
+        a,b=map(tuple,items[0][1:3]); n=0 if abs(a[0]-b[0])<.01 else 1 if abs(a[1]-b[1])<.01 else None
+        if n is None: continue
+        lo,hi=sorted((a[1-n],b[1-n])); c=(a[n]+b[n])/2
+        if hi-lo<10: continue
+        groups[(n,round(lo,2),round(hi,2))].append((round(c,2),i))
+    candidates=[]
+    for (n,lo,hi), lines in groups.items():
+        rails=defaultdict(list)
+        for c,i in lines: rails[c].append(i)
+        coords=sorted(rails)
+        if len(coords)!=4: continue
+        l,h=coords[0],coords[-1]; thickness=h-l
+        if not 0<thickness<=(hi-lo)/8 or min(len(rails[l]),len(rails[h]))<2: continue
+        bounds=(l,lo,h,hi) if n==0 else (lo,l,hi,h); p=box(*bounds)
+        if outer.intersects(p): continue
+        tags=[]
+        for w in words:
+            if w[5] in legend_blocks or w[4] not in screen_codes: continue
+            q=box(*w[:4]); mid=q.centroid.coords[0][1-n]
+            if lo<=mid<=hi and q.distance(p)<=4*thickness: tags.append(w)
+        if len(tags)!=1: continue
+        tag=tags[0]; owners=sorted(i for _,i in lines)
+        candidates.append(dict(role='source_tagged_screen_panel_rails',source_code=tag[4],
+            tag_bounds_pdf_pts=list(tag[:4]),bounds_pdf_pts=list(bounds),native_path_ids=owners,
+            owning_band_indices=sorted(b['band_index'] for b in bands if set(owners).intersection(b.get('native_path_ids',()))),
+            geometry_removed=False,physical_wall_authenticated=False))
+    # A tag cannot be used to claim competing panels.
+    return [c for c in candidates if sum(v['tag_bounds_pdf_pts']==c['tag_bounds_pdf_pts'] for v in candidates)==1]
+
+
 def review_exterior_band_roles(page, report):
     import fitz
     from shapely.geometry import Polygon, box
@@ -115,7 +161,17 @@ def review_exterior_band_roles(page, report):
             else:
                 row["review_disposition"]="unresolved_keep"
         records.append(row)
-    return {"records":records,"original_band_count":len(raw),
+    panels=review_screen_panel_rails(rows,words,raw,outer,screen_codes,legend_blocks) if screen_codes else []
+    result={"records":records,"original_band_count":len(raw),
             "source_proven_annotation_count":len(proven),
             "remaining_structural_review_count":len(raw)-len(proven),
             "native_geometry_changed":False,"acceptance_gate_changed":False}
+    if panels:
+        result["source_screen_panels"]=panels
+        owners={i for p in panels for i in p["native_path_ids"]}
+        for record in records:
+            matched=sorted(owners.intersection(record["native_path_ids"]))
+            if matched:
+                record["screen_rail_path_ids"]=matched
+                record["remaining_mixed_owner_path_ids"]=sorted(set(record["native_path_ids"])-owners)
+    return result
