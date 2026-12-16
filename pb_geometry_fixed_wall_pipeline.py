@@ -126,14 +126,17 @@ def form_fixed_rooms(baseline, marks, rows, words):
     return dict(status='CANDIDATE',wall_inventory_sha256=before,wall_count=len(wall_rows),regions=regions,unbound_labels=missed,quantity_authorized=False,commercial_publishable=False)
 
 
-def complete_fixed_wall_stage(pdf_path, baseline):
+def complete_fixed_wall_stage(pdf_path, baseline, *, progress=lambda stage:None):
     from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
     data=Path(pdf_path).read_bytes()
     if sha256(data).hexdigest()!=baseline['source_sha256']: raise ValueError('source_digest_mismatch')
     with fitz.open(stream=data,filetype='pdf') as doc:
         page=doc[baseline['page_index']]; rows=list(shared_native_drawings(page)); words=list(shared_native_words(page))
         marks=collect_openings(rows,words,baseline)
-        return dict(form_fixed_rooms(baseline,marks,rows,words),openings=marks,source_sha256=baseline['source_sha256'],page_index=baseline['page_index'])
+        progress('typed_openings_and_open_frames')
+        result=dict(form_fixed_rooms(baseline,marks,rows,words),openings=marks,source_sha256=baseline['source_sha256'],page_index=baseline['page_index'])
+        progress('bounded_regions_and_shared_spaces')
+        return result
 
 
 def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
@@ -164,9 +167,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
             # accepted from an arbitrary user polygon or fabricated wall.
             baseline=trace_approved_interior(source,exterior,progress=progress)
             done('native_wall_inventory_and_hashes_locked')
-            result=complete_fixed_wall_stage(source,baseline)
-            done('typed_openings_and_open_frames')
-            done('bounded_regions_and_shared_spaces')
+            result=complete_fixed_wall_stage(source,baseline,progress=done)
             result.update(exterior=exterior,baseline=baseline,stage_order=stages)
             reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
