@@ -149,15 +149,18 @@ def _has_corner_wall_return(mask, r: int, start: int, end: int, wall_px: float) 
     return any(b - a >= 1.5 * wall_px for a, b in _runs(perp_span))
 
 
-def _door_gaps(mask, k: float, wall_px: float, label_box, width_px: float, *, allow_corner_jamb: bool = False):
+def _door_gaps(mask, k: float, wall_px: float, label_box, width_px: float, *, allow_corner_jamb: bool = False, allow_label_overlap: bool = False):
     """Every wall gap that can hold this label: ``[(axis, gap box pt)]`` (rows of one gap merged)."""
     cx, cy = (v * k for v in _centre(label_box))
+    lx0, ly0, lx1, ly1 = (v * k for v in label_box)
     found = []
     for axis in ("horizontal", "vertical"):
         m = mask if axis == "horizontal" else mask.T
         along, across = (cx, cy) if axis == "horizontal" else (cy, cx)
-        lo, hi = int(max(0, across - width_px)), int(min(m.shape[0], across + width_px + 1))
-        s0, s1 = int(max(0, along - 1.6 * width_px)), int(min(m.shape[1], along + 1.6 * width_px))
+        l_lo, l_hi = (lx0, lx1) if axis == "horizontal" else (ly0, ly1)
+        reach_across = max(width_px, 4.0 * wall_px) if allow_label_overlap else width_px
+        lo, hi = int(max(0, across - reach_across)), int(min(m.shape[0], across + reach_across + 1))
+        s0, s1 = int(max(0, min(along - 1.6 * width_px, l_lo - width_px))), int(min(m.shape[1], max(along + 1.6 * width_px, l_hi + width_px)))
         rows: list[tuple[int, int, int]] = []
         for r in range(lo, hi):
             if allow_corner_jamb:
@@ -169,7 +172,11 @@ def _door_gaps(mask, k: float, wall_px: float, label_box, width_px: float, *, al
             else:
                 jambs = [(a + s0, b + s0) for a, b in _runs(m[r, s0:s1]) if b - a >= _JAMB_WALLS * wall_px]
             for (_a, end), (start, _b) in zip(jambs, jambs[1:]):
-                if _GAP_MIN * width_px <= start - end <= _GAP_MAX * width_px and end - 2 <= along <= start + 2:
+                if not (_GAP_MIN * width_px <= start - end <= _GAP_MAX * width_px):
+                    continue
+                center_in = end - 2 <= along <= start + 2
+                overlap_in = allow_label_overlap and (l_lo <= start and l_hi >= end)
+                if center_in or overlap_in:
                     rows.append((r, end, start))
         groups: list[list[tuple[int, int, int]]] = []
         for row in sorted(rows):
@@ -499,8 +506,16 @@ def find_drawn_openings(page, *, words=None, text_dict=None, residential_extensi
         # The historical code vocabulary remains the default for signed/publication callers.
         extension=not bool(toks & _DOOR_CODE_WORDS) or not (18 <= int(str(w[4])[:2]) <= 30)
         if residential_extensions and not frames and cat in ("open_passage", "garage_door", "window"):
-            # Open passages and some exterior openings are drawn as clean wall gaps without a double-line frame.
-            gap_matches = [g for ax, g in _door_gaps(mask, k, wall_px, label_box, width_mm * pt_per_mm * k) if ax == axis]
+            # Open passages and some exterior openings (including narrow windows
+            # whose multi-word label is wider than the opening itself) are drawn
+            # as clean wall gaps without a double-line frame.
+            gap_matches = [
+                g for ax, g in _door_gaps(
+                    mask, k, wall_px, label_box, width_mm * pt_per_mm * k,
+                    allow_label_overlap=(cat == "window"),
+                )
+                if ax == axis
+            ]
             if len(gap_matches) == 1:
                 frames = gap_matches
                 extension=True
