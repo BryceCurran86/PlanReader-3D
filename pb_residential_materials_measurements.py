@@ -597,3 +597,126 @@ def compute_feature_ceiling_surface_area(
         "net_ceiling_surface_area_m2": round(net_area, 4),
         "measured_independently_of_floor": True,
     }
+
+
+def compute_wall_face_finish_regions(
+    wall_faces: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """AG46 + AG47 + AG48: per-face gross/net wall areas and disjoint finish regions.
+
+    Supports flat and raked/trapezoidal wall faces, internal and external roles,
+    deduplicated opening deductions (doors, windows, open frames), and multiple
+    disjoint finish heights on a single face (e.g. tiled wet area + painted upper
+    wall, or kitchen splashback + painted wall) without overlap or double count.
+    """
+    face_results: list[dict[str, Any]] = []
+    totals_by_finish: dict[str, float] = {}
+    total_gross = 0.0
+    total_deduct = 0.0
+    total_net = 0.0
+
+    for face in wall_faces:
+        fid = str(face.get("face_id") or "")
+        role = str(face.get("face_role") or "internal").lower()
+        length_m = float(face.get("length_m") or 0.0)
+        h_low = float(face.get("height_low_m") or face.get("height_m") or 0.0)
+        h_high = float(face.get("height_high_m") or h_low)
+        if length_m <= 0 or h_low <= 0 or h_high <= 0:
+            face_results.append({
+                "face_id": fid,
+                "face_role": role,
+                "status": "ABSTAINED",
+                "reason": "authenticated_face_length_and_height_required",
+            })
+            continue
+
+        avg_h = (h_low + h_high) / 2.0
+        gross_m2 = length_m * avg_h
+
+        # AG47: deduplicate opening IDs per wall face
+        seen_ops: set[str] = set()
+        deduct_m2 = 0.0
+        preserved_above_head_m2 = 0.0
+        deducted_ids: list[str] = []
+        for op in face.get("openings") or ():
+            oid = str(op.get("opening_id") or "")
+            if oid and oid in seen_ops:
+                continue
+            area = float(op.get("opening_area_m2") or 0.0)
+            if area <= 0:
+                continue
+            if oid:
+                seen_ops.add(oid)
+            deduct_m2 += area
+            deducted_ids.append(oid)
+            wah = float(op.get("wall_above_head_area_m2") or 0.0)
+            if wah > 0:
+                preserved_above_head_m2 += wah
+
+        deduct_m2 = min(gross_m2, deduct_m2)
+        net_m2 = max(0.0, gross_m2 - deduct_m2)
+
+        # AG48: allocate disjoint finish regions (e.g. tiled lower band / splashback + remaining default finish)
+        default_finish = str(face.get("default_finish") or ("cladding" if role == "external" else "painted_wall"))
+        allocated = 0.0
+        regions_out: list[dict[str, Any]] = []
+        for spec in face.get("finish_regions") or ():
+            ftype = str(spec.get("finish_type") or "")
+            f_len = min(length_m, float(spec.get("length_m") or length_m))
+            f_h = min(avg_h, float(spec.get("height_m") or avg_h))
+            f_op_deduct = float(spec.get("opening_deduction_m2") or 0.0)
+            f_area = max(0.0, min(net_m2 - allocated, f_len * f_h - f_op_deduct))
+            if ftype and f_area > 0:
+                allocated += f_area
+                regions_out.append({
+                    "finish_type": ftype,
+                    "length_m": round(f_len, 4),
+                    "height_m": round(f_h, 4),
+                    "net_area_m2": round(f_area, 4),
+                })
+                totals_by_finish[ftype] = round(totals_by_finish.get(ftype, 0.0) + f_area, 4)
+
+        remainder = max(0.0, net_m2 - allocated)
+        if remainder > 1e-6:
+            regions_out.append({
+                "finish_type": default_finish,
+                "length_m": round(length_m, 4),
+                "height_m": round(avg_h, 4),
+                "net_area_m2": round(remainder, 4),
+                "is_remainder_region": True,
+            })
+            totals_by_finish[default_finish] = round(totals_by_finish.get(default_finish, 0.0) + remainder, 4)
+
+        total_gross += gross_m2
+        total_deduct += deduct_m2
+        total_net += net_m2
+        face_results.append({
+            "face_id": fid,
+            "face_role": role,
+            "status": "COMPUTED",
+            "profile": "raked" if abs(h_high - h_low) > 1e-4 else "flat",
+            "length_m": round(length_m, 4),
+            "height_low_m": round(h_low, 4),
+            "height_high_m": round(h_high, 4),
+            "gross_wall_area_m2": round(gross_m2, 4),
+            "opening_deduction_m2": round(deduct_m2, 4),
+            "preserved_wall_above_head_m2": round(preserved_above_head_m2, 4),
+            "net_wall_area_m2": round(net_m2, 4),
+            "deducted_opening_ids": deducted_ids,
+            "duplicate_deductions_prevented": True,
+            "finish_regions": regions_out,
+        })
+
+    return {
+        "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
+        "status": "COMPUTED" if any(f.get("status") == "COMPUTED" for f in face_results) else "ABSTAINED",
+        "face_count": len(face_results),
+        "total_gross_wall_area_m2": round(total_gross, 4),
+        "total_opening_deduction_m2": round(total_deduct, 4),
+        "total_net_wall_area_m2": round(total_net, 4),
+        "totals_by_finish_m2": totals_by_finish,
+        "duplicate_deductions_prevented": True,
+        "quantity_authorized": False,
+        "commercial_publishable": False,
+        "faces": face_results,
+    }
