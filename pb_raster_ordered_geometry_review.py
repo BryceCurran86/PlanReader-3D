@@ -21,24 +21,41 @@ def _pixel_bounds(bounds, scale, shape):
             min(shape[1], round(x1*sx)+1), min(shape[0], round(y1*sy)+1))
 
 
-def _contact_threshold(wall, bounds, axis, scale, thickness_mm, mm_per_pt):
-    """Both original wall ends must touch the proposed threshold band."""
+def _contact_threshold(wall, bounds, axis, scale, thickness_mm, mm_per_pt, *, allow_corner_contact=False, line_mask=None):
+    """Both original wall ends must touch the proposed threshold band (or one wall + one corner return/frame for corner assemblies)."""
     x0,y0,x1,y1 = _pixel_bounds(bounds,scale,wall.shape)
     if x1<=x0 or y1<=y0 or axis not in ('vertical','horizontal'):
         return None
     if axis == 'vertical':
         target=wall.T
+        lines=line_mask.T if line_mask is not None else None
         x0,y0,x1,y1=y0,x0,y1,x1
         scale=scale[::-1]
     else:
         target=wall
+        lines=line_mask
     reach=max(2,round(thickness_mm/mm_per_pt*scale[0]))
     side0=target[y0:y1,max(0,x0-reach):x0+1]
     side1=target[y0:y1,x1-1:min(target.shape[1],x1+reach)]
-    if not (side0.any(axis=1) & side1.any(axis=1)).any():
-        return None
-    # The full proposed band is a topology-only threshold, never wall paint.
-    return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
+    if (side0.any(axis=1) & side1.any(axis=1)).any():
+        # The full proposed band is a topology-only threshold, never wall paint.
+        return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
+    if allow_corner_contact:
+        has0 = bool(side0.any())
+        has1 = bool(side1.any())
+        if has0 ^ has1:
+            # Corner opening: one end contacts a source wall, the open corner end
+            # must contact a perpendicular source wall or drawn frame line.
+            open_x = x1 if has0 else x0
+            band_y0 = max(0, y0 - reach * 2)
+            band_y1 = min(target.shape[0], y1 + reach * 2)
+            band_x0 = max(0, open_x - reach)
+            band_x1 = min(target.shape[1], open_x + reach + 1)
+            perp_wall = target[band_y0:band_y1, band_x0:band_x1].any()
+            perp_line = bool(lines is not None and lines[band_y0:band_y1, band_x0:band_x1].any())
+            if perp_wall or perp_line:
+                return (y0,x0,y1,x1) if axis=='vertical' else (x0,y0,x1,y1)
+    return None
 
 
 def _exact_component_polygon(crop, x, y, scale):
@@ -135,19 +152,32 @@ def review_raster_ordered_geometry(page, *, rgb, pixels_per_pt, stage,
     for mark in find_drawn_openings(page,words=words):
         bounds=mark.opening_box
         if mark.status!=STATUS_RESOLVED or not bounds:
-            rejected.append(dict(label=mark.label,reason=mark.reason))
+            rejected.append(dict(label=mark.label,reason=mark.reason,
+                                 opening_category=getattr(mark,'opening_category',None)))
             continue
-        threshold=_contact_threshold(walls,bounds,mark.axis,pixels_per_pt,thickness,factor)
+        is_corner=getattr(mark,'opening_category',None)=='corner_stacker'
+        threshold=_contact_threshold(
+            walls,bounds,mark.axis,pixels_per_pt,thickness,factor,
+            allow_corner_contact=is_corner,line_mask=original_lines,
+        )
         if threshold is None:
-            rejected.append(dict(label=mark.label,reason='missing_two_source_wall_contacts'))
+            rejected.append(dict(label=mark.label,reason='missing_two_source_wall_contacts',
+                                 opening_category=getattr(mark,'opening_category',None)))
             continue
         x0,y0,x1,y1=threshold
         if not band[y0:y1,x0:x1].all():
-            rejected.append(dict(label=mark.label,reason='outside_inside_face_review_scope'))
+            rejected.append(dict(label=mark.label,reason='outside_inside_face_review_scope',
+                                 opening_category=getattr(mark,'opening_category',None)))
             continue
         barriers[y0:y1,x0:x1]=True
         opening_rows.append(dict(kind=mark.leaf if mark.kind==DOOR else 'coded_frame',
-                                 label=mark.label,bounds_pdf_pts=list(bounds),
+                                 opening_category=getattr(mark,'opening_category',None),
+                                 label=mark.label,
+                                 width_mm=getattr(mark,'width_mm',None),
+                                 height_mm=getattr(mark,'height_mm',None),
+                                 axis=getattr(mark,'axis',None),
+                                 bounds_pdf_pts=list(bounds),
+                                 closed_leaf_source_evidence=getattr(mark,'closed_leaf_source_evidence',None),
                                  physical_opening_authenticated=False))
     barriers,seam,robes=recover_raster_contacts(rgb,walls,barriers,words,
                                 pixels_per_pt=pixels_per_pt,mm_per_pt=factor)

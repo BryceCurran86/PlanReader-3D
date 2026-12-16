@@ -152,6 +152,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         audit_dimension_chain_authority,
         register_residential_drawing_set,
     )
+    from pb_residential_opening_rules import build_opening_completeness_audit
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
@@ -199,9 +200,15 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                     trace.get('dimension_reference_stage'),
                     page_words=page_words_by_index.get(d.page_index, ()),
                 )
+                opening_audit=build_opening_completeness_audit(
+                    result.get('openings', ()),
+                    result.get('rejected_openings', ()),
+                    mm_per_pt=dim_audit.mm_per_pt,
+                )
                 result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True,
                             source_format=source_format,
                             dimension_authority=dim_audit.to_dict(),
+                            opening_completeness_audit=opening_audit,
                             physical_exterior_authenticated=False,quantity_authorized=False,commercial_publishable=False)
                 reports.append(result)
                 continue
@@ -219,9 +226,15 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                 page_words=page_words_by_index.get(d.page_index, ()),
                 outer_bounds_pdf_pts=outer_bounds,
             )
+            opening_audit=build_opening_completeness_audit(
+                result.get('openings', ()),
+                result.get('rejected_openings', ()),
+                mm_per_pt=dim_audit.mm_per_pt,
+            )
             result.update(exterior=exterior,baseline=baseline,stage_order=stages,
                           source_format=source_format,
-                          dimension_authority=dim_audit.to_dict())
+                          dimension_authority=dim_audit.to_dict(),
+                          opening_completeness_audit=opening_audit)
             reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=str(exc),stage_order=stages,source_format=source_format))
