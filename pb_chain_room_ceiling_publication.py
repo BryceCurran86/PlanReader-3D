@@ -43,7 +43,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         CommercialMeasurementAuthority, CommercialTakeoffSourceTrace, quantities_to_takeoff_output_rows,
     )
     from pb_source_chain_bounded_room_shadow import (
-        STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_witnesses, resolve_chain_bounded_rooms,
+        STATUS_RESOLVED, CEILING_TAG_PROFILES, ceiling_pitch_witnesses,
+        doorway_neighbour_finish_words, resolve_chain_bounded_rooms,
         room_finish_words, room_pattern_finish, resolve_independent_printed_floor_rooms,
     )
     from pb_source_closed_run_export import seal_source_closed_run
@@ -61,12 +62,20 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 raise ValueError("invalid chain room source page scope")
             return tuple(sorted(set(indices)))
 
-        pitch_witnesses = raked_pitch_witnesses(
-            (i, doc[i].get_text("words")) for i in scope(pitch_page_indices))
-        pitch = pitch_witnesses[0].degrees if pitch_witnesses else None
+        section_words = tuple((i, doc[i].get_text("words")) for i in scope(pitch_page_indices))
+        pitch_witnesses_by_profile = {
+            profile: ceiling_pitch_witnesses(section_words, profile=profile)
+            for profile in ("raked", "pitched")
+        }
+        def profile_pitch(profile):
+            witnesses = pitch_witnesses_by_profile.get(profile, ())
+            return witnesses[0].degrees if witnesses else None
         found = []
         feature_compositions = {}
-        from pb_live_ceiling_feature_source_review import compose_documented_flat_chain_features
+        unresolved_features = {}
+        from pb_live_ceiling_feature_source_review import (
+            chain_room_native_feature_mentions, compose_documented_flat_chain_features,
+        )
         for i in scope(room_page_indices):
             page = doc[i]
             words = page.get_text("words")
@@ -78,15 +87,22 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                     own = room_finish_words(words, room)
                     pattern = None if own else room_pattern_finish(page, words, room)
                     floor = (own, () if own or pattern else doorway_neighbour_finish_words(page, words, room), pattern)
-                    if room.tag in ("[FLAT CEILING]","[RAKED CEILING]"):
+                    feature_mentions = (chain_room_native_feature_mentions(words,room)
+                                        if room.tag in CEILING_TAG_PROFILES else ())
+                    if feature_mentions:
                         metric_id=stable_contract_id("chain_feature_host_metric",{
                             "source":digest,"page":i+1,"figures":room.figure_boxes,
                             "tag":room.tag_box},digest_chars=32)
                         composition=compose_documented_flat_chain_features(
                             page=page,words=words,room=room,source_sha256=digest,
-                            page_no=i+1,metric_id=metric_id,pitch_degrees=pitch)
+                            page_no=i+1,metric_id=metric_id,
+                            pitch_degrees=profile_pitch(CEILING_TAG_PROFILES[room.tag]))
                         if composition is not None:
                             feature_compositions[(i+1,room.tag_box)]=composition
+                        else:
+                            # A real feature label with incomplete geometry/profile
+                            # is not equivalent to a plain uninterrupted ceiling.
+                            unresolved_features[(i+1,room.tag_box)] = feature_mentions
                 found.append((i + 1, room, floor))
     # Reuse the exact chain room resolution already performed above. The
     # candidate census identifies recoverable objects; publication still
@@ -105,7 +121,10 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         reviews.append(recover_missing_measurements_for_commercial(
             source_sha256=digest,page_index=page_no-1,chain_room_rows=chain_rows))
     for page_no, room, floor in found:
-        raked = room.tag.startswith("[RAKED")
+        kind = CEILING_TAG_PROFILES.get(room.tag)
+        sloped = kind in ("raked", "pitched")
+        pitch_witnesses = pitch_witnesses_by_profile.get(kind, ())
+        pitch = profile_pitch(kind)
         if room.status != STATUS_RESOLVED:
             missing.append({"item": f"{room.tag} on page {page_no}", "reason": room.reason})
             continue
@@ -115,11 +134,22 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             # This source establishes floor area and material, not the
             # ceiling's independently measured profile or coverage.
             continue
-        if raked and pitch is None:
-            missing.append({"item": f"{room.tag} on page {page_no}", "reason": "no single roof pitch over a raked ceiling note"})
+        if kind is None:
+            missing.append({"item": f"{room.tag} on page {page_no}", "reason": "ceiling_profile_unresolved"})
+            continue
+        review_scope = {"source_sha256":digest, "source_page":str(page_no),
+                        "room_bbox_pdf_pts":room.rect_pdf_pts,
+                        "room_parts_pdf_pts":room.parts or (room.rect_pdf_pts,),
+                        "figure_boxes_pdf_pts":room.figure_boxes,
+                        "location":" / ".join(room.names) or room.tag, "ceiling_profile":kind,
+                        "measurement_authorized":False, "commercial_publishable":False}
+        if sloped and pitch is None:
+            missing.append({"item": f"{room.tag} on page {page_no}",
+                            "reason": f"no single roof pitch over a {kind} ceiling note",
+                            "source_ceiling_review":review_scope})
             continue
         plan_m2 = room.area_m2
-        measured = (plan_m2 / Decimal(str(cos(radians(pitch))))) if raked else plan_m2
+        measured = (plan_m2 / Decimal(str(cos(radians(pitch))))) if sloped else plan_m2
         feature_composition=feature_compositions.get((page_no,room.tag_box))
         if feature_composition is not None:
             measured=Decimal(str(feature_composition[0]))
@@ -136,7 +166,6 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             figures=(*figures,recovery_id)
         if feature_composition is not None:
             figures=(*figures,feature_composition[2])
-        kind = "raked" if raked else "flat"
         profile_proof = {"source_sha256": digest, "source_page": str(page_no),
                          "tag": room.tag, "tag_box": tuple(room.tag_box),
                          "room_boundary_reason": room.reason,
@@ -145,16 +174,67 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         profile_id = stable_contract_id("chain_ceiling_profile_witness", profile_proof, digest_chars=32)
         pitch_proof = tuple({"source_sha256": digest, "source_page": str(w.page_index + 1),
                              "degrees": w.degrees, "note_words": w.note_words,
-                             "pitch_word": w.pitch_word} for w in pitch_witnesses) if raked else ()
+                             "pitch_word": w.pitch_word} for w in pitch_witnesses) if sloped else ()
         pitch_ids = tuple(stable_contract_id("chain_ceiling_section_pitch", proof, digest_chars=32)
                           for proof in pitch_proof)
         ceiling_evidence = (*figures, profile_id, *pitch_ids)
+        if (page_no,room.tag_box) in unresolved_features:
+            # The independently measured gross host has its own source
+            # authority. Seal it separately from the benchmark/customer
+            # lining roster: a known feature with incomplete geometry cannot
+            # be priced as the uninterrupted ceiling or claim a net quantity.
+            mentions=unresolved_features[(page_no,room.tag_box)]
+            feature_proof={"source_sha256":digest,"source_page":str(page_no),
+                           "feature_mentions":mentions,"host_entity_id":entity}
+            feature_id=stable_contract_id("chain_unresolved_ceiling_feature",feature_proof,digest_chars=32)
+            gross_evidence=(*ceiling_evidence,feature_id)
+            gross_semantic=f"ceiling_gross_area:{entity}:{kind}"
+            gross_id=stable_contract_id("chain_room_ceiling_gross_area",
+                {"entity":entity,"semantic":gross_semantic,"value":value},digest_chars=32)
+            gross=QuantityEvidence(quantity_id=gross_id,family="ceiling_gross_area",
+                semantic_key=gross_semantic,value=value,unit="m2",input_entity_ids=(entity,),
+                evidence_ids=gross_evidence,authority="figured_dimension",status="corroborated",
+                confidence=1.,abstained=False,metadata={
+                    "document_id":document_id,"revision_id":revision_id,"project_id":project_id,
+                    "source_sha256":digest,"workspace_id":workspace_id,"source_page":str(page_no),
+                    "commercial_projection_allowed":True,"commercial_finish_permission":False,
+                    "inclusion_status":"EXCLUSION","row_role":"reference_only","section":"Ceilings",
+                    "element":f"{kind.capitalize()} gross ceiling host (feature unresolved)",
+                    "location":review_scope["location"],"substrate":"Ceiling","ceiling_profile":kind,
+                    "measurement_basis":"independent gross host before any feature deductions; includes owner allowance",
+                    "source_ceiling_profile_evidence":profile_proof,"source_ceiling_profile_evidence_id":profile_id,
+                    "source_section_pitch_evidence":pitch_proof,"source_section_pitch_evidence_ids":pitch_ids,
+                    "source_unresolved_feature_evidence":feature_proof,"source_unresolved_feature_evidence_id":feature_id,
+                    "plan_area_m2":float(plan_m2),"gross_host_area_m2":round(float(measured),6),
+                    "owner_allowance_mm":OWNER_CEILING_ALLOWANCE_MM,"owner_allowance_m2":round(allowance,6),
+                    "net_ceiling_authorized":False})
+            gt=CommercialTakeoffSourceTrace(workspace_id=workspace_id,project_id=project_id,
+                document_id=document_id,source_sha256=digest,source_page=str(page_no),
+                viewport_id=f"page-{page_no}",revision_id=revision_id,current_revision_id=revision_id,
+                canonical_entity_ids=(entity,),evidence_ids=gross_evidence,
+                source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
+            ga=CommercialMeasurementAuthority(method="figured_dimension",figured_dimension_ids=figures)
+            gs=seal_source_closed_run((gross,),project_id=project_id,traces_by_quantity_id={gross_id:gt})
+            gr,=quantities_to_takeoff_output_rows((gross,),traces_by_quantity_id={gross_id:gt},
+                                               authorities_by_quantity_id={gross_id:ga})
+            check=verify_sealed_customer_output(gs,(gr,))
+            if set(check.verified_quantity_ids)!={gross_id}:
+                raise RuntimeError("gross ceiling reference seal mismatch")
+            missing.append({"item":f"{room.tag} on page {page_no}",
+                            "reason":"native_ceiling_feature_present_but_composition_unresolved",
+                            "source_ceiling_review":{
+                                **review_scope,"feature_mentions":mentions,
+                                "plan_area_m2":float(plan_m2),"gross_host_area_m2":round(float(measured),6),
+                                "owner_allowance_m2":round(allowance,6),"gross_host_with_allowance_m2":value,
+                                "pitch_degrees":pitch,"gross_reference_authenticated":True,
+                                "gross_reference_row":gr,"gross_reference_seal":gs.to_dict()}})
+            continue
         semantic = f"ceiling_lining:{entity}:{kind}"
         qid = stable_contract_id("chain_room_ceiling_lining", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)
         location = " / ".join(room.names) or f"{room.tag} room"
-        basis = CHAIN_BASIS + (f"; raked at the {pitch:g} degree roof pitch printed over the section's raked ceiling note"
-                               if raked else "") + ALLOWANCE_BASIS
+        basis = CHAIN_BASIS + (f"; {kind} at the {pitch:g} degree roof pitch printed over the section's {kind} ceiling note"
+                               if sloped else "") + ALLOWANCE_BASIS
         if feature_composition is not None:
             basis += "; independently drawn interior feature horizontal coverage replaces host coverage; exposed fascia added once"
         quantities.append(QuantityEvidence(
@@ -166,7 +246,7 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 "section": "Ceilings", "element": f"{kind.capitalize()} ceiling area (printed sizes, plus allowance)",
                 "location": location, "measurement_basis": basis, "ceiling_profile": kind,
                 "printed_width_mm": room.width_mm, "printed_depth_mm": room.depth_mm, "plan_area_m2": float(plan_m2),
-                "roof_pitch_degrees": pitch if raked else None, "measured_area_m2": round(float(measured), 3),
+                "roof_pitch_degrees": pitch if sloped else None, "measured_area_m2": round(float(measured), 3),
                 "source_ceiling_profile_evidence": profile_proof,
                 "source_ceiling_profile_evidence_id": profile_id,
                 "source_section_pitch_evidence": pitch_proof,
@@ -356,6 +436,8 @@ def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scop
                                         room_page_indices=floors, pitch_page_indices=sections)
     if review_sink is not None:
         review_sink.extend(result.commercial_recovery_reviews)
+        review_sink.extend(item for item in result.not_published
+                           if "source_ceiling_review" in item)
     if result.status != "published" or result.sealed_run is None:
         return ()
     checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)
@@ -370,6 +452,38 @@ def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scop
         raise RuntimeError("chain ceiling application review scope mismatch")
     return tuple(result.customer_rows)
 
+
+
+def reject_unresolved_chain_ceiling_scope(rows, reviews):
+    """Do not let a later fallback turn a known feature/profile gap into flat area.
+
+    Compare only exact source/page scope. An unrelated ceiling on the same
+    plane can remain; unknown cross-page correspondence is not disjoint proof.
+    """
+    from shapely.geometry import box
+    import math
+    def rect(value):
+        if (not isinstance(value,(tuple,list)) or len(value)!=4
+                or any(type(v) not in (int,float) or not math.isfinite(v) for v in value)
+                or value[0]>=value[2] or value[1]>=value[3]):
+            return None
+        return box(*value)
+    kept=[]
+    for row in rows:
+        area=rect(row.get("source_bbox"))
+        blocked=False
+        for item in reviews:
+            scope=item.get("source_ceiling_review",{})
+            if row.get("source_sha256")!=scope.get("source_sha256"):
+                continue
+            host=rect(scope.get("room_bbox_pdf_pts"))
+            if (area is None or host is None or str(row.get("source_page"))!=str(scope.get("source_page"))
+                    or area.intersection(host).area>0):
+                blocked=True
+                break
+        if not blocked:
+            kept.append(row)
+    return tuple(kept)
 
 def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
     return _admit_disjoint_chain_rows(
@@ -444,9 +558,10 @@ def _admit_disjoint_chain_rows(recovered, existing, *, source_evidence, families
                     or meta[id_key] not in row.get("evidence_ids", ())):
                 return None
             if is_ceiling:
-                if proof["tag"] not in ("[FLAT CEILING]", "[RAKED CEILING]"):
+                from pb_source_chain_bounded_room_shadow import CEILING_TAG_PROFILES
+                if proof["tag"] not in CEILING_TAG_PROFILES:
                     return None
-                if meta.get("ceiling_profile") != ("raked" if proof["tag"].startswith("[RAKED") else "flat"):
+                if meta.get("ceiling_profile") != CEILING_TAG_PROFILES[proof["tag"]]:
                     return None
                 raw_parts = proof["room_parts"]
                 minimum_parts = 1

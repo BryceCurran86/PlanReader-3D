@@ -275,7 +275,7 @@ def _explicit_raked_rooms(plan, words, room_shapes):
 
     blocked = set()
     for tag, bounds in room_tags(words):
-        if tag != "[RAKED CEILING]":
+        if tag not in ("[RAKED CEILING]", "[PITCHED CEILING]"):
             continue
         centre = Point((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2)
         owners = [id(room) for room, shape in zip(plan.rooms, room_shapes or ()) if shape.covers(centre)]

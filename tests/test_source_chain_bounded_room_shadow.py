@@ -574,6 +574,20 @@ def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_p
     ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
     assert len(ceilings)==1 and ceilings[0]["quantity"]==3.2 and len(layered_calls)==1
 
+    # A resolved gross host with unresolved feature geometry is not an
+    # invitation to substitute a flat whole-building fallback.
+    def unresolved_feature(*a,**k):
+        k["review_sink"].append({"reason":"native_ceiling_feature_present_but_composition_unresolved",
+            "source_ceiling_review":{"source_sha256":hashlib.sha256(path.read_bytes()).hexdigest(),
+                                     "measurement_authorized":False}})
+        return ()
+    monkeypatch.setattr(chain,"project_scoped_chain_surface_rows",unresolved_feature)
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",lambda *a,**k:())
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    assert not app._live_ceiling_takeoff_rows_by_workspace[1]
+    assert len(layered_calls)==1
+    assert "native_ceiling_feature_present_but_composition_unresolved" in app._ag09_family_coverage_by_workspace[1]["family_gaps"]["ceiling"]
+
 
 def test_flat_and_raked_ceiling_seals_keep_original_profile_and_section_witnesses():
     import hashlib
@@ -675,3 +689,68 @@ def test_invalid_legacy_floor_quarantine_is_source_scoped_and_preserves_valid_ro
     for records in ([],[(invalid,2)]):
         assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[sealed],records,coverage,fields)[0]==[invalid,valid]
     assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[],[(invalid,1)],coverage,fields)[0]==[invalid,valid]
+
+
+def test_explicit_pitched_ceiling_has_own_section_pitch_and_sealed_surface():
+    import math
+    from pb_customer_output_verification import verify_sealed_customer_output
+    with fitz.open(stream=sheet(tag="[PITCHED CEILING]"), filetype="pdf") as doc:
+        section = doc.new_page(width=600,height=500)
+        section.insert_text((200,120),"Pitched ceiling over",fontsize=10)
+        section.insert_text((210,80),"20.00°",fontsize=10)
+        # Explicitly different raked plane must not be borrowed.
+        section.insert_text((400,120),"Raked ceiling over",fontsize=10)
+        section.insert_text((410,80),"12.00°",fontsize=10)
+        payload=doc.tobytes()
+    got=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                   room_page_indices=(0,),pitch_page_indices=(1,))
+    q,=[q for q in got.quantities if q.family=="ceiling_lining"]
+    assert q.metadata["ceiling_profile"]=="pitched"
+    assert q.metadata["roof_pitch_degrees"]==20
+    assert q.value==pytest.approx(5.491/math.cos(math.radians(20))+(2*(W+D)/1000)*.01, abs=.001)
+    assert q.metadata["source_section_pitch_evidence"][0]["note_words"][0][4]=="Pitched"
+    verify_sealed_customer_output(got.sealed_run,got.customer_rows)
+    for pitch_pages in ((),):
+        withheld=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                   room_page_indices=(0,),pitch_page_indices=pitch_pages)
+        assert not [q for q in withheld.quantities if q.family=="ceiling_lining"]
+        assert [q for q in withheld.quantities if q.family=="floor_area"]
+
+
+def test_pitched_ceiling_requires_own_exact_note_and_no_competing_angles():
+    note=((10,40,30,48,"Pitched",1,0,0),(31,40,60,48,"ceiling",1,0,1))
+    angle=(15,20,32,28,"20°",2,0,0)
+    competing=(32,20,50,28,"15°",3,0,0)
+    assert C.ceiling_pitch_witnesses(((1,(*note,angle)),),profile="pitched")[0].degrees==20
+    assert not C.raked_pitch_witnesses(((1,(*note,angle)),))
+    assert not C.ceiling_pitch_witnesses(((1,(*note,angle,competing)),),profile="pitched")
+    lines=[(0,10,20,15,"[PITCHED",1,0,0),(1,16,21,21,"CEILING]",2,0,0)]
+    assert [tag for tag,_ in C.room_tags(lines)]==["[PITCHED CEILING]"]
+
+
+def test_original_lot16_skylight_retains_gross_host_review_without_false_net():
+    import os,hashlib
+    from pathlib import Path
+    path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF","documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
+    if not path.is_file():
+        if "PLANREADER_LOT16_ORIGINAL_PDF" in os.environ:
+            pytest.fail("explicit original source missing")
+        pytest.skip("original private source unavailable")
+    payload=path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest()=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
+    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                        room_page_indices=(2,),pitch_page_indices=(6,))
+    review,=[m["source_ceiling_review"] for m in result.not_published
+             if m.get("source_ceiling_review",{}).get("location")=="ENS"]
+    assert review["ceiling_profile"]=="raked" and review["pitch_degrees"]==12
+    assert review["gross_host_with_allowance_m2"]==pytest.approx(7.471)
+    assert review["feature_mentions"][0]["label"]=="SKYLIGHT"
+    assert not review["commercial_publishable"] and not review["measurement_authorized"]
+    assert not [q for q in result.quantities if q.family=="ceiling_lining" and q.metadata.get("location")=="ENS"]
+    from pb_source_closed_run_export import sealed_source_closed_run_from_dict
+    from pb_customer_output_verification import verify_sealed_customer_output
+    gross=review["gross_reference_row"]
+    assert gross["quantity_family"]=="ceiling_gross_area" and gross["quantity"]==pytest.approx(7.471)
+    assert gross["row_role"]=="reference_only" and gross["inclusion_status"]=="EXCLUSION"
+    assert verify_sealed_customer_output(sealed_source_closed_run_from_dict(review["gross_reference_seal"]),
+                                         (gross,)).verified_quantity_ids==(gross["quantity_id"],)
