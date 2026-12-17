@@ -284,3 +284,111 @@ def detect_dimension_reference_convention(page_texts: Sequence[str]) -> dict[str
         "finished_face_evidence": finished_hits[:6],
         "frame_face_evidence": frame_hits[:6],
     }
+
+
+def consolidate_fixture_split_subregions(
+    regions: Sequence[Mapping[str, Any]],
+    openings: Sequence[Mapping[str, Any]] = (),
+    *,
+    mm_per_pt: Optional[float],
+    nominal_wall_thickness_mm: Optional[float],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Consolidate unlabelled sub-regions separated from a unique named room only by thin non-wall lines.
+
+    General architectural rule (zero job-specific logic, zero wall mutation):
+      - A genuine structural wall between two rooms is >= 0.55 * nominal_wall_thickness_mm.
+      - Thin interior fixture lines (shower screens, bath outlines, benchtops,
+        window reveal lines) are <= 0.35 * nominal_wall_thickness_mm.
+      - An unlabelled enclosed region separated from ONE unique named room by a
+        thin non-wall gap (<= 0.35 * wall thickness) with no opening threshold on
+        that shared boundary is physically part of that parent room (e.g. an
+        L-shaped ensuite shower leg or laundry bench alcove).
+      - Ambiguous sub-regions touching two different named rooms via thin lines
+        are never merged (fail-closed).
+    """
+    from shapely.geometry import box as shapely_box
+    from shapely.ops import unary_union
+
+    if (
+        not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0
+        or not isinstance(nominal_wall_thickness_mm, (int, float)) or nominal_wall_thickness_mm <= 0
+    ):
+        return [dict(r) for r in regions], {"consolidated_count": 0, "status": "ABSTAINED_SCALE_OR_THICKNESS_MISSING"}
+
+    thin_gap_pt = (0.35 * float(nominal_wall_thickness_mm)) / float(mm_per_pt)
+    op_boxes = [
+        shapely_box(*op["bounds_pdf_pts"]).buffer(0.5)
+        for op in openings
+        if isinstance(op.get("bounds_pdf_pts"), (list, tuple)) and len(op["bounds_pdf_pts"]) == 4
+    ]
+
+    parsed: list[tuple[int, dict[str, Any], Optional[Polygon]]] = [
+        (i, dict(r), _polygon_from_region(r)) for i, r in enumerate(regions)
+    ]
+    named_indices = [i for i, r, p in parsed if r.get("labels") and p is not None]
+    unlabelled_indices = [i for i, r, p in parsed if not r.get("labels") and p is not None]
+
+    # Map each qualifying unlabelled sub-region to its unique named parent room
+    parent_map: dict[int, int] = {}
+    for ui in unlabelled_indices:
+        _, ureg, upoly = parsed[ui]
+        if upoly is None:
+            continue
+        # Only consolidate genuine fixture/alcove sub-regions (<= 3.5 m^2)
+        u_area_m2 = upoly.area * ((float(mm_per_pt) / 1000.0) ** 2)
+        if u_area_m2 > 3.5:
+            continue
+        touching_named: list[int] = []
+        for ni in named_indices:
+            _, nreg, npoly = parsed[ni]
+            if npoly is None:
+                continue
+            d = upoly.distance(npoly)
+            if d > thin_gap_pt:
+                continue
+            # Reject if an authenticated opening threshold sits between them
+            bridge = upoly.buffer(thin_gap_pt * 0.6).intersection(npoly.buffer(thin_gap_pt * 0.6))
+            if bridge.is_empty:
+                continue
+            if any(bridge.intersects(ob) for ob in op_boxes):
+                continue
+            touching_named.append(ni)
+        if len(touching_named) == 1:
+            parent_map[ui] = touching_named[0]
+
+    # Merge consolidated sub-regions into their unique named parent polygons
+    children_by_parent: dict[int, list[int]] = {}
+    for ui, ni in parent_map.items():
+        children_by_parent.setdefault(ni, []).append(ui)
+
+    out_regions: list[dict[str, Any]] = []
+    merges: list[dict[str, Any]] = []
+    for i, reg, poly in parsed:
+        if i in parent_map:
+            continue
+        if i in children_by_parent and poly is not None:
+            child_ids = children_by_parent[i]
+            # Close the thin fixture gap cleanly when uniting parent + fixture sub-region
+            pieces = [poly] + [parsed[ci][2] for ci in child_ids if parsed[ci][2] is not None]
+            merged = unary_union([p.buffer(thin_gap_pt * 0.55) for p in pieces]).buffer(-thin_gap_pt * 0.55)
+            if merged.geom_type == "MultiPolygon":
+                merged = max(merged.geoms, key=lambda g: g.area)
+            if merged.geom_type == "Polygon" and merged.is_valid and not merged.is_empty:
+                reg["polygon_pdf_pts"] = list(merged.exterior.coords)[:-1]
+                reg["interior_hole_rings_pdf_pts"] = [list(h.coords)[:-1] for h in merged.interiors]
+                reg["consolidated_subregion_ids"] = [parsed[ci][1].get("region_id") for ci in child_ids]
+                merges.append({
+                    "parent_region_id": reg.get("region_id"),
+                    "parent_name": reg.get("display_name"),
+                    "merged_subregions": reg["consolidated_subregion_ids"],
+                })
+        out_regions.append(reg)
+
+    return out_regions, {
+        "status": "CONSOLIDATED",
+        "thin_line_threshold_pt": round(thin_gap_pt, 3),
+        "thin_line_threshold_mm": round(0.35 * float(nominal_wall_thickness_mm), 1),
+        "consolidated_count": len(parent_map),
+        "merges": merges,
+        "wall_inventory_unchanged": True,
+    }

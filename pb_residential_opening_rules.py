@@ -29,13 +29,123 @@ ARCHITRAVE_TOLERANCE_MM = 2.0
 DEFAULT_INVENTED_FRAME_ALLOWANCE_MM = 0.0
 
 _GLAZING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("obscure_sliding_glass", re.compile(r"\bSGW\b.*\bOBS(?:C)?\b|\bOBS(?:C)?\b.*\bSGW\b", re.IGNORECASE)),
-    ("sliding_glass", re.compile(r"\bSGW\b", re.IGNORECASE)),
-    ("fixed_glass", re.compile(r"\b(?:FG|FIXED\s+GLASS)\b", re.IGNORECASE)),
-    ("awning", re.compile(r"\bAWN(?:ING)?\b", re.IGNORECASE)),
-    ("louvre", re.compile(r"\bLOUV(?:RE)?\b", re.IGNORECASE)),
+    ("obscure_sliding_glass", re.compile(r"\b(?:SGW|ASW)\b.*\bOBS(?:C)?\b|\bOBS(?:C)?\b.*\b(?:SGW|ASW)\b", re.IGNORECASE)),
+    ("sliding_glass", re.compile(r"\b(?:SGW|ASW)\b", re.IGNORECASE)),
+    ("double_hung", re.compile(r"\b(?:ADH|DHW|DOUBLE\s+HUNG)\b", re.IGNORECASE)),
+    ("fixed_glass", re.compile(r"\b(?:FG|FIXED\s+GLASS|AFW)\b", re.IGNORECASE)),
+    ("awning", re.compile(r"\b(?:AWN(?:ING)?|AAW)\b", re.IGNORECASE)),
+    ("louvre", re.compile(r"\b(?:LOUV(?:RE)?|ALW)\b", re.IGNORECASE)),
     ("obscure", re.compile(r"\bOBS(?:C)?\b", re.IGNORECASE)),
 )
+
+_WIN_MM_PAIR_RE = re.compile(
+    r"\b(\d,?\d{3}|[3-9]\d{2})\s*[-–xX×]\s*(\d,?\d{3}|[3-9]\d{2})\b",
+)
+_WIN_COMPACT_PAIR_RE = re.compile(
+    r"\b(\d{2})\s*[-–xX×]\s*(\d{2})\s*(ADH|ASW|SGW|AAW|AFW|ALW|FG|AWN|OBS|WIN)\b",
+    re.IGNORECASE,
+)
+_WIN_GLAZING_TOKEN_RE = re.compile(r"\b(?:ASW|ADH|SGW|AAW|AFW|ALW|FG|AWN|LOUV|OBS|OBSC|WIN)\b", re.IGNORECASE)
+
+
+def bind_nearest_opening_labels(
+    openings: Sequence[Mapping[str, Any]],
+    page_words: Sequence[tuple[Any, ...]],
+    *,
+    mm_per_pt: Optional[float],
+) -> list[dict[str, Any]]:
+    """Bind printed nearby window/door dimension & glazing labels to unlabelled openings.
+
+    Works generically across Australian residential CAD conventions:
+      - Full mm pair: ``1,200 - 1,810 asw``, ``600 - 1,210 asw obs`` (incl. 2-line wraps)
+      - Compact code pair: ``18 - 09 adh``, ``12 - 18 asw``
+    Requires the parsed width to agree with the drawn geometric opening span so
+    unrelated nearby labels (e.g. niches or cabinet widths) are rejected.
+    """
+    if not page_words or not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0:
+        return [dict(o) for o in openings]
+
+    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for w in page_words:
+        if len(w) >= 8:
+            lines.setdefault((w[5], w[6]), []).append(w)
+    line_items: list[tuple[str, Any]] = []
+    for ws in lines.values():
+        ws = sorted(ws, key=lambda x: x[7])
+        txt = " ".join(str(w[4]) for w in ws)
+        bb = box(
+            min(float(w[0]) for w in ws),
+            min(float(w[1]) for w in ws),
+            max(float(w[2]) for w in ws),
+            max(float(w[3]) for w in ws),
+        )
+        line_items.append((txt, bb))
+
+    enriched: list[dict[str, Any]] = []
+    for op in openings:
+        row = dict(op)
+        if row.get("label") or classify_opening_category(row) != "window":
+            enriched.append(row)
+            continue
+        b = row.get("bounds_pdf_pts")
+        if not (isinstance(b, (list, tuple)) and len(b) == 4):
+            enriched.append(row)
+            continue
+        wb = box(*b)
+        geom_w_mm = max(float(b[2]) - float(b[0]), float(b[3]) - float(b[1])) * float(mm_per_pt)
+        near = sorted(
+            (wb.distance(bb), txt, bb)
+            for txt, bb in line_items
+            if wb.distance(bb) <= 22.0
+        )
+        if not near:
+            enriched.append(row)
+            continue
+
+        # Build candidate strings: individual nearby lines + adjacent 2-line concatenations
+        candidates: list[tuple[float, str]] = [(d, txt) for d, txt, _ in near]
+        for i in range(len(near)):
+            d1, t1, bb1 = near[i]
+            for j in range(len(near)):
+                if i == j:
+                    continue
+                d2, t2, bb2 = near[j]
+                if bb1.distance(bb2) <= 12.0:
+                    candidates.append((min(d1, d2) + 0.1, f"{t1} {t2}"))
+
+        best: Optional[tuple[float, float, float, str]] = None  # (score, h_mm, w_mm, label_txt)
+        for dist, txt in candidates:
+            if "NICHE" in txt.upper():
+                continue
+            m_mm = _WIN_MM_PAIR_RE.search(txt)
+            if m_mm and _WIN_GLAZING_TOKEN_RE.search(txt):
+                h_val = float(int(m_mm.group(1).replace(",", "")))
+                w_val = float(int(m_mm.group(2).replace(",", "")))
+                if 300.0 <= h_val <= 3000.0 and 300.0 <= w_val <= 6000.0:
+                    tol = max(120.0, 0.12 * w_val)
+                    if abs(w_val - geom_w_mm) <= tol:
+                        score = dist + abs(w_val - geom_w_mm) / 100.0
+                        if best is None or score < best[0]:
+                            best = (score, h_val, w_val, txt.strip())
+            m_cmp = _WIN_COMPACT_PAIR_RE.search(txt)
+            if m_cmp:
+                h_val = float(int(m_cmp.group(1)) * 100)
+                w_val = float(int(m_cmp.group(2)) * 100)
+                if 300.0 <= h_val <= 3000.0 and 300.0 <= w_val <= 6000.0:
+                    tol = max(120.0, 0.12 * w_val)
+                    if abs(w_val - geom_w_mm) <= tol:
+                        score = dist + abs(w_val - geom_w_mm) / 100.0
+                        if best is None or score < best[0]:
+                            best = (score, h_val, w_val, txt.strip())
+
+        if best is not None:
+            _, h_val, w_val, lbl = best
+            row["label"] = lbl
+            row["height_mm"] = h_val
+            row["width_mm"] = w_val
+            row["printed_width_mm"] = w_val
+        enriched.append(row)
+    return enriched
 
 
 _LIFT_OFF_HINGE_RE = re.compile(r"\bLIFT[\s-]?OFF\s+HINGES?\b|\bLOH\b", re.IGNORECASE)
@@ -329,6 +439,7 @@ def build_opening_completeness_audit(
     page_words: Sequence[tuple[Any, ...]] = (),
 ) -> dict[str, Any]:
     """AG12 + AG13: apply jamb rules, deduplicate overlaps, and audit completeness."""
+    openings = bind_nearest_opening_labels(openings, page_words, mm_per_pt=mm_per_pt)
     measured: list[OpeningBoundaryMeasurement] = []
     duplicate_suppressed: list[dict[str, Any]] = []
     seen_boxes: list[tuple[str, Any]] = []

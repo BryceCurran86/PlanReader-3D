@@ -1,0 +1,66 @@
+"""General unit tests for nearest window label binding and thin-line fixture sub-region consolidation."""
+from __future__ import annotations
+
+import math
+
+from pb_residential_opening_rules import bind_nearest_opening_labels, measure_opening_with_jamb_rule
+from pb_residential_room_geometry import consolidate_fixture_split_subregions
+
+
+def test_general_window_label_binding_mm_pair_wrapped_and_compact():
+    # Scale: 35.28 mm/pt -> 1810mm = 51.3pt, 910mm = 25.8pt, 900mm = 25.5pt
+    openings = [
+        {"opening_id": "w1", "kind": "window", "bounds_pdf_pts": [100.0, 100.0, 151.3, 102.5]},
+        {"opening_id": "w2", "kind": "window", "bounds_pdf_pts": [200.0, 100.0, 225.8, 102.5]},
+        {"opening_id": "w3", "kind": "window", "bounds_pdf_pts": [300.0, 100.0, 302.5, 125.5]},
+    ]
+    words = [
+        # Single-line mm pair: 1,200 - 1,810 asw
+        (105.0, 92.0, 120.0, 97.0, "1,200", 0, 0, 0),
+        (121.0, 92.0, 124.0, 97.0, "-", 0, 0, 1),
+        (125.0, 92.0, 140.0, 97.0, "1,810", 0, 0, 2),
+        (141.0, 92.0, 150.0, 97.0, "asw", 0, 0, 3),
+        # Two-line wrapped mm pair: "1,800 -" / "910 asw obs"
+        (202.0, 88.0, 220.0, 93.0, "1,800", 1, 0, 0),
+        (221.0, 88.0, 224.0, 93.0, "-", 1, 0, 1),
+        (202.0, 94.0, 212.0, 98.0, "910", 1, 1, 0),
+        (213.0, 94.0, 222.0, 98.0, "asw", 1, 1, 1),
+        (223.0, 94.0, 232.0, 98.0, "obs", 1, 1, 2),
+        # Compact code: "18 - 09 adh"
+        (305.0, 108.0, 312.0, 113.0, "18", 2, 0, 0),
+        (313.0, 108.0, 316.0, 113.0, "-", 2, 0, 1),
+        (317.0, 108.0, 324.0, 113.0, "09", 2, 0, 2),
+        (325.0, 108.0, 336.0, 113.0, "adh", 2, 0, 3),
+        # Unrelated niche nearby w2 must be ignored
+        (200.0, 104.0, 225.0, 108.0, "04 - 06 Niche", 3, 0, 0),
+    ]
+    bound = bind_nearest_opening_labels(openings, words, mm_per_pt=35.28)
+    m1 = measure_opening_with_jamb_rule(bound[0], mm_per_pt=35.28, default_head_height_mm=2100.0)
+    m2 = measure_opening_with_jamb_rule(bound[1], mm_per_pt=35.28, default_head_height_mm=2100.0)
+    m3 = measure_opening_with_jamb_rule(bound[2], mm_per_pt=35.28, default_head_height_mm=2100.0)
+
+    assert m1.opening_height_mm == 1200.0 and m1.printed_width_mm == 1810.0 and m1.glazing_type == "sliding_glass"
+    assert m2.opening_height_mm == 1800.0 and m2.printed_width_mm == 910.0 and m2.glazing_type == "obscure_sliding_glass"
+    assert m3.opening_height_mm == 1800.0 and m3.printed_width_mm == 900.0 and m3.glazing_type == "double_hung"
+
+
+def test_general_fixture_subregion_consolidation_merges_thin_line_and_blocks_walls_and_ties():
+    # Scale: 50 mm/pt, nominal wall thickness: 100 mm -> thin line threshold = 35 mm = 0.70 pt
+    # Parent ENS (2m x 2m = 40x40 pt) + Shower sub-region separated by 0.40 pt thin glass line (20 mm)
+    # Plus separate room BED separated by 2.0 pt real wall (100 mm) -> must NOT merge!
+    # Plus ambiguous sub-region touching BOTH ENS and BED via 0.40 pt -> must NOT merge!
+    regions = [
+        {"region_id": "ens", "display_name": "ENS.", "labels": ["ENS."], "role": "named_region", "polygon_pdf_pts": [(0, 0), (40, 0), (40, 40), (0, 40)]},
+        {"region_id": "shower", "display_name": "Unlabelled", "labels": [], "role": "unclassified_enclosed_region", "polygon_pdf_pts": [(40.4, 0), (60, 0), (60, 20), (40.4, 20)]},
+        {"region_id": "bed", "display_name": "BED 1", "labels": ["BED 1"], "role": "named_region", "polygon_pdf_pts": [(0, 42), (40, 42), (40, 82), (0, 82)]},
+        {"region_id": "ambig", "display_name": "Unlabelled", "labels": [], "role": "unclassified_enclosed_region", "polygon_pdf_pts": [(0, 40.3), (10, 40.3), (10, 41.7), (0, 41.7)]},
+    ]
+    consolidated, summary = consolidate_fixture_split_subregions(
+        regions, [], mm_per_pt=50.0, nominal_wall_thickness_mm=100.0,
+    )
+    assert summary["consolidated_count"] == 1
+    assert summary["wall_inventory_unchanged"] is True
+    ids = {r["region_id"] for r in consolidated}
+    assert ids == {"ens", "bed", "ambig"}
+    ens = next(r for r in consolidated if r["region_id"] == "ens")
+    assert ens["consolidated_subregion_ids"] == ["shower"]

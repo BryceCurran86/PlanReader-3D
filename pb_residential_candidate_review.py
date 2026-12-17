@@ -27,6 +27,7 @@ from pb_residential_opening_rules import build_opening_completeness_audit
 from pb_residential_room_geometry import (
     audit_complete_space_accounting,
     authenticate_multi_sheet_alignment,
+    consolidate_fixture_split_subregions,
     reconcile_wall_faces,
 )
 from pb_residential_structural_authentication import authenticate_residential_structure
@@ -113,8 +114,14 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         nominal_external_thickness_mm=structural_auth.get("external_wall_thickness_mm"),
         wall_inventory_sha256=structural_auth.get("wall_inventory_sha256"),
     )
-    space_accounting=audit_complete_space_accounting(
+    consolidated_regions, fixture_consolidation = consolidate_fixture_split_subregions(
         result.get("regions", ()),
+        result.get("openings", ()),
+        mm_per_pt=scale,
+        nominal_wall_thickness_mm=structural_auth.get("nominal_wall_thickness_mm"),
+    )
+    space_accounting=audit_complete_space_accounting(
+        consolidated_regions,
         mm_per_pt=scale,
     )
     multi_sheet_alignment=authenticate_multi_sheet_alignment(
@@ -144,7 +151,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     finishes["physical_face_assignment_authenticated"]=False
     done("height_pitch_and_finish_observations_collected")
     included=[];unmeasured=[]
-    for r in result.get("regions",()):
+    for r in consolidated_regions:
         p=_polygon_from_region(r)
         if r.get("role") in _REVIEW_ROLES and p is not None:
             included.append(r)
@@ -213,6 +220,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         structural_authentication=structural_auth,
         wall_face_reconciliation=wall_face_reconciliation,
         space_accounting=space_accounting,
+        fixture_subregion_consolidation=fixture_consolidation,
         multi_sheet_alignment=multi_sheet_alignment,
         heights_evidence=heights,ceiling_features=features,wall_finishes=finishes,
         opening_completeness_audit=openings,measurements=measured,
