@@ -482,17 +482,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // No shadow pass or extra geometry: suitable for the headset budget.
     const windowDaylight=createWindowDaylight(scene);
     let lastWindowLightAt=-Infinity,windowLightKey:readonly unknown[]=[];const previousLightEye=new THREE.Vector3(Infinity,Infinity,Infinity);
-    const architecturalBounce=new THREE.DirectionalLight(0xe7efff,.22);
-    architecturalBounce.position.set(-7,5,-9);scene.add(architecturalBounce);
+    const architecturalBounce=new THREE.DirectionalLight(0xdbeaff,.36);
+    architecturalBounce.position.set(-8,6,-10);scene.add(architecturalBounce);
+    const groundBounce=new THREE.DirectionalLight(0xffe9d0,.20);
+    groundBounce.position.set(5,-4,7);scene.add(groundBounce);
     const sunlight = new THREE.DirectionalLight(initialPreset.sunColor, initialPreset.sunIntensity);
     sunlight.position.set(...initialPreset.sunPosition);
     const lightCenter = new THREE.Vector3();
     sunlight.castShadow = true;
     sunlight.shadow.mapSize.set(shadowMapSize(visualSettings.current.quality),
       shadowMapSize(visualSettings.current.quality));
-    sunlight.shadow.bias = -0.0001;
-    sunlight.shadow.normalBias = 0.012;
-    sunlight.shadow.radius = 3;
+    sunlight.shadow.bias = -0.0002;
+    sunlight.shadow.normalBias = 0.015;
+    sunlight.shadow.radius = 2.4;
     scene.add(sunlight);
     const grid = new THREE.GridHelper(50, 50, 0x72919f, 0x91a9b0);
     grid.position.y = 0.005;
@@ -507,7 +509,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     renderer.domElement.setAttribute("aria-describedby", "editor-instructions");
     renderer.setPixelRatio(desktopPixelRatio(visualSettings.current.quality));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = initialPreset.exposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -529,7 +531,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(disposedScene){hdr.dispose();return;}
       hdr.mapping=THREE.EquirectangularReflectionMapping;outdoorHdr=hdr;renderer.domElement.dataset.architecturalEnvironment="loaded";
     }).catch(error=>{if(!disposedScene)renderer.domElement.dataset.architecturalEnvironment="failed";console.error("Local architectural HDR unavailable",error);});}
-    if(architecturalStarter)ensureArchitecturalHDR();
+    if(architecturalStarter||visualSettings.current.outdoor)ensureArchitecturalHDR();
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType("local-floor");
     parent.append(renderer.domElement);
@@ -1639,10 +1641,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const vertices=roofJoinTrim(join,roofOptions.fasciaM);if(!vertices.length)continue;
           const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
           const kind=join.kind==="valley"||join.kind==="ridge"||join.kind==="step"?"flashing":join.kind==="bargeboard"?"bargeboard":"fascia";
-          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials[kind]?.color??0x666b70,side:THREE.DoubleSide,roughness:.65}));m.userData.surfaceKind="roof";shellGroup.add(m);
+          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials[kind]?.color??0x3e4449,side:THREE.DoubleSide,roughness:.36,metalness:.42,envMapIntensity:1.25}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);
         }
         const junctionGutters=roofGutterMeshes(next?.roofUnion?.joins??[],roofOptions.gutterWidthM,roofOptions.gutterDepthM);
-        if(junctionGutters.length){const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(junctionGutters.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gutter?.color??0x555b60,side:THREE.DoubleSide,roughness:.65}));m.userData.surfaceKind="roof";shellGroup.add(m);}
+        if(junctionGutters.length){const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(junctionGutters.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gutter?.color??0x383e43,side:THREE.DoubleSide,roughness:.35,metalness:.45,envMapIntensity:1.3}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);}
         for(const component of next?.gableDrafts??[]){
           const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
           const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));
@@ -1687,7 +1689,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             const isSkin=part.kind==="skin"||part.kind==="verandah-roof";
             const visual=isSkin?roofSurfaceVisual(part.vertices,details,coveringFinish(part),false,roofRelief.get(part.id)):null;
             const g=visual?.geometry??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));
-            const material=visual?.material??new THREE.MeshStandardMaterial({color:choice?.color??(part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            const isMetalTrim=["fascia","gutter","ridge","downpipe","flashing","bargeboard"].includes(part.kind);
+            const material=visual?.material??new THREE.MeshStandardMaterial({color:choice?.color??(part.kind==="soffit"?0xf4f2ec:isMetalTrim?0x3a4046:0x4c575c),roughness:part.kind==="soffit"?.88:isMetalTrim?.36:.62,metalness:isMetalTrim?.42:.05,envMapIntensity:isMetalTrim?1.3:1.0,side:THREE.DoubleSide});
             if(!visual){g.computeVertexNormals();physicalUV(g,.3,1.4);if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}}
             if(part.kind==="soffit"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.12,.12);}
             const mesh=new THREE.Mesh(g,material);if(relief&&(part.kind==="ridge"||part.kind==="flashing"))mesh.position.y=.018;mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":part.kind==="ridge"?"Ridge capping":part.kind==="bargeboard"?"Bargeboard":part.kind==="flashing"?"Flashing":part.kind==="verandah-post"?"Verandah post":part.kind==="verandah-beam"?"Verandah beam":part.kind==="verandah-roof"?"Verandah roof":part.kind==="verandah-base"?"Post base plate":part.kind==="verandah-cap"?"Post cap plate":"Gutter")+" · "+part.id.split("@")[1]);
@@ -3632,8 +3635,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         ambient.groundColor.setHex(preset.ambientGround);
         ambient.intensity = preset.ambientIntensity;
         architecturalBounce.color.setHex(preset.ambientSky);
-        architecturalBounce.intensity=activeMood==="night"?.025:activeMood==="dusk"?.12:activeMood==="studio"?.28:.22;
-        architecturalBounce.position.set(-7,5,-9).add(lightCenter);
+        architecturalBounce.intensity=activeMood==="night"?.03:activeMood==="dusk"?.18:activeMood==="studio"?.32:.36;
+        architecturalBounce.position.set(-8,6,-10).add(lightCenter);
+        groundBounce.intensity=activeMood==="night"?.02:activeMood==="dusk"?.11:activeMood==="studio"?.14:.20;
+        groundBounce.position.set(5,-4,7).add(lightCenter);
         sunlight.color.setHex(preset.sunColor);
         sunlight.intensity = preset.sunIntensity;
         sunlight.position.set(...preset.sunPosition).add(lightCenter);
@@ -3662,6 +3667,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         lastDetail = activeDetail;
       }
       scene.background=photographicSky?outdoorHdr:fallbackSky;
+      if(outdoor&&activeMood!=="studio"&&activeQuality!=="performance"){
+        const fogHex=activeMood==="night"?0x111a2c:activeMood==="dusk"?0x504958:0xd4e3ee;
+        const fogDensity=activeMood==="night"?0.0068:activeMood==="dusk"?0.0052:0.0036;
+        if(!(scene.fog instanceof THREE.FogExp2)){scene.fog=new THREE.FogExp2(fogHex,fogDensity);}
+        else if(scene.fog.color.getHex()!==fogHex||Math.abs(scene.fog.density-fogDensity)>1e-5){scene.fog.color.setHex(fogHex);scene.fog.density=fogDensity;}
+      }else if(scene.fog!==null){scene.fog=null;}
       const desiredEnvironment=budget.detail&&activeMood==="daylight"&&outdoorHdr?outdoorHdr:environmentMap;
       if(scene.environment!==desiredEnvironment)scene.environment=desiredEnvironment;
       scene.environmentIntensity=indirectEnvironmentIntensity(activeMood,activeQuality,outdoorHdr!==null&&desiredEnvironment===outdoorHdr);

@@ -148,7 +148,7 @@ export function App() {
   const [siteStore,setSiteStore]=useState<{scene:SceneManifest;bounds:SiteBounds|null;fence:FenceSettings;autoFence?:AutoFenceSettings}|null>(null);
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
-  const [renderQuality, setRenderQuality] = useState<RenderQuality>("balanced");
+  const [renderQuality, setRenderQuality] = useState<RenderQuality>("high");
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");

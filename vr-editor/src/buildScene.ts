@@ -124,7 +124,17 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       return point?new THREE.Vector3(point[0],v.y,point[1]):v.clone().addScaledVector(normal,side==="left"?half:-half);
     };
     const a=p.map((v,i)=>facePoint(v,i,"left")),b=p.map((v,i)=>facePoint(v,i,"right"));
-    function face(points:THREE.Vector3[],color:THREE.Color){panel(points,faces);for(let k=0;k<6;k++)colors.push(color.r,color.g,color.b);}
+    function face(points:THREE.Vector3[],color:THREE.Color){
+      panel(points,faces);
+      const maxH=Math.max(wall.heightM,wall.endHeightM??wall.heightM,0.5);
+      for(const idx of [0,1,2,0,2,3]){
+        const y=points[idx].y;
+        const floorAo=Math.min(1,Math.max(0,y/0.24));
+        const ceilAo=Math.min(1,Math.max(0,(maxH-y)/0.18));
+        const ao=0.89+0.11*(0.35+0.65*floorAo)*(0.45+0.55*ceilAo);
+        colors.push(color.r*ao,color.g*ao,color.b*ao);
+      }
+    }
     face([...a].reverse(),left);face(b,rightColor);
     panel([...a].reverse(),leftFinish);panel(b,rightFinish);
     if(texture&&profile.role==="external"){
@@ -296,8 +306,8 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   if(texture&&exteriorFaces.length){
     const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(exteriorFaces,3)).setAttribute("uv",new THREE.Float32BufferAttribute(exteriorUV,2));
     g.computeVertexNormals();
-    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:1,normalMap:texture.normalMap,roughnessMap:texture.roughnessMap,normalScale:new THREE.Vector2(.65,.65),side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
-    mesh.userData.exteriorTexture=true;group.add(mesh);
+    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:1,normalMap:texture.normalMap,roughnessMap:texture.roughnessMap,normalScale:new THREE.Vector2(1.05,1.05),envMapIntensity:1.15,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
+    mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.exteriorTexture=true;group.add(mesh);
   }
   // Centre-plane witness retains the existing catalogue anchor convention.
   if(mountFaces.length&&profile.core!=="masonry"){
