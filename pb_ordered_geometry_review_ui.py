@@ -11,7 +11,7 @@ import json
 import fitz
 
 from pb_geometry_fixed_wall_pipeline import (
-    CONTROLLER_VERSION, REVIEW_STAGES, render_fixed_regions, run_ordered_geometry,
+    CONTROLLER_VERSION, REVIEW_STAGES, render_colour_coded_trace_overlay, render_fixed_regions, run_ordered_geometry,
 )
 from pb_shared_pdf_geometry_cache import GeometryCacheKey, SharedPdfGeometryCache
 
@@ -114,7 +114,7 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     return json.loads(payload)
 
 
-def ordered_review_overlay(session, source, report, page_index):
+def ordered_review_overlay(session, source, report, page_index, *, colour_coded=False):
     """Render only the selected candidate page; never launch another trace."""
     _validated_candidate_report(report, source)
     page = next((row for row in report["pages"]
@@ -125,10 +125,13 @@ def ordered_review_overlay(session, source, report, page_index):
     if sha256(payload).hexdigest() != source.digest:
         raise ValueError("Original PDF changed since review selection.")
     report_digest = sha256(json.dumps(page, sort_keys=True, allow_nan=False).encode()).hexdigest()
-    key = source.cache_key("ordered-review-overlay-" + report_digest, page_index)
+    prefix = "ordered-review-colour-overlay-" if colour_coded else "ordered-review-overlay-"
+    key = source.cache_key(prefix + report_digest, page_index)
     cache = _session_cache(session)
     def render():
         with fitz.open(stream=payload, filetype="pdf") as doc:
+            if colour_coded:
+                return render_colour_coded_trace_overlay(doc[page_index], page)
             return render_fixed_regions(doc[page_index], page)
     return cache.get_or_compute(key, render)
 
@@ -199,6 +202,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                               key=f"ordered_review_sheet_{workspace_id}_{document_id}_{source.digest}")
         row = next(p for p in report["pages"] if p["page_index"] == chosen)
         st.image(ordered_review_overlay(st.session_state, source, report, chosen), use_container_width=True)
+        st.caption("Colour-coded trace overlay: Walls (blue) · Doors (green) · Windows (orange) · Openings (yellow) · Unmatched hashes (red-magenta)")
+        st.image(ordered_review_overlay(st.session_state, source, report, chosen, colour_coded=True), use_container_width=True)
         st.dataframe([{"Region": r["display_name"], "Review role": r["role"]}
                       for r in row["regions"]], use_container_width=True)
     except (ValueError, RuntimeError, OSError) as exc:
