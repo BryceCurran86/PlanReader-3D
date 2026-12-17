@@ -182,6 +182,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                         st.caption(f"Raw candidate area: {quantities['raw_floor_candidate_total_m2']:.2f} m²; {len(quantities.get('unmeasured_regions',[]))} unclassified regions retained. Not a finished floor, ceiling or wall takeoff.")
                     nine_trade = evidence.get("unified_nine_trade_takeoff") or {}
                     if nine_trade.get("trade_ledger"):
+                        from pb_unified_building_takeoff import export_nine_trade_boq_csv
                         st.caption(f"9-Trade Review Ledger ({nine_trade.get('trades_acknowledged_count', 0)}/{nine_trade.get('total_trades', 9)} trades acknowledged — candidate review only):")
                         st.dataframe(
                             [
@@ -196,6 +197,17 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             ],
                             use_container_width=True,
                         )
+                        if hasattr(st, "download_button"):
+                            st.download_button(
+                                "Download 9-Trade Review BOQ (CSV)",
+                                data=export_nine_trade_boq_csv(nine_trade),
+                                file_name=f"planreader_page_{page['page_index']+1}_boq_review.csv",
+                                mime="text/csv",
+                                key=f"ordered_boq_csv_{workspace_id}_{document_id}_{page['page_index']}",
+                            )
+                    checklist = evidence.get("discrepancy_review_checklist") or {}
+                    if checklist.get("total_review_items"):
+                        st.caption(f"Owner review checklist: {checklist['total_review_items']} items requiring verification before sign-off.")
                 elif evidence.get("status")=="ABSTAINED":
                     st.caption("Additional residential evidence requires review.")
 

@@ -70,3 +70,60 @@ def test_unified_nine_trade_takeoff_acknowledges_and_measures_all_9_trades():
     assert res["framing"]["source_stud_spacing_mm"] == 450
     assert res["framing"]["lintel_count"] == 3
     assert len(res["framing"]["carpentry_authority_items"]) > 0
+
+
+def test_batch_cd_internal_elev_cabinetry_framing_specs_21field_rows_boq_csv_and_checklist(tmp_path):
+    import fitz
+    from pb_unified_building_takeoff import (
+        build_discrepancy_review_checklist,
+        emit_canonical_takeoff_rows,
+        export_nine_trade_boq_csv,
+        extract_cabinetry_from_internal_elevations,
+        extract_framing_specs_from_sheets,
+    )
+
+    pdf = tmp_path / "companion_sheets.pdf"
+    with fitz.open() as doc:
+        p0 = doc.new_page()
+        p0.insert_text((40, 60), "VANITY 1200mm WITH OVERHEAD SHAVING CABINET")
+        p0.insert_text((40, 80), "KITCHEN ISLAND BENCHTOP")
+        p1 = doc.new_page()
+        p1.insert_text((40, 60), "90x45 MGP10 STUDS @ 450MM CRS")
+        p1.insert_text((40, 80), "TRUSSES @ 600MM CRS")
+        p1.insert_text((40, 100), "WIND CLASS: N2")
+        doc.save(pdf)
+
+    cab = extract_cabinetry_from_internal_elevations(pdf, page_indices=[0])
+    assert cab["counts_by_type"]["bathroom_vanity"] == 1
+    assert cab["counts_by_type"]["kitchen_joinery"] == 1
+
+    frm = extract_framing_specs_from_sheets(pdf, page_indices=[1])
+    assert frm["stud_spacing_mm"] == 450
+    assert frm["truss_spacing_mm"] == 600
+    assert "90x45" in frm["timber_frame_sizes_mm"]
+    assert "MGP10" in frm["timber_grades"]
+    assert frm["wind_class"] == "N2"
+
+    sample_takeoff = {
+        "trade_ledger": [
+            {"trade": "1_walls", "acknowledged": True, "status": "MEASURED", "primary_quantity": 420.5, "unit": "m²", "notes": "net"},
+            {"trade": "6_skirting", "acknowledged": True, "status": "MEASURED", "primary_quantity": 106.6, "unit": "lm", "notes": "net"},
+            {"trade": "9_framing", "acknowledged": True, "status": "ACKNOWLEDGED_PARTIAL", "primary_quantity": 41.4, "unit": "lm", "notes": "lintels"},
+        ]
+    }
+    rows = emit_canonical_takeoff_rows(sample_takeoff, workspace_id=7)
+    assert len(rows) == 3
+    assert all(len(r) == 21 for r in rows)
+    assert all(r["inclusion_status"] == "PROVISIONAL" for r in rows)
+
+    csv_text = export_nine_trade_boq_csv(sample_takeoff)
+    assert "1_walls" in csv_text and "420.5" in csv_text and "NO (Review Only)" in csv_text
+
+    checklist = build_discrepancy_review_checklist({
+        "opening_completeness_audit": {"rejected_candidates": [{"label": "1110", "reason": "no_gap"}], "openings": []},
+        "space_accounting": {"unresolved_region_count": 4},
+        "dimension_authority": {"unmatched_dimension_hash_count": 2},
+        "unified_nine_trade_takeoff": sample_takeoff,
+    })
+    assert checklist["signoff_ready"] is False
+    assert checklist["total_review_items"] == 4

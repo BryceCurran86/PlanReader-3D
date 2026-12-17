@@ -611,3 +611,172 @@ def build_unified_nine_trade_takeoff(
         "quantity_authorized": False,
         "commercial_publishable": False,
     }
+
+
+import csv
+import io
+from pathlib import Path
+import fitz
+import pb_takeoff_row_contract as takeoff_contract
+
+_TIMBER_SIZE_RE = re.compile(r"\b(70|90|140|190|240)\s*[xX×]\s*(35|45)\b")
+_TIMBER_GRADE_RE = re.compile(r"\b(MGP\s*10|MGP\s*12|F7|F17|LVL)\b", re.IGNORECASE)
+_WIND_CLASS_RE = re.compile(r"\bWIND\s+(?:CLASS(?:IFICATION)?|RATING)\s*[:=-]?\s*([NC][1-4])\b", re.IGNORECASE)
+
+
+def extract_cabinetry_from_internal_elevations(
+    pdf_path: str | Path,
+    *,
+    page_indices: Optional[Sequence[int]] = None,
+) -> dict[str, Any]:
+    """T24: extract genuine cabinetry & joinery notes from internal elevation/detail sheets."""
+    observations: list[dict[str, Any]] = []
+    counts: Counter[str] = Counter()
+    with fitz.open(pdf_path) as doc:
+        indices = list(page_indices) if page_indices is not None else []
+        for idx in indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            for raw in (doc[idx].get_text("text") or "").splitlines():
+                line = " ".join(raw.strip().split())
+                if not line:
+                    continue
+                for cab_type, pat in _CABINETRY_PATTERNS:
+                    if pat.search(line):
+                        counts[cab_type] += 1
+                        observations.append({
+                            "page_index": idx,
+                            "cabinetry_type": cab_type,
+                            "source_text": line,
+                        })
+                        break
+    return {
+        "counts_by_type": dict(sorted(counts.items())),
+        "observation_count": len(observations),
+        "observations": observations[:60],
+    }
+
+
+def extract_framing_specs_from_sheets(
+    pdf_path: str | Path,
+    *,
+    page_indices: Optional[Sequence[int]] = None,
+) -> dict[str, Any]:
+    """T25: extract genuine stud/truss spacing, timber frame sizes, grades & wind class."""
+    studs: Counter[int] = Counter()
+    trusses: Counter[int] = Counter()
+    sizes: Counter[str] = Counter()
+    grades: Counter[str] = Counter()
+    winds: Counter[str] = Counter()
+
+    with fitz.open(pdf_path) as doc:
+        indices = list(page_indices) if page_indices is not None else []
+        for idx in indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            txt = doc[idx].get_text("text") or ""
+            for m in _STUD_SPACING_RE.finditer(txt):
+                studs[int(m.group(1))] += 1
+            for m in _TRUSS_SPACING_RE.finditer(txt):
+                trusses[int(m.group(1))] += 1
+            for m in _TIMBER_SIZE_RE.finditer(txt):
+                sizes[f"{m.group(1)}x{m.group(2)}"] += 1
+            for m in _TIMBER_GRADE_RE.finditer(txt):
+                grades[re.sub(r"\s+", "", m.group(1).upper())] += 1
+            for m in _WIND_CLASS_RE.finditer(txt):
+                winds[m.group(1).upper()] += 1
+
+    return {
+        "stud_spacing_mm": studs.most_common(1)[0][0] if studs else None,
+        "truss_spacing_mm": trusses.most_common(1)[0][0] if trusses else None,
+        "timber_frame_sizes_mm": [k for k, _ in sizes.most_common(5)],
+        "timber_grades": [k for k, _ in grades.most_common(5)],
+        "wind_class": winds.most_common(1)[0][0] if winds else None,
+    }
+
+
+def emit_canonical_takeoff_rows(
+    nine_trade_takeoff: Mapping[str, Any],
+    *,
+    workspace_id: int = 0,
+    now_stamp: str = "2026-12-17T00:00:00Z",
+    source_page: str = "Floor Plan",
+) -> list[dict[str, Any]]:
+    """T27: emit canonical 21-field pb_takeoff_row_contract provisional rows for all 9 trades."""
+    rows: list[dict[str, Any]] = []
+    for entry in nine_trade_takeoff.get("trade_ledger") or ():
+        qty = entry.get("primary_quantity")
+        if not isinstance(qty, (int, float)) or qty <= 0:
+            continue
+        unit = str(entry.get("unit") or "item")
+        if unit not in takeoff_contract.TAKEOFF_UNITS:
+            unit = "item"
+        trade_name = str(entry.get("trade") or "trade")
+        rows.append({
+            "workspace_id": int(workspace_id),
+            "section": "Unified 9-Trade Takeoff",
+            "element": trade_name,
+            "location": "Whole Building (Ordered Geometry Review)",
+            "substrate": "Source Documented",
+            "finish_system": str(entry.get("status") or "PROVISIONAL"),
+            "quantity": round(float(qty), 2),
+            "unit": unit,
+            "quantity_status": "Estimated",
+            "source_page": str(source_page),
+            "source_reference": "pb_unified_building_takeoff (CANDIDATE_ONLY)",
+            "inclusion_status": "PROVISIONAL",
+            "coats": 1,
+            "coverage_m2_per_litre": 0.0,
+            "productivity_m2_per_hour": 0.0,
+            "rate_per_unit": 0.0,
+            "confidence": "Provisional",
+            "notes": str(entry.get("notes") or ""),
+            "row_role": "candidate_review",
+            "created_at": str(now_stamp),
+            "updated_at": str(now_stamp),
+        })
+    return rows
+
+
+def export_nine_trade_boq_csv(nine_trade_takeoff: Mapping[str, Any]) -> str:
+    """T30: export the 9-trade Bill of Quantities ledger to clean CSV."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Trade", "Acknowledged", "Status", "Primary Quantity", "Unit", "Notes", "Authorised"])
+    for row in nine_trade_takeoff.get("trade_ledger") or ():
+        writer.writerow([
+            row.get("trade", ""),
+            "YES" if row.get("acknowledged") else "NO",
+            row.get("status", ""),
+            "" if row.get("primary_quantity") is None else row.get("primary_quantity"),
+            row.get("unit", ""),
+            row.get("notes", ""),
+            "NO (Review Only)",
+        ])
+    return buf.getvalue()
+
+
+def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """T31: consolidate every unresolved opening, space, hash and missing spec into one checklist."""
+    items: list[dict[str, Any]] = []
+    oa = evidence.get("opening_completeness_audit") or {}
+    for rej in oa.get("rejected_candidates") or ():
+        items.append({"category": "rejected_opening_candidate", "detail": f"{rej.get('label')} ({rej.get('reason')})"})
+    for op in oa.get("openings") or ():
+        if op.get("width_reconciliation_status") == "DISCREPANCY_REVIEW":
+            items.append({"category": "opening_width_discrepancy", "detail": f"{op.get('opening_id')} {op.get('label')} delta={op.get('printed_vs_geometric_delta_mm')}mm"})
+    sp = evidence.get("space_accounting") or {}
+    if sp.get("unresolved_region_count", 0) > 0:
+        items.append({"category": "unresolved_enclosed_spaces", "detail": f"{sp['unresolved_region_count']} unlabelled/narrow regions retained for review"})
+    da = evidence.get("dimension_authority") or {}
+    if da.get("unmatched_dimension_hash_count", 0) > 0:
+        items.append({"category": "unmatched_dimension_hashes", "detail": f"{da['unmatched_dimension_hash_count']} dimension reference lines without a bound wall owner"})
+    nt = evidence.get("unified_nine_trade_takeoff") or {}
+    for row in nt.get("trade_ledger") or ():
+        if row.get("status") != "MEASURED":
+            items.append({"category": "partial_or_abstained_trade", "detail": f"{row.get('trade')}: {row.get('status')} ({row.get('notes')})"})
+    return {
+        "total_review_items": len(items),
+        "signoff_ready": len(items) == 0,
+        "items": items,
+    }

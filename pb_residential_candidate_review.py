@@ -30,7 +30,13 @@ from pb_residential_room_geometry import (
     reconcile_wall_faces,
 )
 from pb_residential_structural_authentication import authenticate_residential_structure
-from pb_unified_building_takeoff import build_unified_nine_trade_takeoff
+from pb_unified_building_takeoff import (
+    build_discrepancy_review_checklist,
+    build_unified_nine_trade_takeoff,
+    emit_canonical_takeoff_rows,
+    extract_cabinetry_from_internal_elevations,
+    extract_framing_specs_from_sheets,
+)
 
 _REVIEW_ROLES = frozenset(("named_region", "circulation_candidate", "fixture_supported_wc_candidate"))
 REVIEW_EVIDENCE_STAGES = (
@@ -172,6 +178,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     measured["raw_floor_candidate_totals_by_finish_m2"]=measured.pop("floor_totals_by_finish_m2",{})
     measured["floor_totals_by_finish_m2"]=None
     measured["raw_floor_candidate_total_m2"]=round(sum(r["raw_polygon_area_m2"] for r in measured.get("floor_measurements",())),4) if scale else None
+    internal_elev_pages=sorted({l["target_page_index"] for l in links
+                                if l.get("target_role") in ("internal_elevation", "detail")})
+    structural_pages=sorted({page_index}|{l["target_page_index"] for l in links
+                             if l.get("target_role") in ("section", "structural_plan", "elevation", "roof_plan")})
+    internal_elev_cabinetry=extract_cabinetry_from_internal_elevations(source, page_indices=internal_elev_pages)
+    framing_sheet_specs=extract_framing_specs_from_sheets(source, page_indices=structural_pages)
     nine_trade_takeoff=build_unified_nine_trade_takeoff(
         regions=included,
         openings=openings["openings"],
@@ -186,10 +198,15 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         wall_finishes=finishes,
         source_sha256=digest,
     )
+    nine_trade_takeoff["internal_elevation_cabinetry"]=internal_elev_cabinetry
+    nine_trade_takeoff["companion_framing_specs"]=framing_sheet_specs
+    nine_trade_takeoff["canonical_provisional_rows"]=emit_canonical_takeoff_rows(
+        nine_trade_takeoff, source_page=f"PDF page {page_index+1}",
+    )
     done("raw_region_area_candidates_calculated")
     if sha256(source.read_bytes()).hexdigest()!=digest:
         raise ValueError("residential_source_changed_during_candidate_review")
-    return dict(
+    payload=dict(
         status="CANDIDATE_ONLY",source_sha256=digest,page_index=page_index,
         source_format=sheet,dimension_authority=dimension,
         structural_authentication=structural_auth,
@@ -203,3 +220,5 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         next_stage="independent_physical_geometry_and_quantity_authentication",
         quantity_authorized=False,commercial_publishable=False,
     )
+    payload["discrepancy_review_checklist"]=build_discrepancy_review_checklist(payload)
+    return payload
