@@ -6099,14 +6099,14 @@ def load_ordered_takeoff_into_workspace(workspace_id: int, live_costing: dict[st
                 workspace_id,section,element,location,substrate,finish_system,quantity,unit,
                 quantity_status,source_page,source_reference,inclusion_status,coats,
                 coverage_m2_per_litre,productivity_m2_per_hour,rate_per_unit,confidence,
-                notes,row_role,commercial_authority_status,created_at,updated_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                notes,row_role,created_at,updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 wid, section, item, "Ground", substrate, "Provisional Review",
                 round(qty, 3), unit, "Estimated", f"PDF page {int(page_no)}", src_ref,
                 "PROVISIONAL", 2, 12.0, 8.0, round(rate, 2), "Provisional",
-                f"rate_key={ln.get('rate_key')} | rate_source={rate_src}",
-                "candidate_review", "review_only", ts, ts,
+                f"rate_key={ln.get('rate_key')} | rate_source={rate_src} | review_only",
+                "candidate_review", ts, ts,
             ),
         )
         inserted += 1
