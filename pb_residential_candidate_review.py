@@ -30,6 +30,7 @@ from pb_residential_room_geometry import (
     reconcile_wall_faces,
 )
 from pb_residential_structural_authentication import authenticate_residential_structure
+from pb_unified_building_takeoff import build_unified_nine_trade_takeoff
 
 _REVIEW_ROLES = frozenset(("named_region", "circulation_candidate", "fixture_supported_wc_candidate"))
 REVIEW_EVIDENCE_STAGES = (
@@ -170,6 +171,20 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     measured["raw_floor_candidate_totals_by_finish_m2"]=measured.pop("floor_totals_by_finish_m2",{})
     measured["floor_totals_by_finish_m2"]=None
     measured["raw_floor_candidate_total_m2"]=round(sum(r["raw_polygon_area_m2"] for r in measured.get("floor_measurements",())),4) if scale else None
+    nine_trade_takeoff=build_unified_nine_trade_takeoff(
+        regions=included,
+        openings=openings["openings"],
+        rejected_openings=result.get("rejected_openings", ()),
+        mm_per_pt=scale,
+        wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
+        joinery_head_height_mm=heights.get("joinery_head_height_mm"),
+        dominant_pitch_degrees=features.get("dominant_pitch_degrees"),
+        page_words=words,
+        space_accounting=space_accounting,
+        ceiling_features=features,
+        wall_finishes=finishes,
+        source_sha256=digest,
+    )
     done("raw_region_area_candidates_calculated")
     if sha256(source.read_bytes()).hexdigest()!=digest:
         raise ValueError("residential_source_changed_during_candidate_review")
@@ -182,6 +197,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         multi_sheet_alignment=multi_sheet_alignment,
         heights_evidence=heights,ceiling_features=features,wall_finishes=finishes,
         opening_completeness_audit=openings,measurements=measured,
+        unified_nine_trade_takeoff=nine_trade_takeoff,
         completed_review_evidence_stages=stages,
         next_stage="independent_physical_geometry_and_quantity_authentication",
         quantity_authorized=False,commercial_publishable=False,

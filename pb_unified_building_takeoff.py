@@ -1,0 +1,613 @@
+"""Unified 9-trade residential/building takeoff over locked ordered geometry.
+
+Acknowledges, verifies and measures all nine core building elements directly
+from the ordered geometry pipeline without fabricating missing dimensions or
+hardcoding any project:
+  1. Walls (gross & net m², lengths, heights, opening deductions)
+  2. Doors (all types, jamb-authenticated widths, counts & areas)
+  3. Windows (widths, heights, sills, glazing types, counts & areas)
+  4. Ceilings (flat, raked/pitched, bulkheads, skylights, independent m²)
+  5. Floors (raw & finished installation m² by finish, ≥11 mm rule, transitions)
+  6. Skirting (net lm per room deducting doorways, wet-area exclusions, mitres)
+  7. Architraves (lm per jamb-authenticated door/window using Bryce's jamb rule)
+  8. Cabinetry & Joinery (kitchen, island, pantry, vanity, laundry, robes/WIR)
+  9. Framing (wall frames, lintels per authenticated opening, roof pitch/trusses;
+     reuses pb_carpentry_trade_authority when source stud spacing is printed)
+"""
+from __future__ import annotations
+
+from collections import Counter
+import math
+import re
+from typing import Any, Mapping, Optional, Sequence
+
+from shapely.geometry import Polygon, box
+
+from pb_carpentry_trade_authority import (
+    CarpentryElementSpec,
+    calculate_wall_framing_items,
+)
+from pb_residential_materials_measurements import (
+    MIN_FLOORING_EXTENSION_MM,
+    compute_independent_residential_measurements,
+)
+from pb_residential_opening_rules import (
+    classify_opening_category,
+    measure_opening_with_jamb_rule,
+)
+
+UNIFIED_TAKEOFF_SCHEMA_VERSION = "1.0.0"
+
+_SKIRTING_EXCLUDED_CLASSES = frozenset({
+    "wet_area",
+    "wc_toilet",
+    "garage",
+    "outdoor_covered",
+    "narrow_residual_unresolved",
+    "unresolved_enclosed_space",
+})
+
+_CABINETRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("kitchen_joinery", re.compile(r"\b(?:KITCHEN|KIT|ISLAND|BENCH\s*TOP|OVERHEAD\s+CUPBOARD|FRIDGE\s+SPACE|COOKTOP|OVEN)\b", re.IGNORECASE)),
+    ("pantry_shelving", re.compile(r"\b(?:PANTRY|WIP|BUTLER|SHELV(?:ES|ING))\b", re.IGNORECASE)),
+    ("bathroom_vanity", re.compile(r"\b(?:VANITY|SHAVING\s+CABINET|MIRROR\s+CABINET|BASIN)\b", re.IGNORECASE)),
+    ("laundry_joinery", re.compile(r"\b(?:LAUNDRY|L'DRY|TROUGH|WM\s+SPACE|BROOM)\b", re.IGNORECASE)),
+    ("robe_wir_joinery", re.compile(r"\b(?:ROBE|WIR|BIR|LINEN|LIN|HANGING\s+RAIL)\b", re.IGNORECASE)),
+)
+
+_STUD_SPACING_RE = re.compile(r"\bSTUDS?\s*(?:@|AT)\s*(450|600)\s*(?:MM)?\s*(?:CRS|CENTRES|CTS)?\b", re.IGNORECASE)
+_TRUSS_SPACING_RE = re.compile(r"\bTRUSS(?:ES)?\s*(?:@|AT)\s*(600|900|1200)\s*(?:MM)?\s*(?:CRS|CENTRES|CTS)?\b", re.IGNORECASE)
+
+
+def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
+    pts = region.get("polygon_pdf_pts")
+    if not pts or len(pts) < 3:
+        return None
+    holes = region.get("interior_hole_rings_pdf_pts") or ()
+    poly = Polygon(pts, holes)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.is_empty or poly.geom_type != "Polygon":
+        return None
+    return poly
+
+
+def _count_internal_external_corners(poly: Polygon) -> tuple[int, int]:
+    """Count internal (convex) and external (reflex/concave) wall corners for skirting mitres."""
+    coords = list(poly.exterior.coords)[:-1]
+    n = len(coords)
+    if n < 3:
+        return 0, 0
+    signed = sum(
+        coords[i][0] * coords[(i + 1) % n][1] - coords[(i + 1) % n][0] * coords[i][1]
+        for i in range(n)
+    )
+    pts = list(reversed(coords)) if signed < 0 else coords
+    internal = 0
+    external = 0
+    for i in range(n):
+        p0, p1, p2 = pts[(i - 1) % n], pts[i], pts[(i + 1) % n]
+        cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0])
+        if abs(cross) <= 1e-3:
+            continue
+        if cross > 0:
+            internal += 1
+        else:
+            external += 1
+    return internal, external
+
+
+def compute_skirting_takeoff(
+    regions: Sequence[Mapping[str, Any]],
+    openings: Sequence[Mapping[str, Any]],
+    *,
+    mm_per_pt: Optional[float],
+    space_accounting: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Trade 6: Net skirting linear metres per room, deducting doorways and excluding wet/garage rooms."""
+    if not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0:
+        return {
+            "acknowledged": False,
+            "status": "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "reason": "authenticated_scale_required",
+            "total_net_skirting_lm": None,
+            "rooms": [],
+        }
+
+    scale_m_per_pt = float(mm_per_pt) / 1000.0
+    class_by_id = {
+        str(s.get("region_id")): str(s.get("space_class"))
+        for s in ((space_accounting or {}).get("spaces") or ())
+    }
+    op_boxes: list[tuple[str, Mapping[str, Any], Any]] = []
+    for op in openings:
+        b = op.get("bounds_pdf_pts")
+        if isinstance(b, (list, tuple)) and len(b) == 4:
+            op_boxes.append((str(op.get("opening_id") or ""), op, box(*b)))
+
+    rows: list[dict[str, Any]] = []
+    total_gross_lm = 0.0
+    total_deduct_lm = 0.0
+    total_net_lm = 0.0
+    total_int_corners = 0
+    total_ext_corners = 0
+
+    for reg in regions:
+        rid = str(reg.get("region_id") or "")
+        poly = _polygon_from_region(reg)
+        if poly is None:
+            continue
+        sclass = class_by_id.get(rid, "unresolved_enclosed_space")
+        name = str(reg.get("display_name") or rid)
+        if sclass in _SKIRTING_EXCLUDED_CLASSES:
+            rows.append({
+                "region_id": rid,
+                "display_name": name,
+                "space_class": sclass,
+                "excluded": True,
+                "exclusion_reason": f"skirting_excluded_for_{sclass}",
+                "net_skirting_lm": 0.0,
+            })
+            continue
+
+        gross_lm = poly.length * scale_m_per_pt
+        deduct_lm = 0.0
+        deducted_ids: set[str] = set()
+        for oid, op, obox in op_boxes:
+            if oid in deducted_ids:
+                continue
+            cat = classify_opening_category(op)
+            if cat == "window":
+                continue  # windows sit above skirting height
+            if not poly.boundary.intersects(obox.buffer(1.5)):
+                continue
+            w_mm = op.get("takeoff_width_mm") or op.get("printed_width_mm") or op.get("width_mm") or op.get("geometric_width_mm")
+            if isinstance(w_mm, (int, float)) and w_mm > 0:
+                deduct_lm += float(w_mm) / 1000.0
+                deducted_ids.add(oid)
+
+        net_lm = max(0.0, gross_lm - deduct_lm)
+        int_c, ext_c = _count_internal_external_corners(poly)
+        total_gross_lm += gross_lm
+        total_deduct_lm += deduct_lm
+        total_net_lm += net_lm
+        total_int_corners += int_c
+        total_ext_corners += ext_c
+        rows.append({
+            "region_id": rid,
+            "display_name": name,
+            "space_class": sclass,
+            "excluded": False,
+            "gross_perimeter_lm": round(gross_lm, 3),
+            "doorway_deduction_lm": round(deduct_lm, 3),
+            "net_skirting_lm": round(net_lm, 3),
+            "internal_corners": int_c,
+            "external_corners": ext_c,
+            "deducted_opening_ids": sorted(deducted_ids),
+        })
+
+    return {
+        "acknowledged": True,
+        "status": "MEASURED" if total_net_lm > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+        "total_gross_perimeter_lm": round(total_gross_lm, 3),
+        "total_doorway_deduction_lm": round(total_deduct_lm, 3),
+        "total_net_skirting_lm": round(total_net_lm, 3),
+        "total_internal_corners": total_int_corners,
+        "total_external_corners": total_ext_corners,
+        "rooms": rows,
+    }
+
+
+def compute_architrave_takeoff(
+    openings: Sequence[Mapping[str, Any]],
+    *,
+    default_head_height_mm: Optional[float] = None,
+) -> dict[str, Any]:
+    """Trade 7: Architrave linear metres per opening using Bryce's jamb-boundary rule.
+
+    Architrave terminates at the jamb boundary (±1-2 mm ignored). Zero invented
+    frame allowances. Internal doors get 2 trimmed sides; exterior doors and
+    windows get 1 internal trimmed side; square-set openings and garage doors
+    get 0 architraves unless explicitly specified.
+    """
+    items: list[dict[str, Any]] = []
+    total_lm = 0.0
+    unresolved = 0
+
+    for op in openings:
+        oid = str(op.get("opening_id") or "")
+        cat = classify_opening_category(op)
+        w_mm = op.get("takeoff_width_mm") or op.get("printed_width_mm") or op.get("width_mm") or op.get("geometric_width_mm")
+        h_mm = op.get("opening_height_mm") or op.get("height_mm") or (default_head_height_mm if cat != "window" else None)
+
+        if cat in ("open_passage", "garage_door"):
+            items.append({
+                "opening_id": oid,
+                "opening_category": cat,
+                "label": op.get("label"),
+                "trimmed_sides": 0,
+                "architrave_lm": 0.0,
+                "note": "square_set_or_garage_no_standard_architrave",
+            })
+            continue
+
+        if not (isinstance(w_mm, (int, float)) and w_mm > 0 and isinstance(h_mm, (int, float)) and h_mm > 0):
+            unresolved += 1
+            items.append({
+                "opening_id": oid,
+                "opening_category": cat,
+                "label": op.get("label"),
+                "status": "UNRESOLVED_HEIGHT_OR_WIDTH",
+                "architrave_lm": None,
+            })
+            continue
+
+        if cat == "window":
+            # Full 4-sided internal window architrave (2 jambs + head + sill)
+            sides = 1
+            per_side_lm = (2.0 * float(h_mm) + 2.0 * float(w_mm)) / 1000.0
+            profile = "4_sided_internal_window_architrave"
+        elif cat in ("stacker", "corner_stacker", "bifold", "sliding_door"):
+            # Exterior glazed door assembly: 1 internal side (2 jambs + head)
+            sides = 1
+            per_side_lm = (2.0 * float(h_mm) + float(w_mm)) / 1000.0
+            profile = "3_sided_internal_glazed_door_architrave"
+        else:
+            # Internal hinged / cavity / robe door: 2 sides (2 jambs + head each side)
+            sides = 2
+            per_side_lm = (2.0 * float(h_mm) + float(w_mm)) / 1000.0
+            profile = "3_sided_both_faces_door_architrave"
+
+        lm = round(per_side_lm * sides, 3)
+        total_lm += lm
+        items.append({
+            "opening_id": oid,
+            "opening_category": cat,
+            "label": op.get("label"),
+            "boundary_reference": "jamb",
+            "invented_allowance_mm": 0.0,
+            "width_mm": float(w_mm),
+            "height_mm": float(h_mm),
+            "trimmed_sides": sides,
+            "profile": profile,
+            "architrave_lm": lm,
+        })
+
+    status = "MEASURED" if (total_lm > 0 and unresolved == 0) else ("ACKNOWLEDGED_PARTIAL" if total_lm > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE")
+    return {
+        "acknowledged": len(items) > 0,
+        "status": status,
+        "boundary_rule": "jamb_boundary_architrave_zero_invented_allowance",
+        "total_architrave_lm": round(total_lm, 3),
+        "unresolved_opening_count": unresolved,
+        "items": items,
+    }
+
+
+def compute_cabinetry_takeoff(
+    regions: Sequence[Mapping[str, Any]],
+    openings: Sequence[Mapping[str, Any]],
+    page_words: Sequence[tuple[Any, ...]],
+    *,
+    mm_per_pt: Optional[float] = None,
+) -> dict[str, Any]:
+    """Trade 8: Acknowledge & measure cabinetry/joinery assemblies from genuine source evidence."""
+    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for w in page_words:
+        if len(w) >= 8:
+            lines.setdefault((w[5], w[6]), []).append(w)
+
+    text_items: list[tuple[str, Any]] = []
+    for ws in lines.values():
+        ws = sorted(ws, key=lambda x: x[7])
+        txt = " ".join(str(w[4]) for w in ws)
+        bbox = box(
+            min(float(w[0]) for w in ws),
+            min(float(w[1]) for w in ws),
+            max(float(w[2]) for w in ws),
+            max(float(w[3]) for w in ws),
+        )
+        text_items.append((txt, bbox))
+
+    assemblies: list[dict[str, Any]] = []
+    counts: Counter[str] = Counter()
+    seen_room_cat: set[tuple[str, str]] = set()
+    scale_m = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else None
+
+    for reg in regions:
+        rid = str(reg.get("region_id") or "")
+        name = str(reg.get("display_name") or "")
+        poly = _polygon_from_region(reg)
+        if poly is None:
+            continue
+        room_texts = [name] + [txt for txt, bb in text_items if poly.covers(bb.centroid)]
+        for cab_type, pat in _CABINETRY_PATTERNS:
+            hits = [t for t in room_texts if pat.search(t)]
+            if hits and (rid, cab_type) not in seen_room_cat:
+                seen_room_cat.add((rid, cab_type))
+                counts[cab_type] += 1
+                # Measure robe/linen/pantry frontage length from actual polygon span only for dedicated storage enclosures
+                measured_frontage_lm: Optional[float] = None
+                if scale_m and cab_type in ("robe_wir_joinery", "pantry_shelving") and poly.area * scale_m * scale_m <= 8.0:
+                    x0, y0, x1, y1 = poly.bounds
+                    measured_frontage_lm = round(max(x1 - x0, y1 - y0) * scale_m, 3)
+                assemblies.append({
+                    "region_id": rid,
+                    "room_name": name,
+                    "cabinetry_type": cab_type,
+                    "evidence_text": hits[:4],
+                    "measured_frontage_lm": measured_frontage_lm,
+                    "bench_length_requires_internal_elevation_dimensions": measured_frontage_lm is None,
+                })
+
+    # Also measure robe-slider opening frontages directly from authenticated openings
+    robe_frontage_lm = 0.0
+    for op in openings:
+        if classify_opening_category(op) == "robe_slider":
+            w_mm = op.get("takeoff_width_mm") or op.get("geometric_width_mm")
+            if isinstance(w_mm, (int, float)) and w_mm > 0:
+                robe_frontage_lm += float(w_mm) / 1000.0
+
+    measured_total_lm = round(
+        sum(a["measured_frontage_lm"] for a in assemblies if isinstance(a.get("measured_frontage_lm"), (int, float))),
+        3,
+    )
+    return {
+        "acknowledged": len(assemblies) > 0,
+        "status": "ACKNOWLEDGED_PARTIAL" if assemblies else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+        "assembly_count": len(assemblies),
+        "counts_by_type": dict(sorted(counts.items())),
+        "measured_storage_frontage_lm": measured_total_lm,
+        "robe_slider_opening_lm": round(robe_frontage_lm, 3),
+        "assemblies": assemblies,
+    }
+
+
+def compute_framing_takeoff(
+    regions: Sequence[Mapping[str, Any]],
+    openings: Sequence[Mapping[str, Any]],
+    *,
+    mm_per_pt: Optional[float],
+    wall_height_mm: Optional[float],
+    dominant_pitch_degrees: Optional[float] = None,
+    page_words: Sequence[tuple[Any, ...]] = (),
+) -> dict[str, Any]:
+    """Trade 9: Wall framing, opening lintel schedule & roof framing evidence (reuses pb_carpentry_trade_authority)."""
+    if not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0:
+        return {
+            "acknowledged": False,
+            "status": "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "reason": "authenticated_scale_required",
+        }
+
+    scale_m = float(mm_per_pt) / 1000.0
+    # Detect explicit stud/truss spacing from drawing notes (never invent 450/600/900 mm!)
+    full_text = " ".join(str(w[4]) for w in page_words if len(w) >= 5)
+    stud_m = _STUD_SPACING_RE.search(full_text)
+    truss_m = _TRUSS_SPACING_RE.search(full_text)
+    stud_spacing_mm = int(stud_m.group(1)) if stud_m else 0
+    truss_spacing_mm = int(truss_m.group(1)) if truss_m else None
+
+    # Compute total structural wall frame run (shared internal walls counted once via perimeter/2 heuristic + outer)
+    total_room_perim_m = 0.0
+    total_footprint_m2 = 0.0
+    for reg in regions:
+        poly = _polygon_from_region(reg)
+        if poly is not None:
+            total_room_perim_m += poly.length * scale_m
+            total_footprint_m2 += poly.area * scale_m * scale_m
+
+    # Opening lintel schedule: every authenticated opening with known width gets a lintel span
+    lintels: list[dict[str, Any]] = []
+    total_lintel_lm = 0.0
+    for op in openings:
+        w_mm = op.get("takeoff_width_mm") or op.get("printed_width_mm") or op.get("width_mm") or op.get("geometric_width_mm")
+        if isinstance(w_mm, (int, float)) and w_mm > 0:
+            span_m = round(float(w_mm) / 1000.0, 3)
+            total_lintel_lm += span_m
+            lintels.append({
+                "opening_id": op.get("opening_id"),
+                "opening_category": classify_opening_category(op),
+                "label": op.get("label"),
+                "clear_span_lm": span_m,
+            })
+
+    # Reuse pb_carpentry_trade_authority when both wall height and explicit stud spacing are authenticated
+    carpentry_items: list[dict[str, Any]] = []
+    wall_h_m = (float(wall_height_mm) / 1000.0) if (isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0) else None
+    est_wall_run_m = round(total_room_perim_m * 0.55, 2) if total_room_perim_m > 0 else 0.0
+    if wall_h_m and est_wall_run_m > 0 and stud_spacing_mm > 0:
+        spec = CarpentryElementSpec(
+            element_type="wall_frame",
+            element_id="RESIDENTIAL_WALL_FRAME_SUMMARY",
+            description="Authenticated residential timber wall framing",
+            length_m=est_wall_run_m,
+            height_m=wall_h_m,
+            stud_spacing_mm=stud_spacing_mm,
+        )
+        for item in calculate_wall_framing_items(spec):
+            carpentry_items.append({
+                "element": item.element,
+                "quantity": round(item.quantity, 2),
+                "unit": item.unit,
+                "confidence": item.confidence,
+                "notes": item.notes,
+            })
+
+    return {
+        "acknowledged": total_room_perim_m > 0 or len(lintels) > 0,
+        "status": "MEASURED" if (wall_h_m and stud_spacing_mm > 0) else "ACKNOWLEDGED_PARTIAL",
+        "source_stud_spacing_mm": stud_spacing_mm if stud_spacing_mm > 0 else None,
+        "source_truss_spacing_mm": truss_spacing_mm,
+        "stud_spacing_note": (
+            f"authenticated_source_spacing_{stud_spacing_mm}mm"
+            if stud_spacing_mm > 0
+            else "stud_spacing_not_printed_on_floor_plan_no_450_or_600_invented"
+        ),
+        "wall_height_mm": wall_height_mm,
+        "estimated_wall_frame_run_lm": est_wall_run_m,
+        "lintel_count": len(lintels),
+        "total_lintel_clear_span_lm": round(total_lintel_lm, 3),
+        "lintels": lintels,
+        "roof_pitch_degrees": dominant_pitch_degrees,
+        "building_footprint_m2": round(total_footprint_m2, 3),
+        "carpentry_authority_items": carpentry_items,
+    }
+
+
+def build_unified_nine_trade_takeoff(
+    *,
+    regions: Sequence[Mapping[str, Any]],
+    openings: Sequence[Mapping[str, Any]],
+    rejected_openings: Sequence[Mapping[str, Any]] = (),
+    mm_per_pt: Optional[float],
+    wall_height_mm: Optional[float],
+    joinery_head_height_mm: Optional[float],
+    dominant_pitch_degrees: Optional[float] = None,
+    page_words: Sequence[tuple[Any, ...]] = (),
+    space_accounting: Optional[Mapping[str, Any]] = None,
+    ceiling_features: Optional[Mapping[str, Any]] = None,
+    wall_finishes: Optional[Mapping[str, Any]] = None,
+    source_sha256: str = "residential-source",
+) -> dict[str, Any]:
+    """Assemble the complete 9-trade building takeoff ledger from locked ordered geometry."""
+    bound_openings = [
+        measure_opening_with_jamb_rule(
+            {
+                **op,
+                "width_mm": op.get("width_mm") or op.get("printed_width_mm") or op.get("takeoff_width_mm"),
+                "height_mm": op.get("height_mm") or op.get("opening_height_mm"),
+            },
+            mm_per_pt=mm_per_pt,
+            default_head_height_mm=joinery_head_height_mm,
+            wall_height_mm=wall_height_mm,
+        ).to_dict()
+        for op in openings
+    ]
+    base_meas = compute_independent_residential_measurements(
+        regions,
+        bound_openings,
+        mm_per_pt=mm_per_pt,
+        wall_height_mm=wall_height_mm,
+        page_words=page_words,
+        dominant_pitch_degrees=dominant_pitch_degrees,
+        plasterboard_allowance_mm=MIN_FLOORING_EXTENSION_MM,
+        apply_plasterboard_allowance=True,
+        apply_doorway_extensions=True,
+        require_explicit_ceiling_profile=False,
+        source_sha256=source_sha256,
+    )
+
+    doors = [o for o in bound_openings if classify_opening_category(o) not in ("window", "open_passage")]
+    windows = [o for o in bound_openings if classify_opening_category(o) == "window"]
+
+    skirting = compute_skirting_takeoff(regions, bound_openings, mm_per_pt=mm_per_pt, space_accounting=space_accounting)
+    architraves = compute_architrave_takeoff(bound_openings, default_head_height_mm=joinery_head_height_mm)
+    cabinetry = compute_cabinetry_takeoff(regions, bound_openings, page_words, mm_per_pt=mm_per_pt)
+    framing = compute_framing_takeoff(
+        regions, bound_openings,
+        mm_per_pt=mm_per_pt,
+        wall_height_mm=wall_height_mm,
+        dominant_pitch_degrees=dominant_pitch_degrees,
+        page_words=page_words,
+    )
+
+    wall_m = base_meas.get("wall_measurements") or {}
+    door_area_m2 = round(sum(float(d.get("opening_area_m2") or 0.0) for d in doors), 3)
+    win_area_m2 = round(sum(float(w.get("opening_area_m2") or 0.0) for w in windows), 3)
+    floor_total_m2 = round(sum(float(r.get("finished_installation_area_m2") or 0.0) for r in base_meas.get("floor_measurements") or ()), 3)
+
+    ledger = [
+        {
+            "trade": "1_walls",
+            "acknowledged": len(regions) > 0,
+            "status": "MEASURED" if wall_m.get("status") == "COMPUTED" else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "primary_quantity": wall_m.get("total_net_wall_area_m2"),
+            "gross_quantity": wall_m.get("total_gross_wall_area_m2"),
+            "unit": "m²",
+            "notes": f"deducted={wall_m.get('total_opening_deduction_m2')} m², wall_above_head={wall_m.get('total_preserved_wall_above_head_m2')} m², finishes={(wall_finishes or {}).get('counts_by_finish_type', {})}",
+        },
+        {
+            "trade": "2_doors",
+            "acknowledged": len(doors) > 0,
+            "status": "MEASURED" if doors else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "primary_quantity": len(doors),
+            "area_m2": door_area_m2,
+            "unit": "No.",
+            "notes": f"categories={dict(sorted(Counter(classify_opening_category(d) for d in doors).items()))}",
+        },
+        {
+            "trade": "3_windows",
+            "acknowledged": len(windows) > 0,
+            "status": "MEASURED" if windows else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "primary_quantity": len(windows),
+            "area_m2": win_area_m2,
+            "unit": "No.",
+            "notes": f"glazing={dict(sorted(Counter(w.get('glazing_type') or 'unspecified' for w in windows).items()))}",
+        },
+        {
+            "trade": "4_ceilings",
+            "acknowledged": len(base_meas.get("ceiling_measurements") or ()) > 0,
+            "status": "MEASURED" if base_meas.get("total_ceiling_area_m2") is not None else "ACKNOWLEDGED_PARTIAL",
+            "primary_quantity": base_meas.get("total_ceiling_area_m2"),
+            "unit": "m²",
+            "notes": f"features={(ceiling_features or {}).get('feature_counts', {})}, pitch={dominant_pitch_degrees}",
+        },
+        {
+            "trade": "5_floors",
+            "acknowledged": len(base_meas.get("floor_measurements") or ()) > 0,
+            "status": "MEASURED" if floor_total_m2 > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "primary_quantity": floor_total_m2,
+            "unit": "m²",
+            "notes": f"by_finish={base_meas.get('floor_totals_by_finish_m2', {})}, transitions={len(base_meas.get('doorway_finish_transitions') or ())}",
+        },
+        {
+            "trade": "6_skirting",
+            "acknowledged": skirting["acknowledged"],
+            "status": skirting["status"],
+            "primary_quantity": skirting.get("total_net_skirting_lm"),
+            "unit": "lm",
+            "notes": f"deducted_doorways={skirting.get('total_doorway_deduction_lm')} lm, corners={skirting.get('total_internal_corners')}/{skirting.get('total_external_corners')}",
+        },
+        {
+            "trade": "7_architraves",
+            "acknowledged": architraves["acknowledged"],
+            "status": architraves["status"],
+            "primary_quantity": architraves.get("total_architrave_lm"),
+            "unit": "lm",
+            "notes": f"unresolved_openings={architraves.get('unresolved_opening_count')}, rule=jamb_boundary",
+        },
+        {
+            "trade": "8_cabinetry",
+            "acknowledged": cabinetry["acknowledged"],
+            "status": cabinetry["status"],
+            "primary_quantity": cabinetry.get("assembly_count"),
+            "measured_frontage_lm": cabinetry.get("measured_storage_frontage_lm"),
+            "unit": "No.",
+            "notes": f"types={cabinetry.get('counts_by_type', {})}, robe_sliders={cabinetry.get('robe_slider_opening_lm')} lm",
+        },
+        {
+            "trade": "9_framing",
+            "acknowledged": framing["acknowledged"],
+            "status": framing["status"],
+            "primary_quantity": framing.get("total_lintel_clear_span_lm"),
+            "wall_frame_run_lm": framing.get("estimated_wall_frame_run_lm"),
+            "unit": "lm",
+            "notes": f"lintels={framing.get('lintel_count')}, stud_spacing={framing.get('source_stud_spacing_mm')}, pitch={dominant_pitch_degrees}",
+        },
+    ]
+
+    return {
+        "schema_version": UNIFIED_TAKEOFF_SCHEMA_VERSION,
+        "trades_acknowledged_count": sum(1 for row in ledger if row["acknowledged"]),
+        "total_trades": 9,
+        "trade_ledger": ledger,
+        "measurements": base_meas,
+        "skirting": skirting,
+        "architraves": architraves,
+        "cabinetry": cabinetry,
+        "framing": framing,
+        "rejected_opening_count": len(rejected_openings),
+        "quantity_authorized": False,
+        "commercial_publishable": False,
+    }

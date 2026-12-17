@@ -180,6 +180,22 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                     quantities=evidence.get("measurements") or {}
                     if quantities.get("raw_floor_candidate_total_m2") is not None:
                         st.caption(f"Raw candidate area: {quantities['raw_floor_candidate_total_m2']:.2f} m²; {len(quantities.get('unmeasured_regions',[]))} unclassified regions retained. Not a finished floor, ceiling or wall takeoff.")
+                    nine_trade = evidence.get("unified_nine_trade_takeoff") or {}
+                    if nine_trade.get("trade_ledger"):
+                        st.caption(f"9-Trade Review Ledger ({nine_trade.get('trades_acknowledged_count', 0)}/{nine_trade.get('total_trades', 9)} trades acknowledged — candidate review only):")
+                        st.dataframe(
+                            [
+                                {
+                                    "Trade": row["trade"],
+                                    "Status": row["status"],
+                                    "Quantity": row["primary_quantity"],
+                                    "Unit": row["unit"],
+                                    "Notes": row["notes"],
+                                }
+                                for row in nine_trade["trade_ledger"]
+                            ],
+                            use_container_width=True,
+                        )
                 elif evidence.get("status")=="ABSTAINED":
                     st.caption("Additional residential evidence requires review.")
 
