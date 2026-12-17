@@ -6077,13 +6077,67 @@ def _run_with_progress(worker: Callable[[], Any], caption: str) -> Any:
     return holder["value"]
 
 
+def load_ordered_takeoff_into_workspace(workspace_id: int, live_costing: dict[str, Any], page_no: int) -> int:
+    """Idempotently load provisional 12-trade Ordered Geometry rows into workspace takeoff_rows."""
+    wid = int(workspace_id)
+    src_ref = "Ordered Geometry Engine (Review)"
+    lexecute("DELETE FROM takeoff_rows WHERE workspace_id=? AND source_reference=?", (wid, src_ref))
+    ts = now_stamp()
+    inserted = 0
+    for ln in live_costing.get("lines") or ():
+        qty = float(ln.get("quantity") or 0.0)
+        if qty <= 0:
+            continue
+        item = str(ln.get("item") or ln.get("rate_key") or "Trade Item")
+        unit = str(ln.get("unit") or "item")
+        rate = float(ln.get("unit_rate") or 0.0)
+        rate_src = str(ln.get("rate_source") or "default")
+        section = "Exterior & Roof" if any(k in item.lower() for k in ("external", "roof", "eaves", "soffit", "fascia", "gutter", "downpipe")) else "Interior & Structure"
+        substrate = "Fibre cement" if any(k in item.lower() for k in ("cladding", "soffit", "wet")) else ("Plasterboard" if any(k in item.lower() for k in ("wall", "ceiling", "cornice", "square set")) else "Other")
+        lexecute(
+            """INSERT INTO takeoff_rows(
+                workspace_id,section,element,location,substrate,finish_system,quantity,unit,
+                quantity_status,source_page,source_reference,inclusion_status,coats,
+                coverage_m2_per_litre,productivity_m2_per_hour,rate_per_unit,confidence,
+                notes,row_role,commercial_authority_status,created_at,updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                wid, section, item, "Ground", substrate, "Provisional Review",
+                round(qty, 3), unit, "Estimated", f"PDF page {int(page_no)}", src_ref,
+                "PROVISIONAL", 2, 12.0, 8.0, round(rate, 2), "Provisional",
+                f"rate_key={ln.get('rate_key')} | rate_source={rate_src}",
+                "candidate_review", "review_only", ts, ts,
+            ),
+        )
+        inserted += 1
+    return inserted
+
+
 def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, ai_provider: str = "OpenAI") -> None:
     hero(workspace)
     target_row_id = st.session_state.pop("active_takeoff_row_id", None)
     if target_row_id:
         st.info(f"🎯 Target take-off row #{target_row_id} selected from Review & QA workspace.")
-    tabs=st.tabs(["AI plan read","Take-off schedule","Scope registers","Door schedule","Source & basis","AI vs drawn"])
+    tabs=st.tabs(["Ordered Geometry Take-off","AI plan read","Take-off schedule","Scope registers","Door schedule","Source & basis","AI vs drawn"])
     with tabs[0]:
+        docs=lquery("SELECT id,file_name,path,sha256 FROM documents WHERE workspace_id=? ORDER BY id DESC",(int(workspace["id"]),))
+        if not docs:
+            st.info("Upload and process a residential PDF in Job & Documents first.")
+        else:
+            doc_labels=[f"#{int(d['id'])} · {d['file_name']}" for d in docs]
+            sel_doc_label=st.selectbox("Source PDF for Ordered Geometry Take-off",doc_labels,key=f"takeoff_ordered_doc_{workspace['id']}")
+            sel_doc=docs[doc_labels.index(sel_doc_label)]
+            from pb_ordered_geometry_review_ui import render_ordered_geometry_review
+            render_ordered_geometry_review(
+                st,
+                path=sel_doc.get("path"),
+                workspace_id=int(workspace["id"]),
+                document_id=int(sel_doc["id"]),
+                registered_sha=sel_doc.get("sha256"),
+                selected_page_index=0,
+                on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(int(workspace["id"]), lc, pno),
+            )
+    with tabs[1]:
         pages=ldf("SELECT id,page_label,page_type,image_path,selected FROM pages WHERE workspace_id=? ORDER BY id",(workspace["id"],))
         if pages.empty:
             st.info("Process plan documents first.")
@@ -6114,7 +6168,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                     st.rerun()
             if not resolve_ai_key(ai_provider,session_api_key):
                 st.warning("Configure the AI API key (OPENAI_API_KEY or GEMINI_API_KEY) or enter a session key in the sidebar to enable AI plan reading. Manual mapping and 3D modelling still work without it.")
-    with tabs[1]:
+    with tabs[2]:
         takeoff_import_panel(int(workspace["id"]))
         scale_issues=scale_gate_issues(int(workspace["id"]))
         if scale_issues:
@@ -6326,7 +6380,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                     n=copy_takeoff_rows_to_level(int(workspace["id"]),[copy_options[x] for x in picked],str(target_level))
                     st.success(f"Copied {n} row(s) to {target_level}." if n else "No new rows created (they may already exist for that level).")
                     st.rerun()
-    with tabs[2]:
+    with tabs[3]:
         names=["inclusions","exclusions","clarifications","assumptions","rfis","colour_finish_schedule","access_constraints","risks"]
         selected_reg=st.selectbox("Register",names,format_func=lambda x:x.replace("_"," ").title())
         frame=ldf("SELECT id,item_no,title,detail,priority,source_reference,status FROM register_items WHERE workspace_id=? AND register_name=? ORDER BY id",(workspace["id"],selected_reg))
@@ -6338,11 +6392,11 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
             if delete and st.button("Delete register items"):
                 for item in delete: lexecute("DELETE FROM register_items WHERE id=?",(choices[item],))
                 st.rerun()
-    with tabs[3]:
+    with tabs[4]:
         frame=ldf("SELECT id,item_no,title,detail,priority,source_reference,status FROM register_items WHERE workspace_id=? AND register_name='door_schedule' ORDER BY id",(workspace["id"],))
         st.dataframe(frame,use_container_width=True,hide_index=True)
         add_register_item_form(int(workspace["id"]),"door_schedule","doors")
-    with tabs[4]:
+    with tabs[5]:
         source=ldf("SELECT id,item_no,title,detail,priority,source_reference,status FROM register_items WHERE workspace_id=? AND register_name='source_basis' ORDER BY id",(workspace["id"],))
         st.dataframe(source,use_container_width=True,hide_index=True)
         add_register_item_form(int(workspace["id"]),"source_basis","source")
@@ -6354,7 +6408,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                 if not exists:
                     lexecute("INSERT INTO register_items(workspace_id,register_name,item_no,title,detail,priority,source_reference,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(workspace["id"],"source_basis",p.get("page_label",""),p.get("page_type",""),f"Scale: {p.get('scale_text') or 'not confirmed'}","",ref,"Used / review",now_stamp()))
             st.rerun()
-    with tabs[5]:
+    with tabs[6]:
         st.subheader("AI vs drawn reconciliation")
         st.markdown("<div class='pb-note'>Compares AI-drafted quantities with quantities drawn on the plan (and JobHub imports). Rows are grouped by scope line so differences stand out before the take-off is priced. This does not change data — it only reports it.</div>",unsafe_allow_html=True)
         reco=reconcile_ai_vs_drawn(int(workspace["id"]))
@@ -6443,7 +6497,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         source=source_rows[0] if source_rows else {}
         render_ordered_geometry_review(st,path=source.get("path"),workspace_id=int(workspace["id"]),
             document_id=int(page["document_id"]),registered_sha=source.get("sha256"),
-            selected_page_index=int(page["page_no"])-1)
+            selected_page_index=int(page["page_no"])-1,
+            on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(int(workspace["id"]), lc, pno))
         return
     if review_mode!=EXISTING_TOOLS:
         st.error("Unknown Plan Mapper mode. No geometry route launched.")

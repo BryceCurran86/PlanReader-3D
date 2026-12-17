@@ -137,7 +137,7 @@ def ordered_review_overlay(session, source, report, page_index, *, colour_coded=
 
 
 def render_ordered_geometry_review(st, *, path, workspace_id, document_id, registered_sha,
-                                   selected_page_index):
+                                   selected_page_index, on_load_to_workspace=None):
     """Ordered review does not enter the old guided/quantity/VR UI path."""
     st.caption("Original-source residential geometry review. Quantities and costing are not authorised.")
     try:
@@ -285,6 +285,16 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 f"**GST ({live_cost['gst_pct']:.0f}%):** ${live_cost['gst_amount']:,.2f} · "
                                 f"**Grand Total (Inc GST):** ${live_cost['grand_total_inc_gst']:,.2f} AUD"
                             )
+                            if callable(on_load_to_workspace) and hasattr(st, "button"):
+                                if st.button(
+                                    "Load into Workspace Take-off Schedule & Quote (Review)",
+                                    type="primary",
+                                    key=f"ordered_load_ws_{workspace_id}_{document_id}_{page['page_index']}",
+                                ):
+                                    loaded_count = on_load_to_workspace(live_cost, int(page["page_index"]) + 1)
+                                    st.success(
+                                        f"Loaded {loaded_count} provisional trade rows into the Workspace Take-off Schedule & Quotation (review only until signed off)."
+                                    )
                             if hasattr(st, "download_button"):
                                 st.download_button(
                                     "Download Priced Trade Costing BOQ (CSV)",
