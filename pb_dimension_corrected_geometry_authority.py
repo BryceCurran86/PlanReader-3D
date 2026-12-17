@@ -56,6 +56,7 @@ def _owned_ring(record, faces, factor):
     if len(pts)>1 and pts[0]==pts[-1]:
         pts=pts[:-1]
     if len(pts)<4 or getattr(record, "interior_hole_rings_pdf_pts", ()):
+        # No hole-owned correction is available in this producer yet.
         return None
     from shapely.geometry import Polygon
     original = Polygon(pts)

@@ -193,6 +193,7 @@ class LivePhysicalNetWallClaim:
     section_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_geometry_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_metric_runtime: tuple[Any, ...] = field(default=(), repr=False, compare=False)
+    mixed_wall_finish_batches: tuple[Any, ...] = field(default=(), repr=False, compare=False)
     # Runtime-only derived geometry, never an original-source quantity seal.
     dimension_corrected_geometry_receipts: tuple[Any, ...] = field(default=(), repr=False, compare=False)
     mixed_wall_finish_batches: tuple[Any, ...] = field(default=(), repr=False, compare=False)
