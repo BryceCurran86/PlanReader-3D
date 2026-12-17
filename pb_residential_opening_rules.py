@@ -38,6 +38,36 @@ _GLAZING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_LIFT_OFF_HINGE_RE = re.compile(r"\bLIFT[\s-]?OFF\s+HINGES?\b|\bLOH\b", re.IGNORECASE)
+
+
+def detect_lift_off_hinge_annotations(page_words: Sequence[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    """AG34: detect lift-off hinge hardware annotations from original page text."""
+    if not page_words:
+        return []
+    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for w in page_words:
+        if len(w) >= 8:
+            lines.setdefault((w[5], w[6]), []).append(w)
+    hits: list[dict[str, Any]] = []
+    for ws in lines.values():
+        ws = sorted(ws, key=lambda x: x[7])
+        txt = " ".join(str(w[4]) for w in ws)
+        if _LIFT_OFF_HINGE_RE.search(txt):
+            hits.append({
+                "hardware_type": "lift_off_hinges",
+                "source_text": txt,
+                "bbox_pdf_pts": [
+                    round(min(float(w[0]) for w in ws), 2),
+                    round(min(float(w[1]) for w in ws), 2),
+                    round(max(float(w[2]) for w in ws), 2),
+                    round(max(float(w[3]) for w in ws), 2),
+                ],
+                "scope": "general_note_local_callout_takes_precedence",
+            })
+    return hits
+
+
 def classify_opening_category(row: Mapping[str, Any]) -> str:
     """Normalise an opening row from either native-vector or raster pipeline."""
     explicit = row.get("opening_category")
@@ -102,6 +132,10 @@ class OpeningBoundaryMeasurement:
     swing_direction: Optional[str]
     host_authenticated: bool
     bounds_pdf_pts: Optional[tuple[float, float, float, float]]
+    width_reconciliation_status: str = "UNRESOLVED"
+    leaf_width_mm: Optional[float] = None
+    clear_opening_width_mm: Optional[float] = None
+    assembly_width_mm: Optional[float] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +162,10 @@ class OpeningBoundaryMeasurement:
             "swing_direction": self.swing_direction,
             "host_authenticated": self.host_authenticated,
             "bounds_pdf_pts": list(self.bounds_pdf_pts) if self.bounds_pdf_pts else None,
+            "width_reconciliation_status": self.width_reconciliation_status,
+            "leaf_width_mm": self.leaf_width_mm,
+            "clear_opening_width_mm": self.clear_opening_width_mm,
+            "assembly_width_mm": self.assembly_width_mm,
         }
 
 
@@ -221,6 +259,29 @@ def measure_opening_with_jamb_rule(
     architrave_ref = "explicit_architrave_override" if architrave_override_mm is not None else "jamb"
     architrave_tol = float(architrave_override_mm) if architrave_override_mm is not None else ARCHITRAVE_TOLERANCE_MM
 
+    delta_mm = (
+        round(geom_width_mm - takeoff_width_mm, 1)
+        if geom_width_mm is not None and takeoff_width_mm is not None
+        else None
+    )
+    if printed_width_mm is not None and geom_width_mm is not None and delta_mm is not None:
+        tol_mm = max(65.0, 0.08 * takeoff_width_mm) if takeoff_width_mm else 65.0
+        recon_status = "RECONCILED" if abs(delta_mm) <= tol_mm else "DISCREPANCY_REVIEW"
+    elif printed_width_mm is not None:
+        recon_status = "PRINTED_ONLY"
+    elif geom_width_mm is not None:
+        recon_status = "GEOMETRIC_ONLY"
+    else:
+        recon_status = "UNRESOLVED"
+
+    leaf_w = row.get("leaf_width_mm")
+    leaf_width_mm = float(leaf_w) if isinstance(leaf_w, (int, float)) and leaf_w > 0 else (
+        printed_width_mm if category in ("hinged_door", "cavity_slider") else None
+    )
+    clear_w = row.get("clear_opening_width_mm")
+    clear_opening_width_mm = float(clear_w) if isinstance(clear_w, (int, float)) and clear_w > 0 else None
+    assembly_width_mm = takeoff_width_mm if (sidelight_mm > 0 or category in ("stacker", "corner_stacker", "bifold", "sliding_door", "garage_door")) else None
+
     return OpeningBoundaryMeasurement(
         opening_id=opening_id,
         opening_category=category,
@@ -233,7 +294,7 @@ def measure_opening_with_jamb_rule(
         documented_sidelight_width_mm=sidelight_mm,
         takeoff_width_mm=takeoff_width_mm,
         geometric_width_mm=geom_width_mm,
-        printed_vs_geometric_delta_mm=round(geom_width_mm-takeoff_width_mm,1) if geom_width_mm is not None and takeoff_width_mm is not None else None,
+        printed_vs_geometric_delta_mm=delta_mm,
         opening_height_mm=opening_height_mm,
         head_height_mm=head_height_mm,
         sill_height_mm=sill_height_mm,
@@ -245,6 +306,10 @@ def measure_opening_with_jamb_rule(
         swing_direction=swing_dir,
         host_authenticated=bool(bounds is not None and row.get("physical_opening_authenticated") is True),
         bounds_pdf_pts=bounds,
+        width_reconciliation_status=recon_status,
+        leaf_width_mm=leaf_width_mm,
+        clear_opening_width_mm=clear_opening_width_mm,
+        assembly_width_mm=assembly_width_mm,
     )
 
 
@@ -255,6 +320,7 @@ def build_opening_completeness_audit(
     mm_per_pt: Optional[float] = None,
     default_head_height_mm: Optional[float] = None,
     wall_height_mm: Optional[float] = None,
+    page_words: Sequence[tuple[Any, ...]] = (),
 ) -> dict[str, Any]:
     """AG12 + AG13: apply jamb rules, deduplicate overlaps, and audit completeness."""
     measured: list[OpeningBoundaryMeasurement] = []
@@ -292,6 +358,8 @@ def build_opening_completeness_audit(
         measured.append(m)
 
     counts = Counter(m.opening_category for m in measured)
+    recon_counts = Counter(m.width_reconciliation_status for m in measured)
+    hardware_notes = detect_lift_off_hinge_annotations(page_words)
     rejected_list = [dict(r) for r in rejected_openings]
     return {
         "schema_version": RESIDENTIAL_OPENING_RULES_SCHEMA_VERSION,
@@ -302,6 +370,8 @@ def build_opening_completeness_audit(
         "double_counting_prevented": True,
         "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
         "counts_by_category": dict(sorted(counts.items())),
+        "width_reconciliation_counts": dict(sorted(recon_counts.items())),
+        "hardware_annotations": hardware_notes,
         "openings": [m.to_dict() for m in measured],
         "rejected_candidates": rejected_list,
         "duplicate_suppressed": duplicate_suppressed,
