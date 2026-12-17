@@ -89,3 +89,13 @@ def test_ceiling_profile_receipt_cannot_shrink_another_source_scope():
             bad["evidence_ids"] = (receipt,)
         assert admit_disjoint_chain_ceiling_rows((bad,), (notch,)) == ()
         assert admit_disjoint_chain_ceiling_rows((notch,), (bad,)) == ()
+
+
+def test_unresolved_feature_owner_blocks_only_competing_or_unknown_ceiling_scope():
+    from pb_chain_room_ceiling_publication import reject_unresolved_chain_ceiling_scope
+    review={"source_ceiling_review":{"source_sha256":SOURCE,"source_page":"1","room_bbox_pdf_pts":(0,0,20,20)}}
+    overlap=_row("overlap","ceiling_lining",(0,0,10,10))
+    disjoint=_row("disjoint","ceiling_lining",(25,0,30,10))
+    foreign={**disjoint,"source_page":"2"}
+    unknown={**overlap,"source_bbox":None}
+    assert reject_unresolved_chain_ceiling_scope((overlap,disjoint,foreign,unknown),(review,))==(disjoint,)
