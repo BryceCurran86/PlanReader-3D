@@ -62,6 +62,14 @@ def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
     return poly
 
 
+_NON_FLOOR_FINISH_CONTEXT_RE = re.compile(
+    r"\b(?:TILED?\s+WALL|WALL\s+TILES?|SPLASHBACK|VINYL\s+THICKNESS"
+    r"|TIMBER\s+(?:POST|BEAM|FRAME|FRAMING|STUD|STUDS|BATTEN|SHELF|SHELVES|STAIR|DECK|TRUSS|LINTEL|PERGOLA|SCREEN|CLADDING|PARTY|WALL)"
+    r"|CONCRETE\s+(?:PIER|FOOTING|PAD|POST|LINTEL|KERB|APRON|PATH|DRIVEWAY))\b",
+    re.IGNORECASE,
+)
+
+
 def identify_room_flooring_finishes(
     regions: Sequence[Mapping[str, Any]],
     page_words: Sequence[tuple[Any, ...]],
@@ -95,8 +103,8 @@ def identify_room_flooring_finishes(
         for txt, bbox in text_items:
             if not poly.covers(bbox.centroid):
                 continue
-            # Exclude wall-only tile callouts like "TILED WALL TO CEILING" from floor finish
-            if re.search(r"\bTILED?\s+WALL\b", txt, re.IGNORECASE):
+            # Exclude wall-only tile callouts and structural/spec notes from floor finish
+            if _NON_FLOOR_FINISH_CONTEXT_RE.search(txt):
                 continue
             for finish_name, pat in _FLOORING_PATTERNS:
                 if pat.search(txt):
@@ -180,6 +188,8 @@ def compute_independent_residential_measurements(
     dominant_pitch_degrees: Optional[float] = None,
     plasterboard_allowance_mm: float = DEFAULT_PLASTERBOARD_ALLOWANCE_MM,
     apply_plasterboard_allowance: bool = True,
+    apply_flooring_extension: bool = False,
+    flooring_extension_mm: float = 11.0,
     apply_doorway_extensions: bool = True,
     require_explicit_ceiling_profile: bool = False,
     source_sha256: str = "residential-source",
@@ -280,26 +290,38 @@ def compute_independent_residential_measurements(
         perim_m = poly.length * scale_m_per_pt
         is_non_rectangular = len(list(poly.exterior.coords)) - 1 > 4 or len(list(poly.interiors)) > 0
 
-        # AG19: finished flooring boundary = raw polygon - perimeter plasterboard lining (if applicable) + half doorway threshold
+        finfo = flooring_by_room.get(rid, {})
+        room_finish = str(finfo.get("flooring_finish", "unspecified"))
+
+        # AG19 / AG42: finished flooring boundary
+        # When apply_flooring_extension=True (AG42 owner rule), framed plasterboard
+        # rooms extend by at least +11 mm beyond the inside plasterboard face;
+        # concrete/epoxy slab rooms receive 0 mm extension.
         pb_deduct_m2 = (
             perim_m * (plasterboard_allowance_mm / 1000.0)
             if apply_plasterboard_allowance and plasterboard_allowance_mm > 0
             else 0.0
         )
+        eff_ext_mm = 0.0
+        if apply_flooring_extension and flooring_extension_mm > 0:
+            if room_finish not in ("concrete", "epoxy"):
+                eff_ext_mm = max(11.0, float(flooring_extension_mm))
+        floor_ext_m2 = perim_m * (eff_ext_mm / 1000.0) if eff_ext_mm > 0 else 0.0
         thresh_add_m2 = float(doorway_half_ext_m2.get(rid, 0.0))
-        finished_floor_m2 = max(0.0, raw_area_m2 - pb_deduct_m2 + thresh_add_m2)
+        finished_floor_m2 = max(0.0, raw_area_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
 
-        finfo = flooring_by_room.get(rid, {})
         floor_rows.append({
             "region_id": rid,
             "display_name": name,
             "role": reg.get("role"),
             "is_non_rectangular": is_non_rectangular,
-            "flooring_finish": finfo.get("flooring_finish", "unspecified"),
+            "flooring_finish": room_finish,
             "raw_polygon_area_m2": round(raw_area_m2, 4),
             "perimeter_m": round(perim_m, 4),
             "plasterboard_allowance_mm": plasterboard_allowance_mm if apply_plasterboard_allowance else 0.0,
             "plasterboard_deduction_m2": round(pb_deduct_m2, 4),
+            "flooring_extension_mm": eff_ext_mm,
+            "flooring_extension_area_m2": round(floor_ext_m2, 4),
             "doorway_threshold_extension_m2": round(thresh_add_m2, 4),
             "finished_installation_area_m2": round(finished_floor_m2, 4),
         })

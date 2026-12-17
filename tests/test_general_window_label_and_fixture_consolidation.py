@@ -64,3 +64,66 @@ def test_general_fixture_subregion_consolidation_merges_thin_line_and_blocks_wal
     assert ids == {"ens", "bed", "ambig"}
     ens = next(r for r in consolidated if r["region_id"] == "ens")
     assert ens["consolidated_subregion_ids"] == ["shower"]
+
+
+def test_floor_finish_excludes_spec_notes_and_applies_11mm_extension():
+    from pb_residential_materials_measurements import (
+        compute_independent_residential_measurements,
+        identify_room_flooring_finishes,
+    )
+
+    regions = [
+        {"region_id": "gar", "display_name": "GARAGE", "role": "named_region", "polygon_pdf_pts": [(0, 0), (60, 0), (60, 60), (0, 60)]},
+        {"region_id": "liv", "display_name": "LIVING", "role": "named_region", "polygon_pdf_pts": [(60, 0), (100, 0), (100, 50), (60, 50)]},
+    ]
+    words = [
+        (10.0, 10.0, 25.0, 14.0, "EPOXY", 0, 0, 0),
+        (10.0, 20.0, 45.0, 24.0, "VINYL", 0, 1, 0),
+        (25.0, 20.0, 45.0, 24.0, "THICKNESS:", 0, 1, 1),
+        (46.0, 20.0, 55.0, 24.0, "4.5mm", 0, 1, 2),
+        (70.0, 10.0, 85.0, 14.0, "VINYL", 1, 0, 0),
+        (70.0, 20.0, 85.0, 24.0, "TIMBER", 1, 1, 0),
+        (86.0, 20.0, 95.0, 24.0, "POST", 1, 1, 1),
+    ]
+    fin = identify_room_flooring_finishes(regions, words)
+    assert fin["gar"]["flooring_finish"] == "epoxy"
+    assert fin["liv"]["flooring_finish"] == "vinyl"
+
+    meas = compute_independent_residential_measurements(
+        regions,
+        [],
+        mm_per_pt=100.0,
+        wall_height_mm=2590.0,
+        page_words=words,
+        apply_plasterboard_allowance=False,
+        apply_flooring_extension=True,
+        flooring_extension_mm=11.0,
+        apply_doorway_extensions=False,
+    )
+    gar_row = next(r for r in meas["floor_measurements"] if r["region_id"] == "gar")
+    liv_row = next(r for r in meas["floor_measurements"] if r["region_id"] == "liv")
+    assert gar_row["flooring_extension_mm"] == 0.0
+    assert gar_row["finished_installation_area_m2"] == gar_row["raw_polygon_area_m2"]
+    assert liv_row["flooring_extension_mm"] == 11.0
+    assert liv_row["finished_installation_area_m2"] > liv_row["raw_polygon_area_m2"]
+
+
+def test_bind_nearest_opening_labels_doors_and_stackers():
+    openings = [
+        {"opening_id": "d1", "opening_category": "hinged_door", "label": None, "bounds_pdf_pts": [10.0, 10.0, 19.3, 12.0]},
+        {"opening_id": "d2", "opening_category": "sliding_door", "label": None, "bounds_pdf_pts": [100.0, 10.0, 127.1, 12.0]},
+        {"opening_id": "d3", "opening_category": "garage_door", "label": None, "bounds_pdf_pts": [200.0, 10.0, 248.0, 12.0]},
+    ]
+    words = [
+        (12.0, 13.0, 17.0, 16.0, "870", 0, 0, 0),
+        (12.0, 17.0, 25.0, 20.0, "100", 0, 1, 0),
+        (26.0, 17.0, 35.0, 20.0, "STEP", 0, 1, 1),
+        (105.0, 14.0, 125.0, 17.0, "21 - 27 - assd", 1, 0, 0),
+        (210.0, 12.0, 245.0, 15.0, "2,100 - 4,800 Panel Lift Door", 2, 0, 0),
+    ]
+    bound = bind_nearest_opening_labels(openings, words, mm_per_pt=100.0)
+    assert bound[0]["label"] == "870"
+    assert bound[0]["printed_width_mm"] == 870.0
+    assert bound[1]["opening_category"] == "stacker"
+    assert bound[1]["height_mm"] == 2100.0 and bound[1]["width_mm"] == 2700.0
+    assert bound[2]["height_mm"] == 2100.0 and bound[2]["width_mm"] == 4800.0

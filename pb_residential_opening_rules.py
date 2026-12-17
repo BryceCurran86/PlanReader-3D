@@ -46,6 +46,18 @@ _WIN_COMPACT_PAIR_RE = re.compile(
     re.IGNORECASE,
 )
 _WIN_GLAZING_TOKEN_RE = re.compile(r"\b(?:ASW|ADH|SGW|AAW|AFW|ALW|FG|AWN|LOUV|OBS|OBSC|WIN)\b", re.IGNORECASE)
+_DOOR_COMPACT_PAIR_RE = re.compile(
+    r"\b(\d{2})\s*[-–xX×]\s*(\d{2})\s*[-–]?\s*(ASSD|ASD|BIFOLD|STACKER|SD)\b",
+    re.IGNORECASE,
+)
+_DOOR_SINGLE_WIDTH_RE = re.compile(
+    r"^(?:\d,?\d{3}|[5-9]\d{2})(?:\s*(?:CS|CSD|VSD|ROBE|SLD|DRS|DOOR|PANEL|LIFT|ROLLER))?$",
+    re.IGNORECASE,
+)
+_DOOR_PAIR_RE = re.compile(
+    r"\b(1,?\d{3}|2,?\d{3})\s*[-–xX×]\s*(\d,?\d{3}|[6-9]\d{2})\b",
+)
+_NON_OPENING_LABEL_RE = re.compile(r"\b(?:NICHE|STEP|FALL|TAP|DP|WM|EHWS|CABINET|SHELF|SINK|FW|TR-H)\b", re.IGNORECASE)
 
 
 def bind_nearest_opening_labels(
@@ -84,19 +96,21 @@ def bind_nearest_opening_labels(
     enriched: list[dict[str, Any]] = []
     for op in openings:
         row = dict(op)
-        if row.get("label") or classify_opening_category(row) != "window":
+        if row.get("label"):
             enriched.append(row)
             continue
+        cat = classify_opening_category(row)
         b = row.get("bounds_pdf_pts")
         if not (isinstance(b, (list, tuple)) and len(b) == 4):
             enriched.append(row)
             continue
         wb = box(*b)
         geom_w_mm = max(float(b[2]) - float(b[0]), float(b[3]) - float(b[1])) * float(mm_per_pt)
+        max_dist = 22.0 if cat == "window" else 18.0
         near = sorted(
             (wb.distance(bb), txt, bb)
             for txt, bb in line_items
-            if wb.distance(bb) <= 22.0
+            if wb.distance(bb) <= max_dist
         )
         if not near:
             enriched.append(row)
@@ -113,37 +127,82 @@ def bind_nearest_opening_labels(
                 if bb1.distance(bb2) <= 12.0:
                     candidates.append((min(d1, d2) + 0.1, f"{t1} {t2}"))
 
-        best: Optional[tuple[float, float, float, str]] = None  # (score, h_mm, w_mm, label_txt)
-        for dist, txt in candidates:
-            if "NICHE" in txt.upper():
-                continue
-            m_mm = _WIN_MM_PAIR_RE.search(txt)
-            if m_mm and _WIN_GLAZING_TOKEN_RE.search(txt):
-                h_val = float(int(m_mm.group(1).replace(",", "")))
-                w_val = float(int(m_mm.group(2).replace(",", "")))
-                if 300.0 <= h_val <= 3000.0 and 300.0 <= w_val <= 6000.0:
-                    tol = max(120.0, 0.12 * w_val)
-                    if abs(w_val - geom_w_mm) <= tol:
-                        score = dist + abs(w_val - geom_w_mm) / 100.0
-                        if best is None or score < best[0]:
-                            best = (score, h_val, w_val, txt.strip())
-            m_cmp = _WIN_COMPACT_PAIR_RE.search(txt)
-            if m_cmp:
-                h_val = float(int(m_cmp.group(1)) * 100)
-                w_val = float(int(m_cmp.group(2)) * 100)
-                if 300.0 <= h_val <= 3000.0 and 300.0 <= w_val <= 6000.0:
-                    tol = max(120.0, 0.12 * w_val)
-                    if abs(w_val - geom_w_mm) <= tol:
-                        score = dist + abs(w_val - geom_w_mm) / 100.0
-                        if best is None or score < best[0]:
-                            best = (score, h_val, w_val, txt.strip())
+        best: Optional[tuple[float, Optional[float], float, str]] = None  # (score, h_mm, w_mm, label_txt)
+        if cat == "window":
+            for dist, txt in candidates:
+                if "NICHE" in txt.upper():
+                    continue
+                m_mm = _WIN_MM_PAIR_RE.search(txt)
+                if m_mm and _WIN_GLAZING_TOKEN_RE.search(txt):
+                    h_val = float(int(m_mm.group(1).replace(",", "")))
+                    w_val = float(int(m_mm.group(2).replace(",", "")))
+                    if 300.0 <= h_val <= 3000.0 and 300.0 <= w_val <= 6000.0:
+                        tol = max(120.0, 0.12 * w_val)
+                        if abs(w_val - geom_w_mm) <= tol:
+                            score = dist + abs(w_val - geom_w_mm) / 100.0
+                            if best is None or score < best[0]:
+                                best = (score, h_val, w_val, txt.strip())
+                m_cmp = _WIN_COMPACT_PAIR_RE.search(txt)
+                if m_cmp:
+                    h_val = float(int(m_cmp.group(1)) * 100)
+                    w_val = float(int(m_cmp.group(2)) * 100)
+                    if 300.0 <= h_val <= 3000.0 and 300.0 <= w_val <= 6000.0:
+                        tol = max(120.0, 0.12 * w_val)
+                        if abs(w_val - geom_w_mm) <= tol:
+                            score = dist + abs(w_val - geom_w_mm) / 100.0
+                            if best is None or score < best[0]:
+                                best = (score, h_val, w_val, txt.strip())
+        else:
+            # General door / garage / open-passage label binding
+            for dist, txt in candidates:
+                t_clean = txt.strip()
+                if _NON_OPENING_LABEL_RE.search(t_clean) or _WIN_GLAZING_TOKEN_RE.search(t_clean):
+                    continue
+                # 1. Compact sliding/stacker door code: "21 - 15 - asd", "21 - 27 - assd"
+                m_dcmp = _DOOR_COMPACT_PAIR_RE.search(t_clean)
+                if m_dcmp:
+                    h_val = float(int(m_dcmp.group(1)) * 100)
+                    w_val = float(int(m_dcmp.group(2)) * 100)
+                    if 1800.0 <= h_val <= 3000.0 and 600.0 <= w_val <= 6500.0:
+                        tol = max(140.0, 0.14 * w_val)
+                        if abs(w_val - geom_w_mm) <= tol:
+                            score = dist + abs(w_val - geom_w_mm) / 100.0
+                            if best is None or score < best[0]:
+                                best = (score, h_val, w_val, t_clean)
+                    continue
+                # 2. Full H x W / H - W pair: "2,100 - 4,800 Panel Lift Door", "2,100 x 1,000"
+                m_dpair = _DOOR_PAIR_RE.search(t_clean)
+                if m_dpair:
+                    h_val = float(int(m_dpair.group(1).replace(",", "")))
+                    w_val = float(int(m_dpair.group(2).replace(",", "")))
+                    if 1800.0 <= h_val <= 3000.0 and 600.0 <= w_val <= 6500.0:
+                        tol = max(140.0, 0.14 * w_val)
+                        if abs(w_val - geom_w_mm) <= tol:
+                            score = dist + abs(w_val - geom_w_mm) / 100.0
+                            if best is None or score < best[0]:
+                                best = (score, h_val, w_val, t_clean)
+                    continue
+                # 3. Single nominal door width: "870", "720", "1,200", "720 cs", "1,800 vsd"
+                if _DOOR_SINGLE_WIDTH_RE.match(t_clean):
+                    m_num = re.search(r"(\d,?\d{3}|[5-9]\d{2})", t_clean)
+                    if m_num:
+                        w_val = float(int(m_num.group(1).replace(",", "")))
+                        if 520.0 <= w_val <= 5500.0:
+                            tol = max(130.0, 0.14 * w_val)
+                            if abs(w_val - geom_w_mm) <= tol:
+                                score = dist + abs(w_val - geom_w_mm) / 100.0 + 0.5
+                                if best is None or score < best[0]:
+                                    best = (score, None, w_val, t_clean)
 
         if best is not None:
             _, h_val, w_val, lbl = best
             row["label"] = lbl
-            row["height_mm"] = h_val
+            if h_val is not None:
+                row["height_mm"] = h_val
             row["width_mm"] = w_val
             row["printed_width_mm"] = w_val
+            if "ASSD" in lbl.upper() and cat == "sliding_door":
+                row["opening_category"] = "stacker"
         enriched.append(row)
     return enriched
 
