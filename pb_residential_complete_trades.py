@@ -272,6 +272,8 @@ def extract_and_measure_roof_details_and_insulation(
     return {
         "roof_capping": {
             "basis": ridge_basis,
+            "quantity_authorized": False,
+            "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
             "ridge_capping_lm": ridge_lm,
             "hip_capping_lm": hip_lm,
             "total_ridge_and_hip_lm": round((ridge_lm or 0.0) + (hip_lm or 0.0), 3) if ridge_lm is not None else None,

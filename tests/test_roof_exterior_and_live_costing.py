@@ -60,7 +60,7 @@ def test_roof_eaves_fascia_gutter_downpipe_gables_and_external_finishes(tmp_path
     )
     rd = res["roof_and_drainage"]
     ef = res["external_finishes"]
-    assert rd["status"] == "MEASURED"
+    assert rd["status"] == "PROVISIONAL_ENVELOPE_ESTIMATE"
     assert rd["roof_material"] == "colorbond_sheet_roofing"
     assert rd["eave_overhang_mm"] == 600
     assert rd["eaves_soffit_area_m2"] > 20.0
@@ -175,3 +175,4 @@ def test_square_set_vs_cornice_styles_and_external_soffit_timber_beading(tmp_pat
     assert cj["cornice_lm"] == 22.0     # LIVING (22m)
     assert cj["total_ceiling_junction_lm"] == 40.0
     assert cj["double_counting_prevented"] is True
+

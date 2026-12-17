@@ -40,7 +40,6 @@ from pb_residential_complete_trades import (
     extract_and_measure_slab_and_siteworks,
     extract_electrical_and_plumbing_fixtures,
 )
-from pb_residential_ratebook_store import load_saved_ratebook
 from pb_residential_roof_exterior_costing import (
     compute_live_trade_costing,
     extract_and_measure_roof_exterior_envelope,
@@ -237,6 +236,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
     )
     rd=roof_exterior["roof_and_drainage"]
+    from pb_ordered_elevation_gables import collect_elevation_gable_candidates
+    rd["independent_elevation_gable_review"] = collect_elevation_gable_candidates(source, height_pages)
+    rd["exact_complex_roof_status"] = "UNRESOLVED_ROOF_SECTION_REGISTRATION"
+    rd["geometry_authority"] = "PROVISIONAL_ENVELOPE_ESTIMATE"
     cj=roof_exterior["ceiling_wall_junctions"]
     ef=roof_exterior["external_finishes"]
     nine_trade_takeoff["roof_and_exterior"]=roof_exterior
@@ -324,7 +327,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         mm_per_pt=scale,
         space_accounting=space_accounting,
     )
-    saved_rb = load_saved_ratebook()
+    # Source review is account-neutral; authorised pricing is applied in the UI.
+    saved_rb = {}
     fr_nt = nine_trade_takeoff.get("framing") or {}
     bracing_steel = extract_and_measure_bracing_and_steel(
         source,
