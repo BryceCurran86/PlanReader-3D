@@ -144,7 +144,7 @@ try:
 except Exception:
     psycopg2 = None
 
-APP_NAME = "Premier Brushworks Plan Reader & 3D Take-off"
+APP_NAME = "PlanReader 3D — Construction Take-off & Estimating"
 APP_VERSION = "1.0.0"
 PB_DARK = "#171717"
 PB_GOLD = "#D7A21B"
@@ -2607,8 +2607,8 @@ DEFAULT_RATES_M2 = {
 def default_rate_for(substrate: Any, element: Any, finish_system: Any, unit: Any) -> float:
     """Return an editable default $/unit rate for a take-off row.
 
-    The AI is instructed not to invent rates. This library applies Premier
-    Brushworks' own default estimating rates so a take-off is always priced,
+    The AI is instructed not to invent rates. This library applies PlanReader's
+    default estimating rates so a take-off is always priced,
     with every figure remaining editable in the schedule.
     """
     sub = str(substrate or "").strip().lower()
@@ -2872,7 +2872,7 @@ def build_3d_figure(workspace_id: int) -> go.Figure:
 
 def generate_obj(workspace_id: int) -> str:
     masses = lquery("SELECT * FROM model_masses WHERE workspace_id=? ORDER BY id", (workspace_id,))
-    lines = ["# Premier Brushworks PlanReader OBJ", f"# Generated {now_stamp()}"]
+    lines = ["# PlanReader 3D OBJ", f"# Generated {now_stamp()}"]
     vertex_offset = 1
     for mass in masses:
         x, y, z = to_float(mass.get("x")), to_float(mass.get("y")), to_float(mass.get("z"))
@@ -3210,7 +3210,7 @@ def run_ai_plan_read(workspace_id: int, page_ids: Sequence[int], api_key: str, m
     )
     prompt = """
 You are a senior Australian commercial painting estimator and plan take-off reviewer.
-Read the supplied architectural drawing pages and extracted text using the Premier Brushworks subscription take-off method.
+Read the supplied architectural drawing pages and extracted text using the PlanReader take-off method.
 
 Required method:
 1. Establish a source and drawing register.
@@ -3604,7 +3604,7 @@ def _quote_settings(workspace_id: int) -> dict[str, Any]:
         "default_productivity_m2_per_hour": f("default_productivity_m2_per_hour", 8.0, 0.01),
         "default_wall_height_m": f("default_wall_height_m", 2.7, 0.01),
         "internal_pricing_basis": str(workspace_setting(workspace_id, "internal_pricing_basis", "wall_m2") or "wall_m2").strip().lower(),
-        "quote_header": str(workspace_setting(workspace_id, "quote_header", "Premier Brushworks Pty Ltd")),
+        "quote_header": str(workspace_setting(workspace_id, "quote_header", "PlanReader Estimating")),
         "quote_footer": str(workspace_setting(workspace_id, "quote_footer", "Valid for 30 days. All quantities require estimator review against the current issued drawings and specification before pricing or construction use.")),
     }
 
@@ -4414,7 +4414,7 @@ def excel_export_bytes(workspace_id: int) -> bytes:
             ["Estimator", workspace.get("estimator", "")],
             ["Status", workspace.get("status", "")],
             ["Generated", now_stamp()],
-            ["Take-off method", "Premier Brushworks subscription paint take-off workflow"],
+            ["Take-off method", "PlanReader construction take-off workflow"],
             ["3D model status", "Conceptual unless masses are marked Measured or Verified"],
         ],
         columns=["Field", "Value"],
@@ -4485,7 +4485,7 @@ def zip_export_bytes(workspace_id: int) -> bytes:
                 zf.write(path, f"rendered_pages/{safe_name(page.get('page_label'))}_{page.get('id')}.png")
         zf.writestr(
             "README.txt",
-            "Premier Brushworks PlanReader export. The 3D model is conceptual unless geometry is marked Measured or Verified. All quantities must be reviewed against the current issued drawings and specifications before pricing or construction use.\n",
+            "PlanReader export. The 3D model is conceptual unless geometry is marked Measured or Verified. All quantities must be reviewed against the current issued drawings and specifications before pricing or construction use.\n",
         )
     return output.getvalue()
 
@@ -4773,11 +4773,11 @@ def next_jobhub_job_no(bridge: JobHubBridge | None) -> str:
     back to a dated local number when JobHub is not reachable.
     """
     if not bridge:
-        return f"PB-{datetime.now().strftime('%y%m%d')}"
+        return f"PR-{datetime.now().strftime('%y%m%d')}"
     try:
         tables = set(bridge.table_names())
     except Exception:
-        return f"PB-{datetime.now().strftime('%y%m%d')}"
+        return f"PR-{datetime.now().strftime('%y%m%d')}"
     if "jobs" not in tables:
         return "PB25001"
     try:
@@ -4789,7 +4789,7 @@ def next_jobhub_job_no(bridge: JobHubBridge | None) -> str:
     try:
         rows = bridge.query("SELECT job_no FROM jobs WHERE job_no LIKE 'PB%' ORDER BY job_no DESC LIMIT 1")
     except Exception:
-        return f"PB-{datetime.now().strftime('%y%m%d')}"
+        return f"PR-{datetime.now().strftime('%y%m%d')}"
     if not rows:
         return "PB25001"
     last = str(rows[0].get("job_no") or "")
@@ -4831,7 +4831,7 @@ def create_linked_jobhub_job(bridge: JobHubBridge | None, job_no: str, job_name:
         bridge.execute(
             "INSERT INTO jobs(job_no,job_name,site_address,status,notes,start_date,end_date) VALUES(?,?,?,?,?,?,?)",
             (job_no, str(job_name or ""), str(site_address or ""), str(status or "Active"),
-             "Created by PB PlanReader sync.", datetime.now().date().isoformat(), ""),
+             "Created by PlanReader sync.", datetime.now().date().isoformat(), ""),
         )
     except Exception:
         return None
@@ -4908,7 +4908,7 @@ def _takeoff_summary_csv(takeoff: pd.DataFrame) -> str:
 
 def _progress_package_readme(workspace: dict[str, Any], takeoff: pd.DataFrame, pages: pd.DataFrame) -> str:
     lines = [
-        "PB PlanReader — progress marker package",
+        "PlanReader — progress marker package",
         "=======================================",
         f"Job number:        {workspace.get('job_no', '')}",
         f"Project:           {workspace.get('job_name', '')}",
@@ -5148,7 +5148,7 @@ def push_progress_marker_to_jobhub(workspace_id: int, bridge: JobHubBridge, crea
                 blob_data=excluded.blob_data, created_at=excluded.created_at
             """,
             (job_id_int, file_name, "application/zip", "Progress Marker",
-             f"PB PlanReader progress marker: 3D render + take-off + job documents. Generated by {created_by}.",
+             f"PlanReader progress marker: 3D render + take-off + job documents. Generated by {created_by}.",
              base64.b64encode(blob_bytes).decode("ascii"), stamp),
         )
         blob_recorded = True
@@ -5234,7 +5234,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
 
     job_num = safe_name(workspace.get("job_no")) or "NOJOB"
     takeoff_no = f"PR-{job_num}-PUB-{preflight_fingerprint[:12]}"
-    pkg_fp_note = f"Published by PB PlanReader. Preflight Fingerprint: {preflight_fingerprint} | Payload Hash: {payload_hash}"
+    pkg_fp_note = f"Published by PlanReader. Preflight Fingerprint: {preflight_fingerprint} | Payload Hash: {payload_hash}"
     fp_pattern = f"%{preflight_fingerprint}%"
 
     docs = ", ".join(d["file_name"] for d in lquery("SELECT file_name FROM documents WHERE workspace_id=? ORDER BY id", (workspace_id,)))
@@ -5301,7 +5301,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                        WHERE job_id=? AND (takeoff_no=? OR notes LIKE ?) AND status IN ('Published', 'Pending')
                    ) RETURNING id""",
                 (job_id_int, takeoff_no, datetime.now().date().isoformat(), "Pending", docs, interior, exterior,
-                 total_hours, total_litres, "PB PlanReader subscription method",
+                 total_hours, total_litres, "PlanReader take-off method",
                  "Final quantities approved for pricing.", workspace.get("executive_summary", ""),
                  created_by, stamp, stamp, "Publish in progress...",
                  job_id_int, takeoff_no, fp_pattern),
@@ -5317,7 +5317,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                        WHERE job_id=? AND (takeoff_no=? OR notes LIKE ?) AND status IN ('Published', 'Pending')
                    )""",
                 (job_id_int, takeoff_no, datetime.now().date().isoformat(), "Pending", docs, interior, exterior,
-                 total_hours, total_litres, "PB PlanReader subscription method",
+                 total_hours, total_litres, "PlanReader take-off method",
                  "Final quantities approved for pricing.", workspace.get("executive_summary", ""),
                  created_by, stamp, stamp, "Publish in progress...",
                  job_id_int, takeoff_no, fp_pattern),
@@ -5340,7 +5340,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                        blob_data=excluded.blob_data, created_at=excluded.created_at""",
                 (job_id_int, quote_name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                  "Final quotation",
-                 f"Priced per-level quotation generated by PB PlanReader ({created_by}).",
+                 f"Priced per-level quotation generated by PlanReader ({created_by}).",
                  base64.b64encode(quote_bytes).decode("ascii"), stamp),
                 conn=conn
             )
@@ -5380,7 +5380,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                 line_count += 1
 
             bridge.execute(
-                "UPDATE jobs SET status=?, notes=COALESCE(notes, '') || ' | Published by PB PlanReader.' WHERE id=?",
+                "UPDATE jobs SET status=?, notes=COALESCE(notes, '') || ' | Published by PlanReader.' WHERE id=?",
                 ("Published", job_id_int),
                 conn=conn
             )
@@ -5545,7 +5545,7 @@ def login_screen(bridge: JobHubBridge | None) -> None:
 
 
 def sidebar_workspace_selector(bridge: JobHubBridge | None) -> int | None:
-    st.sidebar.markdown("## PB PlanReader")
+    st.sidebar.markdown("## PlanReader 3D")
     st.sidebar.caption(f"Standalone app · v{APP_VERSION}")
     if st.sidebar.button("Sign out"):
         for key in ["planreader_user", "workspace_id"]:
@@ -8354,7 +8354,7 @@ def settings_page(workspace:dict[str,Any],bridge:JobHubBridge | None,session_api
         margin=p1.number_input("Pricing mark-up (%)",min_value=0.0,value=float(workspace_setting(wid,"pricing_margin_pct",0.0)),step=0.5)
         gst=p2.number_input("GST rate (%)",min_value=0.0,value=float(workspace_setting(wid,"gst_rate_pct",10.0)),step=0.5)
         basis=st.radio("Internal wall pricing basis",options=["wall_m2","floor_m2"],format_func=lambda o:"Wall m² (rate × measured wall area)" if o=="wall_m2" else "Floor m² (rate × each level's floor area)",index=0 if workspace_setting(wid,"internal_pricing_basis","wall_m2")!="floor_m2" else 1,help="Wall m² prices internal wall rows from their measured wall area. Floor m² prices internal wall rows from each level's internal floor area (rate × floor m²), with measured wall m² still shown for reference in the schedule and quotation. Floor-area rows are never priced themselves.")
-        header=st.text_input("Quote header / company name",value=str(workspace_setting(wid,"quote_header","Premier Brushworks Pty Ltd")))
+        header=st.text_input("Quote header / company name",value=str(workspace_setting(wid,"quote_header","PlanReader Estimating")))
         footer=st.text_area("Quote footer",value=str(workspace_setting(wid,"quote_footer","Valid for 30 days. All quantities require estimator review against the current issued drawings and specification before pricing or construction use.")),height=90)
         if st.form_submit_button("Save project settings",type="primary"):
             for key,val in [("default_coverage_m2_per_litre",coverage),("default_productivity_m2_per_hour",productivity),("default_wall_height_m",wall_height),("pricing_margin_pct",margin),("gst_rate_pct",gst),("internal_pricing_basis",basis),("quote_header",header),("quote_footer",footer)]:

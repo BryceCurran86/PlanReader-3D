@@ -1,8 +1,8 @@
 """Residential roof, gable, eaves/soffit, fascia, gutter, downpipe, external finish & live trade costing.
 
 100% general across residential houses and apartments — zero job-specific rules,
-zero fabricated gables/overhangs/stud spacings, exact-cent Decimal costing reusing
-Premier Brushworks' estimating rate defaults with full live user editability.
+zero fabricated gables/overhangs/stud spacings, exact-cent Decimal costing with
+standard editable estimating rate defaults and full live user editability.
 """
 from __future__ import annotations
 
@@ -466,37 +466,37 @@ def extract_and_measure_roof_exterior_envelope(
     }
 
 
-# Editable default AUD trade rates (reusing Premier Brushworks' defaults from pb_planreader_3d_app.py
+# Editable default AUD trade rates (standard residential estimating defaults
 # for painting/plasterboard/cladding/doors/windows/skirting/architraves/fascia/gutter/downpipes/soffit,
 # plus standard residential supply+install placeholders clearly flagged as editable by the owner).
 DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
-    "internal_walls_dry_plasterboard": {"label": "Internal Walls — Dry Plasterboard (Net)", "unit": "m²", "rate": 28.00, "source": "Premier Brushworks default"},
-    "internal_walls_wet_area": {"label": "Internal Walls — Wet Area Lining/Prep (Net)", "unit": "m²", "rate": 30.00, "source": "Premier Brushworks default"},
-    "internal_walls_garage": {"label": "Internal Walls — Garage (Net)", "unit": "m²", "rate": 28.00, "source": "Premier Brushworks default"},
-    "external_facade_cladding": {"label": "External Facade Cladding / Finish (Net)", "unit": "m²", "rate": 42.00, "source": "Premier Brushworks default"},
-    "doors_supply_hang": {"label": "Doors (Supply / Finish Allowance)", "unit": "No.", "rate": 220.00, "source": "Premier Brushworks default"},
-    "windows_supply_finish": {"label": "Windows (Jamb / Finish Allowance)", "unit": "No.", "rate": 280.00, "source": "Premier Brushworks default"},
-    "ceilings_lined": {"label": "Ceilings — Flat & Raked (Independent)", "unit": "m²", "rate": 25.00, "source": "Premier Brushworks default"},
+    "internal_walls_dry_plasterboard": {"label": "Internal Walls — Dry Plasterboard (Net)", "unit": "m²", "rate": 28.00, "source": "Standard estimating default"},
+    "internal_walls_wet_area": {"label": "Internal Walls — Wet Area Lining/Prep (Net)", "unit": "m²", "rate": 30.00, "source": "Standard estimating default"},
+    "internal_walls_garage": {"label": "Internal Walls — Garage (Net)", "unit": "m²", "rate": 28.00, "source": "Standard estimating default"},
+    "external_facade_cladding": {"label": "External Facade Cladding / Finish (Net)", "unit": "m²", "rate": 42.00, "source": "Standard estimating default"},
+    "doors_supply_hang": {"label": "Doors (Supply / Finish Allowance)", "unit": "No.", "rate": 220.00, "source": "Standard estimating default"},
+    "windows_supply_finish": {"label": "Windows (Jamb / Finish Allowance)", "unit": "No.", "rate": 280.00, "source": "Standard estimating default"},
+    "ceilings_lined": {"label": "Ceilings — Flat & Raked (Independent)", "unit": "m²", "rate": 25.00, "source": "Standard estimating default"},
     "ceiling_junction_square_set": {"label": "Ceiling-to-Wall Junction — Square Set", "unit": "lm", "rate": 18.00, "source": "Editable trade default"},
     "ceiling_junction_shadowline": {"label": "Ceiling-to-Wall Junction — P50 Shadowline", "unit": "lm", "rate": 24.00, "source": "Editable trade default"},
-    "ceiling_junction_cornice": {"label": "Ceiling-to-Wall Junction — Cornice (Editable Style)", "unit": "lm", "rate": 14.00, "source": "Premier Brushworks default"},
-    "flooring_standard": {"label": "Flooring — Vinyl / Carpet / Timber (+11 mm)", "unit": "m²", "rate": 60.00, "source": "Premier Brushworks default"},
+    "ceiling_junction_cornice": {"label": "Ceiling-to-Wall Junction — Cornice (Editable Style)", "unit": "lm", "rate": 14.00, "source": "Standard estimating default"},
+    "flooring_standard": {"label": "Flooring — Vinyl / Carpet / Timber (+11 mm)", "unit": "m²", "rate": 60.00, "source": "Standard estimating default"},
     "flooring_tiles": {"label": "Flooring — Wet-Area Tiles (+11 mm)", "unit": "m²", "rate": 85.00, "source": "Editable trade default"},
-    "flooring_epoxy": {"label": "Flooring — Garage Epoxy Coating (0 mm ext)", "unit": "m²", "rate": 95.00, "source": "Premier Brushworks default"},
-    "flooring_concrete": {"label": "Flooring — Garage Concrete Seal (0 mm ext)", "unit": "m²", "rate": 42.00, "source": "Premier Brushworks default"},
-    "skirting_timber": {"label": "Skirting — Timber (Net Dry Rooms)", "unit": "lm", "rate": 15.00, "source": "Premier Brushworks default"},
+    "flooring_epoxy": {"label": "Flooring — Garage Epoxy Coating (0 mm ext)", "unit": "m²", "rate": 95.00, "source": "Standard estimating default"},
+    "flooring_concrete": {"label": "Flooring — Garage Concrete Seal (0 mm ext)", "unit": "m²", "rate": 42.00, "source": "Standard estimating default"},
+    "skirting_timber": {"label": "Skirting — Timber (Net Dry Rooms)", "unit": "lm", "rate": 15.00, "source": "Standard estimating default"},
     "skirting_wet_tile": {"label": "Skirting — Wet-Area Tile Skirting", "unit": "lm", "rate": 22.00, "source": "Editable trade default"},
-    "architraves": {"label": "Architraves (Jamb Boundary Rule)", "unit": "lm", "rate": 15.00, "source": "Premier Brushworks default"},
+    "architraves": {"label": "Architraves (Jamb Boundary Rule)", "unit": "lm", "rate": 15.00, "source": "Standard estimating default"},
     "cabinetry_assemblies": {"label": "Cabinetry & Joinery Assemblies", "unit": "No.", "rate": 1850.00, "source": "Editable trade default"},
     "framing_wall_plates": {"label": "Framing — Wall Plates (Bottom + Double Top)", "unit": "lm", "rate": 18.00, "source": "Editable trade default"},
     "framing_lintels": {"label": "Framing — Opening Lintels (Order Length)", "unit": "lm", "rate": 45.00, "source": "Editable trade default"},
     "roof_sheeting_main": {"label": "Roof Sheeting — Main Sloped Roof", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
     "roof_sheeting_patio": {"label": "Roof Sheeting — Alfresco / Patio / Porch", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
-    "eaves_soffit_lining": {"label": "Eaves / Soffit Lining", "unit": "m²", "rate": 38.00, "source": "Premier Brushworks default"},
-    "external_soffit_beading": {"label": "External Soffit Timber Beading / Scotia / Quad", "unit": "lm", "rate": 12.00, "source": "Premier Brushworks default"},
-    "fascia": {"label": "Fascia (Colorbond / Timber)", "unit": "lm", "rate": 20.00, "source": "Premier Brushworks default"},
-    "gutters": {"label": "Eaves Gutters", "unit": "lm", "rate": 18.00, "source": "Premier Brushworks default"},
-    "downpipes": {"label": "Downpipes", "unit": "No.", "rate": 32.00, "source": "Premier Brushworks default"},
+    "eaves_soffit_lining": {"label": "Eaves / Soffit Lining", "unit": "m²", "rate": 38.00, "source": "Standard estimating default"},
+    "external_soffit_beading": {"label": "External Soffit Timber Beading / Scotia / Quad", "unit": "lm", "rate": 12.00, "source": "Standard estimating default"},
+    "fascia": {"label": "Fascia (Colorbond / Timber)", "unit": "lm", "rate": 20.00, "source": "Standard estimating default"},
+    "gutters": {"label": "Eaves Gutters", "unit": "lm", "rate": 18.00, "source": "Standard estimating default"},
+    "downpipes": {"label": "Downpipes", "unit": "No.", "rate": 32.00, "source": "Standard estimating default"},
 }
 
 

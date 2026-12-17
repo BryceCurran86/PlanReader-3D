@@ -1,4 +1,4 @@
-"""Premier Brushworks PlanReader v1.2 import fixes.
+"""PlanReader v1.2 import fixes.
 
 This overlay sits on top of the v1.1 estimating behaviour and fixes the
 spreadsheet import path used for PB / JobHub take-offs.
@@ -8,7 +8,7 @@ Key differences from the generic importer:
 - recognises JobHub column names directly;
 - understands separate Qty m² / Lineal m / Count columns;
 - never drops a line just because its quantity is not in the first quantity column;
-- normalises imported rows through the Premier Brushworks v1.1 take-off method.
+- normalises imported rows through the PlanReader v1.1 take-off method.
 """
 from __future__ import annotations
 

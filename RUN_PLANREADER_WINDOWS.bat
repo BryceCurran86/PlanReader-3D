@@ -1,11 +1,11 @@
 @echo off
-title Premier Brushworks Plan Reader and 3D Take-off
+title PlanReader 3D — Construction Take-off
 cd /d "%~dp0"
 
 if /I "%~1"=="benchmark" goto local_benchmark
 
 echo.
-echo Premier Brushworks Plan Reader and 3D Take-off
+echo PlanReader 3D — Construction Take-off
 echo =================================================
 echo.
 echo Installing or updating requirements...

@@ -1,4 +1,4 @@
-"""Premier Brushworks PlanReader v1.1 behaviour overlay.
+"""PlanReader v1.1 behaviour overlay.
 
 Generated deployment wrapper. The embedded source patches the existing v1.0 app
 at startup so the large base application can stay untouched and reversible.
