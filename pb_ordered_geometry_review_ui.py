@@ -158,6 +158,15 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         st.dataframe([{"PDF page": row["page_index"]+1, "Classification": row["classification"],
                        "Source route": row["source_route"] or "Evidence only"}
                       for row in report["page_selection"]], use_container_width=True)
+        ms = report.get("multistorey_rollup") or {}
+        if ms.get("is_multistorey"):
+            st.info(
+                f"Multi-storey building detected ({ms['storey_count']} floor levels"
+                + (" · stairs detected" if ms.get("stairs_detected") else "")
+                + (" · balconies detected" if ms.get("balconies_detected") else "")
+                + f") · Combined Total (Inc GST): ${ms.get('combined_grand_total_inc_gst', 0.0):,.2f} AUD"
+            )
+            st.dataframe(ms.get("levels") or [], use_container_width=True)
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             if page["status"] == "CANDIDATE":
@@ -238,21 +247,34 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             )
                         live_cost = nine_trade.get("live_trade_costing") or evidence.get("live_trade_costing") or {}
                         if live_cost.get("lines"):
-                            st.caption("Live Editable Trade Costing (AUD — edit any Unit Rate to recalculate totals instantly):")
-                            margin_pct = 0.0
-                            gst_pct = 10.0
-                            overrides: dict[str, float] = {}
+                            from pb_residential_ratebook_store import (
+                                get_estimator_signoff,
+                                load_saved_ratebook,
+                                record_estimator_signoff,
+                                save_company_ratebook,
+                            )
+                            saved_rb = load_saved_ratebook()
+                            st.caption("Live Editable Trade Costing (AUD — edit any Unit Rate; save as Company Ratebook to persist across jobs):")
+                            margin_pct = float(saved_rb.get("margin_pct", 0.0))
+                            gst_pct = float(saved_rb.get("gst_pct", 10.0))
+                            stud_override = saved_rb.get("stud_spacing_override_mm")
+                            overrides: dict[str, float] = dict(saved_rb.get("rate_overrides") or {})
                             if hasattr(st, "number_input"):
-                                c1, c2 = st.columns(2) if hasattr(st, "columns") else (st, st)
-                                margin_pct = float(c1.number_input("Margin (%)", min_value=0.0, max_value=95.0, value=0.0, step=1.0, key=f"ordered_margin_{workspace_id}_{document_id}_{page['page_index']}"))
-                                gst_pct = float(c2.number_input("GST (%)", min_value=0.0, max_value=25.0, value=10.0, step=1.0, key=f"ordered_gst_{workspace_id}_{document_id}_{page['page_index']}"))
+                                c1, c2, c3 = st.columns(3) if hasattr(st, "columns") else (st, st, st)
+                                margin_pct = float(c1.number_input("Margin (%)", min_value=0.0, max_value=95.0, value=margin_pct, step=1.0, key=f"ordered_margin_{workspace_id}_{document_id}_{page['page_index']}"))
+                                gst_pct = float(c2.number_input("GST (%)", min_value=0.0, max_value=25.0, value=gst_pct, step=1.0, key=f"ordered_gst_{workspace_id}_{document_id}_{page['page_index']}"))
+                                if hasattr(c3, "selectbox"):
+                                    stud_opts = ["Auto (sheet only)", "450 mm", "600 mm"]
+                                    stud_idx = 1 if stud_override == 450 else (2 if stud_override == 600 else 0)
+                                    picked_stud = c3.selectbox("Stud spacing override", stud_opts, index=stud_idx, key=f"ordered_stud_{workspace_id}_{document_id}_{page['page_index']}")
+                                    stud_override = 450 if picked_stud == "450 mm" else (600 if picked_stud == "600 mm" else None)
                             edit_rows = [
                                 {
                                     "rate_key": ln["rate_key"],
                                     "Item": ln["item"],
                                     "Qty": ln["quantity"],
                                     "Unit": ln["unit"],
-                                    "Rate (AUD)": ln["unit_rate"],
+                                    "Rate (AUD)": overrides.get(ln["rate_key"], ln["unit_rate"]),
                                     "Total (AUD)": ln["line_total"],
                                 }
                                 for ln in live_cost["lines"]
@@ -275,6 +297,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             live_cost = compute_live_trade_costing(
                                 nine_trade,
                                 roof_exterior=nine_trade.get("roof_and_exterior") or evidence.get("roof_and_exterior"),
+                                complete_trades=nine_trade.get("complete_trades") or evidence.get("complete_trades"),
                                 rate_overrides=overrides,
                                 margin_pct=margin_pct,
                                 gst_pct=gst_pct,
@@ -285,15 +308,43 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 f"**GST ({live_cost['gst_pct']:.0f}%):** ${live_cost['gst_amount']:,.2f} · "
                                 f"**Grand Total (Inc GST):** ${live_cost['grand_total_inc_gst']:,.2f} AUD"
                             )
+                            if hasattr(st, "button"):
+                                if st.button("Save Rates as Persistent Company Ratebook", key=f"ordered_save_rb_{workspace_id}_{document_id}_{page['page_index']}"):
+                                    n_saved = save_company_ratebook(
+                                        overrides,
+                                        margin_pct=margin_pct,
+                                        gst_pct=gst_pct,
+                                        stud_spacing_override_mm=stud_override,
+                                    )
+                                    st.success(f"Saved {n_saved} trade rates + margin ({margin_pct:.0f}%) + GST ({gst_pct:.0f}%) to your persistent company ratebook.")
+                            # Estimator Sign-Off gate bound to exact PDF SHA + locked wall SHA
+                            signoff = get_estimator_signoff(
+                                source_sha256=str(source.digest),
+                                wall_inventory_sha256=str(page.get("wall_inventory_sha256") or ""),
+                            )
+                            if signoff.get("approved_for_quote"):
+                                st.success(f"ESTIMATOR SIGNED OFF ({signoff.get('estimator_name')} · {signoff.get('signed_at')}) — Approved for Quote.")
+                            if hasattr(st, "button"):
+                                if st.button(
+                                    "Revoke Sign-Off (Return to Review)" if signoff.get("approved_for_quote") else "Estimator Sign-Off (Approve for Quote)",
+                                    key=f"ordered_signoff_{workspace_id}_{document_id}_{page['page_index']}",
+                                ):
+                                    record_estimator_signoff(
+                                        source_sha256=str(source.digest),
+                                        wall_inventory_sha256=str(page.get("wall_inventory_sha256") or ""),
+                                        estimator_name="Estimator",
+                                        approved=not bool(signoff.get("approved_for_quote")),
+                                    )
+                                    st.success("Updated estimator sign-off status for this locked drawing revision.")
                             if callable(on_load_to_workspace) and hasattr(st, "button"):
                                 if st.button(
-                                    "Load into Workspace Take-off Schedule & Quote (Review)",
+                                    "Load into Workspace Take-off Schedule & Quote",
                                     type="primary",
                                     key=f"ordered_load_ws_{workspace_id}_{document_id}_{page['page_index']}",
                                 ):
                                     loaded_count = on_load_to_workspace(live_cost, int(page["page_index"]) + 1)
                                     st.success(
-                                        f"Loaded {loaded_count} provisional trade rows into the Workspace Take-off Schedule & Quotation (review only until signed off)."
+                                        f"Loaded {loaded_count} trade rows into the Workspace Take-off Schedule & Quotation."
                                     )
                             if hasattr(st, "download_button"):
                                 st.download_button(

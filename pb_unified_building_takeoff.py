@@ -908,6 +908,18 @@ def export_nine_trade_boq_csv(nine_trade_takeoff: Mapping[str, Any]) -> str:
         writer.writerow(["12b_ceiling_junction_shadowline", "YES", "MEASURED", cj["shadowline_lm"], "lm", "P50/shadowline perimeter", "NO (Review Only)"])
     if cj.get("cornice_lm"):
         writer.writerow(["12c_ceiling_junction_cornice", "YES", "MEASURED", cj["cornice_lm"], "lm", f"style={cj.get('primary_cornice_style')}", "NO (Review Only)"])
+    ct = nine_trade_takeoff.get("complete_trades") or {}
+    wt_sp = ct.get("wall_tiling_and_painting_split") or {}
+    if wt_sp.get("internal_wall_tiling_m2"):
+        writer.writerow(["1d_internal_wall_tiling_zero_overlap", "YES", "MEASURED", wt_sp["internal_wall_tiling_m2"], "m²", f"basis={wt_sp.get('wall_tiling_basis')}", "NO (Review Only)"])
+    if wt_sp.get("total_internal_wall_painting_m2"):
+        writer.writerow(["1e_internal_wall_painting_net_excl_tiles", "YES", "MEASURED", wt_sp["total_internal_wall_painting_m2"], "m²", f"dry={wt_sp.get('internal_dry_wall_painting_m2')}, wet_untiled={wt_sp.get('internal_wet_wall_painting_m2')}, garage={wt_sp.get('internal_garage_wall_painting_m2')}", "NO (Review Only)"])
+    cab_d = ct.get("detailed_cabinetry") or {}
+    if cab_d.get("estimated_benchtop_area_m2"):
+        writer.writerow(["8b_cabinetry_benchtops_and_joinery_run", "YES", "MEASURED", cab_d["estimated_benchtop_area_m2"], "m²", f"total_run={cab_d.get('total_joinery_linear_m')} lm (kit={cab_d.get('kitchen_cabinetry_run_lm')}, ldry={cab_d.get('laundry_cabinetry_run_lm')}, vanity={cab_d.get('vanity_run_lm')}, storage={cab_d.get('storage_robe_pantry_run_lm')})", "NO (Review Only)"])
+    bs = ct.get("bracing_and_steel") or {}
+    if bs.get("estimated_stud_count"):
+        writer.writerow(["9e_wall_studs_and_noggings", "YES", "MEASURED", bs["estimated_stud_count"], "No.", f"spacing={bs.get('effective_stud_spacing_mm')} mm ({bs.get('stud_spacing_source')}), noggings={bs.get('nogging_run_lm')} lm", "NO (Review Only)"])
     return buf.getvalue()
 
 

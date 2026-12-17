@@ -31,6 +31,16 @@ from pb_residential_room_geometry import (
     reconcile_wall_faces,
 )
 from pb_residential_structural_authentication import authenticate_residential_structure
+from pb_residential_complete_trades import (
+    compute_detailed_cabinetry_measurements,
+    compute_ncc_waterproofing_takeoff,
+    compute_wall_tiling_painting_and_cladding_split,
+    extract_and_measure_bracing_and_steel,
+    extract_and_measure_roof_details_and_insulation,
+    extract_and_measure_slab_and_siteworks,
+    extract_electrical_and_plumbing_fixtures,
+)
+from pb_residential_ratebook_store import load_saved_ratebook
 from pb_residential_roof_exterior_costing import (
     compute_live_trade_costing,
     extract_and_measure_roof_exterior_envelope,
@@ -271,9 +281,141 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             ),
         },
     ])
+    # Complete residential trades (Items #1-#7): slab, roof capping/insulation, wall tiling/painting split,
+    # detailed cabinetry benchtop m2, NCC waterproofing, bracing/steel/studs, electrical & plumbing fixtures
+    garage_ceil_m2 = sum(
+        float(c.get("measured_ceiling_area_m2") or 0.0)
+        for c in ((nine_trade_takeoff.get("measurements") or {}).get("ceiling_measurements") or ())
+        if "GARAGE" in str(c.get("display_name") or "").upper()
+    )
+    slab_sw = extract_and_measure_slab_and_siteworks(
+        source,
+        building_envelope_plan_m2=rd.get("building_envelope_plan_m2"),
+        exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
+        outdoor_covered_zones_m2=rd.get("outdoor_covered_zones_m2"),
+    )
+    roof_ins = extract_and_measure_roof_details_and_insulation(
+        source,
+        regions=included,
+        mm_per_pt=scale,
+        dominant_pitch_degrees=rd.get("main_pitch_degrees"),
+        sloped_main_roof_m2=rd.get("sloped_main_roof_sheeting_area_m2"),
+        secondary_patio_roof_m2=rd.get("secondary_patio_roof_sheeting_area_m2"),
+        total_ceiling_m2=(nine_trade_takeoff.get("measurements") or {}).get("total_ceiling_area_m2"),
+        garage_ceiling_m2=garage_ceil_m2,
+        external_wall_net_m2=wall_m_nt.get("external_wall_net_area_m2"),
+        gable_evidenced=bool((rd.get("gables") or {}).get("gable_evidenced")),
+    )
+    wt_split = compute_wall_tiling_painting_and_cladding_split(
+        source,
+        wall_measurements=wall_m_nt,
+        wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
+        external_finishes=ef,
+    )
+    cab_detail = compute_detailed_cabinetry_measurements(
+        source,
+        regions=included,
+        cabinetry_takeoff=nine_trade_takeoff.get("cabinetry") or {},
+        mm_per_pt=scale,
+    )
+    wp_takeoff = compute_ncc_waterproofing_takeoff(
+        included,
+        openings["openings"],
+        mm_per_pt=scale,
+        space_accounting=space_accounting,
+    )
+    saved_rb = load_saved_ratebook()
+    fr_nt = nine_trade_takeoff.get("framing") or {}
+    bracing_steel = extract_and_measure_bracing_and_steel(
+        source,
+        wall_frame_run_lm=fr_nt.get("estimated_wall_frame_run_lm"),
+        wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
+        source_stud_spacing_mm=fr_nt.get("source_stud_spacing_mm"),
+        builder_stud_spacing_override_mm=saved_rb.get("stud_spacing_override_mm"),
+    )
+    elec_plumb = extract_electrical_and_plumbing_fixtures(
+        source,
+        registration=registration,
+        floor_plan_page_index=page_index,
+    )
+    complete_trades = {
+        "slab_and_siteworks": slab_sw,
+        "roof_details_and_insulation": roof_ins,
+        "wall_tiling_and_painting_split": wt_split,
+        "detailed_cabinetry": cab_detail,
+        "waterproofing": wp_takeoff,
+        "bracing_and_steel": bracing_steel,
+        "electrical_and_plumbing": elec_plumb,
+    }
+    nine_trade_takeoff["complete_trades"] = complete_trades
+    ins_info = roof_ins["insulation"]
+    rcap_info = roof_ins["roof_capping"]
+    el_info = elec_plumb["electrical"]
+    pl_info = elec_plumb["plumbing"]
+    nine_trade_takeoff["trade_ledger"].extend([
+        {
+            "trade": "13_slab_footings_siteworks",
+            "acknowledged": slab_sw["acknowledged"],
+            "status": slab_sw["status"],
+            "primary_quantity": slab_sw.get("total_slab_area_m2"),
+            "unit": "m²",
+            "notes": (
+                f"system={slab_sw.get('slab_system')}, edge={slab_sw.get('slab_edge_perimeter_lm')} lm, "
+                f"thick={slab_sw.get('documented_concrete_thickness_mm')} mm, vol={slab_sw.get('slab_topping_concrete_volume_m3')} m³, "
+                f"pod={slab_sw.get('documented_waffle_pod_void_mm')} mm, siteworks={slab_sw.get('siteworks_detected')}"
+            ),
+        },
+        {
+            "trade": "14_insulation_and_roof_capping",
+            "acknowledged": ins_info["acknowledged"] or (rcap_info.get("total_ridge_and_hip_lm") is not None),
+            "status": ins_info["status"],
+            "primary_quantity": ins_info.get("ceiling_batts_area_m2"),
+            "unit": "m²",
+            "notes": (
+                f"ceil={ins_info.get('ceiling_batts_spec')} ({ins_info.get('ceiling_batts_area_m2')} m²), "
+                f"wall={ins_info.get('external_wall_batts_spec')} ({ins_info.get('external_wall_batts_area_m2')} m²), "
+                f"sarking={ins_info.get('roof_blanket_sarking_spec')} ({ins_info.get('roof_blanket_sarking_area_m2')} m²), "
+                f"ridge_hip={rcap_info.get('total_ridge_and_hip_lm')} lm"
+            ),
+        },
+        {
+            "trade": "15_waterproofing_membrane",
+            "acknowledged": wp_takeoff["acknowledged"],
+            "status": wp_takeoff["status"],
+            "primary_quantity": wp_takeoff.get("total_waterproofing_membrane_m2"),
+            "unit": "m²",
+            "notes": (
+                f"floor={wp_takeoff.get('floor_membrane_m2')} m², shower_walls={wp_takeoff.get('shower_wall_membrane_m2')} m², "
+                f"upturn={wp_takeoff.get('wall_floor_upturn_150mm_lm')} lm, waterstops={wp_takeoff.get('doorway_waterstop_angles_lm')} lm"
+            ),
+        },
+        {
+            "trade": "16_electrical_fixtures",
+            "acknowledged": el_info["acknowledged"],
+            "status": el_info["status"],
+            "primary_quantity": el_info.get("total_fixture_count"),
+            "unit": "No.",
+            "notes": f"pages={el_info.get('source_pages')}, counts={el_info.get('counts_by_type')}",
+        },
+        {
+            "trade": "17_plumbing_fixtures",
+            "acknowledged": pl_info["acknowledged"],
+            "status": pl_info["status"],
+            "primary_quantity": pl_info.get("total_fixture_count"),
+            "unit": "No.",
+            "notes": f"page={pl_info.get('source_page')}, counts={pl_info.get('counts_by_type')}",
+        },
+    ])
     nine_trade_takeoff["total_trades"]=len(nine_trade_takeoff["trade_ledger"])
     nine_trade_takeoff["trades_acknowledged_count"]=sum(1 for row in nine_trade_takeoff["trade_ledger"] if row.get("acknowledged"))
-    live_trade_costing=compute_live_trade_costing(nine_trade_takeoff, roof_exterior=roof_exterior)
+    live_trade_costing=compute_live_trade_costing(
+        nine_trade_takeoff,
+        roof_exterior=roof_exterior,
+        complete_trades=complete_trades,
+        rate_overrides=saved_rb.get("rate_overrides"),
+        margin_pct=saved_rb.get("margin_pct", 0.0),
+        gst_pct=saved_rb.get("gst_pct", 10.0),
+    )
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
     nine_trade_takeoff["canonical_provisional_rows"]=emit_canonical_takeoff_rows(
         nine_trade_takeoff, source_page=f"PDF page {page_index+1}",
@@ -293,6 +435,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         opening_completeness_audit=openings,measurements=measured,
         unified_nine_trade_takeoff=nine_trade_takeoff,
         roof_and_exterior=roof_exterior,
+        complete_trades=complete_trades,
         live_trade_costing=live_trade_costing,
         completed_review_evidence_stages=stages,
         next_stage="independent_physical_geometry_and_quantity_authentication",

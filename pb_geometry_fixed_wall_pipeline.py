@@ -346,11 +346,17 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                                 pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     selected=[r['page_index'] for r in reports]
-    return dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,
-                controller=CONTROLLER_VERSION,
-                page_selection=[dict(page_index=d.page_index,classification=d.classification,
-                                     selected=d.page_index in selected,source_route=routes.get(d.page_index))
-                                for d in decisions])
+    out_report=dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,
+                    controller=CONTROLLER_VERSION,
+                    page_selection=[dict(page_index=d.page_index,classification=d.classification,
+                                         selected=d.page_index in selected,source_route=routes.get(d.page_index))
+                                    for d in decisions])
+    try:
+        from pb_residential_complete_trades import aggregate_multistorey_building_takeoff
+        out_report['multistorey_rollup']=aggregate_multistorey_building_takeoff(out_report)
+    except Exception:
+        pass
+    return out_report
 
 
 def render_fixed_regions(page, result):

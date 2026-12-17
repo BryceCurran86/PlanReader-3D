@@ -470,8 +470,9 @@ def extract_and_measure_roof_exterior_envelope(
 # for painting/plasterboard/cladding/doors/windows/skirting/architraves/fascia/gutter/downpipes/soffit,
 # plus standard residential supply+install placeholders clearly flagged as editable by the owner).
 DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
-    "internal_walls_dry_plasterboard": {"label": "Internal Walls — Dry Plasterboard (Net)", "unit": "m²", "rate": 28.00, "source": "Standard estimating default"},
-    "internal_walls_wet_area": {"label": "Internal Walls — Wet Area Lining/Prep (Net)", "unit": "m²", "rate": 30.00, "source": "Standard estimating default"},
+    "internal_walls_dry_plasterboard": {"label": "Internal Walls — Dry Plasterboard Painting (Net)", "unit": "m²", "rate": 28.00, "source": "Standard estimating default"},
+    "internal_walls_wet_area": {"label": "Internal Walls — Wet Area Un-tiled Painting (Net)", "unit": "m²", "rate": 30.00, "source": "Standard estimating default"},
+    "internal_wall_tiling": {"label": "Internal Walls — Wet-Area Wall Tiling (Zero Overlap)", "unit": "m²", "rate": 95.00, "source": "Editable trade default"},
     "internal_walls_garage": {"label": "Internal Walls — Garage (Net)", "unit": "m²", "rate": 28.00, "source": "Standard estimating default"},
     "external_facade_cladding": {"label": "External Facade Cladding / Finish (Net)", "unit": "m²", "rate": 42.00, "source": "Standard estimating default"},
     "doors_supply_hang": {"label": "Doors (Supply / Finish Allowance)", "unit": "No.", "rate": 220.00, "source": "Standard estimating default"},
@@ -492,11 +493,21 @@ DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
     "framing_lintels": {"label": "Framing — Opening Lintels (Order Length)", "unit": "lm", "rate": 45.00, "source": "Editable trade default"},
     "roof_sheeting_main": {"label": "Roof Sheeting — Main Sloped Roof", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
     "roof_sheeting_patio": {"label": "Roof Sheeting — Alfresco / Patio / Porch", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
+    "roof_ridge_and_hip_capping": {"label": "Roof Ridge & Hip Capping / Flashing", "unit": "lm", "rate": 28.00, "source": "Editable trade default"},
+    "gable_end_wall_cladding": {"label": "Gable End Wall Triangles (Separate from Roof)", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
     "eaves_soffit_lining": {"label": "Eaves / Soffit Lining", "unit": "m²", "rate": 38.00, "source": "Standard estimating default"},
     "external_soffit_beading": {"label": "External Soffit Timber Beading / Scotia / Quad", "unit": "lm", "rate": 12.00, "source": "Standard estimating default"},
     "fascia": {"label": "Fascia (Colorbond / Timber)", "unit": "lm", "rate": 20.00, "source": "Standard estimating default"},
     "gutters": {"label": "Eaves Gutters", "unit": "lm", "rate": 18.00, "source": "Standard estimating default"},
     "downpipes": {"label": "Downpipes", "unit": "No.", "rate": 32.00, "source": "Standard estimating default"},
+    "slab_concrete_area": {"label": "Concrete Slab & Footing System (Plan Area)", "unit": "m²", "rate": 165.00, "source": "Editable trade default"},
+    "insulation_ceiling_batts": {"label": "Insulation — Ceiling Batts (Excl. Garage)", "unit": "m²", "rate": 16.00, "source": "Editable trade default"},
+    "insulation_wall_batts": {"label": "Insulation — External Wall Batts & Wrap", "unit": "m²", "rate": 14.00, "source": "Editable trade default"},
+    "insulation_roof_sarking": {"label": "Insulation — Roof Sarking / Anticon Blanket", "unit": "m²", "rate": 18.00, "source": "Editable trade default"},
+    "waterproofing_membrane": {"label": "Wet-Area Waterproofing Membrane (NCC 2022)", "unit": "m²", "rate": 58.00, "source": "Editable trade default"},
+    "waterproofing_waterstop_angles": {"label": "Wet-Area Doorway Waterstop Angles", "unit": "lm", "rate": 25.00, "source": "Editable trade default"},
+    "electrical_fixtures": {"label": "Electrical Points & Fixtures Allowance", "unit": "No.", "rate": 145.00, "source": "Editable trade default"},
+    "plumbing_fixtures": {"label": "Plumbing Points & Fixtures Allowance", "unit": "No.", "rate": 420.00, "source": "Editable trade default"},
 }
 
 
@@ -504,6 +515,7 @@ def compute_live_trade_costing(
     nine_trade_takeoff: Mapping[str, Any],
     *,
     roof_exterior: Optional[Mapping[str, Any]] = None,
+    complete_trades: Optional[Mapping[str, Any]] = None,
     rate_overrides: Optional[Mapping[str, float]] = None,
     margin_pct: float = 0.0,
     gst_pct: float = 10.0,
@@ -520,6 +532,21 @@ def compute_live_trade_costing(
     ledger_by_trade = {row.get("trade"): row for row in (nine_trade_takeoff.get("trade_ledger") or ())}
     rd = (roof_exterior or {}).get("roof_and_drainage") or {}
     cj = (roof_exterior or {}).get("ceiling_wall_junctions") or {}
+    ct = complete_trades or nine_trade_takeoff.get("complete_trades") or {}
+    wt_split = ct.get("wall_tiling_and_painting_split") or {}
+    slab_info = ct.get("slab_and_siteworks") or {}
+    roof_ins = ct.get("roof_details_and_insulation") or {}
+    rcap = roof_ins.get("roof_capping") or {}
+    ins = roof_ins.get("insulation") or {}
+    wp = ct.get("waterproofing") or {}
+    ep = ct.get("electrical_and_plumbing") or {}
+
+    wet_paint_m2 = (
+        wt_split.get("internal_wet_wall_painting_m2")
+        if wt_split.get("zero_overlap_verified")
+        else wm.get("internal_wet_area_net_m2")
+    )
+    wet_tile_wall_m2 = wt_split.get("internal_wall_tiling_m2") if wt_split.get("zero_overlap_verified") else None
 
     floor_by_fin = meas.get("floor_totals_by_finish_m2") or {}
     floor_tiles_m2 = float(floor_by_fin.get("tiles") or 0.0)
@@ -532,8 +559,10 @@ def compute_live_trade_costing(
     )
 
     raw_quantities: list[tuple[str, Optional[float]]] = [
+        ("slab_concrete_area", slab_info.get("total_slab_area_m2")),
         ("internal_walls_dry_plasterboard", wm.get("internal_dry_plasterboard_net_m2")),
-        ("internal_walls_wet_area", wm.get("internal_wet_area_net_m2")),
+        ("internal_walls_wet_area", wet_paint_m2),
+        ("internal_wall_tiling", wet_tile_wall_m2),
         ("internal_walls_garage", wm.get("internal_garage_net_m2")),
         ("external_facade_cladding", wm.get("external_wall_net_area_m2")),
         ("doors_supply_hang", (ledger_by_trade.get("2_doors") or {}).get("primary_quantity")),
@@ -554,11 +583,20 @@ def compute_live_trade_costing(
         ("framing_lintels", fr.get("total_lintel_order_length_lm")),
         ("roof_sheeting_main", rd.get("sloped_main_roof_sheeting_area_m2")),
         ("roof_sheeting_patio", rd.get("secondary_patio_roof_sheeting_area_m2")),
+        ("roof_ridge_and_hip_capping", rcap.get("total_ridge_and_hip_lm")),
+        ("gable_end_wall_cladding", rcap.get("gable_wall_area_m2")),
         ("eaves_soffit_lining", rd.get("eaves_soffit_area_m2")),
         ("external_soffit_beading", rd.get("external_soffit_beading_lm")),
         ("fascia", rd.get("fascia_lm")),
         ("gutters", rd.get("gutter_lm")),
         ("downpipes", rd.get("downpipe_count")),
+        ("insulation_ceiling_batts", ins.get("ceiling_batts_area_m2")),
+        ("insulation_wall_batts", ins.get("external_wall_batts_area_m2")),
+        ("insulation_roof_sarking", ins.get("roof_blanket_sarking_area_m2")),
+        ("waterproofing_membrane", wp.get("total_waterproofing_membrane_m2")),
+        ("waterproofing_waterstop_angles", wp.get("doorway_waterstop_angles_lm")),
+        ("electrical_fixtures", (ep.get("electrical") or {}).get("total_fixture_count")),
+        ("plumbing_fixtures", (ep.get("plumbing") or {}).get("total_fixture_count")),
     ]
 
     lines: list[dict[str, Any]] = []
