@@ -31,6 +31,10 @@ from pb_residential_room_geometry import (
     reconcile_wall_faces,
 )
 from pb_residential_structural_authentication import authenticate_residential_structure
+from pb_residential_roof_exterior_costing import (
+    compute_live_trade_costing,
+    extract_and_measure_roof_exterior_envelope,
+)
 from pb_unified_building_takeoff import (
     build_discrepancy_review_checklist,
     build_unified_nine_trade_takeoff,
@@ -209,6 +213,68 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     )
     nine_trade_takeoff["internal_elevation_cabinetry"]=internal_elev_cabinetry
     nine_trade_takeoff["companion_framing_specs"]=framing_sheet_specs
+    wall_m_nt=(nine_trade_takeoff.get("measurements") or {}).get("wall_measurements") or {}
+    roof_exterior=extract_and_measure_roof_exterior_envelope(
+        source,
+        regions=included,
+        mm_per_pt=scale,
+        wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
+        dominant_pitch_degrees=features.get("dominant_pitch_degrees"),
+        registration=registration,
+        floor_plan_page_index=page_index,
+        external_wall_net_area_m2=wall_m_nt.get("external_wall_net_area_m2"),
+        external_wall_gross_area_m2=wall_m_nt.get("external_wall_gross_area_m2"),
+        exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
+    )
+    rd=roof_exterior["roof_and_drainage"]
+    cj=roof_exterior["ceiling_wall_junctions"]
+    ef=roof_exterior["external_finishes"]
+    nine_trade_takeoff["roof_and_exterior"]=roof_exterior
+    nine_trade_takeoff["trade_ledger"].extend([
+        {
+            "trade": "10_roof_gables_fascia_gutters",
+            "acknowledged": rd["acknowledged"],
+            "status": rd["status"],
+            "primary_quantity": rd.get("sloped_main_roof_sheeting_area_m2"),
+            "unit": "m²",
+            "notes": (
+                f"material={rd.get('roof_material')}, pitch={rd.get('main_pitch_degrees')}°, "
+                f"eave={rd.get('eave_overhang_mm')}mm, soffit={rd.get('eaves_soffit_area_m2')} m², "
+                f"soffit_beading={rd.get('external_soffit_beading_lm')} lm ({rd.get('external_soffit_beading_spec')}), "
+                f"fascia={rd.get('fascia_lm')} lm, gutter={rd.get('gutter_lm')} lm, "
+                f"DP={rd.get('downpipe_count')}, patio_roof={rd.get('secondary_patio_roof_sheeting_area_m2')} m², "
+                f"gables={rd['gables']['status']}"
+            ),
+        },
+        {
+            "trade": "11_external_finishes",
+            "acknowledged": ef["acknowledged"],
+            "status": ef["status"],
+            "primary_quantity": ef.get("external_wall_net_area_m2"),
+            "unit": "m²",
+            "notes": (
+                f"cladding={ef.get('primary_cladding_system')}, "
+                f"systems={ef.get('all_detected_cladding_systems')}, "
+                f"soffit={ef.get('eaves_soffit_area_m2')} m², soffit_beading={ef.get('external_soffit_beading_lm')} lm, fascia/gutter={ef.get('fascia_lm')} lm"
+            ),
+        },
+        {
+            "trade": "12_cornice_squareset_junctions",
+            "acknowledged": cj["acknowledged"],
+            "status": cj["status"],
+            "primary_quantity": cj.get("total_ceiling_junction_lm"),
+            "unit": "lm",
+            "notes": (
+                f"square_set={cj.get('square_set_lm')} lm (rooms={cj.get('square_set_target_rooms_detected')}), "
+                f"shadowline={cj.get('shadowline_lm')} lm, "
+                f"cornice={cj.get('cornice_lm')} lm (style={cj.get('primary_cornice_style')})"
+            ),
+        },
+    ])
+    nine_trade_takeoff["total_trades"]=len(nine_trade_takeoff["trade_ledger"])
+    nine_trade_takeoff["trades_acknowledged_count"]=sum(1 for row in nine_trade_takeoff["trade_ledger"] if row.get("acknowledged"))
+    live_trade_costing=compute_live_trade_costing(nine_trade_takeoff, roof_exterior=roof_exterior)
+    nine_trade_takeoff["live_trade_costing"]=live_trade_costing
     nine_trade_takeoff["canonical_provisional_rows"]=emit_canonical_takeoff_rows(
         nine_trade_takeoff, source_page=f"PDF page {page_index+1}",
     )
@@ -226,6 +292,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         heights_evidence=heights,ceiling_features=features,wall_finishes=finishes,
         opening_completeness_audit=openings,measurements=measured,
         unified_nine_trade_takeoff=nine_trade_takeoff,
+        roof_and_exterior=roof_exterior,
+        live_trade_costing=live_trade_costing,
         completed_review_evidence_stages=stages,
         next_stage="independent_physical_geometry_and_quantity_authentication",
         quantity_authorized=False,commercial_publishable=False,

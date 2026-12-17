@@ -182,8 +182,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                         st.caption(f"Raw candidate area: {quantities['raw_floor_candidate_total_m2']:.2f} m²; {len(quantities.get('unmeasured_regions',[]))} unclassified regions retained. Not a finished floor, ceiling or wall takeoff.")
                     nine_trade = evidence.get("unified_nine_trade_takeoff") or {}
                     if nine_trade.get("trade_ledger"):
+                        from pb_residential_roof_exterior_costing import compute_live_trade_costing, export_priced_boq_csv
                         from pb_unified_building_takeoff import export_nine_trade_boq_csv
-                        st.caption(f"9-Trade Review Ledger ({nine_trade.get('trades_acknowledged_count', 0)}/{nine_trade.get('total_trades', 9)} trades acknowledged — candidate review only):")
+                        st.caption(f"Complete Building Takeoff Ledger ({nine_trade.get('trades_acknowledged_count', 0)}/{nine_trade.get('total_trades', 11)} trades acknowledged — candidate review only):")
                         st.dataframe(
                             [
                                 {
@@ -235,9 +236,66 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 ],
                                 use_container_width=True,
                             )
+                        live_cost = nine_trade.get("live_trade_costing") or evidence.get("live_trade_costing") or {}
+                        if live_cost.get("lines"):
+                            st.caption("Live Editable Trade Costing (AUD — edit any Unit Rate to recalculate totals instantly):")
+                            margin_pct = 0.0
+                            gst_pct = 10.0
+                            overrides: dict[str, float] = {}
+                            if hasattr(st, "number_input"):
+                                c1, c2 = st.columns(2) if hasattr(st, "columns") else (st, st)
+                                margin_pct = float(c1.number_input("Margin (%)", min_value=0.0, max_value=95.0, value=0.0, step=1.0, key=f"ordered_margin_{workspace_id}_{document_id}_{page['page_index']}"))
+                                gst_pct = float(c2.number_input("GST (%)", min_value=0.0, max_value=25.0, value=10.0, step=1.0, key=f"ordered_gst_{workspace_id}_{document_id}_{page['page_index']}"))
+                            edit_rows = [
+                                {
+                                    "rate_key": ln["rate_key"],
+                                    "Item": ln["item"],
+                                    "Qty": ln["quantity"],
+                                    "Unit": ln["unit"],
+                                    "Rate (AUD)": ln["unit_rate"],
+                                    "Total (AUD)": ln["line_total"],
+                                }
+                                for ln in live_cost["lines"]
+                            ]
+                            if hasattr(st, "data_editor"):
+                                edited = st.data_editor(
+                                    edit_rows,
+                                    disabled=["rate_key", "Item", "Qty", "Unit", "Total (AUD)"],
+                                    hide_index=True,
+                                    use_container_width=True,
+                                    key=f"ordered_cost_editor_{workspace_id}_{document_id}_{page['page_index']}",
+                                )
+                                for er in edited or ():
+                                    rk = er.get("rate_key")
+                                    rv = er.get("Rate (AUD)")
+                                    if rk and isinstance(rv, (int, float)) and rv >= 0:
+                                        overrides[str(rk)] = float(rv)
+                            else:
+                                st.dataframe(edit_rows, use_container_width=True)
+                            live_cost = compute_live_trade_costing(
+                                nine_trade,
+                                roof_exterior=nine_trade.get("roof_and_exterior") or evidence.get("roof_and_exterior"),
+                                rate_overrides=overrides,
+                                margin_pct=margin_pct,
+                                gst_pct=gst_pct,
+                            )
+                            st.write(
+                                f"**Subtotal (Ex GST):** ${live_cost['subtotal_ex_gst']:,.2f} · "
+                                f"**Margin ({live_cost['margin_pct']:.0f}%):** ${live_cost['margin_amount']:,.2f} · "
+                                f"**GST ({live_cost['gst_pct']:.0f}%):** ${live_cost['gst_amount']:,.2f} · "
+                                f"**Grand Total (Inc GST):** ${live_cost['grand_total_inc_gst']:,.2f} AUD"
+                            )
+                            if hasattr(st, "download_button"):
+                                st.download_button(
+                                    "Download Priced Trade Costing BOQ (CSV)",
+                                    data=export_priced_boq_csv(live_cost),
+                                    file_name=f"planreader_page_{page['page_index']+1}_priced_boq.csv",
+                                    mime="text/csv",
+                                    key=f"ordered_priced_boq_csv_{workspace_id}_{document_id}_{page['page_index']}",
+                                )
                         if hasattr(st, "download_button"):
                             st.download_button(
-                                "Download 9-Trade Review BOQ (CSV)",
+                                "Download Complete Quantities BOQ (CSV)",
                                 data=export_nine_trade_boq_csv(nine_trade),
                                 file_name=f"planreader_page_{page['page_index']+1}_boq_review.csv",
                                 mime="text/csv",

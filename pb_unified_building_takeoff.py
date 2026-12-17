@@ -884,6 +884,30 @@ def export_nine_trade_boq_csv(nine_trade_takeoff: Mapping[str, Any]) -> str:
         writer.writerow(["9c_lintels_order_length_incl_150mm_bearing", "YES", "MEASURED", fr["total_lintel_order_length_lm"], "lm", f"{fr.get('lintel_count')} openings (+300 mm bearing per opening)", "NO (Review Only)"])
     if fr.get("estimated_truss_count"):
         writer.writerow(["9d_roof_trusses_at_documented_centres", "YES", "MEASURED", fr["estimated_truss_count"], "No.", f"truss_spacing={fr.get('source_truss_spacing_mm')} mm, sloped_roof={fr.get('sloped_roof_framing_area_m2')} m²", "NO (Review Only)"])
+    rext = nine_trade_takeoff.get("roof_and_exterior") or {}
+    rd = rext.get("roof_and_drainage") or {}
+    if rd.get("secondary_patio_roof_sheeting_area_m2"):
+        writer.writerow(["10b_patio_alfresco_porch_roof_sheeting", "YES", "MEASURED", rd["secondary_patio_roof_sheeting_area_m2"], "m²", f"zones={rd.get('outdoor_covered_zones_m2')}, secondary_pitch={rd.get('secondary_pitches_degrees')}", "NO (Review Only)"])
+    if rd.get("eaves_soffit_area_m2"):
+        writer.writerow(["10c_eaves_soffit_lining", "YES", "MEASURED", rd["eaves_soffit_area_m2"], "m²", f"overhang={rd.get('eave_overhang_mm')} mm, spec={rd.get('eaves_soffit_lining_spec')}", "NO (Review Only)"])
+    if rd.get("external_soffit_beading_lm"):
+        writer.writerow(["10c2_external_soffit_timber_beading", "YES", "MEASURED", rd["external_soffit_beading_lm"], "lm", f"spec={rd.get('external_soffit_beading_spec')}", "NO (Review Only)"])
+    if rd.get("fascia_lm"):
+        writer.writerow(["10d_fascia", "YES", "MEASURED", rd["fascia_lm"], "lm", f"spec={rd.get('fascia_and_gutter_spec')}", "NO (Review Only)"])
+    if rd.get("gutter_lm"):
+        writer.writerow(["10e_eaves_gutters", "YES", "MEASURED", rd["gutter_lm"], "lm", f"spec={rd.get('fascia_and_gutter_spec')}", "NO (Review Only)"])
+    if rd.get("downpipe_count"):
+        writer.writerow(["10f_downpipes", "YES", "MEASURED", rd["downpipe_count"], "No.", f"total_drop={rd.get('total_downpipe_drop_lm')} lm (source page {rd.get('downpipe_source_page')})", "NO (Review Only)"])
+    gables = rd.get("gables") or {}
+    if gables:
+        writer.writerow(["10g_gables_separate_from_roof", "YES", gables.get("status", ""), "" if gables.get("gable_wall_area_m2") is None else gables.get("gable_wall_area_m2"), "m²", "kept strictly separate from roof sheeting", "NO (Review Only)"])
+    cj = rext.get("ceiling_wall_junctions") or {}
+    if cj.get("square_set_lm"):
+        writer.writerow(["12a_ceiling_junction_square_set", "YES", "MEASURED", cj["square_set_lm"], "lm", f"rooms={cj.get('square_set_target_rooms_detected')}", "NO (Review Only)"])
+    if cj.get("shadowline_lm"):
+        writer.writerow(["12b_ceiling_junction_shadowline", "YES", "MEASURED", cj["shadowline_lm"], "lm", "P50/shadowline perimeter", "NO (Review Only)"])
+    if cj.get("cornice_lm"):
+        writer.writerow(["12c_ceiling_junction_cornice", "YES", "MEASURED", cj["cornice_lm"], "lm", f"style={cj.get('primary_cornice_style')}", "NO (Review Only)"])
     return buf.getvalue()
 
 

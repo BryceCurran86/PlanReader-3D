@@ -1,0 +1,633 @@
+"""Residential roof, gable, eaves/soffit, fascia, gutter, downpipe, external finish & live trade costing.
+
+100% general across residential houses and apartments — zero job-specific rules,
+zero fabricated gables/overhangs/stud spacings, exact-cent Decimal costing reusing
+Premier Brushworks' estimating rate defaults with full live user editability.
+"""
+from __future__ import annotations
+
+from collections import Counter
+import csv
+from decimal import Decimal, ROUND_HALF_UP
+import io
+import math
+from pathlib import Path
+import re
+from typing import Any, Mapping, Optional, Sequence
+
+import fitz
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+
+ROOF_EXTERIOR_COSTING_SCHEMA_VERSION = "1.0.0"
+
+_CENT = Decimal("0.01")
+_HUNDRED = Decimal("100")
+
+_ROOF_PITCH_RE = re.compile(
+    r"(?:ROOF\s+SHEETING\s*@?\s*|PITCH\s*[:=@]?\s*|@\s*)(\d{1,2}(?:\.\d+)?)\s*(?:°|DEG(?:REES?)?)(?:\s*PITCH)?",
+    re.IGNORECASE,
+)
+_ROOF_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("colorbond_sheet_roofing", re.compile(r"\bCOLORBOND\b.*?\bROOF(?:ING)?\b|\bROOF\s+SHEETING\b.*\bCOLORBOND\b|\bCOLORBOND\s+(?:SHEET|ROOF|CUSTOM\s+ORB|TRIMDEK|KLIP-?LOK)\b", re.IGNORECASE)),
+    ("metal_sheet_roofing", re.compile(r"\b(?:SHEET\s+ROOFING|METAL\s+ROOF(?:ING)?|CORRUGATED\s+ROOF|ZINCALUME|TRIMDEK)\b", re.IGNORECASE)),
+    ("roof_tiles", re.compile(r"\b(?:CONCRETE|TERRACOTTA)\s+ROOF\s+TILES?\b|\bTILED\s+ROOF\b", re.IGNORECASE)),
+)
+_FASCIA_GUTTER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("colorbond_fascia_and_gutter", re.compile(r"\bCOLORBOND\s+(?:FASCIA|GUTTER)|GUTTERS?\s+TO\s+BE\s+(?:SELECTED\s+)?COLORBOND\b", re.IGNORECASE)),
+    ("box_gutter", re.compile(r"\bBOX\s+GUTTER\b", re.IGNORECASE)),
+    ("quad_eaves_gutter", re.compile(r"\b(?:QUAD|EAVES?)\s+GUTTER\b", re.IGNORECASE)),
+)
+_SOFFIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("fc_sheet_soffit", re.compile(r"\b(?:4\.5\s*MM|6\s*MM)?\s*(?:F/?C|FIBRE\s+CEMENT)\s+(?:SHEET(?:ING)?|SOFFIT|EAVE)\b|\bEAVES?\s+OVERHANG\b.*?(?:F/?C|FIBRE\s+CEMENT)\b", re.IGNORECASE)),
+    ("plasterboard_soffit", re.compile(r"\b(?:GYPROCK|PLASTERBOARD)\s+(?:EAVE|SOFFIT)\b", re.IGNORECASE)),
+    ("timber_lined_soffit", re.compile(r"\b(?:TIMBER|VJ|CEDAR)\s+(?:LINED\s+)?(?:EAVE|SOFFIT)\b", re.IGNORECASE)),
+)
+_EXTERNAL_CLADDING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("scyon_axon_cladding", re.compile(r"\bSCYON\b.*?\bAXON\b|\bAXON\s+WALL\s+CLADDING\b", re.IGNORECASE)),
+    ("james_hardie_weatherboard_cladding", re.compile(r"\b(?:JAMES\s+HARDIE|NEWPORT\s+BOARD|LINEA|STRIA|MATRIX)\b.*?\bCLADDING\b|\bNEWPORT\s+BOARD\b", re.IGNORECASE)),
+    ("brick_veneer", re.compile(r"\b(?:BRICK\s+VENEER|FACE\s+BRICK(?:WORK)?)\b", re.IGNORECASE)),
+    ("rendered_masonry", re.compile(r"\b(?:RENDERED?\s+(?:BRICK|BLOCK|MASONRY|WALL)|ACRYLIC\s+RENDER)\b", re.IGNORECASE)),
+    ("stone_clad_piers", re.compile(r"\bBRICK\s+PIER\b.*?\bSTONE\b|\bSTONE\s+CLADDING\b", re.IGNORECASE)),
+    ("fc_or_general_cladding", re.compile(r"\b(?:FC\s+SHEET\s+CLADDING|WEATHERBOARD\s+CLADDING|WALL\s+CLADDING|COLORBOND\s+WALL)\b", re.IGNORECASE)),
+)
+_GABLE_RE = re.compile(r"\b(?:GABLE\s+END|DUTCH\s+GABLE|GABLE\s+WALL|GABLE\s+ROOF|BARGE\s*BOARD|GABLE\s+INFILL)\b", re.IGNORECASE)
+_OUTDOOR_AREA_RE = re.compile(r"\b(ALFRESCO|PATIO|PORCH|VERANDAH|DECK)\b[\s:|]*(\d{1,3}(?:\.\d{1,2})?)\s*m[²2]", re.IGNORECASE)
+_EAVE_OVERHANG_EXPLICIT_RE = re.compile(r"\b(?:EAVES?|OVERHANG)\s*(?:WIDTH|OF|AT|:|=)?\s*(300|450|500|600|750|900)\s*(?:MM)?\b", re.IGNORECASE)
+_VALID_EAVE_MM = frozenset({300, 450, 500, 600, 750, 900})
+
+
+def _money(val: Decimal) -> Decimal:
+    return val.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
+    pts = region.get("polygon_pdf_pts")
+    if not pts or len(pts) < 3:
+        return None
+    holes = region.get("interior_hole_rings_pdf_pts") or ()
+    poly = Polygon(pts, holes)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.is_empty or poly.geom_type != "Polygon":
+        return None
+    return poly
+
+
+_CEILING_SQUARESET_ROOM_RE = re.compile(
+    r"\b(?:SQUARE[\s-]*SET|SQ\.?\s*SET)\s+CEILING(?:\s+JUNCTION)?\s+(?:IN|TO|FOR)\s+(ENSUITE|ENS\.?|BATHROOM|BATH|KITCHEN|LIVING|DINING|ENTRY|LAUNDRY|WC|TOILET|HALL(?:WAY)?|MASTER(?:\s+BED)?|BED\s*\d+|MEDIA)\b",
+    re.IGNORECASE,
+)
+_CEILING_SQUARESET_ALL_RE = re.compile(
+    r"\b(?:SQUARE[\s-]*SET|SQ\.?\s*SET)\s+(?:CEILINGS?\s+)?(?:THROUGHOUT|TO\s+ALL)\b|\bALL\s+CEILINGS?\s+(?:TO\s+BE\s+)?(?:SQUARE[\s-]*SET|SQ\.?\s*SET)\b",
+    re.IGNORECASE,
+)
+_CEILING_SHADOWLINE_RE = re.compile(r"\b(?:P50\s+)?SHADOW[\s-]*LINE\s*(?:CEILING|JUNCTION|CORNICE|STOP)?\b", re.IGNORECASE)
+_CORNICE_STYLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("cove_55mm", re.compile(r"\b55\s*MM\s*(?:COVE|STANDARD)?\s*CORNICE\b|\bCOVE\s*55\b", re.IGNORECASE)),
+    ("cove_75mm", re.compile(r"\b75\s*MM\s*(?:COVE|STANDARD)?\s*CORNICE\b|\bCOVE\s*75\b", re.IGNORECASE)),
+    ("cove_90mm", re.compile(r"\b90\s*MM\s*(?:COVE|STANDARD)?\s*CORNICE\b|\bCOVE\s*90\b", re.IGNORECASE)),
+    ("symphony_cornice", re.compile(r"\bSYMPHONY\b.*?\bCORNICE\b|\bCORNICE\b.*?\bSYMPHONY\b", re.IGNORECASE)),
+    ("trio_cornice", re.compile(r"\bTRIO\b.*?\bCORNICE\b|\bCORNICE\b.*?\bTRIO\b", re.IGNORECASE)),
+    ("alto_cornice", re.compile(r"\bALTO\b.*?\bCORNICE\b|\bCORNICE\b.*?\bALTO\b", re.IGNORECASE)),
+    ("tempo_cornice", re.compile(r"\bTEMPO\b.*?\bCORNICE\b|\bCORNICE\b.*?\bTEMPO\b", re.IGNORECASE)),
+    ("concerto_cornice", re.compile(r"\bCONCERTO\b.*?\bCORNICE\b|\bCORNICE\b.*?\bCONCERTO\b", re.IGNORECASE)),
+    ("stepped_cornice", re.compile(r"\bSTEPPED\s+CORNICE\b|\b3[\s-]*STEP\s+CORNICE\b", re.IGNORECASE)),
+    ("colonial_or_scotia_cornice", re.compile(r"\b(?:COLONIAL|VICTORIAN|SCOTIA)\s+CORNICE\b", re.IGNORECASE)),
+    ("shadowline_cornice", re.compile(r"\bSHADOW[\s-]*LINE\s+CORNICE\b", re.IGNORECASE)),
+    ("standard_cove_cornice", re.compile(r"\bCOVE\s+CORNICE\b", re.IGNORECASE)),
+    ("cornice_unspecified_style", re.compile(r"\bCORNICE\b", re.IGNORECASE)),
+)
+_SOFFIT_BEADING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("timber_scotia_beading", re.compile(r"\b(?:TIMBER\s+)?(?:SOFFIT|EAVE[S]?)\s+SCOTIA\b|\bSCOTIA\s+(?:TO\s+)?(?:EAVE|SOFFIT)\b|\b(?:18|19|25|30)\s*[xX×]\s*(?:18|19|25|30)\s*(?:MM)?\s*(?:TIMBER\s+)?SCOTIA\b", re.IGNORECASE)),
+    ("timber_quad_beading", re.compile(r"\b(?:TIMBER\s+)?(?:SOFFIT|EAVE[S]?)\s+QUAD\b|\bQUAD\s+(?:BEAD(?:ING)?\s+)?(?:TO\s+)?(?:EAVE|SOFFIT)\b|\b(?:18|19|25|30)\s*[xX×]\s*(?:18|19|25|30)\s*(?:MM)?\s*(?:TIMBER\s+)?QUAD\b", re.IGNORECASE)),
+    ("timber_beading", re.compile(r"\bTIMBER\s+BEAD(?:ING)?\b|\b(?:SOFFIT|EAVE[S]?)\s+BEAD(?:ING)?\b|\bEAVE[S]?\s+MOULD(?:ING)?\b", re.IGNORECASE)),
+    ("pvc_eaves_mould", re.compile(r"\bPVC\s+(?:EAVE[S]?|SOFFIT)\s+(?:MOULD|BEAD|TRIM|STRIP)\b", re.IGNORECASE)),
+)
+_ROOM_TARGET_NORMALISE: dict[str, re.Pattern[str]] = {
+    "ENSUITE": re.compile(r"\b(?:ENS\.?|ENSUITE)\b", re.IGNORECASE),
+    "ENS": re.compile(r"\b(?:ENS\.?|ENSUITE)\b", re.IGNORECASE),
+    "BATHROOM": re.compile(r"\b(?:BATH|BATHROOM)\b", re.IGNORECASE),
+    "BATH": re.compile(r"\b(?:BATH|BATHROOM)\b", re.IGNORECASE),
+    "KITCHEN": re.compile(r"\b(?:KITCHEN|KIT)\b", re.IGNORECASE),
+    "LIVING": re.compile(r"\bLIVING\b", re.IGNORECASE),
+    "DINING": re.compile(r"\bDINING\b", re.IGNORECASE),
+    "ENTRY": re.compile(r"\bENTRY\b", re.IGNORECASE),
+    "LAUNDRY": re.compile(r"\b(?:LAUNDRY|L'DRY)\b", re.IGNORECASE),
+    "WC": re.compile(r"\b(?:WC|TOILET)\b", re.IGNORECASE),
+    "TOILET": re.compile(r"\b(?:WC|TOILET)\b", re.IGNORECASE),
+    "MEDIA": re.compile(r"\bMEDIA\b", re.IGNORECASE),
+}
+
+
+def _detect_eave_overhang_mm(doc: fitz.Document, elevation_and_section_pages: Sequence[int]) -> tuple[Optional[int], str]:
+    """Detect printed eave overhang width (mm) from exterior elevations/sections without guessing."""
+    explicit_hits: Counter[int] = Counter()
+    isolated_dim_hits: Counter[int] = Counter()
+    has_overhang_note = False
+
+    for idx in elevation_and_section_pages:
+        if not (0 <= idx < len(doc)):
+            continue
+        pg = doc[idx]
+        txt = pg.get_text("text") or ""
+        # Never scan internal elevation sheets (where 900 mm is benchtop height, not roof eaves!)
+        if re.search(r"\bINTERNAL\s+ELEVATIONS?\b", txt, re.IGNORECASE):
+            continue
+        if re.search(r"\b(?:OVERHANG|EAVES?|EAVE\s+BRACKET|SOFFIT)\b", txt, re.IGNORECASE):
+            has_overhang_note = True
+        for m in _EAVE_OVERHANG_EXPLICIT_RE.finditer(txt):
+            explicit_hits[int(m.group(1))] += 1
+        # Check repeated standalone eave dimension callouts (300 / 450 / 500 / 600 / 750 / 900) on exterior elevation sheets
+        for w in pg.get_text("words"):
+            tok = str(w[4]).strip()
+            if tok.isdigit():
+                val = int(tok)
+                if val in _VALID_EAVE_MM:
+                    isolated_dim_hits[val] += 1
+
+    if explicit_hits:
+        return explicit_hits.most_common(1)[0][0], "explicit_eave_overhang_callout"
+    if isolated_dim_hits:
+        best_val, best_count = isolated_dim_hits.most_common(1)[0]
+        if best_count >= 2 or (has_overhang_note and best_count >= 1):
+            return best_val, "elevation_overhang_dimension_consensus"
+    return None, "eave_overhang_not_documented_on_sheets"
+
+
+def _count_downpipes(doc: fitz.Document, preferred_pages: Sequence[int]) -> tuple[int, Optional[int]]:
+    """Count distinct drawn DP symbols on the roof plan (preferred) or floor plan, excluding legend rows."""
+    for idx in preferred_pages:
+        if not (0 <= idx < len(doc)):
+            continue
+        pg = doc[idx]
+        lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+        for w in pg.get_text("words"):
+            if len(w) >= 8:
+                lines.setdefault((w[5], w[6]), []).append(w)
+        count = 0
+        for ws in lines.values():
+            line_txt = " ".join(str(w[4]) for w in sorted(ws, key=lambda x: x[7]))
+            if re.search(r"\bDOWNPIPE\b|\bLEGEND\b", line_txt, re.IGNORECASE):
+                continue
+            for w in ws:
+                if str(w[4]).strip().upper() == "DP":
+                    count += 1
+        if count > 0:
+            return count, idx
+    return 0, None
+
+
+def extract_and_measure_roof_exterior_envelope(
+    pdf_path: str | Path,
+    *,
+    regions: Sequence[Mapping[str, Any]],
+    mm_per_pt: Optional[float],
+    wall_height_mm: Optional[float],
+    dominant_pitch_degrees: Optional[float] = None,
+    registration: Optional[Mapping[str, Any]] = None,
+    floor_plan_page_index: int = 0,
+    external_wall_net_area_m2: Optional[float] = None,
+    external_wall_gross_area_m2: Optional[float] = None,
+    exterior_perimeter_m: Optional[float] = None,
+) -> dict[str, Any]:
+    """Trades 10 & 11: Roofs, gables (separate), eaves/soffit, fascia, gutters, downpipes & external finishes."""
+    sheets = (registration or {}).get("sheets") or ()
+    elev_sec_pages = sorted({
+        int(s["page_index"])
+        for s in sheets
+        if isinstance(s.get("page_index"), int)
+        and str(s.get("role") or s.get("sheet_role") or "") in ("elevation", "section")
+    })
+    roof_pages = sorted({
+        int(s["page_index"])
+        for s in sheets
+        if isinstance(s.get("page_index"), int)
+        and str(s.get("role") or s.get("sheet_role") or "") == "roof_plan"
+    })
+
+    pitches_found: Counter[float] = Counter()
+    roof_materials: Counter[str] = Counter()
+    fascia_gutter_specs: Counter[str] = Counter()
+    soffit_specs: Counter[str] = Counter()
+    external_cladding_specs: Counter[str] = Counter()
+    cladding_callouts: list[str] = []
+    gable_mentions: list[str] = []
+    outdoor_covered_areas: dict[str, float] = {}
+    square_set_target_tokens: set[str] = set()
+    square_set_whole_house = False
+    shadowline_detected = False
+    cornice_styles_found: Counter[str] = Counter()
+    soffit_beading_found: Counter[str] = Counter()
+    eave_overhang_mm: Optional[int] = None
+    eave_basis = "eave_overhang_not_documented_on_sheets"
+    downpipe_count = 0
+    downpipe_source_page: Optional[int] = None
+
+    with fitz.open(pdf_path) as doc:
+        all_pages = list(range(len(doc)))
+        if not elev_sec_pages:
+            elev_sec_pages = [i for i in all_pages if i != floor_plan_page_index]
+
+        eave_overhang_mm, eave_basis = _detect_eave_overhang_mm(doc, elev_sec_pages)
+        # Prefer roof plan for downpipe count, fallback to floor plan then other sheets
+        dp_priority = list(roof_pages) + [floor_plan_page_index] + [
+            i for i in all_pages if i not in roof_pages and i != floor_plan_page_index
+        ]
+        downpipe_count, downpipe_source_page = _count_downpipes(doc, dp_priority)
+
+        for idx in all_pages:
+            raw_txt = doc[idx].get_text("text") or ""
+            flat_txt = " ".join(raw_txt.split())
+            for m in _ROOF_PITCH_RE.finditer(flat_txt):
+                val = round(float(m.group(1)), 1)
+                if 1.0 <= val <= 55.0:
+                    pitches_found[val] += 1
+            for name, pat in _ROOF_MATERIAL_PATTERNS:
+                if pat.search(flat_txt):
+                    roof_materials[name] += 1
+            for name, pat in _FASCIA_GUTTER_PATTERNS:
+                if pat.search(flat_txt):
+                    fascia_gutter_specs[name] += 1
+            for name, pat in _SOFFIT_PATTERNS:
+                if pat.search(flat_txt):
+                    soffit_specs[name] += 1
+            for name, pat in _SOFFIT_BEADING_PATTERNS:
+                if pat.search(flat_txt):
+                    soffit_beading_found[name] += 1
+            for name, pat in _CORNICE_STYLE_PATTERNS:
+                if pat.search(flat_txt):
+                    cornice_styles_found[name] += 1
+                    break
+            if _CEILING_SQUARESET_ALL_RE.search(flat_txt):
+                square_set_whole_house = True
+            if _CEILING_SHADOWLINE_RE.search(flat_txt):
+                shadowline_detected = True
+            for m in _CEILING_SQUARESET_ROOM_RE.finditer(flat_txt):
+                tok = m.group(1).upper().strip(".")
+                square_set_target_tokens.add(tok)
+            for name, pat in _EXTERNAL_CLADDING_PATTERNS:
+                for m in pat.finditer(flat_txt):
+                    external_cladding_specs[name] += 1
+                    snippet = m.group(0).strip()
+                    if snippet not in cladding_callouts and len(cladding_callouts) < 12:
+                        cladding_callouts.append(snippet)
+            for m in _GABLE_RE.finditer(flat_txt):
+                gable_mentions.append(f"p{idx+1}:{m.group(0).strip()}")
+            for m in _OUTDOOR_AREA_RE.finditer(flat_txt):
+                zone = m.group(1).upper()
+                area_v = float(m.group(2))
+                if 0.5 <= area_v <= 200.0 and zone not in outdoor_covered_areas:
+                    outdoor_covered_areas[zone] = round(area_v, 2)
+
+    # Compute exact building envelope & roof eaves geometry in metres
+    scale_m = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else None
+    building_env_m2 = 0.0
+    building_perim_m = float(exterior_perimeter_m or 0.0)
+    roof_plan_area_m2: Optional[float] = None
+    eaves_soffit_area_m2: Optional[float] = None
+    fascia_lm: Optional[float] = None
+    gutter_lm: Optional[float] = None
+    sloped_roof_area_m2: Optional[float] = None
+    secondary_patio_roof_area_m2: Optional[float] = None
+
+    room_polys = [p for r in regions if (p := _polygon_from_region(r)) is not None]
+    if scale_m and room_polys:
+        bridge_pt = min(6.0, max(1.5, 110.0 / float(mm_per_pt)))
+        env = unary_union([p.buffer(bridge_pt, join_style=2) for p in room_polys]).buffer(
+            -bridge_pt * 0.5, join_style=2
+        )
+        if not env.is_empty:
+            building_env_m2 = float(env.area) * (scale_m * scale_m)
+            if building_perim_m <= 0:
+                if env.geom_type == "Polygon":
+                    building_perim_m = float(env.exterior.length) * scale_m
+                elif env.geom_type == "MultiPolygon":
+                    building_perim_m = sum(float(g.exterior.length) for g in env.geoms) * scale_m
+
+            eave_m = (float(eave_overhang_mm) / 1000.0) if eave_overhang_mm else 0.0
+            eave_pt = eave_m / scale_m if eave_m > 0 else 0.0
+            roof_env = env.buffer(eave_pt, join_style=2) if eave_pt > 0 else env
+            roof_plan_area_m2 = round(float(roof_env.area) * (scale_m * scale_m), 3)
+            eaves_soffit_area_m2 = round(max(0.0, roof_plan_area_m2 - building_env_m2), 3) if eave_m > 0 else 0.0
+            if roof_env.geom_type == "Polygon":
+                eave_perim_m = float(roof_env.exterior.length) * scale_m
+            elif roof_env.geom_type == "MultiPolygon":
+                eave_perim_m = sum(float(g.exterior.length) for g in roof_env.geoms) * scale_m
+            else:
+                eave_perim_m = building_perim_m
+            fascia_lm = round(eave_perim_m, 3)
+            gutter_lm = round(eave_perim_m, 3)
+
+    main_pitch = dominant_pitch_degrees
+    if main_pitch is None and pitches_found:
+        main_pitch = max(pitches_found.keys())
+    secondary_pitches = sorted(p for p in pitches_found if main_pitch is None or abs(p - main_pitch) >= 2.0)
+
+    if roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
+        sloped_roof_area_m2 = round(roof_plan_area_m2 / math.cos(math.radians(float(main_pitch))), 3)
+
+    # Separate outdoor covered roof (Alfresco / Patio / Porch) using secondary pitch if printed
+    outdoor_plan_m2 = round(sum(outdoor_covered_areas.values()), 2)
+    if outdoor_plan_m2 > 0:
+        patio_pitch = secondary_pitches[0] if secondary_pitches else (main_pitch or 0.0)
+        secondary_patio_roof_area_m2 = round(
+            outdoor_plan_m2 / math.cos(math.radians(float(patio_pitch))), 3
+        ) if 0 < patio_pitch < 65 else outdoor_plan_m2
+
+    # Gables kept strictly separate from roof sheeting — NEVER fabricate gables if none are evidenced
+    gable_evidenced = len(gable_mentions) > 0
+    gable_wall_area_m2 = 0.0 if not gable_evidenced else None
+    gable_status = "NO_GABLES_EVIDENCED_HIP_OR_SKILLION" if not gable_evidenced else "GABLE_EVIDENCE_REQUIRES_ELEVATION_SPAN_BINDING"
+
+    wall_h_m = (float(wall_height_mm) / 1000.0) if (isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0) else None
+    downpipe_drop_lm = round(downpipe_count * wall_h_m, 3) if (downpipe_count > 0 and wall_h_m) else None
+
+    primary_cladding = external_cladding_specs.most_common(1)[0][0] if external_cladding_specs else "unspecified_external_cladding"
+    primary_roof_mat = roof_materials.most_common(1)[0][0] if roof_materials else "unspecified_roof_sheeting"
+    primary_gutter_spec = fascia_gutter_specs.most_common(1)[0][0] if fascia_gutter_specs else "unspecified_fascia_gutter"
+    primary_soffit_spec = soffit_specs.most_common(1)[0][0] if soffit_specs else "unspecified_soffit_lining"
+
+    # Interior ceiling-to-wall junctions: separate Square-Set / Shadowline lm vs Cornice lm per room (ZERO double count!)
+    specific_cornice_styles = [k for k, _ in cornice_styles_found.most_common() if k != "cornice_unspecified_style"]
+    primary_cornice_style = (
+        specific_cornice_styles[0]
+        if specific_cornice_styles
+        else ("cornice_style_tbc_by_builder" if cornice_styles_found else "cornice_profile_not_specified_on_sheets")
+    )
+    square_set_lm = 0.0
+    shadowline_lm = 0.0
+    cornice_lm = 0.0
+    ceiling_junction_rooms: list[dict[str, Any]] = []
+    if scale_m:
+        for reg in regions:
+            poly = _polygon_from_region(reg)
+            if poly is None:
+                continue
+            rname = str(reg.get("display_name") or reg.get("region_id") or "")
+            perim_m = round(float(poly.length) * scale_m, 3)
+            if re.search(r"\b(?:VOID|OPEN\s+TO\s+SKY|UNLINED)\b", rname, re.IGNORECASE):
+                continue
+            is_room_sq = square_set_whole_house
+            if not is_room_sq and square_set_target_tokens:
+                for tok in square_set_target_tokens:
+                    tpat = _ROOM_TARGET_NORMALISE.get(tok)
+                    if tpat and tpat.search(rname):
+                        is_room_sq = True
+                        break
+                    if tok in rname.upper():
+                        is_room_sq = True
+                        break
+            if is_room_sq:
+                jtype = "square_set"
+                square_set_lm += perim_m
+            elif shadowline_detected:
+                jtype = "shadowline"
+                shadowline_lm += perim_m
+            else:
+                jtype = primary_cornice_style
+                cornice_lm += perim_m
+            ceiling_junction_rooms.append({
+                "region_id": reg.get("region_id"),
+                "display_name": rname,
+                "junction_type": jtype,
+                "length_lm": perim_m,
+            })
+
+    # External soffit timber beading / scotia / quad / PVC mould along external wall-to-soffit perimeter
+    soffit_beading_spec = (
+        soffit_beading_found.most_common(1)[0][0]
+        if soffit_beading_found
+        else ("timber_beading_or_scotia_style_tbc" if (eaves_soffit_area_m2 or 0.0) > 0 else "none_no_eaves_soffit")
+    )
+    soffit_beading_lm = round(building_perim_m, 3) if ((eaves_soffit_area_m2 or 0.0) > 0 and building_perim_m > 0) else 0.0
+
+    return {
+        "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
+        "roof_and_drainage": {
+            "acknowledged": roof_plan_area_m2 is not None,
+            "status": "MEASURED" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
+            "roof_material": primary_roof_mat,
+            "main_pitch_degrees": main_pitch,
+            "secondary_pitches_degrees": secondary_pitches,
+            "eave_overhang_mm": eave_overhang_mm,
+            "eave_overhang_basis": eave_basis,
+            "building_envelope_plan_m2": round(building_env_m2, 3),
+            "roof_plan_area_incl_eaves_m2": roof_plan_area_m2,
+            "sloped_main_roof_sheeting_area_m2": sloped_roof_area_m2,
+            "outdoor_covered_zones_m2": outdoor_covered_areas,
+            "secondary_patio_roof_sheeting_area_m2": secondary_patio_roof_area_m2,
+            "gables": {
+                "kept_separate_from_roof_sheeting": True,
+                "gable_evidenced": gable_evidenced,
+                "status": gable_status,
+                "gable_wall_area_m2": gable_wall_area_m2,
+                "evidence_mentions": gable_mentions[:10],
+            },
+            "eaves_soffit_lining_spec": primary_soffit_spec,
+            "eaves_soffit_area_m2": eaves_soffit_area_m2,
+            "external_soffit_beading_spec": soffit_beading_spec,
+            "external_soffit_beading_lm": soffit_beading_lm,
+            "fascia_and_gutter_spec": primary_gutter_spec,
+            "fascia_lm": fascia_lm,
+            "gutter_lm": gutter_lm,
+            "downpipe_count": downpipe_count,
+            "downpipe_source_page": (downpipe_source_page + 1) if downpipe_source_page is not None else None,
+            "total_downpipe_drop_lm": downpipe_drop_lm,
+        },
+        "ceiling_wall_junctions": {
+            "acknowledged": len(ceiling_junction_rooms) > 0,
+            "status": "MEASURED" if ceiling_junction_rooms else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "primary_cornice_style": primary_cornice_style,
+            "detected_cornice_styles": dict(sorted(cornice_styles_found.items())),
+            "square_set_target_rooms_detected": sorted(square_set_target_tokens),
+            "square_set_lm": round(square_set_lm, 3),
+            "shadowline_lm": round(shadowline_lm, 3),
+            "cornice_lm": round(cornice_lm, 3),
+            "total_ceiling_junction_lm": round(square_set_lm + shadowline_lm + cornice_lm, 3),
+            "double_counting_prevented": True,
+            "rooms": ceiling_junction_rooms,
+        },
+        "external_finishes": {
+            "acknowledged": external_wall_net_area_m2 is not None or bool(external_cladding_specs),
+            "status": "MEASURED" if external_wall_net_area_m2 is not None else "ACKNOWLEDGED_PARTIAL",
+            "primary_cladding_system": primary_cladding,
+            "all_detected_cladding_systems": dict(sorted(external_cladding_specs.items())),
+            "source_callouts": cladding_callouts,
+            "external_wall_gross_area_m2": external_wall_gross_area_m2,
+            "external_wall_net_area_m2": external_wall_net_area_m2,
+            "eaves_soffit_area_m2": eaves_soffit_area_m2,
+            "external_soffit_beading_spec": soffit_beading_spec,
+            "external_soffit_beading_lm": soffit_beading_lm,
+            "fascia_lm": fascia_lm,
+            "gutter_lm": gutter_lm,
+            "downpipe_count": downpipe_count,
+        },
+    }
+
+
+# Editable default AUD trade rates (reusing Premier Brushworks' defaults from pb_planreader_3d_app.py
+# for painting/plasterboard/cladding/doors/windows/skirting/architraves/fascia/gutter/downpipes/soffit,
+# plus standard residential supply+install placeholders clearly flagged as editable by the owner).
+DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
+    "internal_walls_dry_plasterboard": {"label": "Internal Walls — Dry Plasterboard (Net)", "unit": "m²", "rate": 28.00, "source": "Premier Brushworks default"},
+    "internal_walls_wet_area": {"label": "Internal Walls — Wet Area Lining/Prep (Net)", "unit": "m²", "rate": 30.00, "source": "Premier Brushworks default"},
+    "internal_walls_garage": {"label": "Internal Walls — Garage (Net)", "unit": "m²", "rate": 28.00, "source": "Premier Brushworks default"},
+    "external_facade_cladding": {"label": "External Facade Cladding / Finish (Net)", "unit": "m²", "rate": 42.00, "source": "Premier Brushworks default"},
+    "doors_supply_hang": {"label": "Doors (Supply / Finish Allowance)", "unit": "No.", "rate": 220.00, "source": "Premier Brushworks default"},
+    "windows_supply_finish": {"label": "Windows (Jamb / Finish Allowance)", "unit": "No.", "rate": 280.00, "source": "Premier Brushworks default"},
+    "ceilings_lined": {"label": "Ceilings — Flat & Raked (Independent)", "unit": "m²", "rate": 25.00, "source": "Premier Brushworks default"},
+    "ceiling_junction_square_set": {"label": "Ceiling-to-Wall Junction — Square Set", "unit": "lm", "rate": 18.00, "source": "Editable trade default"},
+    "ceiling_junction_shadowline": {"label": "Ceiling-to-Wall Junction — P50 Shadowline", "unit": "lm", "rate": 24.00, "source": "Editable trade default"},
+    "ceiling_junction_cornice": {"label": "Ceiling-to-Wall Junction — Cornice (Editable Style)", "unit": "lm", "rate": 14.00, "source": "Premier Brushworks default"},
+    "flooring_standard": {"label": "Flooring — Vinyl / Carpet / Timber (+11 mm)", "unit": "m²", "rate": 60.00, "source": "Premier Brushworks default"},
+    "flooring_tiles": {"label": "Flooring — Wet-Area Tiles (+11 mm)", "unit": "m²", "rate": 85.00, "source": "Editable trade default"},
+    "flooring_epoxy": {"label": "Flooring — Garage Epoxy Coating (0 mm ext)", "unit": "m²", "rate": 95.00, "source": "Premier Brushworks default"},
+    "flooring_concrete": {"label": "Flooring — Garage Concrete Seal (0 mm ext)", "unit": "m²", "rate": 42.00, "source": "Premier Brushworks default"},
+    "skirting_timber": {"label": "Skirting — Timber (Net Dry Rooms)", "unit": "lm", "rate": 15.00, "source": "Premier Brushworks default"},
+    "skirting_wet_tile": {"label": "Skirting — Wet-Area Tile Skirting", "unit": "lm", "rate": 22.00, "source": "Editable trade default"},
+    "architraves": {"label": "Architraves (Jamb Boundary Rule)", "unit": "lm", "rate": 15.00, "source": "Premier Brushworks default"},
+    "cabinetry_assemblies": {"label": "Cabinetry & Joinery Assemblies", "unit": "No.", "rate": 1850.00, "source": "Editable trade default"},
+    "framing_wall_plates": {"label": "Framing — Wall Plates (Bottom + Double Top)", "unit": "lm", "rate": 18.00, "source": "Editable trade default"},
+    "framing_lintels": {"label": "Framing — Opening Lintels (Order Length)", "unit": "lm", "rate": 45.00, "source": "Editable trade default"},
+    "roof_sheeting_main": {"label": "Roof Sheeting — Main Sloped Roof", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
+    "roof_sheeting_patio": {"label": "Roof Sheeting — Alfresco / Patio / Porch", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
+    "eaves_soffit_lining": {"label": "Eaves / Soffit Lining", "unit": "m²", "rate": 38.00, "source": "Premier Brushworks default"},
+    "external_soffit_beading": {"label": "External Soffit Timber Beading / Scotia / Quad", "unit": "lm", "rate": 12.00, "source": "Premier Brushworks default"},
+    "fascia": {"label": "Fascia (Colorbond / Timber)", "unit": "lm", "rate": 20.00, "source": "Premier Brushworks default"},
+    "gutters": {"label": "Eaves Gutters", "unit": "lm", "rate": 18.00, "source": "Premier Brushworks default"},
+    "downpipes": {"label": "Downpipes", "unit": "No.", "rate": 32.00, "source": "Premier Brushworks default"},
+}
+
+
+def compute_live_trade_costing(
+    nine_trade_takeoff: Mapping[str, Any],
+    *,
+    roof_exterior: Optional[Mapping[str, Any]] = None,
+    rate_overrides: Optional[Mapping[str, float]] = None,
+    margin_pct: float = 0.0,
+    gst_pct: float = 10.0,
+    currency: str = "AUD",
+) -> dict[str, Any]:
+    """Compute exact-cent, zero-double-billing live trade costing over the unified takeoff."""
+    overrides = {str(k): float(v) for k, v in (rate_overrides or {}).items() if isinstance(v, (int, float)) and v >= 0}
+    meas = nine_trade_takeoff.get("measurements") or {}
+    wm = meas.get("wall_measurements") or {}
+    sk = nine_trade_takeoff.get("skirting") or {}
+    ar = nine_trade_takeoff.get("architraves") or {}
+    cb = nine_trade_takeoff.get("cabinetry") or {}
+    fr = nine_trade_takeoff.get("framing") or {}
+    ledger_by_trade = {row.get("trade"): row for row in (nine_trade_takeoff.get("trade_ledger") or ())}
+    rd = (roof_exterior or {}).get("roof_and_drainage") or {}
+    cj = (roof_exterior or {}).get("ceiling_wall_junctions") or {}
+
+    floor_by_fin = meas.get("floor_totals_by_finish_m2") or {}
+    floor_tiles_m2 = float(floor_by_fin.get("tiles") or 0.0)
+    floor_epoxy_m2 = float(floor_by_fin.get("epoxy") or 0.0)
+    floor_concrete_m2 = float(floor_by_fin.get("concrete") or 0.0)
+    floor_std_m2 = sum(
+        float(v or 0.0)
+        for k, v in floor_by_fin.items()
+        if k not in ("tiles", "epoxy", "concrete")
+    )
+
+    raw_quantities: list[tuple[str, Optional[float]]] = [
+        ("internal_walls_dry_plasterboard", wm.get("internal_dry_plasterboard_net_m2")),
+        ("internal_walls_wet_area", wm.get("internal_wet_area_net_m2")),
+        ("internal_walls_garage", wm.get("internal_garage_net_m2")),
+        ("external_facade_cladding", wm.get("external_wall_net_area_m2")),
+        ("doors_supply_hang", (ledger_by_trade.get("2_doors") or {}).get("primary_quantity")),
+        ("windows_supply_finish", (ledger_by_trade.get("3_windows") or {}).get("primary_quantity")),
+        ("ceilings_lined", meas.get("total_ceiling_area_m2")),
+        ("ceiling_junction_square_set", cj.get("square_set_lm")),
+        ("ceiling_junction_shadowline", cj.get("shadowline_lm")),
+        ("ceiling_junction_cornice", cj.get("cornice_lm")),
+        ("flooring_standard", round(floor_std_m2, 4) if floor_std_m2 > 0 else None),
+        ("flooring_tiles", round(floor_tiles_m2, 4) if floor_tiles_m2 > 0 else None),
+        ("flooring_epoxy", round(floor_epoxy_m2, 4) if floor_epoxy_m2 > 0 else None),
+        ("flooring_concrete", round(floor_concrete_m2, 4) if floor_concrete_m2 > 0 else None),
+        ("skirting_timber", sk.get("total_net_skirting_lm")),
+        ("skirting_wet_tile", sk.get("total_wet_area_tile_skirting_lm")),
+        ("architraves", ar.get("total_architrave_lm")),
+        ("cabinetry_assemblies", cb.get("assembly_count")),
+        ("framing_wall_plates", fr.get("total_wall_plates_lm")),
+        ("framing_lintels", fr.get("total_lintel_order_length_lm")),
+        ("roof_sheeting_main", rd.get("sloped_main_roof_sheeting_area_m2")),
+        ("roof_sheeting_patio", rd.get("secondary_patio_roof_sheeting_area_m2")),
+        ("eaves_soffit_lining", rd.get("eaves_soffit_area_m2")),
+        ("external_soffit_beading", rd.get("external_soffit_beading_lm")),
+        ("fascia", rd.get("fascia_lm")),
+        ("gutters", rd.get("gutter_lm")),
+        ("downpipes", rd.get("downpipe_count")),
+    ]
+
+    lines: list[dict[str, Any]] = []
+    subtotal_dec = Decimal("0.00")
+
+    for key, qty in raw_quantities:
+        if not isinstance(qty, (int, float)) or qty <= 0:
+            continue
+        meta = DEFAULT_EDITABLE_TRADE_RATES_AUD[key]
+        rate_val = overrides.get(key, float(meta["rate"]))
+        qty_dec = Decimal(str(round(float(qty), 4)))
+        rate_dec = Decimal(str(round(rate_val, 2)))
+        line_total = _money(qty_dec * rate_dec)
+        subtotal_dec += line_total
+        lines.append({
+            "rate_key": key,
+            "item": meta["label"],
+            "quantity": round(float(qty), 3),
+            "unit": meta["unit"],
+            "unit_rate": float(rate_dec),
+            "line_total": float(line_total),
+            "rate_source": "owner_override" if key in overrides else meta["source"],
+        })
+
+    margin_dec = Decimal(str(max(0.0, float(margin_pct))))
+    gst_dec = Decimal(str(max(0.0, float(gst_pct))))
+    margin_amt = _money(subtotal_dec * (margin_dec / _HUNDRED))
+    pre_gst = subtotal_dec + margin_amt
+    gst_amt = _money(pre_gst * (gst_dec / _HUNDRED))
+    grand_total = pre_gst + gst_amt
+
+    return {
+        "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
+        "currency": currency,
+        "double_billing_prevented": True,
+        "rates_editable": True,
+        "quantity_authorized": False,
+        "commercial_publishable": False,
+        "subtotal_ex_gst": float(subtotal_dec),
+        "margin_pct": float(margin_dec),
+        "margin_amount": float(margin_amt),
+        "total_ex_gst": float(pre_gst),
+        "gst_pct": float(gst_dec),
+        "gst_amount": float(gst_amt),
+        "grand_total_inc_gst": float(grand_total),
+        "lines": lines,
+    }
+
+
+def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
+    """Export the live priced trade costing schedule to clean CSV."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    curr = live_costing.get("currency", "AUD")
+    writer.writerow(["Rate Key", "Trade Item", "Quantity", "Unit", f"Unit Rate ({curr})", f"Total ({curr})", "Rate Source", "Authorised"])
+    for ln in live_costing.get("lines") or ():
+        writer.writerow([
+            ln["rate_key"],
+            ln["item"],
+            ln["quantity"],
+            ln["unit"],
+            f"{ln['unit_rate']:.2f}",
+            f"{ln['line_total']:.2f}",
+            ln["rate_source"],
+            "NO (Review Only)",
+        ])
+    writer.writerow(["", "Subtotal (Ex GST)", "", "", "", f"{live_costing.get('subtotal_ex_gst', 0.0):.2f}", "", ""])
+    if live_costing.get("margin_pct"):
+        writer.writerow(["", f"Margin ({live_costing['margin_pct']}%)", "", "", "", f"{live_costing.get('margin_amount', 0.0):.2f}", "", ""])
+    writer.writerow(["", f"GST ({live_costing.get('gst_pct', 10.0)}%)", "", "", "", f"{live_costing.get('gst_amount', 0.0):.2f}", "", ""])
+    writer.writerow(["", f"Grand Total (Inc GST, {curr})", "", "", "", f"{live_costing.get('grand_total_inc_gst', 0.0):.2f}", "", "NO (Review Only)"])
+    return buf.getvalue()
