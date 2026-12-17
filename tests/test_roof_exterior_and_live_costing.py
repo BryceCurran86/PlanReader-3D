@@ -60,7 +60,9 @@ def test_roof_eaves_fascia_gutter_downpipe_gables_and_external_finishes(tmp_path
     )
     rd = res["roof_and_drainage"]
     ef = res["external_finishes"]
-    assert rd["status"] == "MEASURED"
+    assert rd["status"] == "PROVISIONAL_ENVELOPE_ESTIMATE"
+    assert rd["quantity_authorized"] is False
+    assert rd["complex_roof_reconstruction"]["section_count"] >= 1
     assert rd["roof_material"] == "colorbond_sheet_roofing"
     assert rd["eave_overhang_mm"] == 600
     assert rd["eaves_soffit_area_m2"] > 20.0

@@ -374,12 +374,22 @@ def consolidate_fixture_split_subregions(
             if merged.geom_type == "MultiPolygon":
                 merged = max(merged.geoms, key=lambda g: g.area)
             if merged.geom_type == "Polygon" and merged.is_valid and not merged.is_empty:
+                area_scale = (float(mm_per_pt) / 1000.0) ** 2
+                reg["primary_region_area_m2"] = round(float(poly.area) * area_scale, 4)
+                reg["attached_subregion_areas_m2"] = [
+                    round(float(parsed[ci][2].area) * area_scale, 4)
+                    for ci in child_ids
+                    if parsed[ci][2] is not None
+                ]
                 reg["polygon_pdf_pts"] = list(merged.exterior.coords)[:-1]
                 reg["interior_hole_rings_pdf_pts"] = [list(h.coords)[:-1] for h in merged.interiors]
                 reg["consolidated_subregion_ids"] = [parsed[ci][1].get("region_id") for ci in child_ids]
                 merges.append({
                     "parent_region_id": reg.get("region_id"),
                     "parent_name": reg.get("display_name"),
+                    "primary_area_m2": reg["primary_region_area_m2"],
+                    "attached_subregion_areas_m2": reg["attached_subregion_areas_m2"],
+                    "merged_total_area_m2": round(float(merged.area) * area_scale, 4),
                     "merged_subregions": reg["consolidated_subregion_ids"],
                 })
         out_regions.append(reg)

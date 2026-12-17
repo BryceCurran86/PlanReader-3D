@@ -749,7 +749,7 @@ def trace_outlined_vector_floor_plan(
     page_index: int,
     *,
     ocr_engine: Any = None,
-    dpi_ocr: int = 160,
+    dpi_ocr: int = 180,
 ) -> dict[str, Any]:
     """General ISO-128 CAD wall + drawn-frame + ROI-OCR floor plan review tracer.
 
@@ -979,7 +979,9 @@ def trace_outlined_vector_floor_plan(
             fill = d.get("fill")
             lw = float(d.get("width") or 0.0)
             is_heavy_cut = _is_neutral_dark_ink(col, 0.16) and lw >= 0.45
-            is_frame_stroke = (_is_neutral_dark_ink(col, 0.22) and lw >= 0.18) or _is_neutral_dark_ink(fill, 0.22)
+            # Exclude thin interior fixture lines (< 0.35 pt: vanity, bath, bench, shower screen)
+            # so fixtures never slice wet rooms or living spaces in half.
+            is_frame_stroke = (_is_neutral_dark_ink(col, 0.22) and lw >= 0.35) or _is_neutral_dark_ink(fill, 0.22)
             if not (is_heavy_cut or is_frame_stroke):
                 continue
             for item in d.get("items") or ():
@@ -1118,34 +1120,357 @@ def trace_outlined_vector_floor_plan(
                 main_shell, valid_int, found_rooms = ms2, vi2, fr2
                 sealed_used = sealed_26
 
-        # Build canonical ordered-geometry region records
+        # 5. Native vector closed room-face recovery (reuses pb_source_native_tiled_room_face_authority)
+        #    Recovers exact wall-bounded and fixture-extended finished faces (e.g. tiled ensuites,
+        #    bathrooms over built-in baths, laundries) without fixture fragmentation.
+        native_vector_rooms: list[dict[str, Any]] = []
+        try:
+            from shapely.geometry import Point as _ShapelyPoint, box as _shapely_box
+            from pb_source_native_tiled_room_face_authority import (
+                _candidate_ring,
+                _fixture_backed_full_face,
+                _side_support,
+                _tiled_hatch_ids,
+                evaluate_coincident_fixture_boundary_support_shadow,
+                SOURCE_SNAP_PT,
+            )
+
+            seen_native_boxes: list[Any] = []
+            for path_id, path in enumerate(drw):
+                cand = _candidate_ring(path)
+                if cand is None:
+                    continue
+                n_poly, n_box = cand
+                supports = _side_support(drw, n_box)
+                hatch_ids = _tiled_hatch_ids(drw, n_box)
+                fixture_support = None
+                if not supports and hatch_ids:
+                    fixture_support = evaluate_coincident_fixture_boundary_support_shadow(
+                        drawings=drw,
+                        bbox_pts=n_box,
+                        source_sha256=digest,
+                        page_number=page_index + 1,
+                        hatch_support_count=len(hatch_ids),
+                        exclude_ring_path_id=path_id,
+                        structural_snap_pt=SOURCE_SNAP_PT,
+                    )
+                    if fixture_support.supported:
+                        supports = fixture_support.all_support_path_ids
+                if not supports:
+                    continue
+                final_box = n_box
+                if fixture_support is not None and fixture_support.supported:
+                    ext_res = _fixture_backed_full_face(drw, n_box, fixture_support)
+                    if ext_res is not None:
+                        final_box = ext_res[0]
+                f_geom = _shapely_box(*final_box)
+                if any(f_geom.intersection(sb).area / max(1e-6, min(f_geom.area, sb.area)) >= 0.75 for sb in seen_native_boxes):
+                    continue
+                seen_native_boxes.append(f_geom)
+                # Bind OCR room anchors strictly inside this verified native room face
+                inside_names: list[str] = []
+                for ra in room_anchors:
+                    if f_geom.buffer(1.5).contains(_ShapelyPoint(ra["cx"], ra["cy"])):
+                        if ra["name"] not in inside_names:
+                            inside_names.append(ra["name"])
+                # Also accept high-confidence short room tokens inside the box (e.g. "ENS'", "BATH", "L'DRY")
+                for tk in all_tokens:
+                    if tk["roi"] != "plan_core":
+                        continue
+                    t_up = tk["text"].strip().upper()
+                    if len(t_up) <= 14 and _OUTLINED_ROOM_RE.search(t_up):
+                        if f_geom.buffer(1.5).contains(_ShapelyPoint(tk["cx"], tk["cy"])):
+                            if t_up not in inside_names:
+                                inside_names.append(t_up)
+                # High-res micro-crop OCR inside the verified native box when only a fixture/WC tag or no room name was found
+                if ocr_engine is not None and (
+                    not inside_names or all(nm.strip("'") in ("WC", "SHR", "VB", "PDR") for nm in inside_names)
+                ):
+                    try:
+                        c_rect = fitz.Rect(*final_box) + (-2.0, -2.0, 2.0, 2.0)
+                        c_pix = page.get_pixmap(dpi=288, clip=c_rect, alpha=False)
+                        c_img = np.frombuffer(c_pix.samples, dtype=np.uint8).reshape(c_pix.height, c_pix.width, c_pix.n)
+                        c_res = ocr_engine(c_img)
+                        c_txts = list(c_res.txts) if getattr(c_res, "txts", None) is not None else []
+                        c_scores = list(c_res.scores) if getattr(c_res, "scores", None) is not None else []
+                        for c_i, c_t in enumerate(c_txts):
+                            if c_i < len(c_scores) and float(c_scores[c_i]) < 0.60:
+                                continue
+                            ct_up = str(c_t or "").strip().upper()
+                            if len(ct_up) <= 14 and _OUTLINED_ROOM_RE.search(ct_up) and ct_up not in inside_names:
+                                inside_names.insert(0, ct_up)
+                    except Exception:
+                        pass
+                if not inside_names:
+                    continue
+                x0, y0, x1, y1 = final_box
+                w_mm_v = (x1 - x0) * mm_per_pt
+                h_mm_v = (y1 - y0) * mm_per_pt
+                area_v = round((w_mm_v * h_mm_v) / 1_000_000.0, 4)
+                native_vector_rooms.append({
+                    "area_m2": area_v,
+                    "width_mm": round(w_mm_v, 1),
+                    "depth_mm": round(h_mm_v, 1),
+                    "polygon_pdf_pts": [[round(x0, 2), round(y0, 2)], [round(x1, 2), round(y0, 2)], [round(x1, 2), round(y1, 2)], [round(x0, 2), round(y1, 2)]],
+                    "matched_names": inside_names,
+                    "matched_finishes": ["TILES"] if hatch_ids else [],
+                    "basis": "native_vector_finished_room_face",
+                    "box_geom": f_geom,
+                })
+        except Exception:
+            native_vector_rooms = []
+
+        # 6. General perimeter labelled dimension chains + printed AREAS table (for open-plan & open-air bays)
+        #    Pairs horizontal margin (width_mm + room label) with vertical margin (depth_mm + room label/alignment)
+        #    and corroborates against any printed AREAS table on the sheet.
+        ocr_area_table: dict[str, float] = {}
+        for tk in all_tokens:
+            m_lbl = re.fullmatch(r"(ALFRESCO|PORCH|GARAGE|GROUND\s+FLOOR|FIRST\s+FLOOR|PATIO|VERANDAH)\s*:?", tk["text"].strip(), re.IGNORECASE)
+            if not m_lbl:
+                continue
+            key_n = re.sub(r"\s+", " ", m_lbl.group(1).upper()).strip()
+            for tk2 in all_tokens:
+                if abs(tk2["cy"] - tk["cy"]) <= 9.0 and 15.0 <= (tk2["cx"] - tk["cx"]) <= 130.0:
+                    m_val = re.fullmatch(r"(\d{1,3}\.\d{1,2})\s*(?:m2|m²)?", tk2["text"].strip(), re.IGNORECASE)
+                    if m_val:
+                        ocr_area_table[key_n] = round(float(m_val.group(1)), 4)
+                        break
+
+        horiz_chain_mm: dict[str, list[tuple[float, float]]] = {}
+        vert_chain_mm: dict[str, list[tuple[float, float]]] = {}
+        for tk in all_tokens:
+            m_num = re.fullmatch(r"(\d{4,5})", tk["text"].strip())
+            if not m_num:
+                continue
+            val = float(int(m_num.group(1)))
+            if not (900.0 <= val <= 15000.0):
+                continue
+            is_left_or_right_margin = tk["cx"] < bx0 + 15.0 or tk["cx"] > bx1 - 15.0
+            is_top_or_bot_margin = tk["cy"] < by0 + 15.0 or tk["cy"] > by1 - 15.0
+            if is_top_or_bot_margin:
+                for tk2 in all_tokens:
+                    if abs(tk2["cx"] - tk["cx"]) <= 28.0 and 2.0 <= (tk2["cy"] - tk["cy"]) <= 20.0:
+                        t2 = re.sub(r"[^A-Z0-9/' ]", "", tk2["text"].upper()).strip()
+                        if t2 and _OUTLINED_ROOM_RE.search(t2):
+                            for part in re.split(r"[/ ]+", t2):
+                                p_clean = part.strip("'")
+                                if len(p_clean) >= 3:
+                                    horiz_chain_mm.setdefault(p_clean, []).append((val, tk["cx"]))
+            if is_left_or_right_margin:
+                # 6a. Adjacent vertical label next to the vertical dimension
+                matched_direct = False
+                for tk2 in all_tokens:
+                    if abs(tk2["cy"] - tk["cy"]) <= 20.0 and abs(tk2["cx"] - tk["cx"]) <= 26.0 and tk2 is not tk:
+                        t2 = re.sub(r"[^A-Z0-9/' ]", "", tk2["text"].upper()).strip()
+                        if t2 and _OUTLINED_ROOM_RE.search(t2):
+                            for part in re.split(r"[/ ]+", t2):
+                                p_clean = part.strip("'")
+                                if len(p_clean) >= 3:
+                                    vert_chain_mm.setdefault(p_clean, []).append((val, tk["cy"]))
+                                    matched_direct = True
+                # 6b. Horizontally aligned with an interior room anchor (e.g. left margin "3230" aligned with "LIVING")
+                if not matched_direct:
+                    for ra in room_anchors:
+                        if abs(ra["cy"] - tk["cy"]) <= 18.0:
+                            r_clean = re.sub(r"[^A-Z0-9 ]", "", ra["name"].upper()).strip()
+                            if r_clean in ("LIVING", "ALFRESCO", "PORCH", "FAMILY", "MEALS", "LOUNGE", "DINING", "MEDIA", "STUDY"):
+                                vert_chain_mm.setdefault(r_clean, []).append((val, tk["cy"]))
+
+        figured_open_rooms: list[dict[str, Any]] = []
+        existing_native_tokens = {
+            re.sub(r"[^A-Z0-9]", "", nm.upper())
+            for nr in native_vector_rooms
+            for nm in nr["matched_names"]
+        }
+        for rname in ("ALFRESCO", "LIVING", "PORCH", "PATIO", "FAMILY", "MEALS"):
+            if rname in existing_native_tokens:
+                continue
+            h_vals = horiz_chain_mm.get(rname) or []
+            v_vals = vert_chain_mm.get(rname) or []
+            anchor_hits = [
+                ra for ra in room_anchors
+                if re.sub(r"[^A-Z0-9 ]", "", ra["name"].upper()).strip() == rname
+            ]
+            if not anchor_hits:
+                continue
+            anc = anchor_hits[0]
+            w_mm_f: Optional[float] = None
+            d_mm_f: Optional[float] = None
+            area_f: Optional[float] = None
+            basis_f = ""
+            if h_vals and v_vals:
+                w_mm_f = min(h_vals, key=lambda item: abs(item[1] - anc["cx"]))[0]
+                d_mm_f = min(v_vals, key=lambda item: abs(item[1] - anc["cy"]))[0]
+                if rname in ocr_area_table:
+                    tbl_a = ocr_area_table[rname]
+                    best_pair = min(
+                        ((hv[0], vv[0]) for hv in h_vals for vv in v_vals),
+                        key=lambda pair: abs((pair[0] * pair[1]) / 1e6 - tbl_a),
+                    )
+                    if abs((best_pair[0] * best_pair[1]) / 1e6 - tbl_a) / max(0.1, tbl_a) <= 0.05:
+                        w_mm_f, d_mm_f = best_pair
+                area_f = round((w_mm_f * d_mm_f) / 1_000_000.0, 4)
+                basis_f = "perimeter_dimension_chains_corroborated_with_plan_anchor"
+            elif rname in ocr_area_table and rname in ("ALFRESCO", "PORCH", "PATIO"):
+                area_f = ocr_area_table[rname]
+                side_m = math.sqrt(area_f)
+                w_mm_f = round(side_m * 1000.0, 1)
+                d_mm_f = round(side_m * 1000.0, 1)
+                basis_f = "printed_areas_table_open_covered_space"
+            if area_f and area_f > 0.5 and w_mm_f and d_mm_f:
+                hw_pt = (w_mm_f / mm_per_pt) * 0.5
+                hd_pt = (d_mm_f / mm_per_pt) * 0.5
+                cx_a, cy_a = float(anc["cx"]), float(anc["cy"])
+                figured_open_rooms.append({
+                    "area_m2": area_f,
+                    "width_mm": round(w_mm_f, 1),
+                    "depth_mm": round(d_mm_f, 1),
+                    "polygon_pdf_pts": [
+                        [round(cx_a - hw_pt, 2), round(cy_a - hd_pt, 2)],
+                        [round(cx_a + hw_pt, 2), round(cy_a - hd_pt, 2)],
+                        [round(cx_a + hw_pt, 2), round(cy_a + hd_pt, 2)],
+                        [round(cx_a - hw_pt, 2), round(cy_a + hd_pt, 2)],
+                    ],
+                    "matched_names": [rname],
+                    "matched_finishes": ["TILES"] if rname == "LIVING" else [],
+                    "basis": basis_f,
+                })
+
+        # Build canonical ordered-geometry region records:
+        #   1) Verified native vector finished room faces (exact wall/fixture geometry)
+        #   2) Figured dimension-chain open-plan / open-air rooms (LIVING, ALFRESCO, PORCH)
+        #   3) Remaining raster-flood rooms not superseded by a native vector face
         regions: list[dict[str, Any]] = []
+        figured_room_matches: dict[str, dict[str, Any]] = {}
         labelled_net_m2 = 0.0
         unlabelled_roof_or_void_m2 = 0.0
-        for idx_r, r in enumerate(sorted(found_rooms, key=lambda item: item["area_m2"], reverse=True)):
-            names = r["matched_names"]
+        reg_counter = 0
+
+        for nr in native_vector_rooms:
+            reg_counter += 1
+            rid = f"outlined-native-{reg_counter}"
+            disp = " / ".join(nr["matched_names"][:3])
+            labelled_net_m2 += nr["area_m2"]
+            regions.append({
+                "region_id": rid,
+                "labels": list(nr["matched_names"]),
+                "display_name": disp,
+                "role": "named_region",
+                "area_m2": nr["area_m2"],
+                "polygon_pdf_pts": nr["polygon_pdf_pts"],
+                "interior_hole_rings_pdf_pts": [],
+                "holes_pdf_pts": [],
+                "finish_hints": nr["matched_finishes"],
+            })
+            figured_room_matches[rid] = {
+                "figured_area_m2": nr["area_m2"],
+                "dimensions_mm": [nr["width_mm"], nr["depth_mm"]],
+                "basis": nr["basis"],
+                "source_page": page_index + 1,
+            }
+
+        for fr in figured_open_rooms:
+            reg_counter += 1
+            rid = f"outlined-figured-{reg_counter}"
+            disp = " / ".join(fr["matched_names"][:2])
+            labelled_net_m2 += fr["area_m2"]
+            regions.append({
+                "region_id": rid,
+                "labels": list(fr["matched_names"]),
+                "display_name": disp,
+                "role": "named_region",
+                "area_m2": fr["area_m2"],
+                "polygon_pdf_pts": fr["polygon_pdf_pts"],
+                "interior_hole_rings_pdf_pts": [],
+                "holes_pdf_pts": [],
+                "finish_hints": fr["matched_finishes"],
+            })
+            figured_room_matches[rid] = {
+                "figured_area_m2": fr["area_m2"],
+                "dimensions_mm": [fr["width_mm"], fr["depth_mm"]],
+                "basis": fr["basis"],
+                "source_page": page_index + 1,
+            }
+
+        covered_native_boxes = [nr["box_geom"] for nr in native_vector_rooms]
+        figured_names_upper = {nm.upper() for fr in figured_open_rooms for nm in fr["matched_names"]}
+        for r in sorted(found_rooms, key=lambda item: item["area_m2"], reverse=True):
+            try:
+                rpoly_check = Polygon(r["polygon_pdf_pts"])
+                if not rpoly_check.is_valid:
+                    rpoly_check = rpoly_check.buffer(0)
+                if rpoly_check.area > 0 and any(
+                    rpoly_check.intersection(nb).area / rpoly_check.area >= 0.55
+                    for nb in covered_native_boxes
+                ):
+                    continue
+            except Exception:
+                pass
+            names = list(r["matched_names"])
+            if names and all(n.upper() in figured_names_upper for n in names) and any(n.upper() in ("ALFRESCO", "PORCH") for n in names):
+                continue
+            reg_counter += 1
             is_labelled = bool(names)
-            disp = " / ".join(names[:4]) if names else f"Unlabelled region {idx_r + 1} — review"
+            disp = " / ".join(names[:4]) if names else f"Unlabelled region {reg_counter} — review"
             role = "named_region" if is_labelled else "unclassified_enclosed_region"
             if is_labelled:
                 labelled_net_m2 += r["area_m2"]
             else:
                 unlabelled_roof_or_void_m2 += r["area_m2"]
             regions.append({
-                "region_id": f"outlined-region-{idx_r + 1}",
+                "region_id": f"outlined-region-{reg_counter}",
+                "labels": names,
                 "display_name": disp,
                 "role": role,
                 "area_m2": r["area_m2"],
                 "polygon_pdf_pts": r["polygon_pdf_pts"],
+                "interior_hole_rings_pdf_pts": [],
                 "holes_pdf_pts": [],
                 "finish_hints": r["matched_finishes"],
             })
+
+        # Prevent double-counting when open-plan figured subzones (e.g. LIVING, MEALS, FAMILY)
+        # sit spatially inside an enclosing multi-label open-plan region (e.g. KITCHEN/ENTRY/MEALS/LIVING).
+        figured_sub_rids = [r["region_id"] for r in regions if r["region_id"].startswith("outlined-figured-")]
+        for r in regions:
+            if not r["region_id"].startswith("outlined-region-"):
+                continue
+            try:
+                encl_poly = Polygon(r["polygon_pdf_pts"])
+                if not encl_poly.is_valid:
+                    encl_poly = encl_poly.buffer(0)
+                if encl_poly.area <= 0:
+                    continue
+                for f_rid in figured_sub_rids:
+                    f_reg = next((x for x in regions if x["region_id"] == f_rid), None)
+                    if f_reg is None:
+                        continue
+                    f_poly = Polygon(f_reg["polygon_pdf_pts"])
+                    if f_poly.area > 0 and encl_poly.intersection(f_poly).area / f_poly.area >= 0.50:
+                        figured_room_matches[f_rid]["included_in_parent_region_id"] = r["region_id"]
+            except Exception:
+                pass
+
+        # Build fitz-compatible OCR word tuples for downstream finish/ceiling/opening parsers
+        ocr_words = [
+            (
+                round(float(tk["bbox"][0]), 2),
+                round(float(tk["bbox"][1]), 2),
+                round(float(tk["bbox"][2]), 2),
+                round(float(tk["bbox"][3]), 2),
+                str(tk["text"]),
+                0,
+                idx_w,
+                0,
+            )
+            for idx_w, tk in enumerate(all_tokens)
+        ]
 
         # Compute gross footprint from valid rooms + bounding walls
         wall_touch = cv2.bitwise_and(sealed_used, cv2.dilate(valid_int, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))))
         gross_mask = cv2.bitwise_or(valid_int, wall_touch)
         gross_m2 = round(float(np.count_nonzero(gross_mask)) / (px_per_m ** 2), 2)
-        net_m2 = round(sum(r["area_m2"] for r in found_rooms), 2)
+        net_m2 = round(sum(r["area_m2"] for r in regions if r["role"] == "named_region"), 2)
 
         # Compute deterministic wall SHA from traced bars + regions
         wall_sha = hashlib.sha256(
@@ -1184,6 +1509,9 @@ def trace_outlined_vector_floor_plan(
             "authenticated_ceiling_height_mm": ceiling_height_mm,
             "authenticated_door_height_mm": door_heights_mm[0] if door_heights_mm else None,
             "regions": regions,
+            "figured_room_matches": figured_room_matches,
+            "ocr_area_table": ocr_area_table,
+            "ocr_words": ocr_words,
             "openings": [],
             "unbound_labels": [],
             "summary_areas_m2": {

@@ -34,10 +34,12 @@ def _connect(db_path: Path | str = DEFAULT_RATEBOOK_DB) -> sqlite3.Connection:
             waste_pct REAL NOT NULL DEFAULT 0.0,
             markup_pct REAL NOT NULL DEFAULT 0.0,
             supplier TEXT NOT NULL DEFAULT '',
+            company_id TEXT NOT NULL DEFAULT '',
+            user_id TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL
         )"""
     )
-    # Backwards-compatible migration for existing DBs created before T59
+    # Backwards-compatible migration for existing DBs created before T59 / AG23
     cols = {row[1] for row in con.execute("PRAGMA table_info(company_trade_rates)").fetchall()}
     for col, ddl in (
         ("labour_rate", "REAL"),
@@ -46,6 +48,8 @@ def _connect(db_path: Path | str = DEFAULT_RATEBOOK_DB) -> sqlite3.Connection:
         ("waste_pct", "REAL NOT NULL DEFAULT 0.0"),
         ("markup_pct", "REAL NOT NULL DEFAULT 0.0"),
         ("supplier", "TEXT NOT NULL DEFAULT ''"),
+        ("company_id", "TEXT NOT NULL DEFAULT ''"),
+        ("user_id", "TEXT NOT NULL DEFAULT ''"),
     ):
         if col not in cols:
             con.execute(f"ALTER TABLE company_trade_rates ADD COLUMN {col} {ddl}")
@@ -65,12 +69,19 @@ def _connect(db_path: Path | str = DEFAULT_RATEBOOK_DB) -> sqlite3.Connection:
             notes TEXT NOT NULL DEFAULT '',
             signed_at TEXT NOT NULL,
             signoff_digest TEXT NOT NULL DEFAULT '',
+            company_id TEXT NOT NULL DEFAULT '',
+            user_id TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (source_sha256, wall_inventory_sha256)
         )"""
     )
     so_cols = {row[1] for row in con.execute("PRAGMA table_info(estimator_signoffs)").fetchall()}
-    if "signoff_digest" not in so_cols:
-        con.execute("ALTER TABLE estimator_signoffs ADD COLUMN signoff_digest TEXT NOT NULL DEFAULT ''")
+    for col, ddl in (
+        ("signoff_digest", "TEXT NOT NULL DEFAULT ''"),
+        ("company_id", "TEXT NOT NULL DEFAULT ''"),
+        ("user_id", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in so_cols:
+            con.execute(f"ALTER TABLE estimator_signoffs ADD COLUMN {col} {ddl}")
     con.execute(
         """CREATE TABLE IF NOT EXISTS estimator_review_actions (
             source_sha256 TEXT NOT NULL,
@@ -345,8 +356,23 @@ def list_estimator_review_actions(
     }
 
 
-def _compute_signoff_digest(source_sha256: str, wall_inventory_sha256: str, estimator_name: str, status: str, signed_at: str) -> str:
-    payload = f"planreader-signoff-v1|{source_sha256}|{wall_inventory_sha256}|{estimator_name}|{status}|{signed_at}"
+def _compute_signoff_digest(
+    source_sha256: str,
+    wall_inventory_sha256: str,
+    estimator_name: str,
+    status: str,
+    signed_at: str,
+    *,
+    company_id: str = "",
+    user_id: str = "",
+) -> str:
+    if company_id or user_id:
+        payload = (
+            f"planreader-signoff-v2|{source_sha256}|{wall_inventory_sha256}|"
+            f"{estimator_name}|{status}|{signed_at}|{company_id}|{user_id}"
+        )
+    else:
+        payload = f"planreader-signoff-v1|{source_sha256}|{wall_inventory_sha256}|{estimator_name}|{status}|{signed_at}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -357,27 +383,44 @@ def record_estimator_signoff(
     estimator_name: str,
     approved: bool = True,
     notes: str = "",
+    company_id: str = "",
+    user_id: str = "",
     db_path: Path | str = DEFAULT_RATEBOOK_DB,
 ) -> dict[str, Any]:
-    """Record or revoke tamper-evident estimator sign-off bound to the exact PDF & locked wall SHA (AG03)."""
+    """Record or revoke tamper-evident estimator sign-off bound to the exact PDF, locked wall SHA, and tenant scope (AG03/AG23)."""
     if not str(source_sha256).strip() or not str(wall_inventory_sha256).strip():
         raise ValueError("source_sha256 and wall_inventory_sha256 are required for estimator sign-off")
     ts = datetime.now(timezone.utc).isoformat()
     est_name = str(estimator_name or "Estimator").strip() or "Estimator"
+    comp_id = str(company_id or "").strip()
+    usr_id = str(user_id or "").strip()
     status = "APPROVED_FOR_QUOTE" if approved else "REVIEW_ONLY"
-    digest = _compute_signoff_digest(str(source_sha256), str(wall_inventory_sha256), est_name, status, ts)
+    digest = _compute_signoff_digest(
+        str(source_sha256),
+        str(wall_inventory_sha256),
+        est_name,
+        status,
+        ts,
+        company_id=comp_id,
+        user_id=usr_id,
+    )
     con = _connect(db_path)
     try:
         con.execute(
-            """INSERT INTO estimator_signoffs(source_sha256, wall_inventory_sha256, estimator_name, status, notes, signed_at, signoff_digest)
-               VALUES(?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO estimator_signoffs(
+                   source_sha256, wall_inventory_sha256, estimator_name, status,
+                   notes, signed_at, signoff_digest, company_id, user_id
+               )
+               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(source_sha256, wall_inventory_sha256) DO UPDATE SET
                  estimator_name=excluded.estimator_name,
                  status=excluded.status,
                  notes=excluded.notes,
                  signed_at=excluded.signed_at,
-                 signoff_digest=excluded.signoff_digest""",
-            (str(source_sha256), str(wall_inventory_sha256), est_name, status, str(notes or ""), ts, digest),
+                 signoff_digest=excluded.signoff_digest,
+                 company_id=excluded.company_id,
+                 user_id=excluded.user_id""",
+            (str(source_sha256), str(wall_inventory_sha256), est_name, status, str(notes or ""), ts, digest, comp_id, usr_id),
         )
         con.commit()
     finally:
@@ -390,6 +433,8 @@ def record_estimator_signoff(
         "approved_for_quote": approved,
         "signoff_digest": digest,
         "signoff_integrity_valid": True,
+        "company_id": comp_id,
+        "user_id": usr_id,
         "notes": str(notes or ""),
         "signed_at": ts,
     }
@@ -399,13 +444,16 @@ def get_estimator_signoff(
     *,
     source_sha256: str,
     wall_inventory_sha256: str,
+    company_id: str = "",
+    user_id: str = "",
     db_path: Path | str = DEFAULT_RATEBOOK_DB,
 ) -> dict[str, Any]:
-    """Retrieve and cryptographically verify sign-off integrity for the exact source PDF & locked wall SHA (AG03)."""
+    """Retrieve and cryptographically verify sign-off integrity for the exact source PDF, locked wall SHA, and tenant scope (AG03/AG23)."""
     con = _connect(db_path)
     try:
         row = con.execute(
-            """SELECT estimator_name, status, notes, signed_at, signoff_digest FROM estimator_signoffs
+            """SELECT estimator_name, status, notes, signed_at, signoff_digest, company_id, user_id
+               FROM estimator_signoffs
                WHERE source_sha256=? AND wall_inventory_sha256=?""",
             (str(source_sha256), str(wall_inventory_sha256)),
         ).fetchone()
@@ -418,19 +466,44 @@ def get_estimator_signoff(
             "signoff_integrity_valid": False,
             "signoff_digest": "",
             "estimator_name": None,
+            "company_id": "",
+            "user_id": "",
             "notes": "",
             "signed_at": None,
         }
-    est_name, status, notes, signed_at, stored_digest = str(row[0]), str(row[1]), str(row[2]), str(row[3]), str(row[4] or "")
-    expected_digest = _compute_signoff_digest(str(source_sha256), str(wall_inventory_sha256), est_name, status, signed_at)
+    est_name = str(row[0])
+    status = str(row[1])
+    notes = str(row[2])
+    signed_at = str(row[3])
+    stored_digest = str(row[4] or "")
+    stored_company_id = str(row[5] or "")
+    stored_user_id = str(row[6] or "")
+    req_company_id = str(company_id or "").strip()
+    req_user_id = str(user_id or "").strip()
+    tenant_ok = True
+    if req_company_id and stored_company_id != req_company_id:
+        tenant_ok = False
+    if req_user_id and stored_user_id != req_user_id:
+        tenant_ok = False
+    expected_digest = _compute_signoff_digest(
+        str(source_sha256),
+        str(wall_inventory_sha256),
+        est_name,
+        status,
+        signed_at,
+        company_id=stored_company_id,
+        user_id=stored_user_id,
+    )
     # Backwards-compat: if pre-AG03 row has empty digest, fail closed on quote approval until re-signed
-    integrity_ok = bool(stored_digest) and (stored_digest == expected_digest)
+    integrity_ok = bool(stored_digest) and (stored_digest == expected_digest) and tenant_ok
     return {
-        "status": status if integrity_ok else "REVIEW_ONLY_TAMPER_OR_UNSIGNED",
+        "status": status if integrity_ok else ("REVIEW_ONLY_TENANT_MISMATCH" if not tenant_ok else "REVIEW_ONLY_TAMPER_OR_UNSIGNED"),
         "approved_for_quote": (status == "APPROVED_FOR_QUOTE") and integrity_ok,
         "signoff_integrity_valid": integrity_ok,
         "signoff_digest": stored_digest,
-        "estimator_name": est_name,
-        "notes": notes,
-        "signed_at": signed_at,
+        "estimator_name": est_name if tenant_ok else None,
+        "company_id": stored_company_id if tenant_ok else "",
+        "user_id": stored_user_id if tenant_ok else "",
+        "notes": notes if tenant_ok else "",
+        "signed_at": signed_at if tenant_ok else None,
     }

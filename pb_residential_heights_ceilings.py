@@ -376,6 +376,68 @@ def calculate_raked_ceiling_geometry(
     }
 
 
+def extract_line_and_wrapped_text_spans(
+    words: Sequence[tuple[Any, ...]],
+    *,
+    max_vertical_gap_pt: float = 10.0,
+    max_horizontal_offset_pt: float = 14.0,
+) -> tuple[list[tuple[str, list[float]]], list[tuple[str, list[float], int, int]]]:
+    """Build single-line text spans plus vertically wrapped 2-line CAD callout pairs.
+
+    In narrow residential rooms (e.g. ensuites, WIRs, laundries), CAD frequently
+    wraps annotations such as ``[RAKED CEILING]`` or ``[FLAT CEILING]`` across
+    two stacked lines. Returning single-line spans alongside vertically adjacent,
+    horizontally aligned 2-line pairs lets callers match wrapped callouts while
+    avoiding double-counting whenever a constituent single line already matched.
+    """
+    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for w in words:
+        if len(w) >= 8:
+            lines.setdefault((w[5], w[6]), []).append(w)
+
+    single_spans: list[tuple[str, list[float]]] = []
+    for ws in lines.values():
+        ws = sorted(ws, key=lambda x: x[7])
+        txt = " ".join(str(w[4]) for w in ws).strip()
+        if not txt:
+            continue
+        bbox = [
+            round(min(float(w[0]) for w in ws), 2),
+            round(min(float(w[1]) for w in ws), 2),
+            round(max(float(w[2]) for w in ws), 2),
+            round(max(float(w[3]) for w in ws), 2),
+        ]
+        single_spans.append((txt, bbox))
+
+    single_spans.sort(key=lambda item: (item[1][1], item[1][0]))
+    wrapped_pairs: list[tuple[str, list[float], int, int]] = []
+    n = len(single_spans)
+    for i in range(n):
+        t1, b1 = single_spans[i]
+        cx1 = 0.5 * (b1[0] + b1[2])
+        w1 = max(1.0, b1[2] - b1[0])
+        for j in range(i + 1, n):
+            t2, b2 = single_spans[j]
+            dy = b2[1] - b1[3]
+            if dy > max_vertical_gap_pt:
+                break
+            if dy < -3.0:
+                continue
+            cx2 = 0.5 * (b2[0] + b2[2])
+            w2 = max(1.0, b2[2] - b2[0])
+            horiz_overlap = min(b1[2], b2[2]) - max(b1[0], b2[0])
+            if horiz_overlap < -max_horizontal_offset_pt and abs(cx1 - cx2) > max(w1, w2) * 0.8 + max_horizontal_offset_pt:
+                continue
+            merged_bbox = [
+                round(min(b1[0], b2[0]), 2),
+                round(min(b1[1], b2[1]), 2),
+                round(max(b1[2], b2[2]), 2),
+                round(max(b1[3], b2[3]), 2),
+            ]
+            wrapped_pairs.append((f"{t1} {t2}", merged_bbox, i, j))
+    return single_spans, wrapped_pairs
+
+
 def extract_ceiling_pitches_and_features(
     pdf_path: str | Path,
     *,
@@ -393,18 +455,9 @@ def extract_ceiling_pitches_and_features(
                 continue
             page = doc[idx]
             words = page.get_text("words")
-            lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
-            for w in words:
-                lines.setdefault((w[5], w[6]), []).append(w)
-            for ws in lines.values():
-                ws = sorted(ws, key=lambda x: x[7])
-                line_text = " ".join(str(w[4]) for w in ws)
-                bbox = [
-                    round(min(float(w[0]) for w in ws), 2),
-                    round(min(float(w[1]) for w in ws), 2),
-                    round(max(float(w[2]) for w in ws), 2),
-                    round(max(float(w[3]) for w in ws), 2),
-                ]
+            single_spans, wrapped_pairs = extract_line_and_wrapped_text_spans(words)
+            matched_line_feats: set[tuple[int, str]] = set()
+            for line_idx, (line_text, bbox) in enumerate(single_spans):
                 for m in _PITCH_DEG_RE.finditer(line_text):
                     deg = float(m.group(1))
                     if 1.0 <= deg <= 60.0:
@@ -422,11 +475,31 @@ def extract_ceiling_pitches_and_features(
                             explicit_sills.append(val)
                 for feat_kind, pat in _FEATURE_PATTERNS:
                     if pat.search(line_text):
+                        matched_line_feats.add((line_idx, feat_kind))
                         features.append({
                             "page_index": idx,
                             "feature_type": feat_kind,
                             "source_text": line_text,
                             "bbox_pdf_pts": bbox,
+                        })
+            used_pair_lines: set[tuple[int, str]] = set()
+            for pair_text, pair_bbox, i1, i2 in wrapped_pairs:
+                for feat_kind, pat in _FEATURE_PATTERNS:
+                    if (
+                        (i1, feat_kind) in matched_line_feats
+                        or (i2, feat_kind) in matched_line_feats
+                        or (i1, feat_kind) in used_pair_lines
+                        or (i2, feat_kind) in used_pair_lines
+                    ):
+                        continue
+                    if pat.search(pair_text):
+                        used_pair_lines.add((i1, feat_kind))
+                        used_pair_lines.add((i2, feat_kind))
+                        features.append({
+                            "page_index": idx,
+                            "feature_type": feat_kind,
+                            "source_text": pair_text,
+                            "bbox_pdf_pts": pair_bbox,
                         })
 
     pitch_counts = Counter(p["pitch_degrees"] for p in pitches)

@@ -546,6 +546,7 @@ def build_unified_nine_trade_takeoff(
     wall_finishes: Optional[Mapping[str, Any]] = None,
     internal_elevation_cabinetry: Optional[Mapping[str, Any]] = None,
     companion_framing_specs: Optional[Mapping[str, Any]] = None,
+    figured_room_matches: Optional[Mapping[str, Mapping[str, Any]]] = None,
     source_sha256: str = "residential-source",
 ) -> dict[str, Any]:
     """Assemble the complete 9-trade building takeoff ledger from locked ordered geometry."""
@@ -575,6 +576,7 @@ def build_unified_nine_trade_takeoff(
         flooring_extension_mm=MIN_FLOORING_EXTENSION_MM,
         apply_doorway_extensions=True,
         require_explicit_ceiling_profile=False,
+        figured_room_matches=figured_room_matches,
         source_sha256=source_sha256,
     )
 
@@ -604,7 +606,14 @@ def build_unified_nine_trade_takeoff(
 
     door_area_m2 = round(sum(float(d.get("opening_area_m2") or 0.0) for d in doors), 3)
     win_area_m2 = round(sum(float(w.get("opening_area_m2") or 0.0) for w in windows), 3)
-    floor_total_m2 = round(sum(float(r.get("finished_installation_area_m2") or 0.0) for r in base_meas.get("floor_measurements") or ()), 3)
+    floor_total_m2 = round(
+        sum(
+            float(r.get("finished_installation_area_m2") or 0.0)
+            for r in base_meas.get("floor_measurements") or ()
+            if not r.get("included_in_parent_figured_region_id")
+        ),
+        3,
+    )
 
     ledger = [
         {
@@ -706,6 +715,7 @@ def build_unified_nine_trade_takeoff(
         "trades_acknowledged_count": sum(1 for row in ledger if row["acknowledged"]),
         "total_trades": 9,
         "trade_ledger": ledger,
+        "openings": bound_openings,
         "measurements": base_meas,
         "skirting": skirting,
         "architraves": architraves,

@@ -20,7 +20,10 @@ from pb_residential_heights_ceilings import (
     extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features,
 )
 from pb_residential_materials_measurements import (
-    compute_independent_residential_measurements, identify_wall_finishes_across_sheets,
+    classify_dwelling_wings_and_ceiling_planes,
+    compute_independent_residential_measurements,
+    extract_figured_rooms_and_elevation_tiling,
+    identify_wall_finishes_across_sheets,
     _polygon_from_region,
 )
 from pb_residential_opening_rules import build_opening_completeness_audit
@@ -106,6 +109,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     done("companion_sheet_evidence_collected")
     with fitz.open(source) as doc:
         words=tuple(doc[page_index].get_text("words"))
+    if len(words) < 20 and result.get("ocr_words"):
+        words = tuple(tuple(w) for w in result["ocr_words"])
     dims=audit_dimension_chain_authority(page_index,dimension_stage,page_words=words)
     # The upstream dimension-reference stage is itself diagnostic and does not
     # authenticate every printed figure or every physical wall.
@@ -205,22 +210,81 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     structural_pages=sorted({s["page_index"] for s in registration.get("sheets",()) if isinstance(s.get("page_index"), int)}) or [page_index]
     internal_elev_cabinetry=extract_cabinetry_from_internal_elevations(source, page_indices=internal_elev_pages)
     framing_sheet_specs=extract_framing_specs_from_sheets(source, page_indices=structural_pages)
+    is_raster_route = str((sheet or {}).get("source_route") or "").lower() == "tiled_raster_underlay" or bool(
+        result.get("trace_method") == "raster_ordered_review"
+        or any(str(r.get("region_id") or "").startswith("raster-") for r in included)
+    )
+    is_outlined_route = result.get("trace_method") == "outlined_vector_cad_review"
+    resolved_wall_h_mm = heights.get("ceiling_height_mm") or heights.get("plate_height_mm") or result.get("authenticated_ceiling_height_mm")
+    resolved_joinery_h_mm = heights.get("joinery_head_height_mm") or result.get("authenticated_door_height_mm")
+    if resolved_joinery_h_mm is None:
+        try:
+            from pb_document_door_head import document_door_head_mm
+            with fitz.open(source) as _doc_dh:
+                dh_res = document_door_head_mm(_doc_dh)
+                if getattr(dh_res, "height_mm", None):
+                    resolved_joinery_h_mm = float(dh_res.height_mm)
+                    openings["nominal_joinery_head_observation_mm"] = resolved_joinery_h_mm
+        except Exception:
+            pass
+    if is_outlined_route:
+        figured_and_tiling = {
+            "figured_room_matches": dict(result.get("figured_room_matches") or {}),
+            "elevation_wall_tile_faces": [],
+            "raked_pitch_witness_degrees": None,
+            "detail_room_count": len(result.get("figured_room_matches") or {}),
+            "wall_tile_face_count": 0,
+        }
+    else:
+        figured_and_tiling = extract_figured_rooms_and_elevation_tiling(
+            source,
+            floor_plan_page_index=page_index,
+            regions=included,
+            mm_per_pt=scale,
+            ceiling_height_mm=resolved_wall_h_mm,
+            is_raster=is_raster_route,
+            openings=openings["openings"],
+        )
+    resolved_raked_pitch = (
+        figured_and_tiling.get("raked_pitch_witness_degrees")
+        or features.get("dominant_pitch_degrees")
+    )
     nine_trade_takeoff=build_unified_nine_trade_takeoff(
         regions=included,
         openings=openings["openings"],
         rejected_openings=result.get("rejected_openings", ()),
         mm_per_pt=scale,
-        wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
-        joinery_head_height_mm=heights.get("joinery_head_height_mm"),
-        dominant_pitch_degrees=features.get("dominant_pitch_degrees"),
+        wall_height_mm=resolved_wall_h_mm,
+        joinery_head_height_mm=resolved_joinery_h_mm,
+        dominant_pitch_degrees=resolved_raked_pitch,
         page_words=words,
         space_accounting=space_accounting,
         ceiling_features=features,
         wall_finishes=finishes,
         internal_elevation_cabinetry=internal_elev_cabinetry,
         companion_framing_specs=framing_sheet_specs,
+        figured_room_matches=figured_and_tiling.get("figured_room_matches"),
         source_sha256=digest,
     )
+    # AG09 + AG15: distinguish main-house vs secondary/granny-flat wings & independent ceiling planes
+    dwelling_wings = classify_dwelling_wings_and_ceiling_planes(
+        source,
+        floor_plan_page_index=page_index,
+        regions=included,
+        ceiling_rows=(nine_trade_takeoff.get("measurements") or {}).get("ceiling_measurements") or (),
+        exterior_receipt=result.get("exterior"),
+        baseline=result.get("baseline"),
+        mm_per_pt=scale,
+        page_words=words,
+    )
+    room_wings_map = dwelling_wings.get("room_wings") or {}
+    for row in (nine_trade_takeoff.get("measurements") or {}).get("floor_measurements") or ():
+        row["dwelling_wing"] = room_wings_map.get(str(row.get("region_id") or ""), "main_house")
+    for row in (nine_trade_takeoff.get("measurements") or {}).get("ceiling_measurements") or ():
+        row["dwelling_wing"] = room_wings_map.get(str(row.get("region_id") or ""), "main_house")
+    nine_trade_takeoff["dwelling_wings_and_ceilings"] = dwelling_wings
+    nine_trade_takeoff["elevation_wall_tile_faces"] = figured_and_tiling.get("elevation_wall_tile_faces") or []
+    nine_trade_takeoff["figured_room_matches"] = figured_and_tiling.get("figured_room_matches") or {}
     nine_trade_takeoff["internal_elevation_cabinetry"]=internal_elev_cabinetry
     nine_trade_takeoff["companion_framing_specs"]=framing_sheet_specs
     wall_m_nt=(nine_trade_takeoff.get("measurements") or {}).get("wall_measurements") or {}
@@ -237,6 +301,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
     )
     rd=roof_exterior["roof_and_drainage"]
+    from pb_ordered_elevation_gables import collect_elevation_gable_candidates
+    rd["independent_elevation_gable_review"] = collect_elevation_gable_candidates(source, height_pages)
+    rd["geometry_authority"] = "PROVISIONAL_ENVELOPE_ESTIMATE"
     cj=roof_exterior["ceiling_wall_junctions"]
     ef=roof_exterior["external_finishes"]
     nine_trade_takeoff["roof_and_exterior"]=roof_exterior
@@ -324,7 +391,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         mm_per_pt=scale,
         space_accounting=space_accounting,
     )
-    saved_rb = load_saved_ratebook()
+    # Source review is account-neutral; authorised scoped pricing is applied in the UI.
+    saved_rb: dict[str, Any] = {}
     fr_nt = nine_trade_takeoff.get("framing") or {}
     bracing_steel = extract_and_measure_bracing_and_steel(
         source,

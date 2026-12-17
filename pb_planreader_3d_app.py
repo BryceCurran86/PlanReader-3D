@@ -1077,8 +1077,9 @@ def authenticate_jobhub_user(bridge: JobHubBridge, username: str, password: str)
     active_filter = "AND COALESCE(active,1)=1" if "active" in cols else ""
     role_expr = "COALESCE(role,'employee') AS role" if "role" in cols else "'employee' AS role"
     employee_expr = "employee_id" if "employee_id" in cols else "NULL AS employee_id"
+    company_expr = "company_id" if "company_id" in cols else "NULL AS company_id"
     rows = bridge.query(
-        f"SELECT id,username,password_hash,{role_expr},{employee_expr} FROM app_users WHERE lower(username)=lower(?) {active_filter}",
+        f"SELECT id,username,password_hash,{role_expr},{employee_expr},{company_expr} FROM app_users WHERE lower(username)=lower(?) {active_filter}",
         (username.strip(),),
     )
     if not rows:
@@ -6077,40 +6078,22 @@ def _run_with_progress(worker: Callable[[], Any], caption: str) -> Any:
     return holder["value"]
 
 
-def load_ordered_takeoff_into_workspace(workspace_id: int, live_costing: dict[str, Any], page_no: int) -> int:
-    """Idempotently load provisional 12-trade Ordered Geometry rows into workspace takeoff_rows."""
-    wid = int(workspace_id)
-    src_ref = "Ordered Geometry Engine (Review)"
-    lexecute("DELETE FROM takeoff_rows WHERE workspace_id=? AND source_reference=?", (wid, src_ref))
-    ts = now_stamp()
-    inserted = 0
-    for ln in live_costing.get("lines") or ():
-        qty = float(ln.get("quantity") or 0.0)
-        if qty <= 0:
-            continue
-        item = str(ln.get("item") or ln.get("rate_key") or "Trade Item")
-        unit = str(ln.get("unit") or "item")
-        rate = float(ln.get("unit_rate") or 0.0)
-        rate_src = str(ln.get("rate_source") or "default")
-        section = "Exterior & Roof" if any(k in item.lower() for k in ("external", "roof", "eaves", "soffit", "fascia", "gutter", "downpipe")) else "Interior & Structure"
-        substrate = "Fibre cement" if any(k in item.lower() for k in ("cladding", "soffit", "wet")) else ("Plasterboard" if any(k in item.lower() for k in ("wall", "ceiling", "cornice", "square set")) else "Other")
-        lexecute(
-            """INSERT INTO takeoff_rows(
-                workspace_id,section,element,location,substrate,finish_system,quantity,unit,
-                quantity_status,source_page,source_reference,inclusion_status,coats,
-                coverage_m2_per_litre,productivity_m2_per_hour,rate_per_unit,confidence,
-                notes,row_role,created_at,updated_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                wid, section, item, "Ground", substrate, "Provisional Review",
-                round(qty, 3), unit, "Estimated", f"PDF page {int(page_no)}", src_ref,
-                "PROVISIONAL", 2, 12.0, 8.0, round(rate, 2), "Provisional",
-                f"rate_key={ln.get('rate_key')} | rate_source={rate_src} | review_only",
-                "candidate_review", ts, ts,
-            ),
-        )
-        inserted += 1
-    return inserted
+def load_ordered_takeoff_into_workspace(
+    workspace_id: int,
+    live_costing: dict[str, Any],
+    page_no: int,
+    *,
+    document_id: int,
+) -> int:
+    """Stage page-scoped provisional rows atomically via canonical COMMERCIAL_FIELDS; no commercial authority."""
+    from pb_ordered_review_schedule import replace_ordered_review_rows
+
+    conn, owned = _helper_connection()
+    try:
+        return replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_costing, now_stamp())
+    finally:
+        if owned:
+            conn.close()
 
 
 def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, ai_provider: str = "OpenAI") -> None:
@@ -6135,7 +6118,9 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                 document_id=int(sel_doc["id"]),
                 registered_sha=sel_doc.get("sha256"),
                 selected_page_index=0,
-                on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(int(workspace["id"]), lc, pno),
+                on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(
+                    int(workspace["id"]), lc, pno, document_id=int(sel_doc["id"])
+                ),
             )
     with tabs[1]:
         pages=ldf("SELECT id,page_label,page_type,image_path,selected FROM pages WHERE workspace_id=? ORDER BY id",(workspace["id"],))
@@ -6498,7 +6483,9 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         render_ordered_geometry_review(st,path=source.get("path"),workspace_id=int(workspace["id"]),
             document_id=int(page["document_id"]),registered_sha=source.get("sha256"),
             selected_page_index=int(page["page_no"])-1,
-            on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(int(workspace["id"]), lc, pno))
+            on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(
+                int(workspace["id"]), lc, pno, document_id=int(page["document_id"])
+            ))
         return
     if review_mode!=EXISTING_TOOLS:
         st.error("Unknown Plan Mapper mode. No geometry route launched.")

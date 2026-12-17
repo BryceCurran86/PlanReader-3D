@@ -178,6 +178,220 @@ def _count_downpipes(doc: fitz.Document, preferred_pages: Sequence[int]) -> tupl
     return 0, None
 
 
+def reconstruct_complex_roof_sections(
+    roof_envelope: Any,
+    *,
+    scale_m_per_pt: float,
+    main_pitch_degrees: float,
+    secondary_pitch_degrees: Optional[float] = None,
+    outdoor_covered_areas: Optional[Mapping[str, float]] = None,
+    gable_evidenced: bool = False,
+) -> dict[str, Any]:
+    """AG19 + AG20: decompose complex L/T/U-shaped roof footprints into orthogonal wings & roof sections.
+
+    Computes per-wing plan/sloped areas, 3D ridge/hip/valley lengths, separate
+    lower-pitch outdoor patio/alfresco roof planes, and independent gable end
+    wall candidates (kept strictly separate from roof sheeting).
+    """
+    from shapely.geometry import box as _sbox
+
+    if roof_envelope is None or roof_envelope.is_empty or not (0 < main_pitch_degrees < 65):
+        return {
+            "status": "ABSTAINED_NO_ENVELOPE_OR_PITCH",
+            "section_count": 0,
+            "sections": [],
+            "valley_count": 0,
+            "total_valley_lm": 0.0,
+            "total_ridge_lm": 0.0,
+            "total_hip_lm": 0.0,
+            "total_sloped_roof_area_m2": None,
+            "gables_kept_separate": True,
+            "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
+            "quantity_authorized": False,
+        }
+
+    poly = roof_envelope
+    if poly.geom_type == "MultiPolygon":
+        poly = max(poly.geoms, key=lambda g: g.area)
+    if poly.geom_type != "Polygon" or poly.is_empty:
+        return {
+            "status": "ABSTAINED_NON_POLYGON_ROOF_ENVELOPE",
+            "section_count": 0,
+            "sections": [],
+            "valley_count": 0,
+            "total_valley_lm": 0.0,
+            "total_ridge_lm": 0.0,
+            "total_hip_lm": 0.0,
+            "total_sloped_roof_area_m2": None,
+            "gables_kept_separate": True,
+            "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
+            "quantity_authorized": False,
+        }
+
+    # Decompose orthogonal footprint into non-overlapping horizontal rectangular strips,
+    # then merge contiguous strips of matching X-span into distinct roof wings.
+    simp = poly.simplify(max(0.5, 0.25 / max(1e-6, scale_m_per_pt)), preserve_topology=True)
+    coords = list(simp.exterior.coords)[:-1]
+    ys = sorted({round(float(y), 2) for _, y in coords})
+    # Cluster near-duplicate Y cuts within 0.35 m
+    y_tol_pt = 0.35 / max(1e-6, scale_m_per_pt)
+    clean_ys: list[float] = []
+    for y in ys:
+        if not clean_ys or (y - clean_ys[-1]) > y_tol_pt:
+            clean_ys.append(y)
+
+    x_min, y_min, x_max, y_max = poly.bounds
+    raw_wings: list[list[float]] = []  # [x0, y0, x1, y1]
+    for y0, y1 in zip(clean_ys, clean_ys[1:]):
+        if (y1 - y0) * scale_m_per_pt < 0.8:
+            continue
+        band = poly.intersection(_sbox(x_min - 1.0, y0, x_max + 1.0, y1))
+        if band.is_empty:
+            continue
+        geoms: list[Any] = []
+        if band.geom_type == "Polygon":
+            geoms = [band]
+        elif band.geom_type in ("MultiPolygon", "GeometryCollection"):
+            for sub in band.geoms:
+                if sub.geom_type == "Polygon" and not sub.is_empty:
+                    geoms.append(sub)
+                elif sub.geom_type == "MultiPolygon":
+                    geoms.extend(g for g in sub.geoms if not g.is_empty)
+        for g in geoms:
+            bx0, by0, bx1, by1 = g.bounds
+            w_m = (bx1 - bx0) * scale_m_per_pt
+            d_m = (by1 - by0) * scale_m_per_pt
+            if w_m < 1.2 or d_m < 0.8:
+                continue
+            # Merge vertically contiguous strips whose X bounds match within 0.6 m
+            merged = False
+            for rw in raw_wings:
+                if (
+                    abs(rw[3] - by0) <= y_tol_pt * 1.5
+                    and abs(rw[0] - bx0) * scale_m_per_pt <= 0.6
+                    and abs(rw[2] - bx1) * scale_m_per_pt <= 0.6
+                ):
+                    rw[3] = by1
+                    merged = True
+                    break
+            if not merged:
+                raw_wings.append([bx0, by0, bx1, by1])
+
+    if not raw_wings:
+        raw_wings = [[x_min, y_min, x_max, y_max]]
+
+    # Sort largest area wing first as primary main roof body
+    raw_wings.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
+
+    pitch_rad = math.radians(float(main_pitch_degrees))
+    cos_p = math.cos(pitch_rad)
+    tan_p = math.tan(pitch_rad)
+
+    sections: list[dict[str, Any]] = []
+    total_ridge_lm = 0.0
+    total_hip_lm = 0.0
+    total_valley_lm = 0.0
+    valley_count = 0
+    total_sloped_m2 = 0.0
+    independent_gable_ends: list[dict[str, Any]] = []
+
+    for idx_w, wb in enumerate(raw_wings):
+        w_m = round((wb[2] - wb[0]) * scale_m_per_pt, 3)
+        d_m = round((wb[3] - wb[1]) * scale_m_per_pt, 3)
+        span_m = min(w_m, d_m)
+        length_m = max(w_m, d_m)
+        plan_m2 = round(w_m * d_m, 3)
+        sloped_m2 = round(plan_m2 / cos_p, 3)
+        half_span = span_m * 0.5
+        rise_m = half_span * tan_p
+        hip_single_m = math.sqrt(half_span * half_span + half_span * half_span + rise_m * rise_m)
+
+        is_primary = idx_w == 0
+        if is_primary:
+            ridge_m = max(0.0, length_m - span_m) if not gable_evidenced else length_m
+            hip_m = 0.0 if gable_evidenced else 4.0 * hip_single_m
+            val_m = 0.0
+            wing_type = "primary_main_roof"
+        else:
+            # Projecting wing intersecting main roof creates 2 valley lines and 1 free outer end
+            ridge_m = max(0.5, length_m - half_span) if not gable_evidenced else length_m
+            hip_m = 0.0 if gable_evidenced else 2.0 * hip_single_m
+            val_m = 2.0 * hip_single_m
+            valley_count += 2
+            wing_type = "projecting_roof_wing"
+
+        total_ridge_lm += ridge_m
+        total_hip_lm += hip_m
+        total_valley_lm += val_m
+        total_sloped_m2 += sloped_m2
+
+        if gable_evidenced:
+            n_gables = 2 if is_primary else 1
+            gable_tri_m2 = round(0.5 * span_m * rise_m, 4)
+            independent_gable_ends.append({
+                "wing_id": f"roof-wing-{idx_w + 1}",
+                "gable_end_count": n_gables,
+                "span_m": round(span_m, 3),
+                "rise_m": round(rise_m, 3),
+                "single_gable_triangle_area_m2": gable_tri_m2,
+                "subtotal_gable_wall_area_m2": round(gable_tri_m2 * n_gables, 4),
+                "kept_separate_from_roof_sheeting": True,
+            })
+
+        sections.append({
+            "section_id": f"roof-wing-{idx_w + 1}",
+            "section_kind": wing_type,
+            "pitch_degrees": round(float(main_pitch_degrees), 2),
+            "width_m": w_m,
+            "depth_m": d_m,
+            "plan_area_m2": plan_m2,
+            "sloped_area_m2": sloped_m2,
+            "ridge_lm": round(ridge_m, 3),
+            "hip_lm": round(hip_m, 3),
+            "valley_lm": round(val_m, 3),
+            "bounds_pdf_pts": [round(v, 2) for v in wb],
+        })
+
+    # Add separate lower-pitch outdoor covered roof sections (Alfresco / Patio / Porch)
+    for zone_name, z_area in sorted((outdoor_covered_areas or {}).items()):
+        if not isinstance(z_area, (int, float)) or z_area <= 0:
+            continue
+        p_deg = float(secondary_pitch_degrees) if (isinstance(secondary_pitch_degrees, (int, float)) and 0 < secondary_pitch_degrees < 65) else float(main_pitch_degrees)
+        sl_a = round(float(z_area) / math.cos(math.radians(p_deg)), 3)
+        total_sloped_m2 += sl_a
+        sections.append({
+            "section_id": f"roof-outdoor-{zone_name.lower()}",
+            "section_kind": "secondary_outdoor_covered_roof",
+            "zone_name": zone_name,
+            "pitch_degrees": round(p_deg, 2),
+            "plan_area_m2": round(float(z_area), 3),
+            "sloped_area_m2": sl_a,
+            "ridge_lm": 0.0,
+            "hip_lm": 0.0,
+            "valley_lm": 0.0,
+        })
+
+    # Reconcile total sloped area with actual polygon area to avoid any rectangular-slice rounding drift
+    exact_main_sloped = round((float(poly.area) * (scale_m_per_pt ** 2)) / cos_p, 3)
+    return {
+        "status": "PROVISIONAL_COMPLEX_ROOF_RECONSTRUCTED",
+        "section_count": len(sections),
+        "primary_and_wing_count": len(raw_wings),
+        "has_complex_wing_intersections": len(raw_wings) > 1 or bool(outdoor_covered_areas),
+        "sections": sections,
+        "valley_count": valley_count,
+        "total_ridge_lm": round(total_ridge_lm, 3),
+        "total_hip_lm": round(total_hip_lm, 3),
+        "total_valley_lm": round(total_valley_lm, 3),
+        "exact_envelope_sloped_area_m2": exact_main_sloped,
+        "total_sloped_roof_area_m2": round(total_sloped_m2, 3),
+        "gables_kept_separate": True,
+        "independent_gable_end_estimates": independent_gable_ends,
+        "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
+        "quantity_authorized": False,
+    }
+
+
 def extract_and_measure_roof_exterior_envelope(
     pdf_path: str | Path,
     *,
@@ -402,11 +616,38 @@ def extract_and_measure_roof_exterior_envelope(
     )
     soffit_beading_lm = round(building_perim_m, 3) if ((eaves_soffit_area_m2 or 0.0) > 0 and building_perim_m > 0) else 0.0
 
+    # AG20: Complex multi-section roof reconstruction (orthogonal wing decomposition,
+    # ridge/hip/valley geometry, secondary lower-pitch patio/alfresco planes, separate gables)
+    complex_roof: dict[str, Any] = {
+        "status": "ABSTAINED_NO_ENVELOPE_OR_PITCH",
+        "section_count": 0,
+        "sections": [],
+        "valley_count": 0,
+        "total_valley_lm": 0.0,
+        "total_ridge_lm": 0.0,
+        "total_hip_lm": 0.0,
+        "total_sloped_roof_area_m2": None,
+        "gables_kept_separate": True,
+        "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
+        "quantity_authorized": False,
+    }
+    if scale_m and room_polys and roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
+        complex_roof = reconstruct_complex_roof_sections(
+            roof_env,
+            scale_m_per_pt=scale_m,
+            main_pitch_degrees=float(main_pitch),
+            secondary_pitch_degrees=float(secondary_pitches[0]) if secondary_pitches else None,
+            outdoor_covered_areas=outdoor_covered_areas,
+            gable_evidenced=gable_evidenced,
+        )
+
     return {
         "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
         "roof_and_drainage": {
             "acknowledged": roof_plan_area_m2 is not None,
-            "status": "MEASURED" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
+            "status": "PROVISIONAL_ENVELOPE_ESTIMATE" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
+            "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
+            "quantity_authorized": False,
             "roof_material": primary_roof_mat,
             "main_pitch_degrees": main_pitch,
             "secondary_pitches_degrees": secondary_pitches,
@@ -417,6 +658,7 @@ def extract_and_measure_roof_exterior_envelope(
             "sloped_main_roof_sheeting_area_m2": sloped_roof_area_m2,
             "outdoor_covered_zones_m2": outdoor_covered_areas,
             "secondary_patio_roof_sheeting_area_m2": secondary_patio_roof_area_m2,
+            "complex_roof_reconstruction": complex_roof,
             "gables": {
                 "kept_separate_from_roof_sheeting": True,
                 "gable_evidenced": gable_evidenced,

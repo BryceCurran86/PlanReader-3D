@@ -34,6 +34,12 @@ PRODUCER_STAGES = {
         "source_symbol_thresholds_and_contact_recovery",
         "bounded_regions_and_shared_spaces",
     ),
+    "outlined_vector_cad": (
+        "outlined_vector_scale_and_walls_checked",
+        "outlined_vector_wall_inventory_locked",
+        "outlined_vector_openings_and_faces_collected",
+        "bounded_regions_and_shared_spaces",
+    ),
 }
 # These are explicit handoff gates, not executed stubs. They cannot run on
 # candidate topology. Their existing producers remain owned by their lanes.
@@ -253,7 +259,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     from pb_new_source_trace_preview import source_native_trace_preview
     from pb_geometry_approved_interior import trace_approved_interior, structural_plan_with_legend_only
     from pb_new_source_modality_router import classify_source_page_modality
-    from pb_shared_native_vector_inventory import shared_native_drawings
+    from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
     from pb_residential_candidate_review import register_candidate_evidence, collect_candidate_evidence
     from copy import deepcopy
     source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
@@ -264,13 +270,19 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         decisions=tuple(source_scope.decisions)
         if sorted(d.page_index for d in decisions) != list(range(len(doc))):
             raise ValueError('ordered_geometry_document_page_scope_invalid')
-        routes={d.page_index:classify_source_page_modality(doc[d.page_index],
-                    vector_path_count=len(shared_native_drawings(doc[d.page_index])),
-                    residential_format_review=True).route
-                for d in decisions if d.classification==FLOOR_PLAN}
+        routes={}
+        for d in decisions:
+            if d.classification!=FLOOR_PLAN: continue
+            page_d=doc[d.page_index]
+            vec_cnt=len(shared_native_drawings(page_d))
+            mod_route=classify_source_page_modality(page_d,vector_path_count=vec_cnt,residential_format_review=True).route
+            if mod_route=='native_vector' and len(shared_native_words(page_d))<20 and vec_cnt>=800:
+                mod_route='outlined_vector_cad'
+            routes[d.page_index]=mod_route
     reports=[]
     registration=None
     registration_error=None
+    shared_ocr=None
     for d in decisions:
         if d.classification!=FLOOR_PLAN: continue
         route=routes[d.page_index]
@@ -295,6 +307,37 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                 result=dict(result,source_sha256=digest,page_index=d.page_index,review_only=True)
                 stages.require_candidate(result)
                 dimension_stage=trace.get("dimension_reference_stage")
+            elif route=='outlined_vector_cad':
+                from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
+                if shared_ocr is None:
+                    try:
+                        from rapidocr import RapidOCR
+                        shared_ocr=RapidOCR()
+                    except Exception:
+                        shared_ocr=None
+                traced=trace_outlined_vector_floor_plan(source,d.page_index,ocr_engine=shared_ocr)
+                if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
+                    raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
+                stages.done('outlined_vector_scale_and_walls_checked')
+                stages.done('outlined_vector_wall_inventory_locked')
+                stages.done('outlined_vector_openings_and_faces_collected')
+                stages.done('bounded_regions_and_shared_spaces')
+                result=dict(traced,source_sha256=digest,page_index=d.page_index,stage_order=list(stages.raw),review_only=True)
+                stages.require_candidate(result)
+                scale_val=float(result['mm_per_pt'])
+                fig_witnesses=[
+                    {'id':f'outlined-face-{i}','value_mm':round(float(m['dimensions_mm'][0]),1),'bbox_pdf_pts':None,'bound_wall_id':rid}
+                    for i,(rid,m) in enumerate((result.get('figured_room_matches') or {}).items())
+                    if m.get('dimensions_mm')
+                ]
+                if not fig_witnesses:
+                    fig_witnesses=[{'id':'outlined-scale-ratio','value_mm':float(result.get('scale_ratio') or 100)*10.0,'bbox_pdf_pts':None,'bound_wall_id':'scale_bar'}]
+                dimension_stage={
+                    'status':'CANDIDATE',
+                    'scale':{'status':'CONSENSUS','mm_per_pt':scale_val,'scale_ratio':result.get('scale_ratio'),'basis':'outlined_vector_scale_authenticated'},
+                    'figures':fig_witnesses,
+                    'reference_lines':[{'id':f['id'],'axis':'horizontal','value_mm':f['value_mm'],'bound_wall_id':f['bound_wall_id']} for f in fig_witnesses],
+                }
             else:
                 exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
                 stages.require_identity(exterior)

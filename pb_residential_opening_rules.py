@@ -93,6 +93,16 @@ def bind_nearest_opening_labels(
         )
         line_items.append((txt, bb))
 
+    # Collect callout boxes already owned by open-passage / open-frame openings
+    # so adjacent hinged or cavity-slider doors can never inherit a nearby
+    # open-passage callout (e.g. "2,100 x 1,030" stealing an adjacent "870" door).
+    open_frame_callout_boxes: list[Any] = []
+    for op in openings:
+        if classify_opening_category(op) == "open_passage":
+            cb = op.get("source_callout_bounds")
+            if isinstance(cb, (list, tuple)) and len(cb) == 4:
+                open_frame_callout_boxes.append(box(*cb).buffer(1.5))
+
     enriched: list[dict[str, Any]] = []
     for op in openings:
         row = dict(op)
@@ -111,12 +121,18 @@ def bind_nearest_opening_labels(
             (wb.distance(bb), txt, bb)
             for txt, bb in line_items
             if wb.distance(bb) <= max_dist
+            and (
+                cat == "open_passage"
+                or not any(bb.intersects(ocb) for ocb in open_frame_callout_boxes)
+            )
         )
         if not near:
             enriched.append(row)
             continue
 
-        # Build candidate strings: individual nearby lines + adjacent 2-line concatenations
+        # Build candidate strings: individual nearby lines + adjacent 2-line concatenations.
+        # For internal hinged/cavity/robe doors, prefer clean single lines over concatenating
+        # unrelated nearby callouts (only join when one line is a keyword fragment without digits).
         candidates: list[tuple[float, str]] = [(d, txt) for d, txt, _ in near]
         for i in range(len(near)):
             d1, t1, bb1 = near[i]
@@ -125,6 +141,8 @@ def bind_nearest_opening_labels(
                     continue
                 d2, t2, bb2 = near[j]
                 if bb1.distance(bb2) <= 12.0:
+                    if cat in ("hinged_door", "cavity_slider", "robe_slider") and _DOOR_SINGLE_WIDTH_RE.match(t1.strip()):
+                        continue
                     candidates.append((min(d1, d2) + 0.1, f"{t1} {t2}"))
 
         best: Optional[tuple[float, Optional[float], float, str]] = None  # (score, h_mm, w_mm, label_txt)
@@ -154,6 +172,7 @@ def bind_nearest_opening_labels(
                                 best = (score, h_val, w_val, txt.strip())
         else:
             # General door / garage / open-passage label binding
+            is_single_width_door = cat in ("hinged_door", "cavity_slider", "robe_slider")
             for dist, txt in candidates:
                 t_clean = txt.strip()
                 if _NON_OPENING_LABEL_RE.search(t_clean) or _WIN_GLAZING_TOKEN_RE.search(t_clean):
@@ -171,8 +190,12 @@ def bind_nearest_opening_labels(
                                 best = (score, h_val, w_val, t_clean)
                     continue
                 # 2. Full H x W / H - W pair: "2,100 - 4,800 Panel Lift Door", "2,100 x 1,000"
+                #    Do NOT allow a bare "H x W" open-passage callout to overwrite a hinged/cavity/robe door.
                 m_dpair = _DOOR_PAIR_RE.search(t_clean)
-                if m_dpair:
+                if m_dpair and (
+                    not is_single_width_door
+                    or re.search(r"\b(?:DOOR|HINGED|PANEL|SLID|STACK|BIFOLD|CSD|CS|VSD)\b", t_clean, re.IGNORECASE)
+                ):
                     h_val = float(int(m_dpair.group(1).replace(",", "")))
                     w_val = float(int(m_dpair.group(2).replace(",", "")))
                     if 1800.0 <= h_val <= 3000.0 and 600.0 <= w_val <= 6500.0:
@@ -190,7 +213,8 @@ def bind_nearest_opening_labels(
                         if 520.0 <= w_val <= 5500.0:
                             tol = max(130.0, 0.14 * w_val)
                             if abs(w_val - geom_w_mm) <= tol:
-                                score = dist + abs(w_val - geom_w_mm) / 100.0 + 0.5
+                                penalty = 0.0 if is_single_width_door else 0.5
+                                score = dist + abs(w_val - geom_w_mm) / 100.0 + penalty
                                 if best is None or score < best[0]:
                                     best = (score, None, w_val, t_clean)
 
@@ -244,6 +268,15 @@ def bind_opening_wall_hosts(
     if isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0:
         buf_pt = min(6.0, max(2.5, 130.0 / float(mm_per_pt)))
 
+    env_bounds = None
+    if room_polys:
+        env_bounds = (
+            min(p.bounds[0] for _, _, p in room_polys),
+            min(p.bounds[1] for _, _, p in room_polys),
+            max(p.bounds[2] for _, _, p in room_polys),
+            max(p.bounds[3] for _, _, p in room_polys),
+        )
+
     hosted: list[dict[str, Any]] = []
     for op in openings:
         row = dict(op)
@@ -251,6 +284,9 @@ def bind_opening_wall_hosts(
         if not (isinstance(b, (list, tuple)) and len(b) == 4):
             hosted.append(row)
             continue
+        cx = round(0.5 * (float(b[0]) + float(b[2])), 2)
+        cy = round(0.5 * (float(b[1]) + float(b[3])), 2)
+        row["centroid_pdf_pts"] = [cx, cy]
         obox = box(*b).buffer(buf_pt)
         touching: list[tuple[float, str, str]] = []
         for rid, name, poly in room_polys:
@@ -265,6 +301,7 @@ def bind_opening_wall_hosts(
             a, b_id = sorted(adj_ids)
             row["host_wall_id"] = f"wall-host:{a}|{b_id}"
             row["wall_location"] = "internal"
+            row["facade_orientation"] = "internal"
             row["adjacent_room_ids"] = adj_ids
             row["adjacent_room_names"] = adj_names
             row["host_wall_bound"] = True
@@ -274,10 +311,27 @@ def bind_opening_wall_hosts(
             row["adjacent_room_ids"] = adj_ids
             row["adjacent_room_names"] = adj_names
             row["host_wall_bound"] = True
+            # AG12: determine physical facade orientation relative to adjacent room & envelope
+            is_horiz = (float(b[2]) - float(b[0])) >= (float(b[3]) - float(b[1]))
+            room_poly_0 = next((p for rid, _, p in room_polys if rid == adj_ids[0]), None)
+            if room_poly_0 is not None:
+                rc = room_poly_0.centroid
+                if is_horiz:
+                    row["facade_orientation"] = "north_top" if cy < rc.y else "south_bottom"
+                else:
+                    row["facade_orientation"] = "west_left" if cx < rc.x else "east_right"
+            elif env_bounds is not None:
+                ecx = 0.5 * (env_bounds[0] + env_bounds[2])
+                ecy = 0.5 * (env_bounds[1] + env_bounds[3])
+                if is_horiz:
+                    row["facade_orientation"] = "north_top" if cy < ecy else "south_bottom"
+                else:
+                    row["facade_orientation"] = "west_left" if cx < ecx else "east_right"
         else:
             row.setdefault("adjacent_room_ids", [])
             row.setdefault("adjacent_room_names", [])
             row["host_wall_bound"] = False
+            row.setdefault("facade_orientation", "unresolved")
         hosted.append(row)
     return hosted
 
@@ -384,6 +438,9 @@ class OpeningBoundaryMeasurement:
     wall_location: Optional[str] = None
     adjacent_room_ids: tuple[str, ...] = ()
     adjacent_room_names: tuple[str, ...] = ()
+    centroid_pdf_pts: Optional[tuple[float, float]] = None
+    facade_orientation: Optional[str] = None
+    physical_location_key: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -413,6 +470,9 @@ class OpeningBoundaryMeasurement:
             "wall_location": self.wall_location,
             "adjacent_room_ids": list(self.adjacent_room_ids),
             "adjacent_room_names": list(self.adjacent_room_names),
+            "centroid_pdf_pts": list(self.centroid_pdf_pts) if self.centroid_pdf_pts else None,
+            "facade_orientation": self.facade_orientation,
+            "physical_location_key": self.physical_location_key,
             "bounds_pdf_pts": list(self.bounds_pdf_pts) if self.bounds_pdf_pts else None,
             "width_reconciliation_status": self.width_reconciliation_status,
             "leaf_width_mm": self.leaf_width_mm,
@@ -572,6 +632,18 @@ def measure_opening_with_jamb_rule(
         wall_location=str(row["wall_location"]) if row.get("wall_location") else None,
         adjacent_room_ids=tuple(str(x) for x in (row.get("adjacent_room_ids") or ())),
         adjacent_room_names=tuple(str(x) for x in (row.get("adjacent_room_names") or ())),
+        centroid_pdf_pts=(
+            (round(0.5 * (bounds[0] + bounds[2]), 2), round(0.5 * (bounds[1] + bounds[3]), 2))
+            if bounds is not None else None
+        ),
+        facade_orientation=str(row["facade_orientation"]) if row.get("facade_orientation") else None,
+        physical_location_key=(
+            f"{category}:{int(round(takeoff_width_mm or 0))}x{int(round(opening_height_mm or 0))}:"
+            f"{row.get('wall_location') or 'unknown'}:{row.get('facade_orientation') or 'unknown'}:"
+            f"{'+'.join(str(x) for x in (row.get('adjacent_room_names') or ()))}@"
+            f"{round(0.5 * (bounds[0] + bounds[2]), 1)},{round(0.5 * (bounds[1] + bounds[3]), 1)}"
+            if bounds is not None else None
+        ),
     )
 
 

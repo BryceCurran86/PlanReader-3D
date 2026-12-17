@@ -16,7 +16,10 @@ import fitz
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
-from pb_residential_heights_ceilings import calculate_raked_ceiling_geometry
+from pb_residential_heights_ceilings import (
+    calculate_raked_ceiling_geometry,
+    extract_line_and_wrapped_text_spans,
+)
 
 RESIDENTIAL_MATERIALS_SCHEMA_VERSION = "1.0.0"
 
@@ -161,6 +164,25 @@ def identify_room_flooring_finishes(
             matched.append("tiles")
             evidence.append("FW + drainage fall (waterproofed tiled floor)")
             finish_source = "wet_area_floor_waste_fall_evidence"
+        if not matched:
+            raw_hints = reg.get("finish_hints") or []
+            hint_map = {
+                "tile": "tiles",
+                "tiles": "tiles",
+                "tiled": "tiles",
+                "carpet": "carpet",
+                "timber": "timber",
+                "vinyl": "vinyl",
+                "concrete": "concrete",
+                "epoxy": "epoxy",
+            }
+            for raw_h in raw_hints:
+                norm_h = hint_map.get(str(raw_h or "").strip().lower())
+                if norm_h and norm_h not in matched:
+                    matched.append(norm_h)
+                    evidence.append(f"native_finish_hint:{raw_h}")
+            if matched:
+                finish_source = "native_vector_finish_hint"
 
         out[rid] = {
             "region_id": rid,
@@ -291,6 +313,7 @@ def compute_independent_residential_measurements(
     flooring_extension_mm: float = 11.0,
     apply_doorway_extensions: bool = True,
     require_explicit_ceiling_profile: bool = False,
+    figured_room_matches: Optional[Mapping[str, Mapping[str, Any]]] = None,
     source_sha256: str = "residential-source",
 ) -> dict[str, Any]:
     """AG18, AG19, AG21, AG22, AG23: compute independent floor, ceiling and gross/net wall quantities."""
@@ -310,25 +333,38 @@ def compute_independent_residential_measurements(
     )
 
     # Identify raked vs flat ceiling annotations inside room polygons
+    # (supports both single-line and 2-line wrapped CAD tags like "[RAKED\nCEILING]").
     raked_pts: list[Any] = []
     flat_pts: list[Any] = []
-    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
-    for w in page_words:
-        if len(w) >= 8:
-            lines.setdefault((w[5], w[6]), []).append(w)
-    for ws in lines.values():
-        ws = sorted(ws, key=lambda x: x[7])
-        txt = " ".join(str(w[4]) for w in ws)
-        pt = box(
-            min(float(w[0]) for w in ws),
-            min(float(w[1]) for w in ws),
-            max(float(w[2]) for w in ws),
-            max(float(w[3]) for w in ws),
-        ).centroid
+    single_spans, wrapped_pairs = extract_line_and_wrapped_text_spans(page_words)
+    matched_raked_lines: set[int] = set()
+    matched_flat_lines: set[int] = set()
+    for idx_s, (txt, bb) in enumerate(single_spans):
+        pt = box(*bb).centroid
         if _RAKED_LABEL_RE.search(txt):
             raked_pts.append(pt)
+            matched_raked_lines.add(idx_s)
         elif _FLAT_LABEL_RE.search(txt):
             flat_pts.append(pt)
+            matched_flat_lines.add(idx_s)
+    used_pair_raked: set[int] = set()
+    used_pair_flat: set[int] = set()
+    for pair_txt, pair_bb, i1, i2 in wrapped_pairs:
+        pt = box(*pair_bb).centroid
+        if (
+            _RAKED_LABEL_RE.search(pair_txt)
+            and i1 not in matched_raked_lines and i2 not in matched_raked_lines
+            and i1 not in used_pair_raked and i2 not in used_pair_raked
+        ):
+            raked_pts.append(pt)
+            used_pair_raked.update((i1, i2))
+        elif (
+            _FLAT_LABEL_RE.search(pair_txt)
+            and i1 not in matched_flat_lines and i2 not in matched_flat_lines
+            and i1 not in used_pair_flat and i2 not in used_pair_flat
+        ):
+            flat_pts.append(pt)
+            used_pair_flat.update((i1, i2))
 
     # Pre-build opening boxes for AG19 doorway transitions and AG23 wall deductions
     door_boxes: list[tuple[str, Mapping[str, Any], Any]] = []
@@ -398,6 +434,12 @@ def compute_independent_residential_measurements(
         # When apply_flooring_extension=True (AG42 owner rule), framed plasterboard
         # rooms extend by at least +11 mm beyond the inside plasterboard face;
         # concrete/epoxy slab rooms receive 0 mm extension.
+        # When an authenticated wall-bounded printed finished dimension exists
+        # (AG01-AG08), preserve raw traced geometry and reconcile finished area
+        # without double counting enclosed built-in robes/cupboards.
+        fig_info = (figured_room_matches or {}).get(rid) or {}
+        included_in_parent_id = fig_info.get("included_in_parent_region_id")
+        figured_area_val = fig_info.get("figured_area_m2")
         pb_deduct_m2 = (
             perim_m * (plasterboard_allowance_mm / 1000.0)
             if apply_plasterboard_allowance and plasterboard_allowance_mm > 0
@@ -409,9 +451,15 @@ def compute_independent_residential_measurements(
                 eff_ext_mm = max(11.0, float(flooring_extension_mm))
         floor_ext_m2 = perim_m * (eff_ext_mm / 1000.0) if eff_ext_mm > 0 else 0.0
         thresh_add_m2 = float(doorway_half_ext_m2.get(rid, 0.0))
-        finished_floor_m2 = max(0.0, raw_area_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
+        traced_finished_floor_m2 = max(0.0, raw_area_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
+        if isinstance(figured_area_val, (int, float)) and math.isfinite(figured_area_val) and figured_area_val > 0:
+            finished_floor_m2 = float(figured_area_val)
+            floor_basis = str(fig_info.get("basis") or "authenticated_figured_finished_dimensions")
+        else:
+            finished_floor_m2 = traced_finished_floor_m2
+            floor_basis = "traced_inside_face_with_installation_allowance"
 
-        floor_rows.append({
+        floor_row: dict[str, Any] = {
             "region_id": rid,
             "display_name": name,
             "role": reg.get("role"),
@@ -424,20 +472,41 @@ def compute_independent_residential_measurements(
             "flooring_extension_mm": eff_ext_mm,
             "flooring_extension_area_m2": round(floor_ext_m2, 4),
             "doorway_threshold_extension_m2": round(thresh_add_m2, 4),
+            "traced_finished_area_m2": round(traced_finished_floor_m2, 4),
+            "figured_finished_area_m2": round(float(figured_area_val), 4) if isinstance(figured_area_val, (int, float)) else None,
+            "figured_dimensions_mm": fig_info.get("dimensions_mm"),
+            "measurement_basis": floor_basis,
+            "included_in_parent_figured_region_id": included_in_parent_id,
+            "included_subregion_ids": list(fig_info.get("included_subregion_ids") or ()),
             "finished_installation_area_m2": round(finished_floor_m2, 4),
-        })
+        }
+        if reg.get("primary_region_area_m2") is not None:
+            floor_row["primary_region_area_m2"] = reg["primary_region_area_m2"]
+            floor_row["attached_subregion_areas_m2"] = list(reg.get("attached_subregion_areas_m2") or ())
+        floor_rows.append(floor_row)
 
         # AG22: independent ceiling measurement
         is_excluded = bool(_UNLINED_ROOM_RE.search(name))
         has_raked = any(poly.covers(pt) for pt in raked_pts)
         has_flat = any(poly.covers(pt) for pt in flat_pts)
+        fig_ceil_profile = str(fig_info.get("ceiling_profile") or "").lower()
+        if fig_ceil_profile == "raked":
+            has_raked = True
+        elif fig_ceil_profile == "flat" and not has_raked:
+            has_flat = True
         is_raked = has_raked and not has_flat
+        ceil_plan_area_m2 = (
+            float(figured_area_val)
+            if isinstance(figured_area_val, (int, float)) and math.isfinite(figured_area_val) and figured_area_val > 0
+            and not fig_info.get("included_subregion_ids")
+            else raw_area_m2
+        )
         if is_excluded:
             ceiling_rows.append({
                 "region_id": rid,
                 "display_name": name,
                 "ceiling_profile": "excluded_unlined",
-                "flat_footprint_m2": round(raw_area_m2, 4),
+                "flat_footprint_m2": round(ceil_plan_area_m2, 4),
                 "measured_ceiling_area_m2": 0.0,
                 "pitch_degrees": None,
                 "measured_independently_of_floor": True,
@@ -446,7 +515,7 @@ def compute_independent_residential_measurements(
             ceiling_rows.append({
                 "region_id": rid, "display_name": name,
                 "ceiling_profile": "unresolved",
-                "flat_footprint_m2": round(raw_area_m2,4),
+                "flat_footprint_m2": round(ceil_plan_area_m2, 4),
                 "measured_ceiling_area_m2": None,
                 "pitch_degrees": None,
                 "reason": "room_specific_ceiling_profile_or_pitch_unbound",
@@ -454,29 +523,34 @@ def compute_independent_residential_measurements(
             })
         elif is_raked and dominant_pitch_degrees is not None:
             raked = calculate_raked_ceiling_geometry(
-                raw_area_m2,
+                ceil_plan_area_m2,
                 pitch_degrees=dominant_pitch_degrees,
                 base_height_mm=wall_height_mm,
                 source_sha256=source_sha256,
                 surface_id=f"ceiling-{rid}",
             )
-            sloped_m2 = raked.get("sloped_area_m2", round(raw_area_m2, 4))
-            ceiling_rows.append({
+            sloped_m2 = raked.get("sloped_area_m2", round(ceil_plan_area_m2, 4))
+            ceil_entry: dict[str, Any] = {
                 "region_id": rid,
                 "display_name": name,
                 "ceiling_profile": "raked",
-                "flat_footprint_m2": round(raw_area_m2, 4),
+                "flat_footprint_m2": round(ceil_plan_area_m2, 4),
                 "measured_ceiling_area_m2": round(float(sloped_m2), 4),
                 "pitch_degrees": dominant_pitch_degrees,
                 "measured_independently_of_floor": True,
-            })
+            }
+            if reg.get("primary_region_area_m2") is not None:
+                ceil_entry["primary_region_raked_area_m2"] = round(
+                    float(reg["primary_region_area_m2"]) / math.cos(math.radians(float(dominant_pitch_degrees))), 4
+                )
+            ceiling_rows.append(ceil_entry)
         else:
             ceiling_rows.append({
                 "region_id": rid,
                 "display_name": name,
                 "ceiling_profile": "flat",
-                "flat_footprint_m2": round(raw_area_m2, 4),
-                "measured_ceiling_area_m2": round(raw_area_m2, 4),
+                "flat_footprint_m2": round(ceil_plan_area_m2, 4),
+                "measured_ceiling_area_m2": round(ceil_plan_area_m2, 4),
                 "pitch_degrees": 0.0,
                 "measured_independently_of_floor": True,
             })
@@ -516,9 +590,11 @@ def compute_independent_residential_measurements(
                 "deducted_opening_ids": deducted_ids,
             })
 
-    # Summarise flooring totals by finish material
+    # Summarise flooring totals by finish material (zero double counting of enclosed robes/cupboards)
     floor_totals_by_finish: dict[str, float] = {}
     for row in floor_rows:
+        if row.get("included_in_parent_figured_region_id"):
+            continue
         fin = row["flooring_finish"]
         floor_totals_by_finish[fin] = round(
             floor_totals_by_finish.get(fin, 0.0) + row["finished_installation_area_m2"], 4
@@ -917,3 +993,528 @@ def compute_wall_face_finish_regions(
         "commercial_publishable": False,
         "faces": face_results,
     }
+
+
+_STORAGE_SUBSPACE_RE = re.compile(
+    r"^(?:ROBE|BIR|LIN|BR|LIN\s*/\s*BR|LINEN|BROOM|CUPBOARD|STORE|CL|CPD)$",
+    re.IGNORECASE,
+)
+_WET_ROOM_NAME_RE = re.compile(
+    r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|LDY|WC|TOILET|POWDER)\b",
+    re.IGNORECASE,
+)
+
+
+def _match_detail_page_room_class(page_text: str) -> set[str]:
+    upper = page_text.upper()
+    tags: set[str] = set()
+    if "LAUNDRY" in upper or "L'DRY" in upper or "LDRY" in upper:
+        tags.add("laundry")
+    if "ENSUITE" in upper or "ENS/" in upper or "ENS." in upper or "ENS " in upper:
+        tags.add("ensuite")
+    if "BATHROOM" in upper or "BATH" in upper:
+        tags.add("bath")
+    if re.search(r"\bWC\b|\bTOILET\b", upper):
+        tags.add("wc")
+    if re.search(r"\bGF\b|\bGRANNY\b", upper):
+        tags.add("gf")
+    return tags
+
+
+def extract_figured_rooms_and_elevation_tiling(
+    pdf_path: str | Path,
+    *,
+    floor_plan_page_index: int,
+    regions: Sequence[Mapping[str, Any]],
+    mm_per_pt: Optional[float],
+    ceiling_height_mm: Optional[float] = None,
+    is_raster: bool = False,
+    openings: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Reuse proven chain-room, wall-bounded room and elevation wall-tile extractors.
+
+    General across residential plans (zero hardcoded project logic):
+      - Raster/chain-dimensioned plans: binds printed clear dimensions (including
+        L-shaped wall-bounded rooms) via ``pb_source_chain_bounded_room_shadow``.
+      - Vector floor plans & wet-area detail sheets: binds wall-bounded figured
+        finished dimensions (single rooms, named room + built-in robe/cupboard
+        enclosures, and cross-sheet wet-area detail plans) plus per-face
+        elevation wall tiling (including niche & window deductions) via
+        ``pb_layered_plan_publication._detail_readings`` and ``faces_left_out``.
+    """
+    out: dict[str, Any] = {
+        "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
+        "figured_room_matches": {},
+        "elevation_wall_tile_faces": [],
+        "raked_pitch_witness_degrees": None,
+        "detail_room_count": 0,
+        "wall_tile_face_count": 0,
+    }
+    if not isinstance(mm_per_pt, (int, float)) or not math.isfinite(mm_per_pt) or mm_per_pt <= 0:
+        return out
+
+    scale = float(mm_per_pt)
+    area_factor = (scale / 1000.0) ** 2
+    reg_polys: list[tuple[str, Mapping[str, Any], Polygon]] = []
+    for reg in regions:
+        rid = str(reg.get("region_id") or "")
+        poly = _polygon_from_region(reg)
+        if rid and poly is not None:
+            reg_polys.append((rid, reg, poly))
+
+    figured_matches: dict[str, dict[str, Any]] = {}
+    tile_faces_out: list[dict[str, Any]] = []
+
+    with fitz.open(pdf_path) as doc:
+        if not (0 <= floor_plan_page_index < len(doc)):
+            return out
+        floor_page = doc[floor_plan_page_index]
+        floor_words = floor_page.get_text("words")
+
+        # 1. Chain-bounded rooms (proven on raster & dimension-chain floor plans)
+        try:
+            from pb_source_chain_bounded_room_shadow import (
+                CEILING_TAG_PROFILES,
+                STATUS_RESOLVED,
+                ceiling_pitch_witnesses,
+                resolve_chain_bounded_rooms,
+                resolve_independent_printed_floor_rooms,
+            )
+
+            section_words = tuple((i, doc[i].get_text("words")) for i in range(len(doc)))
+            raked_witnesses = ceiling_pitch_witnesses(section_words, profile="raked")
+            if raked_witnesses:
+                out["raked_pitch_witness_degrees"] = float(raked_witnesses[0].degrees)
+
+            if is_raster:
+                tagged = resolve_chain_bounded_rooms(floor_page, words=floor_words)
+                indep = resolve_independent_printed_floor_rooms(
+                    floor_page, words=floor_words, existing_rooms=tagged
+                )
+                for room in (*tagged, *indep):
+                    if room.status != STATUS_RESOLVED or room.area_m2 is None:
+                        continue
+                    part_boxes = [box(*p) for p in (room.parts or (room.rect_pdf_pts,))]
+                    chain_poly = unary_union(part_boxes)
+                    if chain_poly.is_empty:
+                        continue
+                    best_rid: Optional[str] = None
+                    best_score = 0.0
+                    for rid, _reg, rpoly in reg_polys:
+                        inter = rpoly.intersection(chain_poly).area
+                        denom = min(rpoly.area, chain_poly.area)
+                        score = (inter / denom) if denom > 0 else 0.0
+                        if score > best_score:
+                            best_score = score
+                            best_rid = rid
+                    if best_rid is not None and best_score >= 0.55:
+                        fig_a = float(room.area_m2)
+                        cprof = CEILING_TAG_PROFILES.get(room.tag)
+                        figured_matches[best_rid] = {
+                            "figured_area_m2": round(fig_a, 4),
+                            "dimensions_mm": [round(float(room.width_mm), 1), round(float(room.depth_mm), 1)]
+                            if room.width_mm and room.depth_mm else None,
+                            "ceiling_profile": cprof,
+                            "is_l_shape": bool(room.parts and len(room.parts) > 1),
+                            "basis": str(room.reason or "printed_chain_bounded_by_walls"),
+                            "source_page": floor_plan_page_index + 1,
+                        }
+        except Exception:
+            pass
+
+        # 2. Wall-bounded figured rooms (same page + cross-sheet wet-area details)
+        #    AND independent per-face elevation wall tiling (AG05-AG08, AG10)
+        if not is_raster:
+            try:
+                from pb_layered_plan_publication import _detail_readings, faces_left_out
+
+                detail_rooms, tile_zones, tiled_faces, _unnamed = _detail_readings(
+                    doc, ceiling_height_mm=ceiling_height_mm
+                )
+                out["detail_room_count"] = sum(1 for _, r in detail_rooms if r.area_m2 is not None)
+
+                # 2a. Same-page figured rectangles (single rooms + room with built-in robe/cupboard)
+                same_page = [
+                    r for pno, r in detail_rooms
+                    if pno == floor_plan_page_index + 1 and r.area_m2 is not None
+                ]
+                # Prefer tighter bounding rectangles first when matching
+                same_page.sort(key=lambda r: float(r.area_m2))
+                claimed_subs: set[str] = set()
+                for d in same_page:
+                    rect = box(*d.room_rect_pdf_pts)
+                    inside = [
+                        (rid, reg, rpoly)
+                        for rid, reg, rpoly in reg_polys
+                        if rpoly.area > 0 and rpoly.intersection(rect.buffer(1.5)).area / rpoly.area >= 0.85
+                    ]
+                    if not inside:
+                        continue
+                    fig_a = float(d.area_m2)
+                    if len(inside) == 1:
+                        rid, _reg, rpoly = inside[0]
+                        if rid in figured_matches or rid in claimed_subs:
+                            continue
+                        raw_a = rpoly.area * area_factor
+                        if raw_a > 0 and abs(fig_a / raw_a - 1.0) <= 0.08:
+                            figured_matches[rid] = {
+                                "figured_area_m2": round(fig_a, 4),
+                                "dimensions_mm": [round(float(d.width_mm), 1), round(float(d.depth_mm), 1)],
+                                "basis": "printed_wall_bounded_finished_dimensions",
+                                "source_page": floor_plan_page_index + 1,
+                            }
+                    else:
+                        primaries = [
+                            (rid, reg, rpoly)
+                            for rid, reg, rpoly in inside
+                            if not _STORAGE_SUBSPACE_RE.match(str(reg.get("display_name") or "").strip())
+                        ]
+                        subs = [
+                            (rid, reg, rpoly)
+                            for rid, reg, rpoly in inside
+                            if _STORAGE_SUBSPACE_RE.match(str(reg.get("display_name") or "").strip())
+                        ]
+                        if len(primaries) == 1 and subs and len(primaries) + len(subs) == len(inside):
+                            p_rid, _p_reg, _p_poly = primaries[0]
+                            if p_rid in figured_matches or any(s[0] in claimed_subs for s in subs):
+                                continue
+                            sum_raw = sum(rp.area * area_factor for _, _, rp in inside)
+                            if sum_raw > 0 and 0.88 <= (sum_raw / fig_a) <= 1.06:
+                                sub_ids = [s[0] for s in subs]
+                                figured_matches[p_rid] = {
+                                    "figured_area_m2": round(fig_a, 4),
+                                    "dimensions_mm": [round(float(d.width_mm), 1), round(float(d.depth_mm), 1)],
+                                    "included_subregion_ids": sub_ids,
+                                    "basis": "printed_wall_bounded_room_including_builtin_robe_or_cupboard",
+                                    "source_page": floor_plan_page_index + 1,
+                                }
+                                for s_id in sub_ids:
+                                    claimed_subs.add(s_id)
+                                    figured_matches[s_id] = {
+                                        "included_in_parent_region_id": p_rid,
+                                        "basis": "included_within_parent_figured_room_rectangle",
+                                    }
+
+                # 2b. Cross-sheet wet-area detail room dimensions (e.g., Bathroom / WC / Laundry / GF Ensuite layouts)
+                cross_sheet = [
+                    (pno, r) for pno, r in detail_rooms
+                    if pno != floor_plan_page_index + 1 and r.area_m2 is not None
+                ]
+                # Precompute candidate wet-area rooms (both standalone and combined with adjacent storage cupboard)
+                wet_candidates: list[tuple[str, list[str], tuple[float, float], float, str, float]] = []
+                for rid, reg, rpoly in reg_polys:
+                    dn = str(reg.get("display_name") or "")
+                    if not _WET_ROOM_NAME_RE.search(dn):
+                        continue
+                    rb = rpoly.bounds
+                    w_mm = (rb[2] - rb[0]) * scale
+                    h_mm = (rb[3] - rb[1]) * scale
+                    sides = (min(w_mm, h_mm), max(w_mm, h_mm))
+                    wet_candidates.append((rid, [], sides, rpoly.area * area_factor, dn.upper(), float(rpoly.centroid.x)))
+                    # Also check union with any adjacent storage cupboard sharing a wall inside same overall rectangle
+                    adj_subs = [
+                        (s_rid, s_poly)
+                        for s_rid, s_reg, s_poly in reg_polys
+                        if s_rid != rid
+                        and _STORAGE_SUBSPACE_RE.match(str(s_reg.get("display_name") or "").strip())
+                        and s_poly.distance(rpoly) <= max(4.5, 160.0 / scale)
+                    ]
+                    if adj_subs:
+                        u_poly = unary_union([rpoly] + [sp for _, sp in adj_subs])
+                        ub = u_poly.bounds
+                        uw_mm = (ub[2] - ub[0]) * scale
+                        uh_mm = (ub[3] - ub[1]) * scale
+                        u_sides = (min(uw_mm, uh_mm), max(uw_mm, uh_mm))
+                        wet_candidates.append(
+                            (rid, [sr for sr, _ in adj_subs], u_sides, u_poly.area * area_factor, dn.upper(), float(u_poly.centroid.x))
+                        )
+
+                used_detail_rids: set[str] = set()
+                for pno, d in cross_sheet:
+                    page_txt = doc[pno - 1].get_text("text") or ""
+                    dt_tags = _match_detail_page_room_class(page_txt)
+                    d_sides = (min(float(d.width_mm), float(d.depth_mm)), max(float(d.width_mm), float(d.depth_mm)))
+                    d_area = float(d.area_m2)
+                    best_per_rid: dict[str, tuple[float, str, list[str]]] = {}
+                    for rid, sub_ids, c_sides, c_area, dn_u, _cx in wet_candidates:
+                        if rid in used_detail_rids:
+                            continue
+                        ds0 = abs(c_sides[0] - d_sides[0])
+                        ds1 = abs(c_sides[1] - d_sides[1])
+                        if ds0 > max(90.0, 0.06 * d_sides[0]) or ds1 > max(90.0, 0.06 * d_sides[1]):
+                            continue
+                        if c_area <= 0 or not (0.82 <= c_area / d_area <= 1.08):
+                            continue
+                        # Soft semantic compatibility boost when detail sheet title matches room type
+                        sem_bonus = 0.0
+                        if "laundry" in dt_tags and ("LAUNDRY" in dn_u or "L'DRY" in dn_u):
+                            sem_bonus = -50.0
+                        elif "wc" in dt_tags and "WC" in dn_u:
+                            sem_bonus = -50.0
+                        elif ("bath" in dt_tags or "ensuite" in dt_tags) and ("BATH" in dn_u or "ENS" in dn_u):
+                            sem_bonus = -30.0
+                        area_pen = abs(c_area / d_area - 1.0) * 100.0
+                        score = ds0 + ds1 + area_pen + sem_bonus
+                        prev = best_per_rid.get(rid)
+                        if prev is None or score < prev[0]:
+                            best_per_rid[rid] = (score, rid, sub_ids)
+                    matches_for_d = sorted(best_per_rid.values(), key=lambda item: item[0])
+                    if matches_for_d:
+                        # Require unambiguous winner across distinct room candidates
+                        if len(matches_for_d) == 1 or matches_for_d[0][0] + 10.0 < matches_for_d[1][0]:
+                            _, win_rid, win_subs = matches_for_d[0]
+                            used_detail_rids.add(win_rid)
+                            figured_matches[win_rid] = {
+                                "figured_area_m2": round(d_area, 4),
+                                "dimensions_mm": [round(float(d.width_mm), 1), round(float(d.depth_mm), 1)],
+                                "included_subregion_ids": win_subs,
+                                "basis": f"wet_area_detail_sheet_p{pno}_finished_dimensions",
+                                "source_page": pno,
+                            }
+                            for s_id in win_subs:
+                                figured_matches[s_id] = {
+                                    "included_in_parent_region_id": win_rid,
+                                    "basis": f"included_within_detail_sheet_p{pno}_finished_room",
+                                }
+
+                # 2c. Per-face elevation wall tiling (skirting, shower returns, rear walls net of niches/windows)
+                answered_by_face: set[tuple[int, Any]] = set()
+                for n in sorted({pno for pno, _f in tiled_faces}):
+                    entries, answered, _unsure = faces_left_out(
+                        [z for m, z in tile_zones if m == n],
+                        [f for m, f in tiled_faces if m == n],
+                    )
+                    answered_by_face.update((n, z) for z in answered)
+                    for title, boxes, area, height_mm, what in entries:
+                        where = [
+                            round(min(b[0] for b in boxes), 2),
+                            round(min(b[1] for b in boxes), 2),
+                            round(max(b[2] for b in boxes), 2),
+                            round(max(b[3] for b in boxes), 2),
+                        ]
+                        tile_faces_out.append({
+                            "page_no": n,
+                            "title": str(title or f"page {n}"),
+                            "kind": "niche_sides" if what == "niche sides" else (str(what) if what else "drawn_tiled_face"),
+                            "height_mm": round(float(height_mm), 1) if height_mm else None,
+                            "width_mm": None,
+                            "deductions_mm": [],
+                            "net_area_m2": round(float(area), 4),
+                            "bbox_pdf_pts": where,
+                            "basis": "drawn_elevation_tiled_face_verified_scale",
+                        })
+                for n, z in tile_zones:
+                    if (n, z) in answered_by_face or z.status != "RESOLVED" or z.area_m2 is None:
+                        continue
+                    tile_faces_out.append({
+                        "page_no": n,
+                        "title": str(z.title or f"page {n}"),
+                        "kind": str(z.kind),
+                        "width_mm": round(float(z.width_mm), 1) if z.width_mm else None,
+                        "height_mm": round(float(z.height_mm), 1) if z.height_mm else None,
+                        "deductions_mm": [[round(float(d[0]), 1), round(float(d[1]), 1)] for d in (z.deduction_mm or ())],
+                        "net_area_m2": round(float(z.area_m2), 4),
+                        "bbox_pdf_pts": [round(float(v), 2) for v in z.zone_pdf_pts],
+                        "basis": str(z.reason or "printed_elevation_wall_tile_zone_net_of_deductions"),
+                    })
+            except Exception:
+                pass
+
+    out["figured_room_matches"] = figured_matches
+    out["elevation_wall_tile_faces"] = tile_faces_out
+    out["wall_tile_face_count"] = len(tile_faces_out)
+    return out
+
+
+def classify_dwelling_wings_and_ceiling_planes(
+    pdf_path: str | Path,
+    *,
+    floor_plan_page_index: int,
+    regions: Sequence[Mapping[str, Any]],
+    ceiling_rows: Sequence[Mapping[str, Any]],
+    exterior_receipt: Optional[Mapping[str, Any]] = None,
+    baseline: Optional[Mapping[str, Any]] = None,
+    mm_per_pt: Optional[float] = None,
+    page_words: Sequence[tuple[Any, ...]] = (),
+) -> dict[str, Any]:
+    """AG09 + AG15: distinguish main-house vs secondary/granny-flat rooms and compute independent ceiling planes.
+
+    Uses locked structural exterior geometry + authenticated ``party_dividers``
+    (zero hardcoding) to separate multi-dwelling wings, isolates ``GARAGE`` as
+    its own fire-separated ceiling plane, computes continuous truss bottom-chord
+    ceiling areas over internal stud walls, and extracts open covered lined
+    ceilings (alfresco/porch) via ``pb_native_balanced_area_table``.
+    """
+    result: dict[str, Any] = {
+        "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
+        "dwelling_wing_count": 1,
+        "room_wings": {},
+        "enclosed_ceiling_planes": [],
+        "open_lined_ceiling_planes": [],
+        "area_table_status": None,
+    }
+    if not isinstance(mm_per_pt, (int, float)) or not math.isfinite(mm_per_pt) or mm_per_pt <= 0:
+        return result
+
+    scale = float(mm_per_pt)
+    area_factor = (scale / 1000.0) ** 2
+
+    # 1. Read balanced area table & lined open-space ceiling notes from floor plan
+    table_rows = ()
+    lined_open_names: frozenset[str] = frozenset()
+    open_space_entries: list[dict[str, Any]] = []
+    try:
+        from pb_layered_plan_publication import lined_ceiling_names, open_space_name, open_spaces
+        from pb_native_balanced_area_table import BALANCED, read_balanced_area_table
+
+        with fitz.open(pdf_path) as doc:
+            if 0 <= floor_plan_page_index < len(doc):
+                page = doc[floor_plan_page_index]
+                words = list(page_words) if page_words else list(page.get_text("words"))
+                table = read_balanced_area_table(page, page_no=floor_plan_page_index + 1)
+                result["area_table_status"] = table.status
+                if table.status == BALANCED:
+                    table_rows = table.rows
+                lined_open_names = lined_ceiling_names(words)
+                room_boxes = [
+                    _polygon_from_region(r).bounds
+                    for r in regions
+                    if _polygon_from_region(r) is not None
+                ]
+                for row, _finish_word in open_spaces(table_rows, words, room_boxes):
+                    norm_name = open_space_name(row.label)
+                    if norm_name not in lined_open_names:
+                        continue
+                    lbl_clean = row.label.removesuffix(" AREA").strip()
+                    is_gf = bool(re.match(r"^(?:GF|GRANNY)\b", lbl_clean, re.IGNORECASE))
+                    open_space_entries.append({
+                        "plane_id": f"open_ceiling:{lbl_clean.lower().replace(' ', '_')}",
+                        "label": lbl_clean.title(),
+                        "dwelling_wing": "granny_flat" if is_gf else "main_house",
+                        "space_kind": norm_name.lower(),
+                        "measured_ceiling_area_m2": round(float(row.amount_m2), 4),
+                        "basis": f"balanced_area_table_with_lined_ceiling_note:{norm_name}",
+                    })
+    except Exception:
+        pass
+    result["open_lined_ceiling_planes"] = open_space_entries
+
+    # 2. Partition building exterior & rooms using locked party wall dividers (AG15)
+    party_dividers = list((exterior_receipt or {}).get("party_dividers") or ())
+    approved_ext_dict = (baseline or {}).get("approved_exterior") or exterior_receipt or {}
+    ext_pts = approved_ext_dict.get("polygon_pdf_pts")
+    outer_poly: Optional[Polygon] = None
+    if ext_pts and len(ext_pts) >= 3:
+        cand = Polygon(ext_pts)
+        if not cand.is_valid:
+            cand = cand.buffer(0)
+        if not cand.is_empty and cand.geom_type == "Polygon":
+            outer_poly = cand
+
+    reg_polys: dict[str, tuple[Mapping[str, Any], Polygon]] = {}
+    for reg in regions:
+        rid = str(reg.get("region_id") or "")
+        poly = _polygon_from_region(reg)
+        if rid and poly is not None:
+            reg_polys[rid] = (reg, poly)
+
+    has_gf_indicators = any(
+        re.match(r"^(?:GF|GRANNY)\b", str(e.get("label") or ""), re.IGNORECASE)
+        for e in open_space_entries
+    ) or any(
+        re.search(r"\b(?:GF|GRANNY\s*FLAT)\b", str(w[4]), re.IGNORECASE)
+        for w in page_words
+        if len(w) >= 5
+    )
+
+    wing_polygons: list[tuple[str, Polygon]] = []
+    room_wings: dict[str, str] = {}
+
+    if outer_poly is not None and party_dividers:
+        # Split outer envelope cleanly along the primary party divider wall
+        div = party_dividers[0]
+        db = div.get("wall_bounds_pdf_pts")
+        orient = str(div.get("orientation") or "vertical").lower()
+        if isinstance(db, (list, tuple)) and len(db) == 4:
+            ob = outer_poly.bounds
+            if orient == "vertical":
+                mid_x = 0.5 * (float(db[0]) + float(db[2]))
+                part_a = outer_poly.intersection(box(ob[0] - 5.0, ob[1] - 5.0, mid_x, ob[3] + 5.0))
+                part_b = outer_poly.intersection(box(mid_x, ob[1] - 5.0, ob[2] + 5.0, ob[3] + 5.0))
+            else:
+                mid_y = 0.5 * (float(db[1]) + float(db[3]))
+                part_a = outer_poly.intersection(box(ob[0] - 5.0, ob[1] - 5.0, ob[2] + 5.0, mid_y))
+                part_b = outer_poly.intersection(box(ob[0] - 5.0, mid_y, ob[2] + 5.0, ob[3] + 5.0))
+
+            parts = [p for p in (part_a, part_b) if not p.is_empty and p.area > 0]
+            if len(parts) == 2:
+                parts.sort(key=lambda p: p.area, reverse=True)
+                sec_name = "granny_flat" if has_gf_indicators else "secondary_dwelling"
+                wing_polygons = [("main_house", parts[0]), (sec_name, parts[1])]
+                result["dwelling_wing_count"] = 2
+
+    if not wing_polygons and outer_poly is not None:
+        wing_polygons = [("main_house", outer_poly)]
+
+    # Assign every room to its physical dwelling wing
+    for rid, (reg, rpoly) in reg_polys.items():
+        if len(wing_polygons) == 1:
+            room_wings[rid] = wing_polygons[0][0]
+        elif wing_polygons:
+            best_w = max(wing_polygons, key=lambda item: rpoly.intersection(item[1]).area)[0]
+            room_wings[rid] = best_w
+        else:
+            room_wings[rid] = "main_house"
+    result["room_wings"] = room_wings
+
+    # 3. Compute independent enclosed ceiling planes per dwelling wing + separate GARAGE (AG09)
+    enclosed_planes: list[dict[str, Any]] = []
+    garage_polys: list[tuple[str, Polygon]] = [
+        (rid, rpoly)
+        for rid, (reg, rpoly) in reg_polys.items()
+        if re.search(r"\bGARAGE\b", str(reg.get("display_name") or ""), re.IGNORECASE)
+    ]
+
+    ext_wall_buf_pt = min(4.5, max(1.5, 90.0 / scale))
+    garage_outer_union = None
+    if garage_polys and outer_poly is not None:
+        g_union = unary_union([gp.buffer(ext_wall_buf_pt, join_style=2) for _, gp in garage_polys]).intersection(outer_poly)
+        if not g_union.is_empty:
+            garage_outer_union = g_union
+            g_area_m2 = round(float(g_union.area) * area_factor, 4)
+            g_inner_m2 = round(sum(gp.area for _, gp in garage_polys) * area_factor, 4)
+            enclosed_planes.append({
+                "plane_id": "ceiling_plane:garage",
+                "label": "Garage",
+                "dwelling_wing": room_wings.get(garage_polys[0][0], "main_house"),
+                "plane_kind": "garage",
+                "measured_ceiling_area_m2": g_area_m2,
+                "inside_face_area_m2": g_inner_m2,
+                "member_region_ids": [rid for rid, _ in garage_polys],
+                "basis": "structural_garage_ceiling_plane_independent_of_living",
+            })
+
+    for wing_id, wpoly in wing_polygons:
+        wing_living_poly = wpoly.difference(garage_outer_union) if garage_outer_union is not None else wpoly
+        if wing_living_poly.is_empty:
+            continue
+        wing_rids = [
+            rid for rid, w in room_wings.items()
+            if w == wing_id and rid not in {g[0] for g in garage_polys}
+        ]
+        wing_inner_m2 = round(sum(reg_polys[rid][1].area for rid in wing_rids if rid in reg_polys) * area_factor, 4)
+        wing_struct_m2 = round(float(wing_living_poly.area) * area_factor, 4)
+        enclosed_planes.append({
+            "plane_id": f"ceiling_plane:{wing_id}_living",
+            "label": "Granny Flat Living" if wing_id == "granny_flat" else ("Main House Living" if len(wing_polygons) > 1 else "Dwelling Living"),
+            "dwelling_wing": wing_id,
+            "plane_kind": "dwelling_living",
+            "measured_ceiling_area_m2": wing_struct_m2,
+            "inside_face_area_m2": wing_inner_m2,
+            "member_region_ids": wing_rids,
+            "member_room_count": len(wing_rids),
+            "basis": "continuous_truss_bottom_chord_ceiling_over_internal_partitions_split_by_party_wall",
+        })
+
+    result["enclosed_ceiling_planes"] = enclosed_planes
+    return result
