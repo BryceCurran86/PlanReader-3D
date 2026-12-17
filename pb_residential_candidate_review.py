@@ -131,7 +131,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     openings=build_opening_completeness_audit(
         result.get("openings",()),result.get("rejected_openings",()),
         mm_per_pt=scale,default_head_height_mm=None,wall_height_mm=None,
-        page_words=words,
+        page_words=words,regions=consolidated_regions,
     )
     openings["physical_opening_authority"]=False
     done("dimension_consensus_and_jamb_candidates_reviewed")
@@ -188,8 +188,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     measured["raw_floor_candidate_total_m2"]=round(sum(r["raw_polygon_area_m2"] for r in measured.get("floor_measurements",())),4) if scale else None
     internal_elev_pages=sorted({l["target_page_index"] for l in links
                                 if l.get("target_role") in ("internal_elevation", "detail")})
-    structural_pages=sorted({page_index}|{l["target_page_index"] for l in links
-                             if l.get("target_role") in ("section", "structural_plan", "elevation", "roof_plan")})
+    structural_pages=sorted({s["page_index"] for s in registration.get("sheets",()) if isinstance(s.get("page_index"), int)}) or [page_index]
     internal_elev_cabinetry=extract_cabinetry_from_internal_elevations(source, page_indices=internal_elev_pages)
     framing_sheet_specs=extract_framing_specs_from_sheets(source, page_indices=structural_pages)
     nine_trade_takeoff=build_unified_nine_trade_takeoff(

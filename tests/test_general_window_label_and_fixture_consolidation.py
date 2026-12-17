@@ -127,3 +127,65 @@ def test_bind_nearest_opening_labels_doors_and_stackers():
     assert bound[1]["opening_category"] == "stacker"
     assert bound[1]["height_mm"] == 2100.0 and bound[1]["width_mm"] == 2700.0
     assert bound[2]["height_mm"] == 2100.0 and bound[2]["width_mm"] == 4800.0
+
+
+def test_bind_opening_wall_hosts_and_non_opening_numeric_filter():
+    from pb_residential_opening_rules import build_opening_completeness_audit
+
+    regions = [
+        {"region_id": "bed1", "display_name": "BED 1", "role": "named_region", "polygon_pdf_pts": [(0, 0), (40, 0), (40, 40), (0, 40)]},
+        {"region_id": "wir", "display_name": "WIR", "role": "named_region", "polygon_pdf_pts": [(42, 0), (62, 0), (62, 40), (42, 40)]},
+    ]
+    openings = [
+        {"opening_id": "d_int", "opening_category": "hinged_door", "label": "870", "bounds_pdf_pts": [40.0, 15.0, 42.0, 24.0]},
+        {"opening_id": "w_ext", "opening_category": "window", "label": "1218 SGW", "bounds_pdf_pts": [10.0, -1.0, 28.0, 1.0]},
+    ]
+    rejected = [
+        {"label": "1110", "reason": "no_drawn_door_gap_of_the_printed_width", "opening_category": None},
+        {"label": "870 CSD", "reason": "several_drawn_door_gaps_tie", "opening_category": "cavity_slider"},
+    ]
+    audit = build_opening_completeness_audit(openings, rejected, mm_per_pt=100.0, regions=regions)
+    assert audit["host_bound_count"] == 2
+    assert audit["internal_opening_count"] == 1
+    assert audit["external_opening_count"] == 1
+    assert audit["genuine_rejected_opening_count"] == 1
+    d_int = next(o for o in audit["openings"] if o["opening_id"] == "d_int")
+    w_ext = next(o for o in audit["openings"] if o["opening_id"] == "w_ext")
+    assert d_int["wall_location"] == "internal" and d_int["host_wall_id"] == "wall-host:bed1|wir"
+    assert w_ext["wall_location"] == "external" and w_ext["host_wall_id"] == "wall-host:bed1|EXTERIOR"
+    assert audit["rejected_candidates"][0]["classification"] == "non_opening_numeric_annotation"
+    assert audit["rejected_candidates"][1]["classification"] == "rejected_opening_candidate"
+
+
+def test_block_level_timber_exclusion_wet_area_fw_tiles_and_parent_continuity():
+    from pb_residential_materials_measurements import identify_room_flooring_finishes
+
+    regions = [
+        {"region_id": "bed1", "display_name": "BED 1", "role": "named_region", "polygon_pdf_pts": [(0, 0), (40, 0), (40, 40), (0, 40)]},
+        {"region_id": "wir", "display_name": "WIR", "role": "named_region", "polygon_pdf_pts": [(42, 0), (62, 0), (62, 40), (42, 40)]},
+        {"region_id": "bath", "display_name": "BATH", "role": "named_region", "polygon_pdf_pts": [(0, 42), (40, 42), (40, 80), (0, 80)]},
+        {"region_id": "hall", "display_name": "HALL", "role": "named_region", "polygon_pdf_pts": [(42, 42), (62, 42), (62, 80), (42, 80)]},
+    ]
+    # Block 1 inside bed1: multi-line "140x140" / "TIMBER" / "POST" + "VINYL"
+    # Block 2 inside bath: "FW" + "MAX 1:80 FALL"
+    words = [
+        (10.0, 10.0, 20.0, 14.0, "VINYL", 0, 0, 0),
+        (10.0, 20.0, 20.0, 23.0, "140x140", 1, 0, 0),
+        (10.0, 24.0, 20.0, 27.0, "TIMBER", 1, 1, 0),
+        (10.0, 28.0, 20.0, 31.0, "POST", 1, 2, 0),
+        (10.0, 50.0, 16.0, 54.0, "FW", 2, 0, 0),
+        (10.0, 60.0, 28.0, 64.0, "MAX 1:80 FALL", 3, 0, 0),
+    ]
+    openings = [
+        {"opening_id": "d_wir", "adjacent_room_ids": ["bed1", "wir"], "bounds_pdf_pts": [40.0, 15.0, 42.0, 24.0]},
+        # hall connects to BOTH vinyl (wir/bed1) and tiles (bath) -> must stay unspecified (no guessing!)
+        {"opening_id": "d_h1", "adjacent_room_ids": ["wir", "hall"], "bounds_pdf_pts": [45.0, 40.0, 55.0, 42.0]},
+        {"opening_id": "d_h2", "adjacent_room_ids": ["bath", "hall"], "bounds_pdf_pts": [40.0, 55.0, 42.0, 65.0]},
+    ]
+    fin = identify_room_flooring_finishes(regions, words, openings=openings, mm_per_pt=100.0)
+    assert fin["bed1"]["flooring_finish"] == "vinyl"
+    assert fin["wir"]["flooring_finish"] == "vinyl"
+    assert fin["wir"]["finish_source"].startswith("inherited_from_connected_room:")
+    assert fin["bath"]["flooring_finish"] == "tiles"
+    assert fin["bath"]["finish_source"] == "wet_area_floor_waste_fall_evidence"
+    assert fin["hall"]["flooring_finish"] == "unspecified"

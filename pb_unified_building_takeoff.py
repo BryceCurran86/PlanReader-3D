@@ -763,6 +763,8 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     items: list[dict[str, Any]] = []
     oa = evidence.get("opening_completeness_audit") or {}
     for rej in oa.get("rejected_candidates") or ():
+        if rej.get("classification") == "non_opening_numeric_annotation":
+            continue
         items.append({"category": "rejected_opening_candidate", "detail": f"{rej.get('label')} ({rej.get('reason')})"})
     for op in oa.get("openings") or ():
         if op.get("width_reconciliation_status") == "DISCREPANCY_REVIEW":

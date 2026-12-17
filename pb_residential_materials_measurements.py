@@ -62,10 +62,22 @@ def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
     return poly
 
 
-_NON_FLOOR_FINISH_CONTEXT_RE = re.compile(
-    r"\b(?:TILED?\s+WALL|WALL\s+TILES?|SPLASHBACK|VINYL\s+THICKNESS"
-    r"|TIMBER\s+(?:POST|BEAM|FRAME|FRAMING|STUD|STUDS|BATTEN|SHELF|SHELVES|STAIR|DECK|TRUSS|LINTEL|PERGOLA|SCREEN|CLADDING|PARTY|WALL)"
-    r"|CONCRETE\s+(?:PIER|FOOTING|PAD|POST|LINTEL|KERB|APRON|PATH|DRIVEWAY))\b",
+_NON_FLOOR_FINISH_BY_TYPE: dict[str, re.Pattern[str]] = {
+    "tiles": re.compile(r"\b(?:TILED?\s+WALL|WALL\s+TILES?|SPLASHBACK)\b", re.IGNORECASE),
+    "vinyl": re.compile(r"\bVINYL\s+THICKNESS\b", re.IGNORECASE),
+    "timber": re.compile(
+        r"\bTIMBER\s+(?:POST|BEAM|FRAME|FRAMING|STUD|STUDS|BATTEN|SHELF|SHELVES|STAIR|DECK|TRUSS|LINTEL|PERGOLA|SCREEN|CLADDING|PARTY|WALL)\b",
+        re.IGNORECASE,
+    ),
+    "concrete": re.compile(r"\bCONCRETE\s+(?:PIER|FOOTING|PAD|POST|LINTEL|KERB|APRON|PATH|DRIVEWAY)\b", re.IGNORECASE),
+}
+
+
+_WET_AREA_FW_RE = re.compile(r"\bFW\b", re.IGNORECASE)
+_WET_AREA_FALL_RE = re.compile(r"\b(?:1:\d+\s*FALL|MAX\s+1:\d+|FALL\s+TO|SETDOWN)\b", re.IGNORECASE)
+_STANDALONE_WET_OR_GARAGE_RE = re.compile(r"\b(?:GARAGE|CARPORT|BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|WC|POWDER)\b", re.IGNORECASE)
+_CONTINUATION_SUBSPACE_RE = re.compile(
+    r"\b(?:ROBE|WIR|WALK[\s-]*IN|LINEN|LIN|BR|BROOM|PANTRY|WIP|STORE|STORAGE|HALL|HALLWAY|PASSAGE|TOILET)\b",
     re.IGNORECASE,
 )
 
@@ -73,52 +85,138 @@ _NON_FLOOR_FINISH_CONTEXT_RE = re.compile(
 def identify_room_flooring_finishes(
     regions: Sequence[Mapping[str, Any]],
     page_words: Sequence[tuple[Any, ...]],
+    *,
+    openings: Sequence[Mapping[str, Any]] = (),
+    mm_per_pt: Optional[float] = None,
 ) -> dict[str, dict[str, Any]]:
-    """AG18: bind source flooring finish specifications to each bounded room."""
+    """AG18: bind source flooring finish specifications to each bounded room.
+
+    Source-driven rules:
+      1. Direct printed floor finish inside the room polygon (checked against
+         full block context so multi-line structural notes like '140x140 TIMBER POST'
+         or 'C.S.R TIMBER PARTY WALL' are never mistaken for floor finishes).
+      2. Explicit wet-area floor waste + drainage fall ('FW' + '1:80 FALL' / 'SETDOWN')
+         inside a room with no conflicting finish -> 'tiles'.
+      3. Built-in storage/robe/pantry/linen/sub-room continuity: if an unspecified
+         sub-space connects via openings to a unique non-garage parent finish,
+         inherit that finish without guessing on conflicts.
+    """
     lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    blocks: dict[Any, list[tuple[Any, ...]]] = {}
     for w in page_words:
         if len(w) >= 8:
             lines.setdefault((w[5], w[6]), []).append(w)
+            blocks.setdefault(w[5], []).append(w)
 
-    text_items: list[tuple[str, Any]] = []
-    for ws in lines.values():
+    block_text: dict[Any, str] = {}
+    for bno, ws in blocks.items():
+        ws_sorted = sorted(ws, key=lambda x: (x[6], x[7]))
+        block_text[bno] = " ".join(str(w[4]) for w in ws_sorted)
+
+    text_items: list[tuple[str, str, Any]] = []
+    for (bno, _lno), ws in lines.items():
         ws = sorted(ws, key=lambda x: x[7])
         txt = " ".join(str(w[4]) for w in ws)
+        btxt = block_text.get(bno, txt)
         bbox = box(
             min(float(w[0]) for w in ws),
             min(float(w[1]) for w in ws),
             max(float(w[2]) for w in ws),
             max(float(w[3]) for w in ws),
         )
-        text_items.append((txt, bbox))
+        text_items.append((txt, btxt, bbox))
 
+    room_polys: dict[str, Polygon] = {}
     out: dict[str, dict[str, Any]] = {}
     for reg in regions:
         rid = str(reg.get("region_id") or "")
         poly = _polygon_from_region(reg)
         if poly is None:
             continue
+        room_polys[rid] = poly
         matched: list[str] = []
         evidence: list[str] = []
-        for txt, bbox in text_items:
+        has_fw = False
+        has_fall = False
+        for txt, btxt, bbox in text_items:
             if not poly.covers(bbox.centroid):
                 continue
-            # Exclude wall-only tile callouts and structural/spec notes from floor finish
-            if _NON_FLOOR_FINISH_CONTEXT_RE.search(txt):
-                continue
+            if _WET_AREA_FW_RE.search(txt):
+                has_fw = True
+            if _WET_AREA_FALL_RE.search(txt) or _WET_AREA_FALL_RE.search(btxt):
+                has_fall = True
             for finish_name, pat in _FLOORING_PATTERNS:
                 if pat.search(txt):
+                    excl = _NON_FLOOR_FINISH_BY_TYPE.get(finish_name)
+                    if excl and (excl.search(txt) or excl.search(btxt)):
+                        continue
                     if finish_name not in matched:
                         matched.append(finish_name)
                     evidence.append(txt)
                     break
+
+        finish_source = "direct_room_label" if matched else "none"
+        if not matched and has_fw and has_fall:
+            matched.append("tiles")
+            evidence.append("FW + drainage fall (waterproofed tiled floor)")
+            finish_source = "wet_area_floor_waste_fall_evidence"
+
         out[rid] = {
             "region_id": rid,
             "display_name": reg.get("display_name"),
             "flooring_finish": matched[0] if len(matched) == 1 else ("mixed:" + "+".join(matched) if matched else "unspecified"),
             "all_detected_finishes": matched,
             "source_evidence": evidence,
+            "finish_source": finish_source,
         }
+
+    # Step 3: Connected parent-room finish continuity for built-in robes/WIR/pantry/linen/sub-rooms
+    if openings and room_polys:
+        buf_pt = 3.5
+        if isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0:
+            buf_pt = min(6.0, max(2.5, 130.0 / float(mm_per_pt)))
+        adj: dict[str, set[str]] = {rid: set() for rid in room_polys}
+        for op in openings:
+            adj_ids = op.get("adjacent_room_ids")
+            if isinstance(adj_ids, (list, tuple)) and len(adj_ids) == 2:
+                a, b_id = str(adj_ids[0]), str(adj_ids[1])
+                if a in adj and b_id in adj:
+                    adj[a].add(b_id)
+                    adj[b_id].add(a)
+                continue
+            b = op.get("bounds_pdf_pts")
+            if isinstance(b, (list, tuple)) and len(b) == 4:
+                obox = box(*b).buffer(buf_pt)
+                touching = [rid for rid, p in room_polys.items() if p.boundary.intersects(obox)]
+                if len(touching) == 2:
+                    adj[touching[0]].add(touching[1])
+                    adj[touching[1]].add(touching[0])
+
+        for rid, info in out.items():
+            if info["flooring_finish"] != "unspecified":
+                continue
+            dname = str(info.get("display_name") or "")
+            # Never guess standalone garage/bath/ensuite/laundry/WC rooms unless it's an ensuite sub-toilet
+            if _STANDALONE_WET_OR_GARAGE_RE.search(dname) and not re.search(r"\bENSUITE\s+TOILET\b", dname, re.IGNORECASE):
+                continue
+            if not _CONTINUATION_SUBSPACE_RE.search(dname):
+                continue
+            parent_finishes: dict[str, str] = {}
+            for nbr in adj.get(rid, ()):
+                ninfo = out.get(nbr)
+                if not ninfo:
+                    continue
+                nf = str(ninfo.get("flooring_finish") or "unspecified")
+                if nf == "unspecified" or nf.startswith("mixed:") or nf in ("concrete", "epoxy"):
+                    continue
+                parent_finishes[nf] = str(ninfo.get("display_name") or nbr)
+            if len(parent_finishes) == 1:
+                only_finish, parent_name = next(iter(parent_finishes.items()))
+                info["flooring_finish"] = only_finish
+                info["all_detected_finishes"] = [only_finish]
+                info["source_evidence"].append(f"inherited via opening from {parent_name}")
+                info["finish_source"] = f"inherited_from_connected_room:{parent_name}"
+
     return out
 
 
@@ -206,7 +304,9 @@ def compute_independent_residential_measurements(
 
     scale_m_per_pt = float(mm_per_pt) / 1000.0
     area_factor = scale_m_per_pt * scale_m_per_pt
-    flooring_by_room = identify_room_flooring_finishes(regions, page_words)
+    flooring_by_room = identify_room_flooring_finishes(
+        regions, page_words, openings=openings, mm_per_pt=mm_per_pt,
+    )
 
     # Identify raked vs flat ceiling annotations inside room polygons
     raked_pts: list[Any] = []

@@ -21,7 +21,7 @@ import math
 import re
 from typing import Any, Mapping, Optional, Sequence
 
-from shapely.geometry import box
+from shapely.geometry import Polygon, box
 
 RESIDENTIAL_OPENING_RULES_SCHEMA_VERSION = "1.0.0"
 
@@ -207,6 +207,81 @@ def bind_nearest_opening_labels(
     return enriched
 
 
+_PURE_NUMERIC_LABEL_RE = re.compile(r"^\d{3,4}$")
+
+
+def bind_opening_wall_hosts(
+    openings: Sequence[Mapping[str, Any]],
+    regions: Sequence[Mapping[str, Any]],
+    *,
+    mm_per_pt: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    """Bind each opening to its physical wall host (internal partition vs exterior wall)
+    and adjacent closed rooms using simple, direct polygon boundary contact.
+    """
+    if not regions:
+        return [dict(o) for o in openings]
+
+    room_polys: list[tuple[str, str, Polygon]] = []
+    for reg in regions:
+        pts = reg.get("polygon_pdf_pts")
+        if not pts or len(pts) < 3:
+            continue
+        holes = reg.get("interior_hole_rings_pdf_pts") or ()
+        poly = Polygon(pts, holes)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if poly.is_empty or poly.geom_type != "Polygon":
+            continue
+        rid = str(reg.get("region_id") or "")
+        name = str(reg.get("display_name") or rid)
+        # Skip tiny unclassified noise polygons when determining room hosts
+        if str(reg.get("role") or "") == "unclassified_enclosed_region":
+            continue
+        room_polys.append((rid, name, poly))
+
+    buf_pt = 3.5
+    if isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0:
+        buf_pt = min(6.0, max(2.5, 130.0 / float(mm_per_pt)))
+
+    hosted: list[dict[str, Any]] = []
+    for op in openings:
+        row = dict(op)
+        b = row.get("bounds_pdf_pts")
+        if not (isinstance(b, (list, tuple)) and len(b) == 4):
+            hosted.append(row)
+            continue
+        obox = box(*b).buffer(buf_pt)
+        touching: list[tuple[float, str, str]] = []
+        for rid, name, poly in room_polys:
+            inter = poly.boundary.intersection(obox)
+            if not inter.is_empty:
+                touching.append((float(inter.length), rid, name))
+        touching.sort(key=lambda t: (-t[0], t[1]))
+        top = touching[:2]
+        adj_ids = [t[1] for t in top]
+        adj_names = [t[2] for t in top]
+        if len(adj_ids) == 2:
+            a, b_id = sorted(adj_ids)
+            row["host_wall_id"] = f"wall-host:{a}|{b_id}"
+            row["wall_location"] = "internal"
+            row["adjacent_room_ids"] = adj_ids
+            row["adjacent_room_names"] = adj_names
+            row["host_wall_bound"] = True
+        elif len(adj_ids) == 1:
+            row["host_wall_id"] = f"wall-host:{adj_ids[0]}|EXTERIOR"
+            row["wall_location"] = "external"
+            row["adjacent_room_ids"] = adj_ids
+            row["adjacent_room_names"] = adj_names
+            row["host_wall_bound"] = True
+        else:
+            row.setdefault("adjacent_room_ids", [])
+            row.setdefault("adjacent_room_names", [])
+            row["host_wall_bound"] = False
+        hosted.append(row)
+    return hosted
+
+
 _LIFT_OFF_HINGE_RE = re.compile(r"\bLIFT[\s-]?OFF\s+HINGES?\b|\bLOH\b", re.IGNORECASE)
 
 
@@ -305,6 +380,10 @@ class OpeningBoundaryMeasurement:
     leaf_width_mm: Optional[float] = None
     clear_opening_width_mm: Optional[float] = None
     assembly_width_mm: Optional[float] = None
+    host_wall_id: Optional[str] = None
+    wall_location: Optional[str] = None
+    adjacent_room_ids: tuple[str, ...] = ()
+    adjacent_room_names: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -330,6 +409,10 @@ class OpeningBoundaryMeasurement:
             "glazing_type": self.glazing_type,
             "swing_direction": self.swing_direction,
             "host_authenticated": self.host_authenticated,
+            "host_wall_id": self.host_wall_id,
+            "wall_location": self.wall_location,
+            "adjacent_room_ids": list(self.adjacent_room_ids),
+            "adjacent_room_names": list(self.adjacent_room_names),
             "bounds_pdf_pts": list(self.bounds_pdf_pts) if self.bounds_pdf_pts else None,
             "width_reconciliation_status": self.width_reconciliation_status,
             "leaf_width_mm": self.leaf_width_mm,
@@ -485,6 +568,10 @@ def measure_opening_with_jamb_rule(
         leaf_width_mm=leaf_width_mm,
         clear_opening_width_mm=clear_opening_width_mm,
         assembly_width_mm=assembly_width_mm,
+        host_wall_id=str(row["host_wall_id"]) if row.get("host_wall_id") else None,
+        wall_location=str(row["wall_location"]) if row.get("wall_location") else None,
+        adjacent_room_ids=tuple(str(x) for x in (row.get("adjacent_room_ids") or ())),
+        adjacent_room_names=tuple(str(x) for x in (row.get("adjacent_room_names") or ())),
     )
 
 
@@ -496,9 +583,12 @@ def build_opening_completeness_audit(
     default_head_height_mm: Optional[float] = None,
     wall_height_mm: Optional[float] = None,
     page_words: Sequence[tuple[Any, ...]] = (),
+    regions: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """AG12 + AG13: apply jamb rules, deduplicate overlaps, and audit completeness."""
+    """AG12 + AG13: apply jamb rules, bind wall hosts, deduplicate overlaps, and audit completeness."""
     openings = bind_nearest_opening_labels(openings, page_words, mm_per_pt=mm_per_pt)
+    if regions:
+        openings = bind_opening_wall_hosts(openings, regions, mm_per_pt=mm_per_pt)
     measured: list[OpeningBoundaryMeasurement] = []
     duplicate_suppressed: list[dict[str, Any]] = []
     seen_boxes: list[tuple[str, Any]] = []
@@ -536,12 +626,37 @@ def build_opening_completeness_audit(
     counts = Counter(m.opening_category for m in measured)
     recon_counts = Counter(m.width_reconciliation_status for m in measured)
     hardware_notes = detect_lift_off_hinge_annotations(page_words)
-    rejected_list = [dict(r) for r in rejected_openings]
+    rejected_list: list[dict[str, Any]] = []
+    genuine_rejected_count = 0
+    for r in rejected_openings:
+        entry = dict(r)
+        lbl = str(entry.get("label") or "").strip()
+        reason = str(entry.get("reason") or "")
+        has_drawn_candidates = bool(entry.get("candidates"))
+        if (
+            reason == "no_drawn_door_gap_of_the_printed_width"
+            and not has_drawn_candidates
+            and not entry.get("opening_category")
+            and _PURE_NUMERIC_LABEL_RE.match(lbl)
+        ):
+            entry["classification"] = "non_opening_numeric_annotation"
+        else:
+            entry["classification"] = "rejected_opening_candidate"
+            genuine_rejected_count += 1
+        rejected_list.append(entry)
+
+    hosted_count = sum(1 for m in measured if m.host_wall_id is not None)
+    external_count = sum(1 for m in measured if m.wall_location == "external")
+    internal_count = sum(1 for m in measured if m.wall_location == "internal")
     return {
         "schema_version": RESIDENTIAL_OPENING_RULES_SCHEMA_VERSION,
         "boundary_rule": "jamb_defines_opening_boundary_architrave_matches_zero_invented_allowance",
         "admitted_count": len(measured),
+        "host_bound_count": hosted_count,
+        "external_opening_count": external_count,
+        "internal_opening_count": internal_count,
         "rejected_count": len(rejected_list),
+        "genuine_rejected_opening_count": genuine_rejected_count,
         "duplicate_suppressed_count": len(duplicate_suppressed),
         "double_counting_prevented": True,
         "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
