@@ -97,3 +97,24 @@ def test_ag17_feature_ceilings_bulkheads_skylights_and_transitions(tmp_path):
     assert res["feature_counts"]["dropped_ceiling"] == 1
     assert res["feature_counts"]["raked_ceiling_zone"] == 1
     assert res["feature_counts"]["flat_ceiling_zone"] == 1
+
+
+def test_ag14_vertical_datum_span_heights_ffl_fcl_tp(tmp_path):
+    pdf = tmp_path / "vertical_datums.pdf"
+    with fitz.open() as doc:
+        p = doc.new_page(width=600, height=600)
+        # Elevation view with FFL below TP and FCL, plus 2,740 (TP) and 2,700 (FCL) vertical bars
+        p.insert_text((180, 300), "FFL", fontsize=7)
+        p.insert_text((180, 180), "TP", fontsize=7)
+        p.insert_text((205, 182), "FCL", fontsize=7)
+        p.insert_text((168, 240), "2,740", fontsize=7)
+        p.insert_text((198, 240), "2,700", fontsize=7)
+        p.insert_text((228, 230), "2,100", fontsize=7)  # joinery bar must not hijack FCL
+        p.insert_text((228, 245), "JOINERY", fontsize=7)
+        doc.save(pdf)
+
+    h = extract_floor_and_ceiling_heights(pdf, evidence_page_indices=[0])
+    assert h.status == "AUTHENTICATED"
+    assert h.ceiling_height_mm == 2700.0
+    assert h.plate_height_mm == 2740.0
+    assert h.ceiling_height_basis == "vertical_datum_span_FFL_to_FCL"

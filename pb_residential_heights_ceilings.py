@@ -88,6 +88,84 @@ class FloorAndCeilingHeights:
         }
 
 
+_VERTICAL_HEIGHT_NUM_RE = re.compile(r"^([2-4]),?(\d{3})$")
+
+
+def _extract_vertical_datum_span_heights(words: Sequence[tuple[Any, ...]]) -> tuple[list[int], list[int]]:
+    """Recover ceiling (FCL/CL) and plate (TP) heights from vertical elevation/section dimension bars.
+
+    On architectural elevations and sections where FFL/FSL sits below FCL/TP
+    without inline RL numbers, a vertical dimension figure (2,000..4,500 mm)
+    positioned vertically between the floor datum tag and upper datum tag and
+    horizontally aligned with FCL or TP authenticates that vertical span.
+    """
+    floor_tags: list[tuple[float, float]] = []
+    upper_tags: list[tuple[str, float, float]] = []
+    height_nums: list[tuple[int, float, float]] = []
+
+    for w in words:
+        if len(w) < 5:
+            continue
+        tok = str(w[4]).strip().upper()
+        cx = (float(w[0]) + float(w[2])) / 2.0
+        cy = (float(w[1]) + float(w[3])) / 2.0
+        if tok in ("FFL", "FSL"):
+            floor_tags.append((cx, cy))
+        elif tok in ("FCL", "CL", "TP"):
+            upper_tags.append((tok, cx, cy))
+        else:
+            m = _VERTICAL_HEIGHT_NUM_RE.fullmatch(tok)
+            if m:
+                val = int(m.group(1) + m.group(2))
+                if 2300 <= val <= 4500:
+                    height_nums.append((val, cx, cy))
+
+    if not floor_tags or not upper_tags or not height_nums:
+        return [], []
+
+    ceilings: list[int] = []
+    plates: list[int] = []
+    for fx, fy in floor_tags:
+        # Pair with upper datum tags directly above this floor datum tag on the same elevation view
+        paired_uppers = [
+            (tag, ux, uy)
+            for tag, ux, uy in upper_tags
+            if abs(ux - fx) <= 45.0 and 25.0 <= (fy - uy) <= 300.0
+        ]
+        if not paired_uppers:
+            continue
+        # Collect all candidate vertical height figures in this elevation's datum column
+        min_uy = min(uy for _, _, uy in paired_uppers)
+        view_nums = [
+            (val, nx, ny)
+            for val, nx, ny in height_nums
+            if (min_uy - 5.0) <= ny <= (fy + 5.0)
+            and any(abs(nx - ux) <= 25.0 for _, ux, _ in paired_uppers)
+        ]
+        if not view_nums:
+            continue
+        # 1-to-1 left-to-right monotonic assignment when multiple upper tags (e.g. TP & FCL)
+        # sit side by side with their own vertical dimension bars.
+        uppers_sorted = sorted(paired_uppers, key=lambda u: u[1])
+        nums_sorted = sorted(view_nums, key=lambda n: n[1])
+        if len(uppers_sorted) == len(nums_sorted):
+            for (tag, _ux, _uy), (val, _nx, _ny) in zip(uppers_sorted, nums_sorted):
+                if tag in ("FCL", "CL"):
+                    ceilings.append(val)
+                elif tag == "TP":
+                    plates.append(val)
+        else:
+            for tag, ux, uy in uppers_sorted:
+                cands = sorted((abs(nx - ux), val) for val, nx, ny in nums_sorted if abs(nx - ux) <= 20.0)
+                if not cands:
+                    continue
+                if tag in ("FCL", "CL"):
+                    ceilings.append(cands[0][1])
+                elif tag == "TP":
+                    plates.append(cands[0][1])
+    return ceilings, plates
+
+
 def extract_floor_and_ceiling_heights(
     pdf_path: str | Path,
     *,
@@ -99,6 +177,8 @@ def extract_floor_and_ceiling_heights(
     }
     direct_heads: Counter[int] = Counter()
     direct_ceilings: Counter[int] = Counter()
+    vertical_ceilings: Counter[int] = Counter()
+    vertical_plates: Counter[int] = Counter()
     used_pages: set[int] = set()
     notes: list[str] = []
 
@@ -127,6 +207,13 @@ def extract_floor_and_ceiling_heights(
                     if 2100 <= val <= 4500:
                         direct_ceilings[val] += 1
                         page_hit = True
+            v_ceils, v_plates = _extract_vertical_datum_span_heights(doc[idx].get_text("words"))
+            for vc in v_ceils:
+                vertical_ceilings[vc] += 1
+                page_hit = True
+            for vp in v_plates:
+                vertical_plates[vp] += 1
+                page_hit = True
             if page_hit:
                 used_pages.add(idx)
 
@@ -150,11 +237,16 @@ def extract_floor_and_ceiling_heights(
     jl_lvl = _consensus(datum_counts["JL"])
 
     plate_h = round(tp_lvl - floor_lvl, 1) if (tp_lvl is not None and floor_lvl is not None and 2000 <= tp_lvl - floor_lvl <= 5000) else None
+    if plate_h is None and _consensus(vertical_plates) is not None:
+        plate_h = _consensus(vertical_plates)
     ceil_h: Optional[float] = None
     basis = "unresolved"
     if ceil_lvl is not None and floor_lvl is not None and 2000 <= ceil_lvl - floor_lvl <= 5000:
         ceil_h = round(ceil_lvl - floor_lvl, 1)
         basis = "datum_difference_FCL_minus_floor"
+    elif _consensus(vertical_ceilings) is not None:
+        ceil_h = _consensus(vertical_ceilings)
+        basis = "vertical_datum_span_FFL_to_FCL"
     elif _consensus(direct_ceilings) is not None:
         ceil_h = _consensus(direct_ceilings)
         basis = "direct_printed_ceiling_height"
