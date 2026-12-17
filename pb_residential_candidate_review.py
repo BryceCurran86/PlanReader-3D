@@ -413,6 +413,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         roof_exterior=roof_exterior,
         complete_trades=complete_trades,
         rate_overrides=saved_rb.get("rate_overrides"),
+        lms_splits=saved_rb.get("lms_splits"),
         margin_pct=saved_rb.get("margin_pct", 0.0),
         gst_pct=saved_rb.get("gst_pct", 10.0),
     )
@@ -420,6 +421,75 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     nine_trade_takeoff["canonical_provisional_rows"]=emit_canonical_takeoff_rows(
         nine_trade_takeoff, source_page=f"PDF page {page_index+1}",
     )
+    # Phase B (T49-T58) deep trades & Phase A (T44) tabular schedules (strictly read-only over locked geometry)
+    deep_trades: dict[str, Any] = {}
+    tabular_schedules: dict[str, Any] = {}
+    try:
+        import fitz as _fitz
+        from pb_residential_deep_trades import (
+            bind_raked_ceilings_and_skylights_to_rooms,
+            build_framing_cutting_list,
+            build_hardware_and_screens_schedule,
+            compute_material_purchasing_packs,
+            detect_graphic_electrical_plumbing_symbols,
+            extract_detailed_cabinetry_elevations,
+            extract_siteworks_takeoff,
+            extract_structural_engineering_schedule,
+            extract_wet_tiling_heights_and_splashbacks,
+            trace_roof_plan_lines,
+        )
+        from pb_residential_ingestion_suite import (
+            cross_check_schedules_against_openings,
+            parse_tabular_schedules,
+        )
+        with _fitz.open(str(source)) as _doc_deep:
+            raked_bound = bind_raked_ceilings_and_skylights_to_rooms(
+                _doc_deep, page_index, included,
+                dominant_pitch_degrees=features.get("dominant_pitch_degrees"),
+                mm_per_pt=scale,
+            )
+            roof_trace = trace_roof_plan_lines(_doc_deep, registration, mm_per_pt=scale)
+            struct_sched = extract_structural_engineering_schedule(_doc_deep)
+            framing_cut = build_framing_cutting_list(
+                ext_wall_run_lm=float(wall_m_nt.get("exterior_perimeter_m") or 0.0),
+                int_wall_run_lm=float(wall_m_nt.get("internal_wall_frame_run_lm") or 0.0),
+                wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
+                openings=openings["openings"],
+                stud_spacing_mm=saved_rb.get("stud_spacing_override_mm") or fr_nt.get("source_stud_spacing_mm"),
+                room_count=len(included),
+            )
+            wet_tile_detail = extract_wet_tiling_heights_and_splashbacks(
+                _doc_deep, registration, cabinetry_detail=cab_detail,
+                wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
+            )
+            cab_elev = extract_detailed_cabinetry_elevations(_doc_deep, cab_detail)
+            graphic_ep = detect_graphic_electrical_plumbing_symbols(_doc_deep, registration)
+            siteworks_detail = extract_siteworks_takeoff(_doc_deep, registration)
+            purchasing_packs = compute_material_purchasing_packs(
+                nine_trade_takeoff, complete_trades, framing_cutting_list=framing_cut,
+            )
+            hardware_sched = build_hardware_and_screens_schedule(
+                openings["openings"], hardware_annotations=openings.get("hardware_annotations") or (),
+            )
+            tabular_schedules = parse_tabular_schedules(_doc_deep)
+            tabular_schedules["cross_check"] = cross_check_schedules_against_openings(
+                tabular_schedules, openings["openings"],
+            )
+            deep_trades = {
+                "raked_and_skylights_by_room": raked_bound,
+                "roof_plan_vector_trace": roof_trace,
+                "structural_engineering_schedule": struct_sched,
+                "framing_cutting_list": framing_cut,
+                "wet_tiling_and_splashbacks": wet_tile_detail,
+                "cabinetry_elevations": cab_elev,
+                "graphic_electrical_symbols": graphic_ep,
+                "siteworks_takeoff": siteworks_detail,
+                "material_purchasing_packs": purchasing_packs,
+                "hardware_and_screens": hardware_sched,
+            }
+    except Exception:
+        pass
+    nine_trade_takeoff["deep_trades"] = deep_trades
     done("raw_region_area_candidates_calculated")
     if sha256(source.read_bytes()).hexdigest()!=digest:
         raise ValueError("residential_source_changed_during_candidate_review")
@@ -436,6 +506,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         unified_nine_trade_takeoff=nine_trade_takeoff,
         roof_and_exterior=roof_exterior,
         complete_trades=complete_trades,
+        deep_trades=deep_trades,
+        tabular_schedules=tabular_schedules,
         live_trade_costing=live_trade_costing,
         completed_review_evidence_stages=stages,
         next_stage="independent_physical_geometry_and_quantity_authentication",

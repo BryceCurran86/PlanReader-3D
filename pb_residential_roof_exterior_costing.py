@@ -517,12 +517,14 @@ def compute_live_trade_costing(
     roof_exterior: Optional[Mapping[str, Any]] = None,
     complete_trades: Optional[Mapping[str, Any]] = None,
     rate_overrides: Optional[Mapping[str, float]] = None,
+    lms_splits: Optional[Mapping[str, Mapping[str, Any]]] = None,
     margin_pct: float = 0.0,
     gst_pct: float = 10.0,
     currency: str = "AUD",
 ) -> dict[str, Any]:
-    """Compute exact-cent, zero-double-billing live trade costing over the unified takeoff."""
+    """Compute exact-cent, zero-double-billing live trade costing over the unified takeoff (AG02 + T59)."""
     overrides = {str(k): float(v) for k, v in (rate_overrides or {}).items() if isinstance(v, (int, float)) and v >= 0}
+    lms_map = dict(lms_splits or {})
     meas = nine_trade_takeoff.get("measurements") or {}
     wm = meas.get("wall_measurements") or {}
     sk = nine_trade_takeoff.get("skirting") or {}
@@ -600,26 +602,76 @@ def compute_live_trade_costing(
     ]
 
     lines: list[dict[str, Any]] = []
+    seen_rate_keys: set[str] = set()
     subtotal_dec = Decimal("0.00")
+    labour_sub_dec = Decimal("0.00")
+    material_sub_dec = Decimal("0.00")
+    subcontract_sub_dec = Decimal("0.00")
 
     for key, qty in raw_quantities:
-        if not isinstance(qty, (int, float)) or qty <= 0:
+        if not isinstance(qty, (int, float)) or qty <= 0 or key in seen_rate_keys:
             continue
+        seen_rate_keys.add(key)
         meta = DEFAULT_EDITABLE_TRADE_RATES_AUD[key]
+        lms = lms_map.get(key) or {}
+        waste_pct = max(0.0, float(lms.get("waste_pct") or 0.0))
+        markup_pct = max(0.0, float(lms.get("markup_pct") or 0.0))
+        eff_qty = float(qty) * (1.0 + waste_pct / 100.0)
         rate_val = overrides.get(key, float(meta["rate"]))
-        qty_dec = Decimal(str(round(float(qty), 4)))
-        rate_dec = Decimal(str(round(rate_val, 2)))
+        eff_rate_val = rate_val * (1.0 + markup_pct / 100.0)
+        qty_dec = Decimal(str(round(eff_qty, 4)))
+        rate_dec = Decimal(str(round(eff_rate_val, 2)))
         line_total = _money(qty_dec * rate_dec)
         subtotal_dec += line_total
+
+        lr = lms.get("labour_rate")
+        mr = lms.get("material_rate")
+        sr = lms.get("subcontract_rate")
+        if any(isinstance(v, (int, float)) for v in (lr, mr, sr)):
+            l_tot = _money(qty_dec * Decimal(str(round(float(lr or 0.0), 2))))
+            m_tot = _money(qty_dec * Decimal(str(round(float(mr or 0.0), 2))))
+            s_tot = _money(qty_dec * Decimal(str(round(float(sr or 0.0), 2))))
+        else:
+            l_tot, m_tot, s_tot = Decimal("0.00"), Decimal("0.00"), line_total
+        labour_sub_dec += l_tot
+        material_sub_dec += m_tot
+        subcontract_sub_dec += s_tot
+
         lines.append({
             "rate_key": key,
             "item": meta["label"],
             "quantity": round(float(qty), 3),
+            "waste_pct": round(waste_pct, 2),
+            "effective_quantity": round(eff_qty, 3),
             "unit": meta["unit"],
+            "labour_rate": round(float(lr), 2) if isinstance(lr, (int, float)) else 0.0,
+            "material_rate": round(float(mr), 2) if isinstance(mr, (int, float)) else 0.0,
+            "subcontract_rate": round(float(sr), 2) if isinstance(sr, (int, float)) else float(rate_dec),
+            "markup_pct": round(markup_pct, 2),
             "unit_rate": float(rate_dec),
             "line_total": float(line_total),
             "rate_source": "owner_override" if key in overrides else meta["source"],
         })
+
+    # AG02: Zero-double-billing invariant audit
+    lines_by_key = {ln["rate_key"]: ln for ln in lines}
+    wall_sum_ok = True
+    int_net_wall = wm.get("total_net_wall_area_m2")
+    if isinstance(int_net_wall, (int, float)) and int_net_wall > 0:
+        billed_int_wall = sum(
+            float((lines_by_key.get(k) or {}).get("quantity") or 0.0)
+            for k in ("internal_walls_dry_plasterboard", "internal_walls_wet_area", "internal_wall_tiling", "internal_walls_garage")
+        )
+        wall_sum_ok = abs(billed_int_wall - float(int_net_wall)) <= 0.05
+    junc_sum_ok = True
+    tot_junc = cj.get("total_ceiling_junction_lm")
+    if isinstance(tot_junc, (int, float)) and tot_junc > 0:
+        billed_junc = sum(
+            float((lines_by_key.get(k) or {}).get("quantity") or 0.0)
+            for k in ("ceiling_junction_square_set", "ceiling_junction_shadowline", "ceiling_junction_cornice")
+        )
+        junc_sum_ok = abs(billed_junc - float(tot_junc)) <= 0.05
+    sum_check = sum((Decimal(str(ln["line_total"])) for ln in lines), Decimal("0.00")) == subtotal_dec
 
     margin_dec = Decimal(str(max(0.0, float(margin_pct))))
     gst_dec = Decimal(str(max(0.0, float(gst_pct))))
@@ -631,10 +683,19 @@ def compute_live_trade_costing(
     return {
         "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
         "currency": currency,
-        "double_billing_prevented": True,
+        "double_billing_prevented": bool(wall_sum_ok and junc_sum_ok and sum_check and len(seen_rate_keys) == len(lines)),
+        "anti_double_billing_audit": {
+            "unique_rate_keys": len(seen_rate_keys) == len(lines),
+            "wall_tiling_painting_conservation": wall_sum_ok,
+            "ceiling_junction_conservation": junc_sum_ok,
+            "exact_cent_subtotal_match": sum_check,
+        },
         "rates_editable": True,
         "quantity_authorized": False,
         "commercial_publishable": False,
+        "labour_subtotal_ex_gst": float(labour_sub_dec),
+        "material_subtotal_ex_gst": float(material_sub_dec),
+        "subcontract_subtotal_ex_gst": float(subcontract_sub_dec),
         "subtotal_ex_gst": float(subtotal_dec),
         "margin_pct": float(margin_dec),
         "margin_amount": float(margin_amt),

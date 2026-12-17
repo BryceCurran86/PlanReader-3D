@@ -356,6 +356,11 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         out_report['multistorey_rollup']=aggregate_multistorey_building_takeoff(out_report)
     except Exception:
         pass
+    try:
+        from pb_residential_ingestion_suite import align_multistorey_levels
+        out_report['multistorey_alignment']=align_multistorey_levels(reports)
+    except Exception:
+        pass
     return out_report
 
 

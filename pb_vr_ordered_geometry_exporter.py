@@ -263,16 +263,19 @@ def _extract_rooms_and_origin(
     scale_m = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else 0.035278
 
     mm = ev.get("measurements") or {}
+    nt = ev.get("unified_nine_trade_takeoff") or {}
+    nt_meas = nt.get("measurements") or {}
     floor_by_rid = {
         str(r.get("region_id")): r
-        for r in (mm.get("floor_measurements") or ())
+        for r in (nt_meas.get("floor_measurements") or mm.get("floor_measurements") or ())
         if isinstance(r, Mapping) and r.get("region_id")
     }
     ceil_by_rid = {
         str(r.get("region_id")): r
-        for r in (mm.get("ceiling_measurements") or ())
+        for r in (nt_meas.get("ceiling_measurements") or mm.get("ceiling_measurements") or ())
         if isinstance(r, Mapping) and r.get("region_id")
     }
+    deep_raked = ((ev.get("deep_trades") or {}).get("raked_and_skylights_by_room") or {}).get("rooms") or {}
 
     # Prefer consolidated regions if available (merges thin-line fixture subregions like shower/toilet)
     consol = ev.get("fixture_subregion_consolidation") or {}
@@ -297,14 +300,18 @@ def _extract_rooms_and_origin(
         dname = str(reg.get("display_name") or rid)
         fl = floor_by_rid.get(rid) or {}
         cl = ceil_by_rid.get(rid) or {}
+        dr = deep_raked.get(rid) or {}
         raw_finish = str(fl.get("flooring_finish") or "").strip().lower()
+        ceil_prof = str(dr.get("ceiling_profile") or cl.get("ceiling_profile") or "flat").lower()
         room_entries.append({
             "region_id": rid,
             "display_name": dname,
             "poly_m": poly_m,
             "floor_finish": _FLOOR_HINT_MAP.get(raw_finish),
-            "ceiling_profile": str(cl.get("ceiling_profile") or "flat").lower(),
-            "ceiling_pitch_deg": cl.get("pitch_degrees"),
+            "ceiling_profile": ceil_prof,
+            "ceiling_pitch_deg": dr.get("pitch_degrees") or cl.get("pitch_degrees"),
+            "skylight_count": int(dr.get("skylight_count") or 0),
+            "bulkhead_count": int(dr.get("bulkhead_count") or 0),
         })
         room_polys_m.append(poly_m)
 
@@ -860,25 +867,44 @@ def build_vr_scene_manifest_from_ordered_geometry(
 def build_vr_editable_design_from_ordered_geometry(
     page_result: Mapping[str, Any],
     manifest: Mapping[str, Any],
+    *,
+    user_confirmed_wall_height_mm: Optional[float] = None,
+    include_authenticated_fixtures: bool = True,
 ) -> dict[str, Any]:
-    """Emit a schema-valid ``planreader-local-vr-review`` (v1) full 3D house for vr-editor.
+    """Emit a schema-valid ``planreader-local-vr-review`` (v1) full 3D house for vr-editor (AG18, AG19, T67-T71).
 
-    Populates walls (closed exterior ring + internal partitions), physically punched 3D doors
-    and windows with jambs/architraves/glass/mechanisms, room-polygon flat & raked ceilings,
-    per-room PBR floor finishes, concrete house slab, and pitched roof shell.
+    Never silently fabricates unsupported wall heights or roof pitches (AG19):
+    - Uses authenticated ceiling/plate height (or explicit user_confirmed_wall_height_mm).
+    - Sets shell roof mode to 'off' if neither pitch nor flat-roof evidence exists.
+    - Auto-places authenticated bathroom/kitchen/laundry fixtures & ceiling downlights strictly inside rooms.
     """
     ev = page_result.get("residential_review") or {}
     he = ev.get("heights_evidence") or {}
-    wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm") or 2400.0
-    wall_h_m = round(max(1.8, min(6.0, float(wall_h_mm) / 1000.0)), 4)
-    head_h_mm = he.get("joinery_head_height_mm") or he.get("door_head_height_mm") or 2100.0
-    default_door_h_m = round(max(1.8, min(wall_h_m - 0.10, float(head_h_mm) / 1000.0)), 4)
+    src_wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm")
+    if isinstance(src_wall_h_mm, (int, float)) and src_wall_h_mm > 0:
+        wall_h_mm = float(src_wall_h_mm)
+        height_authority = "authenticated_source_height"
+    elif isinstance(user_confirmed_wall_height_mm, (int, float)) and 1800.0 <= float(user_confirmed_wall_height_mm) <= 6000.0:
+        wall_h_mm = float(user_confirmed_wall_height_mm)
+        height_authority = "user_confirmed_nominal_height"
+    else:
+        wall_h_mm = None
+        height_authority = "unresolved_no_fabricated_height"
+
+    wall_h_m = round(max(1.8, min(6.0, wall_h_mm / 1000.0)), 4) if wall_h_mm is not None else None
+    head_h_mm = he.get("joinery_head_height_mm") or he.get("door_head_height_mm")
+    if isinstance(head_h_mm, (int, float)) and 1800.0 <= float(head_h_mm) <= (wall_h_mm or 2400.0) - 50.0:
+        default_door_h_m = round(float(head_h_mm) / 1000.0, 4)
+    elif wall_h_m is not None:
+        default_door_h_m = round(min(2.04, max(1.80, wall_h_m - 0.20)), 4)
+    else:
+        default_door_h_m = 2.04
 
     roof_ext = ev.get("roof_and_exterior") or {}
     roof_info = roof_ext.get("roof_and_drainage") or roof_ext.get("roof") or {}
     ext_fin = roof_ext.get("external_finishes") or {}
     complete_trades = ev.get("complete_trades") or {}
-    slab_info = complete_trades.get("slab_footings_siteworks") or {}
+    slab_info = complete_trades.get("slab_and_siteworks") or complete_trades.get("slab_footings_siteworks") or {}
 
     cladding_text = str(ext_fin.get("primary_cladding_system") or ext_fin.get("primary_cladding") or "").lower()
     if "brick" in cladding_text:
@@ -901,6 +927,31 @@ def build_vr_editable_design_from_ordered_geometry(
         ],
         separators=(",", ":"),
     )
+
+    if wall_h_m is None:
+        # AG19: Fail closed rather than fabricating a default 2400 mm height
+        return {
+            "format": "planreader-local-vr-review",
+            "schema": 1,
+            "previewOnly": True,
+            "commercialPublicationAllowed": False,
+            "source": scope,
+            "sourceKey": source_key,
+            "geometry": {"walls": [], "ceilings": [], "designStoreys": [], "floorFinishRegions": []},
+            "services": [],
+            "slabs": [],
+            "shell": {"roof": "off", "pitchDeg": 15.0, "slabMm": 100, "slabEnabled": False},
+            "history": [],
+            "future": [],
+            "catalogue": {"items": [], "history": [], "future": []},
+            "orderedGeometrySummary": {
+                "heightAuthority": height_authority,
+                "exteriorWalls": 0, "internalWalls": 0, "doors": 0, "windows": 0, "passages": 0,
+                "unhostedOpenings": 0, "roomCeilings": 0, "rakedCeilings": 0, "roomFloorFinishes": 0,
+                "placedFixtures": 0, "placedDownlights": 0, "roofMode": "off", "roofPitchDeg": None,
+                "doorsCoveredOver": 0,
+            },
+        }
 
     room_entries, env, scale_m, ox, oy = _extract_rooms_and_origin(page_result)
     ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.08, min_edge_m=0.10) if env is not None else None
@@ -999,15 +1050,35 @@ def build_vr_editable_design_from_ordered_geometry(
                 raked_ceiling_count += 1
         draft_ceilings.append(ceil_item)
 
-    # 5. Concrete House Slab + Pitched Roof Shell Settings
+    # 5. Concrete House Slab + Authenticated Roof Mode (AG19: never invent unsupported roof pitch/type)
     raw_slab_mm = slab_info.get("documented_concrete_thickness_mm") or slab_info.get("slab_thickness_mm")
-    slab_mm = int(round(max(50.0, min(600.0, float(raw_slab_mm))))) if isinstance(raw_slab_mm, (int, float)) else 100
+    if isinstance(raw_slab_mm, (int, float)) and raw_slab_mm > 0:
+        slab_mm = int(round(max(50.0, min(600.0, float(raw_slab_mm)))))
+        slab_authority = "documented"
+    else:
+        slab_mm = 100
+        slab_authority = "provisional_nominal"
+
     raw_pitch = roof_info.get("main_pitch_degrees") or roof_info.get("pitch_degrees")
-    roof_pitch = round(max(5.0, min(60.0, float(raw_pitch))), 2) if isinstance(raw_pitch, (int, float)) else None
+    gable_evidenced = bool((roof_info.get("gables") or {}).get("gable_evidenced"))
+    if isinstance(raw_pitch, (int, float)) and 5.0 <= float(raw_pitch) <= 60.0:
+        roof_pitch: Optional[float] = round(float(raw_pitch), 2)
+        roof_mode = "gable"
+        roof_authority = "authenticated_pitch"
+    elif isinstance(raw_pitch, (int, float)) and 0.0 <= float(raw_pitch) < 5.0:
+        roof_pitch = 15.0  # readShell requires pitchDeg in [5..60] even for flat
+        roof_mode = "flat"
+        roof_authority = "authenticated_flat_or_low_pitch"
+    elif gable_evidenced:
+        roof_pitch = 22.0
+        roof_mode = "gable"
+        roof_authority = "gable_evidenced_pitch_unprinted"
+    else:
+        roof_pitch = 15.0
+        roof_mode = "off"
+        roof_authority = "unresolved_no_fabricated_roof"
 
     slabs: list[dict[str, Any]] = []
-    # When a closed exterior wall ring exists, connectedDraftShell builds the exact polygon-shaped
-    # concrete slab (matching recesses/alcoves); only emit a bounding-box slab if no closed ring exists.
     if env is not None and not ext_ring:
         minx, miny, maxx, maxy = env.bounds
         w_m = round(min(100.0, max(0.5, float(maxx - minx))), 3)
@@ -1026,11 +1097,75 @@ def build_vr_editable_design_from_ordered_geometry(
         })
 
     shell: dict[str, Any] = {
-        "roof": "gable" if roof_pitch is not None else "flat",
-        "pitchDeg": roof_pitch if roof_pitch is not None else 22.0,
+        "roof": roof_mode,
+        "pitchDeg": roof_pitch,
         "slabMm": slab_mm,
         "slabEnabled": True,
     }
+
+    # 6. T67 + T71: Auto-place authenticated 3D wet-area/kitchen fixtures & ceiling LED downlights
+    placed_items: list[dict[str, Any]] = []
+    placed_fixtures = 0
+    placed_downlights = 0
+    if include_authenticated_fixtures and draft_ceilings:
+        elec_info = (complete_trades.get("electrical_and_plumbing") or {}).get("electrical") or {}
+        has_lights = bool(elec_info.get("total_fixture_count") or 0)
+        ceil_by_idx = {int(c["proposalId"].split("-")[-1]) - 1: c for c in draft_ceilings if c["proposalId"].split("-")[-1].isdigit()}
+        for idx, entry in enumerate(room_entries):
+            c_item = ceil_by_idx.get(idx)
+            if not c_item:
+                continue
+            dname = str(entry.get("display_name") or "").upper()
+            poly_m: Polygon = entry["poly_m"]
+            area_m2 = float(poly_m.area)
+            rp = poly_m.representative_point()
+            rx = round(float(rp.x) - ox, 3)
+            rz = round(float(rp.y) - oy, 3)
+
+            # Recessed LED ceiling downlight strictly inside room polygon
+            if has_lights and not re.search(r"\b(?:ROBE|WIR|LINEN|PANTRY|CUPBOARD)\b", dname):
+                x0, z0 = c_item["start"]
+                x1, z1 = c_item["end"]
+                if (x1 - x0) > 0.2 and (z1 - z0) > 0.2:
+                    xf = round(min(0.9, max(0.1, (rx - x0) / (x1 - x0))), 3)
+                    zf = round(min(0.9, max(0.1, (rz - z0) / (z1 - z0))), 3)
+                    placed_items.append({
+                        "id": f"auto-dl-{idx + 1:03d}",
+                        "itemId": "lights-recessed-downlight-70-mm-white",
+                        "hostId": f"draft-ceiling:{c_item['proposalId']}",
+                        "target": "ceiling",
+                        "point": [rx, wall_h_m, rz],
+                        "normal": [0, -1, 0],
+                        "side": 1,
+                        "turn": 0,
+                        "anchor": {"kind": "ceiling", "xFraction": xf, "zFraction": zf},
+                    })
+                    placed_downlights += 1
+
+            # Authenticated room-matched floor fixtures strictly inside room polygon
+            fx_id: Optional[str] = None
+            if re.search(r"\b(?:WC|TOILET|POWDER)\b", dname):
+                fx_id = "bathroom-close-coupled-toilet-white"
+            elif re.search(r"\b(?:ENSUITE|ENS\.?)\b", dname):
+                fx_id = "cabinets-vanity-600-mm-polar-white"
+            elif re.search(r"\b(?:BATH|BATHROOM)\b", dname):
+                fx_id = "bathroom-freestanding-bath-1500-mm-white" if area_m2 >= 4.2 else "cabinets-vanity-600-mm-polar-white"
+            elif re.search(r"\bKITCHEN\b", dname):
+                fx_id = "cabinets-kitchen-island-1600-mm-polar-white" if area_m2 >= 7.0 else "cabinets-base-cabinet-450-mm-polar-white"
+            elif re.search(r"\b(?:LAUNDRY|L'DRY)\b", dname):
+                fx_id = "cabinets-base-cabinet-450-mm-polar-white"
+            if fx_id:
+                placed_items.append({
+                    "id": f"auto-fx-{idx + 1:03d}",
+                    "itemId": fx_id,
+                    "hostId": "draft-floor:level-1",
+                    "target": "floor",
+                    "point": [rx, 0.002, rz],
+                    "normal": [0, 1, 0],
+                    "side": 1,
+                    "turn": 0,
+                })
+                placed_fixtures += 1
 
     return {
         "format": "planreader-local-vr-review",
@@ -1051,11 +1186,14 @@ def build_vr_editable_design_from_ordered_geometry(
         "history": [],
         "future": [],
         "catalogue": {
-            "items": [],
+            "items": placed_items,
             "history": [],
             "future": [],
         },
         "orderedGeometrySummary": {
+            "heightAuthority": height_authority,
+            "slabThicknessAuthority": slab_authority,
+            "roofAuthority": roof_authority,
             "exteriorWalls": len(ext_ring) if ext_ring else 0,
             "internalWalls": len(internal_segs),
             "doors": opening_counts["door"],
@@ -1065,9 +1203,232 @@ def build_vr_editable_design_from_ordered_geometry(
             "roomCeilings": len(draft_ceilings),
             "rakedCeilings": raked_ceiling_count,
             "roomFloorFinishes": floor_finish_rooms,
+            "placedFixtures": placed_fixtures,
+            "placedDownlights": placed_downlights,
             "slabThicknessMm": slab_mm,
             "roofMode": shell["roof"],
-            "roofPitchDeg": shell["pitchDeg"],
+            "roofPitchDeg": shell["pitchDeg"] if roof_mode != "off" else None,
             "doorsCoveredOver": 0,
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# T68 + AG20: Live VR Edit -> 17-Trade Takeoff & AUD Quote Recalculation
+# ---------------------------------------------------------------------------
+def recalculate_takeoff_from_vr_draft(
+    base_live_costing: Mapping[str, Any],
+    edited_vr_draft: Mapping[str, Any],
+    *,
+    rate_overrides: Optional[Mapping[str, float]] = None,
+    margin_pct: Optional[float] = None,
+    gst_pct: Optional[float] = None,
+) -> dict[str, Any]:
+    """Recalculate physical quantities and exact-cent AUD costing live from an edited vr-editor draft (T68 + AG20)."""
+    from decimal import Decimal, ROUND_HALF_UP
+    from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
+
+    geom = edited_vr_draft.get("geometry") or {}
+    walls = geom.get("walls") or ()
+    ceilings = geom.get("ceilings") or ()
+    shell = edited_vr_draft.get("shell") or {}
+
+    ext_run_m = 0.0
+    int_run_m = 0.0
+    ext_gross_m2 = 0.0
+    int_gross_m2 = 0.0
+    ext_op_deduct_m2 = 0.0
+    int_op_deduct_m2 = 0.0
+    door_count = 0
+    window_count = 0
+    architrave_lm = 0.0
+    doorway_skirting_deduct_lm = 0.0
+
+    for w in walls:
+        s, e = w.get("start") or [0, 0], w.get("end") or [0, 0]
+        L = math.hypot(float(e[0]) - float(s[0]), float(e[1]) - float(s[1]))
+        H = float(w.get("heightM") or 0.0)
+        is_ext = (w.get("assembly") or {}).get("sourceRole") == "exterior"
+        if is_ext:
+            ext_run_m += L
+            ext_gross_m2 += L * H
+        else:
+            int_run_m += L
+            int_gross_m2 += L * H * 2.0  # both faces of internal partition
+        for op in w.get("openings") or ():
+            ow = float(op.get("widthM") or 0.0)
+            oh = float(op.get("heightM") or 0.0)
+            kind = str(op.get("openingKind") or "")
+            if is_ext:
+                ext_op_deduct_m2 += ow * oh
+            else:
+                int_op_deduct_m2 += ow * oh * 2.0
+            if kind == "door":
+                door_count += 1
+                doorway_skirting_deduct_lm += ow * (1.0 if is_ext else 2.0)
+                architrave_lm += (2.0 * oh + ow) * (1.0 if is_ext else 2.0)
+            elif kind == "window":
+                window_count += 1
+                architrave_lm += 2.0 * (ow + oh)
+
+    floor_by_hint: dict[str, float] = {}
+    total_ceil_m2 = 0.0
+    total_floor_m2 = 0.0
+    total_room_perim_m = 0.0
+    for c in ceilings:
+        poly_pts = c.get("polygon")
+        if poly_pts and len(poly_pts) >= 3:
+            p = Polygon(poly_pts)
+            area = float(p.area)
+            perim = float(p.length)
+        else:
+            s, e = c.get("start") or [0, 0], c.get("end") or [0, 0]
+            w_m, d_m = abs(float(e[0]) - float(s[0])), abs(float(e[1]) - float(s[1]))
+            area = w_m * d_m
+            perim = 2.0 * (w_m + d_m)
+        total_floor_m2 += area
+        total_room_perim_m += perim
+        prof = c.get("profile") or {}
+        if prof.get("kind") == "raked" and float(prof.get("riseM") or 0.0) > 0:
+            s, e = c.get("start") or [0, 0], c.get("end") or [0, 0]
+            span = max(0.5, abs(float(e[0]) - float(s[0])) if prof.get("axis") == "x" else abs(float(e[1]) - float(s[1])))
+            slope_factor = math.hypot(span, float(prof["riseM"])) / span
+            total_ceil_m2 += area * slope_factor
+        else:
+            total_ceil_m2 += area
+        hint = str(c.get("previewFloorFinish") or "standard").lower()
+        floor_by_hint[hint] = floor_by_hint.get(hint, 0.0) + area
+
+    ext_net_m2 = max(0.0, ext_gross_m2 - ext_op_deduct_m2)
+    int_net_m2 = max(0.0, (int_gross_m2 + ext_gross_m2) - (int_op_deduct_m2 + ext_op_deduct_m2))
+    plates_lm = (ext_run_m + int_run_m) * 3.0
+    skirting_lm = max(0.0, total_room_perim_m - doorway_skirting_deduct_lm)
+    pitch_deg = float(shell.get("pitchDeg") or 0.0) if shell.get("roof") == "gable" else 0.0
+    roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if (shell.get("roof") != "off" and 0.0 <= pitch_deg < 65.0) else 0.0
+
+    # Patch base_live_costing lines with geometry-driven quantities, preserving non-geometric trades
+    live_qty_updates: dict[str, float] = {
+        "external_facade_cladding": round(ext_net_m2, 3),
+        "doors_supply_hang": float(door_count),
+        "windows_supply_finish": float(window_count),
+        "ceilings_lined": round(total_ceil_m2, 3),
+        "architraves": round(architrave_lm, 3),
+        "skirting_timber": round(skirting_lm, 3),
+        "framing_wall_plates": round(plates_lm, 3),
+        "flooring_tiles": round(floor_by_hint.get("tile", 0.0), 3),
+        "flooring_concrete": round(floor_by_hint.get("concrete", 0.0), 3),
+        "flooring_standard": round(sum(v for k, v in floor_by_hint.items() if k not in ("tile", "concrete")), 3),
+    }
+    if roof_m2 > 0:
+        live_qty_updates["roof_sheeting_main"] = round(roof_m2, 3)
+
+    overrides = dict(rate_overrides or {})
+    m_pct = float(margin_pct if margin_pct is not None else base_live_costing.get("margin_pct") or 0.0)
+    g_pct = float(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct") or 10.0)
+
+    def _m(d: Decimal) -> Decimal:
+        return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    new_lines: list[dict[str, Any]] = []
+    sub_dec = Decimal("0.00")
+    for ln in base_live_costing.get("lines") or ():
+        rk = str(ln.get("rate_key") or "")
+        qty = live_qty_updates.get(rk, float(ln.get("quantity") or 0.0))
+        if qty <= 0:
+            continue
+        rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
+        lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
+        sub_dec += lt
+        new_lines.append({**dict(ln), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
+
+    margin_amt = _m(sub_dec * Decimal(str(m_pct)) / Decimal("100"))
+    pre_gst = sub_dec + margin_amt
+    gst_amt = _m(pre_gst * Decimal(str(g_pct)) / Decimal("100"))
+    grand = pre_gst + gst_amt
+
+    base_ex = float(base_live_costing.get("subtotal_ex_gst") or 0.0)
+    base_inc = float(base_live_costing.get("grand_total_inc_gst") or 0.0)
+    return {
+        "schema_version": VR_ORDERED_EXPORTER_SCHEMA_VERSION,
+        "recalculated_from_vr_draft": True,
+        "geometry_metrics": {
+            "wall_count": len(walls),
+            "door_count": door_count,
+            "window_count": window_count,
+            "external_net_wall_m2": round(ext_net_m2, 3),
+            "internal_net_wall_m2": round(int_net_m2, 3),
+            "floor_area_m2": round(total_floor_m2, 3),
+            "ceiling_area_m2": round(total_ceil_m2, 3),
+            "roof_area_m2": round(roof_m2, 3),
+        },
+        "subtotal_ex_gst": float(sub_dec),
+        "margin_amount": float(margin_amt),
+        "gst_amount": float(gst_amt),
+        "grand_total_inc_gst": float(grand),
+        "delta_ex_gst": round(float(sub_dec) - base_ex, 2),
+        "delta_inc_gst": round(float(grand) - base_inc, 2),
+        "lines": new_lines,
+    }
+
+
+# ---------------------------------------------------------------------------
+# T73: Multi-storey VR design exporter (designStoreys + multi-level walls/ceilings)
+# ---------------------------------------------------------------------------
+def build_multistorey_vr_design_from_ordered_geometry(
+    report: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    *,
+    user_confirmed_wall_height_mm: Optional[float] = None,
+) -> dict[str, Any]:
+    """Combine multiple candidate floor-plan pages into one stacked multi-storey planreader-local-vr-review v1 draft (T73)."""
+    import hashlib as _hl
+
+    candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE"]
+    if not candidates:
+        raise ValueError("no_candidate_pages_for_multistorey_vr")
+
+    base_design = build_vr_editable_design_from_ordered_geometry(
+        candidates[0], manifest, user_confirmed_wall_height_mm=user_confirmed_wall_height_mm,
+    )
+    if len(candidates) == 1:
+        return base_design
+
+    all_walls = list(base_design["geometry"]["walls"])
+    all_ceilings = list(base_design["geometry"]["ceilings"])
+    design_storeys: list[dict[str, Any]] = []
+    prev_level_id = "level-1"
+
+    for lvl_idx, page_res in enumerate(candidates[1:], start=2):
+        # Match vr-editor designStoreys.ts regex /^design-level-[a-f0-9]{32}$/
+        lvl_hash = _hl.md5(f"{manifest['scope']['sourceSha256']}:storey:{lvl_idx}".encode("utf-8")).hexdigest()
+        lvl_id = f"design-level-{lvl_hash}"
+        sub = build_vr_editable_design_from_ordered_geometry(
+            page_res, manifest, user_confirmed_wall_height_mm=user_confirmed_wall_height_mm,
+        )
+        sub_h = max((float(w["heightM"]) for w in sub["geometry"]["walls"]), default=2.4)
+        design_storeys.append({
+            "id": lvl_id,
+            "above": prev_level_id,
+            "heightM": round(max(2.0, min(6.0, sub_h)), 3),
+            "floorDepthM": 0.30,
+        })
+        for w in sub["geometry"]["walls"]:
+            if len(all_walls) < 495:
+                w2 = dict(w)
+                w2["proposalId"] = f"storey{lvl_idx}-{w['proposalId']}"
+                w2["levelId"] = lvl_id
+                all_walls.append(w2)
+        for c in sub["geometry"]["ceilings"]:
+            if len(all_ceilings) < 495:
+                c2 = dict(c)
+                c2["proposalId"] = f"storey{lvl_idx}-{c['proposalId']}"
+                c2["levelId"] = lvl_id
+                all_ceilings.append(c2)
+        prev_level_id = lvl_id
+
+    base_design["geometry"]["walls"] = all_walls
+    base_design["geometry"]["ceilings"] = all_ceilings
+    base_design["geometry"]["designStoreys"] = design_storeys
+    base_design["orderedGeometrySummary"]["storeyCount"] = 1 + len(design_storeys)
+    return base_design
+

@@ -1,0 +1,25 @@
+name: Residential Takeoff & VR Invariants (T79)
+
+on:
+  push:
+    branches: [ main, "antigravity/**" ]
+  pull_request:
+
+jobs:
+  residential-invariants:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pymupdf shapely opencv-python-headless numpy openpyxl reportlab
+      - name: Run T79 permanent invariants & T41-T80 residential suite
+        run: |
+          pytest -q tests/test_t79_residential_invariants.py tests/test_t41_to_t80_complete_residential_suite.py tests/test_takeoff_row_contract_drift.py tests/test_sqlite_takeoff_publication_audit.py

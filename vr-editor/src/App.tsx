@@ -150,6 +150,8 @@ export function App() {
   const [previewLights,setPreviewLights]=useState(true);
   const [renderQuality, setRenderQuality] = useState<RenderQuality>("high");
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
+  const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
+  const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
   const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number}>({mode:"isometric",focus:"scene",serial:0});
@@ -1153,12 +1155,35 @@ export function App() {
   const panels = manifest ? [["plan", "Plan"], ["items", "Items"], ["review", "Review"], ["settings", "Settings"]] as const :
     [["plan", "Plan"], ["settings", "Settings"]] as const;
 
+  async function syncLiveTakeoffQuote() {
+    if (!manifest || !authenticatedSource) return;
+    try {
+      setLiveQuoteSync("Recalculating 17-trade quote…");
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/recalculate`, {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: draftJson,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { grand_total_inc_gst?: number; delta_inc_gst?: number };
+      const tot = Number(d.grand_total_inc_gst ?? 0);
+      const del = Number(d.delta_inc_gst ?? 0);
+      const sign = del >= 0 ? "+" : "";
+      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Inc GST (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`);
+    } catch {
+      setLiveQuoteSync("Live server quote sync unavailable.");
+    }
+  }
+
   return <div className="app-shell">
     <header className="app-header">
-      <h1>PlanReader 3D &amp; VR</h1>
+      <h1>PlanReader 3D &amp; VR{clientMode ? " · Client Walkthrough" : ""}</h1>
       <div className="project-actions">
         {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
-        <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>
+        {liveQuoteSync && <span className="header-state" data-live-quote="true">{liveQuoteSync}</span>}
+        {manifest && authenticatedSource && <button type="button" onClick={() => void syncLiveTakeoffQuote()}>Recalculate Quote</button>}
+        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
+        {!clientMode && <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>}
         <input ref={planFile} type="file" accept="application/json,.json" hidden
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
@@ -1396,7 +1421,7 @@ export function App() {
         </div>}
       </section>
 
-      <aside className="inspector" aria-label="Plan tools">
+      <aside className="inspector" aria-label="Plan tools" hidden={clientMode && panel !== "items"}>
         <div className="inspector-nav" role="group" aria-label="Plan tools sections">
           {panels.map(([id, title]) => <button key={id} type="button" aria-pressed={panel === id}
             aria-controls={"panel-" + id} onClick={() => openPanel(id)}>{title}</button>)}

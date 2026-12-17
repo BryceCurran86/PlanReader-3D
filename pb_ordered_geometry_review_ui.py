@@ -249,7 +249,10 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                         if live_cost.get("lines"):
                             from pb_residential_ratebook_store import (
                                 get_estimator_signoff,
+                                import_supplier_price_list,
+                                list_estimator_review_actions,
                                 load_saved_ratebook,
+                                record_estimator_review_action,
                                 record_estimator_signoff,
                                 save_company_ratebook,
                             )
@@ -299,6 +302,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 roof_exterior=nine_trade.get("roof_and_exterior") or evidence.get("roof_and_exterior"),
                                 complete_trades=nine_trade.get("complete_trades") or evidence.get("complete_trades"),
                                 rate_overrides=overrides,
+                                lms_splits=saved_rb.get("lms_splits"),
                                 margin_pct=margin_pct,
                                 gst_pct=gst_pct,
                             )
@@ -317,6 +321,22 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                         stud_spacing_override_mm=stud_override,
                                     )
                                     st.success(f"Saved {n_saved} trade rates + margin ({margin_pct:.0f}%) + GST ({gst_pct:.0f}%) to your persistent company ratebook.")
+                            if hasattr(st, "file_uploader"):
+                                _sup_file = st.file_uploader(
+                                    "Import Supplier Price List (CSV or Excel .xlsx)",
+                                    type=["csv", "xlsx"],
+                                    key=f"ordered_sup_upload_{workspace_id}_{document_id}_{page['page_index']}",
+                                )
+                                if _sup_file is not None and hasattr(st, "button") and st.button(
+                                    "Apply Imported Supplier Rates",
+                                    key=f"ordered_sup_apply_{workspace_id}_{document_id}_{page['page_index']}",
+                                ):
+                                    _imp = import_supplier_price_list(
+                                        _sup_file.getvalue(),
+                                        _sup_file.name,
+                                        supplier_name=getattr(_sup_file, "name", "Supplier"),
+                                    )
+                                    st.success(f"Imported {_imp['rows_imported']} supplier rates from {_imp['file_name']} into Company Ratebook.")
                             # Estimator Sign-Off gate bound to exact PDF SHA + locked wall SHA
                             signoff = get_estimator_signoff(
                                 source_sha256=str(source.digest),
@@ -380,9 +400,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     f"3D/VR Model Ready: {_vr_sum.get('exteriorWalls', 0)} exterior walls · "
                                     f"{_vr_sum.get('internalWalls', 0)} internal walls · "
                                     f"{_vr_sum.get('doors', 0)} doors · {_vr_sum.get('windows', 0)} windows · "
-                                    f"{_vr_sum.get('roomCeilings', 0)} room ceilings · "
-                                    f"{_vr_sum.get('roomFloorFinishes', 0)} floor finishes · "
-                                    f"{_vr_sum.get('roofMode', 'flat')} roof ({_vr_sum.get('roofPitchDeg', 0)}°)"
+                                    f"{_vr_sum.get('roomCeilings', 0)} ceilings ({_vr_sum.get('rakedCeilings', 0)} raked) · "
+                                    f"{_vr_sum.get('placedFixtures', 0)} fixtures · {_vr_sum.get('placedDownlights', 0)} downlights · "
+                                    f"{_vr_sum.get('roofMode', 'off')} roof ({_vr_sum.get('roofPitchDeg') or 'n/a'}°)"
                                 )
                                 st.download_button(
                                     "Download VR Review Scene (review_scene.json)",
@@ -398,11 +418,132 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     mime="application/json",
                                     key=f"ordered_vr_design_{workspace_id}_{document_id}_{page['page_index']}",
                                 )
+                                if hasattr(st, "button") and st.button(
+                                    "Publish & Launch in Live 3D / Quest 3 VR",
+                                    key=f"ordered_vr_publish_{workspace_id}_{document_id}_{page['page_index']}",
+                                ):
+                                    from pb_vr_local_suite_server import make_qr_badge_svg, publish_workspace_to_local_vr
+                                    _pub = publish_workspace_to_local_vr(
+                                        f"ws-{workspace_id}",
+                                        manifest=_vr_manifest,
+                                        design_draft=_vr_design,
+                                        base_live_costing=live_cost,
+                                    )
+                                    st.success(
+                                        f"Published to live VR server! Desktop: {_pub['desktop_url']} | "
+                                        f"Quest 3 VR: {_pub['quest3_url']} | Client Walkthrough: {_pub['quest3_client_url']}"
+                                    )
+                                    if hasattr(st, "markdown"):
+                                        st.markdown(make_qr_badge_svg(_pub["quest3_url"]), unsafe_allow_html=True)
+                            except Exception:
+                                pass
+                            # Phase C (T61-T66) Commercial Exports: Branded Quote PDF, Trade RFQs ZIP, Formula Excel BOQ, Audit PDF, Options & Accounting
+                            try:
+                                from pb_residential_commercial_outputs import (
+                                    compare_finish_options,
+                                    export_accounting_connectors,
+                                    export_formula_boq_xlsx,
+                                    generate_client_quote_pdf,
+                                    generate_subcontractor_rfq_packs,
+                                    generate_visual_audit_evidence_pdf,
+                                )
+                                _deep = evidence.get("deep_trades") or {}
+                                _p_meta = {
+                                    "project_name": f"PR-{workspace_id} (Page {page['page_index']+1})",
+                                    "job_no": f"PR-{workspace_id}",
+                                    "source_sha256": str(source.digest),
+                                }
+                                if live_cost and live_cost.get("lines"):
+                                    st.download_button(
+                                        "Download Branded Client Quote (PDF)",
+                                        data=generate_client_quote_pdf(live_cost, project_meta=_p_meta, company_profile=saved_rb, signoff=signoff),
+                                        file_name=f"planreader_page_{page['page_index']+1}_client_quote.pdf",
+                                        mime="application/pdf",
+                                        key=f"ordered_quote_pdf_{workspace_id}_{document_id}_{page['page_index']}",
+                                    )
+                                    st.download_button(
+                                        "Download Formula Excel BOQ (.xlsx)",
+                                        data=export_formula_boq_xlsx(
+                                            nine_trade, live_cost,
+                                            purchasing_packs=_deep.get("material_purchasing_packs"),
+                                            hardware_schedule=_deep.get("hardware_and_screens"),
+                                            project_meta=_p_meta,
+                                        ),
+                                        file_name=f"planreader_page_{page['page_index']+1}_boq_formulas.xlsx",
+                                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        key=f"ordered_boq_xlsx_{workspace_id}_{document_id}_{page['page_index']}",
+                                    )
+                                    _rfq = generate_subcontractor_rfq_packs(
+                                        live_cost,
+                                        purchasing_packs=_deep.get("material_purchasing_packs"),
+                                        project_meta=_p_meta,
+                                        company_profile=saved_rb,
+                                    )
+                                    st.download_button(
+                                        f"Download Subcontractor RFQ Packs ({_rfq['trade_package_count']} Trades · ZIP)",
+                                        data=_rfq["zip_bytes"],
+                                        file_name=f"planreader_page_{page['page_index']+1}_trade_rfqs.zip",
+                                        mime="application/zip",
+                                        key=f"ordered_rfq_zip_{workspace_id}_{document_id}_{page['page_index']}",
+                                    )
+                                    st.download_button(
+                                        "Download Visual Audit Evidence Pack (PDF)",
+                                        data=generate_visual_audit_evidence_pdf(page, project_meta=_p_meta),
+                                        file_name=f"planreader_page_{page['page_index']+1}_visual_audit.pdf",
+                                        mime="application/pdf",
+                                        key=f"ordered_audit_pdf_{workspace_id}_{document_id}_{page['page_index']}",
+                                    )
+                                    _acct = export_accounting_connectors(live_cost, project_meta=_p_meta)
+                                    st.download_button(
+                                        "Export to Buildxact (CSV)",
+                                        data=_acct["buildxact_csv"],
+                                        file_name=f"planreader_page_{page['page_index']+1}_buildxact.csv",
+                                        mime="text/csv",
+                                        key=f"ordered_bx_csv_{workspace_id}_{document_id}_{page['page_index']}",
+                                    )
+                                    st.download_button(
+                                        "Export to Xero (CSV)",
+                                        data=_acct["xero_csv"],
+                                        file_name=f"planreader_page_{page['page_index']+1}_xero.csv",
+                                        mime="text/csv",
+                                        key=f"ordered_xero_csv_{workspace_id}_{document_id}_{page['page_index']}",
+                                    )
+                                    _opts = compare_finish_options(nine_trade, live_cost)
+                                    if _opts.get("options") and hasattr(st, "expander"):
+                                        with st.expander("Finish Options & Client Variations (Live AUD Delta)", expanded=False):
+                                            st.dataframe(_opts["options"], use_container_width=True)
                             except Exception:
                                 pass
                     checklist = evidence.get("discrepancy_review_checklist") or {}
                     if checklist.get("total_review_items"):
-                        st.caption(f"Owner review checklist: {checklist['total_review_items']} items requiring verification before sign-off.")
+                        try:
+                            from pb_residential_ratebook_store import (
+                                list_estimator_review_actions as _list_rev,
+                                record_estimator_review_action as _rec_rev,
+                            )
+                            _saved_actions = _list_rev(source_sha256=str(source.digest))
+                        except Exception:
+                            _saved_actions = {}
+                            _rec_rev = None
+                        _resolved_n = sum(1 for v in _saved_actions.values() if v.get("action") in ("confirmed", "dismissed"))
+                        st.caption(
+                            f"Owner review checklist: {checklist['total_review_items']} items "
+                            f"({_resolved_n} confirmed/dismissed for this drawing revision)."
+                        )
+                        if hasattr(st, "expander") and checklist.get("items"):
+                            with st.expander("1-Click Estimator Review Checklist (Confirm / Dismiss)", expanded=False):
+                                for _idx, _item in enumerate(checklist.get("items") or ()):
+                                    _ikey = f"p{page['page_index']}_{_item.get('category', 'item')}_{_idx}"
+                                    _state = (_saved_actions.get(_ikey) or {}).get("action", "pending")
+                                    st.write(f"[{_state.upper()}] **{_item.get('category')}**: {_item.get('detail')}")
+                                    if _rec_rev and hasattr(st, "button") and hasattr(st, "columns"):
+                                        _b1, _b2 = st.columns(2)
+                                        if _b1.button("Confirm", key=f"rev_conf_{workspace_id}_{document_id}_{_ikey}"):
+                                            _rec_rev(source_sha256=str(source.digest), item_key=_ikey, action="confirmed")
+                                            st.success(f"Confirmed {_ikey}")
+                                        if _b2.button("Dismiss", key=f"rev_dism_{workspace_id}_{document_id}_{_ikey}"):
+                                            _rec_rev(source_sha256=str(source.digest), item_key=_ikey, action="dismissed")
+                                            st.info(f"Dismissed {_ikey}")
                 elif evidence.get("status")=="ABSTAINED":
                     st.caption("Additional residential evidence requires review.")
 
