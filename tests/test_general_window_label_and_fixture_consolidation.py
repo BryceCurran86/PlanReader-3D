@@ -189,3 +189,67 @@ def test_block_level_timber_exclusion_wet_area_fw_tiles_and_parent_continuity():
     assert fin["bath"]["flooring_finish"] == "tiles"
     assert fin["bath"]["finish_source"] == "wet_area_floor_waste_fall_evidence"
     assert fin["hall"]["flooring_finish"] == "unspecified"
+
+
+def test_full_engine_external_walls_tile_skirting_architrave_sides_and_exact_framing():
+    from pb_unified_building_takeoff import (
+        build_unified_nine_trade_takeoff,
+        export_nine_trade_boq_csv,
+    )
+
+    regions = [
+        {"region_id": "bed1", "display_name": "BED 1", "role": "named_region", "polygon_pdf_pts": [(0, 0), (40, 0), (40, 40), (0, 40)]},
+        {"region_id": "bath", "display_name": "BATH", "role": "named_region", "polygon_pdf_pts": [(41, 0), (61, 0), (61, 40), (41, 40)]},
+    ]
+    openings = [
+        # External entry door -> 1 architrave side, deducted from external facade wall
+        {"opening_id": "d_ext", "opening_category": "hinged_door", "label": "1200", "printed_width_mm": 1200.0, "wall_location": "external", "bounds_pdf_pts": [10.0, -1.0, 22.0, 1.0]},
+        # Internal door -> 2 architrave sides, NOT deducted from external facade wall
+        {"opening_id": "d_int", "opening_category": "hinged_door", "label": "870", "printed_width_mm": 870.0, "wall_location": "internal", "bounds_pdf_pts": [40.0, 15.0, 41.0, 23.7]},
+        # Robe slider -> 1 architrave side
+        {"opening_id": "d_robe", "opening_category": "robe_slider", "label": "2 SLD DRS", "printed_width_mm": 1800.0, "wall_location": "internal", "bounds_pdf_pts": [10.0, 39.0, 28.0, 41.0]},
+    ]
+    space_accounting = {
+        "spaces": [
+            {"region_id": "bed1", "space_class": "bedroom"},
+            {"region_id": "bath", "space_class": "wet_area"},
+        ]
+    }
+    nt = build_unified_nine_trade_takeoff(
+        regions=regions,
+        openings=openings,
+        mm_per_pt=100.0,
+        wall_height_mm=2590.0,
+        joinery_head_height_mm=2100.0,
+        dominant_pitch_degrees=15.0,
+        space_accounting=space_accounting,
+        companion_framing_specs={"truss_spacing_mm": 900, "batten_spacing_mm": 600, "wind_class": "N3"},
+    )
+    wm = nt["measurements"]["wall_measurements"]
+    assert wm["external_wall_gross_area_m2"] > 0
+    assert wm["external_wall_net_area_m2"] < wm["external_wall_gross_area_m2"]
+    assert wm["external_deducted_opening_ids"] == ["d_ext"]
+    assert wm["internal_dry_plasterboard_net_m2"] > 0
+    assert wm["internal_wet_area_net_m2"] > 0
+
+    sk = nt["skirting"]
+    assert sk["total_net_skirting_lm"] > 0
+    assert sk["total_wet_area_tile_skirting_lm"] > 0
+
+    arch_by_id = {i["opening_id"]: i for i in nt["architraves"]["items"]}
+    assert arch_by_id["d_ext"]["trimmed_sides"] == 1
+    assert arch_by_id["d_int"]["trimmed_sides"] == 2
+    assert arch_by_id["d_robe"]["trimmed_sides"] == 1
+
+    fr = nt["framing"]
+    assert fr["wall_run_basis"] == "exact_envelope_and_shared_partition_geometry"
+    assert fr["total_wall_plates_lm"] == round(fr["estimated_wall_frame_run_lm"] * 3.0, 3)
+    assert fr["total_lintel_order_length_lm"] > fr["total_lintel_clear_span_lm"]
+    assert fr["source_truss_spacing_mm"] == 900
+    assert fr["estimated_truss_count"] >= 7
+    assert fr["wind_class"] == "N3"
+
+    csv_text = export_nine_trade_boq_csv(nt)
+    assert "1a_external_facade_walls_net" in csv_text
+    assert "6b_wet_area_tile_skirting" in csv_text
+    assert "9b_wall_plates_bottom_and_double_top" in csv_text

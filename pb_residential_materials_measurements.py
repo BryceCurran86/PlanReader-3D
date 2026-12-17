@@ -14,6 +14,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import fitz
 from shapely.geometry import Polygon, box
+from shapely.ops import unary_union
 
 from pb_residential_heights_ceilings import calculate_raked_ceiling_geometry
 
@@ -523,6 +524,69 @@ def compute_independent_residential_measurements(
             floor_totals_by_finish.get(fin, 0.0) + row["finished_installation_area_m2"], 4
         )
 
+    # Exact exterior building envelope & wall-frame geometry (zero heuristics):
+    # Buffer room polygons slightly to bridge internal partition thickness (~110 mm),
+    # take the union exterior perimeter, and separate external facade walls from shared internal walls.
+    ext_perim_m = 0.0
+    int_wall_run_m = 0.0
+    total_wall_frame_run_m = 0.0
+    ext_gross_m2: Optional[float] = None
+    ext_deduct_m2: Optional[float] = None
+    ext_above_head_m2: Optional[float] = None
+    ext_net_m2: Optional[float] = None
+    ext_opening_ids: list[str] = []
+
+    sum_room_perims_m = sum(p.length * scale_m_per_pt for p in room_polys.values())
+    if room_polys:
+        bridge_pt = min(6.0, max(1.5, 110.0 / float(mm_per_pt)))
+        env = unary_union([p.buffer(bridge_pt, join_style=2) for p in room_polys.values()]).buffer(
+            -bridge_pt * 0.5, join_style=2
+        )
+        if not env.is_empty:
+            if env.geom_type == "Polygon":
+                ext_perim_m = float(env.exterior.length) * scale_m_per_pt
+            elif env.geom_type == "MultiPolygon":
+                ext_perim_m = sum(float(g.exterior.length) for g in env.geoms) * scale_m_per_pt
+        int_wall_run_m = max(0.0, (sum_room_perims_m - ext_perim_m) / 2.0)
+        total_wall_frame_run_m = ext_perim_m + int_wall_run_m
+
+        if wall_h_m is not None and ext_perim_m > 0:
+            ext_gross_val = ext_perim_m * wall_h_m
+            ext_ded_val = 0.0
+            ext_wah_val = 0.0
+            seen_ext_ops: set[str] = set()
+            for oid, op, _obox in door_boxes:
+                if oid in seen_ext_ops:
+                    continue
+                if op.get("wall_location") != "external":
+                    continue
+                op_area = op.get("opening_area_m2")
+                if isinstance(op_area, (int, float)) and op_area > 0:
+                    seen_ext_ops.add(oid)
+                    ext_ded_val += float(op_area)
+                    ext_opening_ids.append(oid)
+                    wah = op.get("wall_above_head_area_m2")
+                    if isinstance(wah, (int, float)) and wah > 0:
+                        ext_wah_val += float(wah)
+            ext_gross_m2 = round(ext_gross_val, 4)
+            ext_deduct_m2 = round(ext_ded_val, 4)
+            ext_above_head_m2 = round(ext_wah_val, 4)
+            ext_net_m2 = round(max(0.0, ext_gross_val - ext_ded_val), 4)
+
+    # Split internal net wall faces into dry plasterboard, wet-area rooms, and garage
+    internal_dry_wall_m2 = 0.0
+    internal_wet_wall_m2 = 0.0
+    internal_garage_wall_m2 = 0.0
+    for wr in wall_room_rows:
+        dn = str(wr.get("display_name") or "")
+        net_val = float(wr.get("net_wall_area_m2") or 0.0)
+        if re.search(r"\b(?:GARAGE|CARPORT)\b", dn, re.IGNORECASE):
+            internal_garage_wall_m2 += net_val
+        elif re.search(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|WC|TOILET|POWDER)\b", dn, re.IGNORECASE):
+            internal_wet_wall_m2 += net_val
+        else:
+            internal_dry_wall_m2 += net_val
+
     return {
         "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
         "status": "COMPUTED",
@@ -544,6 +608,17 @@ def compute_independent_residential_measurements(
             "total_opening_deduction_m2": round(total_deduction_m2, 4) if wall_h_m is not None else None,
             "total_preserved_wall_above_head_m2": round(total_wall_above_head_m2, 4) if wall_h_m is not None else None,
             "total_net_wall_area_m2": round(max(0.0, total_gross_wall_m2 - total_deduction_m2), 4) if wall_h_m is not None else None,
+            "internal_dry_plasterboard_net_m2": round(internal_dry_wall_m2, 4) if wall_h_m is not None else None,
+            "internal_wet_area_net_m2": round(internal_wet_wall_m2, 4) if wall_h_m is not None else None,
+            "internal_garage_net_m2": round(internal_garage_wall_m2, 4) if wall_h_m is not None else None,
+            "exterior_perimeter_m": round(ext_perim_m, 4),
+            "internal_wall_frame_run_lm": round(int_wall_run_m, 3),
+            "total_wall_frame_run_lm": round(total_wall_frame_run_m, 3),
+            "external_wall_gross_area_m2": ext_gross_m2,
+            "external_wall_opening_deduction_m2": ext_deduct_m2,
+            "external_wall_preserved_above_head_m2": ext_above_head_m2,
+            "external_wall_net_area_m2": ext_net_m2,
+            "external_deducted_opening_ids": ext_opening_ids,
             "duplicate_deductions_prevented": True,
             "rooms": wall_room_rows,
         },

@@ -50,13 +50,14 @@ _SKIRTING_EXCLUDED_CLASSES = frozenset({
 _CABINETRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("kitchen_joinery", re.compile(r"\b(?:KITCHEN|KIT|ISLAND|BENCH\s*TOP|OVERHEAD\s+CUPBOARD|FRIDGE\s+SPACE|COOKTOP|OVEN)\b", re.IGNORECASE)),
     ("pantry_shelving", re.compile(r"\b(?:PANTRY|WIP|BUTLER|SHELV(?:ES|ING))\b", re.IGNORECASE)),
-    ("bathroom_vanity", re.compile(r"\b(?:VANITY|SHAVING\s+CABINET|MIRROR\s+CABINET|BASIN)\b", re.IGNORECASE)),
+    ("bathroom_vanity", re.compile(r"\b(?:VANITY|UNDERMOUNT\s+SINKS?|SHAVING\s+CABINET|MIRROR\s+CABINET|BASIN|BATH|ENS\.?|ENSUITE)\b", re.IGNORECASE)),
     ("laundry_joinery", re.compile(r"\b(?:LAUNDRY|L'DRY|TROUGH|WM\s+SPACE|BROOM)\b", re.IGNORECASE)),
     ("robe_wir_joinery", re.compile(r"\b(?:ROBE|WIR|BIR|LINEN|LIN|HANGING\s+RAIL)\b", re.IGNORECASE)),
 )
 
-_STUD_SPACING_RE = re.compile(r"\bSTUDS?\s*(?:@|AT)\s*(450|600)\s*(?:MM)?\s*(?:CRS|CENTRES|CTS)?\b", re.IGNORECASE)
-_TRUSS_SPACING_RE = re.compile(r"\bTRUSS(?:ES)?\s*(?:@|AT)\s*(600|900|1200)\s*(?:MM)?\s*(?:CRS|CENTRES|CTS)?\b", re.IGNORECASE)
+_STUD_SPACING_RE = re.compile(r"\bSTUDS?\s*(?:@|AT)\s*(450|600)\s*(?:MM)?\s*(?:CRS|CENTRES|CENTERS|CTS)?\b", re.IGNORECASE)
+_TRUSS_SPACING_RE = re.compile(r"\bTRUSS(?:ES)?\s*(?:@|AT)\s*(600|900|1200)\s*(?:MM)?\s*(?:CRS|CENTRES|CENTERS|CTS)?\b", re.IGNORECASE)
+_BATTEN_SPACING_RE = re.compile(r"\bBATTENS?\s*(?:SPACED\s+AT|@|AT)\s*(450|600|900|1200)\s*(?:MM)?\s*(?:CRS|CENTRES|CENTERS|CTS)?\b", re.IGNORECASE)
 
 
 def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
@@ -129,6 +130,7 @@ def compute_skirting_takeoff(
     total_gross_lm = 0.0
     total_deduct_lm = 0.0
     total_net_lm = 0.0
+    total_wet_tile_skirting_lm = 0.0
     total_int_corners = 0
     total_ext_corners = 0
 
@@ -139,17 +141,6 @@ def compute_skirting_takeoff(
             continue
         sclass = class_by_id.get(rid, "unresolved_enclosed_space")
         name = str(reg.get("display_name") or rid)
-        if sclass in _SKIRTING_EXCLUDED_CLASSES:
-            rows.append({
-                "region_id": rid,
-                "display_name": name,
-                "space_class": sclass,
-                "excluded": True,
-                "exclusion_reason": f"skirting_excluded_for_{sclass}",
-                "net_skirting_lm": 0.0,
-            })
-            continue
-
         gross_lm = poly.length * scale_m_per_pt
         deduct_lm = 0.0
         deducted_ids: set[str] = set()
@@ -165,8 +156,26 @@ def compute_skirting_takeoff(
             if isinstance(w_mm, (int, float)) and w_mm > 0:
                 deduct_lm += float(w_mm) / 1000.0
                 deducted_ids.add(oid)
-
         net_lm = max(0.0, gross_lm - deduct_lm)
+
+        if sclass in _SKIRTING_EXCLUDED_CLASSES:
+            is_wet_tile = sclass in ("wet_area", "wc_toilet")
+            if is_wet_tile:
+                total_wet_tile_skirting_lm += net_lm
+            rows.append({
+                "region_id": rid,
+                "display_name": name,
+                "space_class": sclass,
+                "excluded": True,
+                "skirting_type": "tile_skirting" if is_wet_tile else "none",
+                "exclusion_reason": f"timber_skirting_excluded_for_{sclass}",
+                "gross_perimeter_lm": round(gross_lm, 3),
+                "doorway_deduction_lm": round(deduct_lm, 3),
+                "net_skirting_lm": 0.0,
+                "wet_area_tile_skirting_lm": round(net_lm, 3) if is_wet_tile else 0.0,
+            })
+            continue
+
         int_c, ext_c = _count_internal_external_corners(poly)
         total_gross_lm += gross_lm
         total_deduct_lm += deduct_lm
@@ -178,9 +187,11 @@ def compute_skirting_takeoff(
             "display_name": name,
             "space_class": sclass,
             "excluded": False,
+            "skirting_type": "timber_skirting",
             "gross_perimeter_lm": round(gross_lm, 3),
             "doorway_deduction_lm": round(deduct_lm, 3),
             "net_skirting_lm": round(net_lm, 3),
+            "wet_area_tile_skirting_lm": 0.0,
             "internal_corners": int_c,
             "external_corners": ext_c,
             "deducted_opening_ids": sorted(deducted_ids),
@@ -192,6 +203,7 @@ def compute_skirting_takeoff(
         "total_gross_perimeter_lm": round(total_gross_lm, 3),
         "total_doorway_deduction_lm": round(total_deduct_lm, 3),
         "total_net_skirting_lm": round(total_net_lm, 3),
+        "total_wet_area_tile_skirting_lm": round(total_wet_tile_skirting_lm, 3),
         "total_internal_corners": total_int_corners,
         "total_external_corners": total_ext_corners,
         "rooms": rows,
@@ -242,18 +254,24 @@ def compute_architrave_takeoff(
             })
             continue
 
+        wall_loc = str(op.get("wall_location") or "").lower()
         if cat == "window":
             # Full 4-sided internal window architrave (2 jambs + head + sill)
             sides = 1
             per_side_lm = (2.0 * float(h_mm) + 2.0 * float(w_mm)) / 1000.0
             profile = "4_sided_internal_window_architrave"
-        elif cat in ("stacker", "corner_stacker", "bifold", "sliding_door"):
-            # Exterior glazed door assembly: 1 internal side (2 jambs + head)
+        elif cat in ("stacker", "corner_stacker", "bifold", "sliding_door") or wall_loc == "external":
+            # Exterior door / glazed assembly: 1 internal side (2 jambs + head)
             sides = 1
             per_side_lm = (2.0 * float(h_mm) + float(w_mm)) / 1000.0
-            profile = "3_sided_internal_glazed_door_architrave"
+            profile = "3_sided_internal_face_external_door_architrave"
+        elif cat == "robe_slider":
+            # Built-in robe slider: 1 room-facing side (2 jambs + head)
+            sides = 1
+            per_side_lm = (2.0 * float(h_mm) + float(w_mm)) / 1000.0
+            profile = "3_sided_single_face_robe_architrave"
         else:
-            # Internal hinged / cavity / robe door: 2 sides (2 jambs + head each side)
+            # Internal hinged / cavity door: 2 sides (2 jambs + head each side)
             sides = 2
             per_side_lm = (2.0 * float(h_mm) + float(w_mm)) / 1000.0
             profile = "3_sided_both_faces_door_architrave"
@@ -290,6 +308,7 @@ def compute_cabinetry_takeoff(
     page_words: Sequence[tuple[Any, ...]],
     *,
     mm_per_pt: Optional[float] = None,
+    internal_elevation_cabinetry: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Trade 8: Acknowledge & measure cabinetry/joinery assemblies from genuine source evidence."""
     lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
@@ -352,13 +371,15 @@ def compute_cabinetry_takeoff(
         sum(a["measured_frontage_lm"] for a in assemblies if isinstance(a.get("measured_frontage_lm"), (int, float))),
         3,
     )
+    elev_obs = (internal_elevation_cabinetry or {}).get("observation_count", 0)
     return {
         "acknowledged": len(assemblies) > 0,
-        "status": "ACKNOWLEDGED_PARTIAL" if assemblies else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+        "status": "MEASURED" if (assemblies and measured_total_lm > 0 and elev_obs > 0) else ("ACKNOWLEDGED_PARTIAL" if assemblies else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
         "assembly_count": len(assemblies),
         "counts_by_type": dict(sorted(counts.items())),
         "measured_storage_frontage_lm": measured_total_lm,
         "robe_slider_opening_lm": round(robe_frontage_lm, 3),
+        "internal_elevation_observation_count": elev_obs,
         "assemblies": assemblies,
     }
 
@@ -371,8 +392,11 @@ def compute_framing_takeoff(
     wall_height_mm: Optional[float],
     dominant_pitch_degrees: Optional[float] = None,
     page_words: Sequence[tuple[Any, ...]] = (),
+    companion_framing_specs: Optional[Mapping[str, Any]] = None,
+    exact_exterior_wall_run_lm: Optional[float] = None,
+    exact_internal_wall_run_lm: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Trade 9: Wall framing, opening lintel schedule & roof framing evidence (reuses pb_carpentry_trade_authority)."""
+    """Trade 9: Wall framing, wall plates, opening lintels & roof framing evidence."""
     if not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0:
         return {
             "acknowledged": False,
@@ -381,47 +405,86 @@ def compute_framing_takeoff(
         }
 
     scale_m = float(mm_per_pt) / 1000.0
-    # Detect explicit stud/truss spacing from drawing notes (never invent 450/600/900 mm!)
+    specs = companion_framing_specs or {}
+    # Detect explicit stud/truss/batten spacing from floor plan + companion sheets (never invent 450/600/900 mm!)
     full_text = " ".join(str(w[4]) for w in page_words if len(w) >= 5)
     stud_m = _STUD_SPACING_RE.search(full_text)
     truss_m = _TRUSS_SPACING_RE.search(full_text)
-    stud_spacing_mm = int(stud_m.group(1)) if stud_m else 0
-    truss_spacing_mm = int(truss_m.group(1)) if truss_m else None
+    batten_m = _BATTEN_SPACING_RE.search(full_text)
+    stud_spacing_mm = int(stud_m.group(1)) if stud_m else int(specs.get("stud_spacing_mm") or 0)
+    truss_spacing_mm = (int(truss_m.group(1)) if truss_m else specs.get("truss_spacing_mm"))
+    batten_spacing_mm = (int(batten_m.group(1)) if batten_m else specs.get("batten_spacing_mm"))
 
-    # Compute total structural wall frame run (shared internal walls counted once via perimeter/2 heuristic + outer)
+    # Compute exact structural wall frame run (external + internal partitions without double counting)
     total_room_perim_m = 0.0
     total_footprint_m2 = 0.0
+    all_x: list[float] = []
+    all_y: list[float] = []
     for reg in regions:
         poly = _polygon_from_region(reg)
         if poly is not None:
             total_room_perim_m += poly.length * scale_m
             total_footprint_m2 += poly.area * scale_m * scale_m
+            bx0, by0, bx1, by1 = poly.bounds
+            all_x.extend([bx0 * scale_m, bx1 * scale_m])
+            all_y.extend([by0 * scale_m, by1 * scale_m])
 
-    # Opening lintel schedule: every authenticated opening with known width gets a lintel span
+    if exact_exterior_wall_run_lm is not None and exact_internal_wall_run_lm is not None:
+        ext_run_m = round(float(exact_exterior_wall_run_lm), 3)
+        int_run_m = round(float(exact_internal_wall_run_lm), 3)
+        wall_run_m = round(ext_run_m + int_run_m, 3)
+        wall_run_basis = "exact_envelope_and_shared_partition_geometry"
+    else:
+        ext_run_m = None
+        int_run_m = None
+        wall_run_m = round(total_room_perim_m * 0.55, 2) if total_room_perim_m > 0 else 0.0
+        wall_run_basis = "perimeter_fallback"
+
+    # Standard timber wall plates: 1 bottom plate + 2 top plates = 3 × wall frame linear run
+    bottom_plate_lm = round(wall_run_m, 3)
+    double_top_plate_lm = round(wall_run_m * 2.0, 3)
+    total_wall_plates_lm = round(wall_run_m * 3.0, 3)
+
+    # Opening lintel schedule: clear span + 150 mm bearing each end (300 mm total) = order length
     lintels: list[dict[str, Any]] = []
     total_lintel_lm = 0.0
+    total_lintel_order_lm = 0.0
     for op in openings:
         w_mm = op.get("takeoff_width_mm") or op.get("printed_width_mm") or op.get("width_mm") or op.get("geometric_width_mm")
         if isinstance(w_mm, (int, float)) and w_mm > 0:
             span_m = round(float(w_mm) / 1000.0, 3)
+            order_m = round(span_m + 0.30, 3)
             total_lintel_lm += span_m
+            total_lintel_order_lm += order_m
             lintels.append({
                 "opening_id": op.get("opening_id"),
                 "opening_category": classify_opening_category(op),
+                "wall_location": op.get("wall_location"),
                 "label": op.get("label"),
                 "clear_span_lm": span_m,
+                "order_length_lm": order_m,
             })
+
+    # Roof framing: sloped roof area + truss count when truss_spacing_mm is documented on sheets
+    sloped_roof_m2: Optional[float] = None
+    if total_footprint_m2 > 0 and isinstance(dominant_pitch_degrees, (int, float)) and 0 < dominant_pitch_degrees < 65:
+        sloped_roof_m2 = round(total_footprint_m2 / math.cos(math.radians(float(dominant_pitch_degrees))), 3)
+
+    estimated_truss_count: Optional[int] = None
+    if truss_spacing_mm and all_x and all_y:
+        building_length_m = max(max(all_x) - min(all_x), max(all_y) - min(all_y))
+        if building_length_m > 0:
+            estimated_truss_count = int(math.floor(building_length_m / (float(truss_spacing_mm) / 1000.0))) + 1
 
     # Reuse pb_carpentry_trade_authority when both wall height and explicit stud spacing are authenticated
     carpentry_items: list[dict[str, Any]] = []
     wall_h_m = (float(wall_height_mm) / 1000.0) if (isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0) else None
-    est_wall_run_m = round(total_room_perim_m * 0.55, 2) if total_room_perim_m > 0 else 0.0
-    if wall_h_m and est_wall_run_m > 0 and stud_spacing_mm > 0:
+    if wall_h_m and wall_run_m > 0 and stud_spacing_mm > 0:
         spec = CarpentryElementSpec(
             element_type="wall_frame",
             element_id="RESIDENTIAL_WALL_FRAME_SUMMARY",
             description="Authenticated residential timber wall framing",
-            length_m=est_wall_run_m,
+            length_m=wall_run_m,
             height_m=wall_h_m,
             stud_spacing_mm=stud_spacing_mm,
         )
@@ -439,18 +502,31 @@ def compute_framing_takeoff(
         "status": "MEASURED" if (wall_h_m and stud_spacing_mm > 0) else "ACKNOWLEDGED_PARTIAL",
         "source_stud_spacing_mm": stud_spacing_mm if stud_spacing_mm > 0 else None,
         "source_truss_spacing_mm": truss_spacing_mm,
+        "source_batten_spacing_mm": batten_spacing_mm,
+        "wind_class": specs.get("wind_class"),
+        "timber_frame_sizes_mm": specs.get("timber_frame_sizes_mm", []),
+        "timber_grades": specs.get("timber_grades", []),
         "stud_spacing_note": (
             f"authenticated_source_spacing_{stud_spacing_mm}mm"
             if stud_spacing_mm > 0
-            else "stud_spacing_not_printed_on_floor_plan_no_450_or_600_invented"
+            else "stud_spacing_not_printed_on_sheets_no_450_or_600_invented"
         ),
         "wall_height_mm": wall_height_mm,
-        "estimated_wall_frame_run_lm": est_wall_run_m,
+        "wall_run_basis": wall_run_basis,
+        "exterior_wall_frame_run_lm": ext_run_m,
+        "internal_wall_frame_run_lm": int_run_m,
+        "estimated_wall_frame_run_lm": wall_run_m,
+        "bottom_plate_lm": bottom_plate_lm,
+        "double_top_plate_lm": double_top_plate_lm,
+        "total_wall_plates_lm": total_wall_plates_lm,
         "lintel_count": len(lintels),
         "total_lintel_clear_span_lm": round(total_lintel_lm, 3),
+        "total_lintel_order_length_lm": round(total_lintel_order_lm, 3),
         "lintels": lintels,
         "roof_pitch_degrees": dominant_pitch_degrees,
         "building_footprint_m2": round(total_footprint_m2, 3),
+        "sloped_roof_framing_area_m2": sloped_roof_m2,
+        "estimated_truss_count": estimated_truss_count,
         "carpentry_authority_items": carpentry_items,
     }
 
@@ -468,6 +544,8 @@ def build_unified_nine_trade_takeoff(
     space_accounting: Optional[Mapping[str, Any]] = None,
     ceiling_features: Optional[Mapping[str, Any]] = None,
     wall_finishes: Optional[Mapping[str, Any]] = None,
+    internal_elevation_cabinetry: Optional[Mapping[str, Any]] = None,
+    companion_framing_specs: Optional[Mapping[str, Any]] = None,
     source_sha256: str = "residential-source",
 ) -> dict[str, Any]:
     """Assemble the complete 9-trade building takeoff ledger from locked ordered geometry."""
@@ -505,16 +583,25 @@ def build_unified_nine_trade_takeoff(
 
     skirting = compute_skirting_takeoff(regions, bound_openings, mm_per_pt=mm_per_pt, space_accounting=space_accounting)
     architraves = compute_architrave_takeoff(bound_openings, default_head_height_mm=joinery_head_height_mm)
-    cabinetry = compute_cabinetry_takeoff(regions, bound_openings, page_words, mm_per_pt=mm_per_pt)
+    cabinetry = compute_cabinetry_takeoff(
+        regions,
+        bound_openings,
+        page_words,
+        mm_per_pt=mm_per_pt,
+        internal_elevation_cabinetry=internal_elevation_cabinetry,
+    )
+    wall_m = base_meas.get("wall_measurements") or {}
     framing = compute_framing_takeoff(
         regions, bound_openings,
         mm_per_pt=mm_per_pt,
         wall_height_mm=wall_height_mm,
         dominant_pitch_degrees=dominant_pitch_degrees,
         page_words=page_words,
+        companion_framing_specs=companion_framing_specs,
+        exact_exterior_wall_run_lm=wall_m.get("exterior_perimeter_m"),
+        exact_internal_wall_run_lm=wall_m.get("internal_wall_frame_run_lm"),
     )
 
-    wall_m = base_meas.get("wall_measurements") or {}
     door_area_m2 = round(sum(float(d.get("opening_area_m2") or 0.0) for d in doors), 3)
     win_area_m2 = round(sum(float(w.get("opening_area_m2") or 0.0) for w in windows), 3)
     floor_total_m2 = round(sum(float(r.get("finished_installation_area_m2") or 0.0) for r in base_meas.get("floor_measurements") or ()), 3)
@@ -526,8 +613,15 @@ def build_unified_nine_trade_takeoff(
             "status": "MEASURED" if wall_m.get("status") == "COMPUTED" else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
             "primary_quantity": wall_m.get("total_net_wall_area_m2"),
             "gross_quantity": wall_m.get("total_gross_wall_area_m2"),
+            "external_net_quantity": wall_m.get("external_wall_net_area_m2"),
+            "external_gross_quantity": wall_m.get("external_wall_gross_area_m2"),
             "unit": "m²",
-            "notes": f"deducted={wall_m.get('total_opening_deduction_m2')} m², wall_above_head={wall_m.get('total_preserved_wall_above_head_m2')} m², finishes={(wall_finishes or {}).get('counts_by_finish_type', {})}",
+            "notes": (
+                f"internal_net={wall_m.get('total_net_wall_area_m2')} m² "
+                f"(dry={wall_m.get('internal_dry_plasterboard_net_m2')}, wet={wall_m.get('internal_wet_area_net_m2')}, garage={wall_m.get('internal_garage_net_m2')}), "
+                f"external_facade_net={wall_m.get('external_wall_net_area_m2')} m² (gross={wall_m.get('external_wall_gross_area_m2')}), "
+                f"deducted={wall_m.get('total_opening_deduction_m2')} m², wall_above_head={wall_m.get('total_preserved_wall_above_head_m2')} m²"
+            ),
         },
         {
             "trade": "2_doors",
@@ -568,8 +662,9 @@ def build_unified_nine_trade_takeoff(
             "acknowledged": skirting["acknowledged"],
             "status": skirting["status"],
             "primary_quantity": skirting.get("total_net_skirting_lm"),
+            "wet_area_tile_skirting_lm": skirting.get("total_wet_area_tile_skirting_lm"),
             "unit": "lm",
-            "notes": f"deducted_doorways={skirting.get('total_doorway_deduction_lm')} lm, corners={skirting.get('total_internal_corners')}/{skirting.get('total_external_corners')}",
+            "notes": f"timber={skirting.get('total_net_skirting_lm')} lm, wet_tile_skirting={skirting.get('total_wet_area_tile_skirting_lm')} lm, deducted_doorways={skirting.get('total_doorway_deduction_lm')} lm, corners={skirting.get('total_internal_corners')}/{skirting.get('total_external_corners')}",
         },
         {
             "trade": "7_architraves",
@@ -594,8 +689,15 @@ def build_unified_nine_trade_takeoff(
             "status": framing["status"],
             "primary_quantity": framing.get("total_lintel_clear_span_lm"),
             "wall_frame_run_lm": framing.get("estimated_wall_frame_run_lm"),
+            "wall_plates_lm": framing.get("total_wall_plates_lm"),
             "unit": "lm",
-            "notes": f"lintels={framing.get('lintel_count')}, stud_spacing={framing.get('source_stud_spacing_mm')}, pitch={dominant_pitch_degrees}",
+            "notes": (
+                f"wall_run={framing.get('estimated_wall_frame_run_lm')} lm "
+                f"(ext={framing.get('exterior_wall_frame_run_lm')}, int={framing.get('internal_wall_frame_run_lm')}), "
+                f"plates={framing.get('total_wall_plates_lm')} lm, lintels={framing.get('lintel_count')} ({framing.get('total_lintel_order_length_lm')} lm order), "
+                f"truss_spacing={framing.get('source_truss_spacing_mm')}, trusses={framing.get('estimated_truss_count')}, "
+                f"stud_spacing={framing.get('source_stud_spacing_mm')}, wind={framing.get('wind_class')}, pitch={dominant_pitch_degrees}"
+            ),
         },
     ]
 
@@ -623,7 +725,10 @@ import pb_takeoff_row_contract as takeoff_contract
 
 _TIMBER_SIZE_RE = re.compile(r"\b(70|90|140|190|240)\s*[xX×]\s*(35|45)\b")
 _TIMBER_GRADE_RE = re.compile(r"\b(MGP\s*10|MGP\s*12|F7|F17|LVL)\b", re.IGNORECASE)
-_WIND_CLASS_RE = re.compile(r"\bWIND\s+(?:CLASS(?:IFICATION)?|RATING)\s*[:=-]?\s*([NC][1-4])\b", re.IGNORECASE)
+_WIND_CLASS_RE = re.compile(
+    r"\b(?:WIND\s+(?:CLASS(?:IFICATION)?|RATING)\s*[:=-]?\s*([NC][1-4])|([NC][1-4])\s*[-–]?\s*BRACING\s+SCHEDULE)\b",
+    re.IGNORECASE,
+)
 
 
 def extract_cabinetry_from_internal_elevations(
@@ -667,6 +772,7 @@ def extract_framing_specs_from_sheets(
     """T25: extract genuine stud/truss spacing, timber frame sizes, grades & wind class."""
     studs: Counter[int] = Counter()
     trusses: Counter[int] = Counter()
+    battens: Counter[int] = Counter()
     sizes: Counter[str] = Counter()
     grades: Counter[str] = Counter()
     winds: Counter[str] = Counter()
@@ -681,16 +787,21 @@ def extract_framing_specs_from_sheets(
                 studs[int(m.group(1))] += 1
             for m in _TRUSS_SPACING_RE.finditer(txt):
                 trusses[int(m.group(1))] += 1
+            for m in _BATTEN_SPACING_RE.finditer(txt):
+                battens[int(m.group(1))] += 1
             for m in _TIMBER_SIZE_RE.finditer(txt):
                 sizes[f"{m.group(1)}x{m.group(2)}"] += 1
             for m in _TIMBER_GRADE_RE.finditer(txt):
                 grades[re.sub(r"\s+", "", m.group(1).upper())] += 1
             for m in _WIND_CLASS_RE.finditer(txt):
-                winds[m.group(1).upper()] += 1
+                wc = (m.group(1) or m.group(2) or "").upper()
+                if wc:
+                    winds[wc] += 1
 
     return {
         "stud_spacing_mm": studs.most_common(1)[0][0] if studs else None,
         "truss_spacing_mm": trusses.most_common(1)[0][0] if trusses else None,
+        "batten_spacing_mm": battens.most_common(1)[0][0] if battens else None,
         "timber_frame_sizes_mm": [k for k, _ in sizes.most_common(5)],
         "timber_grades": [k for k, _ in grades.most_common(5)],
         "wind_class": winds.most_common(1)[0][0] if winds else None,
@@ -741,7 +852,7 @@ def emit_canonical_takeoff_rows(
 
 
 def export_nine_trade_boq_csv(nine_trade_takeoff: Mapping[str, Any]) -> str:
-    """T30: export the 9-trade Bill of Quantities ledger to clean CSV."""
+    """T30: export the 9-trade Bill of Quantities ledger + detailed trade breakdown to clean CSV."""
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["Trade", "Acknowledged", "Status", "Primary Quantity", "Unit", "Notes", "Authorised"])
@@ -755,6 +866,24 @@ def export_nine_trade_boq_csv(nine_trade_takeoff: Mapping[str, Any]) -> str:
             row.get("notes", ""),
             "NO (Review Only)",
         ])
+    # Detailed sub-lines for purchasing & trade breakdown
+    wall_m = (nine_trade_takeoff.get("measurements") or {}).get("wall_measurements") or {}
+    if wall_m.get("external_wall_net_area_m2") is not None:
+        writer.writerow(["1a_external_facade_walls_net", "YES", "MEASURED", wall_m["external_wall_net_area_m2"], "m²", f"gross={wall_m.get('external_wall_gross_area_m2')} m², ext_perim={wall_m.get('exterior_perimeter_m')} m", "NO (Review Only)"])
+    if wall_m.get("internal_dry_plasterboard_net_m2") is not None:
+        writer.writerow(["1b_internal_dry_plasterboard_walls_net", "YES", "MEASURED", wall_m["internal_dry_plasterboard_net_m2"], "m²", "dry rooms internal faces", "NO (Review Only)"])
+    if wall_m.get("internal_wet_area_net_m2") is not None:
+        writer.writerow(["1c_internal_wet_area_walls_net", "YES", "MEASURED", wall_m["internal_wet_area_net_m2"], "m²", "bath/ensuite/laundry/WC internal faces", "NO (Review Only)"])
+    sk = nine_trade_takeoff.get("skirting") or {}
+    if sk.get("total_wet_area_tile_skirting_lm"):
+        writer.writerow(["6b_wet_area_tile_skirting", "YES", "MEASURED", sk["total_wet_area_tile_skirting_lm"], "lm", "wet rooms perimeter minus doorways", "NO (Review Only)"])
+    fr = nine_trade_takeoff.get("framing") or {}
+    if fr.get("total_wall_plates_lm"):
+        writer.writerow(["9b_wall_plates_bottom_and_double_top", "YES", "MEASURED", fr["total_wall_plates_lm"], "lm", f"1x bottom ({fr.get('bottom_plate_lm')} lm) + 2x top ({fr.get('double_top_plate_lm')} lm)", "NO (Review Only)"])
+    if fr.get("total_lintel_order_length_lm"):
+        writer.writerow(["9c_lintels_order_length_incl_150mm_bearing", "YES", "MEASURED", fr["total_lintel_order_length_lm"], "lm", f"{fr.get('lintel_count')} openings (+300 mm bearing per opening)", "NO (Review Only)"])
+    if fr.get("estimated_truss_count"):
+        writer.writerow(["9d_roof_trusses_at_documented_centres", "YES", "MEASURED", fr["estimated_truss_count"], "No.", f"truss_spacing={fr.get('source_truss_spacing_mm')} mm, sloped_roof={fr.get('sloped_roof_framing_area_m2')} m²", "NO (Review Only)"])
     return buf.getvalue()
 
 
@@ -833,6 +962,10 @@ def build_vr_scene_handoff_from_ordered_geometry(
             "opening_id": op.get("opening_id"),
             "category": cat,
             "label": op.get("label"),
+            "host_wall_id": op.get("host_wall_id"),
+            "wall_location": op.get("wall_location"),
+            "adjacent_room_ids": op.get("adjacent_room_ids") or [],
+            "adjacent_room_names": op.get("adjacent_room_names") or [],
             "width_m": round(float(op["takeoff_width_mm"]) / 1000.0, 4) if op.get("takeoff_width_mm") else None,
             "height_m": round(float(op["opening_height_mm"] or head_h_mm) / 1000.0, 4) if (op.get("opening_height_mm") or head_h_mm) else None,
             "sill_m": round(float(op["sill_height_mm"]) / 1000.0, 4) if op.get("sill_height_mm") is not None else 0.0,

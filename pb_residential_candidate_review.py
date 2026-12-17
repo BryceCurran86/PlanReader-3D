@@ -203,6 +203,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         space_accounting=space_accounting,
         ceiling_features=features,
         wall_finishes=finishes,
+        internal_elevation_cabinetry=internal_elev_cabinetry,
+        companion_framing_specs=framing_sheet_specs,
         source_sha256=digest,
     )
     nine_trade_takeoff["internal_elevation_cabinetry"]=internal_elev_cabinetry

@@ -197,6 +197,44 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             ],
                             use_container_width=True,
                         )
+                        nt_meas = nine_trade.get("measurements") or {}
+                        nt_sk = {r["region_id"]: r for r in ((nine_trade.get("skirting") or {}).get("rooms") or ())}
+                        nt_floors = nt_meas.get("floor_measurements") or []
+                        if nt_floors:
+                            st.caption("Room-by-Room Floors (+11 mm framed / 0 mm slab), Ceilings & Skirting:")
+                            nt_ceil = {r["region_id"]: r for r in (nt_meas.get("ceiling_measurements") or ())}
+                            st.dataframe(
+                                [
+                                    {
+                                        "Room": r.get("display_name"),
+                                        "Finish": r.get("flooring_finish"),
+                                        "Floor (m²)": r.get("finished_installation_area_m2"),
+                                        "Ceiling (m²)": (nt_ceil.get(r["region_id"]) or {}).get("measured_ceiling_area_m2"),
+                                        "Timber Skirting (lm)": (nt_sk.get(r["region_id"]) or {}).get("net_skirting_lm", 0.0),
+                                        "Tile Skirting (lm)": (nt_sk.get(r["region_id"]) or {}).get("wet_area_tile_skirting_lm", 0.0),
+                                    }
+                                    for r in nt_floors
+                                ],
+                                use_container_width=True,
+                            )
+                        audit_ops = audit.get("openings") or []
+                        if audit_ops:
+                            st.caption(f"Opening Schedule ({audit.get('host_bound_count', 0)}/{len(audit_ops)} wall-host bound):")
+                            st.dataframe(
+                                [
+                                    {
+                                        "Opening": o.get("opening_id"),
+                                        "Type": o.get("opening_category"),
+                                        "Label": o.get("label") or "",
+                                        "Wall": o.get("wall_location") or "unbound",
+                                        "Rooms": " / ".join(o.get("adjacent_room_names") or ()),
+                                        "Width (mm)": o.get("takeoff_width_mm"),
+                                        "Height (mm)": o.get("opening_height_mm"),
+                                    }
+                                    for o in audit_ops
+                                ],
+                                use_container_width=True,
+                            )
                         if hasattr(st, "download_button"):
                             st.download_button(
                                 "Download 9-Trade Review BOQ (CSV)",
