@@ -332,6 +332,47 @@ def needs_labelled_dark_room_retry(result, *, viewport, source_words):
                for label in _room_label_boxes(source_words))
 
 
+def needs_historical_wall_retry(result, *, viewports, source_words):
+    """Permit existing native recovery on partial topology, not just zero rooms.
+
+    Only an uncovered literal label within a known exterior trace viewport
+    triggers the additional work. The later independent floor-plan viewport
+    resolution and existing retry acceptance gates remain mandatory.
+    A viewport is not a wall or measurement authority.
+    """
+    if not any(r.status.value == "candidate" for r in result.rings):
+        return True
+    return any(needs_labelled_dark_room_retry(
+        result, viewport=viewport, source_words=source_words,
+    ) for viewport in viewports)
+
+
+def dimension_gap_requests_native_review(stage):
+    """Read-only trigger; no gap can supply new structural geometry.
+
+    Require an actual face-bound dimension reference, distinct traced
+    supports on either side, and a positive gap inside a candidate ring.
+    The subsequent historical recovery still requires independent original
+    source evidence and must preserve the prior topology.
+    """
+    if stage is None or stage.status != "CANDIDATE":
+        return False
+    bound = {line.line_id for line in stage.reference_lines
+             if line.status == "FACE_BOUND" and line.bound_strip_keys}
+    for gap in stage.boundary_gaps:
+        sides = gap.get("strip_keys_either_side", ())
+        if (gap.get("status") == "OPEN_GAP_ON_REFERENCE_LINE"
+                and gap.get("reference_line_id") in bound
+                and gap.get("closed_here") is False
+                and gap.get("physical_wall_authenticated") is False
+                and gap.get("gap_mm", 0) > 0
+                and gap.get("ring_record_ids")
+                and len(sides) == 2 and all(sides)
+                and not set(sides[0]).intersection(sides[1])):
+            return True
+    return False
+
+
 def labelled_dark_painted_room_recovery(before, dark, *, viewport, source_words):
     """Transfer labelled dark-painted room candidates without legend/title pockets.
 

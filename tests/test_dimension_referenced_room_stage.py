@@ -894,3 +894,22 @@ def test_small_figure_needs_two_opposite_faces_not_one_line_between_its_ends():
                                          (100.0 + drawn, 400, 100.0 + drawn, 400 + 3000 / k)], k)
     (row,) = stage.wall_thickness_evidence([fig], [], apart, k)
     assert row["status"] == "UNBOUND_SMALL_FIGURE"
+
+
+def test_rail_continuation_is_order_independent_and_rejects_foreign_colour():
+    black = (0., 0., 0.)
+    red = (1., 0., 0.)
+    fig = stage.AcceptedFigure("f", "1000", 1000., ((0., 0.), (100., 0.)),
+                               100., "rail", False)
+    segments = [
+        Seg("rail", (0., 0.), (100., 0.), black),
+        Seg("extension_far", (120., 0.), (140., 0.), black),
+        Seg("extension_near", (100., 0.), (120., 0.), black),
+        Seg("foreign", (140., 0.), (180., 0.), red),
+        Seg("legitimate_hash", (139., -2.), (141., 2.), black),
+        Seg("foreign_rail_hash", (169., -2.), (171., 2.), black),
+    ]
+    for order in (segments, list(reversed(segments))):
+        ticks, recovered = stage.recover_rail_points([fig], [], order, 10.)
+        assert [p for p, _, _ in ticks] == [(140., 0.)]
+        assert not recovered

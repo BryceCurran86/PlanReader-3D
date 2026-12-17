@@ -1766,6 +1766,8 @@ def _collect_live_physical_net_wall_claim(
         composition=physical_void,
         whole_wall_role_composition=roles,
     )
+    from pb_live_external_glazing_review import apply_live_external_glazing_review
+    physical_void = apply_live_external_glazing_review(physical_void, roles)
     opening_quantity_evidence = publish_live_opening_area_quantities(
         physical_void
     )

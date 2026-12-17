@@ -262,3 +262,26 @@ def test_native_selection_does_not_read_isolated_raster_namespace(monkeypatch):
         'raster_opening_primitive_observation_ids_for_snapshot', forbidden)
     producer._scope_bindings(wall_scope=scope, selected_binding=binding,
         selected_geometry=geometry, selected_opening=native, failure_reasons=[])
+
+
+def test_connected_frame_scope_requires_every_member_boundary_clean():
+    from types import SimpleNamespace as NS
+    from pb_opening_host_frame_authority import _local_frame_scope_ready
+    from pb_physical_wall_candidate_authority import (
+        BOUNDARY_EVALUATION_EVALUATED, PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
+        PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_VIEWPORT_BOUNDARY,
+    )
+    scope = NS(
+        scope_complete=False, status=Status.CORROBORATED,
+        proposition=PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
+        equivalence=object(),
+        reason_codes=(PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
+                      PHYSICAL_WALL_CANDIDATE_SCOPE_CROPPED_AT_VIEWPORT_BOUNDARY),
+        boundary_evaluation=NS(status=BOUNDARY_EVALUATION_EVALUATED,
+                               is_boundary_clean=lambda wall_id: wall_id in {"a", "b"}),
+    )
+    assert _local_frame_scope_ready(scope, ("a", "b"))
+    assert not _local_frame_scope_ready(scope, ("a", "b", "cropped"))
+    assert not _local_frame_scope_ready(scope, ())
+    scope.reason_codes += ("unknown_conflict",)
+    assert not _local_frame_scope_ready(scope, ("a", "b"))
