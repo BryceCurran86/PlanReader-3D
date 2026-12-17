@@ -369,6 +369,90 @@ def render_fixed_regions(page, result):
         return target.get_pixmap(matrix=fitz.Matrix(2,2),alpha=False).tobytes('png')
 
 
+def render_colour_coded_trace_overlay(page, result):
+    """Render mandatory colour-coded visual tracing overlay on the original PDF page.
+
+    Colours (owner specification):
+      - Walls: blue
+      - Doors: green
+      - Windows: orange
+      - Openings (open passages / open frames): yellow
+      - Unmatched dimension hashes / rejected candidates: highlighted red-magenta
+    """
+    WALL_BLUE = (0.05, 0.35, 0.90)
+    DOOR_GREEN = (0.08, 0.72, 0.22)
+    WINDOW_ORANGE = (0.95, 0.52, 0.05)
+    OPENING_YELLOW = (0.95, 0.85, 0.05)
+    UNMATCHED_RED = (0.92, 0.08, 0.32)
+
+    from pb_residential_opening_rules import classify_opening_category
+
+    with fitz.open() as out:
+        target = out.new_page(width=page.rect.width, height=page.rect.height)
+        target.show_pdf_page(target.rect, page.parent, page.number)
+        rot = page.rotation_matrix
+
+        # 1. Walls (blue): native baseline walls + exterior outline (or region boundaries on raster)
+        baseline = result.get("baseline") or {}
+        wall_rows = list(baseline.get("walls") or ()) + list(baseline.get("fills") or ())
+        if wall_rows:
+            for w in wall_rows:
+                p = polygon(w)
+                sh = target.new_shape()
+                for ring in [p.exterior, *p.interiors]:
+                    sh.draw_polyline([fitz.Point(*v) * rot for v in ring.coords])
+                sh.finish(color=WALL_BLUE, fill=WALL_BLUE, fill_opacity=0.25, width=0.9, even_odd=True)
+                sh.commit()
+        else:
+            for r in result.get("regions") or ():
+                p = polygon(r)
+                sh = target.new_shape()
+                for ring in [p.exterior, *p.interiors]:
+                    sh.draw_polyline([fitz.Point(*v) * rot for v in ring.coords])
+                sh.finish(color=WALL_BLUE, width=1.1)
+                sh.commit()
+
+        # 2. Openings: Doors (green), Windows (orange), Open passages (yellow)
+        for op in result.get("openings") or ():
+            b = op.get("bounds_pdf_pts")
+            if not (isinstance(b, (list, tuple)) and len(b) == 4):
+                continue
+            cat = classify_opening_category(op)
+            if cat == "window":
+                col = WINDOW_ORANGE
+            elif cat == "open_passage":
+                col = OPENING_YELLOW
+            else:
+                col = DOOR_GREEN
+            rect = fitz.Rect(*b) * rot
+            sh = target.new_shape()
+            sh.draw_rect(rect)
+            sh.finish(color=col, fill=col, fill_opacity=0.45, width=1.3)
+            sh.commit()
+
+        # 3. Unmatched dimension hashes & rejected candidates (highlighted red-magenta)
+        review = result.get("residential_review") or {}
+        dim_auth = review.get("dimension_authority") or {}
+        for rej in dim_auth.get("rejected_unrelated_figures") or ():
+            b = rej.get("bbox_pdf_pts")
+            if isinstance(b, (list, tuple)) and len(b) == 4:
+                rect = fitz.Rect(*b) * rot
+                sh = target.new_shape()
+                sh.draw_rect(rect + (-2, -2, 2, 2))
+                sh.finish(color=UNMATCHED_RED, width=1.4)
+                sh.commit()
+        dim_stage = baseline.get("dimension_reference_stage") or {}
+        for ref in dim_stage.get("reference_lines") or ():
+            if isinstance(ref, dict) and not ref.get("bound_wall_id") and ref.get("bbox_pdf_pts"):
+                rect = fitz.Rect(*ref["bbox_pdf_pts"]) * rot
+                sh = target.new_shape()
+                sh.draw_rect(rect + (-2, -2, 2, 2))
+                sh.finish(color=UNMATCHED_RED, width=1.4)
+                sh.commit()
+
+        return target.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False).tobytes("png")
+
+
 if __name__ == "__main__":
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
@@ -382,3 +466,4 @@ if __name__ == "__main__":
         for row in report["pages"]:
             if row["status"]=="CANDIDATE":
                 (output/f'page-{row["page_index"]+1:03d}-fixed-regions.png').write_bytes(render_fixed_regions(doc[row["page_index"]],row))
+                (output/f'page-{row["page_index"]+1:03d}-colour-trace.png').write_bytes(render_colour_coded_trace_overlay(doc[row["page_index"]],row))
