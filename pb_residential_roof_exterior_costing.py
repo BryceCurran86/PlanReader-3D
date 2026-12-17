@@ -406,7 +406,7 @@ def extract_and_measure_roof_exterior_envelope(
         "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
         "roof_and_drainage": {
             "acknowledged": roof_plan_area_m2 is not None,
-            "status": "MEASURED" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
+            "status": "PROVISIONAL_ENVELOPE_ESTIMATE" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
             "roof_material": primary_roof_mat,
             "main_pitch_degrees": main_pitch,
             "secondary_pitches_degrees": secondary_pitches,

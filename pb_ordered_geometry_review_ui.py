@@ -253,7 +253,13 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 record_estimator_signoff,
                                 save_company_ratebook,
                             )
-                            saved_rb = load_saved_ratebook()
+                            from pb_ordered_review_security import review_scope, scoped_ratebook_path, review_fingerprint
+                            import os
+                            scope = review_scope(st.session_state.get("planreader_user") or {}, configured_company=os.environ.get("PLANREADER_COMPANY_ID"))
+                            scoped_db = scoped_ratebook_path(scope) if scope else None
+                            saved_rb = load_saved_ratebook(db_path=scoped_db) if scoped_db else {}
+                            if not scoped_db:
+                                st.caption("Persistent pricing and review acknowledgement require an authenticated estimator and company scope.")
                             st.caption("Live Editable Trade Costing (AUD — edit any Unit Rate; save as Company Ratebook to persist across jobs):")
                             margin_pct = float(saved_rb.get("margin_pct", 0.0))
                             gst_pct = float(saved_rb.get("gst_pct", 10.0))
@@ -308,47 +314,48 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 f"**GST ({live_cost['gst_pct']:.0f}%):** ${live_cost['gst_amount']:,.2f} · "
                                 f"**Grand Total (Inc GST):** ${live_cost['grand_total_inc_gst']:,.2f} AUD"
                             )
-                            if hasattr(st, "button"):
-                                if st.button("Save Rates as Persistent Company Ratebook", key=f"ordered_save_rb_{workspace_id}_{document_id}_{page['page_index']}"):
+                            if scoped_db and hasattr(st, "button"):
+                                if st.button("Save My Scoped Company Ratebook", key=f"ordered_save_rb_{workspace_id}_{document_id}_{page['page_index']}"):
                                     n_saved = save_company_ratebook(
                                         overrides,
                                         margin_pct=margin_pct,
                                         gst_pct=gst_pct,
                                         stud_spacing_override_mm=stud_override,
+                                        db_path=scoped_db,
                                     )
                                     st.success(f"Saved {n_saved} trade rates + margin ({margin_pct:.0f}%) + GST ({gst_pct:.0f}%) to your persistent company ratebook.")
-                            # Estimator Sign-Off gate bound to exact PDF SHA + locked wall SHA
-                            signoff = get_estimator_signoff(
-                                source_sha256=str(source.digest),
-                                wall_inventory_sha256=str(page.get("wall_inventory_sha256") or ""),
-                            )
-                            if signoff.get("approved_for_quote"):
-                                st.success(f"ESTIMATOR SIGNED OFF ({signoff.get('estimator_name')} · {signoff.get('signed_at')}) — Approved for Quote.")
-                            if hasattr(st, "button"):
-                                if st.button(
-                                    "Revoke Sign-Off (Return to Review)" if signoff.get("approved_for_quote") else "Estimator Sign-Off (Approve for Quote)",
-                                    key=f"ordered_signoff_{workspace_id}_{document_id}_{page['page_index']}",
-                                ):
-                                    record_estimator_signoff(
-                                        source_sha256=str(source.digest),
-                                        wall_inventory_sha256=str(page.get("wall_inventory_sha256") or ""),
-                                        estimator_name="Estimator",
-                                        approved=not bool(signoff.get("approved_for_quote")),
-                                    )
-                                    st.success("Updated estimator sign-off status for this locked drawing revision.")
+                            # Ordered geometry remains provisional; acknowledgement cannot approve a quote.
+                            if scoped_db:
+                                try:
+                                    fingerprint = review_fingerprint(document_id=document_id, workspace_id=workspace_id,
+                                        page_index=page["page_index"], source_sha=str(source.digest),
+                                        wall_sha=str(page.get("wall_inventory_sha256") or ""), costing=live_cost)
+                                except (ValueError, TypeError):
+                                    fingerprint = None
+                                if fingerprint:
+                                    signoff = get_estimator_signoff(source_sha256=str(source.digest),
+                                        wall_inventory_sha256=fingerprint, db_path=scoped_db)
+                                    acknowledged = bool(signoff.get("approved_for_quote"))
+                                    if acknowledged:
+                                        st.success("Estimator acknowledgement recorded for this exact review; commercial publication remains blocked.")
+                                    if st.button("Revoke Review Acknowledgement" if acknowledged else "Acknowledge Provisional Review",
+                                            key=f"ordered_signoff_{workspace_id}_{document_id}_{page['page_index']}"):
+                                        record_estimator_signoff(source_sha256=str(source.digest), wall_inventory_sha256=fingerprint,
+                                            estimator_name=scope[2], approved=not acknowledged, notes="review acknowledgement only; never quote authority", db_path=scoped_db)
+                                        st.success("Updated provisional review acknowledgement.")
                             if callable(on_load_to_workspace) and hasattr(st, "button"):
                                 if st.button(
-                                    "Load into Workspace Take-off Schedule & Quote",
+                                    "Load provisional rows into Workspace Take-off Schedule",
                                     type="primary",
                                     key=f"ordered_load_ws_{workspace_id}_{document_id}_{page['page_index']}",
                                 ):
                                     loaded_count = on_load_to_workspace(live_cost, int(page["page_index"]) + 1)
                                     st.success(
-                                        f"Loaded {loaded_count} trade rows into the Workspace Take-off Schedule & Quotation."
+                                        f"Loaded {loaded_count} trade rows into the Workspace Take-off Schedule for review only."
                                     )
                             if hasattr(st, "download_button"):
                                 st.download_button(
-                                    "Download Priced Trade Costing BOQ (CSV)",
+                                    "Download Provisional Priced BOQ (CSV)",
                                     data=export_priced_boq_csv(live_cost),
                                     file_name=f"planreader_page_{page['page_index']+1}_priced_boq.csv",
                                     mime="text/csv",
