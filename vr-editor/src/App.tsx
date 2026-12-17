@@ -234,6 +234,7 @@ export function App() {
       setError(result.message);
       return;
     }
+    latestManifest.current = result;
     setManifest(result);
     setSlabStore(null);
     const initialSite=result.siteBoundary!==undefined
@@ -299,6 +300,29 @@ export function App() {
         if (!isSceneManifest(data) || data.scope.workspaceId !== workspace)
           throw new Error("The workspace returned an invalid scene or different workspace ID.");
         finishLoad(request, data, "workspace");
+        // If this workspace also publishes a schema-valid editable 3D design draft
+        // (walls, doors, windows, ceilings, floor finishes & roof), hydrate it automatically.
+        try {
+          const draftResponse = await fetch(`/api/editor/workspaces/${encodeURIComponent(workspace)}/draft`, {
+            credentials: "include", headers: { Accept: "application/json" },
+            cache: "no-store",
+          });
+          if (draftResponse.ok) {
+            const draftData: unknown = await draftResponse.json();
+            if (latestManifest.current === data) {
+              const restored = restoreVrReview(data, draftData);
+              setPlaced({ scene: data, build: restored.build });
+              setServiceStore({ scene: data, connections: restored.services });
+              setSiteStore(restored.site ? { scene: data, ...restored.site } : null);
+              setSlabStore({ scene: data, history: freshSlabHistory(restored.slabs) });
+              setShellStore(restored.shell ? { scene: data, settings: restored.shell } : null);
+              setCatalogueSession({ scene: data, itemId: null, turn: 0, draft: restored.itemDraft });
+              setLastEdit("draw");
+            }
+          }
+        } catch {
+          // Optional workspace draft unavailable or schema-mismatched; stay in read-only manifest view.
+        }
       } catch (error) {
         finishLoad(request, error instanceof Error ? error : new Error("Workspace failed to load."), "workspace");
       }

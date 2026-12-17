@@ -19,7 +19,10 @@ from pb_residential_ratebook_store import (
     record_estimator_signoff,
     save_company_ratebook,
 )
-from pb_vr_ordered_geometry_exporter import build_vr_scene_manifest_from_ordered_geometry
+from pb_vr_ordered_geometry_exporter import (
+    build_vr_editable_design_from_ordered_geometry,
+    build_vr_scene_manifest_from_ordered_geometry,
+)
 
 
 def test_items_1_to_7_complete_residential_trades_on_synthetic_gable_brick_house(tmp_path):
@@ -230,7 +233,7 @@ def test_item_8_multistorey_item_9_ratebook_signoff_and_item_10_vr_cutouts(tmp_p
     so_after = get_estimator_signoff(source_sha256="abc", wall_inventory_sha256="def", db_path=db)
     assert so_after["approved_for_quote"] is True and so_after["estimator_name"] == "Bryce"
 
-    # Item #10: Clean VR scene manifest with physical door cutout (NO covered doorway!)
+    # Item #10: Clean VR scene manifest + full 3D editable design (walls, floors, ceilings, doors, windows, roof)
     page_res = {
         "source_sha256": "a" * 64,
         "wall_inventory_sha256": "b" * 64,
@@ -240,18 +243,49 @@ def test_item_8_multistorey_item_9_ratebook_signoff_and_item_10_vr_cutouts(tmp_p
         ],
         "residential_review": {
             "dimension_authority": {"mm_per_pt": 100.0},
-            "heights_evidence": {"ceiling_height_mm": 2700.0},
+            "heights_evidence": {"ceiling_height_mm": 2700.0, "joinery_head_height_mm": 2100.0},
+            "roof_and_exterior": {"roof": {"pitch_degrees": 22.0}, "external_finishes": {"primary_cladding": "brick_veneer"}},
+            "complete_trades": {"slab_footings_siteworks": {"slab_thickness_mm": 100.0}},
+            "measurements": {
+                "floor_measurements": [{"region_id": "r1", "flooring_finish": "vinyl"}],
+                "ceiling_measurements": [{"region_id": "r1", "ceiling_profile": "raked", "pitch_degrees": 12.0}],
+            },
             "opening_completeness_audit": {
                 "openings": [
-                    {"opening_id": "d1", "opening_category": "hinged_door", "label": "900", "bounds_pdf_pts": [20.0, -0.5, 29.0, 0.5]},
+                    {"opening_id": "d1", "opening_category": "hinged_door", "wall_location": "external", "width_mm": 900.0, "label": "900", "bounds_pdf_pts": [20.0, -0.5, 29.0, 0.5]},
+                    {"opening_id": "w1", "opening_category": "window", "wall_location": "external", "width_mm": 1500.0, "height_mm": 1200.0, "sill_height_mm": 900.0, "glazing_type": "obscure_sliding_glass", "bounds_pdf_pts": [49.5, 12.0, 50.5, 27.0]},
                 ]
             },
         },
     }
     manifest = build_vr_scene_manifest_from_ordered_geometry(page_res, workspace_id="test-ws")
     assert manifest["schemaVersion"] == "1.0.0"
-    assert manifest["cutoutSummary"]["punchedOpeningCutouts"] == 1
+    assert manifest["cutoutSummary"]["punchedOpeningCutouts"] == 2
     assert manifest["cutoutSummary"]["doorsCoveredOver"] == 0
-    # 4 outer walls, with the bottom wall split into 2 panels around the 0.9m door -> 5 total wallFace panels!
-    assert len(manifest["objects"]) == 5
-    assert all(o["geometry"]["kind"] == "wallFace" and o["geometry"]["heightM"] == 2.7 for o in manifest["objects"])
+    assert manifest["cutoutSummary"]["floorSurfaces"] == 1
+    assert manifest["cutoutSummary"]["ceilingSurfaces"] == 1
+    wall_objs = [o for o in manifest["objects"] if o["objectType"] == "wall"]
+    room_objs = [o for o in manifest["objects"] if o["objectType"] == "room"]
+    assert len(wall_objs) == 6  # 4 outer walls, 2 split around door & window
+    assert len(room_objs) == 1
+    assert all(o["geometry"]["kind"] == "wallFace" and o["geometry"]["heightM"] == 2.7 for o in wall_objs)
+    assert {s["kind"] for s in manifest["sourceSurfaces"]} == {"floor", "ceiling"}
+
+    # Editable 3D VR design copy (planreader-local-vr-review v1)
+    overlay_manifest = build_vr_scene_manifest_from_ordered_geometry(page_res, workspace_id="test-ws", for_editable_overlay=True)
+    design = build_vr_editable_design_from_ordered_geometry(page_res, overlay_manifest)
+    assert design["format"] == "planreader-local-vr-review"
+    assert design["schema"] == 1
+    summ = design["orderedGeometrySummary"]
+    assert summ["exteriorWalls"] == 4
+    assert summ["doors"] == 1
+    assert summ["windows"] == 1
+    assert summ["roomCeilings"] == 1
+    assert summ["rakedCeilings"] == 1
+    assert summ["roomFloorFinishes"] == 1
+    assert design["geometry"]["ceilings"][0]["previewFloorFinish"] == "vinyl"
+    assert design["geometry"]["ceilings"][0]["profile"]["kind"] == "raked"
+    assert design["shell"]["roof"] == "gable" and design["shell"]["pitchDeg"] == 22.0
+    hosted_ops = [op for w in design["geometry"]["walls"] for op in w["openings"]]
+    assert any(op["openingKind"] == "door" and op["widthM"] == 0.9 for op in hosted_ops)
+    assert any(op["openingKind"] == "window" and op["glassFinish"] == "frosted" for op in hosted_ops)

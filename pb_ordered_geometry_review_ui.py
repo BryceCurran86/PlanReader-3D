@@ -362,6 +362,44 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 mime="text/csv",
                                 key=f"ordered_boq_csv_{workspace_id}_{document_id}_{page['page_index']}",
                             )
+                            try:
+                                import json as _vr_json
+                                from pb_vr_ordered_geometry_exporter import (
+                                    build_vr_editable_design_from_ordered_geometry,
+                                    build_vr_scene_manifest_from_ordered_geometry,
+                                )
+                                _vr_manifest = build_vr_scene_manifest_from_ordered_geometry(
+                                    page,
+                                    workspace_id=f"ws-{workspace_id}",
+                                    project_id=f"PR-{workspace_id}",
+                                    for_editable_overlay=True,
+                                )
+                                _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
+                                _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
+                                st.caption(
+                                    f"3D/VR Model Ready: {_vr_sum.get('exteriorWalls', 0)} exterior walls · "
+                                    f"{_vr_sum.get('internalWalls', 0)} internal walls · "
+                                    f"{_vr_sum.get('doors', 0)} doors · {_vr_sum.get('windows', 0)} windows · "
+                                    f"{_vr_sum.get('roomCeilings', 0)} room ceilings · "
+                                    f"{_vr_sum.get('roomFloorFinishes', 0)} floor finishes · "
+                                    f"{_vr_sum.get('roofMode', 'flat')} roof ({_vr_sum.get('roofPitchDeg', 0)}°)"
+                                )
+                                st.download_button(
+                                    "Download VR Review Scene (review_scene.json)",
+                                    data=_vr_json.dumps(_vr_manifest, indent=2),
+                                    file_name=f"planreader_page_{page['page_index']+1}_review_scene.json",
+                                    mime="application/json",
+                                    key=f"ordered_vr_manifest_{workspace_id}_{document_id}_{page['page_index']}",
+                                )
+                                st.download_button(
+                                    "Download Full 3D VR Design (editable_design_copy.json)",
+                                    data=_vr_json.dumps(_vr_design, indent=2),
+                                    file_name=f"planreader_page_{page['page_index']+1}_editable_design_copy.json",
+                                    mime="application/json",
+                                    key=f"ordered_vr_design_{workspace_id}_{document_id}_{page['page_index']}",
+                                )
+                            except Exception:
+                                pass
                     checklist = evidence.get("discrepancy_review_checklist") or {}
                     if checklist.get("total_review_items"):
                         st.caption(f"Owner review checklist: {checklist['total_review_items']} items requiring verification before sign-off.")
