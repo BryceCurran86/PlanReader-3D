@@ -103,6 +103,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     ).to_dict()
     wall_face_reconciliation=reconcile_wall_faces(
         nominal_internal_thickness_mm=structural_auth.get("nominal_wall_thickness_mm"),
+        nominal_external_thickness_mm=structural_auth.get("external_wall_thickness_mm"),
         wall_inventory_sha256=structural_auth.get("wall_inventory_sha256"),
     )
     space_accounting=audit_complete_space_accounting(

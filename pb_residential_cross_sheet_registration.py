@@ -15,7 +15,7 @@ from hashlib import sha256
 import re
 import math
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import fitz
 
@@ -121,6 +121,7 @@ class DimensionChainAuthorityAudit:
     authenticated_figure_count: int
     authenticated_reference_line_count: int
     rejected_unrelated_figures: tuple[dict[str, Any], ...] = ()
+    unmatched_dimension_hashes: tuple[dict[str, Any], ...] = ()
     authority_status: str = "ABSTAINED"
     reason: str = ""
 
@@ -133,6 +134,8 @@ class DimensionChainAuthorityAudit:
             "authenticated_reference_line_count": self.authenticated_reference_line_count,
             "rejected_unrelated_figure_count": len(self.rejected_unrelated_figures),
             "rejected_unrelated_figures": list(self.rejected_unrelated_figures),
+            "unmatched_dimension_hash_count": len(self.unmatched_dimension_hashes),
+            "unmatched_dimension_hashes": list(self.unmatched_dimension_hashes),
             "authority_status": self.authority_status,
             "reason": self.reason,
         }
@@ -280,8 +283,44 @@ def register_residential_drawing_set(
         "admission_packet": admission,
         "sheets": [e.to_dict() for e in entries],
         "cross_sheet_links": [lnk.to_dict() for lnk in links],
+        "multi_storey_pairs": pair_multi_storey_floor_plans([e.to_dict() for e in entries]),
         "registration_status": "REGISTERED" if (floor_entries and links) else "ABSTAINED",
     }
+
+
+_STOREY_LEVEL_PATTERNS: tuple[tuple[int, str, re.Pattern[str]], ...] = (
+    (0, "basement", re.compile(r"\b(?:BASEMENT|SUB[\s-]?FLOOR|LOWER\s+GROUND)\b", re.IGNORECASE)),
+    (1, "ground_floor", re.compile(r"\b(?:GROUND\s+FLOOR|LEVEL\s*0?1|L0?1|GF)\b", re.IGNORECASE)),
+    (2, "first_floor", re.compile(r"\b(?:FIRST\s+FLOOR|UPPER\s+FLOOR|LEVEL\s*0?2|L0?2|FF)\b", re.IGNORECASE)),
+    (3, "second_floor", re.compile(r"\b(?:SECOND\s+FLOOR|LEVEL\s*0?3|L0?3)\b", re.IGNORECASE)),
+)
+
+
+def pair_multi_storey_floor_plans(sheets: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """T08: automatically detect and pair multi-storey floor plans in order."""
+    storey_sheets: list[tuple[int, str, int, Optional[str]]] = []
+    for s in sheets:
+        if s.get("classification") != FLOOR_PLAN:
+            continue
+        title = str(s.get("title") or "")
+        for order, label, pat in _STOREY_LEVEL_PATTERNS:
+            if pat.search(title):
+                storey_sheets.append((order, label, int(s["page_index"]), s.get("title")))
+                break
+    storey_sheets.sort(key=lambda item: (item[0], item[2]))
+    pairs: list[dict[str, Any]] = []
+    for a, b in zip(storey_sheets, storey_sheets[1:]):
+        if a[0] < b[0]:
+            pairs.append({
+                "lower_level": a[1],
+                "lower_page_index": a[2],
+                "lower_title": a[3],
+                "upper_level": b[1],
+                "upper_page_index": b[2],
+                "upper_title": b[3],
+                "alignment_status": "CANDIDATE_PAIRED",
+            })
+    return pairs
 
 
 def audit_dimension_chain_authority(
@@ -313,6 +352,17 @@ def audit_dimension_chain_authority(
     mm_per_pt = scale.get("mm_per_pt")
     figures = list(stage.get("figures") or ())
     ref_lines = list(stage.get("reference_lines") or ())
+    unmatched_hashes: list[dict[str, Any]] = [
+        {
+            "line_id": r.get("id") or r.get("reference_id"),
+            "axis": r.get("axis"),
+            "value_mm": r.get("value_mm"),
+            "bbox_pdf_pts": list(r["bbox_pdf_pts"]) if r.get("bbox_pdf_pts") else None,
+            "reason": "dimension_hash_unmatched_to_structural_wall",
+        }
+        for r in ref_lines
+        if isinstance(r, dict) and not (r.get("bound_wall_id") or r.get("wall_path_index") is not None or r.get("bound_strip_key"))
+    ]
 
     accepted_boxes = [
         tuple(f["bbox_pdf_pts"])
@@ -375,6 +425,7 @@ def audit_dimension_chain_authority(
             authenticated_figure_count=len(figures),
             authenticated_reference_line_count=len(ref_lines),
             rejected_unrelated_figures=tuple(rejected),
+            unmatched_dimension_hashes=tuple(unmatched_hashes),
             authority_status="AUTHENTICATED",
             reason="hash_bound_consensus_scale_verified",
         )

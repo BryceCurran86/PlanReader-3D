@@ -23,6 +23,7 @@ class StructuralWallAuthenticationReport:
     modality: str
     wall_inventory_sha256: Optional[str]
     nominal_wall_thickness_mm: Optional[float]
+    external_wall_thickness_mm: Optional[float]
     internal_wall_count: int
     authenticated_internal_wall_count: int
     junction_connected_internal_count: int
@@ -45,6 +46,7 @@ class StructuralWallAuthenticationReport:
             "modality": self.modality,
             "wall_inventory_sha256": self.wall_inventory_sha256,
             "nominal_wall_thickness_mm": self.nominal_wall_thickness_mm,
+            "external_wall_thickness_mm": self.external_wall_thickness_mm,
             "internal_wall_count": self.internal_wall_count,
             "authenticated_internal_wall_count": self.authenticated_internal_wall_count,
             "junction_connected_internal_count": self.junction_connected_internal_count,
@@ -119,15 +121,22 @@ def authenticate_residential_structure(
     wall_sha = result.get("wall_inventory_sha256")
     cleanup_summary = dict(result.get("source_cleanup") or {})
 
-    # Nominal wall thickness from dimension stage or raster review
+    # T04: Differentiate internal stud thickness (60..130 mm) vs external wall thickness (140..320 mm)
     nominal_mm = result.get("nominal_wall_figure_mm")
-    if nominal_mm is None and isinstance(dimension_stage, Mapping):
-        figs = [
-            f.get("value_mm") for f in (dimension_stage.get("figures") or ())
-            if isinstance(f, Mapping) and isinstance(f.get("value_mm"), (int, float)) and 60 <= f["value_mm"] <= 300
+    ext_wall_mm: Optional[float] = None
+    if isinstance(dimension_stage, Mapping):
+        all_wall_figs = [
+            float(f["value_mm"]) for f in (dimension_stage.get("figures") or ())
+            if isinstance(f, Mapping) and isinstance(f.get("value_mm"), (int, float)) and 60 <= f["value_mm"] <= 320
         ]
-        if figs:
-            nominal_mm = float(Counter(figs).most_common(1)[0][0])
+        int_figs = [v for v in all_wall_figs if 60 <= v <= 130]
+        ext_figs = [v for v in all_wall_figs if 140 <= v <= 320]
+        if nominal_mm is None and int_figs:
+            nominal_mm = float(Counter(int_figs).most_common(1)[0][0])
+        elif nominal_mm is None and all_wall_figs:
+            nominal_mm = float(Counter(all_wall_figs).most_common(1)[0][0])
+        if ext_figs:
+            ext_wall_mm = float(Counter(ext_figs).most_common(1)[0][0])
 
     # Short walls from raster hash review or native short wall strips
     short_candidates: list[dict[str, Any]] = []
@@ -154,6 +163,7 @@ def authenticate_residential_structure(
             modality=modality,
             wall_inventory_sha256=str(wall_sha) if wall_sha else None,
             nominal_wall_thickness_mm=float(nominal_mm) if nominal_mm is not None else None,
+            external_wall_thickness_mm=ext_wall_mm if ext_wall_mm is not None else (float(nominal_mm) if nominal_mm is not None else None),
             internal_wall_count=wall_px,
             authenticated_internal_wall_count=wall_px if nominal_mm is not None else 0,
             junction_connected_internal_count=wall_px if ext_closed else 0,
@@ -229,6 +239,7 @@ def authenticate_residential_structure(
         modality=modality,
         wall_inventory_sha256=str(wall_sha) if wall_sha else None,
         nominal_wall_thickness_mm=float(nominal_mm) if nominal_mm is not None else None,
+        external_wall_thickness_mm=ext_wall_mm if ext_wall_mm is not None else (float(nominal_mm) if nominal_mm is not None else None),
         internal_wall_count=len(wall_polys),
         authenticated_internal_wall_count=auth_internal,
         junction_connected_internal_count=junction_connected,

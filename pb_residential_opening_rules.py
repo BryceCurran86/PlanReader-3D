@@ -266,7 +266,13 @@ def measure_opening_with_jamb_rule(
     )
     if printed_width_mm is not None and geom_width_mm is not None and delta_mm is not None:
         tol_mm = max(65.0, 0.08 * takeoff_width_mm) if takeoff_width_mm else 65.0
-        recon_status = "RECONCILED" if abs(delta_mm) <= tol_mm else "DISCREPANCY_REVIEW"
+        rough_tol_mm = max(100.0, 0.12 * takeoff_width_mm) if takeoff_width_mm else 100.0
+        if abs(delta_mm) <= tol_mm:
+            recon_status = "RECONCILED"
+        elif category in ("hinged_door", "cavity_slider", "sliding_door") and 0 < delta_mm <= rough_tol_mm:
+            recon_status = "RECONCILED_ROUGH_OPENING"
+        else:
+            recon_status = "DISCREPANCY_REVIEW"
     elif printed_width_mm is not None:
         recon_status = "PRINTED_ONLY"
     elif geom_width_mm is not None:

@@ -244,3 +244,43 @@ def authenticate_multi_sheet_alignment(
         "status": "ALIGNED_EVIDENCE" if aligned_sheets else "ABSTAINED",
         "aligned_sheets": aligned_sheets,
     }
+
+
+_FINISHED_FACE_NOTE_RE = re.compile(
+    r"\b(?:OUTSIDE\s+OF\s+(?:THE\s+)?PLASTERBOARD|FINISHED\s+(?:WALL\s+)?FACE|PLASTERBOARD\s+TO\s+PLASTERBOARD)\b",
+    re.IGNORECASE,
+)
+_FRAME_FACE_NOTE_RE = re.compile(
+    r"\b(?:OUTSIDE\s+OF\s+(?:THE\s+)?TIMBER\s+FRAME|STUD\s+TO\s+STUD|FRAME\s+TO\s+FRAME|STRUCTURAL\s+FRAME\s+FACE)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_dimension_reference_convention(page_texts: Sequence[str]) -> dict[str, Any]:
+    """T15: detect whether drawings dimension to finished plasterboard or structural frame."""
+    finished_hits: list[str] = []
+    frame_hits: list[str] = []
+    for txt in page_texts:
+        for raw_line in str(txt or "").splitlines():
+            line = " ".join(raw_line.strip().split())
+            if not line:
+                continue
+            if _FINISHED_FACE_NOTE_RE.search(line):
+                finished_hits.append(line)
+            if _FRAME_FACE_NOTE_RE.search(line):
+                frame_hits.append(line)
+
+    if finished_hits and not frame_hits:
+        conv = "finished_plasterboard_face"
+    elif frame_hits and not finished_hits:
+        conv = "structural_timber_frame_face"
+    elif finished_hits and frame_hits:
+        conv = "mixed_explicit_notes_check_per_sheet"
+    else:
+        conv = "unspecified_verify_against_spec"
+
+    return {
+        "convention": conv,
+        "finished_face_evidence": finished_hits[:6],
+        "frame_face_evidence": frame_hits[:6],
+    }

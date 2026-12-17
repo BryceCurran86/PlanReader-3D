@@ -65,5 +65,7 @@ def recover_raster_contacts(rgb, walls, barriers, words, *, pixels_per_pt, mm_pe
         a,z,rails,robe=valid[0]; col,coverage=max(rails,key=lambda r:r[1]); target=result if vertical else result.T
         target[a:z,col]=True
         coords=[col/ns,a/ss,col/ns,z/ss] if vertical else [a/ss,col/ns,z/ss,col/ns]
-        receipts.append(dict(kind='robe_slider_threshold',line_pdf_pts=coords,source_rail_coverage=coverage,rail_count=len(rails),label_bounds=b,robe_bounds=robe,physical_opening_authenticated=False))
+        c_lo, c_hi = min(c for c, _ in rails) / ns, max(c for c, _ in rails) / ns
+        bounds_pts = [round(c_lo, 2), round(a / ss, 2), round(c_hi, 2), round(z / ss, 2)] if vertical else [round(a / ss, 2), round(c_lo, 2), round(z / ss, 2), round(c_hi, 2)]
+        receipts.append(dict(kind='robe_slider_threshold',label=text.upper(),bounds_pdf_pts=bounds_pts,line_pdf_pts=coords,source_rail_coverage=coverage,rail_count=len(rails),label_bounds=b,robe_bounds=robe,physical_opening_authenticated=False))
     return result, seam, receipts
