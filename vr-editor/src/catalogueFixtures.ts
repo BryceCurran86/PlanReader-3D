@@ -2,8 +2,20 @@ import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {applyFixtureFabric,fabricUV} from "./fixtureFabric.ts";
-import {materialDetailMaps} from "./materialDetail.ts";
 import type { ItemTarget, ItemVisual } from "./itemCatalogue";
+import {
+  ceramicWaterMaterial,
+  engineeredStoneBenchtopMaterial,
+  hardwoodFurnitureMaterial,
+  pvdTapwareMaterial,
+  recessedDownlightHaloMaterial,
+  showerSafetyGlassMaterial,
+  twoPackCabinetFrontMaterial,
+  underCabinetLedMaterial,
+  upholsteryFabricMaterial,
+  vitreousChinaMaterial,
+} from "./photorealMaterials.ts";
+import { safeDisposeMaterial, sharedUnitQuad } from "./renderPerformancePool.ts";
 
 import type {CabinetOptions} from "./itemPlacement.ts";
 type FixtureSpec = Extract<ItemVisual, { kind: "fixture" }>;
@@ -12,16 +24,27 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
   const group = new THREE.Group();
   const { widthM: w, heightM: h, depthM: d } = cabinet??spec;
   const {count,shape}=spec;
-  const body = new THREE.MeshStandardMaterial({
-    color: spec.color, roughness: spec.metalness > 0.4 ? 0.22 : 0.48, metalness: spec.metalness,
-    envMapIntensity: spec.metalness > .4 ? 1.25 : .8,
-  });
-  if(["toilet","bath","basin"].includes(shape)&&spec.metalness<.25){
-    body.roughness=.27;body.envMapIntensity=1.05;
-  }
+  const isCeramic=["toilet","bath","basin"].includes(shape)&&spec.metalness<.25;
+  const isTapware=["mixer","gooseneck","square-spout","wall-spout","outdoor-tap","shower","rail"].includes(shape);
+  const isSoftFurniture=["sofa","bed","dining-chair"].includes(shape);
+  const isTimberTable=["dining-table","coffee-table"].includes(shape);
+  const unshare=(m:THREE.MeshPhysicalMaterial)=>{const c=m.clone();c.userData={photorealUpgrade:"G12"};return c;};
+  // G01 / G02 / G12: Physical materials by fixture archetype
+  const body:THREE.MeshStandardMaterial = isCeramic
+    ? vitreousChinaMaterial(spec.color)
+    : isTapware
+      ? pvdTapwareMaterial(spec.color)
+      : isSoftFurniture
+        ? unshare(upholsteryFabricMaterial(spec.color,0.92))
+        : isTimberTable
+          ? hardwoodFurnitureMaterial(spec.color)
+          : new THREE.MeshStandardMaterial({
+              color: spec.color, roughness: spec.metalness > 0.4 ? 0.22 : 0.48, metalness: spec.metalness,
+              envMapIntensity: spec.metalness > .4 ? 1.25 : .8,
+            });
   const detail = new THREE.MeshStandardMaterial({ color: 0x2d3337, roughness: 0.67 });
-  const white = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.24 });
-  const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.65 });
+  const white = isCeramic ? vitreousChinaMaterial(0xf7f8f6) : new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.24 });
+  const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.85 });
   let worktop: THREE.Mesh | undefined;
 
   function mesh(geometry: THREE.BufferGeometry, x: number, y: number, z: number, material = body) {
@@ -89,10 +112,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
   switch (shape) {
     case "shower-recess":
     case "shower-corner": {
-      // Finished-view glass assembly with an operable local hinge. Physical
-      // catalogue dimensions and room placement remain editable.
-      const glass=new THREE.MeshPhysicalMaterial({color:0xe9f3f3,roughness:.07,metalness:0,transparent:true,opacity:.22,depthWrite:false,side:THREE.DoubleSide,envMapIntensity:1.25});
-      const metal=new THREE.MeshStandardMaterial({color:0xb7bfc2,roughness:.26,metalness:.75});
+      // G06 + G02: Optical Fresnel AS 1288 Grade-A shower safety glass & PVD chrome channels/hinges
+      const glass=showerSafetyGlassMaterial();
+      const metal=pvdTapwareMaterial("chrome");
       const panel=(a:number,b:number,z:number,rotate:boolean,door=false,leftHinge=false)=>{
         const length=b-a;if(length<.025)return;
         const x=(a+b)/2,firstPart=group.children.length;
@@ -140,11 +162,12 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       break;
     }
     case "shower-screen": {
-      const glass=new THREE.MeshStandardMaterial({color:0xdce9e7,roughness:.075,metalness:.08,transparent:true,opacity:.19,depthWrite:false,side:THREE.DoubleSide,envMapIntensity:1.4});
+      const glass=showerSafetyGlassMaterial();
+      const metal=pvdTapwareMaterial("chrome");
       const pane=box(w-.024,h-.018,.008,0,h/2,0,glass);pane.name="Shower safety-glass preview";pane.castShadow=false;
-      box(.018,h,d,-w/2+.009,h/2,0).name="Screen wall channel";
-      box(w,.012,d,0,.006,0).name="Screen bottom channel";
-      for(const y of [h*.23,h*.78])box(.035,.045,d,w/2-.018,y,0).name="Screen retaining clamp";
+      box(.018,h,d,-w/2+.009,h/2,0,metal).name="Screen wall channel";
+      box(w,.012,d,0,.006,0,metal).name="Screen bottom channel";
+      for(const y of [h*.23,h*.78])box(.035,.045,d,w/2-.018,y,0,metal).name="Screen retaining clamp";
       break;
     }
     case "oven": {
@@ -344,6 +367,11 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         bezel.name="Downlight bezel";bezel.castShadow=false;
         const diffuser=mesh(new THREE.CircleGeometry(w*.365,24),0,0,d*.94,lens);
         diffuser.name="Downlight luminous diffuser";diffuser.castShadow=false;
+        // G14: Soft additive warm ceiling LED glow halo (zero extra shadow lights)
+        const halo=new THREE.Mesh(sharedUnitQuad(),recessedDownlightHaloMaterial());
+        halo.position.set(0,0,d*.96);halo.scale.set(w*2.6,w*2.6,1);
+        halo.name="Downlight warm halo";halo.castShadow=false;halo.receiveShadow=false;
+        group.add(halo);
       }
       if (shape === "fan") for (let index = -2; index <= 2; index++) {
         box(w * 0.62, w * 0.035, d * 0.18, 0, w * index * 0.105, d * 0.88);
@@ -377,9 +405,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const drain=cylinder(Math.min(.028,span*.065),.003,x,h*.19+.002,0,detail);
         drain.name="Bowl drain";
         const wasteRadius=Math.min(.028,span*.065);
-        const collar=mesh(new THREE.TorusGeometry(wasteRadius*.82,Math.min(.002,wasteRadius*.12),8,24),x,h*.19+.004,0,white);
+        const collar=mesh(new THREE.TorusGeometry(wasteRadius*.82,Math.min(.002,wasteRadius*.12),8,24),x,h*.19+.004,0,pvdTapwareMaterial("chrome"));
         collar.rotation.x=-Math.PI/2;collar.name="Waste flange";
-        const plug=cylinder(Math.min(.017,span*.04),.004,x,h*.19+.004,0,white);
+        const plug=cylinder(Math.min(.017,span*.04),.004,x,h*.19+.004,0,pvdTapwareMaterial("chrome"));
         plug.name="Waste plug";
         const strainerParts:THREE.Mesh[]=[];
         for(let j=0;j<6;j++){
@@ -394,14 +422,26 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     }
     case "toilet":
       const pedestal=oval(w*.72,h*.38,d*.62,0,h*.19,d*.09);pedestal.name="Toilet pedestal";
-      const bowl=mesh(ceramicBowlGeometry(w,h*.38,d*.76),0,h*.25,d*.10,body);bowl.name="Recessed toilet bowl";
+      // G01: Combine glazed porcelain bowl + translucent water meniscus into 1 multi-group mesh (preserves 5-mesh budget!)
+      const rawBowl=ceramicBowlGeometry(w,h*.38,d*.76);
+      const rawWater=new THREE.CylinderGeometry(Math.min(.068,w*.19),Math.min(.068,w*.19),.002,16).translate(0,h*.38*.24,0);
+      const nonIdxBowl=rawBowl.index?rawBowl.toNonIndexed():rawBowl;
+      if(nonIdxBowl!==rawBowl)rawBowl.dispose();
+      const nonIdxWater=rawWater.index?rawWater.toNonIndexed():rawWater;
+      if(nonIdxWater!==rawWater)rawWater.dispose();
+      if(nonIdxWater.getAttribute("uv"))nonIdxWater.deleteAttribute("uv");
+      const mergedBowl=mergeGeometries([nonIdxBowl,nonIdxWater],true);
+      nonIdxBowl.dispose();nonIdxWater.dispose();
+      const bowl=new THREE.Mesh(mergedBowl??ceramicBowlGeometry(w,h*.38,d*.76),mergedBowl?[body,ceramicWaterMaterial()]:body);
+      bowl.position.set(0,h*.25,d*.10);bowl.castShadow=true;bowl.receiveShadow=true;bowl.name="Recessed toilet bowl";
+      bowl.userData.hasWaterMeniscus=true;group.add(bowl);
       const seat=mesh(new THREE.TorusGeometry(1,.10,8,40),0,h*.64,d*.10,white);seat.rotation.x=-Math.PI/2;seat.scale.set(w*.43,d*.33,h*.20);seat.name="Open toilet seat";
       const cistern=softBox(w*.89,h*.43,d*.31,0,h*.78,-d*.27);cistern.name="Toilet cistern";
       const hinges=[-1,1].map(sign=>{const m=box(w*.09,h*.024,d*.045,sign*w*.25,h*.63,-d*.14);m.name="Seat hinge cover";return m;});
       batchParts([cistern,pedestal,...hinges],"Toilet cistern",body);
       const flushRadius=Math.min(.023,w*.065);
       const flush=cylinder(flushRadius,.004,0,h,-d*.27,detail);flush.name="Flush button base";
-      const chrome=new THREE.MeshStandardMaterial({color:0xc6cbd0,metalness:.85,roughness:.23});
+      const chrome=pvdTapwareMaterial("chrome");
       cylinder(flushRadius*.94,.003,0,h+.003,-d*.27,chrome).name="Chrome dual flush button";
       const division=box(flushRadius*1.65,.001,.0012,0,h+.005,-d*.27,detail);division.name="Dual flush button division";
       const drain=cylinder(Math.min(.028,w*.065),.003,0,h*.25+h*.38*.19+.003,d*.10,detail);drain.name="Toilet water trap";
@@ -453,8 +493,8 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       break;
     }
     case "bed": {
-      const linen=new THREE.MeshStandardMaterial({color:0xeee9df,roughness:.94});
-      const throwMaterial=new THREE.MeshStandardMaterial({color:spec.color,roughness:.96});
+      const linen=unshare(upholsteryFabricMaterial(0xeee9df,.92));
+      const throwMaterial=unshare(upholsteryFabricMaterial(spec.color,.94));
       for(const x of [-1,1])for(const z of [-1,1])softBox(.055,h*.065,.055,x*w*.41,h*.0325,z*d*.40,detail).name="Recessed bed leg";
       softBox(w,h*.26,d,0,h*.19,0,body).name="Upholstered bed base";
       mesh(new RoundedBoxGeometry(w*.98,h*.27,d*.98,4,.045),0,h*.45,0,white).name="Rounded mattress";
@@ -528,8 +568,20 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       break;
     case "vanity":
     case "cabinet":
-    case "bench":
-      const plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
+    case "bench": {
+      // G04: Recessed cabinet plinth with integrated warm 3000K shadowline LED strip (1 multi-group mesh — zero extra draw calls!)
+      let plinth:THREE.Mesh;
+      if(h<1.3){
+        const pBody=new THREE.BoxGeometry(w*.91,h*.085,d*.80);
+        const pLed=new THREE.BoxGeometry(w*.88,.006,.008).translate(0,h*.0435,d*.42);
+        const mergedPlinth=mergeGeometries([pBody,pLed],true);
+        pBody.dispose();pLed.dispose();
+        plinth=new THREE.Mesh(mergedPlinth??new THREE.BoxGeometry(w*.91,h*.085,d*.80),mergedPlinth?[detail,underCabinetLedMaterial()]:detail);
+        plinth.position.set(0,h*.0425,-d*.06);plinth.castShadow=true;plinth.receiveShadow=true;
+        plinth.name="Recessed cabinet plinth";plinth.userData.hasPlinthLed=true;group.add(plinth);
+      }else{
+        plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
+      }
       // Hollow joinery: an opened front reveals actual sides, back and shelves.
       const carcassStart=group.children.length;
       const board=Math.min(.018,w*.07,d*.08,h*.045),base=h*.085,top=h*.953,inner=top-base;
@@ -542,23 +594,15 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         if(count>1)for(let i=1;i<count;i++)box(board,inner-2*board,d*.84,(i/count-.5)*w,base+inner/2,-d*.07).name="Cabinet divider";
       }
       batchParts(group.children.slice(carcassStart).filter((node):node is THREE.Mesh=>node instanceof THREE.Mesh),"Cabinet carcass",body);
-      const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
-      const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body.clone();
-      // Subtle finish detail on the front only; preserve configured colour and joinery operation.
-      const frontMaps=materialDetailMaps("plaster");
-      frontMaterial.normalMap=frontMaps.normalMap;frontMaterial.roughnessMap=frontMaps.roughnessMap;
-      frontMaterial.normalScale.setScalar(.065);frontMaterial.roughness=.55;
-      frontMaps.map.dispose();frontMaps.bumpMap.dispose();
-      const hardware=new THREE.MeshStandardMaterial({color:cabinet?.handleColor??0x9b9fa2,roughness:.34,metalness:.8});
-      worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,topMaterial);worktop.name="Bevelled benchtop";
+      // G03 + G04 + G02 + P04: Pooled 2-pack polyurethane cabinet fronts, engineered quartz stone benchtop & PVD handles (zero DataTexture churn)
+      const topColor=cabinet?.topColor??(h<1.3?0xf1efe9:spec.color);
+      const frontColor=cabinet?.frontColor??spec.color;
+      const frontMaterial=twoPackCabinetFrontMaterial(frontColor);
+      const hardware=pvdTapwareMaterial(cabinet?.handleColor??0x9b9fa2);
+      const worktopMat=h<1.3?engineeredStoneBenchtopMaterial(topColor):twoPackCabinetFrontMaterial(topColor);
+      worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,worktopMat);worktop.name="Bevelled benchtop";
       if(h<1.3){
-        // Finish only: keep the worktop dimensions and fitting host unchanged.
-        // A separately owned material avoids modifying ceramic or carcass surfaces.
-        const finish=topMaterial.clone(),maps=materialDetailMaps("stone");
-        finish.map=maps.map;finish.normalMap=maps.normalMap;finish.roughnessMap=maps.roughnessMap;
-        finish.roughness=.72;finish.normalScale.setScalar(.18);maps.bumpMap.dispose();
-        fabricUV(worktop.geometry,.85);worktop.material=finish;
-        if(cabinet)topMaterial.dispose();
+        fabricUV(worktop.geometry,.85);
       }
       // Three-count cabinet is the catalogue drawer unit (not three skinny
       // doors); islands remain vertical panels. Reveals are actual gaps.
@@ -627,10 +671,11 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       }
       if (h >= 1.3) worktop = undefined;
       break;
+    }
   }
   if(shape==="sofa"||shape==="bed"||shape==="dining-chair")applyFixtureFabric(group,shape==="bed"?[body,white]:[body]);
   const used = new Set<THREE.Material>();group.traverse(part=>{if(part instanceof THREE.Mesh)for(const material of Array.isArray(part.material)?part.material:[part.material])used.add(material);});
-  for (const material of [body, detail, white, lens]) if (!used.has(material)) material.dispose();
+  for (const material of [body, detail, white, lens]) if (!used.has(material)) safeDisposeMaterial(material);
   return { group, worktop };
 }
 

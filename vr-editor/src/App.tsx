@@ -23,6 +23,8 @@ import {DesignReviewPanel} from "./DesignReviewPanel";
 import {captureAlternative,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
+import { AU_WIND_CLASSES, type AuWindClass } from "./auFramingVisual";
+import { evaluateAuBuildingCompliance } from "./auStandardsCompliance";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
@@ -127,6 +129,9 @@ export function App() {
   const [panel, setPanel] = useState<"plan" | "items" | "review" | "settings">("plan");
   const catalogueOpen = panel === "items";
   const [stage, setStage] = useState<ConstructionStage>("finished");
+  const [windClass, setWindClass] = useState<AuWindClass>("N2");
+  const [auJurisdiction, setAuJurisdiction] = useState("QLD");
+  const [auBuildingClass, setAuBuildingClass] = useState("housing");
   const [planPreview,setPlanPreview]=useState(false);
   const [gestureSettings,setGestureSettings]=useState(DEFAULT_GESTURE_SETTINGS);
   const [liningBoard,setLiningBoard]=useState<LiningBoard>("standard");
@@ -1040,6 +1045,17 @@ export function App() {
     if (activeAddedWallSketch) drafts.push(activeAddedWallSketch);
     return currentItemPlacements(catalogue.draft.items, manifest, drafts, isDemo, buildState.ceilings);
   }, [manifest, catalogue?.draft.items, activeBatchSketches, buildState.walls, buildState.ceilings, activeAddedWallSketch, isDemo]);
+  const auCompliance = useMemo(() => manifest ? evaluateAuBuildingCompliance({
+    walls: buildState.walls,
+    ceilings: buildState.ceilings,
+    items: placedItems,
+    designStoreys: buildState.designStoreys,
+    windClass,
+    jurisdiction: auJurisdiction,
+    buildingClass: auBuildingClass,
+    levelId: buildLevel,
+    scopeKey: scopeKey(manifest),
+  }) : null, [manifest, buildState.walls, buildState.ceilings, buildState.designStoreys, placedItems, windClass, auJurisdiction, auBuildingClass, buildLevel]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
   const routedStudyGeometry=useMemo(()=>({...pricedStudyGeometry,...(serviceConnections.length?{serviceLengths:serviceStudy.lengths}:{}),siteFence:displayedSite}),[pricedStudyGeometry,serviceStudy,serviceConnections.length,displayedSite]);
   const assemblyStudy=useAssemblyStudy(routedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
@@ -1196,6 +1212,20 @@ export function App() {
         {manifest ? <>
           <div className="view-toolbar" aria-label="Scene views">
             <ConstructionView stage={stage} onStage={onStage} />
+            <label title="AS 4055 Wind Class driving live AS 1684.2/3 bracing and cyclone tie-down rods">Wind
+              <select value={windClass} onChange={e => setWindClass(e.currentTarget.value as AuWindClass)}>
+                {AU_WIND_CLASSES.map(code => <option key={code} value={code}>{code}</option>)}
+              </select>
+            </label>
+            {auCompliance && <button type="button" onClick={() => setPanel("settings")}
+              title={auCompliance.disclaimer}
+              style={{
+                background: auCompliance.summary.fail > 0 ? "#6a2128" : auCompliance.summary.warn > 0 ? "#5a3f11" : "#174b3a",
+                color: "#fff",
+                border: "1px solid rgba(255,255,255,0.22)",
+              }}>
+              AU Standards ({windClass}): {auCompliance.summary.pass}✓ {auCompliance.summary.warn > 0 ? `· ${auCompliance.summary.warn}⚠` : ""} {auCompliance.summary.fail > 0 ? `· ${auCompliance.summary.fail}✕` : ""}
+            </button>}
             <button type="button" aria-pressed={outdoor} onClick={()=>setOutdoor(v=>!v)}>{outdoor?"Grass & sky: on":"Grass & sky: off"}</button>
             <label>Preview board <select value={liningBoard} onChange={e=>setLiningBoard(e.currentTarget.value as LiningBoard)} title="Visual board colour only, not a certified assembly"><option value="standard">Standard</option><option value="wet-area">Wet-area</option><option value="fire-rated">Fire-rated</option></select></label>
             <ConstructionLayerPanel layers={layers} onLayers={setLayers}/>
@@ -1393,7 +1423,7 @@ export function App() {
                 gestureSettings={gestureSettings} onGestureSettings={setGestureSettings} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
-                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={editShellSettings} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
+                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} windClass={windClass} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={editShellSettings} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
                 footprint={{ box: activeFootprint, projection, enabled: resizeEnabled, hint: scopedResize?.hint ?? "",
                   onToggle: toggleFootprint, onResize: resizeFootprint, onReset: resetFootprint }}
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}
@@ -1664,7 +1694,7 @@ export function App() {
             </div>
             {manifest && <p className="muted">{sourceDimensionCount(visible?.objects ?? [])} source dimension labels available.</p>}
           </div>
-          <div className="section-block"><StandardsPanel /></div>
+          <div className="section-block"><StandardsPanel windClass={windClass} onWindClass={setWindClass} compliance={auCompliance} jurisdiction={auJurisdiction} onJurisdiction={setAuJurisdiction} buildingClass={auBuildingClass} onBuildingClass={setAuBuildingClass} /></div>
         </section>
       </aside>
     </main>

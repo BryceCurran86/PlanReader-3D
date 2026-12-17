@@ -35,6 +35,9 @@ import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js"
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {physicalUV} from "./materialDetail.ts";
 import type {MaterialDetailLibrary} from "./materialDetail.ts";
+import type {AuWindClass} from "./auFramingVisual.ts";
+import {cavityInsulationMaterial,structuralTimberMaterial} from "./photorealMaterials.ts";
+import {freezeStaticMesh,getPooledMaterial,sharedUnitBox} from "./renderPerformancePool.ts";
 
 function atOffset(wall: WallVisual, offset: number, height: number): THREE.Vector3 {
   const t = offset / planLength(wall.start, wall.end);
@@ -67,20 +70,14 @@ export function illustrativeTimberFrame(wall: WallVisual) {
   const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
   let members:ReturnType<typeof nominalFrameLayout>;
   try{members=nominalFrameLayout(length,wall.heightM,holes);}catch{return group;}
-  // Role-coloured instances so framing stage reads as real AU stick framing.
-  const roleColor:Record<string,number>=profile.core==="steel"?{
-    "bottom-plate":0x8a969b,"top-plate":0x8a969b,stud:0x9aa8ad,king:0x7f8c91,trimmer:0x7f8c91,
-    lintel:0x6e7a7f,sill:0x8a969b,cripple:0x9aa8ad,nogging:0x93a0a5,"end-backing":0x9aa8ad,
-  }:{
-    "bottom-plate":0xa67c52,"top-plate":0xa67c52,stud:0xd2a56c,king:0xc09058,trimmer:0xc09058,
-    lintel:0x8b6914,sill:0xb88955,cripple:0xd2a56c,nogging:0xc9a06a,"end-backing":0xd2a56c,
-  };
+  // G07 + P01/P02/P06: Pooled procedural MGP10 pine / LVL / galvanized steel stick framing
+  const isSteel=profile.core==="steel";
   const byRole=new Map<string,typeof members>();
   for(const m of members){const list=byRole.get(m.role)??[];list.push(m);byRole.set(m.role,list);}
   const transform=new THREE.Object3D();
   for(const [role,chunk] of byRole){
     if(!chunk.length)continue;
-    const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:roleColor[role]??0xc99c65,roughness:.86}),chunk.length);
+    const mesh=new THREE.InstancedMesh(sharedUnitBox(),structuralTimberMaterial(role,isSteel),chunk.length);
     chunk.forEach((m,i)=>{
       transform.position.copy(atOffset(wall,(m.x0+m.x1)/2,(m.y0+m.y1)/2));
       transform.rotation.y=angle;
@@ -94,12 +91,13 @@ export function illustrativeTimberFrame(wall: WallVisual) {
     mesh.computeBoundingBox();mesh.computeBoundingSphere();
     mesh.userData.illustrativeFraming=true;
     mesh.castShadow=true;mesh.receiveShadow=true;
+    freezeStaticMesh(mesh);
     group.add(mesh);
   }
   return group;
 }
 
-export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,joins:WallCornerJoins={},details?:MaterialDetailLibrary) {
+export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,joins:WallCornerJoins={},details?:MaterialDetailLibrary,windClass:AuWindClass="N2") {
   const group = new THREE.Group();
   const faces: number[] = [],colors:number[]=[],mountFaces:number[]=[],exteriorFaces:number[]=[],exteriorUV:number[]=[],leftFinish:number[]=[],rightFinish:number[]=[];
   const texture=textures?.get(wallAssembly(wall.assembly).profile);
@@ -182,7 +180,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     surface(opening.offsetM, right, 0, opening.sillHeightM);
     surface(opening.offsetM, right, opening.sillHeightM + opening.heightM, wall.heightM,true);
     const frame=openingFrameVisual(wall,opening);if(frame)group.add(frame);
-    group.add(...openingTrimVisual(wall,opening));
+    const trims=openingTrimVisual(wall,opening);if(trims.length)group.add(...trims);
     const points = openingOutline(wall, opening);
     const openingGuide=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({ color: 0xf5d9ad }));openingGuide.userData.draftGuide=true;group.add(openingGuide);
     if(opening.openingKind==="window"){
@@ -263,17 +261,63 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       }
       if(opening.doorMechanism!=="garage"&&opening.widthM>=.4&&opening.heightM>=1.2){
 
-        const material=hardwareMaterial(opening.doorHardware);
+        const material=getPooledMaterial(`opening-hw:${opening.doorHardware??"chrome"}`,()=>hardwareMaterial(opening.doorHardware));
         const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
+        const sliding=["cavity","sliding","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");
+        const isExtEntry=profile.role==="external"&&!sliding;
+        const extSign=assembly.exteriorSide==="left"?1:-1;
+        const hingeAtEnd=opening.doorHingeEnd==="end";
+        const handleDir=hingeAtEnd?1:-1;
+        const latchY=Math.min(1.02,opening.heightM*.6);
+        const nonIdx=(g:THREE.BufferGeometry)=>{if(!g.index)return g;const f=g.toNonIndexed();g.dispose();return f;};
         for(const side of [-1,1]){
-          const position=atOffset(wall,opening.offsetM+(opening.doorHingeEnd==="end"?.10:opening.widthM-.10),opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,side*.04);
-          const plate=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>(new RoundedBoxGeometry(.045,.095,.018,2,.005),material);plate.name="Door hardware backplate";plate.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
-          plate.position.copy(position);plate.rotation.y=angle;door.add(plate);
-          const sliding=["cavity","sliding","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");const lever=new THREE.Mesh(new RoundedBoxGeometry(sliding?.032:.105,sliding?.115:.024,sliding?.008:.035,2,.003),material);lever.name=sliding?"Sliding door recessed pull":"Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
-          lever.position.copy(position).addScaledVector(normal,side*.025);lever.rotation.y=angle;door.add(lever);
-          const escutcheon=new RoundedBoxGeometry(.027,.026,.008,2,.003).translate(0,-.065,0);
-          const combinedPlate=mergeGeometries([plate.geometry,escutcheon],false);escutcheon.dispose();
-          if(combinedPlate){plate.geometry.dispose();plate.geometry=combinedPlate;plate.userData.detailParts=["Backplate","Door lock escutcheon"];}
+          const position=atOffset(wall,opening.offsetM+(hingeAtEnd?.10:opening.widthM-.10),opening.sillHeightM+latchY).addScaledVector(normal,side*.023);
+          // 1. Rose escutcheon + lock/privacy snib + entry deadbolt + entry kickplate (batched into 1 plate mesh per side)
+          const plateParts:THREE.BufferGeometry[]=[];
+          const detailParts:string[]=[];
+          if(sliding){
+            plateParts.push(nonIdx(new RoundedBoxGeometry(.036,.132,.008,2,.004)));
+            detailParts.push("Flush pull bezel");
+          }else{
+            plateParts.push(nonIdx(new THREE.CylinderGeometry(.027,.027,.009,18).rotateX(Math.PI/2)));
+            plateParts.push(nonIdx(new THREE.CylinderGeometry(.016,.016,.009,16).rotateX(Math.PI/2).translate(0,-.068,0)));
+            plateParts.push(nonIdx(new RoundedBoxGeometry(isExtEntry?.010:.022,.008,.014,1,.002).translate(0,-.068,side*.009)));
+            detailParts.push("Rose escutcheon",isExtEntry?"Lock cylinder":"Privacy turn-snib");
+            if(isExtEntry){
+              plateParts.push(nonIdx(new THREE.CylinderGeometry(.024,.024,.010,16).rotateX(Math.PI/2).translate(0,.105,0)));
+              plateParts.push(nonIdx(new RoundedBoxGeometry(.014,.024,.014,1,.003).translate(0,.105,side*.009)));
+              detailParts.push("Upper deadbolt");
+              if(side===extSign){
+                const kpWidth=Math.max(.3,(opening.doorLeafWidthM??(opening.widthM-.014))-.08);
+                const kpDx=opening.widthM/2-(hingeAtEnd?.10:opening.widthM-.10);
+                plateParts.push(nonIdx(new THREE.BoxGeometry(kpWidth,.18,.003).translate(kpDx,.115-latchY,0)));
+                detailParts.push("Entry door kickplate");
+              }
+            }
+          }
+          const combinedPlate=mergeGeometries(plateParts,false);plateParts.forEach(g=>g.dispose());
+          const plate=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>(combinedPlate??new RoundedBoxGeometry(.045,.095,.018,2,.005),material);
+          plate.name="Door hardware backplate";
+          plate.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
+          plate.userData.detailParts=detailParts;
+          plate.position.copy(position);plate.rotation.y=angle;plate.castShadow=false;plate.receiveShadow=true;door.add(plate);
+
+          // 2. Ergonomic lever with spindle neck (or sliding finger grip) — preserves 4 child meshes per door leaf
+          let leverGeo:THREE.BufferGeometry;
+          if(sliding){
+            leverGeo=new RoundedBoxGeometry(.028,.105,.006,2,.003);
+          }else{
+            const neck=nonIdx(new THREE.CylinderGeometry(.009,.009,.036,12).rotateX(Math.PI/2));
+            const grip=nonIdx(new RoundedBoxGeometry(.115,.019,.016,2,.005).translate(handleDir*.046,0,side*.016));
+            leverGeo=mergeGeometries([neck,grip],false)??new RoundedBoxGeometry(.105,.024,.035,2,.003);
+            neck.dispose();grip.dispose();
+          }
+          const lever=new THREE.Mesh(leverGeo,material);
+          lever.name=sliding?"Sliding door recessed pull":"Radiused door lever";
+          lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
+          lever.position.copy(position).addScaledVector(normal,side*.020);lever.rotation.y=angle;
+          lever.castShadow=false;lever.receiveShadow=true;door.add(lever);
+
           if(movingHardware){
             // Convert world-coordinate nominal hardware into this backplate's
             // local coordinates; all pieces then follow the same leaf pivot.
@@ -309,12 +353,14 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:1,normalMap:texture.normalMap,roughnessMap:texture.roughnessMap,normalScale:new THREE.Vector2(1.05,1.05),envMapIntensity:1.15,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
     mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.exteriorTexture=true;group.add(mesh);
   }
-  // Centre-plane witness retains the existing catalogue anchor convention.
+  // G09: Fibrous earthwool/glasswool R-value thermal cavity insulation batts
   if(mountFaces.length&&profile.core!=="masonry"){
     const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(mountFaces,3));
     g.computeVertexNormals();
-    const insulation=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xd8bb6d,side:THREE.DoubleSide,roughness:1,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1}));
-    insulation.userData.illustrativeInsulation=true;insulation.visible=false;group.add(insulation);
+    physicalUV(g,.58,1.16,[(wall.end[0]-wall.start[0])/length,(wall.end[1]-wall.start[1])/length]);
+    const insulation=new THREE.Mesh(g,cavityInsulationMaterial());
+    insulation.name="Thermal cavity insulation batts";
+    insulation.userData.illustrativeInsulation=true;insulation.receiveShadow=true;insulation.visible=false;group.add(insulation);
   }
   if(mountFaces.length){
     const mountGeometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(mountFaces,3));
@@ -333,7 +379,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   }
   const trim=fineTrimMesh(wall,joins);if(trim)group.add(trim);
   const timber=illustrativeTimberFrame(wall);if(timber)group.add(timber);
-  for(const accessory of nominalWallConnections(wall).children.slice())group.add(accessory);
+  for(const accessory of nominalWallConnections(wall,windClass).children.slice())group.add(accessory);
   if(profile.core!=="masonry"&&Math.abs((wall.endHeightM??wall.heightM)-wall.heightM)<1e-7){
     const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
     const sides=profile.role==="internal"?[1,-1]:[assembly.exteriorSide==="left"?-1:1];

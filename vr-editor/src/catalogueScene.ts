@@ -30,6 +30,7 @@ import { createEntryAssembly, createTimberSection } from "./exteriorGeometry.ts"
 import { createDesignAssembly, createOpeningStyle,toggleOpeningPanel } from "./extensionGeometry.ts";
 import { SITE_HOST_ID } from "./itemPlacement.ts";
 import {wallAssembly} from "./wallProfiles.ts";
+import {applyMicroDetailShadowPolicy,isSharedGeometry,isSharedMaterial,isSharedTexture} from "./renderPerformancePool.ts";
 
 type WallRun = WallSection & { gaps: [number, number][] };
 type Opening = { start: PlanPoint; end: PlanPoint; bottom: number; top: number; size: OpeningSize;
@@ -166,13 +167,13 @@ function dispose(root: THREE.Object3D) {
   const textures = new Set<THREE.Texture>();
   root.traverse(object => {
     if (!(object instanceof THREE.Mesh)||object.userData.sharedFurnitureAsset) return;
-    geometries.add(object.geometry);
+    if (!isSharedGeometry(object.geometry)) geometries.add(object.geometry);
     const faces = Array.isArray(object.material) ? object.material : [object.material];
-    for (const material of faces) materials.add(material);
+    for (const material of faces) if (!isSharedMaterial(material)) materials.add(material);
   });
   for(const geometry of geometries)geometry.dispose();
   for (const material of materials) {
-    if (material instanceof THREE.MeshStandardMaterial) for(const texture of ownedDetailTextures(material))if(texture)textures.add(texture);
+    if (material instanceof THREE.MeshStandardMaterial) for(const texture of ownedDetailTextures(material))if(texture&&!isSharedTexture(texture))textures.add(texture);
     material.dispose();
   }
   for(const texture of textures)texture.dispose();
@@ -400,6 +401,7 @@ export function createCatalogueScene(scene: THREE.Scene,ktx2?:import("three/addo
           group.userData.savedDraws=batchStaticFixtureParts(group,worktop);
         }
         if (worktop) addHost({ id: worktopId(placement.id), target: "worktop", mesh: worktop });
+        applyMicroDetailShadowPolicy(group);
         node = group;
       }
       // Stored wall anchors remain on the design centreline. Mount to the selected physical face.

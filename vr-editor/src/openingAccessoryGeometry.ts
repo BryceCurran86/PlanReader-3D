@@ -3,7 +3,7 @@ import {openingFits} from "./buildPlacement.ts";
 import type {WallVisual} from "./buildPlacement.ts";
 import type {WallAdditionOpening} from "./wallAdditionProtocol.ts";
 import {wallAssembly,isExteriorBoundaryWall} from "./wallProfiles.ts";
-export type AccessoryKind="stop"|"track"|"seal"|"bead"|"mullion"|"threshold"|"flashing"|"strike"|"hinge";
+export type AccessoryKind="stop"|"track"|"seal"|"bead"|"mullion"|"threshold"|"flashing"|"strike"|"hinge"|"floor-stop"|"weather-sweep";
 export type Accessory={kind:AccessoryKind;x:number;y:number;z:number;sx:number;sy:number;sz:number;contact:"x"|"y"|"z"|"none";cylinder?:boolean};
 export function openingAccessories(wall:WallVisual,o:WallAdditionOpening):Accessory[]{
  if(!openingFits(wall,o)||o.openingKind==="passage")return [];
@@ -25,6 +25,10 @@ export function openingAccessories(wall:WallVisual,o:WallAdditionOpening):Access
    const handed=(x:number)=>o.doorHingeEnd==="end"?w-x:x;
    for(const y of [.18,h*.5,h-.18]){add("hinge",handed(t-.004),y,-.024,.014,.075,.014,"none",true);add("hinge",handed(t-.017),y,-.018,.024,.075,.003,"z");}
    add("strike",handed(w-t),Math.min(1.02,h*.6),.012,.004,.065,.025,"x");
+   // G05: Floor-mounted architectural door stop & exterior weather sweep (unified in both measurement and rendering)
+   const swingSide=o.doorSwingSide==="left"?1:-1;
+   add("floor-stop",handed(.14),.020,swingSide*(d/2+.065),.024,.040,.024,"y",true);
+   if(isExteriorBoundaryWall(wall))add("weather-sweep",w/2,.007,0,span,.014,.012,"y");
   }else if(["sliding","cavity","barn","stacker","wide-stacker"].includes(mechanism)){
    const count=mechanism==="wide-stacker"?4:mechanism==="stacker"?3:1;
    for(let i=0;i<count;i++){const z=(i-(count-1)/2)*Math.min(.045,d/count);add("track",w/2,h-t-.009,z,span,.018,.014,"y");if(mechanism!=="barn")add("track",w/2,.006,z,span,.012,.014,"y");}
