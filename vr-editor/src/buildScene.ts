@@ -910,21 +910,26 @@ export function createBuildOverlay(scene: THREE.Scene) {
   menu.renderOrder = 23;
   menu.visible = false;
   scene.add(menu);
-  // A single reusable outline provides immediate hover feedback without
-  // uploading the full text atlas. Its normalized local coordinates use
-  // exactly the same hit layout as the visible keys.
-  const hoverGeometry=new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(-.5,-.5,0),new THREE.Vector3(.5,-.5,0),
-    new THREE.Vector3(.5,.5,0),new THREE.Vector3(-.5,.5,0)]);
-  const hoverMaterial=new THREE.LineBasicMaterial({color:0x8df3dc,depthTest:false,depthWrite:false,toneMapped:false});
-  const menuHighlight=new THREE.LineLoop(hoverGeometry,hoverMaterial);menuHighlight.renderOrder=24;menuHighlight.visible=false;menu.add(menuHighlight);
+  // Render in the same transparent pass as the menu atlas. An opaque
+  // LineLoop is drawn BEFORE the transparent menu even with higher renderOrder,
+  // and is therefore hidden by its background on WebXR. Four reusable solid
+  // strips give a legible outline without atlas uploads or thin GL lines.
+  const hoverGeometry=new THREE.PlaneGeometry(1,1);
+  const hoverMaterial=new THREE.MeshBasicMaterial({color:0xffd75a,transparent:true,opacity:1,depthTest:false,depthWrite:false,toneMapped:false,side:THREE.DoubleSide});
+  const menuHighlight=new THREE.Group();menuHighlight.name="toolbox-hover-highlight";menuHighlight.visible=false;menu.add(menuHighlight);
+  const strips=Array.from({length:4},()=>{
+    const mesh=new THREE.Mesh(hoverGeometry,hoverMaterial);mesh.renderOrder=24;mesh.frustumCulled=false;menuHighlight.add(mesh);return mesh;
+  });
   function highlightMenu(layout:MenuLayout,hover:number){
     const b=layout.buttons[hover];
-    menuHighlight.visible=!layout.radial&&!!b&&!b.disabled;
-    if(menuHighlight.visible){
-      menuHighlight.position.set((b.x+b.w/2)/layout.width-.5,.5-(b.y+b.h/2)/layout.height,.003);
-      menuHighlight.scale.set((b.w-4)/layout.width,(b.h-4)/layout.height,1);
-    }
+    menuHighlight.visible=!layout.radial&&!!b&&!b.disabled&&layout.width>0&&layout.height>0;
+    if(!menuHighlight.visible)return;
+    const x=(b.x+b.w/2)/layout.width-.5,y=.5-(b.y+b.h/2)/layout.height;
+    const w=b.w/layout.width,h=b.h/layout.height,dx=Math.min(7,b.w/4)/layout.width,dy=Math.min(7,b.h/4)/layout.height;
+    strips[0].position.set(x,y+h/2-dy/2,.003);strips[0].scale.set(w,dy,1);
+    strips[1].position.set(x,y-h/2+dy/2,.003);strips[1].scale.set(w,dy,1);
+    strips[2].position.set(x-w/2+dx/2,y,.003);strips[2].scale.set(dx,h,1);
+    strips[3].position.set(x+w/2-dx/2,y,.003);strips[3].scale.set(dx,h,1);
   }
   const mark = new THREE.Mesh(new THREE.RingGeometry(0.037, 0.057, 24),
     new THREE.MeshBasicMaterial({ color: 0x71f7dc, side: THREE.DoubleSide }));

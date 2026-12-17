@@ -2734,6 +2734,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         menuConsumed[index]=true;
         // The first trigger press activates one button. Release never needs to hit it again.
         if(!activateDisplayedMenu(layout))reportTool("Aim at a visible button, or move right stick to choose, then trigger.");
+        else {
+          const actuator=inputSources[index]?.gamepad?.hapticActuators?.[0];
+          try{if(actuator)void Promise.resolve(actuator.pulse(.45,45)).catch(()=>{});}catch{/* optional controller capability */}
+        }
         return;
       }
       
@@ -3435,7 +3439,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const rightPointer=inputSources.findIndex(s=>s?.handedness==="right"&&s.targetRayMode==="tracked-pointer");
         const hoverAllowed=false; // Menus are explicitly triggered, never opened by aim dwell.
         if(topEditing()&&automaticContext)closeTools();
-        if(modelDragActive()&&automaticContext)closeTools();
+        if(modelDragActive()&&toolsOpen)closeTools();
         if(hoverAllowed&&!toolsOpen&&now-lastContextProbe>=100){
           lastContextProbe=now;aimController(controllers[rightPointer]);
           const overPanel=automaticContext&&displayedMenuLayout&&buildOverlay.menuHit(raycaster,displayedMenuLayout);
@@ -3479,7 +3483,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           else if(menuStickArmed&&Math.hypot(...stick)>.6){menuFocus=adjacentMenuButton(displayedMenuLayout,menuFocus,stick[0],stick[1]);menuStickFocus=true;menuStickArmed=false;}
         }
         const hover=toolsOpen&&active>=0&&displayedMenuLayout?menuTarget(displayedMenuLayout):null;
-        if(displayedMenuLayout&&!displayedMenuLayout.radial&&(hover?.index??-1)!==lastMenuHover){
+        if(displayedMenuLayout&&(hover?.index??-1)!==lastMenuHover){
           buildOverlay.drawMenu(displayedMenuLayout,hover?.index??-1);
           lastMenuHover=hover?.index??-1;
         }
@@ -3524,9 +3528,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           lastMenuDraw=now;
           if(signature!==lastMenuSignature||!displayedMenuLayout||(hover?.index??-1)!==lastMenuHover){
             buildOverlay.sizeMenu(layout);
-            if(buildOverlay.drawMenu(layout,hover?.index??-1)){
+            // The new button geometry may differ from the previous displayed
+            // layout. Re-hit it after resizing rather than carrying an old index.
+            if(displayedMenuLayout&&menuStickFocus&&!displayedMenuAction(displayedMenuLayout,layout,menuFocus)){
+              menuStickFocus=false;menuFocus=-1;
+            }
+            if(active>=0)aimController(controllers[active]);
+            const nextHover=active>=0?menuTarget(layout):null;
+            if(buildOverlay.drawMenu(layout,nextHover?.index??-1)){
               buildOverlay.showMenu();lastMenuSignature=signature;displayedMenuLayout=layout;
-              lastMenuDraw=now;lastMenuHover=hover?.index??-1;
+              lastMenuDraw=now;lastMenuHover=nextHover?.index??-1;
             }else{displayedMenuLayout=null;buildOverlay.hideMenu();}
           }
         }

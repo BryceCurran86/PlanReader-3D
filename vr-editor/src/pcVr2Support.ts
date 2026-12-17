@@ -67,6 +67,7 @@ export interface PcVrInputSource {
   gamepad?: {
     mapping?: string;
     axes?: readonly number[];
+    hapticActuators?: ReadonlyArray<{pulse(intensity:number,duration:number):Promise<boolean>|boolean}>;
     buttons?: ReadonlyArray<{pressed?: boolean; value?: number} | null>;
   } | null;
 }

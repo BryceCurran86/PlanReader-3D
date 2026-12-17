@@ -436,6 +436,84 @@ def _extract_internal_wall_segments_m(
     return internals
 
 
+def _recover_uncovered_partition_tails(
+    room_entries: Sequence[Mapping[str, Any]],
+    ext_ring_pts: Sequence[tuple[float, float]],
+    draft_walls: Sequence[Mapping[str, Any]],
+    *, ox: float, oy: float,
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Add only partly suppressed source boundary tails to the review copy.
+
+    Existing wall IDs, coordinates and opening homes are immutable here.
+    Any candidate near a known aperture is conservatively withheld.
+    """
+    ext_edges = list(zip(ext_ring_pts, (*ext_ring_pts[1:], *ext_ring_pts[:1])))
+    existing = [(tuple(w["start"]), tuple(w["end"])) for w in draft_walls
+                if (w.get("assembly") or {}).get("sourceRole") == "internal"]
+    aperture_lines = []
+    for w in draft_walls:
+        a, b = w["start"], w["end"]
+        length = math.dist(a, b)
+        if length < 1e-6:
+            continue
+        ux, uy = (b[0]-a[0])/length, (b[1]-a[1])/length
+        for opening in w.get("openings", []):
+            lo, hi = opening["offsetM"], opening["offsetM"] + opening["widthM"]
+            aperture_lines.append(LineString([(a[0]+ux*lo,a[1]+uy*lo),(a[0]+ux*hi,a[1]+uy*hi)]))
+
+    def _covered_intervals(
+        a: tuple[float, float], b: tuple[float, float],
+        pool: Sequence[tuple[tuple[float, float], tuple[float, float]]], dist_tol: float,
+    ) -> list[tuple[float, float]]:
+        """Only remove the actual longitudinal overlap of nearby parallel faces."""
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dx, dy)
+        if length < 0.08:
+            return [(0.0, length)]
+        ux, uy = dx / length, dy / length
+        cuts: list[tuple[float, float]] = []
+        for ea, eb in pool:
+            edx, edy = eb[0] - ea[0], eb[1] - ea[1]
+            elength = math.hypot(edx, edy)
+            if elength < 0.05 or abs((dx * edx + dy * edy) / (length * elength)) < 0.97:
+                continue
+            p0 = (ea[0] - a[0]) * ux + (ea[1] - a[1]) * uy
+            p1 = (eb[0] - a[0]) * ux + (eb[1] - a[1]) * uy
+            lo, hi = max(0.0, min(p0, p1)), min(length, max(p0, p1))
+            if hi - lo < 0.02 or abs(p1 - p0) < 1e-9:
+                continue
+            # Check separation at BOTH ends of the overlapping interval.
+            # A nearby crossing at one end is not a shared wall face.
+            n0 = -(ea[0] - a[0]) * uy + (ea[1] - a[1]) * ux
+            n1 = -(eb[0] - a[0]) * uy + (eb[1] - a[1]) * ux
+            if any(abs(n0 + (n1 - n0) * (t - p0) / (p1 - p0)) > dist_tol for t in (lo, hi)):
+                continue
+            cuts.append((lo, hi))
+        return cuts
+
+    tails = []
+    for entry in room_entries:
+        ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.04, min_edge_m=0.06)
+        if not ring:
+            continue
+        for a,b in zip(ring, (*ring[1:], ring[0])):
+            length = math.dist(a,b)
+            if length < 0.12:
+                continue
+            cuts = _covered_intervals(a,b,ext_edges,0.22)
+            cuts += _covered_intervals(a,b,[*existing,*tails],0.20)
+            if not cuts:
+                continue  # Never admit unrelated new room edges.
+            ux,uy = (b[0]-a[0])/length,(b[1]-a[1])/length
+            for lo,hi in _subtract_intervals(length,cuts,min_seg=0.12):
+                segment=((a[0]+ux*lo,a[1]+uy*lo),(a[0]+ux*hi,a[1]+uy*hi))
+                line=LineString(segment)
+                if any(line.distance(aperture)<0.12 for aperture in aperture_lines):
+                    continue
+                tails.append(segment)
+    return tails
+
+
 def _project_openings_onto_draft_walls(
     draft_walls: list[dict[str, Any]],
     openings: Sequence[Mapping[str, Any]],
@@ -1013,6 +1091,27 @@ def build_vr_editable_design_from_ordered_geometry(
         default_door_h_m=default_door_h_m,
     )
 
+    # Recover source-boundary tails only after hosting all existing openings.
+    # Existing wall identities and the opening assignments are never reselected.
+    recovered_tails = []
+    if not opening_counts["unhosted"]:
+        recovered_tails = _recover_uncovered_partition_tails(room_entries, ext_ring or (), draft_walls, ox=ox, oy=oy)
+    added_tail_count = 0
+    for a,b in recovered_tails:
+        if len(draft_walls) >= 490:
+            break
+        draft_walls.append({
+            "scopeKey": source_key,
+            "proposalId": f"design-int-tail-{added_tail_count + 1:03d}",
+            "levelId": "level-1",
+            "start": [round(a[0],3),round(a[1],3)],
+            "end": [round(b[0],3),round(b[1],3)],
+            "heightM": wall_h_m,
+            "assembly": {"profile": "internal-timber","thicknessMm":116,"exteriorSide":"left","sourceRole":"internal"},
+            "openings": [],
+        })
+        added_tail_count += 1
+
     # 4. Room-polygon Ceilings + Raked profiles + Per-Room PBR Floor Finishes
     draft_ceilings: list[dict[str, Any]] = []
     raked_ceiling_count = 0
@@ -1195,7 +1294,8 @@ def build_vr_editable_design_from_ordered_geometry(
             "slabThicknessAuthority": slab_authority,
             "roofAuthority": roof_authority,
             "exteriorWalls": len(ext_ring) if ext_ring else 0,
-            "internalWalls": len(internal_segs),
+            "internalWalls": len(internal_segs) + added_tail_count,
+            "recoveredPartitionTails": added_tail_count,
             "doors": opening_counts["door"],
             "windows": opening_counts["window"],
             "passages": opening_counts["passage"],
