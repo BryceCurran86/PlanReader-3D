@@ -19,7 +19,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pymupdf shapely opencv-python-headless numpy openpyxl reportlab
+          pip install pytest pymupdf shapely opencv-python-headless numpy openpyxl reportlab pandas plotly pillow streamlit
       - name: Run T79 permanent invariants & T41-T80 residential suite
         run: |
           PYTHONPATH=. python -m pytest -q tests/test_t79_residential_invariants.py tests/test_t41_to_t80_complete_residential_suite.py tests/test_takeoff_row_contract_drift.py tests/test_sqlite_takeoff_publication_audit.py
