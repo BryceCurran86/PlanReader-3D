@@ -780,3 +780,111 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
         "signoff_ready": len(items) == 0,
         "items": items,
     }
+
+
+def build_vr_scene_handoff_from_ordered_geometry(
+    page_result: Mapping[str, Any],
+    *,
+    evidence: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """T32/T34: build a clean, identity-bound VR Editor scene handoff from ordered geometry.
+
+    Passes locked room polygons, real doors (with swing/cavity direction),
+    windows (with real sill/head & glazing opacity), ceiling heights/pitches,
+    and live 9-trade summary into VR without mutating locked geometry or
+    authorising commercial publication.
+    """
+    ev = evidence if evidence is not None else (page_result.get("residential_review") or {})
+    da = ev.get("dimension_authority") or {}
+    mm_per_pt = da.get("mm_per_pt")
+    scale_m = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else None
+    he = ev.get("heights_evidence") or {}
+    wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm")
+    head_h_mm = he.get("joinery_head_height_mm")
+    cf = ev.get("ceiling_features") or {}
+    pitch_deg = cf.get("dominant_pitch_degrees")
+    oa = ev.get("opening_completeness_audit") or {}
+    nt = ev.get("unified_nine_trade_takeoff") or {}
+
+    vr_rooms: list[dict[str, Any]] = []
+    for r in page_result.get("regions") or ():
+        pts = r.get("polygon_pdf_pts") or ()
+        if scale_m and len(pts) >= 3:
+            pts_m = [[round(float(x) * scale_m, 4), round(float(y) * scale_m, 4)] for x, y in pts]
+            vr_rooms.append({
+                "room_id": r.get("region_id"),
+                "name": r.get("display_name"),
+                "role": r.get("role"),
+                "polygon_m": pts_m,
+                "ceiling_height_m": round(float(wall_h_mm) / 1000.0, 3) if wall_h_mm else None,
+                "roof_pitch_degrees": pitch_deg,
+            })
+
+    vr_openings: list[dict[str, Any]] = []
+    for op in oa.get("openings") or ():
+        b = op.get("bounds_pdf_pts")
+        cat = classify_opening_category(op)
+        is_glazed = cat in ("window", "sliding_door", "stacker", "corner_stacker", "bifold")
+        vr_openings.append({
+            "opening_id": op.get("opening_id"),
+            "category": cat,
+            "label": op.get("label"),
+            "width_m": round(float(op["takeoff_width_mm"]) / 1000.0, 4) if op.get("takeoff_width_mm") else None,
+            "height_m": round(float(op["opening_height_mm"] or head_h_mm) / 1000.0, 4) if (op.get("opening_height_mm") or head_h_mm) else None,
+            "sill_m": round(float(op["sill_height_mm"]) / 1000.0, 4) if op.get("sill_height_mm") is not None else 0.0,
+            "swing_direction": op.get("swing_direction"),
+            "glazing_transparent": is_glazed,
+            "glazing_opacity": 0.35 if is_glazed else 1.0,
+            "jamb_boundary_rule": True,
+            "bounds_m": [round(float(v) * scale_m, 4) for v in b] if (scale_m and isinstance(b, (list, tuple)) and len(b) == 4) else None,
+        })
+
+    return {
+        "schema_version": UNIFIED_TAKEOFF_SCHEMA_VERSION,
+        "source_sha256": page_result.get("source_sha256"),
+        "page_index": page_result.get("page_index"),
+        "wall_inventory_sha256": page_result.get("wall_inventory_sha256"),
+        "scale_mm_per_pt": mm_per_pt,
+        "wall_height_m": round(float(wall_h_mm) / 1000.0, 3) if wall_h_mm else None,
+        "roof_pitch_degrees": pitch_deg,
+        "room_count": len(vr_rooms),
+        "opening_count": len(vr_openings),
+        "rooms": vr_rooms,
+        "openings": vr_openings,
+        "live_nine_trade_ledger": nt.get("trade_ledger") or [],
+        "live_recalculation_supported": True,
+        "quantity_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def recalculate_nine_trade_on_room_edit(
+    regions: Sequence[Mapping[str, Any]],
+    openings: Sequence[Mapping[str, Any]],
+    *,
+    edited_region_id: str,
+    new_polygon_pdf_pts: Sequence[Sequence[float]],
+    mm_per_pt: float,
+    wall_height_mm: Optional[float],
+    joinery_head_height_mm: Optional[float],
+    dominant_pitch_degrees: Optional[float] = None,
+    space_accounting: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """T34: live-recalculate all 9 trades when a user moves/resizes a room wall in VR."""
+    updated_regions = [
+        (
+            {**r, "polygon_pdf_pts": [tuple(pt) for pt in new_polygon_pdf_pts]}
+            if str(r.get("region_id")) == str(edited_region_id)
+            else dict(r)
+        )
+        for r in regions
+    ]
+    return build_unified_nine_trade_takeoff(
+        regions=updated_regions,
+        openings=openings,
+        mm_per_pt=mm_per_pt,
+        wall_height_mm=wall_height_mm,
+        joinery_head_height_mm=joinery_head_height_mm,
+        dominant_pitch_degrees=dominant_pitch_degrees,
+        space_accounting=space_accounting,
+    )

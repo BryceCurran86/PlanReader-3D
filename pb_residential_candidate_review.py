@@ -33,6 +33,7 @@ from pb_residential_structural_authentication import authenticate_residential_st
 from pb_unified_building_takeoff import (
     build_discrepancy_review_checklist,
     build_unified_nine_trade_takeoff,
+    build_vr_scene_handoff_from_ordered_geometry,
     emit_canonical_takeoff_rows,
     extract_cabinetry_from_internal_elevations,
     extract_framing_specs_from_sheets,
@@ -221,4 +222,5 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         quantity_authorized=False,commercial_publishable=False,
     )
     payload["discrepancy_review_checklist"]=build_discrepancy_review_checklist(payload)
+    payload["vr_scene_handoff"]=build_vr_scene_handoff_from_ordered_geometry(result, evidence=payload)
     return payload

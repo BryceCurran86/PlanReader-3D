@@ -127,3 +127,52 @@ def test_batch_cd_internal_elev_cabinetry_framing_specs_21field_rows_boq_csv_and
     })
     assert checklist["signoff_ready"] is False
     assert checklist["total_review_items"] == 4
+
+
+def test_batch_e_vr_handoff_and_live_edit_recalculation():
+    from pb_unified_building_takeoff import (
+        build_vr_scene_handoff_from_ordered_geometry,
+        recalculate_nine_trade_on_room_edit,
+    )
+
+    regions = [
+        {"region_id": "bed1", "display_name": "BED 1", "role": "named_region", "polygon_pdf_pts": [(0, 0), (40, 0), (40, 40), (0, 40)]},
+    ]
+    openings = [
+        {"opening_id": "w1", "opening_category": "window", "label": "1218 SGW", "takeoff_width_mm": 1800.0, "opening_height_mm": 1200.0, "sill_height_mm": 900.0, "bounds_pdf_pts": [10.0, 0.0, 28.0, 1.0]},
+    ]
+    page_result = {
+        "source_sha256": "sha-test",
+        "page_index": 2,
+        "wall_inventory_sha256": "wall-sha",
+        "regions": regions,
+    }
+    evidence = {
+        "dimension_authority": {"mm_per_pt": 100.0},
+        "heights_evidence": {"ceiling_height_mm": 2700.0, "joinery_head_height_mm": 2100.0},
+        "ceiling_features": {"dominant_pitch_degrees": 25.0},
+        "opening_completeness_audit": {"openings": openings},
+        "unified_nine_trade_takeoff": {"trade_ledger": [{"trade": "5_floors", "primary_quantity": 16.0}]},
+    }
+    vr = build_vr_scene_handoff_from_ordered_geometry(page_result, evidence=evidence)
+    assert vr["room_count"] == 1
+    assert vr["opening_count"] == 1
+    assert vr["openings"][0]["glazing_transparent"] is True
+    assert vr["openings"][0]["glazing_opacity"] < 1.0
+    assert vr["wall_height_m"] == 2.7
+    assert vr["roof_pitch_degrees"] == 25.0
+    assert vr["quantity_authorized"] is False
+
+    # Resize BED 1 from 4m x 4m (16 m2) to 5m x 4m (20 m2) -> live recalc updates floors, walls, ceilings, skirting
+    space_acc = {"spaces": [{"region_id": "bed1", "space_class": "bedroom"}]}
+    recalc = recalculate_nine_trade_on_room_edit(
+        regions, openings,
+        edited_region_id="bed1",
+        new_polygon_pdf_pts=[(0, 0), (50, 0), (50, 40), (0, 40)],
+        mm_per_pt=100.0,
+        wall_height_mm=2700.0,
+        joinery_head_height_mm=2100.0,
+        space_accounting=space_acc,
+    )
+    assert math.isclose(recalc["measurements"]["ceiling_measurements"][0]["measured_ceiling_area_m2"], 20.0, abs_tol=0.01)
+    assert math.isclose(recalc["skirting"]["total_net_skirting_lm"], 18.0, abs_tol=0.01)
