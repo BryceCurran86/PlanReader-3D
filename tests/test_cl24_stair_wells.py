@@ -68,7 +68,7 @@ def room(name, x0, y0, x1, y1):
 
 
 def test_the_opening_is_taken_off_the_upper_floor_once():
-    well = {"bbox_pdf_pts": [4, 0, 6, 3], "floor_is_open": True}
+    well = {"bbox_pdf_pts": [4, 0, 6, 3], "width_mm": 2000, "going_mm": 240, "floor_is_open": True}
     ground = level(0, [room("LIVING", 0, 0, 10, 5)], [dict(well)])
     covered = align_multistorey_levels([ground, level(1, [room("HALL", 0, 0, 10, 5)], [well])])["levels"]
     assert covered[0]["stair_void_deduction_m2"] == 0 and covered[1]["inter_storey_floor_structure_m2"] == 44
