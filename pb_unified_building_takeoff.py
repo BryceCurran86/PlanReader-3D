@@ -950,6 +950,11 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     for op in oa.get("openings") or ():
         if op.get("width_reconciliation_status") == "DISCREPANCY_REVIEW":
             items.append({"category": "opening_width_discrepancy", "detail": f"{op.get('opening_id')} {op.get('label')} delta={op.get('printed_vs_geometric_delta_mm')}mm"})
+    drawn = evidence.get("drawn_opening_audit") or {}
+    for row in drawn.get("printed_tags_exceed_openings") or ():
+        items.append({"category": "tagged_openings_not_read", "detail": f"the plan prints {row['tags_printed']} {row['kind']} tags ({', '.join(row['tags'])}) but only {row['openings_read']} {row['kind']} openings were read; add the missing ones before using wall areas"})
+    if drawn.get("abstained_arcs"):
+        items.append({"category": "door_swings_without_a_doorway", "detail": f"{len(drawn['abstained_arcs'])} of {drawn.get('swing_arc_count')} drawn door swings could not be tied to one doorway"})
     sp = evidence.get("space_accounting") or {}
     if sp.get("unresolved_region_count", 0) > 0:
         items.append({"category": "unresolved_enclosed_spaces", "detail": f"{sp['unresolved_region_count']} unlabelled/narrow regions retained for review"})

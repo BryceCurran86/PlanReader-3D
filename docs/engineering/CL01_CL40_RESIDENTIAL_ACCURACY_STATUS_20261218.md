@@ -491,3 +491,27 @@ Not done: several floor plans on one sheet, each measured at its own scale. The 
 (`extra_CP_Drafting`, US feet and inches) stays refused: its roof is a picture and a watermark crosses both drawings.
 Elevations of a reduced set still use their printed scale; the review list asks for them to be checked. The Tarneit plan's
 openings are not found yet.
+
+### Openings on other offices' plans (CL16, 19 December)
+
+Four of seven other plans tried returned no openings. Walls were only recognised when drawn at 0.7 pt or heavier. Fixed:
+
+- The wall line weight is now read from each sheet. The drawn door swings decide it: the right reading is the one where
+  most swings close across a wall gap. The usual weight stays when it already explains half of them.
+- A door hung hard against a cross wall is found, but only when its drawn swing confirms it.
+- A door arc drawn as separate touching chords is one swing, and the leaf's end line no longer counts as wall.
+- A wall-weight line that has lost its CAD layer name still rules out a gap (it made brick piers look like windows).
+- The review list names the printed window and door tags when more are printed than were read, and counts unresolved swings.
+
+| Plan | Doors before, after | Windows before, after | Printed tags still short |
+|---|---|---|---|
+| Canterbury (10) | 0, 8 of 8 swings | 0, 3 | 11 window tags |
+| NatHERS upper (01) | 0, 10 of 10 swings | 0, 0 | 12 window tags |
+| Tarneit (07) | 0, 7 | 0, 0 | 10 window, 21 door tags |
+| Derbyshire (02) | 0, 4 | 4, 3 | 15 window, 15 door tags |
+| QECAD 01 (19) | refused, 8 | refused, 21 | none printed |
+| Acacia | 2, 4 | 6, 6 | none printed |
+| Noosa (08, angled walls) | 0, 0 | 0, 0 | 4 window tags |
+
+Lot16, 3Laurel and Q5446 quantities did not change. Boxes were checked on the drawings by eye; no signed opening schedule
+exists for these plans. Windows whose wall faces are drawn straight through remain unread on these plans.

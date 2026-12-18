@@ -1824,6 +1824,7 @@ def trace_outlined_vector_floor_plan(
             mm_per_pt=mm_per_pt,
             words=ocr_words,
             region_of_interest=(bx0, by0, bx1, by1),
+            tag_words=page_text(page, "words") or (),
         )
 
         # CL10: external wall line from drawn faces closed across those openings.

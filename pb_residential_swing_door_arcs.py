@@ -172,6 +172,8 @@ def path_chains(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[int, list[t
 
 DASH_MAX_MM = 150.0
 DASH_GAP_MAX_MM = 110.0
+# A solid arc may be drawn as separate chords that touch: a 1300 mm leaf in eight chords has 255 mm ones.
+CHORD_MAX_MM = 270.0
 DASH_TURN_MAX_DEG = 35.0
 MIN_DASHES = 4
 
@@ -188,9 +190,11 @@ def dash_chains(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list
     if not mm_per_pt or mm_per_pt <= 0:
         return []
     max_len, max_gap = DASH_MAX_MM / mm_per_pt, DASH_GAP_MAX_MM / mm_per_pt
+    max_chord = CHORD_MAX_MM / mm_per_pt
     cos_turn = math.cos(math.radians(DASH_TURN_MAX_DEG))
     dashes: list[tuple[int, tuple[float, float], tuple[float, float], tuple[Any, ...]]] = []
     vertices: dict[int, list[tuple[float, float]]] = {}
+    chords: set[int] = set()     # longer than a dash: joined only where the two touch
     for idx, d in enumerate(drawings):
         items = d.get("items") or ()
         if not 1 <= len(items) <= 3 or d.get("fill") is not None or not _is_dark(d.get("color")):
@@ -206,13 +210,15 @@ def dash_chains(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list
         if not pts:
             continue  # a dash is one connected stroke
         length = sum(math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
-        if 0.05 < length <= max_len and math.dist(pts[0], pts[-1]) > 0.05:
+        if 0.05 < length <= max_chord and math.dist(pts[0], pts[-1]) > 0.05:
+            if length > max_len:
+                chords.add(len(dashes))
             style = (round(float(d.get("width") or 0.0), 2), tuple(round(float(c), 2) for c in d.get("color") or ()))
             vertices[len(dashes)] = pts
             dashes.append((idx, pts[0], pts[-1], style))
     if len(dashes) < MIN_DASHES:
         return []
-    cell = max(max_gap, max_len)
+    cell = max(max_gap, max_len, _JOIN_TOL_PT)
     grid: dict[tuple[int, int], list[tuple[int, int]]] = {}
     for k, (_, a, b, _) in enumerate(dashes):
         for e, p in ((0, a), (1, b)):
@@ -238,7 +244,7 @@ def dash_chains(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list
                         continue
                     q = end_pt(j, f)
                     gap = math.dist(p, q)
-                    if gap > max_gap:
+                    if gap > (_JOIN_TOL_PT if k in chords or j in chords else max_gap):
                         continue
                     other_in = outward(j, f)
                     if -(out[0] * other_in[0] + out[1] * other_in[1]) < cos_turn:
@@ -376,6 +382,51 @@ def _leaf_lines(arc: SwingArc, segs, tol_pt: float) -> list[int]:
     return sorted(set(found))
 
 
+LEAF_THICKNESS_MAX_MM = 55.0     # a 35 to 50 mm leaf; the thinnest wall is 70 mm
+
+
+def leaf_box_paths(arc: SwingArc, segs, tol_pt: float, mm_per_pt: float) -> list[int]:
+    """Paths drawing nothing but the sides and ends of the arc's leaf, when it is drawn as a thin box.
+
+    The box's end lies on the wall face beside the hinge, so left in it reads as a piece of wall standing in the doorway.
+    """
+    thick = LEAF_THICKNESS_MAX_MM / mm_per_pt
+    reach = 1.2 * arc.radius_pt + thick
+    cx, cy = arc.centre
+    by_path: dict[int, list] = {}
+    beyond: set[int] = set()
+    for idx, a, b in segs:
+        if max(abs(a[0] - cx), abs(b[0] - cx), abs(a[1] - cy), abs(b[1] - cy)) > reach:
+            beyond.add(idx)
+        else:
+            by_path.setdefault(idx, []).append((a, b))
+    local = [(idx, a, b) for idx, lines in by_path.items() for a, b in lines]
+    out: set[int] = set()
+    for side in _leaf_lines(arc, local, tol_pt):
+        for a, b in by_path[side]:
+            length = math.dist(a, b)
+            if min(math.dist(a, arc.centre), math.dist(b, arc.centre)) > tol_pt or abs(length - arc.radius_pt) > LEAF_LENGTH_TOLERANCE * arc.radius_pt:
+                continue
+            ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+
+            def place(p, a=a, ux=ux, uy=uy):
+                return (p[0] - a[0]) * ux + (p[1] - a[1]) * uy, (p[0] - a[0]) * -uy + (p[1] - a[1]) * ux
+
+            near = [(idx, [tuple(map(place, line)) for line in lines]) for idx, lines in by_path.items()
+                    if idx not in arc.paths and idx not in beyond]
+            for sign in (1.0, -1.0):
+                depth = {round(sign * v0, 2) for _i, lines in near for (u0, v0), (u1, v1) in lines
+                         if abs(v0 - v1) <= 0.1 and 0.2 < sign * v0 <= thick
+                         and min(u0, u1) <= 0.12 * length and max(u0, u1) >= 0.88 * length}
+                if not depth:
+                    continue
+                far = min(depth)
+                for idx, lines in near:
+                    if all(-0.15 <= sign * v <= far + 0.15 and -0.15 <= u <= length + 0.15 for line in lines for u, v in line):
+                        out.add(idx)
+    return sorted(out)
+
+
 GAP_ALONG_SHARE = 0.70
 DOOR_GAP_TOLERANCE_MM = 150.0
 SIDELIGHT_GLAZED_SHARE = 0.8
@@ -485,7 +536,11 @@ def detect_swing_doors(
     abstained: list[dict[str, Any]] = []
 
     def matching(p, q):
-        return [k for k, g in enumerate(gaps) if _line_in_gap(p, q, g)]
+        return [k for k, g in enumerate(gaps) if g.get("gap_kind") != "beside_cross_wall" and _line_in_gap(p, q, g)]
+
+    def beside(p, q):
+        return [k for k, g in enumerate(gaps) if g.get("gap_kind") == "beside_cross_wall" and _line_in_gap(p, q, g)
+                and abs(float(g["gap_width_mm"]) - math.dist(p, q) * mm_per_pt) <= DOOR_GAP_TOLERANCE_MM]
 
     used_arcs: set[int] = set()
     groups: list[tuple[str, list, int]] = []
@@ -519,6 +574,8 @@ def detect_swing_doors(
             continue
         m_start = matching(a.centre, a.start)
         m_end = matching(a.centre, a.end)
+        if not m_start and not m_end:     # no gap between two lengths of wall: hung against a cross wall
+            m_start, m_end = beside(a.centre, a.start), beside(a.centre, a.end)
         if len(m_start) == 1 and not m_end:
             groups.append(("swing", [(a, a.start)], m_start[0]))
         elif len(m_end) == 1 and not m_start:

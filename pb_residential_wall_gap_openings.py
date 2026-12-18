@@ -36,6 +36,7 @@ MAX_WALL_MM = 400.0
 MIN_GAP_MM = 300.0
 MAX_GAP_MM = 6500.0
 TAG_BESIDE_WALL_MM = 900.0  # a printed opening tag sits beside its own wall
+TAG_AROUND_PLAN_MM = 2500.0
 MIN_JAMB_MM = 40.0
 GLAZING_SPAN_SHARE = 0.80
 _AXIS_TOL_PT = 0.15
@@ -150,6 +151,8 @@ def detect_wall_gap_openings(
     region_of_interest: tuple[float, float, float, float] | None = None,
     include_open_passages: bool = True,
     id_prefix: str = "wall-gap",
+    wall_paths: set[int] | None = None,
+    swings: Sequence[tuple[float, float, float]] = (),
 ) -> dict[str, Any]:
     base = {"schema_version": WALL_GAP_OPENINGS_SCHEMA_VERSION, "review_only": True,
             "quantity_authorized": False, "commercial_publishable": False,
@@ -161,8 +164,11 @@ def detect_wall_gap_openings(
         x0, y0, x1, y1 = region_of_interest
         segs = [s for s in segs if (y0 <= s[2] <= y1 and s[4] >= x0 and s[3] <= x1) if s[1] == 0] + \
                [s for s in segs if (x0 <= s[2] <= x1 and s[4] >= y0 and s[3] <= y1) if s[1] == 1]
-    heavy = [s for s in segs if s[0] >= heavy_wall_stroke_pt]
-    thin = [s for s in segs if s[0] < heavy_wall_stroke_pt]
+    heavy = [s for s in segs if s[0] >= heavy_wall_stroke_pt and (wall_paths is None or s[5] in wall_paths)]
+    thin = [s for s in segs if s[0] < heavy_wall_stroke_pt or (wall_paths is not None and s[5] not in wall_paths)]
+    # Layer names are not always kept line by line: a line without one, as heavy as a wall, still counts against a gap.
+    unnamed = _levels([s for s in thin if s[0] >= 0.97 * heavy_wall_stroke_pt and not drawings[s[5]].get("layer")]) \
+        if wall_paths is not None else {}
     levels = _levels(heavy)
     cross_levels: dict[int, dict[float, list]] = defaultdict(dict)
     for (ax, lvl), rows in levels.items():
@@ -215,6 +221,12 @@ def detect_wall_gap_openings(
                     for (axm, lm), rows in levels.items() if axm == axis
                 ):
                     continue
+                if any(
+                    sum(b - a for a, b in _merge([(max(a, g_lo), min(b, g_hi)) for a, b, _ in rows if b > g_lo and a < g_hi], join))
+                    >= 0.5 * (g_hi - g_lo)
+                    for (axm, lm), rows in unnamed.items() if axm == axis and l1 - 0.4 <= lm <= l2 + 0.4
+                ):
+                    continue
                 if axis == 0:
                     box = (g_lo, l1, g_hi, l2)
                 else:
@@ -257,8 +269,17 @@ def detect_wall_gap_openings(
                     "inner_line_intervals_pdf_pts": [list(v) for v in _merge(inner_intervals, join)],
                     "gap_kind": kind,
                 }
+            near = [x if axis == 0 else y for x, y, _r in swings if l1 - 1.5 <= (y if axis == 0 else x) <= l2 + 1.5]
+            if near:
+                for box, gap_mm in _gaps_beside_cross_walls(both, near, f1 + f2, (l1, l2), cross_levels.get(1 - axis, {}), mm_per_pt):
+                    found.setdefault(("cross", axis, round(l1, 1), round(box[0], 1), round(box[1], 1)), {
+                        "axis": "horizontal" if axis == 0 else "vertical",
+                        "bounds_pdf_pts": [round(v, 3) for v in ((box[0], l1, box[1], l2) if axis == 0 else (l1, box[0], l2, box[1]))],
+                        "gap_width_mm": round(gap_mm, 1), "wall_thickness_mm": round(sep * mm_per_pt, 1),
+                        "glazing_line_count": 0, "inner_line_intervals_pdf_pts": [], "gap_kind": "beside_cross_wall",
+                    })
     # Prefer the thickest band per gap (faces of a cavity wall pair up twice).
-    rows = sorted(found.values(), key=lambda r: -r["wall_thickness_mm"])
+    rows = sorted(found.values(), key=lambda r: (r["gap_kind"] == "beside_cross_wall", -r["wall_thickness_mm"]))
     kept: list[dict[str, Any]] = []
     for r in rows:
         if any(_overlap(r["bounds_pdf_pts"], k["bounds_pdf_pts"], share=0.5) for k in kept):
@@ -279,6 +300,40 @@ def detect_wall_gap_openings(
         o["opening_id"] = f"{id_prefix}-{k:03d}"
     return dict(base, status="CANDIDATE" if openings else "ABSTAINED",
                 reason=None if openings else "no_wall_gaps", openings=openings)
+
+
+def _gaps_beside_cross_walls(band, hinges, faces, levels, crossing, mm_per_pt: float):
+    """Door-sized spaces between the end of a wall and a wall standing across its line.
+
+    A door hung hard against a cross wall has no wall of its own on that side. The space is only a place a door may
+    close: a drawn swing has to confirm it, and without one it is never reported.
+    """
+    l1, l2 = levels
+    sep = l2 - l1
+
+    def covers(rows) -> bool:
+        return sum(max(0.0, min(b, l2) - max(a, l1)) for a, b, _ in rows) >= 0.8 * sep
+
+    walls = sorted(at for at, rows in crossing.items() if covers(rows))
+    lo_mm, hi_mm, thin, thick = 450.0, 2700.0, MIN_WALL_MM / mm_per_pt, MAX_WALL_MM / mm_per_pt
+    out = []
+    for lo, hi in band:
+        for end, way in ((hi, 1.0), (lo, -1.0)):
+            if not any(-2.0 <= (h - end) * way <= hi_mm / mm_per_pt for h in hinges):
+                continue
+            for at in walls if way > 0 else reversed(walls):
+                gap = (at - end) * way * mm_per_pt
+                if gap < lo_mm:
+                    continue
+                if gap > hi_mm:
+                    break
+                if not any(thin <= (w - at) * way <= thick for w in walls):
+                    continue      # a single line across is not a wall
+                g_lo, g_hi = min(end, at), max(end, at)
+                if not any(a < g_hi - 0.5 and b > g_lo + 0.5 for a, b in faces):
+                    out.append(((g_lo, g_hi), gap))
+                break
+    return out
 
 
 def _category(gap_kind: str, tag_kind: str | None) -> str:
@@ -323,6 +378,42 @@ def _overlap(a, b, share: float = 0.2) -> bool:
 
 
 
+DEFAULT_WALL_STROKE_PT = 0.7
+MIN_WALL_STROKE_PT = 0.2
+MIN_EXTRA_DOORS = 2
+
+
+def _wall_readings(drawings) -> list[tuple[float, set[int] | None]]:
+    """Ways the sheet may draw its walls: each pen weight it uses, and the same on layers the source names as walls."""
+    from pb_source_layer_roles import is_source_wall_layer
+
+    segs = [s for s in _axis_segments(drawings, set()) if s[0] >= MIN_WALL_STROKE_PT]
+    length: dict[float, float] = defaultdict(float)
+    for w, _axis, _level, lo, hi, _idx in segs:
+        length[w] += hi - lo
+    weights = sorted((w for w in length if length[w] >= 0.01 * sum(length.values())), reverse=True)
+    on_layers = {i for i, d in enumerate(drawings) if is_source_wall_layer(str(d.get("layer") or ""))}
+    layer_weights = sorted({s[0] for s in segs if s[5] in on_layers}, reverse=True)
+    return [(w - 1e-6, None) for w in weights] + [(w - 1e-6, on_layers) for w in layer_weights]
+
+
+def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict[str, Any]]:
+    """Tagged windows and doors the plan prints more of than were read. A tag is counted once however often it is printed."""
+    printed: dict[str, set[str]] = {"window": set(), "door": set()}
+    for w in words or ():
+        m = re.fullmatch(r"(W|D)\s*-?\s*(\d{1,3})([A-Z]?)", str(w[4]).strip().upper())
+        if not m:
+            continue
+        x, y = (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2
+        if region_of_interest and not (region_of_interest[0] <= x <= region_of_interest[2] and region_of_interest[1] <= y <= region_of_interest[3]):
+            continue
+        printed["window" if m.group(1) == "W" else "door"].add(f"{m.group(1)}{m.group(2)}{m.group(3)}")
+    glazed = sum(o.get("gap_kind") == "glazed" for o in openings)
+    read = {"window": glazed, "door": len(openings) - glazed}
+    return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags)}
+            for kind, tags in printed.items() if len(tags) > read[kind]]
+
+
 def detect_drawn_plan_openings(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -330,6 +421,7 @@ def detect_drawn_plan_openings(
     words: Sequence[Sequence[Any]] = (),
     region_of_interest: tuple[float, float, float, float] | None = None,
     include_open_passages: bool = True,
+    tag_words: Sequence[Sequence[Any]] = (),
 ) -> dict[str, Any]:
     """Doors, windows, sliders and open passages from drawn ink, one per gap.
 
@@ -340,6 +432,7 @@ def detect_drawn_plan_openings(
     """
     from pb_residential_swing_door_arcs import (
         _leaf_lines,
+        leaf_box_paths,
         _straight_segments,
         detect_swing_doors,
         find_swing_arcs,
@@ -349,16 +442,40 @@ def detect_drawn_plan_openings(
     arc_paths = {i for a in arcs for i in a.paths}
     segs = [s for s in _straight_segments(drawings) if s[0] not in arc_paths]
     hinge_tol = max(0.6, 25.0 / mm_per_pt) if mm_per_pt else 0.6
-    leaf_paths = {i for a in arcs for i in _leaf_lines(a, segs, hinge_tol)}
-    gaps = detect_wall_gap_openings(
-        drawings, mm_per_pt=mm_per_pt, words=(), exclude_path_indices=sorted(arc_paths | leaf_paths),
-        region_of_interest=region_of_interest, include_open_passages=True, id_prefix="gap",
-    )
-    gap_rows = gaps.get("openings") or []
-    doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
-                               region_of_interest=region_of_interest, id_prefix="door")
+    leaf_paths = {i for a in arcs for i in (*_leaf_lines(a, segs, hinge_tol), *leaf_box_paths(a, segs, hinge_tol, mm_per_pt))}
+
+    def read(weight: float, wall_paths: set[int] | None):
+        rows = detect_wall_gap_openings(
+            drawings, mm_per_pt=mm_per_pt, words=(), exclude_path_indices=sorted(arc_paths | leaf_paths),
+            region_of_interest=region_of_interest, include_open_passages=True, id_prefix="gap",
+            heavy_wall_stroke_pt=weight, wall_paths=wall_paths, swings=[(*a.centre, a.radius_pt) for a in arcs],
+        ).get("openings") or []
+        return rows, detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=rows, words=words,
+                                        region_of_interest=region_of_interest, id_prefix="door")
+
+    # How heavy a wall line is differs from office to office. The drawn door swings tell which reading is right: each
+    # must close across a gap in a wall, and furniture, roof or dimension lines do not leave gaps under door swings.
+    weight, wall_paths = DEFAULT_WALL_STROKE_PT, None
+    gap_rows, doors = read(weight, wall_paths)
+
+
+    def resolved(found) -> int:
+        return len(arcs) - len(found.get("abstained_arcs") or ())
+
+    closed = first_closed = resolved(doors)
+    first_glazed = [g for g in gap_rows if g["gap_kind"] == "glazed"]
+    if mm_per_pt and mm_per_pt > 0 and 2 * closed < len(arcs):
+        for other, paths in _wall_readings(drawings):
+            rows, found = read(other, paths)
+            n = resolved(found)
+            if n > closed and n >= first_closed + MIN_EXTRA_DOORS:
+                closed, weight, wall_paths, gap_rows, doors = n, other, paths, rows, found
+    if (weight, wall_paths) != (DEFAULT_WALL_STROKE_PT, None):
+        # a sheet may draw outside walls heavier than inside ones: windows read at the heavier weight still stand
+        gap_rows = gap_rows + [g for g in first_glazed
+                               if not any(_overlap(g["bounds_pdf_pts"], k["bounds_pdf_pts"]) for k in gap_rows)]
     claimed = {d["wall_gap_index"] for d in doors.get("openings") or ()}
-    remaining = [g for k, g in enumerate(gap_rows) if k not in claimed]
+    remaining = [g for k, g in enumerate(gap_rows) if k not in claimed and g["gap_kind"] != "beside_cross_wall"]
     if not include_open_passages:
         remaining = [g for g in remaining if g["gap_kind"] != "open"]
     # Re-bind tags now that door gaps are gone (a door tag never names a window).
@@ -373,6 +490,10 @@ def detect_drawn_plan_openings(
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
+    around = None     # an opening's tag stands outside its wall, up to a couple of metres off
+    if region_of_interest is not None:
+        m = TAG_AROUND_PLAN_MM / mm_per_pt
+        around = (region_of_interest[0] - m, region_of_interest[1] - m, region_of_interest[2] + m, region_of_interest[3] + m)
     from collections import Counter
     return {
         "schema_version": WALL_GAP_OPENINGS_SCHEMA_VERSION,
@@ -380,7 +501,10 @@ def detect_drawn_plan_openings(
         "reason": None if openings else "no_drawn_openings",
         "openings": openings,
         "counts_by_category": dict(sorted(Counter(o["opening_category"] for o in openings).items())),
+        "printed_tags_exceed_openings": printed_tag_shortfall([*words, *tag_words], openings, around),
         "swing_arc_count": doors.get("arc_count", 0),
+        "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
+                              "swings_closed": closed, "swings_closed_at_default": first_closed},
         "abstained_arcs": doors.get("abstained_arcs") or [],
         "not_covered": ["angled_walls", "cavity_sliders_without_gap"],
         "one_record_per_gap": True,
