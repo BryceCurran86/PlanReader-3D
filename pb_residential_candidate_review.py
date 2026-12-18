@@ -691,6 +691,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         title_block=title_block,
         scale_cross_check=result.get("scale_cross_check"),
         scale_chain_check=scale_chain_check,
+        scale_set_by_dimensions=result.get("scale_set_by_dimensions"),
         dimension_chain_sums=dimension_chain_sums,
         fixture_subregion_consolidation=fixture_consolidation,
         resolved_regions=consolidated_regions,

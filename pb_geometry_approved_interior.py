@@ -22,7 +22,8 @@ def structural_plan_with_legend_only(decision):
     if not decision.is_mixed_sheet:
         return True
     views=set(getattr(decision,'view_types',()))|set(getattr(decision,'viewport_types',()))
-    return bool(FLOOR_PLAN in views and views<={FLOOR_PLAN,'legend'} and getattr(decision,'title',None))
+    return bool(FLOOR_PLAN in views and views<={FLOOR_PLAN,'legend'}
+                and (getattr(decision,'title',None) or getattr(decision,'authenticated_floor_plan_viewport_count',0)==1))
 
 
 def reviewed_outer(page, receipt, digest, page_index):

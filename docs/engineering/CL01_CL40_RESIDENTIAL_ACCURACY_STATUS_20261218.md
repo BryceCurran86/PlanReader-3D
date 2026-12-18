@@ -26,7 +26,7 @@ Tests: 1086 passed, 3 skipped (one environment-only test deselected: it scans lo
 | Item | Status | Evidence / gap |
 |---|---|---|
 | CL01 router + deskew | Partly done here | Native route that abstains now falls back to the CAD review (Acacia). Deskew: earlier code, not rechecked |
-| CL02 multi-viewport | Earlier code, not rechecked | |
+| CL02 multi-viewport | Plan set apart from named drawings on its sheet; one floor plan per sheet | See "Drawings sharing a sheet" |
 | CL03 scale vs dimension chains | Done here | See "Scale against dimension chains": four of five plan sheets VERIFIED; Acacia prints no sizes and is listed for confirmation |
 | CL04 rotation/skew | Earlier code, not rechecked | |
 | CL05 title block | Done here | Lot16 rev E construction; 3Laurel R3 construction; Acacia preliminary, sheet 2/10; Q5446 sales/development, ground/first |
@@ -473,3 +473,21 @@ It also found the same space measured more than once on the outlined route. Fixe
 
 Lot16, 3Laurel and Q5446's first floor did not change. None of these corrected figures has been compared with a signed
 take-off; the shapes were checked on the drawing by eye.
+
+### Drawings sharing a sheet, and reduced sheets (CL02, CL03, 19 December)
+
+- **A plan beside a detail, section, elevation or roof plan** was refused. The other drawing is now cleared from a
+  temporary copy when blank paper surrounds it, and the plan is traced alone. If they touch, the sheet is still refused.
+  Checked by drawing a "TYPICAL DETAIL, 1:20" in blank paper on each original plan sheet: Lot16 (15,940 values) and Acacia
+  (5,998) identical; Q5446 differs in 12 text-box positions; 3Laurel's quantities, rooms, openings and total are identical
+  (opening numbers are dealt in another order).
+- **A sheet saved at another paper size.** The Tarneit plan (`other plans/07_Lot646`) prints 1:75 but is an A2 sheet saved
+  at A3. Its printed sizes agree on 37.42 mm/pt against 26.46, so areas came out at half. Ten or more agreeing printed
+  sizes in both directions now set the scale, and the review list says so. It now checks as VERIFIED.
+- A clock time such as 1:50:18 is no longer read as a scale; of several printed scales, the one nearest the plan's title is used.
+- A plan whose title stands beside it, with a legend, is no longer refused (`other plans/19_QECAD_CD_Set_01`).
+
+Not done: several floor plans on one sheet, each measured at its own scale. The one real plan-and-roof sheet found
+(`extra_CP_Drafting`, US feet and inches) stays refused: its roof is a picture and a watermark crosses both drawings.
+Elevations of a reduced set still use their printed scale; the review list asks for them to be checked. The Tarneit plan's
+openings are not found yet.

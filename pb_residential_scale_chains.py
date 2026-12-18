@@ -109,6 +109,33 @@ def check_scale_against_chains(tokens: Iterable[tuple[str, tuple[float, float, f
     return {**result, "status": "UNVERIFIED", "reason": "fewer_than_three_agreeing_chains_in_both_directions"}
 
 
+MIN_INTERVALS_TO_SET_SCALE = 10
+
+
+def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
+                      drawings: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The scale the plan's own printed sizes agree on, or None.
+
+    An A2 sheet saved at A3 still prints "1:75". Written dimensions govern, so ten or more of them, in both directions,
+    on three or more chains and making up at least half of all those measured, fix the scale the sheet really has.
+    """
+    intervals = _distinct(dimension_intervals(tokens, drawings))
+    if len(intervals) < MIN_INTERVALS_TO_SET_SCALE:
+        return None
+
+    def agreeing(scale: float) -> list[dict[str, Any]]:
+        return [i for i in intervals if abs(i["drawn_pt"] * scale - i["value_mm"]) <= max(TOLERANCE * i["value_mm"], 5.0)]
+
+    best = max((agreeing(i["mm_per_pt"]) for i in intervals if i["value_mm"] >= 1500.0), key=len, default=[])
+    levels = {axis: {round(i["level_pt"]) for i in best if i["axis"] == axis} for axis in ("h", "v")}
+    if (len(best) < MIN_INTERVALS_TO_SET_SCALE or 2 * len(best) < len(intervals) or not all(levels.values())
+            or sum(map(len, levels.values())) < MIN_CHAINS):
+        return None
+    return {"mm_per_pt": sum(i["value_mm"] for i in best) / sum(i["drawn_pt"] for i in best),
+            "agreeing_intervals": len(best), "intervals_measured": len(intervals),
+            "basis": "printed_sizes_over_drawn_intervals"}
+
+
 CHAIN_TOLERANCE_MM = 2.0
 JOIN_PT = 0.15             # 5 mm at 1:100: a run that starts 10 mm further in (a thicker wall) is another length
 MAX_UNPRINTED_SHARE = 0.2

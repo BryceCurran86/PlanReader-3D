@@ -26,7 +26,8 @@ from pb_shared_native_vector_inventory import page_text
 INGESTION_SUITE_SCHEMA_VERSION = "1.0.0"
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / "planreader_data" / "pipeline_cache"
 
-_SCALE_RATIO_RE = re.compile(r"\b1\s*:\s*(50|75|100|125|150|200|250|500)\b")
+# not part of a clock time: "1:50:18"
+_SCALE_RATIO_RE = re.compile(r"(?<![\d:])1\s*:\s*(50|75|100|125|150|200|250|500)\b(?!\s*:\s*\d)")
 _DOOR_CODE_RE = re.compile(r"^(D\d{1,3}[A-Z]?|SD\d{1,2}|CD\d{1,2}|GD\d{1,2})$", re.IGNORECASE)
 _WIN_CODE_RE = re.compile(r"^(W\d{1,3}[A-Z]?|WIN\d{1,2}|GL\d{1,2})$", re.IGNORECASE)
 _FIN_CODE_RE = re.compile(r"^(FL\d{1,2}|WT\d{1,2}|P\d{1,2}|C\d{1,2}|TL\d{1,2}|CP\d{1,2})$", re.IGNORECASE)
@@ -996,6 +997,20 @@ def _figure_for_room(values: Sequence[tuple[float, float]], at: float, drawn_mm:
     return min(kept, key=lambda v: abs(v[1] - at))[0]
 
 
+def _printed_plan_scale(page: Any, native_text: str) -> Optional[int]:
+    """The printed 1:N of the plan. When a sheet prints several, the one nearest a title that says PLAN."""
+    ratios = [int(m.group(1)) for m in _SCALE_RATIO_RE.finditer(native_text)]
+    if len(set(ratios)) <= 1:
+        return ratios[0] if ratios else None
+    blocks = [(tuple(float(v) for v in b[:4]), str(b[4])) for b in page_text(page, "blocks") or ()]
+    titles = [b for b, t in blocks if len(t) <= 80 and re.search(r"\bPLAN\b", t, re.IGNORECASE)]
+    placed = [(b, int(m.group(1))) for b, t in blocks for m in _SCALE_RATIO_RE.finditer(t)]
+    if not titles or not placed:
+        return ratios[0]
+    return min(placed, key=lambda p: min(math.hypot(max(p[0][0] - t[2], t[0] - p[0][2], 0.0), max(p[0][1] - t[3], t[1] - p[0][3], 0.0))
+                                         for t in titles))[1]
+
+
 def _labels_standing_in_the_house(anchors: Sequence[Mapping[str, Any]], room: str, names_a_number: Sequence[tuple[float, float]],
                                   house: Optional[tuple[float, float, float, float]]) -> list[Mapping[str, Any]]:
     """Labels of ``room`` (or its abbreviation) that mark a place in the building.
@@ -1060,9 +1075,7 @@ def trace_outlined_vector_floor_plan(
 
         # 1. Scale authentication (native text -> ROI OCR -> graphic scale bar)
         scale_ratio: Optional[int] = None
-        m_nat = _SCALE_RATIO_RE.search(native_text)
-        if m_nat:
-            scale_ratio = int(m_nat.group(1))
+        scale_ratio = _printed_plan_scale(page, native_text)
 
         all_tokens: list[dict[str, Any]] = []
         if ocr_engine is not None:
@@ -1112,7 +1125,21 @@ def trace_outlined_vector_floor_plan(
                 except Exception:
                     continue
 
-        if scale_ratio is None:
+        # Written dimensions govern: a sheet saved at another paper size still prints the scale it was drawn at.
+        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, scale_from_chains
+
+        figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
+        figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
+        by_dimensions = scale_from_chains(figures, shared_native_drawings(page))
+        printed_scale_ratio = scale_ratio
+        scale_correction: Optional[dict[str, Any]] = None
+        if by_dimensions and (scale_ratio is None or abs(
+                by_dimensions["mm_per_pt"] / ((25.4 / 72.0) * scale_ratio) - 1.0) > _SCALE_TOLERANCE):
+            mm_per_pt = float(by_dimensions["mm_per_pt"])
+            scale_ratio = int(round(mm_per_pt / (25.4 / 72.0)))
+            scale_correction = {**by_dimensions, "mm_per_pt": round(mm_per_pt, 6), "printed_scale_ratio": printed_scale_ratio,
+                                "sheet_size_factor": round((25.4 / 72.0) * printed_scale_ratio / mm_per_pt, 4) if printed_scale_ratio else None}
+        elif scale_ratio is None:
             bar_cal = calibrate_scale_from_graphic_bar(page)
             if bar_cal.get("mm_per_pt"):
                 mm_per_pt = float(bar_cal["mm_per_pt"])
@@ -1856,6 +1883,7 @@ def trace_outlined_vector_floor_plan(
             "commercial_publishable": False,
             "scale_ratio": scale_ratio,
             "mm_per_pt": round(mm_per_pt, 6),
+            "scale_set_by_dimensions": scale_correction,
             "wall_inventory_sha256": wall_sha,
             "wall_bar_count": len(bars),
             "key_legend_map": key_map,

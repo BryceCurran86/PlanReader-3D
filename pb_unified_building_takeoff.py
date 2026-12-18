@@ -960,6 +960,12 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
         items.append({"category": "non_construction_issue_status", "detail": f"title block issue status {tb.get('issue_status')} ({tb.get('issue_status_basis')}), revision {tb.get('revision')}"})
     sc = evidence.get("scale_cross_check") or {}
     chain = evidence.get("scale_chain_check") or {}
+    fixed = evidence.get("scale_set_by_dimensions") or {}
+    if fixed:
+        printed = fixed.get("printed_scale_ratio")
+        items.append({"category": "scale_set_by_printed_dimensions", "detail": (
+            f"the sheet prints 1:{printed} but {fixed.get('agreeing_intervals')} of its {fixed.get('intervals_measured')} printed sizes show it was saved at {fixed.get('sheet_size_factor')} of full size; measured from the printed sizes. Check the other sheets of this set the same way"
+            if printed else f"no usable scale is printed; measured from {fixed.get('agreeing_intervals')} printed sizes that agree")})
     if chain.get("status") == "MISMATCH":
         items.append({"category": "scale_contradicted_by_dimension_chains", "detail": f"scale in use {chain.get('scale_in_use_mm_per_pt')} mm/pt, printed sizes agree on {chain.get('chains_scale_mm_per_pt')} ({float(chain.get('chains_scale_error') or 0) * 100:+.2f}%)"})
     elif chain.get("status") == "UNAVAILABLE":

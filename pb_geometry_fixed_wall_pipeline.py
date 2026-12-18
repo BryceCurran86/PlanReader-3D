@@ -249,6 +249,27 @@ def complete_fixed_wall_stage(pdf_path, baseline, *, progress=lambda stage:None)
         return result
 
 
+def _run_with_the_plan_on_its_own(source,*,expected_source_sha256=None,progress=lambda stage:None):
+    """CL02: where a plan shares its sheet with another drawing, trace it from a copy without that drawing."""
+    from pb_sheet_drawing_isolation import find_other_drawings, isolated_pdf, isolation_record
+    from pb_sheet_orientation import with_original_digest
+    from tempfile import TemporaryDirectory
+    report=_run_upright_geometry(source,expected_source_sha256=expected_source_sha256,progress=progress)
+    blocked=[p['page_index'] for p in report['pages'] if p.get('reason')=='mixed_sheet_requires_isolation']
+    if not blocked: return report
+    with fitz.open(source) as doc: areas={n:a for n in blocked if (a:=find_other_drawings(doc[n]))}
+    if not areas: return report
+    progress(f'Set apart the other drawings on {len(areas)} sheet(s)')
+    payload=Path(source).read_bytes(); isolated=isolated_pdf(payload,areas)
+    with TemporaryDirectory(prefix='plan-on-its-own-') as folder:
+        copy=Path(folder)/'isolated.pdf'; copy.write_bytes(isolated)
+        report=_run_upright_geometry(copy,progress=progress)
+    record=isolation_record(isolated,areas)
+    report=with_original_digest(report,record['isolated_copy_sha256'],sha256(payload).hexdigest())
+    report['sheet_drawing_isolation']=record
+    return report
+
+
 @shared_native_inventory_scope()
 def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """The ordered review of one document, whichever way its sheets were filed (CL04).
@@ -263,7 +284,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     with fitz.open(source) as doc: turns=native_turns(doc); skews=page_skews(doc)
     if not turns and not skews:
-        report=_run_upright_geometry(source,expected_source_sha256=digest,progress=progress)
+        report=_run_with_the_plan_on_its_own(source,expected_source_sha256=digest,progress=progress)
         if any(p['classification']==FLOOR_PLAN for p in report['page_selection']): return report
         # No floor plan was found: drawn lettering may be lying on its side, which no text can show.
         progress('Check which way the drawn lettering reads')
@@ -275,7 +296,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     upright=upright_pdf(payload,turns,skews)
     with TemporaryDirectory(prefix='upright-sheets-') as folder:
         copy=Path(folder)/'upright.pdf'; copy.write_bytes(upright)
-        report=_run_upright_geometry(copy,progress=progress)
+        report=_run_with_the_plan_on_its_own(copy,progress=progress)
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     record=orientation_record(payload,upright,turns,skews)
     report=with_original_digest(report,record['upright_copy_sha256'],digest)
