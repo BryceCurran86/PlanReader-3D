@@ -13,8 +13,11 @@ from typing import Any
 from .audit import CommercialAuditLog
 from .auth import CommercialAuthStore
 from .billing import CommercialBillingStore
+from .email_service import TransactionalEmailService
+from .pg_store import probe_database_health
 from .preflight import run_preflight_checks
 from .quotes_and_exports import ClientQuotePortal, build_branded_client_quote
+from .takeoff_quote_bridge import render_quote_pdf_bytes
 
 
 SECURITY_HEADERS: dict[str, str] = {
@@ -56,6 +59,7 @@ class CommercialApiRouter:
         self.billing = CommercialBillingStore(db)
         self.audit = CommercialAuditLog(db)
         self.portal = ClientQuotePortal(portal_secret=secret)
+        self.email = TransactionalEmailService(outbox_dir=self.data_dir / "outbox")
         self.rate_limiter = TokenBucketRateLimiter(max_requests=120, window_seconds=60)
         self._api_keys: dict[str, dict[str, str]] = {}
 
@@ -77,14 +81,29 @@ class CommercialApiRouter:
     def handle_get(self, path: str, *, client_ip: str = "127.0.0.1") -> tuple[int, str, bytes] | None:
         if path == "/api/commercial/status" or path == "/api/commercial/health":
             pf = run_preflight_checks(data_dir=self.data_dir)
+            db_health = probe_database_health(sqlite_fallback_path=self.data_dir / "commercial_platform.db")
             payload = {
-                "status": "ok" if pf["ready"] else "degraded",
+                "status": "ok" if (pf["ready"] and db_health["ok"]) else "degraded",
                 "service": "planreader-commercial-api",
                 "uptime_seconds": round(time.time() - self.started_at, 1),
                 "preflight_ok": pf["ready"],
                 "failed_checks": pf["failed_count"],
+                "database": db_health,
+                "email_provider": self.email.active_provider(),
             }
             return 200, "application/json; charset=utf-8", json.dumps(payload).encode("utf-8")
+
+        if path == "/onboarding":
+            return 200, "text/html; charset=utf-8", self._render_onboarding_html().encode("utf-8")
+
+        if path.startswith("/api/commercial/portal/") and path.endswith("/pdf"):
+            token = path.split("/api/commercial/portal/", 1)[1].rsplit("/pdf", 1)[0].strip("/")
+            try:
+                q = self.portal.verify_share_token(token)
+                pdf_bytes = render_quote_pdf_bytes(q)
+                return 200, "application/pdf", pdf_bytes
+            except PermissionError as exc:
+                return 403, "application/json; charset=utf-8", json.dumps({"error": str(exc)}).encode("utf-8")
 
         if path == "/api/commercial/preflight":
             pf = run_preflight_checks(data_dir=self.data_dir)
@@ -167,6 +186,16 @@ class CommercialApiRouter:
                     signoff_hash=str(body["signoff_hash"]),
                 )
                 link = self.portal.publish_share_link(q)
+                email_receipt = None
+                if q.get("client_email"):
+                    email_receipt = self.email.send_quote_portal_invite(
+                        to_email=q["client_email"],
+                        client_name=q["client_name"],
+                        company_name=q["company_name"],
+                        quote_number=q["quote_number"],
+                        total_inc_gst_aud=q["total_inc_gst_aud"],
+                        portal_url=f"/portal/{link['share_token']}",
+                    )
                 self.audit.record(
                     company_id=claims["cid"],
                     actor_user_id=claims["uid"],
@@ -175,7 +204,7 @@ class CommercialApiRouter:
                     resource_id=q["quote_number"],
                     payload={"total_inc_gst_aud": q["total_inc_gst_aud"]},
                 )
-                return 201, "application/json; charset=utf-8", json.dumps({"quote": {k: v for k, v in q.items() if k != "html"}, "portal": link}).encode("utf-8")
+                return 201, "application/json; charset=utf-8", json.dumps({"quote": {k: v for k, v in q.items() if k != "html"}, "portal": link, "email": email_receipt}).encode("utf-8")
 
             if path.startswith("/api/commercial/portal/") and path.endswith("/accept"):
                 share_token = path.split("/api/commercial/portal/", 1)[1].rsplit("/accept", 1)[0].strip("/")
@@ -199,6 +228,7 @@ class CommercialApiRouter:
         accept_widget = f"""
         <div style="margin-top:28px;padding:18px;border:2px solid #0f766e;border-radius:10px;background:#f0fdfa">
           <h3 style="margin-top:0;color:#0f766e">Client E-Signature Acceptance</h3>
+          <p><a href="/api/commercial/portal/{html.escape(token)}/pdf" style="color:#0f766e;font-weight:600">Download Printable A4 PDF Quote</a></p>
           <p>By typing your full name and clicking Accept, you approve Quotation <strong>{html.escape(quote['quote_number'])}</strong> for <strong>${float(quote['total_inc_gst_aud']):,.2f} AUD (inc GST)</strong>.</p>
           <input id="signer" type="text" placeholder="Type your full legal name" style="padding:8px 12px;width:280px;font-size:15px" />
           <button id="acceptBtn" style="padding:9px 18px;background:#0f766e;color:#fff;border:none;border-radius:6px;font-size:15px;cursor:pointer;margin-left:8px">Accept &amp; E-Sign Quote</button>
@@ -219,3 +249,50 @@ class CommercialApiRouter:
         </script>
         """
         return base.replace("</body>", accept_widget + "</body>") if "</body>" in base else (base + accept_widget)
+
+    @staticmethod
+    def _render_onboarding_html() -> str:
+        """Interactive SaaS Builder Onboarding Wizard (/onboarding)."""
+        return """<!doctype html><html><head><meta charset="utf-8"><title>PlanReader 3D — Builder Onboarding</title>
+        <style>body{font-family:Segoe UI,Arial,sans-serif;max-width:720px;margin:32px auto;padding:0 16px;color:#0f172a;background:#f8fafc}
+        .card{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:22px;margin-bottom:18px}
+        label{display:block;font-size:13px;font-weight:600;margin-top:10px}input{width:100%;padding:8px 10px;margin-top:4px;border:1px solid #94a3b8;border-radius:6px;box-sizing:border-box}
+        button{margin-top:14px;padding:10px 18px;border:none;border-radius:8px;background:#0f766e;color:#fff;font-weight:600;cursor:pointer}
+        .links a{display:inline-block;margin-right:12px;color:#0f766e;font-weight:600}</style></head><body>
+        <h1>Welcome to PlanReader 3D</h1>
+        <p>Set up your Australian builder profile to unlock branded quotes, client e-sign portals, and 3D/VR walkthroughs.</p>
+        <div class="card">
+          <h3>1. Create Builder Workspace</h3>
+          <label>Company Name<input id="co" value="Coastal Homes Pty Ltd"/></label>
+          <label>ABN<input id="abn" value="12 345 678 901"/></label>
+          <label>Builder Licence (QBCC / NSW / VBA)<input id="lic" value="QBCC 1500001"/></label>
+          <label>Owner Email<input id="email" type="email" value="builder@example.com.au"/></label>
+          <label>Password (min 8 chars)<input id="pw" type="password" value="BuilderPass123!"/></label>
+          <button id="regBtn">Create Account &amp; Launch</button>
+          <p id="regOut" style="font-weight:600"></p>
+        </div>
+        <div class="card links">
+          <h3>2. Explore Live Residential 3D &amp; VR Plans</h3>
+          <a href="/?workspace=lot16">Open Lot 16 Residence</a>
+          <a href="/?workspace=3laurel">Open 3 Laurel Dual-Occ</a>
+          <a href="/?workspace=q5446">Open Q5446 Two-Storey</a>
+          <a href="/">Start Blank Block / Starter</a>
+        </div>
+        <script>
+        document.getElementById('regBtn').onclick = async () => {
+          const res = await fetch('/api/commercial/auth/register', {
+            method: 'POST', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({
+              company_name: document.getElementById('co').value,
+              abn: document.getElementById('abn').value,
+              builder_licence: document.getElementById('lic').value,
+              email: document.getElementById('email').value,
+              password: document.getElementById('pw').value,
+            })
+          });
+          const d = await res.json();
+          document.getElementById('regOut').textContent = res.ok
+            ? ('Workspace ready: ' + d.company.name + ' (' + d.company.company_id + ')')
+            : ('Error: ' + (d.error || res.status));
+        };
+        </script></body></html>"""

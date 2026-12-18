@@ -32,6 +32,7 @@ import {
   computeRoomSchedule,
   computeSunPosition,
   instantiateHouseTemplate,
+  measureLaserSegment,
   type HouseTemplateId,
 } from "./vrEditorToolkit";
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
@@ -475,6 +476,10 @@ export function App() {
   );
   const [sunHour, setSunHour] = useState<number>(11.5);
   const [selectedTemplateId, setSelectedTemplateId] = useState<HouseTemplateId>("au-3bed-family");
+  const [customLotW, setCustomLotW] = useState<number>(15);
+  const [customLotD, setCustomLotD] = useState<number>(30);
+  const [laserA, setLaserA] = useState<[number, number, number]>([0, 0, 0]);
+  const [laserB, setLaserB] = useState<[number, number, number]>([4, 2.59, 3]);
   useEffect(() => {
     let active = true;
     fetch("/api/workspaces", { headers: { Accept: "application/json" } })
@@ -1572,13 +1577,18 @@ export function App() {
         {manifest && <section id="panel-build" hidden={panel !== "build"} aria-label="Build and site tools">
           <details className="footprint-tools" open><summary>Build from scratch · Lot &amp; Quick Rooms</summary>
             <p>Start on a clean Australian residential block with editable boundary, setbacks, automatic concrete slab, ceilings &amp; roof.</p>
-            <label>Australian lot preset <select value={lotPresetId} onChange={e=>setLotPresetId(e.currentTarget.value)}>{AU_LOT_PRESETS.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></label>
-            <button type="button" onClick={()=>startBlankBlock()}>Start blank block with this lot</button>
+            <label>Australian lot preset <select value={lotPresetId} onChange={e=>{const id=e.currentTarget.value;setLotPresetId(id);const p=AU_LOT_PRESETS.find(x=>x.id===id);if(p){setCustomLotW(p.widthM);setCustomLotD(p.depthM);}}}>{AU_LOT_PRESETS.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></label>
+            <div className="quick-preset-row">
+              <label>Lot W (m)<input type="number" min="6" max="150" step="0.5" key={customLotW} defaultValue={customLotW} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=6&&n<=150)setCustomLotW(n);}}/></label>
+              <label>Lot D (m)<input type="number" min="10" max="200" step="0.5" key={customLotD} defaultValue={customLotD} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=10&&n<=200)setCustomLotD(n);}}/></label>
+            </div>
+            <button type="button" onClick={()=>startBlankBlock(customLotW, customLotD)}>Start blank block ({customLotW} × {customLotD} m)</button>
             <div className="quick-room-grid">
               <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(10,8,true)}>+ 10 × 8 m House Shell</button>
               <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(6,6,true)}>+ 6 × 6 m Garage</button>
-              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(4,3.5,false)}>+ 4 × 3.5 m Bedroom</button>
-              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(5,4,false)}>+ 5 × 4 m Living</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(4.5,4,false)}>+ 4.5 × 4 m Master</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(5,3.8,false)}>+ 5 × 3.8 m Kitchen</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(5,3.5,true)}>+ 5 × 3.5 m Alfresco</button>
               <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>onBuildAction({kind:"sync-auto-ceilings"})}>Auto-fit ceilings &amp; floors to walls</button>
             </div>
             <label>Complete Australian House Template
@@ -1590,6 +1600,18 @@ export function App() {
             <div className="quick-preset-row" aria-label="Batch storey ceiling height">
               {([2440, 2590, 2700, 3000] as const).map(mm=><button key={mm} type="button" disabled={!buildLevel||!buildState.walls.length} onClick={()=>{onBuildAction({kind:"batch-wall-height",heightM:mm/1000});setToolMessage(`Set all storey walls & ceilings to ${mm} mm.`);}}>All walls {mm} mm</button>)}
             </div>
+          </details>
+
+          <details className="footprint-tools"><summary>3D Laser Tape Measure ({measureLaserSegment(laserA, laserB).distanceMm} mm)</summary>
+            {(()=>{const m=measureLaserSegment(laserA,laserB);return <>
+              <p><strong>{m.distanceM.toFixed(3)} m</strong> ({m.distanceMm} mm) · Horiz {m.horizontalM.toFixed(2)} m · Vert {m.verticalM.toFixed(2)} m · Slope {m.slopeDeg}°</p>
+              <div className="quick-preset-row">
+                {(["X","Y","Z"] as const).map((ax,i)=><label key={"a"+ax}>A {ax}<input type="number" step="0.1" key={laserA[i]} defaultValue={laserA[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserA(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
+              </div>
+              <div className="quick-preset-row">
+                {(["X","Y","Z"] as const).map((ax,i)=><label key={"b"+ax}>B {ax}<input type="number" step="0.1" key={laserB[i]} defaultValue={laserB[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserB(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
+              </div>
+            </>;})()}
           </details>
 
           <details className="footprint-tools"><summary>Live room schedule ({liveRoomSchedule.length} rooms · {liveQtyPill?.floorAreaM2.toFixed(1) ?? "0.0"} m²)</summary>
