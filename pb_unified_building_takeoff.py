@@ -34,6 +34,7 @@ from pb_residential_materials_measurements import (
 from pb_residential_opening_rules import (
     classify_opening_category,
     measure_opening_with_jamb_rule,
+    room_is_at_opening,
 )
 from pb_shared_native_vector_inventory import page_text
 
@@ -151,7 +152,7 @@ def compute_skirting_takeoff(
             cat = classify_opening_category(op)
             if cat == "window":
                 continue  # windows sit above skirting height
-            if not poly.boundary.intersects(obox.buffer(1.5)):
+            if not room_is_at_opening(poly, obox, mm_per_pt):
                 continue
             w_mm = op.get("takeoff_width_mm") or op.get("printed_width_mm") or op.get("width_mm") or op.get("geometric_width_mm")
             if isinstance(w_mm, (int, float)) and w_mm > 0:
@@ -990,6 +991,11 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     da = evidence.get("dimension_authority") or {}
     if da.get("unmatched_dimension_hash_count", 0) > 0:
         items.append({"category": "unmatched_dimension_hashes", "detail": f"{da['unmatched_dimension_hash_count']} dimension reference lines without a bound wall owner"})
+    no_height = [o for o in oa.get("openings") or () if o.get("takeoff_width_mm") and not o.get("opening_area_m2")]
+    heights = {str(o.get("opening_id")) for o in (evidence.get("unified_nine_trade_takeoff") or {}).get("openings") or () if o.get("opening_area_m2")}
+    no_height = [o for o in no_height if str(o.get("opening_id")) not in heights]
+    if no_height:
+        items.append({"category": "openings_without_a_height", "detail": f"{len(no_height)} openings have no printed height, so their area is still inside the wall quantities; enter the heights"})
     if evidence.get("storeys_not_stacked"):
         items.append({"category": "storeys_not_stacked", "detail": "several floor plans with no stair drawn on every one; roof and slab are measured on each plan separately and may be counted more than once"})
     nt = evidence.get("unified_nine_trade_takeoff") or {}

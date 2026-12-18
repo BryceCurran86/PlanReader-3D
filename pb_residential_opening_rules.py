@@ -304,15 +304,72 @@ def bind_nearest_opening_labels(
 _PURE_NUMERIC_LABEL_RE = re.compile(r"^\d{3,4}$")
 
 
+ROOM_TO_OPENING_MM = 130.0
+_INDOOR_ROOM_RE = re.compile(r"\b(?:LIVING|KITCHEN|MEALS|DINING|FAMILY|ENTRY)\b(?!\s+COURT)", re.IGNORECASE)
+
+
+def room_is_at_opening(poly: Polygon, opening_box: Any, mm_per_pt: Optional[float]) -> bool:
+    """True when the opening is in one of this room's walls.
+
+    Room outlines may stop short of the drawn wall face, so the room is looked for up to 130 mm out from either face of
+    the opening. It has to run along at least half the opening: a room round the corner does not.
+    """
+    if poly.boundary.intersects(opening_box.buffer(1.5)):
+        return True
+    if not mm_per_pt or mm_per_pt <= 0:
+        return False
+    x0, y0, x1, y1 = opening_box.bounds
+    reach = ROOM_TO_OPENING_MM / float(mm_per_pt)
+    along_x = (x1 - x0) >= (y1 - y0)
+    for a, b in ((-reach, 0.0), (0.0, reach)):
+        side = box(x0, y0 + a, x1, y0) if along_x and a else box(x0, y1, x1, y1 + b) if along_x else (
+            box(x0 + a, y0, x0, y1) if a else box(x1, y0, x1 + b, y1))
+        seen = poly.intersection(side)
+        if seen.is_empty:
+            continue
+        sx0, sy0, sx1, sy1 = seen.bounds
+        if (sx1 - sx0 if along_x else sy1 - sy0) >= 0.5 * (x1 - x0 if along_x else y1 - y0):
+            return True
+    return False
+
+
+def _place_on_outer_wall(row: dict[str, Any], outer_wall: Any, regions, mm_per_pt: float) -> None:
+    """Outside or inside wall by the traced outer wall line, not by how many named rooms were found beside the opening."""
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    opening = box(*row["bounds_pdf_pts"])
+    outside = outer_wall.exterior.distance(opening) * mm_per_pt <= 60.0
+    for reg in regions:
+        name = str(reg.get("display_name") or "")
+        if not outside and OUTDOOR_SPACE_RE.search(name) and not _INDOOR_ROOM_RE.search(name) and len(reg.get("polygon_pdf_pts") or ()) >= 3:
+            outside = room_is_at_opening(Polygon(reg["polygon_pdf_pts"]).buffer(0), opening, mm_per_pt)
+    rooms = list(row.get("adjacent_room_ids") or ())
+    if outside:
+        row["wall_location"] = "external"
+        if row.get("facade_orientation") == "internal":
+            row["facade_orientation"] = "unresolved"
+        if len(rooms) == 2:
+            row["host_wall_id"] = f"wall-host:{'|'.join(sorted(rooms))}|EXTERIOR"
+    elif outer_wall.contains(opening.centroid) and str(row.get("opening_category") or "") != "window":   # a window may face a court that was not traced
+        row["wall_location"] = row["facade_orientation"] = "internal"
+        if len(rooms) == 1:
+            row["host_wall_id"] = f"wall-host:{rooms[0]}|UNNAMED_SPACE"
+
+
 def bind_opening_wall_hosts(
     openings: Sequence[Mapping[str, Any]],
     regions: Sequence[Mapping[str, Any]],
     *,
     mm_per_pt: Optional[float] = None,
+    exterior_wall_envelope: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Bind each opening to its physical wall host (internal partition vs exterior wall)
     and adjacent closed rooms using simple, direct polygon boundary contact.
     """
+    ring = (exterior_wall_envelope or {}).get("outer_ring_pdf_pts") if (exterior_wall_envelope or {}).get("status") == "CANDIDATE" else None
+    outer_wall = Polygon(ring).buffer(0) if ring and len(ring) >= 4 else None
+    if outer_wall is not None and outer_wall.geom_type != "Polygon":
+        outer_wall = None
     if not regions:
         return [dict(o) for o in openings]
 
@@ -402,6 +459,8 @@ def bind_opening_wall_hosts(
             row.setdefault("adjacent_room_names", [])
             row["host_wall_bound"] = False
             row.setdefault("facade_orientation", "unresolved")
+        if outer_wall is not None and mm_per_pt:
+            _place_on_outer_wall(row, outer_wall, regions, float(mm_per_pt))
         hosted.append(row)
     return hosted
 
@@ -726,11 +785,12 @@ def build_opening_completeness_audit(
     wall_height_mm: Optional[float] = None,
     page_words: Sequence[tuple[Any, ...]] = (),
     regions: Sequence[Mapping[str, Any]] = (),
+    exterior_wall_envelope: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """AG12 + AG13: apply jamb rules, bind wall hosts, deduplicate overlaps, and audit completeness."""
     openings = bind_nearest_opening_labels(openings, page_words, mm_per_pt=mm_per_pt)
     if regions:
-        openings = bind_opening_wall_hosts(openings, regions, mm_per_pt=mm_per_pt)
+        openings = bind_opening_wall_hosts(openings, regions, mm_per_pt=mm_per_pt, exterior_wall_envelope=exterior_wall_envelope)
     measured: list[OpeningBoundaryMeasurement] = []
     duplicate_suppressed: list[dict[str, Any]] = []
     seen_boxes: list[tuple[str, Any]] = []

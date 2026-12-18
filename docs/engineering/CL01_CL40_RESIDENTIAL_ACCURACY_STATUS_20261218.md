@@ -603,3 +603,26 @@ Three faults in the priced draft, found by comparing eaves length with the outsi
 Acacia shows no roof pitch, material or eave, so it now has no fascia or gutter quantity. Its slab follows the outer wall
 line (130.2 m², was 95.7 m²). Checklist items were added for floors that cannot be stacked and for an eave that was not read.
 Lot16 and 3Laurel quantities do not change; their outer wall line comes from the native route, which this step does not use.
+
+### Doors taken off the right walls (CL17, CL20, CL34, 19 December)
+
+On plans read by the CAD review route (Q5446, Acacia) a door between a named room and an unnamed hall was called external,
+because only one named room was found beside it. Its area then came off the outside cladding and not the inside walls. Room
+outlines there also stop 65 to 90 mm short of the wall face while the skirting and wall steps looked 53 mm, so most doors
+were never taken off (Q5446 first floor: 0.0 lm of doorways in the skirting).
+
+* An opening is external when it is on the traced outer wall line, or opens onto a traced court. Windows are never moved inside.
+* A room owns an opening when it runs along at least half of it within 130 mm. A room round the corner does not.
+
+| | Before | Now |
+|---|---|---|
+| Q5446 first floor, dry skirting | 79.5 lm | 75.4 lm |
+| Q5446 ground, dry skirting | 83.9 lm | 77.1 lm |
+| Q5446 both floors, dry wall lining | 456.8 m² | 434.5 m² |
+| Q5446 both floors, outside wall | 231.8 m² | 249.2 m² |
+| Q5446 both floors, architraves | 117.2 lm | 161.5 lm |
+| Acacia, dry skirting | 62.0 lm | 47.6 lm |
+
+Openings with no printed height are now listed in the checklist (Q5446 9 + 11 windows, Acacia all 22): their area is still
+inside the wall quantities. Known gap: Acacia's laundry door opens onto the part of the court that does not trace, so it is
+read as internal. Lot16 and 3Laurel quantities do not change.

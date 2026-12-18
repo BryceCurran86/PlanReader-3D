@@ -20,6 +20,7 @@ from pb_residential_heights_ceilings import (
     calculate_raked_ceiling_geometry,
     extract_line_and_wrapped_text_spans,
 )
+from pb_residential_opening_rules import room_is_at_opening
 from pb_shared_native_vector_inventory import page_text
 
 RESIDENTIAL_MATERIALS_SCHEMA_VERSION = "1.0.0"
@@ -415,11 +416,11 @@ def compute_independent_residential_measurements(
     doorway_transitions: list[dict[str, Any]] = []
     for oid, op, obox in door_boxes if apply_doorway_extensions else ():
         cat = str(op.get("opening_category") or "")
-        if cat not in ("hinged_door", "cavity_slider", "sliding_door", "open_passage"):
+        if cat not in ("door", "hinged_door", "cavity_slider", "sliding_door", "open_passage"):
             continue
         touching = [
             rid for rid, poly in room_polys.items()
-            if poly.boundary.intersects(obox.buffer(1.5))
+            if room_is_at_opening(poly, obox, mm_per_pt)
         ]
         if len(touching) == 2:
             # Split the doorway threshold area 50/50 at the closed door leaf centerline — ZERO overlap!
@@ -616,7 +617,7 @@ def compute_independent_residential_measurements(
             for oid, op, obox in door_boxes:
                 if (rid, oid) in deducted_opening_faces:
                     continue
-                if not poly.boundary.intersects(obox.buffer(1.5)):
+                if not room_is_at_opening(poly, obox, mm_per_pt):
                     continue
                 op_area = op.get("opening_area_m2")
                 if isinstance(op_area, (int, float)) and op_area > 0:
