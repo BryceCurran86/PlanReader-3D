@@ -58,3 +58,22 @@ Profile of one run: page-title recovery reads each sheet's title bands once (39 
 after the cache. All three run the same RapidOCR detector on the six available cores.
 Reducing further means reading less (lower resolution or fewer bands), which changes OCR
 output and needs its own accuracy check; not done.
+
+## Tried and not kept (18 December, later)
+
+Closing every detected door, window and slider gap in the outlined route's room mask before
+room extraction (open passages left open): Acacia regions identical with it on or off (its
+rooms stay open through the six abstained swings and undetected SD1/SD2/SD5/SD6/W-gaps);
+Q5446 ground split off GUEST 7.8 m² and first floor split three bedrooms, but also produced
+an 11 m² region labelled WC. Mixed result on a plan whose region areas feed scored floor
+items, so it was reverted. Acacia room tracing (CL25) needs its slider/window frame
+convention (a frame line drawn across the opening) recognised as an opening first.
+
+## CI on the pushed head
+
+PR head `064b76711` (contains `5243a6206`): 134 checks pass, full-regression shards were
+still pending at the time of writing, 1 failure: `web-viewer` (VR editor headless-browser
+control test timing out on the "Connected draft building shell" summary). The same job also
+failed on `79a3d3139`, `d792f3fda` and `2c40d249a`, before these commits; it does not touch
+the Python changed here. Locally, `tests/test_source_roof_covering_authority.py` has two
+failures that also fail with this work stashed (they read a locally cached Lamu PDF).
