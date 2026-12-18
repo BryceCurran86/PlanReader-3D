@@ -1,15 +1,24 @@
 services:
   - type: web
-    name: premier-brushworks-planreader-3d
+    name: planreader-3d
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
+    healthCheckPath: /_stcore/health
     envVars:
       - key: PLANREADER_DATA_DIR
         value: /var/data/planreader
+      - key: PLANREADER_ENV
+        value: production
+      - key: PLANREADER_SESSION_SECRET
+        generateValue: true
       - key: PGCONNECT_TIMEOUT
         value: "5"
       - key: JOBHUB_DATABASE_URL
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
         sync: false
       - key: OPENAI_API_KEY
         sync: false
@@ -26,4 +35,19 @@ services:
     disk:
       name: planreader-data
       mountPath: /var/data
-      sizeGB: 10
+      sizeGB: 20
+
+  - type: web
+    name: planreader-vr-studio
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python pb_vr_local_suite_server.py --host 0.0.0.0 --port ${PORT:-8765} --no-https
+    healthCheckPath: /api/health
+    envVars:
+      - key: PLANREADER_DATA_DIR
+        value: /var/data/planreader
+      - key: PLANREADER_ENV
+        value: production
+      - key: PLANREADER_VR_CORS_ORIGINS
+        value: "https://planreader-3d.onrender.com,https://planreader-vr-studio.onrender.com"

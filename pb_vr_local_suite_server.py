@@ -12,9 +12,11 @@ from __future__ import annotations
 import http.server
 import json
 import mimetypes
+import os
 import socket
 import ssl
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -138,6 +140,16 @@ def _discover_workspace_dir(ws: str, extra_roots: tuple[Path, ...] = ()) -> Opti
     return None
 
 
+def _allowed_cors_origin(origin: str) -> str:
+    raw = os.environ.get("PLANREADER_VR_CORS_ORIGINS", "")
+    allowed = [o.strip() for o in raw.split(",") if o.strip()]
+    if not origin:
+        return ""
+    if origin in allowed or origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:"):
+        return origin
+    return ""
+
+
 def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.SimpleHTTPRequestHandler]:
     class PlanReaderVRHandler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -145,7 +157,17 @@ def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.Si
 
         def end_headers(self) -> None:
             self.send_header("Cache-Control", "no-store")
+            origin = self.headers.get("Origin", "") if hasattr(self, "headers") and self.headers else ""
+            cors = _allowed_cors_origin(origin)
+            if cors:
+                self.send_header("Access-Control-Allow-Origin", cors)
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             super().end_headers()
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(204)
+            self.end_headers()
 
         def _send_json(self, status: int, payload: object) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -155,8 +177,32 @@ def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.Si
             self.end_headers()
             self.wfile.write(raw)
 
+        def _list_workspaces(self) -> list[str]:
+            found: set[str] = set()
+            for root in (VR_WORKSPACES_ROOT, *extra_roots):
+                if root.is_dir():
+                    for child in root.iterdir():
+                        if child.is_dir() and (
+                            (child / "review_scene.json").is_file()
+                            or (child / "vr_scene" / "review_scene.json").is_file()
+                        ):
+                            found.add(child.name.lower())
+            return sorted(found)
+
         def do_GET(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/health":
+                workspaces = self._list_workspaces()
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "service": "planreader-vr-studio",
+                        "dist_ready": (DIST_DIR / "index.html").is_file(),
+                        "workspaces_count": len(workspaces),
+                    },
+                )
+                return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/manifest"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/manifest", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
@@ -174,21 +220,68 @@ def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.Si
                 self._send_json(200, json.loads((wdir / "editable_design_copy.json").read_text(encoding="utf-8")))
                 return
             if path == "/api/workspaces":
-                found: set[str] = set()
-                for root in (VR_WORKSPACES_ROOT, *extra_roots):
-                    if root.is_dir():
-                        for child in root.iterdir():
-                            if child.is_dir() and (
-                                (child / "review_scene.json").is_file()
-                                or (child / "vr_scene" / "review_scene.json").is_file()
-                            ):
-                                found.add(child.name.lower())
-                self._send_json(200, {"workspaces": sorted(found)})
+                self._send_json(200, {"workspaces": self._list_workspaces()})
                 return
             super().do_GET()
 
         def do_POST(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            if path == "/api/review-issues":
+                try:
+                    issue = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    issues_file = VR_WORKSPACES_ROOT.parent / "vr_review_issues.jsonl"
+                    issues_file.parent.mkdir(parents=True, exist_ok=True)
+                    with issues_file.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(issue, ensure_ascii=False) + "\n")
+                    self._send_json(200, {"status": "recorded", "issue": issue})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/save"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/save", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                try:
+                    draft = json.loads(raw_body.decode("utf-8"))
+                    rev_dir = wdir / "saved_revisions"
+                    rev_dir.mkdir(parents=True, exist_ok=True)
+                    rev_id = f"rev_{int(time.time() * 1000)}"
+                    (rev_dir / f"{rev_id}.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
+                    (wdir / "editable_design_copy.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
+                    self._send_json(200, {"status": "saved", "workspace": ws, "revision_id": rev_id})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/variation"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/variation", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    base_file = wdir / "base_costing.json"
+                    base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
+                    from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
+                    from planreader_commercial.quotes_and_exports import build_vr_variation_order
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft", body))
+                    base_map = {str(l.get("trade", "General")): float(l.get("subtotal_ex_gst", l.get("total_aud", 0.0))) for l in (base_cost.get("lines") or [])}
+                    edit_map = {str(l.get("trade", "General")): float(l.get("subtotal_ex_gst", l.get("total_aud", 0.0))) for l in (recalc.get("lines") or [])}
+                    vo = build_vr_variation_order(
+                        variation_number=str(body.get("variation_number") or f"VO-{ws.upper()}-{int(time.time()) % 10000:04d}"),
+                        project_name=str(body.get("project_name") or ws),
+                        baseline_trades=base_map,
+                        edited_trades=edit_map,
+                        reason=str(body.get("reason") or "Client VR design modification"),
+                    )
+                    self._send_json(200, {"variation_order": vo, "recalculation": recalc})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/recalculate"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/recalculate", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
@@ -196,8 +289,7 @@ def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.Si
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                     base_file = wdir / "base_costing.json"
                     base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
                     from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
@@ -216,6 +308,7 @@ def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.Si
 
 def serve_forever(
     *,
+    host: str = "127.0.0.1",
     http_port: int = 8765,
     https_port: int = 8443,
     cert_file: Optional[Path] = None,
@@ -223,11 +316,11 @@ def serve_forever(
     extra_roots: tuple[Path, ...] = (),
 ) -> None:
     handler = create_vr_handler(extra_roots=extra_roots)
-    http_srv = http.server.ThreadingHTTPServer(("127.0.0.1", http_port), handler)
+    http_srv = http.server.ThreadingHTTPServer((host, http_port), handler)
     t1 = threading.Thread(target=http_srv.serve_forever, daemon=True)
     t1.start()
     lan_ip = detect_lan_ip()
-    print(f"PlanReader 3D VR HTTP  (Desktop): http://127.0.0.1:{http_port}/", flush=True)
+    print(f"PlanReader 3D VR HTTP  (Desktop): http://{host}:{http_port}/", flush=True)
     if cert_file and key_file and cert_file.is_file() and key_file.is_file():
         https_srv = http.server.ThreadingHTTPServer(("0.0.0.0", https_port), handler)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -240,7 +333,18 @@ def serve_forever(
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="PlanReader 3D VR Studio Server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
+    parser.add_argument("--https-port", type=int, default=8443)
+    parser.add_argument("--no-https", action="store_true")
+    args = parser.parse_args()
     serve_forever(
-        cert_file=TLS_DIR / "cert.pem" if (TLS_DIR / "cert.pem").is_file() else None,
-        key_file=TLS_DIR / "key.pem" if (TLS_DIR / "key.pem").is_file() else None,
+        host=args.host,
+        http_port=args.port,
+        https_port=args.https_port,
+        cert_file=None if args.no_https else (TLS_DIR / "cert.pem" if (TLS_DIR / "cert.pem").is_file() else None),
+        key_file=None if args.no_https else (TLS_DIR / "key.pem" if (TLS_DIR / "key.pem").is_file() else None),
     )

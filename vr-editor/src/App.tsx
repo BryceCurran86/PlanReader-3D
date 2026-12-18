@@ -1266,6 +1266,74 @@ export function App() {
     }
   }
 
+  async function saveDraftToServer() {
+    if (!manifest || !authenticatedSource) return;
+    try {
+      setLiveQuoteSync("Saving revision to server…");
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/save`, {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: draftJson,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { revision_id?: string };
+      setLiveQuoteSync(`Saved revision ${d.revision_id ?? "ok"}`);
+    } catch {
+      setLiveQuoteSync("Server save unavailable.");
+    }
+  }
+
+  async function generateVariationOrder() {
+    if (!manifest || !authenticatedSource) return;
+    try {
+      setLiveQuoteSync("Generating Variation Order…");
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/variation`, {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ project_name: manifest.scope.projectId, draft: JSON.parse(draftJson) }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { variation_order?: { variation_number?: string; delta_inc_gst_aud?: number } };
+      const vo = d.variation_order;
+      const blob = new Blob([JSON.stringify(d, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${vo?.variation_number ?? "variation-order"}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      const del = Number(vo?.delta_inc_gst_aud ?? 0);
+      setLiveQuoteSync(`${vo?.variation_number ?? "VO"} exported (${del >= 0 ? "+" : ""}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Inc GST)`);
+    } catch {
+      setLiveQuoteSync("Variation Order export unavailable.");
+    }
+  }
+
+  function exportViewportSnapshotPng() {
+    const canvas = document.querySelector<HTMLCanvasElement>(".viewport canvas");
+    if (!canvas) { setToolMessage("3D canvas not ready for snapshot."); return; }
+    try {
+      const out = document.createElement("canvas");
+      out.width = canvas.width;
+      out.height = canvas.height + 44;
+      const ctx = out.getContext("2d");
+      if (!ctx) return;
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(canvas, 0, 0);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "600 15px Segoe UI, sans-serif";
+      const title = `${manifest?.scope.projectId ?? "PlanReader 3D"} · ${buildState.walls.length} walls · ${new Date().toLocaleDateString("en-AU")}`;
+      ctx.fillText(title, 16, canvas.height + 28);
+      const a = document.createElement("a");
+      a.href = out.toDataURL("image/png");
+      a.download = `${(manifest?.scope.workspaceId ?? "planreader-3d").replace(/[^a-z0-9-_]/gi, "_")}_snapshot.png`;
+      a.click();
+      setToolMessage("Exported branded 3D PNG snapshot.");
+    } catch {
+      setToolMessage("Snapshot export failed.");
+    }
+  }
+
   return <div className="app-shell">
     <header className="app-header">
       <h1>PlanReader 3D &amp; VR{clientMode ? " · Client Walkthrough" : ""}</h1>
@@ -1273,6 +1341,9 @@ export function App() {
         {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
         {liveQuoteSync && <span className="header-state" data-live-quote="true">{liveQuoteSync}</span>}
         {manifest && authenticatedSource && <button type="button" onClick={() => void syncLiveTakeoffQuote()}>Recalculate Quote</button>}
+        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
+        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
+        {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
         {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
         {!clientMode && <button type="button" onClick={() => startBlankBlock()}>New Blank Block</button>}
         {!clientMode && <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>}
