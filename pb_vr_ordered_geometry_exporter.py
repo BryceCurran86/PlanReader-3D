@@ -27,7 +27,7 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 VR_ORDERED_EXPORTER_SCHEMA_VERSION = "1.0.0"
@@ -281,24 +281,43 @@ def _extract_rooms_and_origin(
     consol = ev.get("fixture_subregion_consolidation") or {}
     raw_regions = consol.get("consolidated_regions") or page_result.get("regions") or ()
 
-    room_entries: list[dict[str, Any]] = []
-    room_polys_m: list[Polygon] = []
+    # Pre-parse parent polygons so we only skip open-plan subzones that geometrically overlap their parent
+    # (never skip physically separate adjacent built-in robes/linen cupboards whose area is rolled into a figured room!)
+    raw_poly_by_rid: dict[str, Polygon] = {}
     for idx, reg in enumerate(raw_regions):
-        if str(reg.get("role") or "") == "unclassified_enclosed_region":
-            continue
         pts = reg.get("polygon_pdf_pts") or ()
         if len(pts) < 3:
             continue
-        poly_m = Polygon([(float(x) * scale_m, float(y) * scale_m) for x, y in pts])
-        if not poly_m.is_valid:
-            poly_m = poly_m.buffer(0)
-        if poly_m.geom_type == "MultiPolygon":
-            poly_m = max(poly_m.geoms, key=lambda g: g.area)
-        if poly_m.is_empty or poly_m.geom_type != "Polygon" or poly_m.area < 0.08:
+        rid = str(reg.get("region_id") or f"room-{idx + 1:03d}")
+        p = Polygon([(float(x) * scale_m, float(y) * scale_m) for x, y in pts])
+        if not p.is_valid:
+            p = p.buffer(0)
+        if p.geom_type == "MultiPolygon":
+            p = max(p.geoms, key=lambda g: g.area)
+        if not p.is_empty and p.geom_type == "Polygon":
+            raw_poly_by_rid[rid] = p
+
+    room_entries: list[dict[str, Any]] = []
+    room_polys_m: list[Polygon] = []
+    for idx, reg in enumerate(raw_regions):
+        pts = reg.get("polygon_pdf_pts") or ()
+        if len(pts) < 3:
             continue
         rid = str(reg.get("region_id") or f"room-{idx + 1:03d}")
-        dname = str(reg.get("display_name") or rid)
+        poly_m = raw_poly_by_rid.get(rid)
+        if poly_m is None:
+            continue
         fl = floor_by_rid.get(rid) or {}
+        parent_rid = fl.get("included_in_parent_figured_region_id")
+        if parent_rid and str(parent_rid) in raw_poly_by_rid:
+            parent_poly = raw_poly_by_rid[str(parent_rid)]
+            if poly_m.area > 0 and (poly_m.intersection(parent_poly).area / poly_m.area) >= 0.45:
+                continue
+        role_s = str(reg.get("role") or "")
+        min_area = 0.25 if role_s in ("unclassified_enclosed_region", "narrow_void_review") else 0.08
+        if poly_m.is_empty or poly_m.geom_type != "Polygon" or poly_m.area < min_area:
+            continue
+        dname = str(reg.get("display_name") or rid)
         cl = ceil_by_rid.get(rid) or {}
         dr = deep_raked.get(rid) or {}
         raw_finish = str(fl.get("flooring_finish") or "").strip().lower()
@@ -306,6 +325,7 @@ def _extract_rooms_and_origin(
         room_entries.append({
             "region_id": rid,
             "display_name": dname,
+            "role": role_s,
             "poly_m": poly_m,
             "floor_finish": _FLOOR_HINT_MAP.get(raw_finish),
             "ceiling_profile": ceil_prof,
@@ -1119,6 +1139,17 @@ def build_vr_editable_design_from_ordered_geometry(
     for idx, entry in enumerate(room_entries):
         ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.05, min_edge_m=0.07)
         if not ring:
+            ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.02, min_edge_m=0.055)
+        if not ring:
+            # Safe fallback: inscribed axis-aligned rectangle strictly inside bounds if polygon had micro-spikes
+            bx0, by0, bx1, by1 = entry["poly_m"].bounds
+            rx0, rz0 = round(float(bx0) - ox, 3), round(float(by0) - oy, 3)
+            rx1, rz1 = round(float(bx1) - ox, 3), round(float(by1) - oy, 3)
+            if (rx1 - rx0) >= 0.25 and (rz1 - rz0) >= 0.25:
+                cand_ring = [(rx0, rz0), (rx1, rz0), (rx1, rz1), (rx0, rz1)]
+                if _ring_passes_vr_outline_area(cand_ring):
+                    ring = cand_ring
+        if not ring:
             continue
         xs = [p[0] for p in ring]
         zs = [p[1] for p in ring]
@@ -1241,30 +1272,110 @@ def build_vr_editable_design_from_ordered_geometry(
                     })
                     placed_downlights += 1
 
-            # Authenticated room-matched floor fixtures strictly inside room polygon
-            fx_id: Optional[str] = None
-            if re.search(r"\b(?:WC|TOILET|POWDER)\b", dname):
-                fx_id = "bathroom-close-coupled-toilet-white"
+            # Authenticated room-matched cabinetry, plumbing fixtures & furniture strictly inside room polygon
+            # Uses clearance-checked candidate slots so multiple items fit cleanly without clipping walls or overlapping.
+            def _room_slots(poly: Polygon, margin_m: float = 0.48) -> list[tuple[float, float]]:
+                inner = poly.buffer(-margin_m)
+                if inner.is_empty:
+                    inner = poly.buffer(-0.22)
+                if inner.is_empty:
+                    p = poly.representative_point()
+                    return [(round(float(p.x) - ox, 3), round(float(p.y) - oy, 3))]
+                if inner.geom_type == "MultiPolygon":
+                    inner = max(inner.geoms, key=lambda g: g.area)
+                bx0, by0, bx1, by1 = inner.bounds
+                cx, cy = (bx0 + bx1) * 0.5, (by0 + by1) * 0.5
+                candidates_xy = [
+                    (cx, cy),
+                    (bx0 + (bx1 - bx0) * 0.22, by0 + (by1 - by0) * 0.25),
+                    (bx0 + (bx1 - bx0) * 0.78, by0 + (by1 - by0) * 0.25),
+                    (bx0 + (bx1 - bx0) * 0.22, by0 + (by1 - by0) * 0.75),
+                    (bx0 + (bx1 - bx0) * 0.78, by0 + (by1 - by0) * 0.75),
+                    (cx, by0 + (by1 - by0) * 0.18),
+                    (cx, by0 + (by1 - by0) * 0.82),
+                ]
+                out_pts: list[tuple[float, float]] = []
+                for px, py in candidates_xy:
+                    if inner.contains(Point(px, py)):
+                        out_pts.append((round(float(px) - ox, 3), round(float(py) - oy, 3)))
+                if not out_pts:
+                    p = inner.representative_point()
+                    out_pts.append((round(float(p.x) - ox, 3), round(float(p.y) - oy, 3)))
+                return out_pts
+
+            room_plan: list[tuple[str, float, int]] = []  # (itemId, min_spacing_m, turn)
+            if re.search(r"\b(?:WC|TOILET|PDR|POWDER)\b", dname) and not re.search(r"\b(?:ENS|ENSUITE|BATH|BATHROOM)\b", dname):
+                room_plan.append(("bathroom-close-coupled-toilet-white", 0.55, 0))
+                if area_m2 >= 2.0:
+                    room_plan.append(("cabinets-vanity-600-mm-polar-white", 0.75, 0))
             elif re.search(r"\b(?:ENSUITE|ENS\.?)\b", dname):
-                fx_id = "cabinets-vanity-600-mm-polar-white"
+                room_plan.append(("cabinets-double-vanity-1200-mm-polar-white" if area_m2 >= 6.0 else "cabinets-vanity-900-mm-polar-white", 0.85, 0))
+                if area_m2 >= 3.2:
+                    room_plan.append(("bathroom-walk-in-shower-screen-900-mm-white", 0.90, 0))
+                if area_m2 >= 4.2:
+                    room_plan.append(("bathroom-back-to-wall-toilet-white", 0.75, 2))
             elif re.search(r"\b(?:BATH|BATHROOM)\b", dname):
-                fx_id = "bathroom-freestanding-bath-1500-mm-white" if area_m2 >= 4.2 else "cabinets-vanity-600-mm-polar-white"
+                if area_m2 >= 4.2:
+                    room_plan.append(("bathroom-freestanding-bath-1500-mm-white", 1.05, 0))
+                room_plan.append(("cabinets-vanity-900-mm-polar-white", 0.85, 0))
+                if area_m2 >= 4.5:
+                    room_plan.append(("bathroom-walk-in-shower-screen-900-mm-white", 0.90, 1))
             elif re.search(r"\bKITCHEN\b", dname):
-                fx_id = "cabinets-kitchen-island-1600-mm-polar-white" if area_m2 >= 7.0 else "cabinets-base-cabinet-450-mm-polar-white"
-            elif re.search(r"\b(?:LAUNDRY|L'DRY)\b", dname):
-                fx_id = "cabinets-base-cabinet-450-mm-polar-white"
-            if fx_id:
-                placed_items.append({
-                    "id": f"auto-fx-{idx + 1:03d}",
-                    "itemId": fx_id,
-                    "hostId": "draft-floor:level-1",
-                    "target": "floor",
-                    "point": [rx, 0.002, rz],
-                    "normal": [0, 1, 0],
-                    "side": 1,
-                    "turn": 0,
-                })
-                placed_fixtures += 1
+                room_plan.append(("cabinets-kitchen-island-2100-mm-polar-white" if area_m2 >= 16.0 else ("cabinets-kitchen-island-1600-mm-polar-white" if area_m2 >= 7.0 else "cabinets-base-cabinet-600-mm-polar-white"), 1.25, 0))
+                if area_m2 >= 8.0:
+                    room_plan.append(("cabinets-drawer-base-cabinet-900-mm-polar-white", 1.15, 0))
+                    room_plan.append(("cabinets-tall-pantry-cabinet-polar-white", 1.05, 0))
+                if re.search(r"\b(?:DINING|MEALS)\b", dname) and area_m2 >= 18.0:
+                    room_plan.append(("furniture-dining-table-1800-mm-oak", 1.65, 0))
+                if re.search(r"\b(?:LIVING|FAMILY)\b", dname) and area_m2 >= 24.0:
+                    room_plan.append(("furniture-three-seat-sofa-linen", 1.65, 0))
+            elif re.search(r"\b(?:LAUNDRY|L'DRY|LDY)\b", dname):
+                room_plan.append(("cabinets-drawer-base-cabinet-900-mm-polar-white" if area_m2 >= 3.5 else "cabinets-base-cabinet-450-mm-polar-white", 0.80, 0))
+                if area_m2 >= 4.0:
+                    room_plan.append(("cabinets-tall-pantry-cabinet-polar-white", 0.85, 0))
+            elif re.search(r"\b(?:MASTER|BED\s*\d+|BEDROOM|BED)\b", dname):
+                if area_m2 >= 9.0:
+                    room_plan.append(("furniture-queen-bed-linen", 1.40, 0))
+                elif area_m2 >= 6.5:
+                    room_plan.append(("furniture-single-bed-linen", 1.15, 0))
+            elif re.search(r"\b(?:LIVING|FAMILY|MEDIA|LOUNGE)\b", dname):
+                if area_m2 >= 10.0:
+                    room_plan.append(("furniture-three-seat-sofa-linen", 1.35, 0))
+                if area_m2 >= 14.0:
+                    room_plan.append(("furniture-round-coffee-table-oak", 1.10, 0))
+            elif re.search(r"\b(?:DINING|MEALS)\b", dname):
+                if area_m2 >= 8.0:
+                    room_plan.append(("furniture-dining-table-1800-mm-oak", 1.40, 0))
+            elif re.search(r"\b(?:WIP|W\.I\.P|PANTRY)\b", dname) and area_m2 >= 1.6:
+                room_plan.append(("cabinets-tall-pantry-cabinet-polar-white", 0.70, 0))
+
+            if room_plan and len(placed_items) < 260:
+                slots = _room_slots(poly_m)
+                used_pts: list[tuple[float, float]] = []
+                for sub_i, (fx_id, min_sp, fx_turn) in enumerate(room_plan):
+                    if len(placed_items) >= 280:
+                        break
+                    chosen_pt: Optional[tuple[float, float]] = None
+                    for cand_pt in slots:
+                        if all(math.hypot(cand_pt[0] - up[0], cand_pt[1] - up[1]) >= min_sp for up in used_pts):
+                            chosen_pt = cand_pt
+                            break
+                    if chosen_pt is None and not used_pts:
+                        chosen_pt = (rx, rz)
+                    if chosen_pt is None:
+                        continue
+                    used_pts.append(chosen_pt)
+                    placed_items.append({
+                        "id": f"auto-fx-{idx + 1:03d}" if sub_i == 0 else f"auto-fx-{idx + 1:03d}-{sub_i + 1}",
+                        "itemId": fx_id,
+                        "hostId": "draft-floor:level-1",
+                        "target": "floor",
+                        "point": [chosen_pt[0], 0.002, chosen_pt[1]],
+                        "normal": [0, 1, 0],
+                        "side": 1,
+                        "turn": fx_turn,
+                    })
+                    placed_fixtures += 1
 
     return {
         "format": "planreader-local-vr-review",

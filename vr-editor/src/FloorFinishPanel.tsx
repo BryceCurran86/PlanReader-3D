@@ -14,14 +14,14 @@ export function FloorFinishPanel({state,scope,level,blocked,onAction}:{state:Bui
  const clear=()=>{setPoints([]);setEditing(null);};
  return <details className="footprint-tools"><summary>Custom floor coverings</summary>
  <p>Click each corner on the plan. Close the polygon with Apply finish. Adjacent regions may share edges but cannot overlap.</p>
- <svg viewBox={`${x} ${z} ${width} ${depth}`} style={{width:"100%",maxHeight:360,background:"#ece9e2",touchAction:"none"}} onClick={e=>{if(blocked||points.length>=128)return;const svg=e.currentTarget,ctm=svg.getScreenCTM();if(!ctm)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(ctm.inverse());setPoints(old=>[...old,[Math.round(p.x*100)/100,Math.round(p.y*100)/100]]);}}>
+ <svg viewBox={`${x} ${z} ${width} ${depth}`} style={{width:"100%",maxHeight:360,background:"#ece9e2",touchAction:"none"}} onClick={e=>{if(blocked||points.length>=128)return;const svg=e.currentTarget,ctm=svg.getScreenCTM();if(!ctm)return;const raw=new DOMPoint(e.clientX,e.clientY).matrixTransform(ctm.inverse());let px=Math.round(raw.x*100)/100,pz=Math.round(raw.y*100)/100;for(const ep of all){if(Math.hypot(ep[0]-raw.x,ep[1]-raw.y)<=0.18){px=ep[0];pz=ep[1];break;}}setPoints(old=>[...old,[px,pz]]);}}>
  {existing.map(r=><polygon key={r.id} points={r.polygon.map(p=>p.join(",")).join(" ")} fill="#b3a38a" stroke="#786347" strokeWidth={.025}/>)}
  {walls.map(w=><line key={w.proposalId} x1={w.start[0]} y1={w.start[1]} x2={w.end[0]} y2={w.end[1]} stroke="#30343a" strokeWidth={.08}/>)}
  <polygon points={points.map(p=>p.join(",")).join(" ")} fill={valid?"#68bf8780":"#d9a13b60"} stroke="#275b91" strokeWidth={.035}/>
  {points.map((p,i)=><circle key={i} cx={p[0]} cy={p[1]} r={.07} fill="#275b91"/>)}</svg>
  <label>Floor material <select value={itemId} onChange={e=>setItemId(e.target.value)}>{materials.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
- <label>Rate ($/m²)<input type="number" min="0" value={rate} onChange={e=>setRate(Number(e.target.value))}/></label>
- <label>Waste (%)<input type="number" min="0" max="100" value={waste} onChange={e=>setWaste(Number(e.target.value))}/></label>
+ <label>Rate ($/m²)<input type="number" min="0" max="10000" step="0.5" value={rate} onChange={e=>{const n=e.target.valueAsNumber;if(Number.isFinite(n)&&n>=0&&n<=10000)setRate(n);else if(e.target.value==="")setRate(0);}}/></label>
+ <label>Waste (%)<input type="number" min="0" max="100" step="1" value={waste} onChange={e=>{const n=e.target.valueAsNumber;if(Number.isFinite(n)&&n>=0&&n<=100)setWaste(n);else if(e.target.value==="")setWaste(0);}}/></label>
  <button type="button" disabled={blocked||!points.length} onClick={()=>setPoints(p=>p.slice(0,-1))}>Undo point</button><button type="button" onClick={clear}>Clear points</button>
  <button type="button" disabled={blocked||!valid} onClick={()=>{onAction({kind:"floor-finish-region",region:{...region,id:editing??newPlacementId("floor")}});clear();}}>Apply finish</button>
  {points.length>=3&&<output>{valid?floorFinishTotals([region])[0].areaM2.toFixed(2)+" m²":"Invalid, overlapping or outside foundation"}</output>}

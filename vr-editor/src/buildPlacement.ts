@@ -10,6 +10,7 @@ import {connectedWallEdit} from "./connectedWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
 import type {WallAssembly} from "./wallProfiles.ts";
+import {extractWallGraphTopology,syncAutoRoomCeilingsToWalls} from "./wallGraphTopology.ts";
 
 export const BUILD_TOOLS = [
   { id: "wall", label: "Wall" },
@@ -77,7 +78,9 @@ export type BuildAction =
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
-      field: OpeningField; valueMm: number };
+      field: OpeningField; valueMm: number }
+  | { kind: "add-room-box"; walls: PlacedWall[] }
+  | { kind: "sync-auto-ceilings" };
 
 const EPSILON = 0.000001;
 const HOST_TOLERANCE_M = 0.22;
@@ -574,8 +577,14 @@ export function updateBuild(
       ? connectedWallEdit(state.walls,previous,wall,action.allowTJunctions)
       : state.walls.map(item => item === previous ? wall : item);
     if (!walls || walls.some(w => !validEditedWall(w))) return state;
-    const ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true):state.ceilings;
+    let ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true):state.ceilings;
     if(!ceilings)return state;
+    // If walls moved/extended and strict 1e-6 vertex matching didn't update existing ceilings
+    // (or a new room loop formed), auto-sync room ceilings & floors to the live wall graph!
+    const movedGeometry = previous.start[0] !== wall.start[0] || previous.start[1] !== wall.start[1] || previous.end[0] !== wall.end[0] || previous.end[1] !== wall.end[1];
+    if (movedGeometry && ceilings === state.ceilings && state.ceilings.some(c => c.scopeKey === scopeKey && c.levelId === levelId)) {
+      ceilings = syncAutoRoomCeilingsToWalls(walls, state.ceilings, scopeKey, levelId, sizes.ceilingHeightM ?? sizes.wallHeightM, { createMissingRooms: false });
+    }
     return checkpoint(state, { walls, ceilings });
   }
   if(action.kind==="reshape-ceiling"){
@@ -683,8 +692,41 @@ export function updateBuild(
       ? exactDraftWall(previous, action.field, action.valueMm)
       : exactDraftOpening(previous, action.openingId, action.field, action.valueMm);
     if (!next || JSON.stringify(next) === JSON.stringify(previous)) return state;
-    return checkpoint(state, { walls: state.walls.map(wall => wall === previous ? next : wall),
-      ceilings: state.ceilings });
+    const nextWalls = state.walls.map(wall => wall === previous ? next : wall);
+    let nextCeilings = state.ceilings;
+    if (action.kind === "exact-local-wall" && levelId && state.ceilings.some(c => c.scopeKey === scopeKey && c.levelId === levelId)) {
+      const followed = followCeilingOutline(state.ceilings, state.walls, nextWalls, true);
+      nextCeilings = followed && followed !== state.ceilings
+        ? followed
+        : syncAutoRoomCeilingsToWalls(nextWalls, state.ceilings, scopeKey, levelId, sizes.ceilingHeightM ?? sizes.wallHeightM);
+    }
+    return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
+  }
+  if (action.kind === "add-room-box") {
+    if (!levelId || !action.walls.length || state.walls.length + action.walls.length > MAX_DRAFT_WALLS) return state;
+    const validNew = action.walls.filter(w => w.scopeKey === scopeKey && w.levelId === levelId && validEditedWall(w));
+    if (!validNew.length) return state;
+    const nextWalls = [...state.walls, ...validNew];
+    const nextCeilings = syncAutoRoomCeilingsToWalls(
+      nextWalls,
+      state.ceilings,
+      scopeKey,
+      levelId,
+      sizes.ceilingHeightM ?? sizes.wallHeightM,
+    );
+    return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
+  }
+  if (action.kind === "sync-auto-ceilings") {
+    if (!levelId) return state;
+    const nextCeilings = syncAutoRoomCeilingsToWalls(
+      state.walls,
+      state.ceilings,
+      scopeKey,
+      levelId,
+      sizes.ceilingHeightM ?? sizes.wallHeightM,
+    );
+    if (JSON.stringify(nextCeilings) === JSON.stringify(state.ceilings)) return state;
+    return checkpoint(state, { walls: state.walls, ceilings: nextCeilings });
   }
   if(action.kind==="set-wall-assembly"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
@@ -799,7 +841,14 @@ export function updateBuild(
     if (!validHeight(heightM)) return state;
     const shape = { scopeKey, proposalId: action.id, levelId, start, end: point, heightM };
     if (tool === "wall" && state.walls.length < MAX_DRAFT_WALLS && validWallLength(planLength(start, point))) {
-      return checkpoint(state, { ceilings: state.ceilings, walls: [...state.walls, { ...shape, openings: [], ...(sizes.wallAssembly?{assembly:wallAssembly(sizes.wallAssembly)}:{}) }] });
+      const nextWalls = [...state.walls, { ...shape, openings: [], ...(sizes.wallAssembly?{assembly:wallAssembly(sizes.wallAssembly)}:{}) }];
+      // Auto-extend/create room ceilings & floors when a newly drawn wall closes a new room loop
+      const prevFaces = extractWallGraphTopology(state.walls, levelId, scopeKey).roomFaces.length;
+      const nextTopo = extractWallGraphTopology(nextWalls, levelId, scopeKey);
+      const nextCeilings = nextTopo.roomFaces.length > prevFaces && state.ceilings.some(c => c.scopeKey === scopeKey && c.levelId === levelId)
+        ? syncAutoRoomCeilingsToWalls(nextWalls, state.ceilings, scopeKey, levelId, sizes.ceilingHeightM ?? sizes.wallHeightM)
+        : state.ceilings;
+      return checkpoint(state, { ceilings: nextCeilings, walls: nextWalls });
     }
     if (tool === "ceiling" && state.ceilings.length < MAX_DRAFT_WALLS && validCeiling(start, point)) {
       return checkpoint(state, { walls: state.walls, ceilings: [...state.ceilings, shape] });

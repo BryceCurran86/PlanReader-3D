@@ -4,6 +4,7 @@ import {installSkylights} from "./skylightGeometry.ts";
 import type {SkylightGeometry} from "./skylightGeometry.ts";
 import {ShapeUtils,Vector2} from "three";
 import {localOutline,reconcilePreviewBoundary} from "./localOutline.ts";
+import {extractWallGraphTopology,wallsFromOuterLoop} from "./wallGraphTopology.ts";
 import {isExteriorBoundaryWall} from "./wallProfiles.ts";
 import type {PlacedWall,PlanPoint,CeilingDraft} from "./buildPlacement.ts";
 import {roofFacePitch,gableComponents,gableArea,validGableDrafts} from "./roofPresentation.ts";
@@ -128,7 +129,13 @@ export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly
  const exterior=walls.filter(w=>isExteriorBoundaryWall(w));
  const boundary=exterior.length?exterior:walls;
  const exact=localOutline(boundary);
- const reconciled=exact?boundary:exterior.length?reconcilePreviewBoundary(boundary):null;
+ let reconciled=exact?boundary:exterior.length?reconcilePreviewBoundary(boundary):null;
+ if(!reconciled&&boundary.length>=3){
+  const topo=extractWallGraphTopology(boundary,levelId,scopeKey);
+  if(topo.outerLoop&&topo.outerLoop.length>=3){
+   reconciled=wallsFromOuterLoop(topo.outerLoop,boundary);
+  }
+ }
  const shell=reconciled?connectedDraftShell(reconciled,settings):null;
  if(!shell)return null;
  const base=ceilings.length?{...shell,explicitCeilings:[...ceilings],ceilingM2:0,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;

@@ -28,8 +28,8 @@ export function CeilingPolygonPanel({ceiling,blocked,onEdit,onFeatures,onProfile
  <label>Vertex <select value={i} onChange={e=>setSelected(Number(e.target.value))}>{points.map((_,j)=><option key={j} value={j}>{j+1}</option>)}</select></label>
  <form key={JSON.stringify([i,p])} onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),v:PlanPoint=[Number(data.get("x"))/1000,Number(data.get("z"))/1000];const op=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");if(op==="insert")commit([...points.slice(0,i+1),v,...points.slice(i+1)]);else commit(points.map((old,j)=>j===i?v:old));}}>
  <label>X (mm)<input name="x" type="number" step="1" required defaultValue={Math.round(p[0]*1000)}/></label><label>Z (mm)<input name="z" type="number" step="1" required defaultValue={Math.round(p[1]*1000)}/></label>
- <button disabled={blocked} type="submit" value="move">Move vertex</button><button disabled={blocked||points.length>=25} type="submit" value="insert">Insert vertex</button>
- <button disabled={blocked||points.length>=25} type="button" onClick={()=>commit([...points.slice(0,i+1),[(p[0]+q[0])/2,(p[1]+q[1])/2],...points.slice(i+1)])}>Split edge</button>
+ <button disabled={blocked} type="submit" value="move">Move vertex</button><button disabled={blocked||points.length>=128} type="submit" value="insert">Insert vertex</button>
+ <button disabled={blocked||points.length>=128} type="button" onClick={()=>commit([...points.slice(0,i+1),[(p[0]+q[0])/2,(p[1]+q[1])/2],...points.slice(i+1)])}>Split edge</button>
  <button disabled={blocked||points.length<=3} type="button" onClick={()=>commit(points.filter((_,j)=>j!==i))}>Remove vertex</button>
  </form>
  <h4>Ceiling profile</h4>

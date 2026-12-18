@@ -34,8 +34,8 @@ export function LocalOutlinePanel({walls,blocked,onEdit}:Props){
  <label>X (mm) <input name="x" type="number" step="1" defaultValue={Math.round(p[0]*1000)} required/></label>
  <label>Z (mm) <input name="z" type="number" step="1" defaultValue={Math.round(p[1]*1000)} required/></label>
  <button disabled={blocked} type="submit" value="move">Move point</button>
- <button disabled={blocked||n>=25} type="submit" value="insert">Insert point on outgoing edge</button>
- <button disabled={blocked||n>=25} type="button" onClick={()=>commit({kind:"insert-point",index:i,point:[(p[0]+q[0])/2,(p[1]+q[1])/2],newId:newPlacementId("outline-wall")})}>Split edge at midpoint</button>
+ <button disabled={blocked||n>=128} type="submit" value="insert">Insert point on outgoing edge</button>
+ <button disabled={blocked||n>=128} type="button" onClick={()=>commit({kind:"insert-point",index:i,point:[(p[0]+q[0])/2,(p[1]+q[1])/2],newId:newPlacementId("outline-wall")})}>Split edge at midpoint</button>
  <button disabled={blocked||n<=3} type="button" onClick={()=>commit({kind:"remove-point",index:i})}>Remove point</button>
  </form>
  <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);commit({kind:"move-edge",index:i,delta:[Number(data.get("dx"))/1000,Number(data.get("dz"))/1000]});}}>
