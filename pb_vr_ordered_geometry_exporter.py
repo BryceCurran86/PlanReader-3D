@@ -462,13 +462,18 @@ def _extract_internal_wall_segments_m(
             return (round(a[0], 3), ym), (round(b[0], 3), ym), True
         return (round(a[0], 3), round(a[1], 3)), (round(b[0], 3), round(b[1], 3)), False
 
-    def _is_covered_by(a: tuple[float, float], b: tuple[float, float], pool: Sequence[tuple[tuple[float, float], tuple[float, float]]], dist_tol: float) -> bool:
-        seg = LineString([a, b])
+    def _covered_intervals(
+        a: tuple[float, float],
+        b: tuple[float, float],
+        pool: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+        dist_tol: float,
+    ) -> list[tuple[float, float]]:
         dx, dy = b[0] - a[0], b[1] - a[1]
         L = math.hypot(dx, dy)
         if L < 0.15:
-            return True
+            return [(0.0, L)]
         ux, uy = dx / L, dy / L
+        cuts: list[tuple[float, float]] = []
         for ea, eb in pool:
             edx, edy = eb[0] - ea[0], eb[1] - ea[1]
             eL = math.hypot(edx, edy)
@@ -477,32 +482,58 @@ def _extract_internal_wall_segments_m(
             eux, euy = edx / eL, edy / eL
             if abs(ux * eux + uy * euy) < 0.96:
                 continue
-            if seg.distance(LineString([ea, eb])) <= dist_tol:
-                p0 = (a[0] - ea[0]) * eux + (a[1] - ea[1]) * euy
-                p1 = (b[0] - ea[0]) * eux + (b[1] - ea[1]) * euy
-                ov = min(max(p0, p1), eL) - max(min(p0, p1), 0.0)
-                if ov >= 0.50 * min(L, eL):
-                    return True
-        return False
+            p0 = (ea[0] - a[0]) * ux + (ea[1] - a[1]) * uy
+            p1 = (eb[0] - a[0]) * ux + (eb[1] - a[1]) * uy
+            lo, hi = max(0.0, min(p0, p1)), min(L, max(p0, p1))
+            if hi - lo <= 0.02 or abs(p1 - p0) < 1e-6:
+                continue
+            n0 = -(ea[0] - a[0]) * uy + (ea[1] - a[1]) * ux
+            n1 = -(eb[0] - a[0]) * uy + (eb[1] - a[1]) * ux
+            if any(abs(n0 + (n1 - n0) * (t - p0) / (p1 - p0)) > dist_tol for t in (lo, hi)):
+                continue
+            cuts.append((lo, hi))
+        return cuts
 
-    # Collect candidate internal partition edges from ENCLOSED rooms only, healing
-    # narrow interior fixture/island peninsula cutouts (<= 0.90m) so kitchen islands
-    # and bathroom fixtures never become full-height 2.55m walls.
-    other_room_polys = [e["poly_m"] for e in room_entries if not _is_outdoor_unenclosed_room(e.get("display_name", ""))]
-    raw_candidates: list[tuple[float, tuple[float, float], tuple[float, float]]] = []
+    # Merge tiny unlabelled fixture/shower sub-regions (< 2.5 m²) into their adjacent wet room
+    # (BATH / ENS / LDRY) BEFORE wall extraction so glass shower screens & bathtub edges
+    # never become full-height 2.55m solid plasterboard walls cutting across wet rooms.
+    _WET_ROOM_RE = re.compile(r"\b(?:BATH|ENS|ENSUITE|SHOWER|LDRY|LAUNDRY)\b", re.IGNORECASE)
+    merged_polys: list[Polygon] = []
+    consumed_indices: set[int] = set()
     for idx_e, entry in enumerate(room_entries):
         if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
+            consumed_indices.add(idx_e)
             continue
-        poly_clean = entry["poly_m"]
-        # Heal narrow fixture/island/vanity/cooktop/bath cutouts (<= 1.25m) inside rooms
-        # without encroaching on any neighbouring enclosed room.
+        if _WET_ROOM_RE.search(str(entry.get("display_name") or "")):
+            wet_poly = entry["poly_m"]
+            for idx_sub, sub in enumerate(room_entries):
+                if idx_sub == idx_e or idx_sub in consumed_indices:
+                    continue
+                if str(sub.get("role") or "") != "unclassified_enclosed_region":
+                    continue
+                sp = sub["poly_m"]
+                if sp.area <= 2.5 and wet_poly.distance(sp) <= 0.25:
+                    u = unary_union([wet_poly.buffer(0.12, join_style=2), sp.buffer(0.12, join_style=2)]).buffer(-0.12, join_style=2)
+                    if not u.is_empty and u.geom_type == "Polygon":
+                        wet_poly = Polygon(u.exterior.coords)
+                        consumed_indices.add(idx_sub)
+            merged_polys.append(wet_poly)
+            consumed_indices.add(idx_e)
+    for idx_e, entry in enumerate(room_entries):
+        if idx_e not in consumed_indices:
+            merged_polys.append(entry["poly_m"])
+
+    # Collect candidate internal partition edges from ENCLOSED rooms only, healing
+    # narrow interior fixture/island/vanity/cooktop cutouts (<= 1.25m).
+    raw_candidates: list[tuple[float, tuple[float, float], tuple[float, float]]] = []
+    for poly_clean in merged_polys:
         healed = poly_clean.buffer(0.62, join_style=2).buffer(-0.62, join_style=2)
         if not healed.is_empty and healed.geom_type == "Polygon":
             encroaches = any(
                 other is not poly_clean
                 and other.area > 0.3
                 and healed.intersection(other).area > 0.20 * other.area
-                for other in other_room_polys
+                for other in merged_polys
             )
             if not encroaches:
                 poly_clean = Polygon(healed.exterior.coords)
@@ -513,22 +544,26 @@ def _extract_internal_wall_segments_m(
         for i in range(m):
             a, b, is_ortho = _snap_ortho(ring[i], ring[(i + 1) % m])
             L = math.hypot(b[0] - a[0], b[1] - a[1])
-            if L < 0.30:
+            if L < 0.35:
                 continue
             # Drop short non-orthogonal diagonal micro-slivers at wall junctions
-            if not is_ortho and L < 0.65:
+            if not is_ortho and L < 0.70:
                 continue
             raw_candidates.append((L, a, b))
 
-    # Process longest partition walls first so continuous room walls win over short fragments
+    # Process longest partition walls first and subtract any overlapping parallel band
+    # (within 0.42m of exterior or 0.36m of already-accepted internal walls) so ZERO
+    # duplicate double walls can ever be emitted.
     raw_candidates.sort(key=lambda item: -item[0])
     internals: list[tuple[tuple[float, float], tuple[float, float]]] = []
-    for _L, a, b in raw_candidates:
-        if _is_covered_by(a, b, ext_edges, dist_tol=0.42):
-            continue
-        if _is_covered_by(a, b, internals, dist_tol=0.38):
-            continue
-        internals.append((a, b))
+    for L, a, b in raw_candidates:
+        cuts = _covered_intervals(a, b, ext_edges, dist_tol=0.42)
+        cuts += _covered_intervals(a, b, internals, dist_tol=0.36)
+        ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+        for lo, hi in _subtract_intervals(L, cuts, min_seg=0.40):
+            sa = (round(a[0] + ux * lo, 3), round(a[1] + uy * lo, 3))
+            sb = (round(a[0] + ux * hi, 3), round(a[1] + uy * hi, 3))
+            internals.append((sa, sb))
     return internals
 
 
@@ -591,19 +626,19 @@ def _recover_uncovered_partition_tails(
     for entry in room_entries:
         if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
             continue
-        ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.04, min_edge_m=0.06)
+        ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.12, min_edge_m=0.22)
         if not ring:
             continue
         for a,b in zip(ring, (*ring[1:], ring[0])):
             length = math.dist(a,b)
-            if length < 0.12:
+            if length < 0.45:
                 continue
-            cuts = _covered_intervals(a,b,ext_edges,0.22)
-            cuts += _covered_intervals(a,b,[*existing,*tails],0.20)
+            cuts = _covered_intervals(a,b,ext_edges,0.42)
+            cuts += _covered_intervals(a,b,[*existing,*tails],0.36)
             if not cuts:
                 continue  # Never admit unrelated new room edges.
             ux,uy = (b[0]-a[0])/length,(b[1]-a[1])/length
-            for lo,hi in _subtract_intervals(length,cuts,min_seg=0.12):
+            for lo,hi in _subtract_intervals(length,cuts,min_seg=0.45):
                 segment=((a[0]+ux*lo,a[1]+uy*lo),(a[0]+ux*hi,a[1]+uy*hi))
                 line=LineString(segment)
                 if any(line.distance(aperture)<0.12 for aperture in aperture_lines):
