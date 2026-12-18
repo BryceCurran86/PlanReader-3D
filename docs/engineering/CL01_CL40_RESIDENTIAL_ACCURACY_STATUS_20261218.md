@@ -164,3 +164,16 @@ rule that both ends touch a wall, so the closed-leaf line across the doorway is 
 | Lot16, 3Laurel | identical |
 
 Acacia still open: POWDER ROOM and LAUNDRY join the open plan; OCR misses red room numbers 5, 6, 7, 9.
+
+### CL25 follow-up: one-sided doorway face lines
+
+Cavity-slider doorways (Acacia powder room, laundry) are drawn with a single thin line on one wall face;
+the slider leaf sits inside the wall band. Such a face line is now also admitted when one of its ends
+touches a drawn wall bar. Acacia: POWDER ROOM (2.01 m2) and LAUNDRY (1.90 m2, unlabelled: OCR misses its
+red "5") now separate. Q5446, Lot16, 3Laurel identical.
+
+Acacia now traces every walled interior space: open-plan living/entry/kitchen/meals (57.1 m2), powder,
+laundry, bathroom, bedroom 1, bedroom 2, winter court. Carport, living court, water tank and services
+have no enclosing walls and are correctly not traced. Remaining: laundry and bathroom labels (red room
+numbers not read by OCR), laundry tub bench strip split off as a 1.08 m2 scrap (fixture consolidation
+needs a wall thickness, see CL07).

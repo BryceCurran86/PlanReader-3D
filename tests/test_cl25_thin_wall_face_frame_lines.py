@@ -25,7 +25,7 @@ def test_paired_frame_lines_on_wall_faces_are_admitted():
 
 def test_unpaired_or_off_face_or_light_lines_are_rejected():
     drw = [
-        _line(100.0, 50.0, 100.0, 150.0),               # on face but no partner
+        _line(100.0, 60.0, 100.0, 140.0),               # on face, no partner, touches no wall
         _line(130.0, 50.0, 130.0, 150.0),               # bench front: not on a wall face
         _line(134.2, 50.0, 134.2, 150.0),               # its "partner" is also off-face
         _line(104.2, 60.0, 104.2, 140.0, color=(0.5, 0.5, 0.5)),  # grey furniture line
@@ -47,3 +47,12 @@ def test_swing_arc_gives_both_axis_radii_as_doorway_chord_candidates():
     chords = _swing_doorway_chords(drw, 35.277778)
     ends = sorted((round(c[2] - c[0], 1), round(c[3] - c[1], 1)) for c in chords)
     assert ends == sorted([(round(r, 1), 0.0), (0.0, round(-r, 1))])
+
+
+def test_one_sided_face_line_is_admitted_only_when_an_end_touches_a_wall():
+    # Single face line across a doorway, starting at the wall bar's end (y=50).
+    on_face_touching = [_line(104.2, 50.0, 104.2, 80.0)]
+    assert _thin_wall_face_frame_lines(on_face_touching, BARS) == {(0, 0)}
+    # Same face level but floating clear of every wall.
+    on_face_floating = [_line(104.2, 70.0, 104.2, 120.0)]
+    assert _thin_wall_face_frame_lines(on_face_floating, BARS) == set()

@@ -810,10 +810,18 @@ def _thin_wall_face_frame_lines(drawings: Any, bars: Sequence[Any]) -> set[tuple
                 and min(hi, c_hi) - max(lo, c_lo) >= 0.5 * min(hi - lo, c_hi - c_lo)
                 for _, _, c_axis, c_level, c_lo, c_hi in cands
             )
-            if partner:
+            if partner or _end_touches_bar(axis, level, lo, hi, bars, tol):
                 keep.add((di, ii))
                 break
     return keep
+
+
+def _end_touches_bar(axis: str, level: float, lo: float, hi: float, bars: Sequence[Any], tol: float) -> bool:
+    """True when either end of an axis line lies on (within ``tol`` of) a drawn wall bar."""
+    from shapely.geometry import Point
+
+    ends = ((lo, level), (hi, level)) if axis == "h" else ((level, lo), (level, hi))
+    return any(bar.distance(Point(x, y)) <= tol for x, y in ends for bar in bars)
 
 def trace_outlined_vector_floor_plan(
     pdf_path: str | Path,
