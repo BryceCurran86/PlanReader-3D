@@ -871,7 +871,8 @@ def compute_live_trade_costing(
         eff_qty = float(qty) * (1.0 + waste_pct / 100.0)
         rate_val = overrides.get(key, float(meta["rate"]))
         eff_rate_val = rate_val * (1.0 + markup_pct / 100.0)
-        qty_dec = Decimal(str(round(eff_qty, 4)))
+        # Price the printed (3 dp) quantity so quantity x unit rate = line total to the cent.
+        qty_dec = Decimal(str(round(eff_qty, 3)))
         rate_dec = Decimal(str(round(eff_rate_val, 2)))
         line_total = _money(qty_dec * rate_dec)
         subtotal_dec += line_total
@@ -894,7 +895,7 @@ def compute_live_trade_costing(
             "item": meta["label"],
             "quantity": round(float(qty), 3),
             "waste_pct": round(waste_pct, 2),
-            "effective_quantity": round(eff_qty, 3),
+            "effective_quantity": float(qty_dec),
             "unit": meta["unit"],
             "labour_rate": round(float(lr), 2) if isinstance(lr, (int, float)) else 0.0,
             "material_rate": round(float(mr), 2) if isinstance(mr, (int, float)) else 0.0,
@@ -969,7 +970,8 @@ def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
         writer.writerow([
             ln["rate_key"],
             ln["item"],
-            ln["quantity"],
+            # The priced quantity (after waste), so Quantity x Unit Rate = Total.
+            ln.get("effective_quantity", ln["quantity"]),
             ln["unit"],
             f"{ln['unit_rate']:.2f}",
             f"{ln['line_total']:.2f}",
