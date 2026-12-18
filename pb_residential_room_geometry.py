@@ -199,9 +199,23 @@ def audit_complete_space_accounting(
         if k and k not in printed:
             printed.append(k)
     missing = [k for k in printed if k not in region_keys]
+    # Printed room labels already bound to a traced region are printed spaces
+    # too; placeholder names of unlabelled regions are not.
+    bound_keys = set()
+    for reg in regions:
+        if str(reg.get("role") or "") == "unclassified_enclosed_region":
+            continue
+        for nm in [reg.get("display_name") or ""] + list(reg.get("labels") or ()):
+            if str(nm).upper().startswith("UNLABELLED"):
+                continue
+            for part in str(nm).split("/"):
+                if _space_key(part):
+                    bound_keys.add(_space_key(part))
     return {
         "schema_version": RESIDENTIAL_ROOM_GEOMETRY_SCHEMA_VERSION,
-        "printed_space_count": len(printed),
+        "printed_space_count": len(set(printed) | bound_keys),
+        "printed_spaces_bound_to_region_count": len(bound_keys),
+        "printed_spaces_listed_without_binding_count": len(printed),
         "printed_spaces_without_region": missing,
         "printed_space_accounting_complete": not missing,
         "total_enclosed_regions": len(regions),

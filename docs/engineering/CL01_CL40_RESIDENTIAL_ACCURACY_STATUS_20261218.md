@@ -40,7 +40,7 @@ Tests: 1086 passed, 3 skipped (one environment-only test deselected: it scans lo
 | CL18 sliders/stackers/bifolds | Partly done here | Tag-based CS/SD/SGD/ST/BF/GD; sidelight rule |
 | CL19 schedules to elevations | Earlier code, not rechecked | |
 | CL20 open passages | Done here (outlined route) | Jamb caps both ends, no wall alongside |
-| CL21 space accounting | Done here | Printed names without a region listed; blocks sign-off (Acacia) |
+| CL21 space accounting | Done here | Printed names without a region listed; blocks sign-off (Acacia). Count now includes labels already bound to regions: Q5446 15 + 5, Lot16 16, 3Laurel 26 (all bound; producers report no unbound labels), Acacia 14 (13 without a region) |
 | CL22–CL24 complex rooms, closets, voids | Earlier code, not rechecked | |
 | CL25 Acacia + apartment | Open | Acacia runs (fallback) but 4 of 14 legend spaces traced; no apartment plan validated |
 | CL26 heights, fail closed | Done here (outlined route) | OCR plate height only when its nearest label says PLATE(S) |
@@ -111,3 +111,19 @@ The 3Laurel internal value agrees with print, but its 220 mm external wall is a 
 and never appears as a face pair; Q5446 covers ~22 m of ~146 m of wall and changes with the
 stroke-weight threshold; whether drawn faces are structural or finished (CL08) is not known.
 Not wired: it would hand reconciliation a guessed structural thickness.
+
+## Recheck of earlier-era stages on the four replays (no code change)
+
+| Item | Q5446 p0/p1 | Lot16 | 3Laurel | Acacia |
+|---|---|---|---|---|
+| CL11/12 dimension hashes unmatched | 0 / 0 | 67 | 98 | 0 |
+| CL13/14 multi-sheet alignment | ALIGNED_EVIDENCE, 3 linked sheets, 0 scale-aligned | 10 linked, 7 scale-aligned | 8 linked, 4 scale-aligned | 5 linked, 5 scale-aligned |
+| CL19 tabular schedules | no schedule rows | no schedule rows | no schedule rows | schedule page 10 found, 0 rows |
+| CL23 fixture sub-region consolidation | ABSTAINED (no thickness) | CONSOLIDATED 7 | CONSOLIDATED 1 | ABSTAINED (no thickness) |
+| CL38 duplicate opening keys | 0 / 0 | 0 | 0 | 0 |
+
+Reading: CL38 holds (no duplicate opening keys). CL19 produces no schedule rows on any of
+the four plans, so schedule-to-elevation binding is not exercised. CL11/12 leave 67 (Lot16)
+and 98 (3Laurel) dimension hashes without a bound wall owner; Q5446/Acacia report 0 because
+their outlined text yields no hash-bound figures, not because chains reconcile. CL23 depends
+on a wall thickness, which outlined plans lack (see CL07).

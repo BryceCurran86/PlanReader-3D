@@ -14,7 +14,10 @@ def test_printed_spaces_without_region_are_listed_never_invented():
     res = audit_complete_space_accounting(
         regions, mm_per_pt=35.0, printed_space_names=["Bedroom 1", "KITCHEN", "W.I.R", "Living Court", "kitchen"]
     )
-    assert res["printed_space_count"] == 4
+    # Listed names (4 distinct) plus bound region labels (BEDROOM 1, KITCHEN, MEALS).
+    assert res["printed_spaces_listed_without_binding_count"] == 4
+    assert res["printed_spaces_bound_to_region_count"] == 3
+    assert res["printed_space_count"] == 5
     assert res["printed_spaces_without_region"] == ["W I R", "LIVING COURT"]
     assert res["printed_space_accounting_complete"] is False
     # No region, area or partition is added for an unmatched name.
@@ -23,6 +26,11 @@ def test_printed_spaces_without_region_are_listed_never_invented():
 
 
 def test_no_printed_names_keeps_previous_behaviour():
-    res = audit_complete_space_accounting([{"region_id": "a", "display_name": "WC", "polygon_pdf_pts": SQ}], mm_per_pt=35.0)
-    assert res["printed_space_count"] == 0
+    res = audit_complete_space_accounting([
+        {"region_id": "a", "display_name": "WC", "role": "named_region", "polygon_pdf_pts": SQ},
+        {"region_id": "b", "display_name": "Unlabelled region 2 - review", "role": "unclassified_enclosed_region", "polygon_pdf_pts": SQ},
+    ], mm_per_pt=35.0)
+    # The bound WC label counts as a printed space; an unlabelled placeholder does not.
+    assert res["printed_space_count"] == 1
+    assert res["printed_spaces_without_region"] == []
     assert res["printed_space_accounting_complete"] is True
