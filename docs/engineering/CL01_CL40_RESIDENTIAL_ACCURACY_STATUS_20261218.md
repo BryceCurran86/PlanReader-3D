@@ -564,5 +564,21 @@ wall line, cavity sliders, roller doors, Acacia's entry door and the door to roo
 
 Acacia: 11 openings before, 19 now: 6 doors and 13 windows or sliding doors, every one seen on the drawing (W1 is the
 entry door's side window). The two unresolved swings are the fridge and pantry. Its draft estimate moves from $63,557.35
-to $63,317.01. SD2 and SD5 are counted as windows because their sideways tags were not recognised. Cavity sliders are
-still not read. Derbyshire's last two swings also resolve (5 of 5, 7 doors). Lot16, 3Laurel and Q5446 are unchanged.
+to $63,317.01. SD2 and SD5 are counted as windows because their sideways tags were not recognised. Derbyshire's last two swings also resolve (5 of 5, 7 doors). Lot16, 3Laurel and Q5446 are unchanged.
+
+### Cavity sliders (CL18, 19 December)
+
+A cavity slider is read where a wall gap has a door leaf of its own width (within 150 mm) drawn sliding into the wall at
+one end and reaching into the gap. No label is needed. A first version that looked for a leaf in a wall without a gap gave
+eleven results, all false, and was dropped.
+
+| Plan | Cavity sliders read | Check |
+|---|---|---|
+| QECAD 01 (19) | 2 | 821 and 813 mm beside two printed "820 CSD" |
+| Canterbury (10) | 1 | 954 mm gap, 920 mm leaf, printed "2340x920 CSD" |
+| Tarneit (07) | 3 (were open passages) | tags D-05, D-19, D-22 |
+| Derbyshire (02) | 1 (was "door") | tag D14 |
+| Acacia | 3 new | seen on the drawing |
+
+Not read: two on Acacia whose 1020 mm leaf is narrower than its 1200 mm passage, and Derbyshire's D4, D7, D9 and D10.
+Acacia now has 22 openings; its draft estimate moves from $63,317.01 to $64,194.75. Lot16, 3Laurel and Q5446 are unchanged.

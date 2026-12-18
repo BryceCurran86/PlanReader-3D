@@ -182,6 +182,7 @@ def detect_wall_gap_openings(
         (ax, ay), (bx, by) = line
         doors.append((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)))
 
+    leaves = _leaf_boxes([s[1:5] for s in segs], mm_per_pt)
     found: dict[tuple, dict[str, Any]] = {}
     keys = sorted(levels)
     for i, (axis, l1) in enumerate(keys):
@@ -244,7 +245,8 @@ def detect_wall_gap_openings(
                     span = sum(b - a for a, b in clipped)
                     if span >= GLAZING_SPAN_SHARE * (g_hi - g_lo):
                         inside.append(tl)
-                kind = "glazed" if inside else "open"
+                slides = _slides_into_wall(leaves, axis, (l1, l2), (g_lo, g_hi), mm_per_pt)
+                kind = "cavity_slider" if slides else "glazed" if inside else "open"
                 if kind == "open":
                     if not include_open_passages:
                         continue
@@ -270,9 +272,11 @@ def detect_wall_gap_openings(
                     "gap_kind": kind,
                 }
             crossing = cross_levels.get(1 - axis, {})
-            # both sill lines are drawn on the wall's faces, so a band without them has no such window
-            sills = all(any(axm == axis and abs(tl - at) <= 0.4 for axm, tl in thin_levels) for at in (l1, l2)) if both else False
-            for g_lo, g_hi in _gaps_up_to_crossing_lines(both if sills else [], (l1, l2), crossing, mm_per_pt):
+            # A window there has both sill lines on the wall's faces, a cavity slider a leaf between them: look no further
+            # without one. A pocket's mouth is a slot, so its wall end is only drawn either side of the leaf.
+            sills = all(any(axm == axis and abs(tl - at) <= 0.4 for axm, tl in thin_levels) for at in (l1, l2))
+            pocket = any(ax == axis and l1 < (u1 + u2) / 2 < l2 for ax, u1, u2, _a, _b in leaves)
+            for g_lo, g_hi in _gaps_up_to_crossing_lines(both if sills or pocket else [], (l1, l2), crossing, mm_per_pt, 0.5 if pocket else 0.8):
                 box = (g_lo, l1, g_hi, l2) if axis == 0 else (l1, g_lo, l2, g_hi)
                 if any(a < g_hi - 0.5 and b > g_lo + 0.5 for a, b in f1 + f2) or any(
                     l1 + 0.2 < lm < l2 - 0.2 and any(a < g_hi - 0.5 and b > g_lo + 0.5 for a, b, _ in rows)
@@ -282,11 +286,13 @@ def detect_wall_gap_openings(
                 lines = [(tl, a, b) for (axm, tl), rows in thin_levels.items() if axm == axis and l1 - 0.4 <= tl <= l2 + 0.4
                          for a, b, _ in rows if b > g_lo + 0.5 and a < g_hi - 0.5]
                 count = _drawn_window_frame(lines, (l1, l2), (g_lo, g_hi), mm_per_pt)
-                if count:
+                slides = _slides_into_wall(leaves, axis, (l1, l2), (g_lo, g_hi), mm_per_pt)
+                if count or slides:
                     found.setdefault((axis, round(l1, 1), round(g_lo, 1), round(g_hi, 1)), {
                         "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
                         "gap_width_mm": round((g_hi - g_lo) * mm_per_pt, 1), "wall_thickness_mm": round(sep * mm_per_pt, 1),
-                        "glazing_line_count": count, "inner_line_intervals_pdf_pts": [[g_lo, g_hi]], "gap_kind": "glazed",
+                        "glazing_line_count": count, "inner_line_intervals_pdf_pts": [] if slides else [[g_lo, g_hi]],
+                        "gap_kind": "cavity_slider" if slides else "glazed",
                     })
             near = [x if axis == 0 else y for x, y, _r in swings if l1 - 1.5 <= (y if axis == 0 else x) <= l2 + 1.5]
             if near:
@@ -321,7 +327,7 @@ def detect_wall_gap_openings(
                 reason=None if openings else "no_wall_gaps", openings=openings)
 
 
-def _gaps_up_to_crossing_lines(band, levels, crossing, mm_per_pt: float):
+def _gaps_up_to_crossing_lines(band, levels, crossing, mm_per_pt: float, covered: float = 0.8):
     """Gaps that stop at the face of a wall standing across the band, at one end or both.
 
     Where walls meet, one face line runs on past the junction and the other does not, so the opening ends at the
@@ -331,7 +337,8 @@ def _gaps_up_to_crossing_lines(band, levels, crossing, mm_per_pt: float):
         return []
     l1, l2 = levels
     faces = sorted(at for at, rows in crossing.items()
-                   if sum(max(0.0, min(b, l2) - max(a, l1)) for a, b, _ in rows) >= 0.8 * (l2 - l1))
+                   if sum(b - a for a, b in _merge([(max(a, l1), min(b, l2)) for a, b, _ in rows if b > l1 and a < l2], 0.0))
+                   >= covered * (l2 - l1))
     reach, lo, hi = MAX_WALL_MM / mm_per_pt, MIN_GAP_MM / mm_per_pt, MAX_GAP_MM / mm_per_pt
     ends = {*(("end", b) for _a, b in band), *(("start", a) for a, _b in band)}
     left = {f for f in faces if any(kind == "end" and -0.5 <= f - v <= reach for kind, v in ends)}
@@ -411,6 +418,8 @@ def _category(gap_kind: str, tag_kind: str | None) -> str:
     """Opening category from drawn content, refined only by a bound tag."""
     if tag_kind in _CATEGORY_BY_TAG:
         return _CATEGORY_BY_TAG[tag_kind]
+    if gap_kind == "cavity_slider":
+        return "cavity_slider"
     if gap_kind != "glazed":
         return "open_passage"
     if tag_kind in _SLIDING_TAGS:
@@ -703,6 +712,43 @@ def _tag_already_served(word, boxes, reach: float) -> bool:
 
 def _boxes_meet(a, b) -> bool:
     return min(a[2], b[2]) - max(a[0], b[0]) > -1.0 and min(a[3], b[3]) - max(a[1], b[1]) > -1.0
+
+
+LEAF_MIN_MM, LEAF_MAX_MM = 550.0, 1300.0
+LEAF_TO_OPENING_MM = 150.0
+
+
+def _leaf_boxes(segs, mm_per_pt: float):
+    """Closed thin boxes the size of a door leaf: (axis, level, level, start, end)."""
+    pt = 1.0 / mm_per_pt
+    by_axis: dict[int, list] = {0: [], 1: []}
+    for ax, level, lo, hi in segs:
+        by_axis[ax].append((level, lo, hi))
+    out = set()
+    for ax, rows in by_axis.items():
+        ends = sorted(r for r in by_axis[1 - ax] if (r[2] - r[1]) * mm_per_pt <= 400.0)
+        sides = sorted(r for r in rows if LEAF_MIN_MM <= (r[2] - r[1]) * mm_per_pt <= LEAF_MAX_MM)
+        for i, (l1, a, b) in enumerate(sides):
+            for l2, a2, b2 in sides[i + 1:]:
+                if (l2 - l1) * mm_per_pt > 60.0:
+                    break
+                if (l2 - l1) * mm_per_pt < 15.0 or abs(a - a2) > 0.4 or abs(b - b2) > 0.4:
+                    continue
+                if all(any(abs(k - x) <= 0.4 and lo <= l1 + 0.3 and hi >= l2 - 0.3 for k, lo, hi in ends) for x in (a, b)):
+                    out.add((ax, l1, l2, a, b))
+    return sorted(out, key=lambda r: (r[0], r[1], r[3]))
+
+
+def _slides_into_wall(leaves, axis: int, band: tuple[float, float], gap: tuple[float, float], mm_per_pt: float) -> bool:
+    """True when a door leaf as wide as the gap is drawn in the wall at one end of it, reaching the gap: a cavity slider."""
+    pt = 1.0 / mm_per_pt
+    g_lo, g_hi = gap
+    for ax, l1, l2, a, b in leaves:
+        if ax != axis or not band[0] < (l1 + l2) / 2 < band[1] or abs((b - a) - (g_hi - g_lo)) * mm_per_pt > LEAF_TO_OPENING_MM:
+            continue
+        if a <= g_lo - 150.0 * pt and g_lo + 20.0 * pt <= b <= g_hi + 1.0 or b >= g_hi + 150.0 * pt and g_lo - 1.0 <= a <= g_hi - 20.0 * pt:
+            return True
+    return False
 
 
 def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict[str, Any]]:
