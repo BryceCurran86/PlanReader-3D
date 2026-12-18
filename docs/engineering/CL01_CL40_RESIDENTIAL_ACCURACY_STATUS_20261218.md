@@ -447,3 +447,29 @@ thicknesses included, to 2 mm.
 A disagreement is listed for review and blocks sign-off. A part with no printed size, or one the reader missed, is listed
 as a gap and never filled from the drawing. 3Laurel reconciles only one run: most of its runs do not share both ends with
 a printed overall.
+
+### Spaces counted once (CL21, CL23, CL38, CL39, 19 December)
+
+Audit of all four plans' outputs: no duplicate room, opening or rate keys; every costing line equals quantity x rate; line,
+subtotal, GST and grand totals agree to the cent; no quantity is authorised for quoting.
+
+It also found the same space measured more than once on the outlined route. Fixed:
+
+- LIVING, FAMILY and MEALS lie inside Q5446's traced open-plan room. Floors already left them out; ceilings, wall lining,
+  skirting, cornice and internal framing counted them again.
+- Outdoor spaces (alfresco, porch, court) were lined on every side like a room. They are now listed separately.
+- ALFRESCO and PORCH were drawn over the dimension strip above the plan, and the porch was counted twice (PORCH, POR').
+  A room now stands at its label in the building; a printed area with no printed sides goes to the traced space.
+- The building summary reported no stairs unless a room was named one.
+
+| Quantity | Q5446 ground before | after | Acacia before | after |
+|---|---|---|---|---|
+| Wall lining m2 | 528.6 | 345.4 | 309.6 | 265.0 |
+| Ceilings m2 | 183.0 | 136.2 | unchanged | |
+| Floors m2 | 139.8 | 137.3 | unchanged | |
+| Skirting m | 130.5 | 83.9 | unchanged | |
+| Cornice m | 223.3 | 148.2 | 114.7 | 98.2 |
+| Unpublished estimate inc GST | $113,662 | $100,298 | $67,432 | $62,950 |
+
+Lot16, 3Laurel and Q5446's first floor did not change. None of these corrected figures has been compared with a signed
+take-off; the shapes were checked on the drawing by eye.

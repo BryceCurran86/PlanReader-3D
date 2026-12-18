@@ -406,6 +406,7 @@ def extract_and_measure_roof_exterior_envelope(
     external_wall_gross_area_m2: Optional[float] = None,
     exterior_perimeter_m: Optional[float] = None,
     ocr_page_text: Mapping[int, str] | None = None,
+    region_ids_without_cornice: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Trades 10 & 11: Roofs, gables (separate), eaves/soffit, fascia, gutters, downpipes & external finishes.
 
@@ -584,10 +585,11 @@ def extract_and_measure_roof_exterior_envelope(
     shadowline_lm = 0.0
     cornice_lm = 0.0
     ceiling_junction_rooms: list[dict[str, Any]] = []
+    without_cornice = {str(rid) for rid in region_ids_without_cornice}
     if scale_m:
         for reg in regions:
             poly = _polygon_from_region(reg)
-            if poly is None:
+            if poly is None or str(reg.get("region_id") or "") in without_cornice:
                 continue
             rname = str(reg.get("display_name") or reg.get("region_id") or "")
             perim_m = round(float(poly.length) * scale_m, 3)

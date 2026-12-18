@@ -405,9 +405,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     nine_trade_takeoff["internal_elevation_cabinetry"]=internal_elev_cabinetry
     nine_trade_takeoff["companion_framing_specs"]=framing_sheet_specs
     wall_m_nt=(nine_trade_takeoff.get("measurements") or {}).get("wall_measurements") or {}
+    # cornice follows the lined walls: zones inside an open-plan room and outdoor spaces have none of their own
+    bare=[str(row["region_id"]) for row in wall_m_nt.get("spaces_without_internal_lining") or ()]
     roof_exterior=extract_and_measure_roof_exterior_envelope(
         source,
         regions=included,
+        region_ids_without_cornice=bare,
         mm_per_pt=scale,
         wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
         dominant_pitch_degrees=features.get("dominant_pitch_degrees"),

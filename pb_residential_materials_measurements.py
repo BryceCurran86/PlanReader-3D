@@ -51,6 +51,29 @@ _WALL_FINISH_HEIGHT_RE = re.compile(
 
 _RAKED_LABEL_RE = re.compile(r"\bRAKED\s+CEILING\b", re.IGNORECASE)
 _FLAT_LABEL_RE = re.compile(r"\bFLAT\s+CEILING\b", re.IGNORECASE)
+MIN_INSIDE_PARENT_SHARE = 0.5
+
+
+def zones_inside_their_parent(
+    regions: Sequence[Mapping[str, Any]], figured_room_matches: Optional[Mapping[str, Any]],
+) -> dict[str, str]:
+    """Zones of an open-plan room that are drawn inside the room itself, by region id, with the room's id.
+
+    LIVING, MEALS and FAMILY may each have a printed size and also lie in the one traced KITCHEN / MEALS / LIVING
+    region. Everything on them is already measured there. A robe that only shares its bedroom's printed floor size has
+    its own outline beside the bedroom, so it is not one of these.
+    """
+    polys = {str(r.get("region_id") or ""): _polygon_from_region(r) for r in regions}
+    out: dict[str, str] = {}
+    for rid, poly in polys.items():
+        parent = str(((figured_room_matches or {}).get(rid) or {}).get("included_in_parent_region_id") or "")
+        room = polys.get(parent)
+        if poly is not None and room is not None and parent != rid and poly.area > 0 \
+                and poly.intersection(room).area / poly.area >= MIN_INSIDE_PARENT_SHARE:
+            out[rid] = parent
+    return out
+
+
 _UNLINED_ROOM_RE = re.compile(r"\b(?:VOID|OPEN\s+TO\s+SKY|UNLINED)\b", re.IGNORECASE)
 
 
@@ -414,6 +437,12 @@ def compute_independent_residential_measurements(
                 "per_room_threshold_extension_m2": half_area_m2,
             })
 
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    inside_parent = zones_inside_their_parent(regions, figured_room_matches)
+    outdoor = {str(r.get("region_id") or "") for r in regions if OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))
+               and not re.search(r"\b(?:LIVING|KITCHEN|MEALS|DINING|FAMILY|ENTRY)\b(?!\s+COURT)", str(r.get("display_name") or ""), re.IGNORECASE)}
+    unlined_walls: list[dict[str, Any]] = []
     floor_rows: list[dict[str, Any]] = []
     ceiling_rows: list[dict[str, Any]] = []
     wall_room_rows: list[dict[str, Any]] = []
@@ -508,7 +537,18 @@ def compute_independent_residential_measurements(
             and not fig_info.get("included_subregion_ids")
             else raw_area_m2
         )
-        if is_excluded:
+        if rid in inside_parent:
+            ceiling_rows.append({
+                "region_id": rid,
+                "display_name": name,
+                "ceiling_profile": "counted_in_open_plan_room",
+                "counted_in_region_id": inside_parent[rid],
+                "flat_footprint_m2": round(ceil_plan_area_m2, 4),
+                "measured_ceiling_area_m2": 0.0,
+                "pitch_degrees": None,
+                "measured_independently_of_floor": True,
+            })
+        elif is_excluded:
             ceiling_rows.append({
                 "region_id": rid,
                 "display_name": name,
@@ -563,7 +603,12 @@ def compute_independent_residential_measurements(
             })
 
         # AG23: gross & net wall area per room face (deduct authenticated openings once per room face, preserve wall above head)
-        if wall_h_m is not None:
+        if rid in inside_parent or rid in outdoor:
+            # no lining of their own: one is measured with its room, the other is open air or outside cladding
+            unlined_walls.append({"region_id": rid, "display_name": name, "wall_perimeter_m": round(perim_m, 4),
+                                  "counted_in_region_id": inside_parent.get(rid),
+                                  "reason": "counted_in_open_plan_room" if rid in inside_parent else "outdoor_space"})
+        elif wall_h_m is not None:
             gross_m2 = perim_m * wall_h_m
             deduct_m2 = 0.0
             above_head_m2 = 0.0
@@ -619,6 +664,8 @@ def compute_independent_residential_measurements(
     ext_net_m2: Optional[float] = None
     ext_opening_ids: list[str] = []
 
+    all_room_polys = room_polys
+    room_polys = {rid: p for rid, p in all_room_polys.items() if rid not in inside_parent and rid not in outdoor}
     sum_room_perims_m = sum(p.length * scale_m_per_pt for p in room_polys.values())
     if room_polys:
         bridge_pt = min(6.0, max(1.5, 110.0 / float(mm_per_pt)))
@@ -714,6 +761,7 @@ def compute_independent_residential_measurements(
             "external_deducted_opening_ids": ext_opening_ids,
             "duplicate_deductions_prevented": True,
             "rooms": wall_room_rows,
+            "spaces_without_internal_lining": unlined_walls,
         },
     }
 

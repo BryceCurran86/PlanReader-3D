@@ -657,6 +657,10 @@ def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[st
         ev = page.get("residential_review") or {}
         nt = ev.get("unified_nine_trade_takeoff") or {}
         lvl_name = f"Level {idx + 1} (PDF page {int(page.get('page_index', idx)) + 1})"
+        # drawn treads with an UP/DN mark are a stair whether or not any room is named one
+        wells = page.get("stair_wells")
+        if (wells.get("wells") if isinstance(wells, Mapping) else wells):
+            stairs_detected = True
         for reg in page.get("regions") or ():
             dn = str(reg.get("display_name") or "").upper()
             if any(k in dn for k in ("STAIR", "VOID", "LANDING")):

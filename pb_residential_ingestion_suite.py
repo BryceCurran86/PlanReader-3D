@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 import fitz
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from pb_shared_native_vector_inventory import page_text
 
 INGESTION_SUITE_SCHEMA_VERSION = "1.0.0"
@@ -742,6 +742,7 @@ _OUTLINED_ROOM_RE = re.compile(
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUDROOM|GUEST|PORTICO|COURT)\b",
     re.IGNORECASE,
 )
+_ROOM_ABBREVIATIONS = {"POR": "PORCH", "ALF": "ALFRESCO", "VER": "VERANDAH"}
 _CEILING_FCL_RE = re.compile(r"\b(?:FCL|CEILING(?:\s*HEIGHT)?)\s*[:=]?\s*(2[2-9]\d{2}|3[0-6]\d{2})\b", re.IGNORECASE)
 _DOOR_H_NOTE_RE = re.compile(r"\bDOOR\s+HEIGHTS?[^0-9]{0,20}(2040|2100|2340|2400)\b", re.IGNORECASE)
 _FLOOR_FINISH_HINT_RE = re.compile(r"\b(BURN'\s*CONC|CONCRETE|TIMBER|TILE|TILED|CARPET|VINYL|HYBRID|EPOXY)\b", re.IGNORECASE)
@@ -993,6 +994,25 @@ def _figure_for_room(values: Sequence[tuple[float, float]], at: float, drawn_mm:
     best = max(agreeing(v) for v, _at in values)
     kept = [v for v in values if agreeing(v[0]) == best] if best >= 3 else list(values)
     return min(kept, key=lambda v: abs(v[1] - at))[0]
+
+
+def _labels_standing_in_the_house(anchors: Sequence[Mapping[str, Any]], room: str, names_a_number: Sequence[tuple[float, float]],
+                                  house: Optional[tuple[float, float, float, float]]) -> list[Mapping[str, Any]]:
+    """Labels of ``room`` (or its abbreviation) that mark a place in the building.
+
+    The same word in a dimension strip, a schedule or the areas table names the room but is not a place: such a label
+    says what a number beside it is, or lies outside the traced rooms.
+    """
+    out = []
+    for ra in anchors:
+        name = re.sub(r"[^A-Z0-9 ]", "", str(ra["name"]).upper()).strip()
+        if _ROOM_ABBREVIATIONS.get(name, name) != room or house is None:
+            continue
+        if any(abs(ra["cx"] - x) <= 4.0 and abs(ra["cy"] - y) <= 4.0 for x, y in names_a_number):
+            continue
+        if house[0] <= ra["cx"] <= house[2] and house[1] <= ra["cy"] <= house[3]:
+            out.append(ra)
+    return out
 
 
 def trace_outlined_vector_floor_plan(
@@ -1513,6 +1533,7 @@ def trace_outlined_vector_floor_plan(
         #    Pairs horizontal margin (width_mm + room label) with vertical margin (depth_mm + room label/alignment)
         #    and corroborates against any printed AREAS table on the sheet.
         ocr_area_table: dict[str, float] = {}
+        names_a_number: list[tuple[float, float]] = []   # labels that say what a dimension or a table value is
         for tk in all_tokens:
             m_lbl = re.fullmatch(r"(ALFRESCO|PORCH|GARAGE|GROUND\s+FLOOR|FIRST\s+FLOOR|PATIO|VERANDAH)\s*:?", tk["text"].strip(), re.IGNORECASE)
             if not m_lbl:
@@ -1523,6 +1544,7 @@ def trace_outlined_vector_floor_plan(
                     m_val = re.fullmatch(r"(\d{1,3}\.\d{1,2})\s*(?:m2|m²)?", tk2["text"].strip(), re.IGNORECASE)
                     if m_val:
                         ocr_area_table[key_n] = round(float(m_val.group(1)), 4)
+                        names_a_number.append((tk["cx"], tk["cy"]))
                         break
 
         horiz_chain_mm: dict[str, list[tuple[float, float]]] = {}
@@ -1545,6 +1567,7 @@ def trace_outlined_vector_floor_plan(
                                 p_clean = part.strip("'")
                                 if len(p_clean) >= 3:
                                     horiz_chain_mm.setdefault(p_clean, []).append((val, tk["cx"]))
+                                    names_a_number.append((tk2["cx"], tk2["cy"]))
             if is_left_or_right_margin:
                 # 6a. Adjacent vertical label next to the vertical dimension
                 matched_direct = False
@@ -1556,6 +1579,7 @@ def trace_outlined_vector_floor_plan(
                                 p_clean = part.strip("'")
                                 if len(p_clean) >= 3:
                                     vert_chain_mm.setdefault(p_clean, []).append((val, tk["cy"]))
+                                    names_a_number.append((tk2["cx"], tk2["cy"]))
                                     matched_direct = True
                 # 6b. Horizontally aligned with an interior room anchor (e.g. left margin "3230" aligned with "LIVING")
                 if not matched_direct:
@@ -1566,6 +1590,11 @@ def trace_outlined_vector_floor_plan(
                                 vert_chain_mm.setdefault(r_clean, []).append((val, tk["cy"]))
 
         figured_open_rooms: list[dict[str, Any]] = []
+        printed_area_places: list[dict[str, Any]] = []
+        traced_pts = [pt for r in (*native_vector_rooms, *found_rooms) for pt in r["polygon_pdf_pts"]]
+        near = 2000.0 / mm_per_pt   # an open porch or alfresco stands against the traced rooms
+        house = (min(p[0] for p in traced_pts) - near, min(p[1] for p in traced_pts) - near,
+                 max(p[0] for p in traced_pts) + near, max(p[1] for p in traced_pts) + near) if traced_pts else None
         existing_native_tokens = {
             re.sub(r"[^A-Z0-9]", "", nm.upper())
             for nr in native_vector_rooms
@@ -1576,10 +1605,7 @@ def trace_outlined_vector_floor_plan(
                 continue
             h_vals = horiz_chain_mm.get(rname) or []
             v_vals = vert_chain_mm.get(rname) or []
-            anchor_hits = [
-                ra for ra in room_anchors
-                if re.sub(r"[^A-Z0-9 ]", "", ra["name"].upper()).strip() == rname
-            ]
+            anchor_hits = _labels_standing_in_the_house(room_anchors, rname, names_a_number, house)
             if not anchor_hits:
                 continue
             anc = anchor_hits[0]
@@ -1603,11 +1629,8 @@ def trace_outlined_vector_floor_plan(
                 area_f = round((w_mm_f * d_mm_f) / 1_000_000.0, 4)
                 basis_f = "perimeter_dimension_chains_corroborated_with_plan_anchor"
             elif rname in ocr_area_table and rname in ("ALFRESCO", "PORCH", "PATIO"):
-                area_f = ocr_area_table[rname]
-                side_m = math.sqrt(area_f)
-                w_mm_f = round(side_m * 1000.0, 1)
-                d_mm_f = round(side_m * 1000.0, 1)
-                basis_f = "printed_areas_table_open_covered_space"
+                # Only the size is printed, not the sides: it belongs to the space traced at the label, never to a drawn-up square.
+                printed_area_places.append({"name": rname, "area_m2": ocr_area_table[rname], "cx": anc["cx"], "cy": anc["cy"]})
             if area_f and area_f > 0.5 and w_mm_f and d_mm_f:
                 hw_pt = (w_mm_f / mm_per_pt) * 0.5
                 hd_pt = (d_mm_f / mm_per_pt) * 0.5
@@ -1719,6 +1742,13 @@ def trace_outlined_vector_floor_plan(
                 "holes_pdf_pts": [],
                 "finish_hints": r["matched_finishes"],
             })
+            for place in printed_area_places:
+                if not place.get("region_id") and Polygon(r["polygon_pdf_pts"]).buffer(2.0).contains(Point(place["cx"], place["cy"])):
+                    place["region_id"] = f"outlined-region-{reg_counter}"
+                    figured_room_matches[place["region_id"]] = {
+                        "figured_area_m2": place["area_m2"], "dimensions_mm": None,
+                        "basis": "printed_areas_table_open_covered_space", "source_page": page_index + 1,
+                    }
 
         # Prevent double-counting when open-plan figured subzones (e.g. LIVING, MEALS, FAMILY)
         # sit spatially inside an enclosing multi-label open-plan region (e.g. KITCHEN/ENTRY/MEALS/LIVING).
@@ -1834,6 +1864,8 @@ def trace_outlined_vector_floor_plan(
             "authenticated_door_height_mm": door_heights_mm[0] if door_heights_mm else None,
             "regions": regions,
             "figured_room_matches": figured_room_matches,
+            "printed_areas_without_a_traced_space": [
+                {"name": p["name"], "area_m2": p["area_m2"]} for p in printed_area_places if not p.get("region_id")],
             "ocr_area_table": ocr_area_table,
             "ocr_words": ocr_words,
             "openings": list(drawn_openings.get("openings") or ()),

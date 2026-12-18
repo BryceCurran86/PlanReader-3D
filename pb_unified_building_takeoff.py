@@ -586,7 +586,10 @@ def build_unified_nine_trade_takeoff(
     doors = [o for o in bound_openings if classify_opening_category(o) not in ("window", "open_passage")]
     windows = [o for o in bound_openings if classify_opening_category(o) == "window"]
 
-    skirting = compute_skirting_takeoff(regions, bound_openings, mm_per_pt=mm_per_pt, space_accounting=space_accounting)
+    # skirting runs round the open-plan room once, not again round each zone inside it
+    from pb_residential_materials_measurements import zones_inside_their_parent
+    inside_parent = zones_inside_their_parent(regions, figured_room_matches)
+    skirting = compute_skirting_takeoff([r for r in regions if str(r.get("region_id") or "") not in inside_parent], bound_openings, mm_per_pt=mm_per_pt, space_accounting=space_accounting)
     architraves = compute_architrave_takeoff(bound_openings, default_head_height_mm=joinery_head_height_mm)
     cabinetry = compute_cabinetry_takeoff(
         regions,
