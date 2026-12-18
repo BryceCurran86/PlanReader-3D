@@ -6,6 +6,7 @@ overlays within one session. The ordered controller is the only producer.
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 import json
 
 import fitz

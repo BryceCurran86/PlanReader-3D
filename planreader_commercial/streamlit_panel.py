@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .audit import CommercialAuditLog
-from .auth import CommercialAuthStore
-from .backup_and_privacy import create_verified_backup_archive, export_tenant_privacy_bundle
+from .backup_and_privacy import create_verified_backup_archive
 from .billing import CURRENT_LEGAL_TERMS_VERSION, CommercialBillingStore
 from .preflight import run_preflight_checks
 from .quotes_and_exports import build_branded_client_quote, export_accounting_formats, generate_subcontractor_rfq_packs
@@ -20,7 +19,6 @@ def render_commercial_workspace_panel(st: Any, *, data_dir: Path | str | None = 
     root = Path(data_dir) if data_dir else Path(os.environ.get("PLANREADER_DATA_DIR", "planreader_data"))
     root.mkdir(parents=True, exist_ok=True)
     db_path = root / "commercial_platform.db"
-    auth = CommercialAuthStore(db_path)
     billing = CommercialBillingStore(db_path)
     audit = CommercialAuditLog(db_path)
 
