@@ -1,0 +1,44 @@
+name: Commercial Platform & VR Studio Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main, master, "antigravity/*"]
+
+jobs:
+  commercial-python-uat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+      - name: Run Commercial Platform UAT & Residential Safety Suites
+        run: |
+          pytest tests/test_commercial_platform_c01_c30.py \
+                 tests/test_commercial_platform_c31_c60.py \
+                 tests/test_vr_partition_overlap.py \
+                 tests/test_residential_ag01_ag25_accuracy_and_safety.py \
+                 tests/test_ordered_review_commercial_safety.py \
+                 tests/test_roof_exterior_and_live_costing.py -q
+
+  vr-studio-build-and-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vr-editor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: vr-editor/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: npm test -- --run

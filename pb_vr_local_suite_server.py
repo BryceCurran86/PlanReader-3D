@@ -150,19 +150,28 @@ def _allowed_cors_origin(origin: str) -> str:
     return ""
 
 
-def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.SimpleHTTPRequestHandler]:
+def create_vr_handler(
+    extra_roots: tuple[Path, ...] = (),
+    commercial_router: Any = None,
+) -> type[http.server.SimpleHTTPRequestHandler]:
+    from planreader_commercial.api_router import CommercialApiRouter, SECURITY_HEADERS
+
+    router = commercial_router or CommercialApiRouter(VR_WORKSPACES_ROOT.parent)
+
     class PlanReaderVRHandler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, directory=str(DIST_DIR), **kwargs)
 
         def end_headers(self) -> None:
             self.send_header("Cache-Control", "no-store")
+            for hk, hv in SECURITY_HEADERS.items():
+                self.send_header(hk, hv)
             origin = self.headers.get("Origin", "") if hasattr(self, "headers") and self.headers else ""
             cors = _allowed_cors_origin(origin)
             if cors:
                 self.send_header("Access-Control-Allow-Origin", cors)
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Stripe-Signature")
             super().end_headers()
 
         def do_OPTIONS(self) -> None:
@@ -191,6 +200,15 @@ def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.Si
 
         def do_GET(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
+            comm = router.handle_get(path, client_ip=self.client_address[0] if self.client_address else "127.0.0.1")
+            if comm is not None:
+                status, ctype, raw = comm
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             if path == "/api/health":
                 workspaces = self._list_workspaces()
                 self._send_json(
@@ -228,6 +246,20 @@ def create_vr_handler(extra_roots: tuple[Path, ...] = ()) -> type[http.server.Si
             path = urllib.parse.urlsplit(self.path).path
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            comm = router.handle_post(
+                path,
+                raw_body,
+                headers=dict(self.headers.items()) if self.headers else {},
+                client_ip=self.client_address[0] if self.client_address else "127.0.0.1",
+            )
+            if comm is not None:
+                status, ctype, raw = comm
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             if path == "/api/review-issues":
                 try:
                     issue = json.loads(raw_body.decode("utf-8")) if raw_body else {}

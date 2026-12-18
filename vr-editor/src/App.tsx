@@ -459,6 +459,37 @@ export function App() {
       setRecoveryScene(manifest);
     }catch{setVrDraftStatus("Browser local storage unavailable.");}
   }
+  const [availableWorkspaces, setAvailableWorkspaces] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    fetch("/api/workspaces", { headers: { Accept: "application/json" } })
+      .then(r => (r.ok ? r.json() : null))
+      .then((d: { workspaces?: string[] } | null) => {
+        if (active && Array.isArray(d?.workspaces)) setAvailableWorkspaces(d.workspaces);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        stepHistory("undo");
+      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) {
+        e.preventDefault();
+        stepHistory("redo");
+      } else if (e.key === "Escape") {
+        onBuildAction({ kind: "done" });
+      } else if (e.shiftKey && e.key.toLowerCase() === "p" && manifest) {
+        e.preventDefault();
+        setClientMode(v => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
   function discardRecovery(){
     if(!recoveryKey)return;
     try{setRecoveryScene(null);localStorage.removeItem(recoveryKey);setVrDraftStatus("Local recovery discarded.");}
@@ -1345,6 +1376,21 @@ export function App() {
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
         {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
         {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
+        {!clientMode && availableWorkspaces.length > 0 && (
+          <select
+            aria-label="Switch published residential project"
+            value={availableWorkspaces.includes(manifest?.scope.workspaceId ?? "") ? manifest!.scope.workspaceId : ""}
+            onChange={e => {
+              const slug = e.currentTarget.value;
+              if (slug) {
+                window.location.href = `/?workspace=${encodeURIComponent(slug)}`;
+              }
+            }}
+          >
+            <option value="">Switch plan…</option>
+            {availableWorkspaces.map(ws => <option key={ws} value={ws}>{ws.toUpperCase()}</option>)}
+          </select>
+        )}
         {!clientMode && <button type="button" onClick={() => startBlankBlock()}>New Blank Block</button>}
         {!clientMode && <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>}
         <input ref={planFile} type="file" accept="application/json,.json" hidden

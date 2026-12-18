@@ -55,6 +55,8 @@ apply_3d_canonical_integration(app)
 apply_commercial_workspace_v160(app)
 from pb_structural_workspace_integration import apply as apply_structural_workspace
 apply_structural_workspace(app)
+from planreader_commercial.streamlit_panel import apply_commercial_suite
+apply_commercial_suite(app)
 # Preserve the production compatibility contract; Phase 6A has its own module VERSION.
 app.APP_VERSION = "1.5.1"
 

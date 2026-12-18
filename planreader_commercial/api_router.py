@@ -1,0 +1,221 @@
+"""Commercial REST API Router, Live Client Quote Portal Page, Rate Limiter & API Keys (C36–C40, C55)."""
+from __future__ import annotations
+
+import html
+import json
+import os
+import secrets
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from .audit import CommercialAuditLog
+from .auth import CommercialAuthStore
+from .billing import CommercialBillingStore
+from .preflight import run_preflight_checks
+from .quotes_and_exports import ClientQuotePortal, build_branded_client_quote
+
+
+SECURITY_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
+
+class TokenBucketRateLimiter:
+    """Per-IP sliding-window rate limiter for auth & webhook routes (C39)."""
+
+    def __init__(self, max_requests: int = 60, window_seconds: int = 60) -> None:
+        self.max_requests = max(1, int(max_requests))
+        self.window_seconds = max(1, int(window_seconds))
+        self._hits: dict[str, deque[float]] = {}
+
+    def allow(self, key: str) -> bool:
+        now = time.time()
+        q = self._hits.setdefault(key, deque())
+        while q and now - q[0] > self.window_seconds:
+            q.popleft()
+        if len(q) >= self.max_requests:
+            return False
+        q.append(now)
+        return True
+
+
+class CommercialApiRouter:
+    """Mounts /api/commercial/* and /portal/<token> cleanly into PlanReader's HTTP server."""
+
+    def __init__(self, data_dir: Path | str, *, session_secret: str | None = None) -> None:
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.started_at = time.time()
+        db = self.data_dir / "commercial_platform.db"
+        secret = session_secret or os.environ.get("PLANREADER_SESSION_SECRET") or "local-dev-commercial-secret-" + "0" * 16
+        self.auth = CommercialAuthStore(db, session_secret=secret)
+        self.billing = CommercialBillingStore(db)
+        self.audit = CommercialAuditLog(db)
+        self.portal = ClientQuotePortal(portal_secret=secret)
+        self.rate_limiter = TokenBucketRateLimiter(max_requests=120, window_seconds=60)
+        self._api_keys: dict[str, dict[str, str]] = {}
+
+    def issue_enterprise_api_key(self, *, company_id: str, label: str = "default") -> dict[str, Any]:
+        """Issue a scoped API key for Enterprise tier customers (C40)."""
+        ent = self.billing.get_entitlements(company_id)
+        if not ent.get("api_access_enabled"):
+            raise PermissionError("API keys require an active Enterprise subscription.")
+        key = f"pr_live_{secrets.token_urlsafe(24)}"
+        self._api_keys[key] = {"company_id": company_id, "label": label}
+        return {"api_key": key, "company_id": company_id, "label": label}
+
+    def verify_api_key(self, api_key: str) -> dict[str, str]:
+        meta = self._api_keys.get(api_key)
+        if not meta:
+            raise PermissionError("Invalid or revoked API key.")
+        return meta
+
+    def handle_get(self, path: str, *, client_ip: str = "127.0.0.1") -> tuple[int, str, bytes] | None:
+        if path == "/api/commercial/status" or path == "/api/commercial/health":
+            pf = run_preflight_checks(data_dir=self.data_dir)
+            payload = {
+                "status": "ok" if pf["ready"] else "degraded",
+                "service": "planreader-commercial-api",
+                "uptime_seconds": round(time.time() - self.started_at, 1),
+                "preflight_ok": pf["ready"],
+                "failed_checks": pf["failed_count"],
+            }
+            return 200, "application/json; charset=utf-8", json.dumps(payload).encode("utf-8")
+
+        if path == "/api/commercial/preflight":
+            pf = run_preflight_checks(data_dir=self.data_dir)
+            return 200, "application/json; charset=utf-8", json.dumps(pf).encode("utf-8")
+
+        if path.startswith("/api/commercial/portal/"):
+            token = path.split("/api/commercial/portal/", 1)[1].strip("/")
+            try:
+                q = self.portal.verify_share_token(token)
+                safe_q = {k: v for k, v in q.items() if k != "html"}
+                return 200, "application/json; charset=utf-8", json.dumps(safe_q).encode("utf-8")
+            except PermissionError as exc:
+                return 403, "application/json; charset=utf-8", json.dumps({"error": str(exc)}).encode("utf-8")
+
+        if path.startswith("/portal/"):
+            token = path.split("/portal/", 1)[1].strip("/")
+            try:
+                q = self.portal.verify_share_token(token)
+                return 200, "text/html; charset=utf-8", self._render_portal_html(q, token).encode("utf-8")
+            except PermissionError as exc:
+                return 403, "text/html; charset=utf-8", f"<h1>Quote Link Unavailable</h1><p>{html.escape(str(exc))}</p>".encode("utf-8")
+
+        return None
+
+    def handle_post(
+        self,
+        path: str,
+        raw_body: bytes,
+        *,
+        headers: dict[str, str] | None = None,
+        client_ip: str = "127.0.0.1",
+    ) -> tuple[int, str, bytes] | None:
+        hdrs = {k.lower(): v for k, v in (headers or {}).items()}
+        if not path.startswith("/api/commercial/") and not path.startswith("/portal/"):
+            return None
+        if not self.rate_limiter.allow(client_ip):
+            return 429, "application/json; charset=utf-8", json.dumps({"error": "rate_limit_exceeded"}).encode("utf-8")
+
+        try:
+            if path == "/api/commercial/billing/stripe-webhook":
+                secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+                sig = hdrs.get("stripe-signature", "")
+                res = self.billing.process_stripe_webhook(payload_bytes=raw_body, signature_header=sig, webhook_secret=secret)
+                return 200, "application/json; charset=utf-8", json.dumps(res).encode("utf-8")
+
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+
+            if path == "/api/commercial/auth/register":
+                co = self.auth.create_company(
+                    name=str(body.get("company_name") or "New Builder"),
+                    abn=str(body.get("abn") or ""),
+                    builder_licence=str(body.get("builder_licence") or ""),
+                )
+                usr = self.auth.create_user(
+                    company_id=co["company_id"],
+                    email=str(body["email"]),
+                    full_name=str(body.get("full_name") or "Owner"),
+                    password=str(body["password"]),
+                    role="owner",
+                )
+                sess = self.auth.authenticate(email=str(body["email"]), password=str(body["password"]))
+                return 201, "application/json; charset=utf-8", json.dumps({"company": co, "user": usr, "session": sess}).encode("utf-8")
+
+            if path == "/api/commercial/auth/login":
+                sess = self.auth.authenticate(email=str(body["email"]), password=str(body["password"]))
+                return 200, "application/json; charset=utf-8", json.dumps(sess).encode("utf-8")
+
+            if path == "/api/commercial/quotes":
+                authz = hdrs.get("authorization", "")
+                token = authz.replace("Bearer ", "").strip()
+                claims = self.auth.require_permission(token, "quote.publish")
+                co = self.auth.get_company(claims["cid"])
+                q = build_branded_client_quote(
+                    company=co,
+                    project_name=str(body["project_name"]),
+                    client_name=str(body["client_name"]),
+                    client_email=str(body.get("client_email") or ""),
+                    trade_lines=list(body["trade_lines"]),
+                    estimator_name=str(body.get("estimator_name") or "Estimator"),
+                    signoff_hash=str(body["signoff_hash"]),
+                )
+                link = self.portal.publish_share_link(q)
+                self.audit.record(
+                    company_id=claims["cid"],
+                    actor_user_id=claims["uid"],
+                    action="quote.published",
+                    resource_type="quote",
+                    resource_id=q["quote_number"],
+                    payload={"total_inc_gst_aud": q["total_inc_gst_aud"]},
+                )
+                return 201, "application/json; charset=utf-8", json.dumps({"quote": {k: v for k, v in q.items() if k != "html"}, "portal": link}).encode("utf-8")
+
+            if path.startswith("/api/commercial/portal/") and path.endswith("/accept"):
+                share_token = path.split("/api/commercial/portal/", 1)[1].rsplit("/accept", 1)[0].strip("/")
+                rec = self.portal.accept_quote(
+                    share_token=share_token,
+                    signer_name=str(body.get("signer_name") or ""),
+                    signer_ip=client_ip,
+                )
+                return 200, "application/json; charset=utf-8", json.dumps(rec).encode("utf-8")
+
+            return 404, "application/json; charset=utf-8", json.dumps({"error": "unknown_commercial_endpoint"}).encode("utf-8")
+        except PermissionError as exc:
+            return 403, "application/json; charset=utf-8", json.dumps({"error": str(exc)}).encode("utf-8")
+        except Exception as exc:
+            return 400, "application/json; charset=utf-8", json.dumps({"error": str(exc)}).encode("utf-8")
+
+    @staticmethod
+    def _render_portal_html(quote: dict[str, Any], token: str) -> str:
+        """Interactive homeowner Quote Portal & E-Signature Acceptance page (C38)."""
+        base = quote.get("html") or ""
+        accept_widget = f"""
+        <div style="margin-top:28px;padding:18px;border:2px solid #0f766e;border-radius:10px;background:#f0fdfa">
+          <h3 style="margin-top:0;color:#0f766e">Client E-Signature Acceptance</h3>
+          <p>By typing your full name and clicking Accept, you approve Quotation <strong>{html.escape(quote['quote_number'])}</strong> for <strong>${float(quote['total_inc_gst_aud']):,.2f} AUD (inc GST)</strong>.</p>
+          <input id="signer" type="text" placeholder="Type your full legal name" style="padding:8px 12px;width:280px;font-size:15px" />
+          <button id="acceptBtn" style="padding:9px 18px;background:#0f766e;color:#fff;border:none;border-radius:6px;font-size:15px;cursor:pointer;margin-left:8px">Accept &amp; E-Sign Quote</button>
+          <p id="statusMsg" style="font-weight:600;margin-top:10px"></p>
+        </div>
+        <script>
+        document.getElementById('acceptBtn').onclick = async () => {{
+          const signer = document.getElementById('signer').value.trim();
+          if (!signer) {{ document.getElementById('statusMsg').textContent = 'Please enter your full name.'; return; }}
+          const res = await fetch('/api/commercial/portal/{html.escape(token)}/accept', {{
+            method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{signer_name: signer}})
+          }});
+          const d = await res.json();
+          document.getElementById('statusMsg').textContent = res.ok
+            ? 'Accepted! Receipt SHA-256: ' + d.acceptance_receipt_hash.slice(0, 16)
+            : ('Error: ' + (d.error || res.status));
+        }};
+        </script>
+        """
+        return base.replace("</body>", accept_widget + "</body>") if "</body>" in base else (base + accept_widget)
