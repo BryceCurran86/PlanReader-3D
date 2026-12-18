@@ -1,7 +1,7 @@
 # CL01–CL40 residential accuracy: status, 18 December 2026
 
-Branch `antigravity/planreader-unified-main` (PR #5387). Local commits `450bef178` (pushed),
-`63f1505c9` and `2175cc4b5` (not pushed). Every output named here is review-only
+Branch `antigravity/planreader-unified-main` (PR #5387). Commits `450bef178`, `63f1505c9`, `2175cc4b5`, `5243a6206` pushed;
+`e1eb1cc7c` and this update local. Every output named here is review-only
 (`quantity_authorized=False`, `commercial_publishable=False`). Frozen `reference_takeoff.json`
 and source originals were not touched; originals were read in place.
 
@@ -44,7 +44,9 @@ Tests: 1086 passed, 3 skipped (one environment-only test deselected: it scans lo
 | CL22–CL24 complex rooms, closets, voids | Earlier code, not rechecked | |
 | CL25 Acacia + apartment | Open | Acacia runs (fallback) but 4 of 14 legend spaces traced; no apartment plan validated |
 | CL26 heights, fail closed | Done here (outlined route) | OCR plate height only when its nearest label says PLATE(S) |
-| CL27–CL37 ceilings, roofs, finishes, framing, cabinetry, waterproofing | Earlier code, not rechecked | |
+| CL27–CL28 raked ceilings, bulkheads | Earlier code, not rechecked | 3Laurel reports 2 bulkheads, pitch 25°; Lot16 raked zones |
+| CL29–CL30 roofs, eaves | Partly done here | Outlined-text elevations now read by OCR one printed line at a time: Q5446 concrete roof tiles @ 22.5° (was none). Eave width still fail-closed on Q5446 (the 450 figure is a separate token beside "EAVE -") |
+| CL31–CL37 finishes, framing, cabinetry, waterproofing, electrical | Earlier code, not rechecked | Lot16 and 3Laurel MEASURED rows; Q5446/Acacia electrical and plumbing ABSTAINED (no such sheets) |
 | CL38 keys and cent parity | Earlier code, not rechecked | |
 | CL39 publication blockers | Done here | Non-construction issue, unverified scale, unaccounted printed spaces added to the checklist |
 | CL40 tests, CI, <45 s/plan | Partly done | Tests added and passing locally; CI not run (not pushed). Lot16 and Acacia under 45 s; 3Laurel 54 s; Q5446 131–152 s, of which ~85 s is page-title OCR of ten sheets |
