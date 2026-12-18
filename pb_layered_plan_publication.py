@@ -90,18 +90,19 @@ def band_is_drawn(zone, drawings) -> bool:
 def _detail_readings(doc, ceiling_height_mm):
     """(detail rooms, tile zones, tiled faces, splashback pages without a tile) over the whole set, by page number."""
     from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
+    from pb_shared_native_vector_inventory import page_text, shared_native_drawings
     from pb_source_elevation_wall_tile_shadow import (
         KIND_BAND, niche_width_from_set, resolve_elevation_wall_tiles, window_sizes_from_set,
     )
     from pb_source_tiled_face import read_tiled_faces
     from pb_source_wall_bounded_room_dimension_shadow import resolve_wall_bounded_rooms
 
-    words = [page.get_text("words") for page in doc]
+    words = [page_text(page, "words") for page in doc]
     niche = niche_width_from_set(words)
-    windows = window_sizes_from_set([[b[4] for b in page.get_text("blocks")] for page in doc])
+    windows = window_sizes_from_set([[b[4] for b in page_text(page, "blocks")] for page in doc])
     rooms, zones, faces, unnamed = [], [], [], []
     for number, page in enumerate(doc, 1):
-        drawings = page.get_drawings()
+        drawings = list(shared_native_drawings(page))
         rooms += [(number, r) for r in resolve_wall_bounded_rooms(words[number - 1], drawings)]
         # dimension lines are only needed for tile bands, which a sheet names in its own words
         said = [str(w[4]).upper().strip(".:") for w in words[number - 1]]

@@ -1859,6 +1859,21 @@ def extract_dimension_evidence_bundle(
     """
     if type(word_aligned_text_blocks) is not bool:
         raise ValueError("word_aligned_text_blocks must be an explicit boolean")
+    ocr_candidates = list(ocr_candidates)
+
+    def extract() -> DimensionEvidenceBundle:
+        return _extract_bundle(page, page_num=page_num, sheet=sheet, view_id=view_id, view_type=view_type,
+                               ocr_candidates=ocr_candidates, word_aligned_text_blocks=word_aligned_text_blocks)
+
+    if ocr_candidates:
+        return extract()
+    from pb_shared_native_vector_inventory import once_per_page
+
+    return once_per_page(page, ("dimension-evidence", page_num, sheet, view_id, view_type, word_aligned_text_blocks), extract)
+
+
+def _extract_bundle(page: Any, *, page_num: int, sheet: str, view_id: str, view_type: str,
+                    ocr_candidates: Iterable[DimensionObservation], word_aligned_text_blocks: bool) -> DimensionEvidenceBundle:
     layout = calibrate_dimension_layout(page)
     segments = extract_vector_segments(page, page_num=page_num, view_id=view_id)
     native = extract_native_dimension_observations(

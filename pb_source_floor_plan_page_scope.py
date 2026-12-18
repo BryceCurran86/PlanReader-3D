@@ -36,7 +36,7 @@ import pb_page_title_authority as title_authority
 from pb_drawing_evidence_binding import DrawingViewClassifier, DrawingViewType
 from pb_page_registration_v1225 import weighted_page_type
 from pb_viewport_segmentation import ViewportSegmentationStatus, segment_page_viewports
-from pb_shared_native_vector_inventory import page_text
+from pb_shared_native_vector_inventory import once_per_page, page_text
 
 
 SOURCE_FLOOR_PLAN_PAGE_SCOPE_SCHEMA_VERSION = "1.1.0"
@@ -884,7 +884,11 @@ def classify_source_floor_plan_pages(
     selected = tuple(
         sorted({int(i) for i in page_indices if isinstance(i, int) and 0 <= int(i) < len(doc)})
     )
-    decisions = tuple(_classify_page(doc[index], index) for index in selected)
+    # One set is classified by several stages of a run: each page's native evidence is judged once.
+    decisions = tuple(
+        once_per_page(page, ("floor-plan-page-role", index), lambda page=page, index=index: _classify_page(page, index))
+        for index, page in ((index, doc[index]) for index in selected)
+    )
     if (
         allow_corroborated_ocr_titles
         and decisions

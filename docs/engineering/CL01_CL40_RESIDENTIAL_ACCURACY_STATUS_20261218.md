@@ -349,3 +349,19 @@ The provisional, unpublished Q5446 cost estimate rises with the corrected areas.
 
 Floors are lined up on the stair they share when each level shows exactly one and the two agree, instead of on the corner
 of whichever rooms happen to be named.
+
+### Run time per plan (CL40, 19 December)
+
+| Plan | At the start | Now | Per floor plan |
+|---|---|---|---|
+| Q5446 (two floor plans) | 149 s | 89 s | 44.7 s |
+| 3Laurel | 53 s | 42 s | 42 s |
+| Lot16 | 32 s | 31 s | 31 s |
+| Acacia | 39 s | 27 s | 27 s |
+
+All are under 45 s per floor plan on the six-thread Windows test machine; Q5446 has almost no margin and a slower or busier
+machine will exceed it. Full results were compared field by field after each step and did not change.
+
+The later gains come from doing repeated work once per run: page text (506 readings of 10 pages on Q5446), dimension
+evidence, sheet roles, and decoded drawings. The drawing store keeps its 32 MB limit on small servers and may use 192 MB
+when at least 2 GB is free.

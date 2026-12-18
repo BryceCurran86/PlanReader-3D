@@ -23,7 +23,10 @@ _ORIGINAL_GET_TEXT = fitz.Page.get_text
 _ORIGINAL_GET_PIXMAP = fitz.Page.get_pixmap
 _RUN_INVENTORY = ContextVar("source_run_native_inventory", default=None)
 _MAX_RUN_BYTES = 32 * 1024 * 1024
-_MAX_RUN_ENTRIES = 12
+_ROOMY_RUN_BYTES = 192 * 1024 * 1024
+_ROOMY_FREE_BYTES = 2 * 1024 * 1024 * 1024
+_RUN_BYTES = ContextVar("source_run_native_bytes", default=_MAX_RUN_BYTES)
+_MAX_RUN_ENTRIES = 64
 _RUN_TEXT = ContextVar("source_run_native_text", default=None)
 _MAX_TEXT_ENTRIES = 600
 _MAX_TEXT_ITEMS = 60000
@@ -40,6 +43,11 @@ def shared_native_inventory_scope():
     if _RUN_INVENTORY.get() is not None:
         yield
         return
+    # A dense drawing set is larger than the small-server bound; with memory to spare it is decoded once, not per pass.
+    from pb_parallel_ocr_reads import usable_memory_bytes
+
+    roomy = usable_memory_bytes() >= _ROOMY_FREE_BYTES
+    bytes_token = _RUN_BYTES.set(_ROOMY_RUN_BYTES if roomy else _MAX_RUN_BYTES)
     token = _RUN_INVENTORY.set(OrderedDict())
     text_token = _RUN_TEXT.set({})
     try:
@@ -47,6 +55,7 @@ def shared_native_inventory_scope():
     finally:
         _RUN_TEXT.reset(text_token)
         _RUN_INVENTORY.reset(token)
+        _RUN_BYTES.reset(bytes_token)
 
 
 def _run_key(page, kind, *options):
@@ -76,12 +85,12 @@ def _run_write(key, value):
         payload = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
     except Exception:
         return
-    if len(payload) > _MAX_RUN_BYTES:
+    if len(payload) > _RUN_BYTES.get():
         return
     entries = _RUN_INVENTORY.get()
     entries[key] = payload
     entries.move_to_end(key)
-    while len(entries) > _MAX_RUN_ENTRIES or sum(map(len, entries.values())) > _MAX_RUN_BYTES:
+    while len(entries) > _MAX_RUN_ENTRIES or sum(map(len, entries.values())) > _RUN_BYTES.get():
         entries.popitem(last=False)
 
 
@@ -110,6 +119,33 @@ def _unedited_file_page(page):
         return None
 
 
+def once_per_page(page, kind, compute):
+    """``compute()`` once per page and ``kind`` in a source run; every caller gets its own independent copy.
+
+    ``kind`` must name everything besides the page that the result depends on. Outside a run, with a replaced page
+    reader, or for a page that cannot be identified, ``compute`` simply runs.
+    """
+    store = _RUN_TEXT.get()
+    if (store is None or not isinstance(page, fitz.Page) or fitz.Page.get_text is not _ORIGINAL_GET_TEXT
+            or fitz.Page.get_drawings is not _ORIGINAL_GET_DRAWINGS):
+        return compute()
+    identity = page_source_digest(page) or _unedited_file_page(page)
+    if identity is None:
+        return compute()
+    payload = store.get((identity, kind))
+    if payload is not None:
+        return pickle.loads(payload)
+    value = compute()
+    try:
+        payload = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception:
+        return value
+    kept = sum(len(p) for p in store.values() if isinstance(p, bytes))
+    if len(store) < _MAX_TEXT_ENTRIES and kept + len(payload) <= _MAX_RUN_BYTES:
+        store[(identity, kind)] = payload
+    return value
+
+
 def page_text(page, option="text"):
     """``page.get_text(option)`` for "text", "words" or "blocks", read once per page in a source run.
 
@@ -121,7 +157,7 @@ def page_text(page, option="text"):
     if (store is None or option not in ("text", "words", "blocks") or not isinstance(page, fitz.Page)
             or fitz.Page.get_text is not _ORIGINAL_GET_TEXT):
         return page.get_text(option)
-    identity = page_source_digest(page) or _unedited_file_page(page)
+    identity = _unedited_file_page(page) or page_source_digest(page)
     if identity is None:
         return page.get_text(option)
     found = store.get((identity, option))

@@ -72,3 +72,24 @@ def test_a_signed_form_is_identified_by_its_unedited_file_only(plan, monkeypatch
             doc[0].insert_text((72, 120), "STUDY")
             assert "STUDY" in inv.page_text(doc[0])
         assert calls == [0, 0, 0, 0]
+
+
+def test_work_done_once_per_page_is_copied_for_every_caller(plan):
+    runs = []
+
+    def compute():
+        runs.append(1)
+        return {"values": [3000]}
+    with inv.shared_native_inventory_scope():
+        for _ in range(2):
+            with fitz.open(plan) as doc:
+                got = inv.once_per_page(doc[0], "dims", compute)
+                assert got == {"values": [3000]}
+                got["values"].clear()
+        with fitz.open(plan) as doc:
+            inv.once_per_page(doc[1], "dims", compute)
+            inv.once_per_page(doc[0], "other", compute)
+    assert len(runs) == 3
+    with fitz.open(plan) as doc:
+        inv.once_per_page(doc[0], "dims", compute)
+    assert len(runs) == 4

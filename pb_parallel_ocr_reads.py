@@ -55,10 +55,15 @@ def _free_bytes() -> int:
     return 0
 
 
+def usable_memory_bytes() -> int:
+    """Memory this process may still use: what is free, or the container's limit when that is smaller."""
+    free, limit = _free_bytes(), _container_limit()
+    return min(free, limit if limit is not None else free)
+
+
 def reader_count() -> int:
     """How many readers this host can run side by side; 1 whenever that is not clearly affordable."""
-    free, limit = _free_bytes(), _container_limit()
-    usable = min(free, limit if limit is not None else free) - SPARE_BYTES
+    usable = usable_memory_bytes() - SPARE_BYTES
     try:
         cpus = len(os.sched_getaffinity(0))
     except AttributeError:
