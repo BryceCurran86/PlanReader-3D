@@ -29,20 +29,22 @@ def map_pages_bounded(
         return list(pool.map(fn, pages))
 
 
-def _quantize_value(val: Any, decimals: int) -> Any:
+def _quantize_value(val: Any, decimals: int, *, strip_nulls: bool = True) -> Any:
     if isinstance(val, float):
         q = round(val, decimals)
         return 0.0 if q == 0.0 else q
     if isinstance(val, list):
-        return [_quantize_value(v, decimals) for v in val]
+        return [_quantize_value(v, decimals, strip_nulls=strip_nulls) for v in val]
     if isinstance(val, dict):
-        return {k: _quantize_value(v, decimals) for k, v in val.items() if v is not None}
+        if strip_nulls:
+            return {k: _quantize_value(v, decimals, strip_nulls=True) for k, v in val.items() if v is not None}
+        return {k: _quantize_value(v, decimals, strip_nulls=False) for k, v in val.items()}
     return val
 
 
-def quantize_vr_payload(payload: dict[str, Any], *, decimals: int = 3) -> str:
-    """Quantize VR geometry floats to 1mm (3 decimal places) & strip nulls to shrink JSON 30-50% (PV14)."""
-    cleaned = _quantize_value(payload, decimals)
+def quantize_vr_payload(payload: dict[str, Any], *, decimals: int = 3, strip_nulls: bool = True) -> str:
+    """Quantize VR geometry floats to 1mm (3 decimal places) & optionally strip nulls to shrink JSON 30-50% (PV14)."""
+    cleaned = _quantize_value(payload, decimals, strip_nulls=strip_nulls)
     return json.dumps(cleaned, separators=(",", ":"), ensure_ascii=False)
 
 

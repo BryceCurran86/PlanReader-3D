@@ -84,3 +84,50 @@ def test_hhww_opening_codes_and_equal_distance_polygon_tiebreak():
     assert bound[2]["label"] == "2118 SGD"
     assert bound[2]["opening_category"] == "sliding_door"
     assert bound[2]["height_mm"] == 2100.0 and bound[2]["width_mm"] == 1800.0
+
+
+def test_multistorey_apartment_rotated_title_block_and_rl_heights(tmp_path):
+    pdf_path = tmp_path / "au_apartment_set.pdf"
+    doc = fitz.open()
+    # Rotated 90° A3 apartment sheet with boilerplate discipline legend + General Arrangement Ground Level
+    p1 = doc.new_page(width=842, height=1191)
+    p1.set_rotation(90)
+    p1.insert_text(
+        (740, 200),
+        "PROJECT NAME\n9 x 1-BEDROOM\nAPARTMENTS\nGENERAL ARRANGEMENT\nPLAN - GROUND LEVEL\nDRAWN: JS\nAUTHORISED FOR ISSUE\nCEILING PLANS\nELEVATIONS\nFLOOR PLANS\nROOF PLANS\nSECTIONS\nSITE PLAN",
+        fontsize=8,
+    )
+    p2 = doc.new_page(width=842, height=1191)
+    p2.set_rotation(90)
+    p2.insert_text(
+        (740, 200),
+        "PROJECT NAME\n9 x 1-BEDROOM\nAPARTMENTS\nGENERAL ARRANGEMENT\nPLAN - LEVEL 1\nDRAWN: JS\nAUTHORISED FOR ISSUE\nCEILING PLANS\nELEVATIONS\nFLOOR PLANS\nROOF PLANS\nSECTIONS\nSITE PLAN",
+        fontsize=8,
+    )
+    p3 = doc.new_page(width=842, height=1191)
+    p3.set_rotation(90)
+    p3.insert_text(
+        (200, 300),
+        "GROUND LEVEL RL 41.600\nLEVEL 1 RL 44.750\nDOOR LEAF 2040",
+        fontsize=10,
+    )
+    p3.insert_text(
+        (740, 200),
+        "PROJECT NAME\nELEVATIONS SHEET 1\nDRAWN: JS\nAUTHORISED FOR ISSUE",
+        fontsize=8,
+    )
+    doc.save(pdf_path)
+    doc.close()
+
+    with fitz.open(pdf_path) as check_doc:
+        scope = classify_source_floor_plan_pages(check_doc, range(len(check_doc)))
+    assert scope.floor_plan_page_indices == (0, 1)
+    assert scope.decisions[0].title == "GENERAL ARRANGEMENT PLAN - GROUND LEVEL"
+    assert scope.decisions[1].title == "GENERAL ARRANGEMENT PLAN - LEVEL 1"
+    assert scope.decisions[2].sheet_role == "elevation"
+
+    heights = extract_floor_and_ceiling_heights(pdf_path, evidence_page_indices=[2])
+    assert heights.floor_level_mm == 41600.0
+    assert heights.plate_height_mm == 3150.0
+    assert heights.joinery_head_height_mm == 2040.0
+

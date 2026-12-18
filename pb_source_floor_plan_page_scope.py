@@ -325,25 +325,43 @@ class SourceFloorPlanPageScope:
 
 
 _CORROBORATED_TITLE_BLOCK_ANCHOR_RE = re.compile(
-    r"\b(?:DRAWING\s*NO|SHEET\s*NO|SHEET\s*SIZE|SCALE|DRAWN|ISSUE\s*DATE|JOB\s*NUMBER|PROJECT\s*NO|REV(?:ISION)?)\b",
+    r"\b(?:DRAWING\s*NO|SHEET\s*NO|SHEET\s*SIZE|SCALE|DRAWN|ISSUE\s*DATE|JOB\s*NUMBER|"
+    r"PROJECT\s*NO|PROJECT\s*NAME|AUTHORISED\s+FOR\s+ISSUE|DISCIPLINE\s+TEAM\s+LEADER|REV(?:ISION)?)\b",
     re.IGNORECASE,
 )
+_SHEET_SUFFIX = r"(?:\s+(?:SHEET\s+\d+|\d+\s+OF\s+\d+|\d+))?"
 _STANDALONE_SHEET_TITLE_RE = re.compile(
-    r"^(?:COVER\s+SHEET|TITLE\s+SHEET|DRAWING\s+LIST|SITE\s+PLAN|"
-    r"(?:(?:GROUND|UPPER|FIRST|SECOND|LOWER|MAIN|PROPOSED|EXISTING|OVERALL)\s+)*FLOOR\s+PLAN(?:S)?|"
-    r"(?:(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|SIDE|EXTERNAL|INTERNAL)\s+)*ELEVATION(?:S)?|"
-    r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL)\s+)*SECTION(?:S)?|"
-    r"(?:ELECTRICAL|LIGHTING)(?:\s+(?:LAYOUT|PLAN|&\s*LIGHTING\s+PLAN))?|"
-    r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)|"
-    r"ROOF\s+PLAN|LANDSCAPE\s+PLAN|DRAINAGE\s+PLAN|BRACING\s+PLAN|FRAMING\s+PLAN|"
-    r"REFLECTED\s+CEILING\s+PLAN|CEILING\s+PLAN|(?:WINDOW|DOOR|FINISHES?)\s+SCHEDULE)$",
+    r"^(?:COVER\s+SHEET|TITLE\s+SHEET|DRAWING\s+LIST|DEVELOPMENT\s+DATA|SITE\s+PLAN|EXTERNAL\s+WORKS\s+PLAN|"
+    r"(?:GENERAL\s+ARRANGEMENT\s+)?PLAN\s*[-–]\s*(?:GROUND\s+LEVEL|LEVEL\s+\d+|BASEMENT|ROOF\s+PLAN)|"
+    r"(?:(?:GROUND|UPPER|FIRST|SECOND|THIRD|LOWER|MAIN|PROPOSED|EXISTING|OVERALL|LEVEL\s+\d+)\s+)*FLOOR\s+PLAN(?:S)?" + _SHEET_SUFFIX + r"|"
+    r"(?:(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|SIDE|EXTERNAL|INTERNAL|BUILDING)\s+)*ELEVATION(?:S)?" + _SHEET_SUFFIX + r"|"
+    r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL|SITE)\s+)*SECTION(?:S)?" + _SHEET_SUFFIX + r"|"
+    r"UNIT\s+PLANS?" + _SHEET_SUFFIX + r"|"
+    r"PERSPECTIVE\s+VIEWS?" + _SHEET_SUFFIX + r"|"
+    r"(?:ELECTRICAL|LIGHTING)(?:\s+(?:LAYOUT|PLAN|&\s*LIGHTING\s+PLAN))?" + _SHEET_SUFFIX + r"|"
+    r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)" + _SHEET_SUFFIX + r"|"
+    r"ROOF\s+PLAN" + _SHEET_SUFFIX + r"|LANDSCAPE\s+PLAN" + _SHEET_SUFFIX + r"|DRAINAGE\s+PLAN" + _SHEET_SUFFIX + r"|"
+    r"BRACING\s+PLAN" + _SHEET_SUFFIX + r"|FRAMING\s+PLAN" + _SHEET_SUFFIX + r"|"
+    r"REFLECTED\s+CEILING\s+PLAN" + _SHEET_SUFFIX + r"|CEILING\s+PLAN" + _SHEET_SUFFIX + r"|"
+    r"(?:(?:WINDOW|DOOR|FINISHES?)(?:\s*(?:&|AND|/)\s*(?:WINDOW|DOOR|FINISHES?))*)\s+SCHEDULE" + _SHEET_SUFFIX + r")$",
     re.IGNORECASE,
 )
 
 
 def _title_view_types(text: str) -> frozenset[str]:
     types: set[str] = set()
-    for part in _TITLE_SPLIT_RE.split(str(text or "")):
+    full_clean = " ".join(str(text or "").strip().split())
+    if re.search(r"\bPLAN\s*[-–]\s*ROOF\s+PLAN\b", full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.ROOF_PLAN.value})
+    if re.search(r"\bPLAN\s*[-–]\s*(?:GROUND\s+LEVEL|LEVEL\s+\d+)\b", full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.FLOOR_PLAN.value})
+    if re.fullmatch(r"UNIT\s+PLANS?" + _SHEET_SUFFIX, full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.DETAIL.value})
+    if re.fullmatch(r"(?:DEVELOPMENT\s+DATA|EXTERNAL\s+WORKS\s+PLAN|PERSPECTIVE\s+VIEWS?" + _SHEET_SUFFIX + r")", full_clean, re.IGNORECASE):
+        return frozenset({"other_drawing"})
+    if re.fullmatch(r"(?:(?:WINDOW|DOOR|FINISHES?)(?:\s*(?:&|AND|/)\s*(?:WINDOW|DOOR|FINISHES?))*)\s+SCHEDULE" + _SHEET_SUFFIX, full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.SCHEDULE.value})
+    for part in _TITLE_SPLIT_RE.split(full_clean):
         clean = " ".join(part.strip().split())
         if not clean:
             continue
@@ -353,29 +371,32 @@ def _title_view_types(text: str) -> frozenset[str]:
         page_type, confidence, _evidence = weighted_page_type("", "", clean)
         if page_type == "Floor Plan" and confidence >= _MIN_PAGE_TYPE_CONFIDENCE:
             types.add(DrawingViewType.FLOOR_PLAN.value)
-        if re.fullmatch(r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL)\s+)*SECTION(?:S)?", clean, re.IGNORECASE):
+        if re.fullmatch(r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL|SITE)\s+)*SECTION(?:S)?" + _SHEET_SUFFIX, clean, re.IGNORECASE):
             types.add(DrawingViewType.SECTION.value)
+        elif re.fullmatch(r"(?:(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|SIDE|EXTERNAL|INTERNAL|BUILDING)\s+)*ELEVATION(?:S)?" + _SHEET_SUFFIX, clean, re.IGNORECASE):
+            types.add(DrawingViewType.ELEVATION.value)
         elif re.fullmatch(r"COVER\s+SHEET|TITLE\s+SHEET", clean, re.IGNORECASE):
             types.add("register")
-        elif re.fullmatch(r"(?:SITE|LANDSCAPE|DRAINAGE)\s+PLAN", clean, re.IGNORECASE):
+        elif re.fullmatch(r"(?:SITE|LANDSCAPE|DRAINAGE|EXTERNAL\s+WORKS)\s+PLAN" + _SHEET_SUFFIX, clean, re.IGNORECASE):
             types.add("other_drawing")
-        elif re.fullmatch(r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)", clean, re.IGNORECASE):
+        elif re.fullmatch(r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)" + _SHEET_SUFFIX, clean, re.IGNORECASE):
             types.add("slab_plan")
-        elif re.fullmatch(r"(?:ELECTRICAL|LIGHTING)\s+(?:LAYOUT|PLAN)", clean, re.IGNORECASE):
+        elif re.fullmatch(r"(?:ELECTRICAL|LIGHTING)\s+(?:LAYOUT|PLAN)" + _SHEET_SUFFIX, clean, re.IGNORECASE):
             types.add("electrical_plan")
     return frozenset(types)
 
 
 def _corroborated_title_block_titles(page: Any) -> list[str]:
-    """Read standalone sheet titles from a corroborated native bottom-right / right-edge title block.
+    """Read standalone sheet titles from a corroborated native title block strip.
 
     Only fires when explicit field-labelled title extraction returns nothing AND
     the title-block strip contains >= 2 standard title-block metadata anchors
-    (e.g. DRAWING NO, SCALE, SHEET SIZE, DRAWN, ISSUE DATE, JOB NUMBER).
+    (e.g. DRAWING NO, SCALE, SHEET SIZE, DRAWN, ISSUE DATE, JOB NUMBER, PROJECT NAME).
     """
     try:
-        width = float(page.rect.width)
-        height = float(page.rect.height)
+        mb = getattr(page, "mediabox", None) or page.rect
+        width = float(mb.width)
+        height = float(mb.height)
     except Exception:  # noqa: BLE001
         return []
     if width <= 0 or height <= 0:
@@ -384,7 +405,8 @@ def _corroborated_title_block_titles(page: Any) -> list[str]:
 
     strips = (
         fitz.Rect(width * 0.70, height * 0.80, width, height),
-        fitz.Rect(width * 0.84, 0.0, width, height),
+        fitz.Rect(width * 0.82, 0.0, width, height),
+        fitz.Rect(0.0, height * 0.82, width, height),
     )
     for clip in strips:
         try:
@@ -396,12 +418,33 @@ def _corroborated_title_block_titles(page: Any) -> list[str]:
         anchors = {m.group(0).upper() for m in _CORROBORATED_TITLE_BLOCK_ANCHOR_RE.finditer(raw_text)}
         if len(anchors) < 2:
             continue
+        lines = [" ".join(line.strip().split()) for line in raw_text.splitlines() if line.strip()]
+        # Skip boilerplate drawing-category legend blocks that list 3+ plural disciplines
+        # (e.g. "CEILING PLANS | ELEVATIONS | FLOOR PLANS | ROOF PLANS | SECTIONS") on every sheet.
+        _PLURAL_LEGEND_RE = re.compile(
+            r"^(?:CEILING\s+PLANS|ELEVATIONS|FLOOR\s+PLANS|ROOF\s+PLANS|SECTIONS|CONSTRUCTION\s+DETAILS|SITE\s+PLAN)$",
+            re.IGNORECASE,
+        )
+        plural_legend_count = sum(1 for ln in lines if _PLURAL_LEGEND_RE.fullmatch(ln))
+        ignore_plural_legend = plural_legend_count >= 3
         hits: list[str] = []
-        for line in raw_text.splitlines():
-            clean = " ".join(line.strip().split())
-            if clean and _STANDALONE_SHEET_TITLE_RE.fullmatch(clean):
-                if clean not in hits:
+        for idx, clean in enumerate(lines):
+            if ignore_plural_legend and _PLURAL_LEGEND_RE.fullmatch(clean):
+                continue
+            # Check 2-line wrapped title first (e.g. "GENERAL ARRANGEMENT" + "PLAN - GROUND LEVEL")
+            if idx + 1 < len(lines):
+                joined = f"{clean} {lines[idx + 1]}"
+                if _STANDALONE_SHEET_TITLE_RE.fullmatch(joined):
+                    if joined not in hits:
+                        hits.append(joined)
+                    continue
+            if _STANDALONE_SHEET_TITLE_RE.fullmatch(clean):
+                if not any(clean in h for h in hits):
                     hits.append(clean)
+        if not hits and ignore_plural_legend:
+            # If the sheet itself IS "SITE PLAN" (no other specific title found), recover it
+            if any(re.fullmatch(r"SITE\s+PLAN", ln, re.IGNORECASE) for ln in lines):
+                hits.append("SITE PLAN")
         if hits:
             return hits
     return []

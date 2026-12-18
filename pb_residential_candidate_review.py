@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 import math
+import re
 
 import fitz
 
@@ -99,6 +100,73 @@ def _height_ocr_engine() -> Any:
     return _HEIGHT_OCR[0]
 
 
+_NATIVE_ROOM_TOKEN_RE = re.compile(
+    r"^(?:BED(?:ROOM)?|BATH(?:ROOM)?|ENS(?:UITE)?|WC|TOILET|POWDER|KITCHEN|LIVING|DINING|LOUNGE|FAMILY|"
+    r"LAUNDRY|LDRY|GARAGE|CARPORT|BALCONY|PATIO|PORCH|VERANDAH|ALFRESCO|ENTRY|FOYER|HALL(?:WAY)?|LOBBY|"
+    r"STUDY|OFFICE|MEDIA|RUMPUS|ROBE|WIR|WIP|PANTRY|STORE|STORAGE|LINEN|UNIT|APARTMENT|LIFT|STAIR(?:S)?)$",
+    re.IGNORECASE,
+)
+
+
+def _bind_native_room_labels_to_unclassified_regions(
+    regions: Any,
+    words: Any,
+) -> list[dict[str, Any]]:
+    """Bind printed native PDF room/unit labels inside unclassified enclosed regions.
+
+    Handles rotated architectural sheets (e.g. A3 portrait-mediabox rotated 90°
+    to landscape) where OCR-based outlined tracing left real enclosed rooms
+    unlabelled despite native PDF text sitting directly inside each room polygon.
+    """
+    if not regions or not words:
+        return [dict(r) for r in (regions or ())]
+    from shapely.geometry import Point
+
+    word_pts: list[tuple[Point, str, Any, Any, Any]] = []
+    for w in words:
+        if len(w) >= 8:
+            tok = str(w[4]).strip()
+            if tok:
+                word_pts.append((Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0), tok, w[5], w[6], w[7]))
+    out: list[dict[str, Any]] = []
+    for reg in regions:
+        row = dict(reg)
+        if row.get("role") != "unclassified_enclosed_region":
+            out.append(row)
+            continue
+        poly = _polygon_from_region(row)
+        if poly is None or poly.is_empty:
+            out.append(row)
+            continue
+        inside = [item for item in word_pts if poly.contains(item[0])]
+        if not inside:
+            out.append(row)
+            continue
+        # Group by (block, line) so "UNIT 1" stays together
+        by_line: dict[tuple[Any, Any], list[tuple[Any, str]]] = {}
+        for _, tok, blk, ln, wn in inside:
+            by_line.setdefault((blk, ln), []).append((wn, tok))
+        labels: list[str] = []
+        for ws in by_line.values():
+            toks = [t for _, t in sorted(ws, key=lambda x: x[0])]
+            matched_toks = [t.upper() for t in toks if _NATIVE_ROOM_TOKEN_RE.fullmatch(t)]
+            if matched_toks:
+                line_txt = " ".join(toks).upper()
+                if re.match(r"^(?:UNIT|APARTMENT|BED|BEDROOM)\s+\d+$", line_txt):
+                    lbl = line_txt
+                else:
+                    lbl = " ".join(matched_toks)
+                if lbl not in labels:
+                    labels.append(lbl)
+        if labels:
+            row["role"] = "named_region"
+            row["labels"] = labels
+            row["display_name"] = " / ".join(labels)
+            row["label_binding_source"] = "native_pdf_words_containment"
+        out.append(row)
+    return out
+
+
 def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None):
     """Read-only sidecar for a completed, identity-bound candidate page."""
     source=Path(source)
@@ -119,7 +187,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     links=[l for l in registration.get("cross_sheet_links",())
            if l.get("floor_plan_page_index")==page_index]
     height_pages=sorted({l["target_page_index"] for l in links
-                         if l.get("target_role") in ("elevation","section")})
+                         if l.get("target_role") in ("elevation","section","schedule")})
     roof_pages={l["target_page_index"] for l in links if l.get("target_role")=="roof_plan"}
     finish_pages=sorted({page_index}|{l["target_page_index"] for l in links
                         if l.get("target_role") in ("elevation","internal_elevation")})
@@ -152,8 +220,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         nominal_external_thickness_mm=structural_auth.get("external_wall_thickness_mm"),
         wall_inventory_sha256=structural_auth.get("wall_inventory_sha256"),
     )
-    consolidated_regions, fixture_consolidation = consolidate_fixture_split_subregions(
+    raw_regions = _bind_native_room_labels_to_unclassified_regions(
         result.get("regions", ()),
+        words,
+    )
+    consolidated_regions, fixture_consolidation = consolidate_fixture_split_subregions(
+        raw_regions,
         result.get("openings", ()),
         mm_per_pt=scale,
         nominal_wall_thickness_mm=structural_auth.get("nominal_wall_thickness_mm"),
@@ -598,6 +670,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         title_block=title_block,
         scale_cross_check=result.get("scale_cross_check"),
         fixture_subregion_consolidation=fixture_consolidation,
+        resolved_regions=consolidated_regions,
         multi_sheet_alignment=multi_sheet_alignment,
         heights_evidence=heights,ceiling_features=features,wall_finishes=finishes,
         opening_completeness_audit=openings,measurements=measured,

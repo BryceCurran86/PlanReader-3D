@@ -277,9 +277,9 @@ def _extract_rooms_and_origin(
     }
     deep_raked = ((ev.get("deep_trades") or {}).get("raked_and_skylights_by_room") or {}).get("rooms") or {}
 
-    # Prefer consolidated regions if available (merges thin-line fixture subregions like shower/toilet)
+    # Prefer resolved/consolidated regions if available (merges thin-line fixture subregions & carries native room labels)
     consol = ev.get("fixture_subregion_consolidation") or {}
-    raw_regions = consol.get("consolidated_regions") or page_result.get("regions") or ()
+    raw_regions = ev.get("resolved_regions") or consol.get("consolidated_regions") or page_result.get("regions") or ()
 
     # Pre-parse parent polygons so we only skip open-plan subzones that geometrically overlap their parent
     # (never skip physically separate adjacent built-in robes/linen cupboards whose area is rolled into a figured room!)

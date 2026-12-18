@@ -43,6 +43,14 @@ _DIRECT_FRAME_PLATE_RE = re.compile(
     r"\bFRAME\s+(?:HEIGHT\s*[:=]?\s*)?(\d{4})\s*(?:MM)?\b",
     re.IGNORECASE,
 )
+_RL_STOREY_LEVEL_RE = re.compile(
+    r"\b(GROUND\s+(?:FLOOR|LEVEL)|LEVEL\s+\d+)\s+RL\s*[:=]?\s*(\d{1,3}\.\d{2,3})\b",
+    re.IGNORECASE,
+)
+_DOOR_LEAF_HEIGHT_RE = re.compile(
+    r"\bDOOR\s+LEAF\s+(\d{4})\b",
+    re.IGNORECASE,
+)
 _EXPLICIT_SILL_RE = re.compile(
     r"\b(\d{3,4})\s*(?:MM)?\s*SILL\s*HEIGHT|\bSILL\s*HEIGHTS?\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{3,4})\b",
     re.IGNORECASE,
@@ -328,6 +336,26 @@ def extract_floor_and_ceiling_heights(
                 val = int(m.group(1))
                 if 2100 <= val <= 4500:
                     vertical_plates[val] += 1
+                    page_hit = True
+            for m in _DOOR_LEAF_HEIGHT_RE.finditer(text):
+                val = int(m.group(1))
+                if 1800 <= val <= 2700:
+                    direct_heads[val] += 1
+                    page_hit = True
+            rl_levels: dict[str, list[int]] = {}
+            for m in _RL_STOREY_LEVEL_RE.finditer(text):
+                lvl_key = " ".join(m.group(1).upper().split())
+                rl_mm = int(round(float(m.group(2)) * 1000.0))
+                rl_levels.setdefault(lvl_key, []).append(rl_mm)
+            ground_rls = rl_levels.get("GROUND LEVEL") or rl_levels.get("GROUND FLOOR") or []
+            lvl1_rls = rl_levels.get("LEVEL 1") or []
+            if ground_rls and lvl1_rls:
+                g_mm = Counter(ground_rls).most_common(1)[0][0]
+                l1_mm = Counter(lvl1_rls).most_common(1)[0][0]
+                span = l1_mm - g_mm
+                if 2400 <= span <= 4500:
+                    datum_counts["FFL"][g_mm] += 1
+                    vertical_plates[span] += 1
                     page_hit = True
             if ocr_engine is not None and len(doc[idx].get_text("words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
                 tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
