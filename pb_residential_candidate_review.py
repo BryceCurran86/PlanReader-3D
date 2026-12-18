@@ -19,6 +19,7 @@ from pb_residential_cross_sheet_registration import (
 )
 from pb_residential_heights_ceilings import (
     extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features,
+    ocr_text_of_outlined_pages,
 )
 from pb_residential_materials_measurements import (
     classify_dwelling_wings_and_ceiling_planes,
@@ -322,6 +323,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         dominant_pitch_degrees=features.get("dominant_pitch_degrees"),
         registration=registration,
         floor_plan_page_index=page_index,
+        ocr_page_text=ocr_text_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else None,
         external_wall_net_area_m2=wall_m_nt.get("external_wall_net_area_m2"),
         external_wall_gross_area_m2=wall_m_nt.get("external_wall_gross_area_m2"),
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),

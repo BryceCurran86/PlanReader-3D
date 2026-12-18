@@ -30,7 +30,7 @@ _ROOF_PITCH_RE = re.compile(
 )
 _ROOF_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("colorbond_sheet_roofing", re.compile(r"\bCOLORBOND\b.*?\bROOF(?:ING)?\b|\bROOF\s+SHEETING\b.*\bCOLORBOND\b|\bCOLORBOND\s+(?:SHEET|ROOF|CUSTOM\s+ORB|TRIMDEK|KLIP-?LOK)\b", re.IGNORECASE)),
-    ("metal_sheet_roofing", re.compile(r"\b(?:SHEET\s+ROOFING|METAL\s+ROOF(?:ING)?|CORRUGATED\s+ROOF|ZINCALUME|TRIMDEK)\b", re.IGNORECASE)),
+    ("metal_sheet_roofing", re.compile(r"\b(?:SHEET\s+ROOFING|METAL\s+ROOF(?:ING)?|CORRUGATED\s+ROOF|ZINCALUME(?!\s+(?:FLASHINGS?|VALLEYS?|CAPPINGS?))|TRIMDEK)\b", re.IGNORECASE)),
     ("roof_tiles", re.compile(r"\b(?:CONCRETE|TERRACOTTA)\s+ROOF\s+TILES?\b|\bTILED\s+ROOF\b", re.IGNORECASE)),
 )
 _FASCIA_GUTTER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -404,8 +404,13 @@ def extract_and_measure_roof_exterior_envelope(
     external_wall_net_area_m2: Optional[float] = None,
     external_wall_gross_area_m2: Optional[float] = None,
     exterior_perimeter_m: Optional[float] = None,
+    ocr_page_text: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
-    """Trades 10 & 11: Roofs, gables (separate), eaves/soffit, fascia, gutters, downpipes & external finishes."""
+    """Trades 10 & 11: Roofs, gables (separate), eaves/soffit, fascia, gutters, downpipes & external finishes.
+
+    ``ocr_page_text`` carries OCR text of sheets whose text is drawn as glyph
+    outlines (no native words); it is read by the same printed-spec patterns.
+    """
     sheets = (registration or {}).get("sheets") or ()
     elev_sec_pages = sorted({
         int(s["page_index"])
@@ -453,12 +458,17 @@ def extract_and_measure_roof_exterior_envelope(
         for idx in all_pages:
             raw_txt = doc[idx].get_text("text") or ""
             flat_txt = " ".join(raw_txt.split())
-            for m in _ROOF_PITCH_RE.finditer(flat_txt):
-                val = round(float(m.group(1)), 1)
-                if 1.0 <= val <= 55.0:
-                    pitches_found[val] += 1
+            # OCR text of an outlined-text sheet is matched one printed line at a
+            # time: joining a whole sheet would let a pattern span unrelated notes.
+            ocr_lines = [" ".join(line.split()) for line in str((ocr_page_text or {}).get(idx) or "").splitlines()]
+            ocr_lines = [line for line in ocr_lines if line]
+            for text in [flat_txt, *ocr_lines]:
+                for m in _ROOF_PITCH_RE.finditer(text):
+                    val = round(float(m.group(1)), 1)
+                    if 1.0 <= val <= 55.0:
+                        pitches_found[val] += 1
             for name, pat in _ROOF_MATERIAL_PATTERNS:
-                if pat.search(flat_txt):
+                if pat.search(flat_txt) or any(pat.search(line) for line in ocr_lines):
                     roof_materials[name] += 1
             for name, pat in _FASCIA_GUTTER_PATTERNS:
                 if pat.search(flat_txt):

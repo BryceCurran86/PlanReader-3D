@@ -218,6 +218,24 @@ def _cached_ocr_page_tokens(source: Path, page: Any, ocr_engine: Any) -> list[tu
     return tokens
 
 
+def ocr_text_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int], ocr_engine: Any) -> dict[int, str]:
+    """OCR text (one token per line, both rotations) of sheets with no native text.
+
+    Uses the same per-page cache as the height reader, so sheets it already
+    read are not read again.
+    """
+    out: dict[int, str] = {}
+    if ocr_engine is None:
+        return out
+    with fitz.open(pdf_path) as doc:
+        for idx in sorted({int(i) for i in page_indices}):
+            if not 0 <= idx < len(doc) or len(doc[idx].get_text("words")) >= OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                continue
+            tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
+            out[idx] = "\n".join(t for t, _, _ in tokens)
+    return out
+
+
 def ocr_labelled_plate_heights(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
     """Plate heights printed as a vertical dimension figure with a PLATE(S) label.
 
