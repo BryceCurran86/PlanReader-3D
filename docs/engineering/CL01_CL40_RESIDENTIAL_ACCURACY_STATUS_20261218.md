@@ -241,6 +241,25 @@ difference predates this session and is in the 3Laurel living ceilings and the Q
 |---|---|---|
 | q5446-first-bath-floor-tiling-area | Stale map: bound face f821644c, the 12 Dec bathroom face cut at the bath-tub line (4.128 m2). Production now traces the whole BATH (face de7e1684, page 2 first-floor viewport, same room box), 5.844 m2 vs truth 5.8446 | Fixed by map-only commit b2a5dfb0f (bound by room/page/viewport evidence) -> 92/96 |
 | 3laurel-ceiling-gf-living-area, -main-living-area | Committed truth is printed gross areas 60 / 168.1. Owner ruling (inside-face + 10 mm) is PR #5272, still OPEN: 56.094 / 158.925. Production outputs exactly 56.094 / 158.925 | Needs #5272 merged (it edits reference_takeoff.json, which this goal must not touch) -> 94/96 |
-| lot16-floor-ensuite-area, lot16-ceiling-ensuite-raked-12deg-area | L-shaped ensuite; Dec 13 ruling truth/map branch claude/lot16-ensuite-l-truth-20261213 was never committed | Needs that ruling applied -> 96/96 |
+| lot16-floor-ensuite-area | Committed truth 5.491 m2; owner ruling (whole L) is 7.181 m2 in PR #5287, still OPEN. Production outputs 7.181 | Needs #5287 merged -> 95/96 with #5272 |
+| lot16-ceiling-ensuite-raked-12deg-area | Ruled truth 7.341 m2 (#5287). Production derives 7.471 m2 gross but withholds it: `native_ceiling_feature_present_but_composition_unresolved` (SKYLIGHT printed in the room), a deliberate gate added 14-15 Dec | Stays missed even with #5287; the skylight void needs source evidence. Gate not weakened |
 
 Score on committed truth with current maps: 92 within / 2 outside / 2 missed / 0 lineage conflicts.
+
+Correction: an earlier revision of this section said the Lot16 ruling branch was never committed. It is PR #5287.
+
+### Skylights with no size (owner rule, 18 December 2026)
+
+A skylight the plans give no usable size for no longer holds its ceiling back. The ceiling is published as if the
+skylight were not there, its description starts "SKYLIGHT NOT DEDUCTED, SIZE NEEDED", and the app asks for the size
+under the page header as soon as plans are read (`pb_skylight_size_requests.py`): enter it, keep the ceiling
+undeducted, or leave it in review. The size entered survives re-reading the same plans; a row changed by hand is never
+overwritten. Unsized bulkheads, coffers, soffits and access hatches are still held back.
+
+The Lot16 ensuite ceiling is now published at 7.471 m2, so nothing in the 96 is missed. This replaces the "withheld"
+status in the table above. Scores with this change:
+
+| Truth used | Within | Outside | Missed |
+|---|---|---|---|
+| Committed truth | 92 | 4 | 0 |
+| With the rulings in open PRs #5272 and #5287 (scored in a throwaway copy; no truth file changed here) | 96 | 0 | 0 |
