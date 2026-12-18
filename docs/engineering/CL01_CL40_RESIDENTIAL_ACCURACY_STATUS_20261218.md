@@ -27,7 +27,7 @@ Tests: 1086 passed, 3 skipped (one environment-only test deselected: it scans lo
 |---|---|---|
 | CL01 router + deskew | Partly done here | Native route that abstains now falls back to the CAD review (Acacia). Deskew: earlier code, not rechecked |
 | CL02 multi-viewport | Earlier code, not rechecked | |
-| CL03 scale vs dimension chains | Partly done here | Envelope extent vs printed overalls (0.5%): Q5446 ground VERIFIED, first floor UNVERIFIED (0.9%/3.2%) and flagged. Not yet ≥3 chains |
+| CL03 scale vs dimension chains | Done here | See "Scale against dimension chains": four of five plan sheets VERIFIED; Acacia prints no sizes and is listed for confirmation |
 | CL04 rotation/skew | Earlier code, not rechecked | |
 | CL05 title block | Done here | Lot16 rev E construction; 3Laurel R3 construction; Acacia preliminary, sheet 2/10; Q5446 sales/development, ground/first |
 | CL06–CL09 wall mask, thickness, faces, nibs | Earlier code, not rechecked | Acacia wall mask misses walls (thin double lines, frames across door openings) |
@@ -408,3 +408,25 @@ The tilted Q5446 runs exposed two faults that did not depend on tilt, both fixed
   storey are no longer measured as floor plans.
 - **CL11**: LIVING could take 3710 (size over the walls) instead of 3230 (the room), because both are printed at the same
   place. The figure that the drawn walls agree with is now taken.
+
+### Scale against dimension chains (CL03, 19 December)
+
+Each printed size is matched to the drawn interval it is centred on (by position, never by length), and printed size over
+drawn length is compared with the scale in use. At least three chains, with both directions represented, must agree within
+0.5% (or 5 mm on short intervals).
+
+| Plan sheet | Sizes agreeing | Chains across / down | Measured scale error | Result |
+|---|---|---|---|---|
+| Lot16 | 77 of 78 | 12 / 19 | -0.013% | VERIFIED |
+| 3Laurel | 51 of 73 | 12 / 11 | -0.004% | VERIFIED |
+| Q5446 ground | 80 of 88 | 13 / 17 | +0.010% | VERIFIED |
+| Q5446 first | 72 of 77 | 11 / 14 | +0.035% | VERIFIED |
+| Acacia | none printed | | | Cannot be checked |
+
+A scale the chains contradict, or one that cannot be checked, is now listed for review and blocks sign-off. Before this,
+Acacia's unchecked scale was not mentioned. The first floor of Q5446 is no longer called unverified; its outside walls
+still differ from the printed overall sizes and that is listed separately. 3Laurel's 22 other sizes were not each
+explained; the ones inspected sat over a wall thickness or a different interval.
+
+Run time varies on the test machine: Q5446 took 89 to 100 s over eight runs on the same day (45 to 50 s per floor plan),
+with the same spread before this change. Treat the 45 s target as borderline for Q5446, not met with margin.

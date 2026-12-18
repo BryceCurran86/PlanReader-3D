@@ -956,7 +956,16 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     if tb.get("non_construction_issue"):
         items.append({"category": "non_construction_issue_status", "detail": f"title block issue status {tb.get('issue_status')} ({tb.get('issue_status_basis')}), revision {tb.get('revision')}"})
     sc = evidence.get("scale_cross_check") or {}
-    if sc.get("status") in ("UNVERIFIED", "PARTIAL"):
+    chain = evidence.get("scale_chain_check") or {}
+    if chain.get("status") == "MISMATCH":
+        items.append({"category": "scale_contradicted_by_dimension_chains", "detail": f"scale in use {chain.get('scale_in_use_mm_per_pt')} mm/pt, printed sizes agree on {chain.get('chains_scale_mm_per_pt')} ({float(chain.get('chains_scale_error') or 0) * 100:+.2f}%)"})
+    elif chain.get("status") == "UNAVAILABLE":
+        items.append({"category": "scale_rests_on_printed_scale_only", "detail": "this plan prints no size over a drawn interval, so its scale cannot be checked; confirm one known length on site or with the designer"})
+    elif chain.get("status") == "UNVERIFIED":
+        items.append({"category": "scale_not_verified_against_dimension_chains", "detail": f"{chain.get('agreeing_intervals')} of {chain.get('intervals_measured')} printed sizes agree; at least three chains in both directions are needed"})
+    if sc.get("status") in ("UNVERIFIED", "PARTIAL") and chain.get("status") == "VERIFIED":
+        items.append({"category": "outside_walls_differ_from_printed_overalls", "detail": "scale is verified by dimension chains; " + ", ".join(f"{k} traced {v.get('traced_extent_mm')} vs printed {v.get('nearest_printed_mm')}" for k, v in (sc.get('axes') or {}).items() if not v.get('verified'))})
+    elif sc.get("status") in ("UNVERIFIED", "PARTIAL"):
         items.append({"category": "scale_not_verified_against_printed_overalls", "detail": f"{sc.get('status')}: " + ", ".join(f"{k} traced {v.get('traced_extent_mm')} vs printed {v.get('nearest_printed_mm')}" for k, v in (sc.get('axes') or {}).items() if not v.get('verified'))})
     da = evidence.get("dimension_authority") or {}
     if da.get("unmatched_dimension_hash_count", 0) > 0:
