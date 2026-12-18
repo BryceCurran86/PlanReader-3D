@@ -93,3 +93,21 @@ fail on one test, `tests/test_saas_pages_and_deploy_smoke.py` (HTTP 404 in the d
 report; test added in `d792f3fda`, SaaS pages); 10279 other tests in that shard pass.
 `test (3.13/3.14)` only aggregate the shard result. None of the five touch the residential
 Python changed here.
+
+## CL07 drawn-face wall thickness: measured, not wired
+
+Wall-face reconciliation abstains on Q5446 and Acacia (`authenticated_wall_thickness_required`):
+outlined-text plans have no readable printed wall figure. Separation of paired heavy faces,
+length-weighted, rounded to 5 mm:
+
+| Plan | ≥0.7 pt faces | ≥0.45 pt faces | Printed (authenticated) |
+|---|---|---|---|
+| 3Laurel p2 | 70 (40.8 m), 90 (15 m) | same | 70 internal, 220 external |
+| Q5446 p0 | 145 (12 m), 150 (10 m) | 105 (4 m), 95 (4 m) | none |
+| Q5446 p1 | 145 (0.4 m) | 95 (4 m), 100 (3 m) | none |
+| Acacia p1 | 150 (31 m), 255 (20 m) | same | none |
+
+The 3Laurel internal value agrees with print, but its 220 mm external wall is a filled shape
+and never appears as a face pair; Q5446 covers ~22 m of ~146 m of wall and changes with the
+stroke-weight threshold; whether drawn faces are structural or finished (CL08) is not known.
+Not wired: it would hand reconciliation a guessed structural thickness.
