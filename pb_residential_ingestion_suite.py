@@ -984,8 +984,10 @@ def trace_outlined_vector_floor_plan(
         m_per_pt = mm_per_pt / 1000.0
         px_per_m = 40.0
         px_per_pt = m_per_pt * px_per_m
-        W_px = int(math.ceil(w_pt * px_per_pt)) + 20
-        H_px = int(math.ceil(h_pt * px_per_pt)) + 20
+        drw_w = float(page.mediabox.width) if int(getattr(page, "rotation", 0) or 0) in (90, 270) else w_pt
+        drw_h = float(page.mediabox.height) if int(getattr(page, "rotation", 0) or 0) in (90, 270) else h_pt
+        W_px = int(math.ceil(max(w_pt, drw_w) * px_per_pt)) + 20
+        H_px = int(math.ceil(max(h_pt, drw_h) * px_per_pt)) + 20
 
         # 2. Extract numbered room KEY legend + direct room anchors + ceiling/finish notes
         key_map: dict[str, str] = {}
@@ -1055,14 +1057,17 @@ def trace_outlined_vector_floor_plan(
             if p is None or p.is_empty or not p.is_valid:
                 continue
             x0, y0, x1, y1 = p.bounds
-            if (x1 - x0) > w_pt * 0.65 or (y1 - y0) > h_pt * 0.65:
+            if (x1 - x0) > drw_w * 0.65 or (y1 - y0) > drw_h * 0.65:
                 continue
-            if y0 > h_pt * 0.78 or x0 > w_pt * 0.86:
+            if int(getattr(page, "rotation", 0) or 0) in (90, 270):
+                if x0 > drw_w * 0.84:
+                    continue
+            elif y0 > drw_h * 0.78 or x0 > drw_w * 0.86:
                 continue
             if max(x1 - x0, y1 - y0) * mm_per_pt < 120.0:
                 continue
             bars.append(p)
-        bars.extend(_solid_wall_fill_polygons(drw, mm_per_pt, w_pt, h_pt))
+        bars.extend(_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h))
 
         if len(bars) < 4:
             return {

@@ -32,6 +32,16 @@ from shapely.ops import unary_union
 
 VR_ORDERED_EXPORTER_SCHEMA_VERSION = "1.0.0"
 
+_OUTDOOR_UNENCLOSED_RE = re.compile(
+    r"\b(?:PATIO|PORCH|ALFRESCO|VERANDAH|VERANDA|BALCONY|DECK|COURTYARD|TERRACE|CARPORT|DRIVEWAY)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_outdoor_unenclosed_room(display_name: str) -> bool:
+    return bool(_OUTDOOR_UNENCLOSED_RE.search(str(display_name or "")))
+
+
 _FLOOR_HINT_MAP: dict[str, str] = {
     "vinyl": "vinyl",
     "tiles": "tile",
@@ -338,18 +348,39 @@ def _extract_rooms_and_origin(
     if not room_polys_m:
         return [], None, scale_m, 0.0, 0.0
 
-    # Build clean exterior building envelope by bridging internal partition wall thickness (~0.12 m)
-    env = unary_union([p.buffer(0.12, join_style=2) for p in room_polys_m]).buffer(-0.06, join_style=2)
+    # Build ONE unified, clean exterior building envelope ONLY from ENCLOSED interior rooms
+    # (never wrap open outdoor PATIO / PORCH / ALFRESCO / BALCONY zones in solid exterior brick walls!).
+    enclosed_polys_m = [
+        e["poly_m"] for e in room_entries if not _is_outdoor_unenclosed_room(e.get("display_name", ""))
+    ] or room_polys_m
+
+    env = None
+    for bridge_m in (0.22, 0.45, 0.85, 1.40):
+        candidate = unary_union([p.buffer(bridge_m, join_style=2) for p in enclosed_polys_m]).buffer(
+            -(bridge_m - 0.06), join_style=2
+        )
+        if candidate.is_empty:
+            continue
+        if candidate.geom_type == "Polygon":
+            env = Polygon(candidate.exterior.coords)
+            break
+        if candidate.geom_type == "MultiPolygon":
+            env = candidate
+    if env is None or env.is_empty:
+        env = unary_union(enclosed_polys_m)
     if env.geom_type == "MultiPolygon":
         env = max(env.geoms, key=lambda g: g.area)
-    if env.is_empty or env.geom_type != "Polygon":
-        env = unary_union(room_polys_m)
-        if env.geom_type == "MultiPolygon":
-            env = max(env.geoms, key=lambda g: g.area)
+    if env.geom_type == "Polygon" and env.interiors:
+        env = Polygon(env.exterior.coords)
+    # Remove tiny sawtooth indents (< 0.25m) via subtle morphological closing on the outer shell
+    if env.geom_type == "Polygon":
+        smoothed = env.buffer(0.25, join_style=2).buffer(-0.25, join_style=2)
+        if not smoothed.is_empty and smoothed.geom_type == "Polygon":
+            env = Polygon(smoothed.exterior.coords)
 
-    minx, miny, _, _ = env.bounds
-    ox = round(float(minx), 3)
-    oy = round(float(miny), 3)
+    all_bounds = unary_union([env, *room_polys_m]).bounds
+    ox = round(float(all_bounds[0]), 3)
+    oy = round(float(all_bounds[1]), 3)
     return room_entries, env, scale_m, ox, oy
 
 
@@ -362,6 +393,8 @@ def _extract_unique_wall_segments_m(
     raw_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
     for reg in regions:
         if str(reg.get("role") or "") == "unclassified_enclosed_region":
+            continue
+        if _is_outdoor_unenclosed_room(str(reg.get("display_name") or "")):
             continue
         pts = reg.get("polygon_pdf_pts") or ()
         if len(pts) < 3:
@@ -415,11 +448,24 @@ def _extract_internal_wall_segments_m(
     for i in range(n_ext):
         ext_edges.append((ext_ring_pts[i], ext_ring_pts[(i + 1) % n_ext]))
 
+    def _snap_ortho(a: tuple[float, float], b: tuple[float, float]) -> tuple[tuple[float, float], tuple[float, float], bool]:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(dx, dy)
+        if L < 1e-6:
+            return a, b, False
+        if abs(dx) <= 0.08 * L:
+            xm = round((a[0] + b[0]) * 0.5, 3)
+            return (xm, round(a[1], 3)), (xm, round(b[1], 3)), True
+        if abs(dy) <= 0.08 * L:
+            ym = round((a[1] + b[1]) * 0.5, 3)
+            return (round(a[0], 3), ym), (round(b[0], 3), ym), True
+        return (round(a[0], 3), round(a[1], 3)), (round(b[0], 3), round(b[1], 3)), False
+
     def _is_covered_by(a: tuple[float, float], b: tuple[float, float], pool: Sequence[tuple[tuple[float, float], tuple[float, float]]], dist_tol: float) -> bool:
         seg = LineString([a, b])
         dx, dy = b[0] - a[0], b[1] - a[1]
         L = math.hypot(dx, dy)
-        if L < 0.08:
+        if L < 0.15:
             return True
         ux, uy = dx / L, dy / L
         for ea, eb in pool:
@@ -428,31 +474,60 @@ def _extract_internal_wall_segments_m(
             if eL < 0.05:
                 continue
             eux, euy = edx / eL, edy / eL
-            if abs(ux * eux + uy * euy) < 0.97:
+            if abs(ux * eux + uy * euy) < 0.96:
                 continue
             if seg.distance(LineString([ea, eb])) <= dist_tol:
                 p0 = (a[0] - ea[0]) * eux + (a[1] - ea[1]) * euy
                 p1 = (b[0] - ea[0]) * eux + (b[1] - ea[1]) * euy
                 ov = min(max(p0, p1), eL) - max(min(p0, p1), 0.0)
-                if ov >= 0.65 * min(L, eL):
+                if ov >= 0.50 * min(L, eL):
                     return True
         return False
 
-    internals: list[tuple[tuple[float, float], tuple[float, float]]] = []
-    for entry in room_entries:
-        ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.04, min_edge_m=0.06)
+    # Collect candidate internal partition edges from ENCLOSED rooms only, healing
+    # narrow interior fixture/island peninsula cutouts (<= 0.90m) so kitchen islands
+    # and bathroom fixtures never become full-height 2.55m walls.
+    other_room_polys = [e["poly_m"] for e in room_entries if not _is_outdoor_unenclosed_room(e.get("display_name", ""))]
+    raw_candidates: list[tuple[float, tuple[float, float], tuple[float, float]]] = []
+    for idx_e, entry in enumerate(room_entries):
+        if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
+            continue
+        poly_clean = entry["poly_m"]
+        # Heal narrow fixture/island peninsulas inside large rooms without encroaching on other rooms
+        healed = poly_clean.buffer(0.45, join_style=2).buffer(-0.45, join_style=2)
+        if not healed.is_empty and healed.geom_type == "Polygon":
+            # Only adopt healed polygon if it doesn't swallow a neighbour room
+            encroaches = any(
+                other is not poly_clean
+                and other.area > 0.3
+                and healed.intersection(other).area > 0.25 * other.area
+                for other in other_room_polys
+            )
+            if not encroaches:
+                poly_clean = Polygon(healed.exterior.coords)
+        ring = _clean_simple_ring_m(poly_clean, ox=ox, oy=oy, simplify_tol_m=0.10, min_edge_m=0.18)
         if not ring:
             continue
         m = len(ring)
         for i in range(m):
-            a, b = ring[i], ring[(i + 1) % m]
-            if math.hypot(b[0] - a[0], b[1] - a[1]) < 0.12:
+            a, b, is_ortho = _snap_ortho(ring[i], ring[(i + 1) % m])
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            if L < 0.22:
                 continue
-            if _is_covered_by(a, b, ext_edges, dist_tol=0.22):
+            # Drop short non-orthogonal diagonal micro-slivers at wall junctions
+            if not is_ortho and L < 0.55:
                 continue
-            if _is_covered_by(a, b, internals, dist_tol=0.20):
-                continue
-            internals.append((a, b))
+            raw_candidates.append((L, a, b))
+
+    # Process longest partition walls first so continuous room walls win over short fragments
+    raw_candidates.sort(key=lambda item: -item[0])
+    internals: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for _L, a, b in raw_candidates:
+        if _is_covered_by(a, b, ext_edges, dist_tol=0.38):
+            continue
+        if _is_covered_by(a, b, internals, dist_tol=0.32):
+            continue
+        internals.append((a, b))
     return internals
 
 
@@ -513,6 +588,8 @@ def _recover_uncovered_partition_tails(
 
     tails = []
     for entry in room_entries:
+        if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
+            continue
         ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.04, min_edge_m=0.06)
         if not ring:
             continue
@@ -1144,7 +1221,7 @@ def build_vr_editable_design_from_ordered_geometry(
         }
 
     room_entries, env, scale_m, ox, oy = _extract_rooms_and_origin(page_result)
-    ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.08, min_edge_m=0.10) if env is not None else None
+    ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.14, min_edge_m=0.22) if env is not None else None
     internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
 
     draft_walls: list[dict[str, Any]] = []
@@ -1232,6 +1309,8 @@ def build_vr_editable_design_from_ordered_geometry(
     raked_ceiling_count = 0
     floor_finish_rooms = 0
     for idx, entry in enumerate(room_entries):
+        if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
+            continue
         ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.05, min_edge_m=0.07)
         if not ring:
             ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.02, min_edge_m=0.055)
@@ -1722,13 +1801,15 @@ def build_multistorey_vr_design_from_ordered_geometry(
         for w in sub["geometry"]["walls"]:
             if len(all_walls) < 495:
                 w2 = dict(w)
-                w2["proposalId"] = f"storey{lvl_idx}-{w['proposalId']}"
+                base_pid = str(w["proposalId"]).removeprefix("design-")
+                w2["proposalId"] = f"design-s{lvl_idx}-{base_pid}"
                 w2["levelId"] = lvl_id
                 all_walls.append(w2)
         for c in sub["geometry"]["ceilings"]:
             if len(all_ceilings) < 495:
                 c2 = dict(c)
-                c2["proposalId"] = f"storey{lvl_idx}-{c['proposalId']}"
+                base_cid = str(c["proposalId"]).removeprefix("design-")
+                c2["proposalId"] = f"design-s{lvl_idx}-{base_cid}"
                 c2["levelId"] = lvl_id
                 all_ceilings.append(c2)
         prev_level_id = lvl_id

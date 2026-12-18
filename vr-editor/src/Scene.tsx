@@ -1804,14 +1804,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
       }
     }
+    let lastInteractionLevel = interaction.current.level;
     function refreshWallAddition() {
       const { buildState, buildLevel } = build.current;
+      const currentLevel = interaction.current.level;
       const ceilingCutouts=appliedProjection?undefined:construction.current.shell?.skylights;
-      const stacked=!buildLevel&&!!buildState.designStoreys?.length;
+      const stacked=(!buildLevel||currentLevel==="all")&&!!buildState.designStoreys?.length;
 
       refreshStackedShells();
       if (lastCeilingCutouts===ceilingCutouts&&lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
-          lastBuildLevel === buildLevel &&lastBuildStoreys===buildState.designStoreys&& lastWindClass===construction.current.windClass && lastDraftProjection === appliedProjection &&
+          lastBuildLevel === buildLevel && lastInteractionLevel === currentLevel && lastBuildStoreys===buildState.designStoreys&& lastWindClass===construction.current.windClass && lastDraftProjection === appliedProjection &&
           lastReviewSketch === addedWallRef.current && lastReviewWalls === addedWallsRef.current) return;
       lastCeilingCutouts=ceilingCutouts;
       lastWindClass=construction.current.windClass;
@@ -1820,11 +1822,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       lastDraftProjection = appliedProjection;
       lastBuildWalls = buildState.walls;
       lastBuildCeilings = buildState.ceilings;
-      lastBuildLevel = buildLevel;lastBuildStoreys=buildState.designStoreys;
+      lastBuildLevel = buildLevel;lastInteractionLevel = currentLevel;lastBuildStoreys=buildState.designStoreys;
       lastReviewSketch = addedWallRef.current;
       lastReviewWalls = addedWallsRef.current;
       const requested = [...lastReviewWalls, ...buildState.walls.filter(
-        wall => !buildLevel || wall.levelId === buildLevel,
+        wall => stacked || !buildLevel || wall.levelId === buildLevel,
       )];
       if (lastReviewSketch) requested.push(lastReviewSketch);
       const byId = new Map<string, WallVisual>();
@@ -1835,7 +1837,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         byId.set(wall.proposalId, wall);
       }
       const active = [...byId.values()].map(wall => appliedProjection ? projectWall(wall, appliedProjection) : wall);
-      const ceilings = buildState.ceilings.filter(ceiling => ceiling.scopeKey===sceneScope&&(!buildLevel || ceiling.levelId === buildLevel))
+      const ceilings = buildState.ceilings.filter(ceiling => ceiling.scopeKey===sceneScope&&(stacked || !buildLevel || ceiling.levelId === buildLevel))
         .map(ceiling => appliedProjection ? projectCeiling(ceiling, appliedProjection) : ceiling);
       const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts,ceilingCutouts?.cutRanges,elevations,stacked,construction.current.windClass]);
       if (lastAddedWall === signature) return;
