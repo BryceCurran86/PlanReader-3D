@@ -77,3 +77,13 @@ control test timing out on the "Connected draft building shell" summary). The sa
 failed on `79a3d3139`, `d792f3fda` and `2c40d249a`, before these commits; it does not touch
 the Python changed here. Locally, `tests/test_source_roof_covering_authority.py` has two
 failures that also fail with this work stashed (they read a locally cached Lamu PDF).
+
+## Opening tags and corner gaps (18 December, later)
+
+Kept (`fc30c2e29`): an opening tag binds only beside its own gap (within its length along the
+wall, within 900 mm across). Removed wrong labels on Q5446 (W02, W10) and Acacia (SD1) open
+passages; W02 now labels a window. Nothing else changed in the replay.
+
+Dropped: a gap may end at a perpendicular wall (corner). Found Acacia SD1, the living-room
+east slider and the bedroom 1 slider, but added 16 false windows on Q5446 where interior
+fittings draw thin lines inside a wall band.
