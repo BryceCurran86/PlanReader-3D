@@ -166,12 +166,80 @@ def _extract_vertical_datum_span_heights(words: Sequence[tuple[Any, ...]]) -> tu
     return ceilings, plates
 
 
+
+_OCR_HEIGHT_NUM_RE = re.compile(r"^([2-4]),?(\d{3})$")
+_OCR_PLATE_LABEL_RE = re.compile(r"\bPLATES?\b", re.IGNORECASE)
+OUTLINED_PAGE_MAX_NATIVE_WORDS = 20
+
+
+def _ocr_page_tokens(page: Any, ocr_engine: Any, *, dpi: int = 170, rotations: Sequence[int] = (0, 90)) -> list[tuple[str, tuple[float, float, float, float], int]]:
+    """OCR a page in each rotation; boxes stay in that rotation's pixel frame."""
+    import numpy as np  # type: ignore
+
+    out: list[tuple[str, tuple[float, float, float, float], int]] = []
+    for rot in rotations:
+        pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0).prerotate(rot), alpha=False)
+        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+        res = ocr_engine(img)
+        txts = list(getattr(res, "txts", None) or ())
+        boxes = getattr(res, "boxes", None)
+        boxes = list(boxes) if boxes is not None else []
+        for k, txt in enumerate(txts):
+            if k >= len(boxes):
+                break
+            bx = boxes[k]
+            xs = [float(p[0]) for p in bx]
+            ys = [float(p[1]) for p in bx]
+            out.append((str(txt).strip(), (min(xs), min(ys), max(xs), max(ys)), rot))
+    return out
+
+
+def ocr_labelled_plate_heights(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
+    """Plate heights printed as a vertical dimension figure with a PLATE(S) label.
+
+    A 2,000-4,500 figure counts only when its nearest OCR neighbour (same
+    rotation frame, within 1.5 text heights) is a line containing PLATE or
+    PLATES. Bare figures never count.
+    """
+    found: list[int] = []
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        m = _OCR_HEIGHT_NUM_RE.fullmatch(txt.replace(" ", ""))
+        if not m:
+            continue
+        val = int(m.group(1) + m.group(2))
+        if not 2000 <= val <= 4500:
+            continue
+        h = max(1.0, y1 - y0)
+        nearest = None
+        for t2, (a0, b0, a1, b1), r2 in tokens:
+            if r2 != rot or (t2 == txt and (a0, b0) == (x0, y0)):
+                continue
+            # Gap between boxes (0 when they overlap), not centre distance:
+            # a long label line beside a short figure is still adjacent.
+            dx = max(0.0, max(a0, x0) - min(a1, x1))
+            dy = max(0.0, max(b0, y0) - min(b1, y1))
+            d = math.hypot(dx, dy)
+            if nearest is None or d < nearest[0]:
+                nearest = (d, t2)
+        if nearest is not None and nearest[0] <= 1.5 * h and _OCR_PLATE_LABEL_RE.search(nearest[1]):
+            found.append(val)
+    return found
+
+
 def extract_floor_and_ceiling_heights(
     pdf_path: str | Path,
     *,
     evidence_page_indices: Optional[Sequence[int]] = None,
+    ocr_engine: Any = None,
 ) -> FloorAndCeilingHeights:
-    """AG14: recover authenticated floor levels, ceiling heights and plate heights."""
+    """AG14: recover authenticated floor levels, ceiling heights and plate heights.
+
+    CL26: pages whose text was converted to outlines (fewer than
+    ``OUTLINED_PAGE_MAX_NATIVE_WORDS`` native words) are read with
+    ``ocr_engine`` when one is supplied; only label-paired plate figures and
+    the same printed-text rules are accepted. Without printed evidence the
+    result abstains (no default height is ever supplied).
+    """
     datum_counts: dict[str, Counter[int]] = {
         tag: Counter() for tag in ("FSL", "FFL", "FCL", "CL", "TP", "JL")
     }
@@ -179,6 +247,7 @@ def extract_floor_and_ceiling_heights(
     direct_ceilings: Counter[int] = Counter()
     vertical_ceilings: Counter[int] = Counter()
     vertical_plates: Counter[int] = Counter()
+    ocr_plates: Counter[int] = Counter()
     used_pages: set[int] = set()
     notes: list[str] = []
 
@@ -207,6 +276,19 @@ def extract_floor_and_ceiling_heights(
                     if 2100 <= val <= 4500:
                         direct_ceilings[val] += 1
                         page_hit = True
+            if ocr_engine is not None and len(doc[idx].get_text("words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                tokens = _ocr_page_tokens(doc[idx], ocr_engine)
+                for vp in ocr_labelled_plate_heights(tokens):
+                    ocr_plates[vp] += 1
+                    page_hit = True
+                ocr_text = "\n".join(t for t, _, rot in tokens if rot == 0)
+                for m in _DIRECT_CEILING_HEIGHT_RE.finditer(ocr_text):
+                    raw = m.group(1) or m.group(2)
+                    if raw and 2100 <= int(raw) <= 4500:
+                        direct_ceilings[int(raw)] += 1
+                        page_hit = True
+                if tokens:
+                    notes.append(f"page_{idx}_read_by_ocr_outlined_text")
             v_ceils, v_plates = _extract_vertical_datum_span_heights(doc[idx].get_text("words"))
             for vc in v_ceils:
                 vertical_ceilings[vc] += 1
@@ -239,6 +321,12 @@ def extract_floor_and_ceiling_heights(
     plate_h = round(tp_lvl - floor_lvl, 1) if (tp_lvl is not None and floor_lvl is not None and 2000 <= tp_lvl - floor_lvl <= 5000) else None
     if plate_h is None and _consensus(vertical_plates) is not None:
         plate_h = _consensus(vertical_plates)
+    if plate_h is None and _consensus(ocr_plates) is not None:
+        plate_h = _consensus(ocr_plates)
+        notes.append("plate_height_from_ocr_labelled_vertical_dimension")
+        others = sorted(v for v in ocr_plates if v != plate_h)
+        if others:
+            notes.append("other_labelled_plate_heights_mm=" + ",".join(str(v) for v in others))
     ceil_h: Optional[float] = None
     basis = "unresolved"
     if ceil_lvl is not None and floor_lvl is not None and 2000 <= ceil_lvl - floor_lvl <= 5000:

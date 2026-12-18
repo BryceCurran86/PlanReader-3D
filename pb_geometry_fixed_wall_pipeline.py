@@ -279,10 +279,43 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
             if mod_route=='native_vector' and len(shared_native_words(page_d))<20 and vec_cnt>=800:
                 mod_route='outlined_vector_cad'
             routes[d.page_index]=mod_route
+    shared_ocr=None
+    def _outlined_review(page_index,stages):
+        nonlocal shared_ocr
+        from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
+        if shared_ocr is None:
+            try:
+                from rapidocr import RapidOCR
+                shared_ocr=RapidOCR()
+            except Exception:
+                shared_ocr=None
+        traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr)
+        if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
+            raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
+        stages.done('outlined_vector_scale_and_walls_checked')
+        stages.done('outlined_vector_wall_inventory_locked')
+        stages.done('outlined_vector_openings_and_faces_collected')
+        stages.done('bounded_regions_and_shared_spaces')
+        result=dict(traced,source_sha256=digest,page_index=page_index,stage_order=list(stages.raw),review_only=True)
+        stages.require_candidate(result)
+        scale_val=float(result['mm_per_pt'])
+        fig_witnesses=[
+            {'id':f'outlined-face-{i}','value_mm':round(float(m['dimensions_mm'][0]),1),'bbox_pdf_pts':None,'bound_wall_id':rid}
+            for i,(rid,m) in enumerate((result.get('figured_room_matches') or {}).items())
+            if m.get('dimensions_mm')
+        ]
+        if not fig_witnesses:
+            fig_witnesses=[{'id':'outlined-scale-ratio','value_mm':float(result.get('scale_ratio') or 100)*10.0,'bbox_pdf_pts':None,'bound_wall_id':'scale_bar'}]
+        dimension_stage={
+            'status':'CANDIDATE',
+            'scale':{'status':'CONSENSUS','mm_per_pt':scale_val,'scale_ratio':result.get('scale_ratio'),'basis':'outlined_vector_scale_authenticated'},
+            'figures':fig_witnesses,
+            'reference_lines':[{'id':f['id'],'axis':'horizontal','value_mm':f['value_mm'],'bound_wall_id':f['bound_wall_id']} for f in fig_witnesses],
+        }
+        return result,dimension_stage
     reports=[]
     registration=None
     registration_error=None
-    shared_ocr=None
     for d in decisions:
         if d.classification!=FLOOR_PLAN: continue
         route=routes[d.page_index]
@@ -308,54 +341,43 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
                 stages.require_candidate(result)
                 dimension_stage=trace.get("dimension_reference_stage")
             elif route=='outlined_vector_cad':
-                from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
-                if shared_ocr is None:
-                    try:
-                        from rapidocr import RapidOCR
-                        shared_ocr=RapidOCR()
-                    except Exception:
-                        shared_ocr=None
-                traced=trace_outlined_vector_floor_plan(source,d.page_index,ocr_engine=shared_ocr)
-                if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
-                    raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
-                stages.done('outlined_vector_scale_and_walls_checked')
-                stages.done('outlined_vector_wall_inventory_locked')
-                stages.done('outlined_vector_openings_and_faces_collected')
-                stages.done('bounded_regions_and_shared_spaces')
-                result=dict(traced,source_sha256=digest,page_index=d.page_index,stage_order=list(stages.raw),review_only=True)
-                stages.require_candidate(result)
-                scale_val=float(result['mm_per_pt'])
-                fig_witnesses=[
-                    {'id':f'outlined-face-{i}','value_mm':round(float(m['dimensions_mm'][0]),1),'bbox_pdf_pts':None,'bound_wall_id':rid}
-                    for i,(rid,m) in enumerate((result.get('figured_room_matches') or {}).items())
-                    if m.get('dimensions_mm')
-                ]
-                if not fig_witnesses:
-                    fig_witnesses=[{'id':'outlined-scale-ratio','value_mm':float(result.get('scale_ratio') or 100)*10.0,'bbox_pdf_pts':None,'bound_wall_id':'scale_bar'}]
-                dimension_stage={
-                    'status':'CANDIDATE',
-                    'scale':{'status':'CONSENSUS','mm_per_pt':scale_val,'scale_ratio':result.get('scale_ratio'),'basis':'outlined_vector_scale_authenticated'},
-                    'figures':fig_witnesses,
-                    'reference_lines':[{'id':f['id'],'axis':'horizontal','value_mm':f['value_mm'],'bound_wall_id':f['bound_wall_id']} for f in fig_witnesses],
-                }
+                result,dimension_stage=_outlined_review(d.page_index,stages)
             else:
-                exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
-                stages.require_identity(exterior)
-                # Only the historical exterior replay validator can admit the
-                # interior. Its callback records actual acceptance, not launch.
-                baseline=trace_approved_interior(source,exterior,progress=progress,
-                    on_exterior_replayed=lambda:stages.done('exterior_candidate_checked'))
-                stages.require_identity(baseline)
-                if baseline.get('status')!='CANDIDATE' or baseline.get('quantity_authorized') is not False or baseline.get('commercial_publishable') is not False:
-                    raise ValueError('ordered_geometry_wall_inventory_unavailable')
-                locked=_wall_inventory_digest(baseline)
-                stages.done('native_wall_inventory_and_hashes_locked')
-                result=complete_fixed_wall_stage(source,baseline,progress=stages.done)
-                if locked!=_wall_inventory_digest(baseline) or locked!=result.get('wall_inventory_sha256'):
-                    raise ValueError('ordered_geometry_wall_inventory_changed')
-                result.update(exterior=exterior,baseline=baseline,stage_order=list(stages.raw))
-                stages.require_candidate(result)
-                dimension_stage=baseline.get('dimension_reference_stage')
+                try:
+                    exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
+                    stages.require_identity(exterior)
+                    # Only the historical exterior replay validator can admit the
+                    # interior. Its callback records actual acceptance, not launch.
+                    baseline=trace_approved_interior(source,exterior,progress=progress,
+                        on_exterior_replayed=lambda:stages.done('exterior_candidate_checked'))
+                    stages.require_identity(baseline)
+                    if baseline.get('status')!='CANDIDATE' or baseline.get('quantity_authorized') is not False or baseline.get('commercial_publishable') is not False:
+                        raise ValueError('ordered_geometry_wall_inventory_unavailable')
+                    locked=_wall_inventory_digest(baseline)
+                    stages.done('native_wall_inventory_and_hashes_locked')
+                    result=complete_fixed_wall_stage(source,baseline,progress=stages.done)
+                    if locked!=_wall_inventory_digest(baseline) or locked!=result.get('wall_inventory_sha256'):
+                        raise ValueError('ordered_geometry_wall_inventory_changed')
+                    result.update(exterior=exterior,baseline=baseline,stage_order=list(stages.raw))
+                    stages.require_candidate(result)
+                    dimension_stage=baseline.get('dimension_reference_stage')
+                except ValueError as native_exc:
+                    # CL01: a vector floor plan the strict native exterior gate
+                    # cannot admit is re-read by the CAD review tracer (keyed room
+                    # legends, drawn openings, wall envelope). Review-only; the
+                    # native abstention reason is kept on the result.
+                    if route!='native_vector':
+                        raise
+                    fallback=_PageStageOrder(digest,d.page_index,'outlined_vector_cad',progress)
+                    fallback.select()
+                    try:
+                        result,dimension_stage=_outlined_review(d.page_index,fallback)
+                    except ValueError:
+                        raise native_exc from None
+                    stages=fallback
+                    routes[d.page_index]='native_vector_to_cad_review'
+                    result['native_route_abstained_reason']=str(native_exc)
+                    result['source_route_fallback']='native_vector_to_cad_review'
             result['pipeline_receipt']=stages.receipt(accepted=True)
             # The sole geometry controller remains the producer. A failed
             # diagnostic donor cannot discard an accepted locked geometry.

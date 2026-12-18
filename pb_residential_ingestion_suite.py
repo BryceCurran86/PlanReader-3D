@@ -1478,6 +1478,23 @@ def trace_outlined_vector_floor_plan(
             region_of_interest=(bx0, by0, bx1, by1),
         )
 
+        # CL10: external wall line from drawn faces closed across those openings.
+        from pb_residential_wall_envelope import (
+            cross_check_scale_against_printed_overalls,
+            trace_exterior_wall_envelope,
+        )
+        exterior_wall_envelope = trace_exterior_wall_envelope(
+            drw,
+            mm_per_pt=mm_per_pt,
+            openings=drawn_openings.get("openings") or (),
+            regions=regions,
+            region_of_interest=(bx0, by0, bx1, by1),
+        )
+
+        scale_cross_check = cross_check_scale_against_printed_overalls(
+            exterior_wall_envelope, ocr_words, mm_per_pt=mm_per_pt,
+        )
+
         # Compute gross footprint from valid rooms + bounding walls
         wall_touch = cv2.bitwise_and(sealed_used, cv2.dilate(valid_int, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))))
         gross_mask = cv2.bitwise_or(valid_int, wall_touch)
@@ -1526,6 +1543,8 @@ def trace_outlined_vector_floor_plan(
             "ocr_words": ocr_words,
             "openings": list(drawn_openings.get("openings") or ()),
             "drawn_opening_audit": {k: v for k, v in drawn_openings.items() if k != "openings"},
+            "exterior_wall_envelope": exterior_wall_envelope,
+            "scale_cross_check": scale_cross_check,
             "unbound_labels": [],
             "summary_areas_m2": {
                 "net_internal_all_regions_m2": net_m2,

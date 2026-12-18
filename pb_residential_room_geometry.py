@@ -96,12 +96,23 @@ def _classify_space(name: str, role: str) -> str:
     return "unresolved_enclosed_space"
 
 
+def _space_key(name: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", " ", str(name).upper()).strip()
+
+
 def audit_complete_space_accounting(
     regions: Sequence[Mapping[str, Any]],
     *,
     mm_per_pt: Optional[float] = None,
+    printed_space_names: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """AG38 + AG39: account for every enclosed space and analyze complex room geometry."""
+    """AG38 + AG39: account for every enclosed space and analyze complex room geometry.
+
+    CL21: every space *named on the sheet* (room key legend entries, unbound
+    room labels) must be bound to a traced region by name, or it is listed in
+    ``printed_spaces_without_region``. A printed space is never dropped
+    silently, and none is invented: unmatched names carry no area.
+    """
     scale_m_per_pt = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else None
     area_factor = (scale_m_per_pt * scale_m_per_pt) if scale_m_per_pt else None
 
@@ -176,8 +187,23 @@ def audit_complete_space_accounting(
             "artificial_partitions_invented": False,
         })
 
+    region_keys = set()
+    for reg in regions:
+        for nm in [reg.get("display_name") or ""] + list(reg.get("labels") or ()):
+            for part in str(nm).split("/"):
+                if _space_key(part):
+                    region_keys.add(_space_key(part))
+    printed = []
+    for nm in printed_space_names or ():
+        k = _space_key(nm)
+        if k and k not in printed:
+            printed.append(k)
+    missing = [k for k in printed if k not in region_keys]
     return {
         "schema_version": RESIDENTIAL_ROOM_GEOMETRY_SCHEMA_VERSION,
+        "printed_space_count": len(printed),
+        "printed_spaces_without_region": missing,
+        "printed_space_accounting_complete": not missing,
         "total_enclosed_regions": len(regions),
         "accounted_regions": len(entries),
         "unresolved_region_count": len(unresolved_ids),

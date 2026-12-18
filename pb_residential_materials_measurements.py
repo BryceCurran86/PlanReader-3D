@@ -314,9 +314,15 @@ def compute_independent_residential_measurements(
     apply_doorway_extensions: bool = True,
     require_explicit_ceiling_profile: bool = False,
     figured_room_matches: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    exterior_wall_envelope: Mapping[str, Any] | None = None,
     source_sha256: str = "residential-source",
 ) -> dict[str, Any]:
-    """AG18, AG19, AG21, AG22, AG23: compute independent floor, ceiling and gross/net wall quantities."""
+    """AG18, AG19, AG21, AG22, AG23: compute independent floor, ceiling and gross/net wall quantities.
+
+    CL10: when ``exterior_wall_envelope`` is a CANDIDATE traced from the drawn
+    external wall faces, its outer-ring perimeter is the exterior perimeter;
+    otherwise the room-union envelope below is used (unchanged behaviour).
+    """
     if not isinstance(mm_per_pt, (int, float)) or not math.isfinite(mm_per_pt) or mm_per_pt <= 0:
         return {
             "status": "ABSTAINED",
@@ -623,6 +629,15 @@ def compute_independent_residential_measurements(
                 ext_perim_m = float(env.exterior.length) * scale_m_per_pt
             elif env.geom_type == "MultiPolygon":
                 ext_perim_m = sum(float(g.exterior.length) for g in env.geoms) * scale_m_per_pt
+        ext_perim_basis = "room_union_envelope"
+        if (
+            isinstance(exterior_wall_envelope, Mapping)
+            and exterior_wall_envelope.get("status") == "CANDIDATE"
+            and isinstance(exterior_wall_envelope.get("perimeter_m"), (int, float))
+            and exterior_wall_envelope["perimeter_m"] > 0
+        ):
+            ext_perim_m = float(exterior_wall_envelope["perimeter_m"])
+            ext_perim_basis = str(exterior_wall_envelope.get("basis") or "traced_exterior_wall_envelope")
         int_wall_run_m = max(0.0, (sum_room_perims_m - ext_perim_m) / 2.0)
         total_wall_frame_run_m = ext_perim_m + int_wall_run_m
 
@@ -688,6 +703,7 @@ def compute_independent_residential_measurements(
             "internal_wet_area_net_m2": round(internal_wet_wall_m2, 4) if wall_h_m is not None else None,
             "internal_garage_net_m2": round(internal_garage_wall_m2, 4) if wall_h_m is not None else None,
             "exterior_perimeter_m": round(ext_perim_m, 4),
+            "exterior_perimeter_basis": ext_perim_basis if room_polys else None,
             "internal_wall_frame_run_lm": round(int_wall_run_m, 3),
             "total_wall_frame_run_lm": round(total_wall_frame_run_m, 3),
             "external_wall_gross_area_m2": ext_gross_m2,

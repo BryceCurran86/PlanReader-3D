@@ -35,6 +35,7 @@ from pb_residential_room_geometry import (
     reconcile_wall_faces,
 )
 from pb_residential_structural_authentication import authenticate_residential_structure
+from pb_residential_title_block import extract_title_block_metadata
 from pb_residential_complete_trades import (
     compute_detailed_cabinetry_measurements,
     compute_ncc_waterproofing_takeoff,
@@ -110,8 +111,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     done("companion_sheet_evidence_collected")
     with fitz.open(source) as doc:
         words=tuple(doc[page_index].get_text("words"))
+        page_w, page_h = doc[page_index].rect.width, doc[page_index].rect.height
     if len(words) < 20 and result.get("ocr_words"):
         words = tuple(tuple(w) for w in result["ocr_words"])
+    title_block = extract_title_block_metadata(words, page_width=page_w, page_height=page_h)
     dims=audit_dimension_chain_authority(page_index,dimension_stage,page_words=words)
     # The upstream dimension-reference stage is itself diagnostic and does not
     # authenticate every printed figure or every physical wall.
@@ -140,9 +143,13 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         mm_per_pt=scale,
         nominal_wall_thickness_mm=structural_auth.get("nominal_wall_thickness_mm"),
     )
+    printed_space_names=list((result.get("key_legend_map") or {}).values())+[
+        str(u.get("text") or u.get("label") or "") if isinstance(u,dict) else str(u)
+        for u in (result.get("unbound_labels") or ())]
     space_accounting=audit_complete_space_accounting(
         consolidated_regions,
         mm_per_pt=scale,
+        printed_space_names=printed_space_names,
     )
     multi_sheet_alignment=authenticate_multi_sheet_alignment(
         registration,
@@ -155,7 +162,16 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     )
     openings["physical_opening_authority"]=False
     done("dimension_consensus_and_jamb_candidates_reviewed")
-    heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages).to_dict()
+    # CL26: outlined-text CAD sets print heights as glyph outlines; read their
+    # height sheets with OCR (label-paired figures only, never a default).
+    height_ocr=None
+    if result.get("trace_method")=="outlined_vector_cad_review":
+        try:
+            from rapidocr import RapidOCR
+            height_ocr=RapidOCR()
+        except (ImportError, RuntimeError, OSError):
+            height_ocr=None
+    heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages,ocr_engine=height_ocr).to_dict()
     # Keep printed TP/JL datums but reject a nominal top plate as a universal
     # finished ceiling height. No document-wide height becomes a wall-face owner.
     if heights.get("ceiling_height_basis")=="nominal_datum_difference_TP_minus_floor":
@@ -265,6 +281,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         internal_elevation_cabinetry=internal_elev_cabinetry,
         companion_framing_specs=framing_sheet_specs,
         figured_room_matches=figured_and_tiling.get("figured_room_matches"),
+        exterior_wall_envelope=result.get("exterior_wall_envelope"),
         source_sha256=digest,
     )
     # AG09 + AG15: distinguish main-house vs secondary/granny-flat wings & independent ceiling planes
@@ -568,6 +585,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         structural_authentication=structural_auth,
         wall_face_reconciliation=wall_face_reconciliation,
         space_accounting=space_accounting,
+        title_block=title_block,
+        scale_cross_check=result.get("scale_cross_check"),
         fixture_subregion_consolidation=fixture_consolidation,
         multi_sheet_alignment=multi_sheet_alignment,
         heights_evidence=heights,ceiling_features=features,wall_finishes=finishes,

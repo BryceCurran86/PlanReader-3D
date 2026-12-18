@@ -547,6 +547,7 @@ def build_unified_nine_trade_takeoff(
     internal_elevation_cabinetry: Optional[Mapping[str, Any]] = None,
     companion_framing_specs: Optional[Mapping[str, Any]] = None,
     figured_room_matches: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    exterior_wall_envelope: Mapping[str, Any] | None = None,
     source_sha256: str = "residential-source",
 ) -> dict[str, Any]:
     """Assemble the complete 9-trade building takeoff ledger from locked ordered geometry."""
@@ -577,6 +578,7 @@ def build_unified_nine_trade_takeoff(
         apply_doorway_extensions=True,
         require_explicit_ceiling_profile=False,
         figured_room_matches=figured_room_matches,
+        exterior_wall_envelope=exterior_wall_envelope,
         source_sha256=source_sha256,
     )
 
@@ -947,6 +949,14 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     sp = evidence.get("space_accounting") or {}
     if sp.get("unresolved_region_count", 0) > 0:
         items.append({"category": "unresolved_enclosed_spaces", "detail": f"{sp['unresolved_region_count']} unlabelled/narrow regions retained for review"})
+    for name in sp.get("printed_spaces_without_region") or ():
+        items.append({"category": "printed_space_without_region", "detail": str(name)})
+    tb = evidence.get("title_block") or {}
+    if tb.get("non_construction_issue"):
+        items.append({"category": "non_construction_issue_status", "detail": f"title block issue status {tb.get('issue_status')} ({tb.get('issue_status_basis')}), revision {tb.get('revision')}"})
+    sc = evidence.get("scale_cross_check") or {}
+    if sc.get("status") in ("UNVERIFIED", "PARTIAL"):
+        items.append({"category": "scale_not_verified_against_printed_overalls", "detail": f"{sc.get('status')}: " + ", ".join(f"{k} traced {v.get('traced_extent_mm')} vs printed {v.get('nearest_printed_mm')}" for k, v in (sc.get('axes') or {}).items() if not v.get('verified'))})
     da = evidence.get("dimension_authority") or {}
     if da.get("unmatched_dimension_hash_count", 0) > 0:
         items.append({"category": "unmatched_dimension_hashes", "detail": f"{da['unmatched_dimension_hash_count']} dimension reference lines without a bound wall owner"})
