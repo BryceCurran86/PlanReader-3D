@@ -20,8 +20,9 @@ from pb_residential_cross_sheet_registration import (
 )
 from pb_residential_heights_ceilings import (
     extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features,
-    ocr_text_of_outlined_pages,
+    ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages,
 )
+from pb_residential_storey_footprints import storey_footprint
 from pb_residential_materials_measurements import (
     classify_dwelling_wings_and_ceiling_planes,
     compute_independent_residential_measurements,
@@ -168,8 +169,11 @@ def _bind_native_room_labels_to_unclassified_regions(
     return out
 
 
-def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None):
-    """Read-only sidecar for a completed, identity-bound candidate page."""
+def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None, storey=None):
+    """Read-only sidecar for a completed, identity-bound candidate page.
+
+    ``storey`` (see :func:`stacked_storeys`) says which storeys stand above and below this one.
+    """
     source=Path(source)
     if (result.get("status")!="CANDIDATE" or result.get("source_sha256")!=digest
             or result.get("quantity_authorized") is not False or
@@ -420,6 +424,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         external_wall_net_area_m2=wall_m_nt.get("external_wall_net_area_m2"),
         external_wall_gross_area_m2=wall_m_nt.get("external_wall_gross_area_m2"),
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
+        ocr_eave_widths_mm=ocr_eave_widths_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else (),
+        footprint=storey_footprint(result.get("exterior_wall_envelope"), result.get("regions") or (), scale),
+        storey=storey,
     )
     rd=roof_exterior["roof_and_drainage"]
     from pb_ordered_elevation_gables import collect_elevation_gable_candidates
@@ -476,12 +483,15 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         for c in ((nine_trade_takeoff.get("measurements") or {}).get("ceiling_measurements") or ())
         if "GARAGE" in str(c.get("display_name") or "").upper()
     )
+    on_ground=not (storey or {}).get("storey_below")
     slab_sw = extract_and_measure_slab_and_siteworks(
         source,
-        building_envelope_plan_m2=rd.get("building_envelope_plan_m2"),
-        exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
+        building_envelope_plan_m2=rd.get("building_envelope_plan_m2") if on_ground else None,
+        exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m") if on_ground else None,
         outdoor_covered_zones_m2=rd.get("outdoor_covered_zones_m2"),
     )
+    if not on_ground:
+        slab_sw["status"] = "NOT_APPLICABLE_STOREY_BELOW"
     roof_ins = extract_and_measure_roof_details_and_insulation(
         source,
         regions=included,
@@ -493,6 +503,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         garage_ceiling_m2=garage_ceil_m2,
         external_wall_net_m2=wall_m_nt.get("external_wall_net_area_m2"),
         gable_evidenced=bool((rd.get("gables") or {}).get("gable_evidenced")),
+        roof_parts=rd.get("roof_pieces"),
     )
     wt_split = compute_wall_tiling_painting_and_cladding_split(
         source,
@@ -527,6 +538,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         registration=registration,
         floor_plan_page_index=page_index,
     )
+    if not on_ground:    # the electrical sheets cover the whole house: booked once, on the lowest storey
+        elec_plumb["electrical"].update(acknowledged=False, status="COUNTED_ON_LOWEST_STOREY", total_fixture_count=0, counts_by_type={})
     complete_trades = {
         "slab_and_siteworks": slab_sw,
         "roof_details_and_insulation": roof_ins,
@@ -692,7 +705,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         scale_cross_check=result.get("scale_cross_check"),
         scale_chain_check=scale_chain_check,
         scale_set_by_dimensions=result.get("scale_set_by_dimensions"),
-        drawn_opening_audit=result.get("drawn_opening_audit"),
+        storeys_not_stacked=bool((storey or {}).get("stacking_unproven")),drawn_opening_audit=result.get("drawn_opening_audit"),
         dimension_chain_sums=dimension_chain_sums,
         fixture_subregion_consolidation=fixture_consolidation,
         resolved_regions=consolidated_regions,

@@ -990,9 +990,14 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     da = evidence.get("dimension_authority") or {}
     if da.get("unmatched_dimension_hash_count", 0) > 0:
         items.append({"category": "unmatched_dimension_hashes", "detail": f"{da['unmatched_dimension_hash_count']} dimension reference lines without a bound wall owner"})
+    if evidence.get("storeys_not_stacked"):
+        items.append({"category": "storeys_not_stacked", "detail": "several floor plans with no stair drawn on every one; roof and slab are measured on each plan separately and may be counted more than once"})
     nt = evidence.get("unified_nine_trade_takeoff") or {}
+    roof = (nt.get("roof_and_exterior") or {}).get("roof_and_drainage") or {}
+    if roof.get("fascia_and_gutter_basis") == "wall_line_eave_not_read":
+        items.append({"category": "eave_width_not_read", "detail": "no eave width was read, so roof area, fascia and gutter are measured on the wall line and are short by the overhang"})
     for row in nt.get("trade_ledger") or ():
-        if row.get("status") != "MEASURED":
+        if row.get("status") not in ("MEASURED", "NOT_APPLICABLE_STOREY_BELOW", "COUNTED_ON_LOWEST_STOREY"):
             items.append({"category": "partial_or_abstained_trade", "detail": f"{row.get('trade')}: {row.get('status')} ({row.get('notes')})"})
     return {
         "total_review_items": len(items),

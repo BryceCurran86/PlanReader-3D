@@ -368,6 +368,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         }
         return result,dimension_stage
     reports=[]
+    awaiting_evidence=[]
     registration=None
     registration_error=None
     for d in decisions:
@@ -433,6 +434,22 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     result['native_route_abstained_reason']=str(native_exc)
                     result['source_route_fallback']='native_vector_to_cad_review'
             result['pipeline_receipt']=stages.receipt(accepted=True)
+            reports.append(result)
+            awaiting_evidence.append((len(reports)-1,d,stages,result,dimension_stage))
+        except (ValueError,RuntimeError,OSError) as exc:
+            reason=str(exc)
+            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
+                                quantity_authorized=False,commercial_publishable=False,
+                                pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
+    # Evidence waits until every storey is traced: a lower roof stops where the storey above stands on it.
+    storeys={}
+    try:
+        from pb_residential_storey_footprints import stacked_storeys
+        storeys=stacked_storeys(reports)
+    except (ValueError,KeyError,TypeError,IndexError,AttributeError):
+        storeys={}
+    for slot,d,stages,result,dimension_stage in awaiting_evidence:
+        try:
             # The sole geometry controller remains the producer. A failed
             # diagnostic donor cannot discard an accepted locked geometry.
             try:
@@ -446,6 +463,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                         raise
                 original_geometry=sha256(json.dumps([result.get('openings'),result.get('regions'),result.get('wall_inventory_sha256')],sort_keys=True).encode()).hexdigest()
                 sidecar=collect_candidate_evidence(source,digest,deepcopy(result),deepcopy(dimension_stage),deepcopy(registration),
+                    storey=storeys.get(d.page_index),
                     progress=lambda stage:progress(f'Page {d.page_index+1}: {stage}'))
                 if original_geometry!=sha256(json.dumps([result.get('openings'),result.get('regions'),result.get('wall_inventory_sha256')],sort_keys=True).encode()).hexdigest():
                     raise RuntimeError('residential_evidence_mutated_locked_geometry')
@@ -457,12 +475,11 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 if str(exc)=='residential_evidence_mutated_locked_geometry':
                     raise
                 result['residential_review']=dict(status='ABSTAINED',reason=str(exc),quantity_authorized=False,commercial_publishable=False)
-            reports.append(result)
         except (ValueError,RuntimeError,OSError) as exc:
             reason=str(exc)
-            reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
-                                quantity_authorized=False,commercial_publishable=False,
-                                pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
+            reports[slot]=dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
+                               quantity_authorized=False,commercial_publishable=False,
+                               pipeline_receipt=stages.receipt(accepted=False,reason=reason))
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     selected=[r['page_index'] for r in reports]
     out_report=dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,

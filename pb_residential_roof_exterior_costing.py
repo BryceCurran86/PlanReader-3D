@@ -407,11 +407,16 @@ def extract_and_measure_roof_exterior_envelope(
     exterior_perimeter_m: Optional[float] = None,
     ocr_page_text: Mapping[int, str] | None = None,
     region_ids_without_cornice: Iterable[str] = (),
+    ocr_eave_widths_mm: Sequence[int] = (),
+    footprint: Any = None,
+    storey: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Trades 10 & 11: Roofs, gables (separate), eaves/soffit, fascia, gutters, downpipes & external finishes.
 
     ``ocr_page_text`` carries OCR text of sheets whose text is drawn as glyph
     outlines (no native words); it is read by the same printed-spec patterns.
+    ``footprint`` is the storey's traced outline (PDF points); without one the
+    joined rooms are used. ``storey`` says what stands above and below it.
     """
     sheets = (registration or {}).get("sheets") or ()
     elev_sec_pages = sorted({
@@ -451,6 +456,10 @@ def extract_and_measure_roof_exterior_envelope(
             elev_sec_pages = [i for i in all_pages if i != floor_plan_page_index]
 
         eave_overhang_mm, eave_basis = _detect_eave_overhang_mm(doc, elev_sec_pages)
+        if eave_overhang_mm is None and ocr_eave_widths_mm:
+            widths = Counter(int(v) for v in ocr_eave_widths_mm).most_common()
+            if len(widths) == 1 or widths[0][1] > widths[1][1]:
+                eave_overhang_mm, eave_basis = widths[0][0], "printed_dimension_labelled_eave"
         # Prefer roof plan for downpipe count, fallback to floor plan then other sheets
         dp_priority = list(roof_pages) + [floor_plan_page_index] + [
             i for i in all_pages if i not in roof_pages and i != floor_plan_page_index
@@ -510,6 +519,7 @@ def extract_and_measure_roof_exterior_envelope(
     scale_m = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else None
     building_env_m2 = 0.0
     building_perim_m = float(exterior_perimeter_m or 0.0)
+    roof_pieces: Optional[list[dict[str, Any]]] = None
     roof_plan_area_m2: Optional[float] = None
     eaves_soffit_area_m2: Optional[float] = None
     fascia_lm: Optional[float] = None
@@ -518,11 +528,12 @@ def extract_and_measure_roof_exterior_envelope(
     secondary_patio_roof_area_m2: Optional[float] = None
 
     room_polys = [p for r in regions if (p := _polygon_from_region(r)) is not None]
+    above_not_traced = bool((storey or {}).get("storey_above") and (storey or {}).get("outline_above") is None)
     if scale_m and room_polys:
         bridge_pt = min(6.0, max(1.5, 110.0 / float(mm_per_pt)))
-        env = unary_union([p.buffer(bridge_pt, join_style=2) for p in room_polys]).buffer(
-            -bridge_pt * 0.5, join_style=2
-        )
+        env = footprint if footprint is not None else unary_union(
+            [p.buffer(bridge_pt, join_style=2) for p in room_polys]
+        ).buffer(-bridge_pt * 0.5, join_style=2)
         if not env.is_empty:
             building_env_m2 = float(env.area) * (scale_m * scale_m)
             if building_perim_m <= 0:
@@ -542,12 +553,30 @@ def extract_and_measure_roof_exterior_envelope(
                 eave_perim_m = sum(float(g.exterior.length) for g in roof_env.geoms) * scale_m
             else:
                 eave_perim_m = building_perim_m
+            if footprint is not None:
+                from pb_residential_storey_footprints import roof_of_storey
+
+                own = roof_of_storey(footprint, (storey or {}).get("outline_above"), eave_m * 1000.0, float(mm_per_pt))
+                roof_env, roof_plan_area_m2 = own["outline"], own["plan_area_m2"]
+                eaves_soffit_area_m2, eave_perim_m = own["soffit_m2"], own["eaves_lm"]
+                building_perim_m, roof_pieces = own["wall_under_eaves_lm"], own["pieces"]
             fascia_lm = round(eave_perim_m, 3)
             gutter_lm = round(eave_perim_m, 3)
+    if (storey or {}).get("storey_below"):     # counted from the whole drawing set, so booked once, on the lowest storey
+        outdoor_covered_areas, downpipe_count, downpipe_source_page = {}, 0, None
+    elif footprint is not None:                # a covered space traced inside the footprint already has its roof there
+        traced = " / ".join(str(r.get("display_name") or "").upper() for r in regions)
+        outdoor_covered_areas = {z: a for z, a in outdoor_covered_areas.items() if z not in traced}
 
     main_pitch = dominant_pitch_degrees
     if main_pitch is None and pitches_found:
         main_pitch = max(pitches_found.keys())
+    if above_not_traced:      # this storey's roof starts where the one above stops, and that line is not known
+        roof_plan_area_m2 = eaves_soffit_area_m2 = fascia_lm = gutter_lm = None
+    # An outline alone does not say there are eaves: a parapet or box-gutter roof has none.
+    roof_read = bool(main_pitch is not None or roof_materials or fascia_gutter_specs or eave_overhang_mm)
+    if not roof_read:
+        fascia_lm = gutter_lm = None
     secondary_pitches = sorted(p for p in pitches_found if main_pitch is None or abs(p - main_pitch) >= 2.0)
 
     if roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
@@ -666,6 +695,14 @@ def extract_and_measure_roof_exterior_envelope(
             "secondary_pitches_degrees": secondary_pitches,
             "eave_overhang_mm": eave_overhang_mm,
             "eave_overhang_basis": eave_basis,
+            "fascia_and_gutter_basis": (
+                "no_roof_evidence_on_sheets" if not roof_read else "eaves_line" if eave_overhang_mm else "wall_line_eave_not_read"
+            ),
+            "roof_outline_basis": (
+                "storey_above_not_traced" if above_not_traced else
+                "joined_rooms" if footprint is None
+                else "outer_wall_line_less_storey_above" if (storey or {}).get("outline_above") is not None else "outer_wall_line"
+            ),
             "building_envelope_plan_m2": round(building_env_m2, 3),
             "roof_plan_area_incl_eaves_m2": roof_plan_area_m2,
             "sloped_main_roof_sheeting_area_m2": sloped_roof_area_m2,
@@ -679,6 +716,7 @@ def extract_and_measure_roof_exterior_envelope(
                 "gable_wall_area_m2": gable_wall_area_m2,
                 "evidence_mentions": gable_mentions[:10],
             },
+            "roof_pieces": roof_pieces,
             "eaves_soffit_lining_spec": primary_soffit_spec,
             "eaves_soffit_area_m2": eaves_soffit_area_m2,
             "external_soffit_beading_spec": soffit_beading_spec,

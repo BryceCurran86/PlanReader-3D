@@ -257,6 +257,37 @@ def ocr_text_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int]
     return out
 
 
+_EAVE_LABEL_RE = re.compile(r"EAVES?\s*[-\u2013:]?", re.IGNORECASE)
+
+
+def ocr_labelled_eave_widths(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
+    """Eave widths printed as a dimension figure with the word EAVE on the line touching it. Bare figures never count."""
+    found: list[int] = []
+    labels = [(b, rot) for t, b, rot in tokens if _EAVE_LABEL_RE.fullmatch(t.strip())]
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        if not re.fullmatch(r"[1-9]\d{2}", txt.strip()) or not 200 <= int(txt) <= 1200:
+            continue
+        line = min(x1 - x0, y1 - y0)
+        for (a0, b0, a1, b1), r2 in labels:
+            dx, dy = max(a0, x0) - min(a1, x1), max(b0, y0) - min(b1, y1)
+            if r2 == rot and max(dx, dy) <= 0.5 * line and min(dx, dy) <= -0.5 * min(x1 - x0, a1 - a0, y1 - y0, b1 - b0):
+                found.append(int(txt))
+                break
+    return found
+
+
+def ocr_eave_widths_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int], ocr_engine: Any) -> list[int]:
+    """Labelled eave widths on the sheets with no native text; reads only what the height reader already read."""
+    out: list[int] = []
+    if ocr_engine is None:
+        return out
+    with fitz.open(pdf_path) as doc:
+        for idx in sorted({int(i) for i in page_indices}):
+            if 0 <= idx < len(doc) and len(page_text(doc[idx], "words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                out.extend(ocr_labelled_eave_widths(_cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)))
+    return out
+
+
 def ocr_labelled_plate_heights(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
     """Plate heights printed as a vertical dimension figure with a PLATE(S) label.
 

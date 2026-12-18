@@ -203,6 +203,7 @@ def extract_and_measure_roof_details_and_insulation(
     garage_ceiling_m2: float = 0.0,
     external_wall_net_m2: Optional[float] = None,
     gable_evidenced: bool = False,
+    roof_parts: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Item #2: Roof ridge/hip/valley lengths, gable triangles (only when evidenced) & thermal insulation m²."""
     ceiling_r: Counter[str] = Counter()
@@ -263,6 +264,18 @@ def extract_and_measure_roof_details_and_insulation(
             single_hip = math.sqrt(half_span * half_span + half_span * half_span + rise_m * rise_m)
             hip_lm = round(4.0 * single_hip, 3)
             ridge_basis = "envelope_hip_roof_geometry"
+
+    if roof_parts is not None and ridge_lm is not None and not gable_evidenced:
+        # one hip roof per separate piece of roof; a piece against the storey above ends there, so it has two hips
+        pitch = math.tan(math.radians(float(dominant_pitch_degrees)))
+        ridge_lm = hip_lm = 0.0
+        for part in roof_parts:
+            span, run = float(part["span_m"]), float(part["run_m"])
+            hips = 2 if part["against_storey_above"] else 4
+            half = min(span / 2.0, run) if hips == 2 else min(span, run) / 2.0
+            ridge_lm += max(0.0, run - half) if hips == 2 else abs(span - run)
+            hip_lm += hips * half * math.sqrt(2.0 + pitch * pitch)
+        ridge_lm, hip_lm, ridge_basis = round(ridge_lm, 3), round(hip_lm, 3), "hip_roof_geometry_per_roof_piece"
 
     habitable_ceiling_m2 = round(max(0.0, float(total_ceiling_m2 or 0.0) - float(garage_ceiling_m2 or 0.0)), 3) if total_ceiling_m2 else None
     ceil_spec = ceiling_r.most_common(1)[0][0] if ceiling_r else ("batts_per_spec" if sarking_noted else None)

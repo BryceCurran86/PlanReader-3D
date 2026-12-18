@@ -582,3 +582,24 @@ eleven results, all false, and was dropped.
 
 Not read: two on Acacia whose 1020 mm leaf is narrower than its 1200 mm passage, and Derbyshire's D4, D7, D9 and D10.
 Acacia now has 22 openings; its draft estimate moves from $63,317.01 to $64,194.75. Lot16, 3Laurel and Q5446 are unchanged.
+
+### Roof, eaves and slab per storey (CL13, CL29, CL30, CL35, 19 December)
+
+Three faults in the priced draft, found by comparing eaves length with the outside wall length:
+
+1. Fascia and gutter came from joining the rooms. Gaps wider than the join stayed open and both their edges were counted
+   (Q5446 ground 105 lm and Acacia 116 lm, on outside walls of 57 m and 78 m). The traced outer wall line is used now.
+2. On a two-storey house each floor got a full roof and a ground slab. Floors are now stacked on the stair drawn on both
+   (UP below, DN above). The lower roof is what the upper floor leaves uncovered, and only the lowest storey has a slab.
+3. Q5446 prints its eave as "450" over "EAVE -"; it was not read. It is read now, only with the word EAVE touching it.
+
+| Q5446 | Before | Now | Printed on the plan |
+|---|---|---|---|
+| Ground roof, plan area without eaves | 148.9 m² | 48.7 m² | garage 36.40 + alfresco 12.00 = 48.4 m² |
+| First-floor roof, plan area without eaves | 80.6 m² | 121.8 m² | 121.81 m² |
+| Slab | 148.9 + 80.6 m² | 174.5 m² | 123.89 + 4.08 + 36.40 + 12.00 = 176.4 m² |
+| Fascia, ground + first | 197.0 lm | 81.5 lm | not printed |
+
+Acacia shows no roof pitch, material or eave, so it now has no fascia or gutter quantity. Its slab follows the outer wall
+line (130.2 m², was 95.7 m²). Checklist items were added for floors that cannot be stacked and for an eave that was not read.
+Lot16 and 3Laurel quantities do not change; their outer wall line comes from the native route, which this step does not use.
