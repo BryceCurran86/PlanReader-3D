@@ -269,6 +269,25 @@ def detect_wall_gap_openings(
                     "inner_line_intervals_pdf_pts": [list(v) for v in _merge(inner_intervals, join)],
                     "gap_kind": kind,
                 }
+            crossing = cross_levels.get(1 - axis, {})
+            # both sill lines are drawn on the wall's faces, so a band without them has no such window
+            sills = all(any(axm == axis and abs(tl - at) <= 0.4 for axm, tl in thin_levels) for at in (l1, l2)) if both else False
+            for g_lo, g_hi in _gaps_up_to_crossing_lines(both if sills else [], (l1, l2), crossing, mm_per_pt):
+                box = (g_lo, l1, g_hi, l2) if axis == 0 else (l1, g_lo, l2, g_hi)
+                if any(a < g_hi - 0.5 and b > g_lo + 0.5 for a, b in f1 + f2) or any(
+                    l1 + 0.2 < lm < l2 - 0.2 and any(a < g_hi - 0.5 and b > g_lo + 0.5 for a, b, _ in rows)
+                    for (axm, lm), rows in levels.items() if axm == axis
+                ):
+                    continue
+                lines = [(tl, a, b) for (axm, tl), rows in thin_levels.items() if axm == axis and l1 - 0.4 <= tl <= l2 + 0.4
+                         for a, b, _ in rows if b > g_lo + 0.5 and a < g_hi - 0.5]
+                count = _drawn_window_frame(lines, (l1, l2), (g_lo, g_hi), mm_per_pt)
+                if count:
+                    found.setdefault((axis, round(l1, 1), round(g_lo, 1), round(g_hi, 1)), {
+                        "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                        "gap_width_mm": round((g_hi - g_lo) * mm_per_pt, 1), "wall_thickness_mm": round(sep * mm_per_pt, 1),
+                        "glazing_line_count": count, "inner_line_intervals_pdf_pts": [[g_lo, g_hi]], "gap_kind": "glazed",
+                    })
             near = [x if axis == 0 else y for x, y, _r in swings if l1 - 1.5 <= (y if axis == 0 else x) <= l2 + 1.5]
             if near:
                 for box, gap_mm in _gaps_beside_cross_walls(both, near, f1 + f2, (l1, l2), cross_levels.get(1 - axis, {}), mm_per_pt):
@@ -300,6 +319,58 @@ def detect_wall_gap_openings(
         o["opening_id"] = f"{id_prefix}-{k:03d}"
     return dict(base, status="CANDIDATE" if openings else "ABSTAINED",
                 reason=None if openings else "no_wall_gaps", openings=openings)
+
+
+def _gaps_up_to_crossing_lines(band, levels, crossing, mm_per_pt: float):
+    """Gaps that stop at the face of a wall standing across the band, at one end or both.
+
+    Where walls meet, one face line runs on past the junction and the other does not, so the opening ends at the
+    crossing wall's face rather than at the end of its own wall. Only a drawn window frame makes one an opening.
+    """
+    if not band:
+        return []
+    l1, l2 = levels
+    faces = sorted(at for at, rows in crossing.items()
+                   if sum(max(0.0, min(b, l2) - max(a, l1)) for a, b, _ in rows) >= 0.8 * (l2 - l1))
+    reach, lo, hi = MAX_WALL_MM / mm_per_pt, MIN_GAP_MM / mm_per_pt, MAX_GAP_MM / mm_per_pt
+    ends = {*(("end", b) for _a, b in band), *(("start", a) for a, _b in band)}
+    left = {f for f in faces if any(kind == "end" and -0.5 <= f - v <= reach for kind, v in ends)}
+    right = {f for f in faces if any(kind == "start" and -0.5 <= v - f <= reach for kind, v in ends)}
+    thick = [f for f in faces if any(MIN_WALL_MM / mm_per_pt <= abs(f - g) <= reach for g in faces)]
+    if not left and not right:
+        return []
+    out = set()
+    for a in left | set(thick):
+        for b in right | set(thick):
+            if lo <= b - a <= hi and (a in left or b in right) and not any(a + 0.5 < f < b - 0.5 for f in faces):
+                out.add((a, b))
+    return sorted(out)
+
+
+def _drawn_window_frame(lines, levels, gap, mm_per_pt: float) -> int:
+    """Number of frame lines when a window or sliding door is drawn in the gap, else 0.
+
+    Both sill lines and at least one line of glass between them must fill the gap, and none may run out of it.
+    """
+    l1, l2 = levels
+    g_lo, g_hi = gap
+    edge = 130.0 / mm_per_pt
+    rows: dict[float, list] = {}
+    for level, a, b in lines:
+        if a < g_lo - 0.5 or b > g_hi + 0.5:
+            return 0
+        rows.setdefault(next((k for k in rows if abs(k - level) <= 0.2), level), []).append((a, b))
+
+    def fills(spans) -> bool:
+        run = _merge(spans, 60.0 / mm_per_pt)
+        return len(run) == 1 and run[0][0] <= g_lo + edge and run[0][1] >= g_hi - edge
+
+    inset = 30.0 / mm_per_pt     # glass stands inside the wall; a screen or shelf edge lies on its face
+    glass = {k: v for k, v in rows.items() if l1 + inset < k < l2 - inset}
+    sills = [any(abs(k - at) <= 0.4 and fills(v) for k, v in rows.items()) for at in (l1, l2)]
+    if not all(sills) or not fills([s for v in glass.values() for s in v] or [(0.0, 0.0)]):
+        return 0
+    return len(rows)
 
 
 def _gaps_beside_cross_walls(band, hinges, faces, levels, crossing, mm_per_pt: float):
@@ -400,13 +471,13 @@ def _wall_readings(drawings) -> list[tuple[float, set[int] | None]]:
 def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
     """Doorways whose two jambs are drawn, for swings that close across no gap because a line runs over the threshold.
 
-    The closed leaf must reach from one jamb to the other, the same wall must carry on past both jambs, and it must not
-    run on through the opening. A swing that fits two ways is left unresolved.
+    The closed leaf must reach from one jamb to the other, the same wall must carry on past both jambs (or, at one of
+    them, a wall must stand across), and it must not run on through the opening. A swing that fits two ways is left unresolved.
     """
     from pb_residential_swing_door_arcs import FAR_FACE_SHARE
 
     pt = 1.0 / mm_per_pt
-    segs = [(ax, level, lo, hi) for _w, ax, level, lo, hi, _i in _axis_segments(drawings, set())]     # a jamb can share a path with the leaf or run on from the arc
+    segs = [(ax, level, lo, hi, w) for w, ax, level, lo, hi, _i in _axis_segments(drawings, set())]     # a jamb can share a path with the leaf or run on from the arc
     out: list[dict[str, Any]] = []
     for arc in arcs:
         fits = []
@@ -420,7 +491,7 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
             lo, hi = min(h, e), max(h, e)
             slack, wide = 75.0 * pt, MAX_WALL_MM * pt
             lines = [s[1:] for s in segs if s[0] == axis and abs(s[1] - off) <= wide and s[3] > lo - 600.0 * pt and s[2] < hi + 600.0 * pt]
-            across = [s[1:] for s in segs if s[0] != axis and lo - slack <= s[1] <= hi + slack and s[2] <= off + slack and s[3] >= off - slack]
+            across = [s[1:4] for s in segs if s[0] != axis and lo - slack <= s[1] <= hi + slack and s[2] <= off + slack and s[3] >= off - slack]
             if not across:
                 continue
             best = None
@@ -428,6 +499,10 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
             for level, a, b in sorted(across):
                 key = next((k for k in caps if abs(k - level) <= _LEVEL_TOL_PT), level)
                 caps.setdefault(key, []).append((a, b))
+            caps_around: dict[float, list] = {}
+            for ax, level, a, b, w in segs:
+                if ax != axis and lo - wide - slack <= level <= hi + wide + slack and a <= off + wide and b >= off - wide:
+                    caps_around.setdefault((level, w), []).append((a, b))
             jambs = [(k, a, b) for k, spans in caps.items() for a, b in _merge(spans, 0.2) if (b - a) * mm_per_pt >= MIN_WALL_MM - 5.0]
             for p, p0, p1 in jambs:
                 for q, q0, q1 in jambs:
@@ -437,18 +512,31 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
                         continue
 
                     def faces(at):
-                        return sorted({round(level, 1) for level, a, b in lines if a <= at <= b})
+                        return sorted({round(level, 1) for level, a, b, _w in lines if a <= at <= b})
 
                     sides = [faces(p - 40.0 * pt), faces(q + 40.0 * pt)]     # a stub beside a cross wall can be 50 mm
                     pairs = [[(m, n) for m in f for n in f if MIN_WALL_MM - 5.0 <= (n - m) * mm_per_pt <= MAX_WALL_MM
                               and m - slack <= off <= n + slack and m >= max(p0, q0) - 1.0 and n <= min(p1, q1) + 1.0] for f in sides]
-                    if not pairs[0] or not pairs[1]:
+                    if not pairs[0] and not pairs[1]:
                         continue
+                    if not pairs[0] or not pairs[1]:
+                        # Hung hard against a wall standing across: that wall shows both its faces there, and the wall on
+                        # the latch side has to run on, so that a bench or cupboard edge is not taken for one.
+                        bare = 0 if not pairs[0] else 1
+                        at, way = (p, -1.0) if bare == 0 else (q, 1.0)
+                        cross = [w for (k, w), spans in caps_around.items()
+                                 if MIN_WALL_MM <= (k - at) * way * mm_per_pt <= MAX_WALL_MM
+                                 and any(b - a >= 300.0 * pt and a <= off + wide and b >= off - wide for a, b in _merge(spans, 0.2))]
+                        far = (q + 250.0 * pt) if bare == 0 else (p - 250.0 * pt)
+                        runs = {round(level, 1) for level, a, b, w in lines if a <= far <= b and cross and w >= 0.8 * max(cross)}
+                        pairs[bare] = [x for x in pairs[1 - bare] if x[0] in runs and x[1] in runs] if cross else []
                     shared = [x for x in pairs[0] if any(abs(x[0] - y[0]) <= 0.5 and abs(x[1] - y[1]) <= 0.5 for y in pairs[1])]
                     if not shared:
                         continue
                     m, n = max(shared, key=lambda x: x[1] - x[0])
-                    through = [level for level, a, b in lines if m - 0.5 <= level <= n + 0.5
+                    weight = max((w for level, a, b, w in lines if min(abs(level - m), abs(level - n)) <= 0.1
+                                  and (a <= p - 40.0 * pt <= b or a <= q + 40.0 * pt <= b)), default=0.0)
+                    through = [level for level, a, b, w in lines if w >= 0.8 * weight and m - 0.5 <= level <= n + 0.5
                                and min(b, q) - max(a, p) >= 0.8 * (q - p)]
                     if through and (max(through) - min(through)) * mm_per_pt >= MIN_WALL_MM - 5.0:
                         continue      # both faces run on: that is wall

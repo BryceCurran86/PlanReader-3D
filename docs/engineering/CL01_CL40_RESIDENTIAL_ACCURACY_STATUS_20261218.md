@@ -553,3 +553,16 @@ a tag that already has an opening beside it is not used again.
 QECAD's doors sit on their printed 720 and 820 labels. Canterbury's two sliding doors read 1480 and 2410 mm beside the
 printed SF2415 and FS2424. All four main plans are unchanged. Still unread: robe sliders and stackers drawn beside the
 wall line, cavity sliders, roller doors, Acacia's entry door and the door to room 8, and all angled walls (Noosa).
+
+### Acacia openings that run up to a crossing wall (CL16, CL25, 19 December)
+
+- A window or sliding door between a wall end and the face of a wall standing across is read when both sill lines and the
+  glass between them fill the gap and none runs past it.
+- A swing door hung hard against a crossing wall is read when the wall on its other side runs on at wall line weight, so
+  fridge and pantry cupboard doors beside a bench are still left out.
+- A door whose arc ends slightly off the hinge line now matches its own gap (Acacia's entry door with its side window).
+
+Acacia: 11 openings before, 19 now: 6 doors and 13 windows or sliding doors, every one seen on the drawing (W1 is the
+entry door's side window). The two unresolved swings are the fridge and pantry. Its draft estimate moves from $63,557.35
+to $63,317.01. SD2 and SD5 are counted as windows because their sideways tags were not recognised. Cavity sliders are
+still not read. Derbyshire's last two swings also resolve (5 of 5, 7 doors). Lot16, 3Laurel and Q5446 are unchanged.

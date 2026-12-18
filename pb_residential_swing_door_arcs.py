@@ -586,6 +586,8 @@ def detect_swing_doors(
             continue
         m_start = matching(a.centre, a.start)
         m_end = matching(a.centre, a.end)
+        if not m_start and not m_end:     # the arc's end may stand off the hinge line
+            m_start, m_end = (matching(a.centre, _square_to_hinge(a.centre, e)) for e in (a.start, a.end))
         if not m_start and not m_end:     # no gap between two lengths of wall: hung against a cross wall
             m_start, m_end = beside(a.centre, a.start), beside(a.centre, a.end)
         if not m_start and not m_end:     # a threshold or face line runs across the doorway
