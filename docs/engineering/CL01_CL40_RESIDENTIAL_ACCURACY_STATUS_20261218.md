@@ -365,3 +365,23 @@ machine will exceed it. Full results were compared field by field after each ste
 The later gains come from doing repeated work once per run: page text (506 readings of 10 pages on Q5446), dimension
 evidence, sheet roles, and decoded drawings. The drawing store keeps its 32 MB limit on small servers and may use 192 MB
 when at least 2 GB is free.
+
+### Sheets filed sideways or upside down (CL04, 19 December)
+
+Before: turning any of the test plans lost the floor plan or its geometry. Now each sheet's reading direction is found
+from its text, or from its drawn lettering when the set shows no floor plan, and the sheet is traced from an upright
+copy. The report keeps the original file as its source and stores the map back to the original page.
+
+| Plan | Turned copy | Measured values | Different from upright |
+|---|---|---|---|
+| Lot16 | content turned 270 | 2,002 | 0 |
+| 3Laurel | page turned 90 | 3,882 | 0 |
+| Q5446 | page turned 270 | 2,799 | 0 |
+| Acacia | page turned 90 | 668 | 0 |
+
+Lot16 and Acacia also kept their rooms at all six turns (90, 180 and 270, by page setting and by content); Acacia's
+areas were compared there, Lot16's only by room names and count. These are turned copies of our plans, not sheets a
+customer filed that way.
+
+Not covered: small skew (within 3 degrees) on scans, and an outlined set in which only some sheets are sideways while a
+floor plan is already readable. Checking drawn lettering adds about 33 s on Q5446, only when no floor plan was found.

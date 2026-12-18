@@ -130,7 +130,9 @@ def ordered_review_overlay(session, source, report, page_index, *, colour_coded=
     key = source.cache_key(prefix + report_digest, page_index)
     cache = _session_cache(session)
     def render():
-        with fitz.open(stream=payload, filetype="pdf") as doc:
+        from pb_sheet_orientation import drawn_upright
+
+        with fitz.open(stream=drawn_upright(payload, report), filetype="pdf") as doc:
             if colour_coded:
                 return render_colour_coded_trace_overlay(doc[page_index], page)
             return render_fixed_regions(doc[page_index], page)
