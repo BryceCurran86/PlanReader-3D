@@ -56,3 +56,20 @@ def test_one_sided_face_line_is_admitted_only_when_an_end_touches_a_wall():
     # Same face level but floating clear of every wall.
     on_face_floating = [_line(104.2, 70.0, 104.2, 120.0)]
     assert _thin_wall_face_frame_lines(on_face_floating, BARS) == set()
+
+
+def test_solid_grey_wall_fills_are_walls_and_blobs_are_not():
+    from pb_residential_ingestion_suite import _solid_wall_fill_polygons
+
+    def fill(pts, lum=0.25):
+        items = [("l", P(x=a[0], y=a[1]), P(x=b[0], y=b[1])) for a, b in zip(pts, pts[1:] + pts[:1])]
+        return {"type": "f", "fill": (lum, lum, lum), "color": None, "width": 0, "items": items}
+
+    mm = 35.277778
+    t = 110.0 / mm  # 110 mm wall
+    wall = fill([(0, 0), (100, 0), (100, t), (0, t)])
+    ell = fill([(0, 0), (100, 0), (100, t), (t, t), (t, 80), (0, 80)])
+    blob = fill([(200, 200), (260, 200), (260, 260), (200, 260)])        # 2.1 m square
+    light = fill([(0, 300), (100, 300), (100, 300 + t), (0, 300 + t)], lum=0.6)
+    polys = _solid_wall_fill_polygons([wall, ell, blob, light], mm, 1190.0, 842.0)
+    assert len(polys) == 2

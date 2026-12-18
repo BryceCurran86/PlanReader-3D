@@ -753,6 +753,52 @@ FRAME_LINE_LEVEL_TOL_PT = 0.6
 DOORWAY_CHORD_AXIS_TOL_DEG = 3.0
 
 
+
+SOLID_WALL_FILL_MAX_LUM = 0.35
+SOLID_WALL_FILL_THICKNESS_MM = (40.0, 300.0)
+SOLID_WALL_FILL_MIN_LENGTH_MM = 300.0
+
+
+def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float) -> list[Any]:
+    """Unstroked neutral-grey filled wall shapes (solid poche) with wall-like thickness.
+
+    Thickness is 2 * area / perimeter, which equals the wall thickness for long
+    straight, L and T shaped wall fills. Furniture and fixtures are outlined,
+    not solid filled, so they do not reach this test.
+    """
+    out: list[Any] = []
+    lo_mm, hi_mm = SOLID_WALL_FILL_THICKNESS_MM
+    for d in drawings:
+        if d.get("type") != "f" or not _is_neutral_dark_ink(d.get("fill"), SOLID_WALL_FILL_MAX_LUM):
+            continue
+        pts: list[tuple[float, float]] = []
+        for item in d.get("items") or ():
+            if item[0] == "l":
+                for q in (item[1], item[2]):
+                    xy = (float(q.x), float(q.y))
+                    if not pts or pts[-1] != xy:
+                        pts.append(xy)
+            elif item[0] == "re" and not pts:
+                r = item[1]
+                pts = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
+            else:
+                pts = []
+                break
+        if len(pts) < 3:
+            continue
+        poly = Polygon(pts)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if poly.is_empty or poly.geom_type != "Polygon" or poly.length <= 0:
+            continue
+        x0, y0, x1, y1 = poly.bounds
+        if (x1 - x0) > w_pt * 0.65 or (y1 - y0) > h_pt * 0.65:
+            continue
+        thick_mm = 2.0 * poly.area / poly.length * mm_per_pt
+        if lo_mm <= thick_mm <= hi_mm and max(x1 - x0, y1 - y0) * mm_per_pt >= SOLID_WALL_FILL_MIN_LENGTH_MM:
+            out.append(poly)
+    return out
+
 def _swing_doorway_chords(drawings: Any, mm_per_pt: float) -> list[tuple[float, float, float, float]]:
     """Axis-aligned hinge-to-arc-end radii of drawn door swing arcs."""
     from pb_residential_swing_door_arcs import find_swing_arcs
@@ -1016,6 +1062,7 @@ def trace_outlined_vector_floor_plan(
             if max(x1 - x0, y1 - y0) * mm_per_pt < 120.0:
                 continue
             bars.append(p)
+        bars.extend(_solid_wall_fill_polygons(drw, mm_per_pt, w_pt, h_pt))
 
         if len(bars) < 4:
             return {
