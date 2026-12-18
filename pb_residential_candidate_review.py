@@ -264,6 +264,16 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     openings["nominal_joinery_head_observation_mm"]=heights.get("joinery_head_height_mm")
     features=extract_ceiling_pitches_and_features(source,page_indices=sorted({page_index}|set(height_pages)|roof_pages))
     features["room_pitch_assignment_authenticated"]=False
+    # CL28: bulkheads the plan shows by a keyed hatch. The key is often outlined text, so it needs the OCR words.
+    from pb_residential_bulkhead_hatch import find_keyed_bulkheads, page_text_reader
+    from pb_shared_native_vector_inventory import shared_native_drawings
+    with fitz.open(source) as doc:
+        features["keyed_bulkheads"]=find_keyed_bulkheads(
+            shared_native_drawings(doc[page_index]),words,scale,
+            page_text_reader(doc[page_index],height_ocr) if height_ocr is not None else None)
+    if features["keyed_bulkheads"]["bulkheads"]:
+        features["feature_counts"]["bulkhead"]=max(
+            features["feature_counts"].get("bulkhead",0),len(features["keyed_bulkheads"]["bulkheads"]))
     finishes=identify_wall_finishes_across_sheets(source,page_indices=finish_pages,default_wall_height_mm=None)
     finishes["physical_face_assignment_authenticated"]=False
     done("height_pitch_and_finish_observations_collected")

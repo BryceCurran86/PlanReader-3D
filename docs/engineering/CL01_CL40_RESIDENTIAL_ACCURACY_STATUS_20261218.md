@@ -282,3 +282,14 @@ BATH 02 leaked. Two general rules were added to `pb_residential_ingestion_suite.
 Full replays of Lot16, 3Laurel, Q5446 and Acacia are identical before and after. The printed sheet gives no room
 areas, so these sizes were checked by eye against the drawn walls, not against a reference. Living, kitchen, dining
 and hall are one open space and still leak on this page.
+
+### Keyed bulkheads (CL28)
+
+Q5446 prints a hatched swatch beside "DENOTES 300mm DEEP BULKHEAD". `pb_residential_bulkhead_hatch.py` learns that hatch
+(angle, pen, colour, spacing) and measures every matching patch on the same page: 7 on the ground floor and 5 on the
+first floor, all visible on the drawing. Where the opening is dimensioned the lengths agree within the spacing of the
+hatch (90 mm): 1507 against 1500, 2011 against 2020, 1113 against 1130, 770 against 820. The first-floor key was garbled
+by OCR, so only that line is read again at 300 dpi; page-wide OCR is unchanged.
+
+Length, width, printed depth, underside area and the area of one face are review evidence. Which faces are exposed is
+not assumed, so nothing is added to the ceiling quantity. Lot16, 3Laurel and Acacia print no such key and report none.
