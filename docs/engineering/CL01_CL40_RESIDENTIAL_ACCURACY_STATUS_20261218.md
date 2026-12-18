@@ -514,4 +514,23 @@ Four of seven other plans tried returned no openings. Walls were only recognised
 | Noosa (08, angled walls) | 0, 0 | 0, 0 | 4 window tags |
 
 Lot16, 3Laurel and Q5446 quantities did not change. Boxes were checked on the drawings by eye; no signed opening schedule
-exists for these plans. Windows whose wall faces are drawn straight through remain unread on these plans.
+exists for these plans. The window counts above were then improved; see the next section.
+
+### Windows drawn inside an unbroken wall (CL16, 19 December)
+
+Many offices run the wall's face line straight past a window, so there is no gap to find. Such a window is now read when
+a printed window tag stands beside it, a jamb line crosses the wall at each end, at least three frame lines start and stop
+between those jambs, and the wall carries on past both. Two lights either side of a mullion are one window; a pier between
+two windows is wall.
+
+| Plan | Printed window tags | Windows read before, after |
+|---|---|---|
+| Canterbury (10) | 11 | 3, 11 |
+| NatHERS upper (01) | 12 | 0, 12 |
+| NatHERS lower (01) | 3 | 0, 2 |
+| Tarneit (07) | 9 (W00 is a key, not a window) | 0, 9 |
+| Derbyshire (02) | 15 | 3, 9 |
+
+Canterbury's widths agree with the size codes printed beside the windows (for example SF1216 read 1570 to 1580 mm, AF0918
+read 1803 mm). Derbyshire's unread ones are mostly corner glass and one window over a bench; the review list still asks
+for them. All four main plans are unchanged.

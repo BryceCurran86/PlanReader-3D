@@ -397,6 +397,144 @@ def _wall_readings(drawings) -> list[tuple[float, set[int] | None]]:
     return [(w - 1e-6, None) for w in weights] + [(w - 1e-6, on_layers) for w in layer_weights]
 
 
+_WINDOW_TAG_RE = re.compile(r"W\s*-?\s*\d{1,3}[A-Z]?")
+FRAME_TO_JAMB_MM = 130.0
+MIN_WINDOW_MM, MAX_WINDOW_MM = 300.0, 4500.0
+
+
+def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_of_interest=None, taken=()) -> list[dict[str, Any]]:
+    """Windows drawn between two jamb lines in a wall whose faces are not broken there.
+
+    Many offices run a sill or face line straight past a window, so there is no gap to find. Such a window is accepted
+    only where everything agrees: a printed window tag beside it, a jamb line across the wall at each end, at least
+    three frame lines that start and stop between those jambs, and wall faces carrying on past both jambs.
+    """
+    if not mm_per_pt or mm_per_pt <= 0:
+        return []
+    pt = 1.0 / mm_per_pt
+    segs = [(ax, level, lo, hi) for _w, ax, level, lo, hi, _i in _axis_segments(drawings, set())]
+    for d in drawings:
+        if _is_dark(d.get("color")):
+            for item in d.get("items") or ():
+                if item[0] == "re":
+                    x0, y0, x1, y1 = (float(v) for v in tuple(item[1])[:4])
+                    segs += [(0, y0, x0, x1), (0, y1, x0, x1), (1, x0, y0, y1), (1, x1, y0, y1)]
+    best: dict[tuple, tuple] = {}
+    for w in words or ():
+        text = str(w[4]).strip().upper()
+        if not _WINDOW_TAG_RE.fullmatch(text):
+            continue
+        at = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+        pick = None
+        for axis in (0, 1):
+            along, off = at[axis], at[1 - axis]
+            reach, deep = (MAX_WINDOW_MM + 500.0) * pt, (TAG_AROUND_PLAN_MM + MAX_WALL_MM) * pt
+            local = [s for s in segs if (s[0] == axis and abs(s[1] - off) <= deep and s[3] > along - reach and s[2] < along + reach)
+                     or (s[0] != axis and abs(s[1] - along) <= reach and s[3] > off - deep and s[2] < off + deep)]
+            lines = [s[1:] for s in local if s[0] == axis]
+            across: dict[float, list] = {}
+            for s in sorted((s for s in local if s[0] != axis), key=lambda s: s[1]):
+                key = next((k for k in across if abs(k - s[1]) <= _LEVEL_TOL_PT), s[1])
+                across.setdefault(key, []).append((s[2], s[3]))
+            jambs = [(k, lo, hi) for k, spans in across.items()
+                     for lo, hi in {*map(tuple, _merge(spans, 0.2)), *spans}     # a jamb may run on into a cross wall
+                     if MIN_WALL_MM <= (hi - lo) * mm_per_pt <= MAX_WALL_MM + 100.0]
+            for p, p0, p1 in jambs:
+                if p > along:
+                    continue
+                for q, q0, q1 in jambs:
+                    b0, b1 = max(p0, q0), min(p1, q1)
+                    near = 0.0 if b0 <= off <= b1 else min(abs(off - b0), abs(off - b1))
+                    if q < along or near > TAG_AROUND_PLAN_MM * pt or (pick and near * mm_per_pt > 100.0 * (pick[0] + 1)):
+                        continue
+                    count = _frame_between_jambs(lines, jambs, p, q, b0, b1, mm_per_pt)
+                    key = (round(near * mm_per_pt / 100.0), -round(q - p, 1), -(b1 - b0))
+                    if count and (pick is None or key < pick[:3]):
+                        pick = (*key, axis, p, q, b0, b1, count, lines, jambs)
+        if pick is None:
+            continue
+        _near, _w, _d, axis, p, q, b0, b1, count, lines, jambs = pick
+        # The line at one end may be a mullion: take in the lights drawn hard against this one in the same wall.
+        # A pier of wall there has only the wall's own lines, the ones also drawn past the window's other end.
+        def more_than_wall(a, b, wall_at) -> bool:
+            wall = [level for level, lo, hi in lines if lo <= wall_at <= hi]
+            extra = {round(level, 1) for level, lo, hi in lines if b0 <= level <= b1 and hi - lo >= 0.8 * (b - a)
+                     and a - 0.3 <= lo and hi <= b + 0.3 and all(abs(level - k) > 6.0 * pt for k in wall)}
+            return len(extra) >= 2
+
+        first = (p, q)
+        grown = True
+        while grown:
+            grown = False
+            for a, a0, a1 in jambs:
+                for b, c0, c1 in jambs:
+                    joins = abs(a - q) * mm_per_pt <= 60.0 and b > q or abs(b - p) * mm_per_pt <= 60.0 and a < p
+                    if joins and more_than_wall(a, b, first[0] - 45.0 * pt if b > q else first[1] + 45.0 * pt) \
+                            and (max(b, q) - min(a, p)) * mm_per_pt <= MAX_WINDOW_MM \
+                            and _frame_between_jambs(lines, jambs, a, b, max(a0, c0, b0), min(a1, c1, b1), mm_per_pt):
+                        p, q, grown = min(a, p), max(b, q), True
+        box = (p, b0, q, b1) if axis == 0 else (b0, p, b1, q)
+        if region_of_interest is not None:
+            cx, cy, m = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, MAX_WALL_MM * pt
+            if not (region_of_interest[0] - m <= cx <= region_of_interest[2] + m and region_of_interest[1] - m <= cy <= region_of_interest[3] + m):
+                continue
+        key = tuple(round(v) for v in box)
+        if key not in best or pick[0] < best[key][0]:
+            best[key] = (pick[0], text, axis, box, count)
+    out: list[dict[str, Any]] = []
+    for _near, text, axis, box, count in sorted(best.values(), key=lambda r: (r[0], r[1])):
+        if any(_boxes_meet(box, o) for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
+            continue
+        out.append({
+            "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+            "gap_width_mm": round((box[2 + axis] - box[axis]) * mm_per_pt, 1),
+            "wall_thickness_mm": round((box[3 - axis] - box[1 - axis]) * mm_per_pt, 1),
+            "glazing_line_count": count, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed",
+            "label": text, "tag_bound": True, "opening_category": "window",
+            "evidence_basis": "printed_window_tag_beside_frame_between_jamb_lines",
+        })
+    return out
+
+
+def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float, mm_per_pt: float) -> int:
+    """Number of frame lines between the jambs at p and q across the wall band b0..b1, or 0 when this is no window."""
+    pt = 1.0 / mm_per_pt
+    if not MIN_WINDOW_MM <= (q - p) * mm_per_pt <= MAX_WINDOW_MM or (b1 - b0) * mm_per_pt < MIN_WALL_MM - 5.0:
+        return 0
+    inside: dict[float, list] = {}
+    past: list[list[float]] = [[], []]
+    for level, lo, hi in lines:
+        if not b0 - 200.0 * pt <= level <= b1 + 200.0 * pt:
+            continue
+        for side, point in enumerate((p - 45.0 * pt, q + 45.0 * pt)):
+            if lo <= point <= hi:
+                past[side].append(level)
+        if b0 - 0.3 <= level <= b1 + 0.3 and hi > p + 0.3 and lo < q - 0.3:
+            key = next((k for k in inside if abs(k - level) <= 6.0 * pt), level)
+            inside.setdefault(key, []).append((lo, hi))
+    if any(not side or (max(side) - min(side)) * mm_per_pt < MIN_WALL_MM - 5.0 for side in past):
+        return 0
+    reach = FRAME_TO_JAMB_MM * pt
+    merged = {level: _merge(spans, 60.0 * pt) for level, spans in inside.items()}
+    merged = {level: runs for level, runs in merged.items() if runs[0][0] >= p - 0.3 and runs[-1][1] <= q + 0.3}
+    full = sum(len(r) == 1 and r[0][0] <= p + reach and r[0][1] >= q - reach for r in merged.values())
+    if full < 2 or len(merged) < 3 or (max(merged) - min(merged)) * mm_per_pt < 15.0:
+        return 0
+    if full >= 3:
+        return len(merged)
+    # Two sashes may sit on different lines, so the third line is counted along the opening. A line right across the
+    # wall in between is another jamb: that is two windows and the wall between them, not one.
+    if any(p + reach < k < q - reach and min(hi, b1) - max(lo, b0) >= 0.8 * (b1 - b0) for k, lo, hi in jambs):
+        return 0
+    points = [p + reach + (q - p - 2 * reach) * k / 40.0 for k in range(41)]
+    met = sum(sum(any(lo <= x <= hi for lo, hi in runs) for runs in merged.values()) >= 3 for x in points)
+    return len(merged) if met >= 38 else 0
+
+
+def _boxes_meet(a, b) -> bool:
+    return min(a[2], b[2]) - max(a[0], b[0]) > -1.0 and min(a[3], b[3]) - max(a[1], b[1]) > -1.0
+
+
 def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict[str, Any]]:
     """Tagged windows and doors the plan prints more of than were read. A tag is counted once however often it is printed."""
     printed: dict[str, set[str]] = {"window": set(), "door": set()}
@@ -408,7 +546,7 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
         if region_of_interest and not (region_of_interest[0] <= x <= region_of_interest[2] and region_of_interest[1] <= y <= region_of_interest[3]):
             continue
         printed["window" if m.group(1) == "W" else "door"].add(f"{m.group(1)}{m.group(2)}{m.group(3)}")
-    glazed = sum(o.get("gap_kind") == "glazed" for o in openings)
+    glazed = sum(o.get("gap_kind") == "glazed" and o.get("opening_category") != "door" for o in openings)
     read = {"window": glazed, "door": len(openings) - glazed}
     return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags)}
             for kind, tags in printed.items() if len(tags) > read[kind]]
@@ -487,6 +625,10 @@ def detect_drawn_plan_openings(
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
         others.append(g)
+    others += tagged_windows_in_drawn_walls(
+        drawings, mm_per_pt=mm_per_pt, words=[*words, *tag_words], region_of_interest=region_of_interest,
+        taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
+    )
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
