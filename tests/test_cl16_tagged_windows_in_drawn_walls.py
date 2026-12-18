@@ -72,3 +72,9 @@ def test_window_already_read_as_a_gap_is_not_counted_again():
              line((380, 124), (900, 124), 0.9), line((200, 100), (200, 124), 0.9), line((380, 100), (380, 124), 0.9)]
     r = detect_drawn_plan_openings(heavy + frame(200, 380), mm_per_pt=MM, words=[tag(290, "W1")])
     assert len(r["openings"]) == 1 and r["openings"][0]["opening_category"] == "window" and r["openings"][0]["label"] == "W1"
+
+
+def test_a_misread_tag_is_not_asked_for_when_the_pdf_text_has_the_tags():
+    plan = wall() + [jamb(200), jamb(380)] + frame(203, 377)
+    r = detect_drawn_plan_openings(plan, mm_per_pt=MM, words=[tag(290, "W1"), tag(600, "W00")], tag_words=[tag(290, "W1")])
+    assert [o["label"] for o in r["openings"]] == ["W1"] and r["printed_tags_exceed_openings"] == []

@@ -528,9 +528,10 @@ two windows is wall.
 | Canterbury (10) | 11 | 3, 11 |
 | NatHERS upper (01) | 12 | 0, 12 |
 | NatHERS lower (01) | 3 | 0, 2 |
-| Tarneit (07) | 9 (W00 is a key, not a window) | 0, 9 |
+| Tarneit (07) | 9 | 0, 9 |
 | Derbyshire (02) | 15 | 3, 9 |
 
 Canterbury's widths agree with the size codes printed beside the windows (for example SF1216 read 1570 to 1580 mm, AF0918
-read 1803 mm). Derbyshire's unread ones are mostly corner glass and one window over a bench; the review list still asks
+read 1803 mm). NatHERS prints 1810 mm for W1, W12, W14 and W15; they
+read 1809 to 1812 mm. Derbyshire's unread ones are mostly corner glass and one window over a bench; the review list still asks
 for them. All four main plans are unchanged.

@@ -636,6 +636,7 @@ def detect_drawn_plan_openings(
     if region_of_interest is not None:
         m = TAG_AROUND_PLAN_MM / mm_per_pt
         around = (region_of_interest[0] - m, region_of_interest[1] - m, region_of_interest[2] + m, region_of_interest[3] + m)
+    # Where the PDF's own text carries the tags it is exact; recognised text can misread one into a tag that is not there.
     from collections import Counter
     return {
         "schema_version": WALL_GAP_OPENINGS_SCHEMA_VERSION,
@@ -643,7 +644,7 @@ def detect_drawn_plan_openings(
         "reason": None if openings else "no_drawn_openings",
         "openings": openings,
         "counts_by_category": dict(sorted(Counter(o["opening_category"] for o in openings).items())),
-        "printed_tags_exceed_openings": printed_tag_shortfall([*words, *tag_words], openings, around),
+        "printed_tags_exceed_openings": printed_tag_shortfall(tag_words if any(_WINDOW_TAG_RE.fullmatch(str(w[4]).strip().upper()) for w in tag_words) else words, openings, around),
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
                               "swings_closed": closed, "swings_closed_at_default": first_closed},
