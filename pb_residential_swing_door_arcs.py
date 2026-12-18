@@ -429,6 +429,10 @@ def leaf_box_paths(arc: SwingArc, segs, tol_pt: float, mm_per_pt: float) -> list
 
 GAP_ALONG_SHARE = 0.70
 DOOR_GAP_TOLERANCE_MM = 150.0
+# places a door may close that are no opening unless a drawn swing confirms them
+# an arc may run on to the far face of the wall, so its end sits off the hinge line by up to the wall's thickness
+FAR_FACE_SHARE = 0.25
+SWING_ONLY_GAPS = ("beside_cross_wall", "between_drawn_jambs")
 SIDELIGHT_GLAZED_SHARE = 0.8
 
 
@@ -448,6 +452,14 @@ def _remainder_glazed_share(gap, door_line) -> float:
         for ia, ib in gap.get("inner_line_intervals_pdf_pts") or ():
             covered += max(0.0, min(b, ib) - max(a, ia))
     return min(1.0, covered / total)
+
+
+def _square_to_hinge(centre, end):
+    """The arc's end moved onto the hinge line, when it is off it by no more than a wall's thickness."""
+    dx, dy = end[0] - centre[0], end[1] - centre[1]
+    if abs(dy) <= FAR_FACE_SHARE * abs(dx):
+        return end[0], centre[1]
+    return (centre[0], end[1]) if abs(dx) <= FAR_FACE_SHARE * abs(dy) else end
 
 
 def _line_in_gap(p, q, gap) -> bool:
@@ -536,10 +548,10 @@ def detect_swing_doors(
     abstained: list[dict[str, Any]] = []
 
     def matching(p, q):
-        return [k for k, g in enumerate(gaps) if g.get("gap_kind") != "beside_cross_wall" and _line_in_gap(p, q, g)]
+        return [k for k, g in enumerate(gaps) if g.get("gap_kind") not in SWING_ONLY_GAPS and _line_in_gap(p, q, g)]
 
-    def beside(p, q):
-        return [k for k, g in enumerate(gaps) if g.get("gap_kind") == "beside_cross_wall" and _line_in_gap(p, q, g)
+    def beside(p, q, gap_kind="beside_cross_wall"):
+        return [k for k, g in enumerate(gaps) if g.get("gap_kind") == gap_kind and _line_in_gap(p, q, g)
                 and abs(float(g["gap_width_mm"]) - math.dist(p, q) * mm_per_pt) <= DOOR_GAP_TOLERANCE_MM]
 
     used_arcs: set[int] = set()
@@ -576,6 +588,8 @@ def detect_swing_doors(
         m_end = matching(a.centre, a.end)
         if not m_start and not m_end:     # no gap between two lengths of wall: hung against a cross wall
             m_start, m_end = beside(a.centre, a.start), beside(a.centre, a.end)
+        if not m_start and not m_end:     # a threshold or face line runs across the doorway
+            m_start, m_end = (beside(a.centre, _square_to_hinge(a.centre, e), "between_drawn_jambs") for e in (a.start, a.end))
         if len(m_start) == 1 and not m_end:
             groups.append(("swing", [(a, a.start)], m_start[0]))
         elif len(m_end) == 1 and not m_start:

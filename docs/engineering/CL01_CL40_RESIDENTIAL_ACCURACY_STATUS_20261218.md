@@ -535,3 +535,21 @@ Canterbury's widths agree with the size codes printed beside the windows (for ex
 read 1803 mm). NatHERS prints 1810 mm for W1, W12, W14 and W15; they
 read 1809 to 1812 mm. Derbyshire's unread ones are mostly corner glass and one window over a bench; the review list still asks
 for them. All four main plans are unchanged.
+
+### Doorways with a line across them, and tagged sliding doors (CL16, 19 December)
+
+A swing door is now read when its closed leaf reaches between two drawn jambs and the same wall carries on past both, even
+if a threshold or face line runs across the doorway. A printed door tag beside a drawn frame with no swing is also a door;
+a tag that already has an opening beside it is not used again.
+
+| Plan | Drawn swings resolved before, after | Doors read before, after |
+|---|---|---|
+| QECAD 01 (19) | 8 of 18, 18 of 18 | 8, 18 |
+| Tarneit (07) | 8 of 13, 13 of 13 | 7, 12 (one is a pair) |
+| Canterbury (10) | 8 of 8, 8 of 8 | 8, 10 |
+| NatHERS lower (01) | 0 of 1, 1 of 1 | 0, 1 |
+| Derbyshire (02) | 2 of 5, 3 of 5 | 4, 5 |
+
+QECAD's doors sit on their printed 720 and 820 labels. Canterbury's two sliding doors read 1480 and 2410 mm beside the
+printed SF2415 and FS2424. All four main plans are unchanged. Still unread: robe sliders and stackers drawn beside the
+wall line, cavity sliders, roller doors, Acacia's entry door and the door to room 8, and all angled walls (Noosa).

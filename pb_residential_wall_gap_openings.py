@@ -397,12 +397,87 @@ def _wall_readings(drawings) -> list[tuple[float, set[int] | None]]:
     return [(w - 1e-6, None) for w in weights] + [(w - 1e-6, on_layers) for w in layer_weights]
 
 
+def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
+    """Doorways whose two jambs are drawn, for swings that close across no gap because a line runs over the threshold.
+
+    The closed leaf must reach from one jamb to the other, the same wall must carry on past both jambs, and it must not
+    run on through the opening. A swing that fits two ways is left unresolved.
+    """
+    from pb_residential_swing_door_arcs import FAR_FACE_SHARE
+
+    pt = 1.0 / mm_per_pt
+    segs = [(ax, level, lo, hi) for _w, ax, level, lo, hi, _i in _axis_segments(drawings, set())]     # a jamb can share a path with the leaf or run on from the arc
+    out: list[dict[str, Any]] = []
+    for arc in arcs:
+        fits = []
+        for end in (arc.start, arc.end):
+            dx, dy = end[0] - arc.centre[0], end[1] - arc.centre[1]
+            axis = 0 if abs(dx) >= abs(dy) else 1
+            if min(abs(dx), abs(dy)) > FAR_FACE_SHARE * arc.radius_pt:
+                continue
+            h, e = arc.centre[axis], end[axis]
+            off = arc.centre[1 - axis]
+            lo, hi = min(h, e), max(h, e)
+            slack, wide = 75.0 * pt, MAX_WALL_MM * pt
+            lines = [s[1:] for s in segs if s[0] == axis and abs(s[1] - off) <= wide and s[3] > lo - 600.0 * pt and s[2] < hi + 600.0 * pt]
+            across = [s[1:] for s in segs if s[0] != axis and lo - slack <= s[1] <= hi + slack and s[2] <= off + slack and s[3] >= off - slack]
+            if not across:
+                continue
+            best = None
+            caps: dict[float, list] = {}
+            for level, a, b in sorted(across):
+                key = next((k for k in caps if abs(k - level) <= _LEVEL_TOL_PT), level)
+                caps.setdefault(key, []).append((a, b))
+            jambs = [(k, a, b) for k, spans in caps.items() for a, b in _merge(spans, 0.2) if (b - a) * mm_per_pt >= MIN_WALL_MM - 5.0]
+            for p, p0, p1 in jambs:
+                for q, q0, q1 in jambs:
+                    if not (abs(p - lo) <= slack and abs(q - hi) <= slack and q > p):
+                        continue
+                    if max(p0, q0) > off + slack or min(p1, q1) < off - slack:
+                        continue
+
+                    def faces(at):
+                        return sorted({round(level, 1) for level, a, b in lines if a <= at <= b})
+
+                    sides = [faces(p - 40.0 * pt), faces(q + 40.0 * pt)]     # a stub beside a cross wall can be 50 mm
+                    pairs = [[(m, n) for m in f for n in f if MIN_WALL_MM - 5.0 <= (n - m) * mm_per_pt <= MAX_WALL_MM
+                              and m - slack <= off <= n + slack and m >= max(p0, q0) - 1.0 and n <= min(p1, q1) + 1.0] for f in sides]
+                    if not pairs[0] or not pairs[1]:
+                        continue
+                    shared = [x for x in pairs[0] if any(abs(x[0] - y[0]) <= 0.5 and abs(x[1] - y[1]) <= 0.5 for y in pairs[1])]
+                    if not shared:
+                        continue
+                    m, n = max(shared, key=lambda x: x[1] - x[0])
+                    through = [level for level, a, b in lines if m - 0.5 <= level <= n + 0.5
+                               and min(b, q) - max(a, p) >= 0.8 * (q - p)]
+                    if through and (max(through) - min(through)) * mm_per_pt >= MIN_WALL_MM - 5.0:
+                        continue      # both faces run on: that is wall
+                    key = abs(p - lo) + abs(q - hi)
+                    if best is None or key < best[0]:
+                        best = (key, axis, p, q, m, n)
+            if best:
+                fits.append(best)
+        if len(fits) != 1:
+            continue
+        _k, axis, p, q, m, n = fits[0]
+        box = (p, m, q, n) if axis == 0 else (m, p, n, q)
+        if any(_overlap(box, o) for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
+            continue
+        out.append({
+            "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+            "gap_width_mm": round((q - p) * mm_per_pt, 1), "wall_thickness_mm": round((n - m) * mm_per_pt, 1),
+            "glazing_line_count": 0, "inner_line_intervals_pdf_pts": [], "gap_kind": "between_drawn_jambs",
+        })
+    return out
+
+
 _WINDOW_TAG_RE = re.compile(r"W\s*-?\s*\d{1,3}[A-Z]?")
+_DOOR_TAG_RE = re.compile(r"D\s*-?\s*\d{1,3}[A-Z]?")
 FRAME_TO_JAMB_MM = 130.0
 MIN_WINDOW_MM, MAX_WINDOW_MM = 300.0, 4500.0
 
 
-def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_of_interest=None, taken=()) -> list[dict[str, Any]]:
+def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_of_interest=None, taken=(), tag_re=None, category="window") -> list[dict[str, Any]]:
     """Windows drawn between two jamb lines in a wall whose faces are not broken there.
 
     Many offices run a sill or face line straight past a window, so there is no gap to find. Such a window is accepted
@@ -422,7 +497,7 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
     best: dict[tuple, tuple] = {}
     for w in words or ():
         text = str(w[4]).strip().upper()
-        if not _WINDOW_TAG_RE.fullmatch(text):
+        if not (tag_re or _WINDOW_TAG_RE).fullmatch(text):
             continue
         at = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
         pick = None
@@ -490,8 +565,8 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
             "gap_width_mm": round((box[2 + axis] - box[axis]) * mm_per_pt, 1),
             "wall_thickness_mm": round((box[3 - axis] - box[1 - axis]) * mm_per_pt, 1),
             "glazing_line_count": count, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed",
-            "label": text, "tag_bound": True, "opening_category": "window",
-            "evidence_basis": "printed_window_tag_beside_frame_between_jamb_lines",
+            "label": text, "tag_bound": True, "opening_category": category,
+            "evidence_basis": f"printed_{'window' if category == 'window' else 'door'}_tag_beside_frame_between_jamb_lines",
         })
     return out
 
@@ -529,6 +604,13 @@ def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float,
     points = [p + reach + (q - p - 2 * reach) * k / 40.0 for k in range(41)]
     met = sum(sum(any(lo <= x <= hi for lo, hi in runs) for runs in merged.values()) >= 3 for x in points)
     return len(merged) if met >= 38 else 0
+
+
+def _tag_already_served(word, boxes, reach: float) -> bool:
+    """True when an opening already read stands right beside this printed tag."""
+    x, y = (float(word[0]) + float(word[2])) / 2, (float(word[1]) + float(word[3])) / 2
+    return any(x0 <= x <= x1 and y0 - reach <= y <= y1 + reach if x1 - x0 > y1 - y0 else
+               y0 <= y <= y1 and x0 - reach <= x <= x1 + reach for x0, y0, x1, y1 in boxes)
 
 
 def _boxes_meet(a, b) -> bool:
@@ -569,6 +651,7 @@ def detect_drawn_plan_openings(
     therefore reported once, either as a door or as a gap opening.
     """
     from pb_residential_swing_door_arcs import (
+        SWING_ONLY_GAPS,
         _leaf_lines,
         leaf_box_paths,
         _straight_segments,
@@ -612,8 +695,18 @@ def detect_drawn_plan_openings(
         # a sheet may draw outside walls heavier than inside ones: windows read at the heavier weight still stand
         gap_rows = gap_rows + [g for g in first_glazed
                                if not any(_overlap(g["bounds_pdf_pts"], k["bounds_pdf_pts"]) for k in gap_rows)]
+    loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
+    if loose:
+        extra = doorways_under_swings(
+            drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)],
+            mm_per_pt=mm_per_pt,
+            taken=[g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] != "beside_cross_wall"])
+        if extra:
+            gap_rows = gap_rows + extra
+            doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
+                                       region_of_interest=region_of_interest, id_prefix="door")
     claimed = {d["wall_gap_index"] for d in doors.get("openings") or ()}
-    remaining = [g for k, g in enumerate(gap_rows) if k not in claimed and g["gap_kind"] != "beside_cross_wall"]
+    remaining = [g for k, g in enumerate(gap_rows) if k not in claimed and g["gap_kind"] not in SWING_ONLY_GAPS]
     if not include_open_passages:
         remaining = [g for g in remaining if g["gap_kind"] != "open"]
     # Re-bind tags now that door gaps are gone (a door tag never names a window).
@@ -628,6 +721,13 @@ def detect_drawn_plan_openings(
     others += tagged_windows_in_drawn_walls(
         drawings, mm_per_pt=mm_per_pt, words=[*words, *tag_words], region_of_interest=region_of_interest,
         taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
+    )
+    # The same drawing with a door tag and no swing is a sliding or folding door; which of them is not claimed here.
+    read_so_far = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]]
+    others += tagged_windows_in_drawn_walls(
+        drawings, mm_per_pt=mm_per_pt, region_of_interest=region_of_interest, taken=read_so_far,
+        words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)],
+        tag_re=_DOOR_TAG_RE, category="door",
     )
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
