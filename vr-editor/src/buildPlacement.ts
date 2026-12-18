@@ -80,7 +80,8 @@ export type BuildAction =
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
       field: OpeningField; valueMm: number }
   | { kind: "add-room-box"; walls: PlacedWall[] }
-  | { kind: "sync-auto-ceilings" };
+  | { kind: "sync-auto-ceilings" }
+  | { kind: "batch-wall-height"; heightM: number };
 
 const EPSILON = 0.000001;
 const HOST_TOLERANCE_M = 0.22;
@@ -713,6 +714,20 @@ export function updateBuild(
       scopeKey,
       levelId,
       sizes.ceilingHeightM ?? sizes.wallHeightM,
+    );
+    return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
+  }
+  if (action.kind === "batch-wall-height") {
+    if (!levelId || !Number.isFinite(action.heightM) || action.heightM < 2.0 || action.heightM > 6.0) return state;
+    const targetH = Math.round(action.heightM * 1000) / 1000;
+    const nextWalls = state.walls.map(w => {
+      if (w.scopeKey !== scopeKey || w.levelId !== levelId) return w;
+      const minNeeded = w.openings.reduce((acc, o) => Math.max(acc, o.sillHeightM + o.heightM + 0.05), 2.0);
+      const safeH = Math.max(targetH, Math.round(minNeeded * 1000) / 1000);
+      return { ...w, heightM: safeH, ...(w.endHeightM !== undefined ? { endHeightM: safeH } : {}) };
+    });
+    const nextCeilings = state.ceilings.map(c =>
+      c.scopeKey === scopeKey && c.levelId === levelId ? { ...c, heightM: targetH } : c,
     );
     return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
   }

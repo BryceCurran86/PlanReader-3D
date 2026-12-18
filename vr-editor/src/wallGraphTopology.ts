@@ -94,6 +94,14 @@ function polygonCentroid(poly: readonly PlanPoint[]): PlanPoint {
 /** Node all wall segments at shared endpoints, T-junctions & crossings, peel
  * dangling dead-ends, and walk planar half-edges to recover both the outer
  * building envelope and all minimal enclosed interior room faces. */
+const _TOPOLOGY_CACHE = new Map<string, WallGraphTopology>();
+const _TOPOLOGY_CACHE_MAX = 64;
+
+function _wallTopologyFingerprint(scoped: readonly PlacedWall[], levelId: string, scopeKey: string): string {
+  const parts = scoped.map(w => `${Math.round(w.start[0] * 1000)},${Math.round(w.start[1] * 1000)}:${Math.round(w.end[0] * 1000)},${Math.round(w.end[1] * 1000)}`);
+  return `${scopeKey}|${levelId}|${parts.join(";")}`;
+}
+
 export function extractWallGraphTopology(
   walls: readonly PlacedWall[],
   levelId: string,
@@ -105,6 +113,9 @@ export function extractWallGraphTopology(
   if (scoped.length < 3 || scoped.length > 450) {
     return { outerLoop: null, outerAreaM2: 0, roomFaces: [] };
   }
+  const fp = _wallTopologyFingerprint(scoped, levelId, scopeKey);
+  const cached = _TOPOLOGY_CACHE.get(fp);
+  if (cached) return cached;
 
   // 1. Cluster nearby endpoints within SNAP_TOL so slight hand-drawn gaps close cleanly
   const rawPts: PlanPoint[] = [];
@@ -312,11 +323,17 @@ export function extractWallGraphTopology(
   // Deterministic ordering of room faces by centroid (Z then X)
   interiorFaces.sort((a, b) => a.centroid[1] - b.centroid[1] || a.centroid[0] - b.centroid[0]);
 
-  return {
+  const result: WallGraphTopology = {
     outerLoop: bestOuter?.pts ?? null,
     outerAreaM2: bestOuter?.areaM2 ?? 0,
     roomFaces: interiorFaces,
   };
+  if (_TOPOLOGY_CACHE.size >= _TOPOLOGY_CACHE_MAX) {
+    const oldest = _TOPOLOGY_CACHE.keys().next().value;
+    if (oldest !== undefined) _TOPOLOGY_CACHE.delete(oldest);
+  }
+  _TOPOLOGY_CACHE.set(fp, result);
+  return result;
 }
 
 /** Synthesize temporary exterior PlacedWall segments along an outer loop so

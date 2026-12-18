@@ -9,6 +9,8 @@ dynamically discovers any workspace published under ``planreader_data/vr_workspa
 """
 from __future__ import annotations
 
+import gzip
+import hashlib
 import http.server
 import json
 import mimetypes
@@ -157,13 +159,22 @@ def create_vr_handler(
     from planreader_commercial.api_router import CommercialApiRouter, SECURITY_HEADERS
 
     router = commercial_router or CommercialApiRouter(VR_WORKSPACES_ROOT.parent)
+    ws_cache: dict[str, Any] = {"ts": 0.0, "workspaces": []}
 
     class PlanReaderVRHandler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._custom_cache_control: str | None = None
             super().__init__(*args, directory=str(DIST_DIR), **kwargs)
 
         def end_headers(self) -> None:
-            self.send_header("Cache-Control", "no-store")
+            cc = self._custom_cache_control
+            if cc is None:
+                req_path = urllib.parse.urlsplit(getattr(self, "path", "") or "").path
+                if req_path.startswith(("/assets/", "/architectural-assets/", "/ktx2/", "/furniture-assets/")):
+                    cc = "public, max-age=31536000, immutable"
+                else:
+                    cc = "no-store"
+            self.send_header("Cache-Control", cc)
             for hk, hv in SECURITY_HEADERS.items():
                 self.send_header(hk, hv)
             origin = self.headers.get("Origin", "") if hasattr(self, "headers") and self.headers else ""
@@ -178,15 +189,43 @@ def create_vr_handler(
             self.send_response(204)
             self.end_headers()
 
+        def _accepts_gzip(self) -> bool:
+            enc = self.headers.get("Accept-Encoding", "") if hasattr(self, "headers") and self.headers else ""
+            return "gzip" in enc.lower()
+
+        def _send_bytes(self, status: int, content_type: str, raw: bytes, *, cache_control: str = "no-store", allow_etag: bool = False) -> None:
+            self._custom_cache_control = cache_control
+            if allow_etag:
+                etag = f'"{hashlib.md5(raw, usedforsecurity=False).hexdigest()}"'
+                if (self.headers.get("If-None-Match", "") if self.headers else "").strip() == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.end_headers()
+                    return
+            body = raw
+            compressed = False
+            if self._accepts_gzip() and len(raw) >= 512 and any(t in content_type for t in ("json", "javascript", "css", "html", "svg", "text")):
+                body = gzip.compress(raw, compresslevel=5)
+                compressed = True
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            if allow_etag:
+                self.send_header("ETag", f'"{hashlib.md5(raw, usedforsecurity=False).hexdigest()}"')
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def _send_json(self, status: int, payload: object) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            self._send_bytes(status, "application/json; charset=utf-8", raw, cache_control="no-store")
 
         def _list_workspaces(self) -> list[str]:
+            now = time.time()
+            if now - ws_cache["ts"] < 3.0 and ws_cache["workspaces"]:
+                return list(ws_cache["workspaces"])
             found: set[str] = set()
             for root in (VR_WORKSPACES_ROOT, *extra_roots):
                 if root.is_dir():
@@ -196,7 +235,10 @@ def create_vr_handler(
                             or (child / "vr_scene" / "review_scene.json").is_file()
                         ):
                             found.add(child.name.lower())
-            return sorted(found)
+            result = sorted(found)
+            ws_cache["ts"] = now
+            ws_cache["workspaces"] = result
+            return result
 
         def do_GET(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
@@ -239,6 +281,20 @@ def create_vr_handler(
                 return
             if path == "/api/workspaces":
                 self._send_json(200, {"workspaces": self._list_workspaces()})
+                return
+            # Serve gzip + ETag for hashed JS/CSS/HTML static assets
+            rel = path.lstrip("/") or "index.html"
+            candidate = (DIST_DIR / rel).resolve()
+            if candidate.is_file() and str(candidate).startswith(str(DIST_DIR.resolve())) and candidate.suffix.lower() in {".js", ".css", ".html", ".svg", ".json"}:
+                ctype, _ = mimetypes.guess_type(str(candidate))
+                immutable = path.startswith(("/assets/", "/architectural-assets/", "/ktx2/", "/furniture-assets/"))
+                self._send_bytes(
+                    200,
+                    (ctype or "application/octet-stream") + "; charset=utf-8",
+                    candidate.read_bytes(),
+                    cache_control="public, max-age=31536000, immutable" if immutable else "no-cache",
+                    allow_etag=True,
+                )
                 return
             super().do_GET()
 

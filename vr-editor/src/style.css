@@ -319,3 +319,38 @@ dl > .dlrow { display: contents; }
 .setback-ok { background: #14372d; border: 1px solid #2f8c6f; color: #c8f7e6; }
 .setback-warn { background: #47281e; border: 1px solid #c97349; color: #ffd9c7; }
 .setback-warn small { color: #ffb79c; }
+
+/* PV05: Paint & layout containment for large multi-storey sidebar accordions */
+.sidebar details:not([open]) > :not(summary) {
+  content-visibility: auto;
+}
+.perf-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.85);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.room-schedule-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 6px;
+}
+.room-schedule-table th,
+.room-schedule-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  text-align: left;
+}
+.quick-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}

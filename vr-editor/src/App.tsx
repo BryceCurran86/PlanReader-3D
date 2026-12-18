@@ -25,6 +25,16 @@ import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
 import { AU_WIND_CLASSES, type AuWindClass } from "./auFramingVisual";
 import { evaluateAuBuildingCompliance } from "./auStandardsCompliance";
+import {
+  AU_HOUSE_TEMPLATES,
+  AU_STYLE_PALETTES,
+  computeLiveQuantityPill,
+  computeRoomSchedule,
+  computeSunPosition,
+  instantiateHouseTemplate,
+  type HouseTemplateId,
+} from "./vrEditorToolkit";
+import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
@@ -460,6 +470,11 @@ export function App() {
     }catch{setVrDraftStatus("Browser local storage unavailable.");}
   }
   const [availableWorkspaces, setAvailableWorkspaces] = useState<string[]>([]);
+  const [qualityTier, setQualityTier] = useState<QualityTier>(() =>
+    detectRecommendedQualityTier(typeof navigator !== "undefined" ? navigator.userAgent : "", false),
+  );
+  const [sunHour, setSunHour] = useState<number>(11.5);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<HouseTemplateId>("au-3bed-family");
   useEffect(() => {
     let active = true;
     fetch("/api/workspaces", { headers: { Accept: "application/json" } })
@@ -1258,6 +1273,33 @@ export function App() {
     const d = depthM ?? preset.depthM;
     finishLoad(startLoad(), blankBlockManifest(w, d), "scratch", { widthM: w, depthM: d });
   }
+  const liveRoomSchedule = useMemo(
+    () => (manifest && buildLevel ? computeRoomSchedule(buildState.walls, buildState.ceilings, buildLevel, scopeKey(manifest)) : []),
+    [manifest, buildLevel, buildState.walls, buildState.ceilings],
+  );
+  const liveQtyPill = useMemo(
+    () => (manifest && buildLevel ? computeLiveQuantityPill(buildState.walls, buildState.ceilings, buildLevel, scopeKey(manifest)) : null),
+    [manifest, buildLevel, buildState.walls, buildState.ceilings],
+  );
+  const sunTelemetry = useMemo(() => computeSunPosition(sunHour), [sunHour]);
+
+  function applyHouseTemplate(templateId: HouseTemplateId) {
+    if (!manifest || !buildLevel) return;
+    const lot = displayedSite.bounds;
+    const ox = lot ? Math.round((lot.minX + 1.5) * 100) / 100 : 0;
+    const oz = lot ? Math.round((lot.minZ + 6.0) * 100) / 100 : 0;
+    const walls = instantiateHouseTemplate(templateId, {
+      originX: ox,
+      originZ: oz,
+      heightM: buildSizes.wallHeightM,
+      scopeKey: scopeKey(manifest),
+      levelId: buildLevel,
+    });
+    onBuildAction({ kind: "add-room-box", walls });
+    const tpl = AU_HOUSE_TEMPLATES.find(t => t.id === templateId);
+    setToolMessage(`Placed ${tpl?.label ?? templateId} with automatic slab, room ceilings, floors & roof.`);
+  }
+
   function quickAddRoom(widthM: number, depthM: number, external = true) {
     if (!manifest || !buildLevel) return;
     const lot = displayedSite.bounds;
@@ -1370,6 +1412,7 @@ export function App() {
       <h1>PlanReader 3D &amp; VR{clientMode ? " · Client Walkthrough" : ""}</h1>
       <div className="project-actions">
         {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
+        {liveQtyPill && liveQtyPill.wallsCount > 0 && <span className="perf-hud-pill" title="Live local geometry summary & GPU tier">{liveQtyPill.summaryText} · {QUALITY_PRESETS[qualityTier].label}</span>}
         {liveQuoteSync && <span className="header-state" data-live-quote="true">{liveQuoteSync}</span>}
         {manifest && authenticatedSource && <button type="button" onClick={() => void syncLiveTakeoffQuote()}>Recalculate Quote</button>}
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
@@ -1537,6 +1580,38 @@ export function App() {
               <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(4,3.5,false)}>+ 4 × 3.5 m Bedroom</button>
               <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(5,4,false)}>+ 5 × 4 m Living</button>
               <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>onBuildAction({kind:"sync-auto-ceilings"})}>Auto-fit ceilings &amp; floors to walls</button>
+            </div>
+            <label>Complete Australian House Template
+              <select value={selectedTemplateId} onChange={e=>setSelectedTemplateId(e.currentTarget.value as HouseTemplateId)}>
+                {AU_HOUSE_TEMPLATES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>applyHouseTemplate(selectedTemplateId)}>Drop complete house template on lot</button>
+            <div className="quick-preset-row" aria-label="Batch storey ceiling height">
+              {([2440, 2590, 2700, 3000] as const).map(mm=><button key={mm} type="button" disabled={!buildLevel||!buildState.walls.length} onClick={()=>{onBuildAction({kind:"batch-wall-height",heightM:mm/1000});setToolMessage(`Set all storey walls & ceilings to ${mm} mm.`);}}>All walls {mm} mm</button>)}
+            </div>
+          </details>
+
+          <details className="footprint-tools"><summary>Live room schedule ({liveRoomSchedule.length} rooms · {liveQtyPill?.floorAreaM2.toFixed(1) ?? "0.0"} m²)</summary>
+            {liveRoomSchedule.length === 0 ? <p className="muted">Close a wall loop or drop a template to measure enclosed rooms live.</p> : (
+              <table className="room-schedule-table">
+                <thead><tr><th>Room</th><th>Floor m²</th><th>Perim m</th><th>Height</th></tr></thead>
+                <tbody>{liveRoomSchedule.map(r=><tr key={r.roomIndex}><td>{r.label}</td><td>{r.areaM2.toFixed(2)}</td><td>{r.perimeterM.toFixed(2)}</td><td>{Math.round(r.heightM*1000)} mm</td></tr>)}</tbody>
+              </table>
+            )}
+          </details>
+
+          <details className="footprint-tools"><summary>Performance, daylight &amp; style presets</summary>
+            <label>GPU Quality Tier
+              <select value={qualityTier} onChange={e=>setQualityTier(e.currentTarget.value as QualityTier)}>
+                {(Object.keys(QUALITY_PRESETS) as QualityTier[]).map(k=><option key={k} value={k}>{QUALITY_PRESETS[k].label} (DPR ≤ {QUALITY_PRESETS[k].maxPixelRatio}×)</option>)}
+              </select>
+            </label>
+            <label>Australian Sun Hour ({sunHour.toFixed(1)}h · Elev {sunTelemetry.elevationDeg}°)
+              <input type="range" min="6" max="18.5" step="0.5" value={sunHour} onChange={e=>setSunHour(Number(e.currentTarget.value))}/>
+            </label>
+            <div className="quick-preset-row">
+              {AU_STYLE_PALETTES.map(pal=><button key={pal.id} type="button" onClick={()=>{editDisplayedFence({...displayedSite.fence,color:pal.fenceColour});setToolMessage(`Applied ${pal.label} style palette.`);}}>{pal.label}</button>)}
             </div>
           </details>
 
