@@ -169,7 +169,7 @@ def _bind_native_room_labels_to_unclassified_regions(
     return out
 
 
-def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None, storey=None):
+def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None, storey=None, opening_heights=None):
     """Read-only sidecar for a completed, identity-bound candidate page.
 
     ``storey`` (see :func:`stacked_storeys`) says which storeys stand above and below this one.
@@ -247,18 +247,30 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         registration,
         floor_plan_page_index=page_index,
     )
-    openings=build_opening_completeness_audit(
-        result.get("openings",()),result.get("rejected_openings",()),
-        mm_per_pt=scale,default_head_height_mm=None,wall_height_mm=None,
-        page_words=words,regions=consolidated_regions,
-        exterior_wall_envelope=result.get("exterior_wall_envelope"),
-    )
-    openings["physical_opening_authority"]=False
-    done("dimension_consensus_and_jamb_candidates_reviewed")
     # CL26: outlined-text CAD sets print heights as glyph outlines; read their
     # height sheets with OCR (label-paired figures only, never a default).
     height_ocr=_height_ocr_engine() if result.get("trace_method")=="outlined_vector_cad_review" else None
     heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages,ocr_engine=height_ocr).to_dict()
+    def _audit_openings(found):
+        return build_opening_completeness_audit(
+            found,result.get("rejected_openings",()),
+            mm_per_pt=scale,default_head_height_mm=None,wall_height_mm=None,
+            page_words=words,regions=consolidated_regions,
+            exterior_wall_envelope=result.get("exterior_wall_envelope"),
+        )
+    openings=_audit_openings(result.get("openings",()))
+    # CL14/CL19: a height the plan does not print is read from the elevation or schedule that shows the opening.
+    read_heights=opening_heights(page_index,openings["openings"],words) if opening_heights is not None else {}
+    if read_heights:
+        openings=_audit_openings([
+            dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm")
+                      if read_heights[str(o.get("opening_id"))].get(k) is not None})
+            if str(o.get("opening_id")) in read_heights else o for o in result.get("openings",())])
+        for row in openings["openings"]:
+            if str(row.get("opening_id")) in read_heights:
+                row["height_evidence"]=read_heights[str(row["opening_id"])]
+    openings["physical_opening_authority"]=False
+    done("dimension_consensus_and_jamb_candidates_reviewed")
     # Keep printed TP/JL datums but reject a nominal top plate as a universal
     # finished ceiling height. No document-wide height becomes a wall-face owner.
     if heights.get("ceiling_height_basis")=="nominal_datum_difference_TP_minus_floor":

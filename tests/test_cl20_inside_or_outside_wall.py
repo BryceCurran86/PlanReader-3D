@@ -66,5 +66,5 @@ def test_openings_without_a_height_are_listed():
         items = items.get("items") or next(v for v in items.values() if isinstance(v, list))
         return [i["detail"][:10] for i in items if i["category"] == "openings_without_a_height"]
     assert found([]) == ["2 openings"]
-    assert found([{"opening_id": "d", "opening_area_m2": 1.8}]) == ["1 openings"]
+    assert found([{"opening_id": "d", "opening_area_m2": 1.8}]) == ["1 opening "]
     assert found([{"opening_id": i, "opening_area_m2": 1.8} for i in "dw"]) == []

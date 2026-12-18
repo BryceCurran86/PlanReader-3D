@@ -626,3 +626,25 @@ were never taken off (Q5446 first floor: 0.0 lm of doorways in the skirting).
 Openings with no printed height are now listed in the checklist (Q5446 9 + 11 windows, Acacia all 22): their area is still
 inside the wall quantities. Known gap: Acacia's laundry door opens onto the part of the court that does not trace, so it is
 read as internal. Lot16 and 3Laurel quantities do not change.
+
+### Opening heights from the elevations and the schedule (CL14, CL19, 19 December)
+
+`pb_residential_opening_heights.py` reads heights the plan does not print. Heights already printed on the plan are kept.
+
+* Elevation: the openings along an outside wall and the frames on an elevation are lined up by width and spacing, as seen
+  from outside. At least two places must agree, no other fit may be as good, and with only two places nothing between them may
+  be unexplained. Each storey takes its own row. A printed size code (`DS1415`) that disagrees drops the height.
+* Schedule: a frame's printed width and height go to the openings with its tag. With no tag read, a height is used only when
+  every unplaced entry of that width has the same one and every frame of that width was read.
+
+| Plan | Outside openings with a height before | Now | Check |
+|---|---|---|---|
+| Q5446 ground | 0 of 13 | 12 of 13 | 4 of the 4 size codes read agree (nominal hundreds) |
+| Q5446 first floor | 0 of 11 | 11 of 11 | 7 of the 7 size codes read agree |
+| Acacia | 0 of 15 | 15 of 15 | printed schedule sizes, two from the south elevation agree with the schedule within 3 mm |
+| 3Laurel (check only) | printed | unchanged | 11 windows measured on the elevations are all within 3 mm of the printed height |
+
+Wall areas now lose those openings: Q5446 outside wall 249.2 to 213.6 m², Acacia 210.2 to 156.1 m².
+Still open: Q5446 W09 (its frame shares lines with the sill course) and Acacia's 7 internal doors, for which no height is
+printed; both are on the checklist. Elevations drawn at another scale than the plan, and sets whose storeys cannot be stacked,
+are not matched. 3Laurel and Lot16 have no traced outer ring on this route, so their unprinted hinged door heights stay open.

@@ -995,7 +995,7 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     heights = {str(o.get("opening_id")) for o in (evidence.get("unified_nine_trade_takeoff") or {}).get("openings") or () if o.get("opening_area_m2")}
     no_height = [o for o in no_height if str(o.get("opening_id")) not in heights]
     if no_height:
-        items.append({"category": "openings_without_a_height", "detail": f"{len(no_height)} openings have no printed height, so their area is still inside the wall quantities; enter the heights"})
+        items.append({"category": "openings_without_a_height", "detail": (f"{len(no_height)} openings have" if len(no_height) != 1 else "1 opening has") + " no height on the drawings read, so that area is still inside the wall quantities; enter the height"})
     if evidence.get("storeys_not_stacked"):
         items.append({"category": "storeys_not_stacked", "detail": "several floor plans with no stair drawn on every one; roof and slab are measured on each plan separately and may be counted more than once"})
     nt = evidence.get("unified_nine_trade_takeoff") or {}

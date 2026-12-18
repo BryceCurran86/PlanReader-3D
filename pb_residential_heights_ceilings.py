@@ -221,12 +221,20 @@ def _ocr_page_tokens(page: Any, ocr_engine: Any, *, dpi: int = 170, rotations: S
 _OCR_TOKEN_CACHE: dict[tuple[Any, ...], tuple[Any, list[tuple[str, tuple[float, float, float, float], int]]]] = {}
 
 
-def _cached_ocr_page_tokens(source: Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float, float, float], int]]:
+def _ocr_page_key(source: Path, page: Any, ocr_engine: Any) -> Optional[tuple[Any, ...]]:
     try:
         st = Path(source).stat()
-        key: Optional[tuple[Any, ...]] = (id(ocr_engine), str(Path(source).resolve()), st.st_mtime_ns, st.st_size, int(page.number))
+        return (id(ocr_engine), str(Path(source).resolve()), st.st_mtime_ns, st.st_size, int(page.number))
     except (OSError, AttributeError, TypeError, ValueError):
-        key = None
+        return None
+
+
+def ocr_page_already_read(source: Path, page: Any, ocr_engine: Any) -> bool:
+    return _ocr_page_key(source, page, ocr_engine) in _OCR_TOKEN_CACHE
+
+
+def _cached_ocr_page_tokens(source: Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float, float, float], int]]:
+    key = _ocr_page_key(source, page, ocr_engine)
     if key is not None:
         hit = _OCR_TOKEN_CACHE.get(key)
         if hit is not None and hit[0] is ocr_engine:

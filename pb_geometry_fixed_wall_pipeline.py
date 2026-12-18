@@ -448,6 +448,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         storeys=stacked_storeys(reports)
     except (ValueError,KeyError,TypeError,IndexError,AttributeError):
         storeys={}
+    opening_heights=None
     for slot,d,stages,result,dimension_stage in awaiting_evidence:
         try:
             # The sole geometry controller remains the producer. A failed
@@ -461,9 +462,12 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     except (ValueError,RuntimeError,OSError,AttributeError,TypeError,KeyError) as exc:
                         registration_error=str(exc)
                         raise
+                if opening_heights is None:
+                    from pb_residential_opening_heights import OpeningHeightReader
+                    opening_heights=OpeningHeightReader(source,reports,storeys,registration)
                 original_geometry=sha256(json.dumps([result.get('openings'),result.get('regions'),result.get('wall_inventory_sha256')],sort_keys=True).encode()).hexdigest()
                 sidecar=collect_candidate_evidence(source,digest,deepcopy(result),deepcopy(dimension_stage),deepcopy(registration),
-                    storey=storeys.get(d.page_index),
+                    storey=storeys.get(d.page_index),opening_heights=opening_heights,
                     progress=lambda stage:progress(f'Page {d.page_index+1}: {stage}'))
                 if original_geometry!=sha256(json.dumps([result.get('openings'),result.get('regions'),result.get('wall_inventory_sha256')],sort_keys=True).encode()).hexdigest():
                     raise RuntimeError('residential_evidence_mutated_locked_geometry')

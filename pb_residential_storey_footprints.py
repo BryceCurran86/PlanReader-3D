@@ -72,7 +72,10 @@ def stacked_storeys(pages: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, A
                 k = s_up / s_here
                 above = affine_transform(outline, [k, 0, 0, k, (corners[i][0] - corners[i + 1][0]) / s_here,
                                                    (corners[i][1] - corners[i + 1][1]) / s_here])
-        out[int(page["page_index"])] = {"storey_below": i > 0, "storey_above": i + 1 < len(levels), "outline_above": above}
+        s_low, s_here = levels[0]["mm_per_pt"] / 1000.0, page["mm_per_pt"] / 1000.0
+        # moves this storey's points onto the lowest storey's, where both are drawn at one scale
+        shift = ((corners[0][0] - corners[i][0]) / s_low, (corners[0][1] - corners[i][1]) / s_low) if abs(s_low / s_here - 1.0) <= 0.01 else None
+        out[int(page["page_index"])] = {"level": i, "shift_to_lowest_pts": shift, "storey_below": i > 0, "storey_above": i + 1 < len(levels), "outline_above": above}
     return out
 
 
