@@ -10,6 +10,7 @@ import fitz
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
+import os
 import pickle
 
 from pb_page_source_digest import page_source_digest
@@ -23,6 +24,9 @@ _ORIGINAL_GET_PIXMAP = fitz.Page.get_pixmap
 _RUN_INVENTORY = ContextVar("source_run_native_inventory", default=None)
 _MAX_RUN_BYTES = 32 * 1024 * 1024
 _MAX_RUN_ENTRIES = 12
+_RUN_TEXT = ContextVar("source_run_native_text", default=None)
+_MAX_TEXT_ENTRIES = 600
+_MAX_TEXT_ITEMS = 60000
 
 
 @contextmanager
@@ -37,9 +41,11 @@ def shared_native_inventory_scope():
         yield
         return
     token = _RUN_INVENTORY.set(OrderedDict())
+    text_token = _RUN_TEXT.set({})
     try:
         yield
     finally:
+        _RUN_TEXT.reset(text_token)
         _RUN_INVENTORY.reset(token)
 
 
@@ -90,6 +96,41 @@ def shared_native_words(page):
     words = tuple(page.get_text("words") or ())
     _run_write(key, words)
     return words
+
+
+def _unedited_file_page(page):
+    """(file, size, modified, page) of a page whose document was opened from disk and not edited since."""
+    doc = getattr(page, "parent", None)
+    try:
+        if doc is None or doc.is_closed or doc.is_dirty or doc.stream is not None or not doc.name:
+            return None
+        stat = os.stat(doc.name)
+        return os.path.abspath(doc.name), stat.st_size, stat.st_mtime_ns, page.number, page.rotation, tuple(page.rect)
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def page_text(page, option="text"):
+    """``page.get_text(option)`` for "text", "words" or "blocks", read once per page in a source run.
+
+    Keyed by the page's own source digest, so separately opened copies of one original share it and an edited page
+    never does. Signed forms have no digest; their unedited file on disk identifies them. Otherwise, and outside a
+    run, it is the plain call. Lists are fresh on every call.
+    """
+    store = _RUN_TEXT.get()
+    if (store is None or option not in ("text", "words", "blocks") or not isinstance(page, fitz.Page)
+            or fitz.Page.get_text is not _ORIGINAL_GET_TEXT):
+        return page.get_text(option)
+    identity = page_source_digest(page) or _unedited_file_page(page)
+    if identity is None:
+        return page.get_text(option)
+    found = store.get((identity, option))
+    if found is None:
+        value = page.get_text(option)
+        found = value if isinstance(value, str) else tuple(value)
+        if len(store) < _MAX_TEXT_ENTRIES and (isinstance(found, str) or len(found) <= _MAX_TEXT_ITEMS):
+            store[(identity, option)] = found
+    return found if isinstance(found, str) else list(found)
 
 
 def shared_native_ocr_image(page, dpi):

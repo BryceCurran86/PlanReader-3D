@@ -36,6 +36,7 @@ import pb_page_title_authority as title_authority
 from pb_drawing_evidence_binding import DrawingViewClassifier, DrawingViewType
 from pb_page_registration_v1225 import weighted_page_type
 from pb_viewport_segmentation import ViewportSegmentationStatus, segment_page_viewports
+from pb_shared_native_vector_inventory import page_text
 
 
 SOURCE_FLOOR_PLAN_PAGE_SCOPE_SCHEMA_VERSION = "1.1.0"
@@ -521,7 +522,7 @@ def _document_header_non_plan_role(page: Any) -> Optional[tuple[str, str]]:
     if height <= 0.0:
         return None
     top_limit = height * _HEADER_TOP_FRACTION
-    blocks = page.get_text("blocks") or ()
+    blocks = page_text(page, "blocks") or ()
     header_lines: list[str] = []
     for block in blocks:
         if len(block) < 5:
@@ -567,7 +568,7 @@ def _engineering_detail_role(page: Any) -> Optional[str]:
     if height <= 0 or int(getattr(page, "rotation", 0)) != 0:
         return None
     footer, body = [], []
-    for block in page.get_text("blocks") or ():
+    for block in page_text(page, "blocks") or ():
         if len(block) < 5 or (len(block) >= 7 and block[6] != 0):
             continue
         lines = [" ".join(line.upper().split()) for line in str(block[4]).splitlines()]

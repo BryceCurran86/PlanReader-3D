@@ -23,6 +23,7 @@ from pb_gpt1_figured_chain_metric_shadow import FiguredPolygonMetricShadow
 from pb_migration_contracts import EvidenceResolutionStatus
 from pb_parallel_ocr_reads import ParallelReader
 from pb_residential_opening_rules import measure_opening_with_jamb_rule
+from pb_shared_native_vector_inventory import page_text
 
 RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION = "1.0.0"
 
@@ -249,7 +250,7 @@ def ocr_text_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int]
         return out
     with fitz.open(pdf_path) as doc:
         for idx in sorted({int(i) for i in page_indices}):
-            if not 0 <= idx < len(doc) or len(doc[idx].get_text("words")) >= OUTLINED_PAGE_MAX_NATIVE_WORDS:
+            if not 0 <= idx < len(doc) or len(page_text(doc[idx], "words")) >= OUTLINED_PAGE_MAX_NATIVE_WORDS:
                 continue
             tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
             out[idx] = "\n".join(t for t, _, _ in tokens)
@@ -318,7 +319,7 @@ def extract_floor_and_ceiling_heights(
         for idx in indices:
             if not (0 <= idx < len(doc)):
                 continue
-            text = doc[idx].get_text("text") or ""
+            text = page_text(doc[idx], "text") or ""
             page_hit = False
             for m in _DATUM_VALUE_RE.finditer(text):
                 tag = m.group(1).upper()
@@ -363,7 +364,7 @@ def extract_floor_and_ceiling_heights(
                     datum_counts["FFL"][g_mm] += 1
                     vertical_plates[span] += 1
                     page_hit = True
-            if ocr_engine is not None and len(doc[idx].get_text("words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
+            if ocr_engine is not None and len(page_text(doc[idx], "words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
                 tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
                 for vp in ocr_labelled_plate_heights(tokens):
                     ocr_plates[vp] += 1
@@ -376,7 +377,7 @@ def extract_floor_and_ceiling_heights(
                         page_hit = True
                 if tokens:
                     notes.append(f"page_{idx}_read_by_ocr_outlined_text")
-            v_ceils, v_plates = _extract_vertical_datum_span_heights(doc[idx].get_text("words"))
+            v_ceils, v_plates = _extract_vertical_datum_span_heights(page_text(doc[idx], "words"))
             for vc in v_ceils:
                 vertical_ceilings[vc] += 1
                 page_hit = True
@@ -629,7 +630,7 @@ def extract_ceiling_pitches_and_features(
             if not (0 <= idx < len(doc)):
                 continue
             page = doc[idx]
-            words = page.get_text("words")
+            words = page_text(page, "words")
             single_spans, wrapped_pairs = extract_line_and_wrapped_text_spans(words)
             matched_line_feats: set[tuple[int, str]] = set()
             for line_idx, (line_text, bbox) in enumerate(single_spans):

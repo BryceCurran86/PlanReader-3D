@@ -20,6 +20,7 @@ from pb_residential_heights_ceilings import (
     calculate_raked_ceiling_geometry,
     extract_line_and_wrapped_text_spans,
 )
+from pb_shared_native_vector_inventory import page_text
 
 RESIDENTIAL_MATERIALS_SCHEMA_VERSION = "1.0.0"
 
@@ -258,7 +259,7 @@ def identify_wall_finishes_across_sheets(
         for idx in indices:
             if not (0 <= idx < len(doc)):
                 continue
-            text = doc[idx].get_text("text") or ""
+            text = page_text(doc[idx], "text") or ""
             for raw_line in text.splitlines():
                 line = " ".join(raw_line.strip().split())
                 if not line:
@@ -1085,7 +1086,7 @@ def extract_figured_rooms_and_elevation_tiling(
         if not (0 <= floor_plan_page_index < len(doc)):
             return out
         floor_page = doc[floor_plan_page_index]
-        floor_words = floor_page.get_text("words")
+        floor_words = page_text(floor_page, "words")
 
         # 1. Chain-bounded rooms (proven on raster & dimension-chain floor plans)
         try:
@@ -1097,7 +1098,7 @@ def extract_figured_rooms_and_elevation_tiling(
                 resolve_independent_printed_floor_rooms,
             )
 
-            section_words = tuple((i, doc[i].get_text("words")) for i in range(len(doc)))
+            section_words = tuple((i, page_text(doc[i], "words")) for i in range(len(doc)))
             raked_witnesses = ceiling_pitch_witnesses(section_words, profile="raked")
             if raked_witnesses:
                 out["raked_pitch_witness_degrees"] = float(raked_witnesses[0].degrees)
@@ -1247,7 +1248,7 @@ def extract_figured_rooms_and_elevation_tiling(
 
                 used_detail_rids: set[str] = set()
                 for pno, d in cross_sheet:
-                    page_txt = doc[pno - 1].get_text("text") or ""
+                    page_txt = page_text(doc[pno - 1], "text") or ""
                     dt_tags = _match_detail_page_room_class(page_txt)
                     d_sides = (min(float(d.width_mm), float(d.depth_mm)), max(float(d.width_mm), float(d.depth_mm)))
                     d_area = float(d.area_m2)
@@ -1386,7 +1387,7 @@ def classify_dwelling_wings_and_ceiling_planes(
         with fitz.open(pdf_path) as doc:
             if 0 <= floor_plan_page_index < len(doc):
                 page = doc[floor_plan_page_index]
-                words = list(page_words) if page_words else list(page.get_text("words"))
+                words = list(page_words) if page_words else list(page_text(page, "words"))
                 table = read_balanced_area_table(page, page_no=floor_plan_page_index + 1)
                 result["area_table_status"] = table.status
                 if table.status == BALANCED:

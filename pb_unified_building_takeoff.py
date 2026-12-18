@@ -35,6 +35,7 @@ from pb_residential_opening_rules import (
     classify_opening_category,
     measure_opening_with_jamb_rule,
 )
+from pb_shared_native_vector_inventory import page_text
 
 UNIFIED_TAKEOFF_SCHEMA_VERSION = "1.0.0"
 
@@ -756,7 +757,7 @@ def extract_cabinetry_from_internal_elevations(
         for idx in indices:
             if not (0 <= idx < len(doc)):
                 continue
-            for raw in (doc[idx].get_text("text") or "").splitlines():
+            for raw in (page_text(doc[idx], "text") or "").splitlines():
                 line = " ".join(raw.strip().split())
                 if not line:
                     continue
@@ -794,7 +795,7 @@ def extract_framing_specs_from_sheets(
         for idx in indices:
             if not (0 <= idx < len(doc)):
                 continue
-            txt = doc[idx].get_text("text") or ""
+            txt = page_text(doc[idx], "text") or ""
             for m in _STUD_SPACING_RE.finditer(txt):
                 studs[int(m.group(1))] += 1
             for m in _TRUSS_SPACING_RE.finditer(txt):

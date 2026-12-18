@@ -60,6 +60,7 @@ from pb_unified_building_takeoff import (
     extract_cabinetry_from_internal_elevations,
     extract_framing_specs_from_sheets,
 )
+from pb_shared_native_vector_inventory import page_text
 
 _REVIEW_ROLES = frozenset(("named_region", "circulation_candidate", "fixture_supported_wc_candidate"))
 REVIEW_EVIDENCE_STAGES = (
@@ -193,7 +194,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
                         if l.get("target_role") in ("elevation","internal_elevation")})
     done("companion_sheet_evidence_collected")
     with fitz.open(source) as doc:
-        words=tuple(doc[page_index].get_text("words"))
+        words=tuple(page_text(doc[page_index], "words"))
         page_w, page_h = doc[page_index].rect.width, doc[page_index].rect.height
     if len(words) < 20 and result.get("ocr_words"):
         words = tuple(tuple(w) for w in result["ocr_words"])

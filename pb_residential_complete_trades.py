@@ -27,6 +27,7 @@ from pb_carpentry_trade_authority import (
     CarpentryElementSpec,
     calculate_wall_framing_items,
 )
+from pb_shared_native_vector_inventory import page_text
 
 COMPLETE_TRADES_SCHEMA_VERSION = "1.0.0"
 
@@ -138,7 +139,7 @@ def extract_and_measure_slab_and_siteworks(
 
     with fitz.open(pdf_path) as doc:
         for pg in doc:
-            txt = " ".join((pg.get_text("text") or "").split())
+            txt = " ".join((page_text(pg, "text") or "").split())
             if re.search(r"POURED\s+WITH\s+MAIN\s+SLAB", txt, re.IGNORECASE):
                 poured_with_main = True
             for name, pat in _SLAB_SYSTEM_PATTERNS:
@@ -212,7 +213,7 @@ def extract_and_measure_roof_details_and_insulation(
 
     with fitz.open(pdf_path) as doc:
         for pg in doc:
-            txt = " ".join((pg.get_text("text") or "").split())
+            txt = " ".join((page_text(pg, "text") or "").split())
             for m in _CEILING_R_RE.finditer(txt):
                 val = (m.group(1) or m.group(2) or "").upper()
                 if val:
@@ -309,7 +310,7 @@ def compute_wall_tiling_painting_and_cladding_split(
 
     with fitz.open(pdf_path) as doc:
         for pg in doc:
-            txt = " ".join((pg.get_text("text") or "").split())
+            txt = " ".join((page_text(pg, "text") or "").split())
             if _FULL_HEIGHT_TILE_RE.search(txt):
                 full_height_tiling = True
             for m in _TILE_HEIGHT_MM_RE.finditer(txt):
@@ -383,7 +384,7 @@ def compute_detailed_cabinetry_measurements(
     vanity_widths_mm: list[int] = []
     with fitz.open(pdf_path) as doc:
         for pg in doc:
-            txt = " ".join((pg.get_text("text") or "").split())
+            txt = " ".join((page_text(pg, "text") or "").split())
             for m in _VANITY_WIDTH_RE.finditer(txt):
                 raw = (m.group(1) or m.group(2) or "").replace(",", "")
                 if raw.isdigit():
@@ -524,7 +525,7 @@ def extract_and_measure_bracing_and_steel(
 
     with fitz.open(pdf_path) as doc:
         for idx, pg in enumerate(doc):
-            txt = " ".join((pg.get_text("text") or "").split())
+            txt = " ".join((page_text(pg, "text") or "").split())
             for m in _BRACING_KN_RE.finditer(txt):
                 entry = {
                     "page": idx + 1,
@@ -598,7 +599,7 @@ def extract_electrical_and_plumbing_fixtures(
         if not elec_pages:
             # Auto-detect electrical plan page by title/content if registration didn't label it
             for idx, pg in enumerate(doc):
-                t = (pg.get_text("text") or "").upper()
+                t = (page_text(pg, "text") or "").upper()
                 if "ELECTRICAL PLAN" in t or ("GPO" in t and ("DOWNLIGHT" in t or "CEILING FAN" in t or "SMOKE" in t or "LED" in t)):
                     elec_pages.append(idx)
 
@@ -606,7 +607,7 @@ def extract_electrical_and_plumbing_fixtures(
             if not (0 <= idx < len(doc)):
                 continue
             elec_source_pages.append(idx + 1)
-            for raw in (doc[idx].get_text("text") or "").splitlines():
+            for raw in (page_text(doc[idx], "text") or "").splitlines():
                 line = raw.strip()
                 if not line or _LEGEND_LINE_RE.search(line):
                     continue
@@ -617,7 +618,7 @@ def extract_electrical_and_plumbing_fixtures(
 
         # Plumbing fixtures counted strictly from the Floor Plan page (avoiding duplicates across slab/elevations)
         if 0 <= floor_plan_page_index < len(doc):
-            for raw in (doc[floor_plan_page_index].get_text("text") or "").splitlines():
+            for raw in (page_text(doc[floor_plan_page_index], "text") or "").splitlines():
                 line = raw.strip()
                 if not line or _LEGEND_LINE_RE.search(line):
                     continue

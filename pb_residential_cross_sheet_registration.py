@@ -24,6 +24,7 @@ from pb_source_floor_plan_page_scope import (
     FLOOR_PLAN,
     classify_source_floor_plan_pages,
 )
+from pb_shared_native_vector_inventory import page_text
 
 RESIDENTIAL_CROSS_SHEET_SCHEMA_VERSION = "1.0.0"
 
@@ -142,7 +143,7 @@ class DimensionChainAuthorityAudit:
 
 
 def _extract_page_signals(page: Any, title: Optional[str]) -> dict[str, Any]:
-    text = page.get_text("text") or ""
+    text = page_text(page, "text") or ""
     scales = tuple(sorted({int(m.group(1)) for m in _SCALE_RE.finditer(text) if 10 <= int(m.group(1)) <= 500}))
     datums: list[tuple[str, int]] = []
     seen_datums: set[tuple[str, int]] = set()

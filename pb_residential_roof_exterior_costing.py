@@ -18,6 +18,7 @@ from typing import Any, Mapping, Optional, Sequence
 import fitz
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
+from pb_shared_native_vector_inventory import page_text
 
 ROOF_EXTERIOR_COSTING_SCHEMA_VERSION = "1.0.0"
 
@@ -130,7 +131,7 @@ def _detect_eave_overhang_mm(doc: fitz.Document, elevation_and_section_pages: Se
         if not (0 <= idx < len(doc)):
             continue
         pg = doc[idx]
-        txt = pg.get_text("text") or ""
+        txt = page_text(pg, "text") or ""
         # Never scan internal elevation sheets (where 900 mm is benchtop height, not roof eaves!)
         if re.search(r"\bINTERNAL\s+ELEVATIONS?\b", txt, re.IGNORECASE):
             continue
@@ -139,7 +140,7 @@ def _detect_eave_overhang_mm(doc: fitz.Document, elevation_and_section_pages: Se
         for m in _EAVE_OVERHANG_EXPLICIT_RE.finditer(txt):
             explicit_hits[int(m.group(1))] += 1
         # Check repeated standalone eave dimension callouts (300 / 450 / 500 / 600 / 750 / 900) on exterior elevation sheets
-        for w in pg.get_text("words"):
+        for w in page_text(pg, "words"):
             tok = str(w[4]).strip()
             if tok.isdigit():
                 val = int(tok)
@@ -162,7 +163,7 @@ def _count_downpipes(doc: fitz.Document, preferred_pages: Sequence[int]) -> tupl
             continue
         pg = doc[idx]
         lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
-        for w in pg.get_text("words"):
+        for w in page_text(pg, "words"):
             if len(w) >= 8:
                 lines.setdefault((w[5], w[6]), []).append(w)
         count = 0
@@ -456,7 +457,7 @@ def extract_and_measure_roof_exterior_envelope(
         downpipe_count, downpipe_source_page = _count_downpipes(doc, dp_priority)
 
         for idx in all_pages:
-            raw_txt = doc[idx].get_text("text") or ""
+            raw_txt = page_text(doc[idx], "text") or ""
             flat_txt = " ".join(raw_txt.split())
             # OCR text of an outlined-text sheet is matched one printed line at a
             # time: joining a whole sheet would let a pattern span unrelated notes.

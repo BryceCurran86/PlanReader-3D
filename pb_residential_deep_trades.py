@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import fitz
 from shapely.geometry import Point, Polygon
+from pb_shared_native_vector_inventory import page_text
 
 DEEP_TRADES_SCHEMA_VERSION = "1.0.0"
 
@@ -45,7 +46,7 @@ def bind_raked_ceilings_and_skylights_to_rooms(
         return {"schema_version": DEEP_TRADES_SCHEMA_VERSION, "rooms": {}, "raked_room_ids": [], "skylight_rooms": [], "bulkhead_rooms": []}
 
     page = doc[page_index]
-    blocks = page.get_text("blocks") or ()
+    blocks = page_text(page, "blocks") or ()
     raked_pts: list[tuple[Point, str]] = []
     skylight_pts: list[tuple[Point, str]] = []
     bulkhead_pts: list[tuple[Point, str]] = []
@@ -153,7 +154,7 @@ def trace_roof_plan_lines(
             roof_pages.append(int(sh["page_index"]))
     if not roof_pages:
         for i, pg in enumerate(doc):
-            if re.search(r"\bROOF\s+PLAN\b", pg.get_text("text") or "", re.IGNORECASE):
+            if re.search(r"\bROOF\s+PLAN\b", page_text(pg, "text") or "", re.IGNORECASE):
                 roof_pages.append(i)
                 break
 
@@ -247,7 +248,7 @@ def extract_structural_engineering_schedule(doc: fitz.Document) -> dict[str, Any
     soil_class: Optional[str] = None
 
     for page in doc:
-        txt = page.get_text("text") or ""
+        txt = page_text(page, "text") or ""
         if not txt.strip():
             continue
         for m in _MESH_RE.finditer(txt):
@@ -403,7 +404,7 @@ def extract_wet_tiling_heights_and_splashbacks(
     wall_height_mm: Optional[float],
 ) -> dict[str, Any]:
     """Parse wet-area tiling heights (2100/1200/full), splashbacks, tiled niches & shower screens."""
-    all_text = "\n".join((pg.get_text("text") or "") for pg in doc)
+    all_text = "\n".join((page_text(pg, "text") or "") for pg in doc)
     upper = all_text.upper()
 
     tile_height_mode = "shower_2100_and_skirting"
@@ -445,7 +446,7 @@ def extract_detailed_cabinetry_elevations(
     cabinetry_detail: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Extract overhead cupboards, tall towers, island bench, stone thickness (20/40mm) & waterfall ends."""
-    all_text = "\n".join((pg.get_text("text") or "") for pg in doc)
+    all_text = "\n".join((page_text(pg, "text") or "") for pg in doc)
     upper = all_text.upper()
 
     stone_mm: Optional[int] = None
@@ -489,7 +490,7 @@ def detect_graphic_electrical_plumbing_symbols(
             elec_pages.append(int(sh["page_index"]))
     if not elec_pages:
         for i, pg in enumerate(doc):
-            if re.search(r"\bELECTRICAL\s+PLAN\b|\bLIGHTING\s+PLAN\b", pg.get_text("text") or "", re.IGNORECASE):
+            if re.search(r"\bELECTRICAL\s+PLAN\b|\bLIGHTING\s+PLAN\b", page_text(pg, "text") or "", re.IGNORECASE):
                 elec_pages.append(i)
 
     downlight_circles = 0
@@ -498,7 +499,7 @@ def detect_graphic_electrical_plumbing_symbols(
         w, h = float(page.rect.width), float(page.rect.height)
         # Find legend box region if present so legend sample icons are excluded
         legend_rects: list[fitz.Rect] = []
-        for blk in page.get_text("blocks") or ():
+        for blk in page_text(page, "blocks") or ():
             if len(blk) >= 5 and re.search(r"\b(?:ELECTRICAL\s+)?LEGEND\b|\bSYMBOL\s+KEY\b", str(blk[4]), re.IGNORECASE):
                 legend_rects.append(fitz.Rect(float(blk[0]) - 30, float(blk[1]) - 10, float(blk[2]) + 220, h * 0.92))
 
@@ -548,7 +549,7 @@ def extract_siteworks_takeoff(
             site_pages.append(int(sh["page_index"]))
     if not site_pages:
         for i, pg in enumerate(doc):
-            if re.search(r"\bSITE\s+PLAN\b", pg.get_text("text") or "", re.IGNORECASE):
+            if re.search(r"\bSITE\s+PLAN\b", page_text(pg, "text") or "", re.IGNORECASE):
                 site_pages.append(i)
                 break
 
@@ -556,7 +557,7 @@ def extract_siteworks_takeoff(
         return {"schema_version": DEEP_TRADES_SCHEMA_VERSION, "status": "NO_SITE_PLAN_SHEET", "site_plan_page": None}
 
     pidx = site_pages[0]
-    txt = doc[pidx].get_text("text") or ""
+    txt = page_text(doc[pidx], "text") or ""
     upper = txt.upper()
 
     lot_area_m2: Optional[float] = None

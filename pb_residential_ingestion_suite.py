@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import fitz
 from shapely.geometry import Polygon
+from pb_shared_native_vector_inventory import page_text
 
 INGESTION_SUITE_SCHEMA_VERSION = "1.0.0"
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / "planreader_data" / "pipeline_cache"
@@ -48,7 +49,7 @@ def detect_outlined_vector_pdf(doc: fitz.Document | str | Path) -> dict[str, Any
         raster_only_pages: list[int] = []
 
         for i, page in enumerate(doc):
-            txt = re.sub(r"DocuSign Envelope ID:\s*[0-9A-Fa-f\-]+", "", page.get_text("text") or "").strip()
+            txt = re.sub(r"DocuSign Envelope ID:\s*[0-9A-Fa-f\-]+", "", page_text(page, "text") or "").strip()
             drawings = len(page.get_drawings())
             images = len(page.get_images())
             if len(txt) >= 120:
@@ -152,7 +153,7 @@ def run_fast_roi_ocr_on_outlined_page(
 # ---------------------------------------------------------------------------
 def calibrate_scale_from_graphic_bar(page: fitz.Page) -> dict[str, Any]:
     """Authenticate mm_per_pt from a drawn metric scale bar (e.g. 0 1 2 3 4 5 m or 0 500 1000 2000 mm)."""
-    words = page.get_text("words") or ()
+    words = page_text(page, "words") or ()
     # Group numeric tick labels on nearly the same horizontal line (within 4 pt vertical tolerance)
     numeric: list[tuple[float, float, float, str]] = []
     for w in words:
@@ -243,13 +244,13 @@ def parse_tabular_schedules(doc: fitz.Document) -> dict[str, Any]:
     schedule_pages: list[int] = []
 
     for page_idx, page in enumerate(doc):
-        txt = page.get_text("text") or ""
+        txt = page_text(page, "text") or ""
         upper = txt.upper()
         is_sched = any(
             k in upper
             for k in ("DOOR SCHEDULE", "WINDOW SCHEDULE", "FINISHES SCHEDULE", "FINISH SCHEDULE", "OPENING SCHEDULE", "GLAZING SCHEDULE")
         )
-        words = page.get_text("words") or ()
+        words = page_text(page, "words") or ()
         if not words:
             continue
         # Cluster words into visual table rows (by y coordinate within 4 pt)
@@ -499,7 +500,7 @@ def classify_pdf_package_role(pdf_path: str | Path) -> dict[str, Any]:
     name_up = path.name.upper()
     doc = fitz.open(str(path))
     try:
-        sample = "\n".join((doc[i].get_text("text") or "") for i in range(min(5, len(doc)))).upper()
+        sample = "\n".join((page_text(doc[i], "text") or "") for i in range(min(5, len(doc)))).upper()
         page_count = len(doc)
         outlined = detect_outlined_vector_pdf(doc)
     finally:
@@ -558,7 +559,7 @@ def ingest_residential_pdf_package(
         try:
             hits: list[str] = []
             for pg in doc:
-                for line in (pg.get_text("text") or "").splitlines():
+                for line in (page_text(pg, "text") or "").splitlines():
                     ln = line.strip()
                     if any(k in ln.upper() for k in ("CORNICE", "SKIRTING", "CLADDING", "INSULATION", "COLORBOND", "WATERPROOF", "BENCHTOP", "TILES", "VINYL", "CARPET", "SQUARE SET")):
                         if 8 <= len(ln) <= 140 and ln not in hits:
@@ -998,7 +999,7 @@ def trace_outlined_vector_floor_plan(
     with fitz.open(str(source)) as doc:
         page = doc[page_index]
         w_pt, h_pt = float(page.rect.width), float(page.rect.height)
-        native_text = page.get_text("text") or ""
+        native_text = page_text(page, "text") or ""
 
         # 1. Scale authentication (native text -> ROI OCR -> graphic scale bar)
         scale_ratio: Optional[int] = None
