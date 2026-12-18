@@ -36,6 +36,7 @@ import {
   type HouseTemplateId,
 } from "./vrEditorToolkit";
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
+import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
@@ -480,6 +481,8 @@ export function App() {
   const [customLotD, setCustomLotD] = useState<number>(30);
   const [laserA, setLaserA] = useState<[number, number, number]>([0, 0, 0]);
   const [laserB, setLaserB] = useState<[number, number, number]>([4, 2.59, 3]);
+  const [tourRoomIdx, setTourRoomIdx] = useState<number>(0);
+  const [showGroundGhost, setShowGroundGhost] = useState<boolean>(true);
   useEffect(() => {
     let active = true;
     fetch("/api/workspaces", { headers: { Accept: "application/json" } })
@@ -1386,6 +1389,26 @@ export function App() {
     }
   }
 
+  function export2dFloorPlanSvg() {
+    if (!manifest || !buildLevel) return;
+    const svg = buildDimensionedFloorPlanSvg({
+      projectName: manifest.scope.projectId || "PlanReader 3D",
+      levelLabel: buildLevel,
+      walls: buildState.walls,
+      ceilings: buildState.ceilings,
+      levelId: buildLevel,
+      scopeKey: scopeKey(manifest),
+      siteBounds: displayedSite.bounds,
+    });
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(manifest.scope.workspaceId || "planreader").replace(/[^a-z0-9-_]/gi, "_")}_2d_plan.svg`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setToolMessage("Exported printable dimensioned 2D architectural floor plan SVG.");
+  }
+
   function exportViewportSnapshotPng() {
     const canvas = document.querySelector<HTMLCanvasElement>(".viewport canvas");
     if (!canvas) { setToolMessage("3D canvas not ready for snapshot."); return; }
@@ -1422,6 +1445,7 @@ export function App() {
         {manifest && authenticatedSource && <button type="button" onClick={() => void syncLiveTakeoffQuote()}>Recalculate Quote</button>}
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
+        {manifest && <button type="button" onClick={export2dFloorPlanSvg}>2D Plan SVG</button>}
         {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
         {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
@@ -1448,6 +1472,24 @@ export function App() {
     {busy && <p className="load-message" role="status">Opening scene…</p>}
     {error && <p className="load-message error" role="alert">{error}</p>}
 
+    {clientMode && manifest && liveRoomSchedule.length > 0 && (
+      <div className="quick-preset-row" style={{ padding: "8px 14px", background: "#0f172a", color: "#f8fafc", alignItems: "center", justifyContent: "space-between" }} aria-label="Client walkthrough presentation bar">
+        <span><strong>Client Walkthrough:</strong> {liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].label} ({liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].areaM2.toFixed(1)} m²)</span>
+        <div className="quick-preset-row" style={{ margin: 0 }}>
+          <button type="button" onClick={() => setTourRoomIdx(i => (i - 1 + liveRoomSchedule.length) % liveRoomSchedule.length)}>◀ Prev Room</button>
+          <button type="button" onClick={() => setTourRoomIdx(i => (i + 1) % liveRoomSchedule.length)}>Next Room ▶</button>
+          {([8.5, 12.0, 17.0] as const).map((hr, idx) => <button key={hr} type="button" onClick={() => setSunHour(hr)}>{["Morning", "Noon", "Golden Hr"][idx]}</button>)}
+          {AU_STYLE_PALETTES.slice(0, 2).map(pal => <button key={pal.id} type="button" onClick={() => editDisplayedFence({ ...displayedSite.fence, color: pal.fenceColour })}>{pal.label}</button>)}
+        </div>
+      </div>
+    )}
+    {!clientMode && manifest && levels.length > 1 && (
+      <div className="quick-preset-row" style={{ padding: "4px 14px", background: "#1e293b", color: "#e2e8f0", alignItems: "center" }} aria-label="Multi-storey level switcher">
+        <span><strong>Storey:</strong></span>
+        {levels.map(lv => <button key={lv} type="button" aria-pressed={level === lv} onClick={() => setLevel(lv)}>{lv}</button>)}
+        <label style={{ marginLeft: "10px", fontSize: "12px" }}><input type="checkbox" checked={showGroundGhost} onChange={e => setShowGroundGhost(e.currentTarget.checked)} /> Ground alignment guide</label>
+      </div>
+    )}
     <main className="workspace-layout">
       <section className="viewer-panel" aria-label="Building scene">
         {manifest ? <>

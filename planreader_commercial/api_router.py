@@ -12,11 +12,12 @@ from typing import Any
 
 from .audit import CommercialAuditLog
 from .auth import CommercialAuthStore
-from .billing import CommercialBillingStore
+from .billing import CommercialBillingStore, PLAN_TIERS
 from .email_service import TransactionalEmailService
 from .pg_store import probe_database_health
 from .preflight import run_preflight_checks
 from .quotes_and_exports import ClientQuotePortal, build_branded_client_quote
+from .saas_pages import render_dashboard_html, render_pricing_html
 from .takeoff_quote_bridge import render_quote_pdf_bytes
 
 
@@ -96,6 +97,25 @@ class CommercialApiRouter:
         if path == "/onboarding":
             return 200, "text/html; charset=utf-8", self._render_onboarding_html().encode("utf-8")
 
+        if path == "/pricing":
+            return 200, "text/html; charset=utf-8", render_pricing_html().encode("utf-8")
+
+        if path == "/dashboard":
+            pf = run_preflight_checks(data_dir=self.data_dir)
+            db_health = probe_database_health(sqlite_fallback_path=self.data_dir / "commercial_platform.db")
+            ws_dir = self.data_dir / "vr_workspaces"
+            workspaces = sorted(
+                p.name.lower()
+                for p in ws_dir.iterdir()
+                if ws_dir.is_dir() and p.is_dir() and (p / "review_scene.json").is_file()
+            ) if ws_dir.is_dir() else []
+            status_payload = {
+                "status": "ok" if (pf["ready"] and db_health["ok"]) else "degraded",
+                "database": db_health,
+                "email_provider": self.email.active_provider(),
+            }
+            return 200, "text/html; charset=utf-8", render_dashboard_html(workspaces=workspaces, status_payload=status_payload).encode("utf-8")
+
         if path.startswith("/api/commercial/portal/") and path.endswith("/pdf"):
             token = path.split("/api/commercial/portal/", 1)[1].rsplit("/pdf", 1)[0].strip("/")
             try:
@@ -150,6 +170,21 @@ class CommercialApiRouter:
                 return 200, "application/json; charset=utf-8", json.dumps(res).encode("utf-8")
 
             body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+
+            if path == "/api/commercial/billing/checkout":
+                plan_code = str(body.get("plan_code") or "builder_pro")
+                if plan_code not in PLAN_TIERS:
+                    raise ValueError(f"Unknown plan_code '{plan_code}'")
+                tier = PLAN_TIERS[plan_code]
+                sess_id = f"cs_planreader_{secrets.token_hex(8)}"
+                return 200, "application/json; charset=utf-8", json.dumps({
+                    "session_id": sess_id,
+                    "plan_code": plan_code,
+                    "plan_name": tier["name"],
+                    "monthly_aud": tier["monthly_aud"],
+                    "mode": "live" if os.environ.get("STRIPE_SECRET_KEY") else "sandbox",
+                    "checkout_url": f"/onboarding?plan={plan_code}&session={sess_id}",
+                }).encode("utf-8")
 
             if path == "/api/commercial/auth/register":
                 co = self.auth.create_company(
