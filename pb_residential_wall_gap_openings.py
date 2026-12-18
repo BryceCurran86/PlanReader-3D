@@ -35,6 +35,7 @@ MIN_WALL_MM = 70.0
 MAX_WALL_MM = 400.0
 MIN_GAP_MM = 300.0
 MAX_GAP_MM = 6500.0
+TAG_BESIDE_WALL_MM = 900.0  # a printed opening tag sits beside its own wall
 MIN_JAMB_MM = 40.0
 GLAZING_SPAN_SHARE = 0.80
 _AXIS_TOL_PT = 0.15
@@ -110,7 +111,7 @@ def _levels(segs):
     return out
 
 
-def _tag_near(words, box, max_dist_pt: float, used: set):
+def _tag_near(words, box, max_dist_pt: float, used: set, beside_pt: float = math.inf):
     best = None
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     for wi, w in enumerate(words or ()):
@@ -120,9 +121,14 @@ def _tag_near(words, box, max_dist_pt: float, used: set):
         if not m:
             continue
         wx, wy = (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2
-        # The tag must sit beside the gap, within its along-wall extent.
-        if not (box[0] - max_dist_pt * 0.5 <= wx <= box[2] + max_dist_pt * 0.5
-                or box[1] - max_dist_pt * 0.5 <= wy <= box[3] + max_dist_pt * 0.5):
+        # The tag must sit beside the gap: inside its along-wall extent and
+        # within ``beside_pt`` of the wall band across it.
+        horizontal = (box[2] - box[0]) >= (box[3] - box[1])
+        along_lo, along_hi, along = (box[0], box[2], wx) if horizontal else (box[1], box[3], wy)
+        across_lo, across_hi, across = (box[1], box[3], wy) if horizontal else (box[0], box[2], wx)
+        if not along_lo - 1.0 <= along <= along_hi + 1.0:
+            continue
+        if max(across_lo - across, across - across_hi, 0.0) > beside_pt:
             continue
         d = math.dist((wx, wy), (cx, cy))
         if d <= max_dist_pt and (best is None or d < best[0]):
@@ -261,7 +267,7 @@ def detect_wall_gap_openings(
     used: set = set()
     openings = []
     for r in sorted(kept, key=lambda r: (r["bounds_pdf_pts"][1], r["bounds_pdf_pts"][0])):
-        tag_kind, tag = _tag_near(words, r["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (r["gap_width_mm"] / mm_per_pt)), used)
+        tag_kind, tag = _tag_near(words, r["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (r["gap_width_mm"] / mm_per_pt)), used, beside_pt=TAG_BESIDE_WALL_MM / mm_per_pt)
         cat = _category(r["gap_kind"], tag_kind)
         openings.append(dict(
             r, kind="wall_gap_" + r["gap_kind"], opening_category=cat, detector="wall_band_gap",
@@ -360,7 +366,7 @@ def detect_drawn_plan_openings(
     others = []
     for g in remaining:
         g = dict(g)
-        tag_kind, tag = _tag_near(words, g["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (g["gap_width_mm"] / mm_per_pt)), used)
+        tag_kind, tag = _tag_near(words, g["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (g["gap_width_mm"] / mm_per_pt)), used, beside_pt=TAG_BESIDE_WALL_MM / mm_per_pt)
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
         others.append(g)

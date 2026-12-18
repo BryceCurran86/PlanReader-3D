@@ -237,3 +237,16 @@ def test_dashed_straight_lines_and_rectangles_are_not_swings():
         page.draw_line((340, 200 + i * 4.0), (340, 202.4 + i * 4.0), color=(0, 0, 0), width=0.24)
     assert find_swing_arcs(page.get_drawings(), MM_PER_PT) == []
     doc.close()
+
+
+def test_tag_binds_only_beside_its_own_gap():
+    """A tag printed beside a different wall, or past the gap's ends, is not bound."""
+    from pb_residential_wall_gap_openings import _tag_near
+
+    box = (100.0, 200.0, 160.0, 203.0)  # horizontal 60 pt gap in a 3 pt wall band
+    beside = (125.0, 206.0, 135.0, 211.0, "SD3")   # just below the band, within its length
+    far_across = (125.0, 300.0, 135.0, 305.0, "W6")  # ~100 pt away across the wall
+    past_end = (175.0, 206.0, 185.0, 211.0, "W7")   # beside the wall but past the gap end
+    used: set = set()
+    assert _tag_near([far_across, past_end], box, 120.0, used, beside_pt=25.5) == (None, None)
+    assert _tag_near([far_across, beside, past_end], box, 120.0, used, beside_pt=25.5) == ("SD", "SD3")
