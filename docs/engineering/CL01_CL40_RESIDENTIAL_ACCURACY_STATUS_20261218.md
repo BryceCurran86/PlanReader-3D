@@ -32,7 +32,7 @@ Tests: 1086 passed, 3 skipped (one environment-only test deselected: it scans lo
 | CL05 title block | Done here | Lot16 rev E construction; 3Laurel R3 construction; Acacia preliminary, sheet 2/10; Q5446 sales/development, ground/first |
 | CL06–CL09 wall mask, thickness, faces, nibs | Earlier code, not rechecked | Acacia wall mask misses walls (thin double lines, frames across door openings) |
 | CL10 closed exterior perimeter | Done here (outlined route) | Q5446 ground 57.425 m / 159.8 m², first 50.825 m L-shape / 121.75 m² |
-| CL11–CL12 dimension binding, sub-chains | Earlier code, not rechecked | |
+| CL11–CL12 dimension binding, sub-chains | Sums done here; binding partly | See "Sub-dimensions against overalls": 35 runs add up, none disagree |
 | CL13–CL14 multi-storey, elevations | Earlier code, not rechecked | |
 | CL15 hash accountability | Earlier code, not rechecked | |
 | CL16 drawn doors/windows | Done here (outlined route) | Q5446 21 + 19; Acacia dashed swings stitched (8 arcs, 2 bound, 6 abstain: frame line drawn across the opening). Not wired into the native route (3Laurel filled walls) |
@@ -430,3 +430,20 @@ explained; the ones inspected sat over a wall thickness or a different interval.
 
 Run time varies on the test machine: Q5446 took 89 to 100 s over eight runs on the same day (45 to 50 s per floor plan),
 with the same spread before this change. Treat the 45 s target as borderline for Q5446, not met with margin.
+
+### Sub-dimensions against overalls (CL12, 19 December)
+
+Each overall size is compared with the run of printed sizes drawn over exactly the same length on a parallel line, wall
+thicknesses included, to 2 mm.
+
+| Plan sheet | Runs that add up | Disagree | Runs with an unread part |
+|---|---|---|---|
+| Lot16 | 23 | 0 | 25 |
+| 3Laurel | 1 | 0 | 1 |
+| Q5446 ground | 5 | 0 | 15 |
+| Q5446 first | 6 | 0 | 15 |
+| Acacia | no dimensions | | |
+
+A disagreement is listed for review and blocks sign-off. A part with no printed size, or one the reader missed, is listed
+as a gap and never filled from the drawing. 3Laurel reconciles only one run: most of its runs do not share both ends with
+a printed overall.

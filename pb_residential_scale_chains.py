@@ -107,3 +107,93 @@ def check_scale_against_chains(tokens: Iterable[tuple[str, tuple[float, float, f
         return {**result, "status": "MISMATCH", "reason": "drawn_chains_agree_on_another_scale",
                 "chains_scale_mm_per_pt": round(other, 5), "chains_scale_error": round(other / mm_per_pt - 1.0, 5)}
     return {**result, "status": "UNVERIFIED", "reason": "fewer_than_three_agreeing_chains_in_both_directions"}
+
+
+CHAIN_TOLERANCE_MM = 2.0
+JOIN_PT = 0.15             # 5 mm at 1:100: a run that starts 10 mm further in (a thicker wall) is another length
+MAX_UNPRINTED_SHARE = 0.2
+MAX_PLAUSIBLE_ERROR = 0.2
+MAX_LISTED = 40
+_SMALL_NUMBER = re.compile(r"\d{2,3}")
+
+
+def _distinct(intervals: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    out: dict[tuple, dict[str, Any]] = {}
+    for i in intervals:
+        out.setdefault((i["axis"], round(i["level_pt"], 1), round(i["from_pt"], 1), round(i["to_pt"], 1), i["value_mm"]), dict(i))
+    return list(out.values())
+
+
+def _small_sizes(tokens: Iterable[tuple[str, tuple[float, float, float, float]]]) -> list[tuple[float, float, float]]:
+    return [(float(text), (b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for text, b in ((t.strip(), b) for t, b in tokens)
+            if _SMALL_NUMBER.fullmatch(text) and 40.0 <= float(text) < MIN_VALUE_MM]
+
+
+def _fill_gap(axis: str, level: float, lo: float, hi: float, stops: Sequence[float], small: Sequence[tuple[float, float, float]],
+              mm_per_pt: float) -> list[float] | None:
+    """Printed small sizes (wall thicknesses) for a gap between two larger ones, tick by tick; None if any is missing."""
+    edges = [lo] + [s for s in stops if lo + JOIN_PT < s < hi - JOIN_PT] + [hi]
+    for parts in ([(lo, hi)], list(zip(edges, edges[1:]))):
+        got = []
+        for a, b in parts:
+            drawn, middle = (b - a) * mm_per_pt, (a + b) / 2
+            near = [(abs(along - middle), value) for value, along, off in
+                    ((v, x, y) if axis == "h" else (v, y, x) for v, x, y in small)
+                    if abs(value - drawn) <= 5.0 and abs(off - level) <= 16.0 and abs(along - middle) <= 22.0]
+            if not near:
+                break
+            got.append(min(near)[1])
+        else:
+            return got
+    return None
+
+
+def reconcile_sub_chains(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
+                         drawings: Iterable[Mapping[str, Any]], mm_per_pt: float) -> dict[str, Any]:
+    """CL12: each overall size against the run of sizes drawn over exactly the same length on a parallel line.
+
+    The printed numbers are added as printed. Runs that leave part of the overall without a printed size are listed as
+    gaps, never filled from the drawing.
+    """
+    tokens, drawings = list(tokens), list(drawings)
+    rows = [i for i in _distinct(dimension_intervals(tokens, drawings))
+            if abs(i["mm_per_pt"] / mm_per_pt - 1.0) <= MAX_PLAUSIBLE_ERROR]
+    small = _small_sizes(tokens)
+    segments = _axis_segments(drawings)
+    closed, broken, gaps = [], [], []
+    seen: set[tuple] = set()
+    for whole in rows:
+        axis, lo, hi = whole["axis"], whole["from_pt"], whole["to_pt"]
+        for level in sorted({i["level_pt"] for i in rows if i["axis"] == axis and abs(i["level_pt"] - whole["level_pt"]) > 1.0}):
+            run = sorted((i for i in rows if i["axis"] == axis and i["level_pt"] == level
+                          and i["from_pt"] >= lo - JOIN_PT and i["to_pt"] <= hi + JOIN_PT), key=lambda i: i["from_pt"])
+            if len(run) < 2 or any(b["from_pt"] < a["to_pt"] - JOIN_PT for a, b in zip(run, run[1:])):
+                continue
+            stops = sorted({p for p, a, b in segments["v" if axis == "h" else "h"] if a - 0.6 <= level <= b + 0.6})
+            sizes, missing, at = [], 0.0, lo
+            for piece in [*run, {"from_pt": hi, "to_pt": hi, "value_mm": None}]:
+                if piece["from_pt"] - at > JOIN_PT:
+                    filled = _fill_gap(axis, level, at, piece["from_pt"], stops, small, mm_per_pt)
+                    if filled is None:
+                        missing += (piece["from_pt"] - at) * mm_per_pt
+                    else:
+                        sizes += filled
+                if piece["value_mm"] is not None:
+                    sizes.append(piece["value_mm"])
+                at = piece["to_pt"]
+            row = {"axis": axis, "overall_mm": whole["value_mm"], "sizes_mm": sizes, "level_pt": round(level, 1),
+                   "from_pt": round(lo, 1), "to_pt": round(hi, 1)}
+            key = (axis, row["level_pt"], row["from_pt"], row["to_pt"], whole["value_mm"])
+            if key in seen:   # the same overall is often printed on several lines
+                continue
+            seen.add(key)
+            if missing > MAX_UNPRINTED_SHARE * whole["value_mm"]:
+                continue      # a few sizes inside a long overall are not its sub-chain
+            if missing:
+                gaps.append({**row, "unprinted_mm": round(missing, 0)})
+                continue
+            error = sum(sizes) - whole["value_mm"]
+            (closed if abs(error) <= CHAIN_TOLERANCE_MM else broken).append({**row, "difference_mm": round(error, 1)})
+    return {"tolerance_mm": CHAIN_TOLERANCE_MM, "closed_count": len(closed), "open_count": len(broken), "gap_count": len(gaps),
+            "closed": closed[:MAX_LISTED], "open": broken[:MAX_LISTED], "gaps": gaps[:MAX_LISTED],
+            "status": "UNAVAILABLE" if not closed and not broken else "DISAGREES" if broken else "RECONCILED"}

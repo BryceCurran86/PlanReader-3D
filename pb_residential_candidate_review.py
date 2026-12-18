@@ -273,9 +273,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             shared_native_drawings(doc[page_index]),words,scale,
             page_text_reader(doc[page_index],height_ocr) if height_ocr is not None else None)
         # CL03: the scale in use against every printed size drawn between two ticks.
-        from pb_residential_scale_chains import check_scale_against_chains
-        scale_chain_check=check_scale_against_chains(
-            [(str(w[4]),tuple(float(v) for v in w[:4])) for w in words],shared_native_drawings(doc[page_index]),scale)
+        from pb_residential_scale_chains import check_scale_against_chains, reconcile_sub_chains
+        figures=[(str(w[4]),tuple(float(v) for v in w[:4])) for w in words]
+        drawn=shared_native_drawings(doc[page_index])
+        scale_chain_check=check_scale_against_chains(figures,drawn,scale)
+        # CL12: sub-dimensions added up against the overall printed over the same length.
+        dimension_chain_sums=reconcile_sub_chains(figures,drawn,scale)
     if features["keyed_bulkheads"]["bulkheads"]:
         features["feature_counts"]["bulkhead"]=max(
             features["feature_counts"].get("bulkhead",0),len(features["keyed_bulkheads"]["bulkheads"]))
@@ -685,6 +688,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         title_block=title_block,
         scale_cross_check=result.get("scale_cross_check"),
         scale_chain_check=scale_chain_check,
+        dimension_chain_sums=dimension_chain_sums,
         fixture_subregion_consolidation=fixture_consolidation,
         resolved_regions=consolidated_regions,
         multi_sheet_alignment=multi_sheet_alignment,

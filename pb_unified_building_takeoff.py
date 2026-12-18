@@ -963,6 +963,12 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
         items.append({"category": "scale_rests_on_printed_scale_only", "detail": "this plan prints no size over a drawn interval, so its scale cannot be checked; confirm one known length on site or with the designer"})
     elif chain.get("status") == "UNVERIFIED":
         items.append({"category": "scale_not_verified_against_dimension_chains", "detail": f"{chain.get('agreeing_intervals')} of {chain.get('intervals_measured')} printed sizes agree; at least three chains in both directions are needed"})
+    sums = evidence.get("dimension_chain_sums") or {}
+    for row in sums.get("open") or ():
+        items.append({"category": "dimensions_do_not_add_up", "detail": f"{' + '.join(f'{v:g}' for v in row['sizes_mm'])} = {sum(row['sizes_mm']):g}, overall printed {row['overall_mm']:g} ({row['difference_mm']:+g} mm)"})
+    if sums.get("gap_count"):
+        worst = max(sums.get("gaps") or ({},), key=lambda row: row.get("unprinted_mm") or 0)
+        items.append({"category": "dimension_runs_with_an_unread_part", "detail": f"{sums['gap_count']} runs have a part with no size printed or read; largest {worst.get('unprinted_mm', 0):g} mm of {worst.get('overall_mm', 0):g}"})
     if sc.get("status") in ("UNVERIFIED", "PARTIAL") and chain.get("status") == "VERIFIED":
         items.append({"category": "outside_walls_differ_from_printed_overalls", "detail": "scale is verified by dimension chains; " + ", ".join(f"{k} traced {v.get('traced_extent_mm')} vs printed {v.get('nearest_printed_mm')}" for k, v in (sc.get('axes') or {}).items() if not v.get('verified'))})
     elif sc.get("status") in ("UNVERIFIED", "PARTIAL"):

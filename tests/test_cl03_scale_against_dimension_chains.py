@@ -1,7 +1,7 @@
 """CL03: the scale in use must agree with at least three drawn dimension chains."""
 import pytest
 
-from pb_residential_scale_chains import check_scale_against_chains
+from pb_residential_scale_chains import check_scale_against_chains, reconcile_sub_chains
 from pb_unified_building_takeoff import build_discrepancy_review_checklist
 
 MM = 35.2778
@@ -76,3 +76,40 @@ def test_verified_scale_is_not_called_unverified_when_outside_walls_differ():
     out = build_discrepancy_review_checklist({"scale_chain_check": {"status": "VERIFIED"}, "scale_cross_check": {
         "status": "UNVERIFIED", "axes": {"width": {"verified": False}}}})
     assert [i["category"] for i in out["items"]] == ["outside_walls_differ_from_printed_overalls"]
+
+
+def chain_sums(rows, drop=(), reprint=None):
+    tokens, lines = plan(rows)
+    tokens = [((reprint or {}).get(t, t), b) for t, b in tokens if t not in drop]
+    return reconcile_sub_chains(tokens, lines, MM)
+
+
+WALLED = [(90, 3600, 70, 2400, 90), (6250,)]
+
+
+def test_run_with_wall_thicknesses_adds_up_to_its_overall():
+    r = chain_sums(WALLED)
+    assert r["status"] == "RECONCILED" and (r["closed_count"], r["open_count"], r["gap_count"]) == (1, 0, 0)
+    assert r["closed"][0]["sizes_mm"] == [90, 3600, 70, 2400, 90]
+
+
+def test_misprinted_size_is_reported_with_its_difference():
+    r = chain_sums(WALLED, reprint={"2400": "2420"})
+    assert r["status"] == "DISAGREES" and r["open"][0]["difference_mm"] == 20
+    out = build_discrepancy_review_checklist({"dimension_chain_sums": r})
+    assert [i["category"] for i in out["items"]] == ["dimensions_do_not_add_up"] and out["signoff_ready"] is False
+
+
+def test_unprinted_part_is_a_gap_and_never_filled_from_the_drawing():
+    r = chain_sums(WALLED, drop=("70",))
+    assert (r["closed_count"], r["open_count"], r["gap_count"]) == (0, 0, 1)
+    assert abs(r["gaps"][0]["unprinted_mm"] - 70) <= 2 and 70 not in r["gaps"][0]["sizes_mm"]
+    assert "dimension_runs_with_an_unread_part" in {
+        i["category"] for i in build_discrepancy_review_checklist({"dimension_chain_sums": r})["items"]}
+
+
+def test_run_that_starts_at_a_thicker_wall_is_not_called_wrong():
+    # 100 + 3590 + 90 and 90 + 3600 + 90 are both 3780: the rooms differ by the wall, not by an error
+    tokens, lines = plan([(90, 3600, 90), (100, 1900, 70, 1620, 90)])
+    r = reconcile_sub_chains(tokens, lines, MM)
+    assert r["open_count"] == 0
