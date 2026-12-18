@@ -30,11 +30,17 @@ _DATUM_VALUE_RE = re.compile(
     re.IGNORECASE,
 )
 _DIRECT_JOINERY_HEAD_RE = re.compile(
-    r"\b(?:JOINERY|DOOR|WINDOW)\s+(?:HEAD\s+)?HEIGHTS?\s+(?:TO\s+BE\s+|[:=]\s*)?(\d{4})\s*(?:MM|AFL)?\b",
+    r"(?<!SGD\s)\b(?:JOINERY|DOOR|WINDOW)\s+(?:(?:HEAD\s+)?HEIGHTS?\s+(?:TO\s+BE\s+|[:=]\s*)?)?(\d{4})\s*(?:MM|AFL)?\b",
     re.IGNORECASE,
 )
 _DIRECT_CEILING_HEIGHT_RE = re.compile(
-    r"\b(\d{4})\s*(?:MM)?\s*(?:HIGH\s+)?(?:CEILING|PLATE)\s*HEIGHT|\b(?:CEILING|PLATE)\s*HEIGHT\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{4})\b",
+    r"\b(\d{4})\s*(?:MM)?\s*(?:HIGH\s+)?(?:CEILING|PLATE)\s*HEIGHT"
+    r"|\b(?:CEILING|PLATE)\s*HEIGHT\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{4})\b"
+    r"|\bCEILING\s*@\s*(\d{4})\s*(?:MM)?\b",
+    re.IGNORECASE,
+)
+_DIRECT_FRAME_PLATE_RE = re.compile(
+    r"\bFRAME\s+(?:HEIGHT\s*[:=]?\s*)?(\d{4})\s*(?:MM)?\b",
     re.IGNORECASE,
 )
 _EXPLICIT_SILL_RE = re.compile(
@@ -42,7 +48,7 @@ _EXPLICIT_SILL_RE = re.compile(
     re.IGNORECASE,
 )
 _PITCH_DEG_RE = re.compile(
-    r"(?:@\s*)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:°|DEG(?:REES?)?)(?:\s*PITCH)?",
+    r"(?:@\s*)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:°|º|DEG(?:REES?)?)(?:\s*PITCH)?",
     re.IGNORECASE,
 )
 _FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -312,12 +318,17 @@ def extract_floor_and_ceiling_heights(
                     direct_heads[val] += 1
                     page_hit = True
             for m in _DIRECT_CEILING_HEIGHT_RE.finditer(text):
-                raw = m.group(1) or m.group(2)
+                raw = m.group(1) or m.group(2) or m.group(3)
                 if raw:
                     val = int(raw)
                     if 2100 <= val <= 4500:
                         direct_ceilings[val] += 1
                         page_hit = True
+            for m in _DIRECT_FRAME_PLATE_RE.finditer(text):
+                val = int(m.group(1))
+                if 2100 <= val <= 4500:
+                    vertical_plates[val] += 1
+                    page_hit = True
             if ocr_engine is not None and len(doc[idx].get_text("words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
                 tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
                 for vp in ocr_labelled_plate_heights(tokens):
@@ -325,7 +336,7 @@ def extract_floor_and_ceiling_heights(
                     page_hit = True
                 ocr_text = "\n".join(t for t, _, rot in tokens if rot == 0)
                 for m in _DIRECT_CEILING_HEIGHT_RE.finditer(ocr_text):
-                    raw = m.group(1) or m.group(2)
+                    raw = m.group(1) or m.group(2) or m.group(3)
                     if raw and 2100 <= int(raw) <= 4500:
                         direct_ceilings[int(raw)] += 1
                         page_hit = True

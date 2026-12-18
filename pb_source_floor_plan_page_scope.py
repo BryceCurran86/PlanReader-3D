@@ -324,18 +324,87 @@ class SourceFloorPlanPageScope:
         }
 
 
+_CORROBORATED_TITLE_BLOCK_ANCHOR_RE = re.compile(
+    r"\b(?:DRAWING\s*NO|SHEET\s*NO|SHEET\s*SIZE|SCALE|DRAWN|ISSUE\s*DATE|JOB\s*NUMBER|PROJECT\s*NO|REV(?:ISION)?)\b",
+    re.IGNORECASE,
+)
+_STANDALONE_SHEET_TITLE_RE = re.compile(
+    r"^(?:COVER\s+SHEET|TITLE\s+SHEET|DRAWING\s+LIST|SITE\s+PLAN|"
+    r"(?:(?:GROUND|UPPER|FIRST|SECOND|LOWER|MAIN|PROPOSED|EXISTING|OVERALL)\s+)*FLOOR\s+PLAN(?:S)?|"
+    r"(?:(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|SIDE|EXTERNAL|INTERNAL)\s+)*ELEVATION(?:S)?|"
+    r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL)\s+)*SECTION(?:S)?|"
+    r"(?:ELECTRICAL|LIGHTING)(?:\s+(?:LAYOUT|PLAN|&\s*LIGHTING\s+PLAN))?|"
+    r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)|"
+    r"ROOF\s+PLAN|LANDSCAPE\s+PLAN|DRAINAGE\s+PLAN|BRACING\s+PLAN|FRAMING\s+PLAN|"
+    r"REFLECTED\s+CEILING\s+PLAN|CEILING\s+PLAN|(?:WINDOW|DOOR|FINISHES?)\s+SCHEDULE)$",
+    re.IGNORECASE,
+)
+
+
 def _title_view_types(text: str) -> frozenset[str]:
     types: set[str] = set()
     for part in _TITLE_SPLIT_RE.split(str(text or "")):
-        if not part.strip():
+        clean = " ".join(part.strip().split())
+        if not clean:
             continue
-        view_type = DrawingViewClassifier.classify_text(part).value
+        view_type = DrawingViewClassifier.classify_text(clean).value
         if view_type != DrawingViewType.UNKNOWN.value:
             types.add(view_type)
-        page_type, confidence, _evidence = weighted_page_type("", "", part)
+        page_type, confidence, _evidence = weighted_page_type("", "", clean)
         if page_type == "Floor Plan" and confidence >= _MIN_PAGE_TYPE_CONFIDENCE:
             types.add(DrawingViewType.FLOOR_PLAN.value)
+        if re.fullmatch(r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL)\s+)*SECTION(?:S)?", clean, re.IGNORECASE):
+            types.add(DrawingViewType.SECTION.value)
+        elif re.fullmatch(r"COVER\s+SHEET|TITLE\s+SHEET", clean, re.IGNORECASE):
+            types.add("register")
+        elif re.fullmatch(r"(?:SITE|LANDSCAPE|DRAINAGE)\s+PLAN", clean, re.IGNORECASE):
+            types.add("other_drawing")
+        elif re.fullmatch(r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)", clean, re.IGNORECASE):
+            types.add("slab_plan")
+        elif re.fullmatch(r"(?:ELECTRICAL|LIGHTING)\s+(?:LAYOUT|PLAN)", clean, re.IGNORECASE):
+            types.add("electrical_plan")
     return frozenset(types)
+
+
+def _corroborated_title_block_titles(page: Any) -> list[str]:
+    """Read standalone sheet titles from a corroborated native bottom-right / right-edge title block.
+
+    Only fires when explicit field-labelled title extraction returns nothing AND
+    the title-block strip contains >= 2 standard title-block metadata anchors
+    (e.g. DRAWING NO, SCALE, SHEET SIZE, DRAWN, ISSUE DATE, JOB NUMBER).
+    """
+    try:
+        width = float(page.rect.width)
+        height = float(page.rect.height)
+    except Exception:  # noqa: BLE001
+        return []
+    if width <= 0 or height <= 0:
+        return []
+    import fitz  # local import to keep module import-safe in mock tests
+
+    strips = (
+        fitz.Rect(width * 0.70, height * 0.80, width, height),
+        fitz.Rect(width * 0.84, 0.0, width, height),
+    )
+    for clip in strips:
+        try:
+            raw_text = page.get_text("text", clip=clip)
+        except Exception:  # noqa: BLE001
+            continue
+        if not raw_text:
+            continue
+        anchors = {m.group(0).upper() for m in _CORROBORATED_TITLE_BLOCK_ANCHOR_RE.finditer(raw_text)}
+        if len(anchors) < 2:
+            continue
+        hits: list[str] = []
+        for line in raw_text.splitlines():
+            clean = " ".join(line.strip().split())
+            if clean and _STANDALONE_SHEET_TITLE_RE.fullmatch(clean):
+                if clean not in hits:
+                    hits.append(clean)
+        if hits:
+            return hits
+    return []
 
 
 def _bound_titles(page: Any, page_number: int) -> list[str]:
@@ -344,7 +413,7 @@ def _bound_titles(page: Any, page_number: int) -> list[str]:
     analysis = title_authority.analyse_cells(
         title_authority.page_cells(page), width, height, int(page_number), "native"
     )
-    return [
+    explicit = [
         str(candidate.text)
         for candidate in analysis.candidates
         if candidate.kind == "label"
@@ -353,6 +422,9 @@ def _bound_titles(page: Any, page_number: int) -> list[str]:
         and candidate.text
         and float(candidate.score) >= _MIN_TITLE_SCORE
     ]
+    if explicit:
+        return explicit
+    return _corroborated_title_block_titles(page)
 
 
 def _viewport_scope_signals(
@@ -493,12 +565,12 @@ def _infer_sheet_role(
     # from architectural floor plans. Notes mentioning beams or slabs are
     # not titles and never select a role. No dimensions or counts are issued.
     if title and not is_mixed:
-        if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:SLAB|FOUNDATION|FOOTING)\s+PLAN", title.strip(), re.IGNORECASE):
+        if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:SLAB|FOUNDATION|FOOTING)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)", title.strip(), re.IGNORECASE):
             return "slab_plan"
         if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:BRACING|FRAMING|STRUCTURAL)\s+PLAN", title.strip(), re.IGNORECASE):
             return "structural_plan"
         if re.fullmatch(
-            r"(?:[A-Z0-9]+\s+)*(?:ELECTRICAL|LIGHTING)(?:\s*(?:&|AND|/|\+)\s*(?:ELECTRICAL|LIGHTING|POWER|DATA|COMMUNICATIONS))*\s+PLAN",
+            r"(?:[A-Z0-9]+\s+)*(?:ELECTRICAL|LIGHTING)(?:\s*(?:&|AND|/|\+)\s*(?:ELECTRICAL|LIGHTING|POWER|DATA|COMMUNICATIONS))*\s+(?:PLAN|LAYOUT)",
             title.strip(),
             re.IGNORECASE,
         ):
@@ -556,6 +628,21 @@ def _classify_page(page: Any, page_index: int) -> SourceFloorPlanPageDecision:
                 authenticated_floor_plan_viewport_count=auth_fp_count,
                 viewport_types=vp_types,
                 is_mixed_sheet=is_mixed,
+            )
+        # Cover sheets / title sheets / drawing registers often contain a table
+        # of contents listing "FLOOR PLAN" and "ROOF PLAN" — never let an F07
+        # viewport hit on a cover sheet override an explicit cover-sheet title.
+        if "register" in types and re.fullmatch(r"COVER\s+SHEET|TITLE\s+SHEET", str(title or "").strip(), re.IGNORECASE):
+            return SourceFloorPlanPageDecision(
+                page_index,
+                NOT_FLOOR_PLAN,
+                NOT_FLOOR_PLAN_PAGE_BOUND_TITLE,
+                title,
+                types,
+                sheet_role="register",
+                authenticated_floor_plan_viewport_count=0,
+                viewport_types=(),
+                is_mixed_sheet=False,
             )
         # A title naming a different drawing must not discard an independently
         # authenticated floor-plan viewport on a mixed sheet. Preserve the
