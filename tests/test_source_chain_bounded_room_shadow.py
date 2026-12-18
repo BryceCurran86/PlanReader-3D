@@ -728,7 +728,7 @@ def test_pitched_ceiling_requires_own_exact_note_and_no_competing_angles():
     assert [tag for tag,_ in C.room_tags(lines)]==["[PITCHED CEILING]"]
 
 
-def test_original_lot16_skylight_retains_gross_host_review_without_false_net():
+def test_original_lot16_skylight_ceiling_is_published_undeducted_and_asks_for_its_size():
     import os,hashlib
     from pathlib import Path
     path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF","documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
@@ -740,17 +740,11 @@ def test_original_lot16_skylight_retains_gross_host_review_without_false_net():
     assert hashlib.sha256(payload).hexdigest()=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
     result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
                                         room_page_indices=(2,),pitch_page_indices=(6,))
-    review,=[m["source_ceiling_review"] for m in result.not_published
-             if m.get("source_ceiling_review",{}).get("location")=="ENS"]
-    assert review["ceiling_profile"]=="raked" and review["pitch_degrees"]==12
-    assert review["gross_host_with_allowance_m2"]==pytest.approx(7.471)
-    assert review["feature_mentions"][0]["label"]=="SKYLIGHT"
-    assert not review["commercial_publishable"] and not review["measurement_authorized"]
-    assert not [q for q in result.quantities if q.family=="ceiling_lining" and q.metadata.get("location")=="ENS"]
-    from pb_source_closed_run_export import sealed_source_closed_run_from_dict
-    from pb_customer_output_verification import verify_sealed_customer_output
-    gross=review["gross_reference_row"]
-    assert gross["quantity_family"]=="ceiling_gross_area" and gross["quantity"]==pytest.approx(7.471)
-    assert gross["row_role"]=="reference_only" and gross["inclusion_status"]=="EXCLUSION"
-    assert verify_sealed_customer_output(sealed_source_closed_run_from_dict(review["gross_reference_seal"]),
-                                         (gross,)).verified_quantity_ids==(gross["quantity_id"],)
+    # Owner rule, 18 December 2026: no skylight size means "publish, say so, ask", not "hold back".
+    request,=[m["source_manual_input_request"] for m in result.not_published if "source_manual_input_request" in m]
+    q,=[q for q in result.quantities if q.family=="ceiling_lining" and q.metadata.get("location")=="ENS"]
+    assert request["quantity_id"]==q.quantity_id and request["location"]=="ENS" and request["source_page"]=="3"
+    assert [s["label"] for s in request["skylights"]]==["SKYLIGHT"]
+    assert q.value==pytest.approx(7.471)==request["measured_quantity_m2"] and q.metadata["roof_pitch_degrees"]==12
+    assert "SKYLIGHT NOT DEDUCTED" in q.metadata["element"] and request["request_id"] in q.evidence_ids
+    assert not [m for m in result.not_published if m.get("source_ceiling_review",{}).get("location")=="ENS"]

@@ -2828,6 +2828,15 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
             int(workspace_id), ()
         )
     )
+    # A skylight with no usable size never holds its ceiling back: the row says
+    # nothing was deducted until the estimator's saved size is applied here.
+    import pb_skylight_size_requests as skylights
+    skylight_requests = skylights.requests_from_reviews(
+        getattr(app, "_ag09_family_coverage_by_workspace", {}).get(int(workspace_id), {})
+        .get("commercial_recovery_reviews", ()))
+    if skylight_requests:
+        ceiling_rows, skylight_requests = skylights.apply_to_rows(
+            ceiling_rows, skylight_requests, skylights.load_answers(app, int(workspace_id)), TAKEOFF_ROW_FIELDS)
     whole_face_finishes = finishes
     mixed_rows, mixed_finishes = _registered_wall_finish_rows(
         app,int(workspace_id),existing_finish_rows=finish_rows,existing_finish_reports=finishes,
@@ -2998,6 +3007,9 @@ def analyse_workspace(app: Any, workspace_id: int) -> Dict[str, Any]:
             ),
             "model_mass_id": mass_id,
         }
+        if skylight_requests or skylights.load_requests(publication, int(workspace_id)):
+            skylights.store_requests(publication, int(workspace_id), skylight_requests)
+        report["skylight_size_requests"] = len(skylight_requests)
         _setting_set(publication, int(workspace_id), report)
     return report
 

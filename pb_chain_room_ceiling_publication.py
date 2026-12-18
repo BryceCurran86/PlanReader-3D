@@ -30,6 +30,7 @@ from pb_layered_plan_publication import (
     ceiling_allowance_from_perimeter_m,
 )
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
+from pb_skylight_size_requests import NEEDED_PREFIX, REASON as SKYLIGHT_REASON, REQUEST_KEY, is_skylight_only
 
 CHAIN_BASIS = "printed clear width x printed clear depth from the plan's dimension chains, walls drawn on all sides"
 
@@ -178,12 +179,15 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         pitch_ids = tuple(stable_contract_id("chain_ceiling_section_pitch", proof, digest_chars=32)
                           for proof in pitch_proof)
         ceiling_evidence = (*figures, profile_id, *pitch_ids)
-        if (page_no,room.tag_box) in unresolved_features:
+        # Owner rule, 18 December 2026: a skylight with no usable size does not hold the ceiling back. It is
+        # published undeducted, says so, and raises a size request. Every other unresolved feature is still held.
+        mentions = unresolved_features.get((page_no, room.tag_box), ())
+        size_needed = is_skylight_only(mentions)
+        if mentions and not size_needed:
             # The independently measured gross host has its own source
             # authority. Seal it separately from the benchmark/customer
             # lining roster: a known feature with incomplete geometry cannot
             # be priced as the uninterrupted ceiling or claim a net quantity.
-            mentions=unresolved_features[(page_no,room.tag_box)]
             feature_proof={"source_sha256":digest,"source_page":str(page_no),
                            "feature_mentions":mentions,"host_entity_id":entity}
             feature_id=stable_contract_id("chain_unresolved_ceiling_feature",feature_proof,digest_chars=32)
@@ -237,13 +241,27 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                                if sloped else "") + ALLOWANCE_BASIS
         if feature_composition is not None:
             basis += "; independently drawn interior feature horizontal coverage replaces host coverage; exposed fascia added once"
+        element = f"{kind.capitalize()} ceiling area (printed sizes, plus allowance)"
+        feature_meta = {}
+        if size_needed:
+            basis += "; a skylight is printed in this room with no usable size, so nothing is deducted for it"
+            skylight_proof = {"source_sha256": digest, "source_page": str(page_no), "feature_mentions": mentions,
+                              "host_entity_id": entity}
+            request_id = stable_contract_id("skylight_size_request", skylight_proof, digest_chars=32)
+            ceiling_evidence = (*ceiling_evidence, request_id)
+            feature_meta = {"source_skylight_not_deducted": skylight_proof, "source_skylight_not_deducted_id": request_id}
+            missing.append({"item": f"{room.tag} on page {page_no}", "reason": SKYLIGHT_REASON, REQUEST_KEY: {
+                "request_id": request_id, "quantity_id": qid, "source_sha256": digest, "source_page": str(page_no),
+                "location": location, "element": element, "measured_quantity_m2": value,
+                "skylights": [{"label": m["label"], "bounds_pdf_pts": list(m["bounds_pdf_pts"])} for m in mentions]}})
+            element = f"{NEEDED_PREFIX}{element}"
         quantities.append(QuantityEvidence(
             quantity_id=qid, family="ceiling_lining", semantic_key=semantic, value=value, unit="m2",
             input_entity_ids=(entity,), evidence_ids=ceiling_evidence, authority="figured_dimension", status="corroborated",
             confidence=1.0, abstained=False, metadata={
                 "document_id": document_id, "revision_id": revision_id, "project_id": project_id, "source_sha256": digest,
                 "workspace_id": workspace_id, "source_page": str(page_no), "commercial_projection_allowed": True,
-                "section": "Ceilings", "element": f"{kind.capitalize()} ceiling area (printed sizes, plus allowance)",
+                "section": "Ceilings", "element": element,
                 "location": location, "measurement_basis": basis, "ceiling_profile": kind,
                 "printed_width_mm": room.width_mm, "printed_depth_mm": room.depth_mm, "plan_area_m2": float(plan_m2),
                 "roof_pitch_degrees": pitch if sloped else None, "measured_area_m2": round(float(measured), 3),
@@ -257,7 +275,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                     "source_finish_hatch_recovery_id":recovery_id} if recovery_id else {}),
                 **({"source_flat_feature_lining":feature_composition[1],
                     "source_flat_feature_lining_id":feature_composition[2]}
-                   if feature_composition is not None else {})}))
+                   if feature_composition is not None else {}),
+                **feature_meta}))
         traces[qid] = CommercialTakeoffSourceTrace(
             workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
             source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
@@ -437,7 +456,7 @@ def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scop
     if review_sink is not None:
         review_sink.extend(result.commercial_recovery_reviews)
         review_sink.extend(item for item in result.not_published
-                           if "source_ceiling_review" in item)
+                           if "source_ceiling_review" in item or REQUEST_KEY in item)
     if result.status != "published" or result.sealed_run is None:
         return ()
     checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)

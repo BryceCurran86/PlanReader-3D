@@ -83,7 +83,6 @@ def test_explicit_skylight_shaft_and_hatch_void_are_sealed_without_guessing():
     ("COFFER 1200 X 600 MM DEPTH 200 MM", True, 1200),
     ("COFFER 1200 X 600 MM DEPTH 200 MM", False, 1250),
     ("ACCESS HATCH 1200 X 600 MM", False, 1200),
-    ("SKYLIGHT 1200 X 600 MM DEPTH 200 MM", False, 1200),
 ])
 def test_unresolved_feature_cannot_publish_undifferentiated_gross_ceiling(label, duplicate, width):
     from test_source_chain_bounded_room_shadow import sheet, PT

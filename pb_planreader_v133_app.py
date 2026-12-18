@@ -53,6 +53,9 @@ verify_opening_production_v175(app)
 apply_3d_canonical_integration(app)
 # Phase 6A is presentation/read-only and wraps the shared workspace hero only.
 apply_commercial_workspace_v160(app)
+# A skylight the plans give no size for: ask under the page header on every page.
+from pb_skylight_size_requests import apply as apply_skylight_size_requests
+apply_skylight_size_requests(app)
 from pb_structural_workspace_integration import apply as apply_structural_workspace
 apply_structural_workspace(app)
 from planreader_commercial.streamlit_panel import apply_commercial_suite
