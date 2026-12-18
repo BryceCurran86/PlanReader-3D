@@ -148,3 +148,19 @@ The six Q5446 benchmark items bind to tiled-face and alfresco producers whose re
 Still open on Acacia: powder room leaks through its doorway; KITCHEN/MEALS legend numbers are inside
 the open-plan region but not bound as labels; laundry, bathroom, carport, living court, water tank and
 services not traced.
+
+### CL22/CL25 follow-up: doorways closed along drawn door swings
+
+`_swing_doorway_chords`: each drawn swing arc (solid or dashed, from `find_swing_arcs`) offers its two
+axis-aligned radii (hinge to arc end) as frame-stroke candidates. They pass the room mask's existing
+rule that both ends touch a wall, so the closed-leaf line across the doorway is kept and the open leaf
+(ending in the room) is not. This closes doors beside wall corners that the straight-gap bridge misses.
+
+| Plan | Effect (checked on the drawings) |
+|---|---|
+| Acacia p1 | BATHROOM (5.15 m2) separated from the open plan; its red room number "9" is not read by OCR so it stays unlabelled |
+| Q5446 p0 | GUEST (7.79 m2) separated from the kitchen/entry region; under-stair store and the cupboard by W10 separated |
+| Q5446 p1 | 32 m2 "BED / W.I.R" blob split into BED 2, BED 3, BED 4 and the hall |
+| Lot16, 3Laurel | identical |
+
+Acacia still open: POWDER ROOM and LAUNDRY join the open plan; OCR misses red room numbers 5, 6, 7, 9.

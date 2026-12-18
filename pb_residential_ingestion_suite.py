@@ -749,6 +749,23 @@ FRAME_LINE_MIN_WIDTH_PT = 0.2
 FRAME_LINE_LEVEL_TOL_PT = 0.6
 
 
+
+DOORWAY_CHORD_AXIS_TOL_DEG = 3.0
+
+
+def _swing_doorway_chords(drawings: Any, mm_per_pt: float) -> list[tuple[float, float, float, float]]:
+    """Axis-aligned hinge-to-arc-end radii of drawn door swing arcs."""
+    from pb_residential_swing_door_arcs import find_swing_arcs
+
+    chords: list[tuple[float, float, float, float]] = []
+    for arc in find_swing_arcs(drawings, mm_per_pt):
+        cx, cy = arc.centre
+        for ex, ey in (arc.start, arc.end):
+            ang = math.degrees(math.atan2(ey - cy, ex - cx)) % 90.0
+            if min(ang, 90.0 - ang) <= DOORWAY_CHORD_AXIS_TOL_DEG:
+                chords.append((cx, cy, float(ex), float(ey)))
+    return chords
+
 def _thin_wall_face_frame_lines(drawings: Any, bars: Sequence[Any]) -> set[tuple[int, int]]:
     """Thin dark axis lines that continue a drawn wall's face and pair across its thickness.
 
@@ -1081,6 +1098,11 @@ def trace_outlined_vector_floor_plan(
                         else:
                             xm = 0.5 * (x0 + x1)
                             seg_list.append((xm, y0, xm, y1))
+
+        # Drawn door swings: each radius (hinge to arc end) is a candidate doorway
+        # chord. Like every frame stroke it is only drawn when both ends touch a
+        # wall, which keeps the closed-leaf line and rejects the open leaf.
+        seg_list.extend(_swing_doorway_chords(drw, mm_per_pt))
 
         # 4. Seal double-line wall cavities + admit drawn window/door frame strokes touching walls
         sealed = cv2.morphologyEx(wall_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)))

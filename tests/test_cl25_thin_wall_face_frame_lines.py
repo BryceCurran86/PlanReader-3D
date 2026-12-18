@@ -32,3 +32,18 @@ def test_unpaired_or_off_face_or_light_lines_are_rejected():
         _line(104.2, 60.0, 104.2, 140.0, width=0.12),   # hairline
     ]
     assert _thin_wall_face_frame_lines(drw, BARS) == set()
+
+
+def test_swing_arc_gives_both_axis_radii_as_doorway_chord_candidates():
+    import math
+
+    from pb_residential_ingestion_suite import _swing_doorway_chords
+
+    # 820 mm quarter-circle swing at 1:100 (35.2778 mm/pt), hinge at (200, 300).
+    r = 820.0 / 35.277778
+    pts = [(200.0 + r * math.cos(math.radians(a)), 300.0 - r * math.sin(math.radians(a))) for a in range(0, 91, 5)]
+    items = [("l", P(x=a[0], y=a[1]), P(x=b[0], y=b[1])) for a, b in zip(pts, pts[1:])]
+    drw = [{"color": (0, 0, 0), "width": 0.24, "dashes": "[] 0", "fill": None, "items": items}]
+    chords = _swing_doorway_chords(drw, 35.277778)
+    ends = sorted((round(c[2] - c[0], 1), round(c[3] - c[1], 1)) for c in chords)
+    assert ends == sorted([(round(r, 1), 0.0), (0.0, round(-r, 1))])
