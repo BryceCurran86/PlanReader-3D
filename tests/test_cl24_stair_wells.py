@@ -76,3 +76,15 @@ def test_the_opening_is_taken_off_the_upper_floor_once():
     assert beside["inter_storey_floor_structure_m2"] == 20 and beside["stair_opening_m2"] == 6
     named = align_multistorey_levels([ground, level(1, [room("HALL", 0, 0, 4, 5), room("STAIR", 4, 0, 6, 3)], [well])])["levels"][1]
     assert named["inter_storey_floor_structure_m2"] == 20 and named["stair_void_deduction_m2"] == 6
+
+
+def test_levels_line_up_on_the_stair_they_share():
+    stair = {"bbox_pdf_pts": [4, 1, 6, 3], "width_mm": 2250, "going_mm": 240, "floor_is_open": False}
+    moved = {**stair, "bbox_pdf_pts": [24, 11, 26, 13], "width_mm": 2213}
+    ground = level(0, [room("BATH", 0, 0, 2, 2)], [stair])
+    upper = level(1, [room("ENSUITE", 20, 10, 22, 12), room("BED", 15, 5, 19, 9)], [moved])
+    aligned = align_multistorey_levels([ground, upper])
+    assert aligned["datum_basis"] == "shared_drawn_stair" and aligned["levels"][1]["datum_offset_m"] == [20, 10]
+    assert [s["xy_offset_m"] for s in aligned["aligned_wet_plumbing_stacks"]] == [0]
+    other = level(1, upper["regions"], [{**moved, "width_mm": 1000}])
+    assert align_multistorey_levels([ground, other])["datum_basis"] == "named_room_extents"

@@ -22,6 +22,7 @@ EDGE_TOL_MM = 110.0
 SIDE_GAP_MM = 250.0
 LANDING_MM = 1500.0
 LABEL_REACH_MM = 500.0
+SAME_STAIR_TOL = 0.05
 _DIRECTION = re.compile(r"^(UP|DN|DOWN)\b\.?", re.IGNORECASE)
 
 Box = tuple[float, float, float, float]
@@ -175,3 +176,16 @@ def open_floor_overlap_m2(wells: Sequence[Mapping[str, Any]], counted: Sequence[
         return 0.0, 0.0
     opening, unit = unary_union(holes), mm_per_pt**2 / 1e6
     return opening.area * unit, (opening.intersection(unary_union(list(counted))).area * unit if counted else 0.0)
+
+
+def shared_stair_corners_m(pages: Sequence[Mapping[str, Any]]) -> list[tuple[float, float]]:
+    """The top-left corner (metres) of one stair on every level, or nothing unless it is clearly the same stair."""
+    if len(pages) < 2 or any(len(p.get("stair_wells") or ()) != 1 or not p.get("mm_per_pt") for p in pages):
+        return []
+    wells = [p["stair_wells"][0] for p in pages]
+    first = wells[0]
+    for well in wells[1:]:
+        if abs(well["width_mm"] - first["width_mm"]) > SAME_STAIR_TOL * first["width_mm"] or abs(well["going_mm"] - first["going_mm"]) > 5:
+            return []
+    return [(w["bbox_pdf_pts"][0] * p["mm_per_pt"] / 1000.0, w["bbox_pdf_pts"][1] * p["mm_per_pt"] / 1000.0)
+            for w, p in zip(wells, pages)]

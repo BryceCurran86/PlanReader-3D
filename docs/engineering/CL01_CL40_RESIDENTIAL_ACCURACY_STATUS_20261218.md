@@ -325,6 +325,27 @@ walls. On Q5446 it finds the stair on both floors: 240 mm going, upstairs openin
 Acacia and the two apartment pages report no stair.
 
 The multi-storey step now takes the opening off the upper floor only where a counted room covers it. It also used to
-subtract a room named "Stair" twice; that is fixed. On Q5446 no named upstairs room covers the opening, so nothing is
-deducted. The upstairs floor total there is still only its named rooms (38.3 m2 of a printed 121.81 m2), because several
-upstairs rooms are traced without a label.
+subtract a room named "Stair" twice; that is fixed. On Q5446 no named upstairs room covers the opening, so nothing is deducted.
+
+### Room lettering read as wall, and stair alignment (CL06, CL13, CL21)
+
+Outlined CAD draws bold room names as solid shapes. They were read as wall and bridged to the nearest real wall, which cut
+notches into rooms and made them too small. Ink wholly inside a word OCR has read is now lettering. "MASTER", "M.P.R" and
+"LDRY" are also recognised as room names.
+
+| Q5446 room | Before | After |
+|---|---|---|
+| Bed 2 with its walk-in robe | 8.70 + 0.85 m2 | 11.82 m2 |
+| Bed 3 with robe entry | 8.88 m2 | 10.32 m2 |
+| Bed 4 with robe entry | 6.27 + 1.62 m2 | 9.40 m2 |
+| Master with robe entry | 20.60 m2, unnamed | 22.14 m2 |
+| M.P.R | 7.43 m2, unnamed | 8.18 m2 |
+| Guest with robe | 7.79 m2 | 11.13 m2 |
+| Upstairs named rooms | 38.3 m2 | 73.6 m2 |
+
+The printed first-floor area (121.81 m2) is gross: it also holds walls, halls, the stair and cupboards. The halls carry no
+printed name and stay unnamed. These rooms were checked by eye against the drawing; the sheet prints no net room areas.
+The provisional, unpublished Q5446 cost estimate rises with the corrected areas. Lot16, 3Laurel and Acacia are unchanged.
+
+Floors are lined up on the stair they share when each level shows exactly one and the two agree, instead of on the corner
+of whichever rooms happen to be named.

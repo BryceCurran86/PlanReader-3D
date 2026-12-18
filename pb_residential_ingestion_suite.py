@@ -357,7 +357,7 @@ def cross_check_schedules_against_openings(
 # ---------------------------------------------------------------------------
 # T42: True multi-storey & apartment alignment + stair voids + wet stacks
 # ---------------------------------------------------------------------------
-_WET_NAME_RE = re.compile(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|WC|TOILET|POWDER|LAUNDRY|L'DRY|KITCHEN)\b", re.IGNORECASE)
+_WET_NAME_RE = re.compile(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|WC|TOILET|POWDER|LAUNDRY|L'?DRY|KITCHEN)\b", re.IGNORECASE)
 _STAIR_NAME_RE = re.compile(r"\b(?:STAIR|STAIRS|VOID|LIFT|LOBBY)\b", re.IGNORECASE)
 _BALCONY_NAME_RE = re.compile(r"\b(?:BALCONY|TERRACE|DECK|VERANDAH|LOGGIA)\b", re.IGNORECASE)
 
@@ -372,7 +372,9 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
     if not candidates:
         return {"schema_version": INGESTION_SUITE_SCHEMA_VERSION, "storey_count": 0, "levels": []}
 
-    from pb_residential_stair_wells import open_floor_overlap_m2
+    from pb_residential_stair_wells import open_floor_overlap_m2, shared_stair_corners_m
+
+    stair_corners = shared_stair_corners_m(candidates)
 
     levels: list[dict[str, Any]] = []
     base_origin: Optional[tuple[float, float]] = None
@@ -424,6 +426,8 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
 
         ox = min(xs) if xs else 0.0
         oy = min(ys) if ys else 0.0
+        if stair_corners:  # the same stair on every level fixes the levels better than whichever rooms are named
+            ox, oy = stair_corners[idx]
         if base_origin is None:
             base_origin = (ox, oy)
         datum_dx = round(ox - base_origin[0], 4)
@@ -481,6 +485,7 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
         "total_stair_void_deduction_m2": round(sum(lv["stair_void_deduction_m2"] for lv in levels), 3),
         "total_balcony_area_m2": round(sum(lv["balcony_area_m2"] for lv in levels), 3),
         "aligned_wet_plumbing_stacks": wet_stacks,
+        "datum_basis": "shared_drawn_stair" if stair_corners else "named_room_extents",
         "levels": levels,
     }
 
@@ -729,8 +734,8 @@ def diff_ordered_geometry_revisions(
 # T41 / AG05 / AG08: General ISO-128 CAD Lineweight + Outlined-Vector Floor Plan Review
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
-    r"\b(MASTER\s*BED|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
-    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|LAUNDRY|L'DRY|"
+    r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
+    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|LAUNDRY|L'?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|"
     r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|ROBE|LINEN|STORE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUDROOM|GUEST|PORTICO|COURT)\b",
@@ -825,6 +830,26 @@ def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt
         out.extend(flush)
         pieces = [q for q in pieces if q not in flush]
     return out
+
+def _lettering_boxes(tokens: Sequence[Mapping[str, Any]], pad: float = 1.0) -> list[tuple[float, float, float, float]]:
+    """Boxes of the words read on the plan. Ink lying wholly inside one is lettering, never wall.
+
+    Outlined CAD draws bold room names as solid shapes as heavy as walls. Words with fewer than two letters in a row
+    (dimensions, door sizes) are left out, so a misread mark beside a wall cannot hide wall ink. A room number read
+    apart from its name ("BED" "4") belongs to it when it follows on the same line.
+    """
+    plan = [tk for tk in tokens if tk["roi"] == "plan_core"]
+    words = [tk["bbox"] for tk in plan if re.search(r"[A-Za-z]{2}|(?:[A-Za-z]\.){2}", str(tk["text"]))]
+    numbers = [tk["bbox"] for tk in plan if re.fullmatch(r"\d{1,2}", str(tk["text"]).strip())]
+    for n in numbers:
+        if any(abs((n[1] + n[3]) - (w[1] + w[3])) <= 0.6 * (w[3] - w[1]) and -2.0 <= n[0] - w[2] <= w[3] - w[1] for w in tuple(words)):
+            words.append(n)
+    return [(b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad) for b in words]
+
+
+def _is_lettering(x0: float, y0: float, x1: float, y1: float, boxes: Sequence[tuple[float, float, float, float]]) -> bool:
+    return any(b[0] <= x0 and b[1] <= y0 and x1 <= b[2] and y1 <= b[3] for b in boxes)
+
 
 def _swing_doorway_chords(drawings: Any, mm_per_pt: float) -> list[tuple[float, float, float, float]]:
     """Axis-aligned hinge-to-arc-end radii of drawn door swing arcs."""
@@ -1142,6 +1167,8 @@ def trace_outlined_vector_floor_plan(
             sx0, sy0, sx1, sy1 = sp.bounds
             if min(sx1 - sx0, sy1 - sy0) * mm_per_pt <= 340.0:
                 bars.append(sp)
+        lettering = _lettering_boxes(all_tokens)
+        bars = [p for p in bars if not _is_lettering(*p.bounds, lettering)]
 
         if len(bars) < 4:
             return {
@@ -1212,6 +1239,8 @@ def trace_outlined_vector_floor_plan(
                     length_mm = math.hypot(dx, dy) * mm_per_pt
                     if length_mm < 150.0 or length_mm > 18000.0:
                         continue
+                    if _is_lettering(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), lettering):
+                        continue
                     if min(dx, dy) * mm_per_pt <= 40.0:
                         if is_heavy_cut and length_mm >= 180.0:
                             px0, py0 = int(round(x0 * px_per_pt)), int(round(y0 * px_per_pt))
@@ -1222,7 +1251,7 @@ def trace_outlined_vector_floor_plan(
                 elif op == "re":
                     r = item[1]
                     x0, y0, x1, y1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
-                    if not (bx0 <= x0 and x1 <= bx1 and by0 <= y0 and y1 <= by1):
+                    if not (bx0 <= x0 and x1 <= bx1 and by0 <= y0 and y1 <= by1) or _is_lettering(x0, y0, x1, y1, lettering):
                         continue
                     bw_mm, bh_mm = (x1 - x0) * mm_per_pt, (y1 - y0) * mm_per_pt
                     if min(bw_mm, bh_mm) <= 320.0 and 200.0 <= max(bw_mm, bh_mm) <= 15000.0:
