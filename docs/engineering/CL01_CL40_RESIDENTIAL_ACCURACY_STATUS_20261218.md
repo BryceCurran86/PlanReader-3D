@@ -207,3 +207,30 @@ checked scale. Four reference plans: rooms and outputs unchanged (Acacia wall-in
 | CL36 cabinetry | MEASURED Lot16/3Laurel; partial Q5446; abstained Acacia. |
 | CL37 waterproofing/electrical | Costed rows only where a source sheet exists; Q5446/Acacia electrical and plumbing abstain. |
 | CL38 | Fixed (above). |
+
+## 96-item residential score (Lot16 27, 3Laurel 63, Q5446 6); Frozen120 and Maryborough not used
+
+Method: `tools/gpt3_owner_all_source_role_handoff.produce_all_source_roles` per project with the official
+worker settings (native input coverage, finish text shadow, abstention receipts, layered building ceilings,
+chain room areas), originals read in place, then
+`benchmarks/frozen_holdout/full_plan_v2/run_selected_project_scoreboard.py` for the three projects with the
+committed maps in `docs/engineering/benchmark_identity_maps_20261211`. Each run in a clean git worktree.
+
+| Commit | Within tolerance | Outside | Missed | Unsupported extra outputs | Lineage conflicts |
+|---|---|---|---|---|---|
+| `79a3d3139` (before this session) | 91 | 3 | 2 | 238 | 0 |
+| `47886a29a` (this session's code) | 91 | 3 | 2 | 238 | 0 |
+
+The three sealed runs are byte-identical between the two commits, so this session's changes do not move
+the 96-item score. All 96 items are executed. Failing items (same in both):
+
+| Item | State |
+|---|---|
+| lot16-floor-ensuite-area | outside tolerance (30.8%) - the L-ensuite case of the Dec 13 ruling |
+| lot16-ceiling-ensuite-raked-12deg-area | missed - same ensuite |
+| 3laurel-ceiling-gf-living-area | outside tolerance (6.5%) |
+| 3laurel-ceiling-main-living-area | outside tolerance (5.5%) |
+| q5446-first-bath-floor-tiling-area | missed |
+
+This local reproduction gives 91/96, not the 94/96 frozen / 96/96 recorded in the launch runbook; the
+difference predates this session and is in the 3Laurel living ceilings and the Q5446 first-floor bath.
