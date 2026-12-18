@@ -316,3 +316,15 @@ one image at a time, at the old speed. Parity was measured on Windows only.
 
 Q5446 is about 48 s per floor plan, still above the 45 s target when its sheets are counted per plan, and 96 s for the set.
 What remains is mostly OCR with every core busy.
+
+### Stair openings (CL24)
+
+`pb_residential_stair_wells.py` finds a stair from evenly spaced treads with an UP or DN mark, and extends it to the drawn
+walls. On Q5446 it finds the stair on both floors: 240 mm going, upstairs opening 2213 x 2649 mm, 5.86 m2 (the plan prints
+"2250 STAIR VOID"). On the ground floor it names the enclosed region under the upper flight as the under-stair space.
+Acacia and the two apartment pages report no stair.
+
+The multi-storey step now takes the opening off the upper floor only where a counted room covers it. It also used to
+subtract a room named "Stair" twice; that is fixed. On Q5446 no named upstairs room covers the opening, so nothing is
+deducted. The upstairs floor total there is still only its named rooms (38.3 m2 of a printed 121.81 m2), because several
+upstairs rooms are traced without a label.

@@ -372,6 +372,8 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
     if not candidates:
         return {"schema_version": INGESTION_SUITE_SCHEMA_VERSION, "storey_count": 0, "levels": []}
 
+    from pb_residential_stair_wells import open_floor_overlap_m2
+
     levels: list[dict[str, Any]] = []
     base_origin: Optional[tuple[float, float]] = None
     wet_centroids_by_level: list[tuple[str, list[tuple[str, float, float]]]] = []
@@ -390,6 +392,7 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
         stair_void_m2 = 0.0
         balcony_m2 = 0.0
         gross_floor_m2 = 0.0
+        counted: list[Any] = []
         wet_pts: list[tuple[str, float, float]] = []
 
         for reg in regions:
@@ -414,6 +417,7 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
                 balcony_m2 += area_m2
             else:
                 gross_floor_m2 += area_m2
+                counted.append(Polygon(pts).buffer(0))
             if _WET_NAME_RE.search(name):
                 c = poly.centroid
                 wet_pts.append((name, float(c.x), float(c.y)))
@@ -427,8 +431,10 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
 
         level_id = f"level-{idx + 1}"
         level_name = "Ground Floor" if idx == 0 else (f"Level {idx + 1}" if idx > 1 else "Upper Floor")
-        # Upper-level net suspended slab/joist area excludes stair void opening
-        inter_storey_slab_m2 = round(max(0.0, gross_floor_m2 - stair_void_m2), 3) if idx > 0 else 0.0
+        # The suspended floor leaves out the stair opening. Rooms named as a stair or void are already outside
+        # ``gross_floor_m2``; a stair read from its treads is taken off only where a counted room covers it.
+        opening_m2, opening_in_rooms_m2 = open_floor_overlap_m2(p.get("stair_wells") or (), counted, mm_per_pt) if idx > 0 else (0.0, 0.0)
+        inter_storey_slab_m2 = round(max(0.0, gross_floor_m2 - opening_in_rooms_m2), 3) if idx > 0 else 0.0
         elevation_m = round(sum(lv["floor_to_floor_m"] for lv in levels), 3)
         floor_to_floor_m = round((h_mm / 1000.0) + 0.30, 3)
 
@@ -443,7 +449,8 @@ def align_multistorey_levels(pages: Sequence[Mapping[str, Any]]) -> dict[str, An
             "floor_to_floor_m": floor_to_floor_m,
             "datum_offset_m": [datum_dx, datum_dy],
             "gross_internal_floor_m2": round(gross_floor_m2, 3),
-            "stair_void_deduction_m2": round(stair_void_m2, 3),
+            "stair_void_deduction_m2": round(stair_void_m2 + opening_in_rooms_m2, 3),
+            "stair_opening_m2": round(opening_m2, 3),
             "inter_storey_floor_structure_m2": inter_storey_slab_m2,
             "balcony_area_m2": round(balcony_m2, 3),
             "wet_room_count": len(norm_wet),
@@ -1710,6 +1717,10 @@ def trace_outlined_vector_floor_plan(
             exterior_wall_envelope, ocr_words, mm_per_pt=mm_per_pt,
         )
 
+        # CL24: stairs from drawn treads; regions are untouched, the multi-storey step leaves the opening out.
+        from pb_residential_stair_wells import find_stair_wells
+        stair_wells = find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions)
+
         # Compute gross footprint from valid rooms + bounding walls
         wall_touch = cv2.bitwise_and(sealed_used, cv2.dilate(valid_int, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))))
         gross_mask = cv2.bitwise_or(valid_int, wall_touch)
@@ -1760,6 +1771,7 @@ def trace_outlined_vector_floor_plan(
             "drawn_opening_audit": {k: v for k, v in drawn_openings.items() if k != "openings"},
             "exterior_wall_envelope": exterior_wall_envelope,
             "scale_cross_check": scale_cross_check,
+            "stair_wells": stair_wells,
             "unbound_labels": [],
             "summary_areas_m2": {
                 "net_internal_all_regions_m2": net_m2,
