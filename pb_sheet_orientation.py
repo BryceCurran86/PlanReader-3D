@@ -1,7 +1,8 @@
 """CL04: sheets filed sideways or upside down are traced from an upright copy, with the map back to the original page.
 
-Only quarter turns shown by the sheet's own reading direction are made. A page whose text does not clearly read one
-way is left alone. The copy turns page content and nothing else; the registered original file is never changed.
+Quarter turns follow the sheet's own reading direction and small skews its own text or ruled lines. A page that does
+not clearly show either is left alone. The copy turns page content and nothing else; the registered original file is
+never changed.
 """
 from __future__ import annotations
 
@@ -21,6 +22,14 @@ OCR_DPI = 110
 MIN_OCR_WORDS = 4
 MAX_READ_BOXES = 60
 MIN_AGREEING = 3
+MAX_SKEW_DEG = 3.5
+MIN_SKEW_DEG = 0.02        # below this a 1 m plan drifts by less than half a millimetre on paper
+MIN_SCAN_SKEW_DEG = 0.1    # a scan's angle is only known to a few hundredths of a degree
+MIN_LINE_PT = 20.0
+MIN_LINES_PT = 3000.0
+MIN_LINE_SHARE = 0.5
+MAX_SKEW_PATHS = 4000
+SCAN_DPI = 150
 # Words any set of drawings prints somewhere on a sheet; only their number per reading direction is compared.
 _DRAWING_WORDS = re.compile(
     r"\b(?:PLAN|FLOOR|GROUND|FIRST|ELEVATION|SECTION|SCALE|DATE|DRAWN|DRAWING|SHEET|PROJECT|CLIENT|REVISION|NOTES?|"
@@ -131,29 +140,141 @@ def outlined_turns(doc: Any, reader: Any = None) -> dict[int, int]:
     return dict(sorted(out.items()))
 
 
-def upright_pdf(payload: bytes, turns: Mapping[int, int]) -> bytes:
-    """The same document with the given pages turned clockwise; always the same bytes for the same input."""
+def _shared_angle(angles: Any, weights: Any, share: float) -> float | None:
+    """The one small angle (degrees) that at least ``share`` of the weight lies along; None when there is none."""
+    import numpy as np
+
+    a, w = np.asarray(angles, dtype=float), np.asarray(weights, dtype=float)
+    near = np.abs(a) <= MAX_SKEW_DEG + 0.5
+    if not near.any():
+        return None
+    bins, edges = np.histogram(a[near], bins=160, range=(-4.0, 4.0), weights=w[near])
+    k = int((bins + np.append(bins[1:], 0.0)).argmax())
+    held = (a >= edges[k] - 0.025) & (a <= edges[k] + 0.125)
+    if w[held].sum() < share * w.sum():
+        return None
+    order = np.argsort(a[held])
+    total = np.cumsum(w[held][order])
+    angle = float(a[held][order][np.searchsorted(total, total[-1] / 2.0)])
+    return angle if abs(angle) <= MAX_SKEW_DEG else None
+
+
+def _off_axis(dx: float, dy: float) -> float:
+    return (math.degrees(math.atan2(dy, dx)) + 45.0) % 90.0 - 45.0
+
+
+def scan_skew(gray: Any) -> float | None:
+    """Skew of a scanned sheet from its long ruled lines, refined on where its ink lines up."""
+    import cv2
+    import numpy as np
+
+    ink = (gray < 160).astype(np.uint8) * 255
+    found = cv2.HoughLinesP(ink, 1, np.pi / 1800, 200, minLineLength=200, maxLineGap=3)
+    if found is None:
+        return None
+    seg = found.reshape(-1, 4).astype(float)
+    d = seg[:, 2:] - seg[:, :2]
+    coarse = _shared_angle([_off_axis(x, y) for x, y in d], np.hypot(d[:, 0], d[:, 1]), MIN_LINE_SHARE)
+    if coarse is None:
+        return None
+    h, w = ink.shape
+
+    def sharpness(angle: float) -> float:
+        turned = cv2.warpAffine(ink, cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0), (w, h)).astype(np.float32)
+        return float(sum(np.square(np.diff(turned.sum(axis=axis))).sum() for axis in (0, 1)))
+    tried = [coarse + step / 50.0 for step in range(-8, 9)]
+    return max(tried, key=sharpness)
+
+
+def page_skew(page: Any) -> float:
+    """Degrees clockwise the displayed sheet is tilted from square, 0.0 when straight or not clearly tilted."""
+    frame = page.rotation_matrix
+    angles, weights = [], []
+    for block in page.get_text("dict", flags=fitz.TEXT_PRESERVE_LIGATURES).get("blocks") or ():
+        for line in block.get("lines") or ():
+            dx, dy = line["dir"]
+            letters = sum(len(word) for span in line.get("spans") or () for word in re.findall(r"[A-Za-z]{3,}", str(span.get("text") or "")))
+            if letters:
+                angles.append(_off_axis(dx * frame.a + dy * frame.c, dx * frame.b + dy * frame.d))
+                weights.append(letters)
+    if sum(weights) >= MIN_LETTERS:
+        skew = _shared_angle(angles, weights, MIN_SHARE)
+        return skew if skew is not None and abs(skew) >= MIN_SKEW_DEG else 0.0
+    angles, weights = [], []
+    paths = page.get_cdrawings()
+    for path in paths[::1 + len(paths) // MAX_SKEW_PATHS]:   # an even sample: a tilt shows in every part of a sheet
+        for item in path.get("items") or ():
+            if item[0] == "l":
+                dx, dy = item[2][0] - item[1][0], item[2][1] - item[1][1]
+                length = math.hypot(dx, dy)
+                if length >= MIN_LINE_PT:
+                    angles.append(_off_axis(dx * frame.a + dy * frame.c, dx * frame.b + dy * frame.d))
+                    weights.append(length)
+    if sum(weights) >= MIN_LINES_PT:
+        skew = _shared_angle(angles, weights, MIN_LINE_SHARE)
+        return skew if skew is not None and abs(skew) >= MIN_SKEW_DEG else 0.0
+    if not page.get_images():
+        return 0.0
+    import numpy as np
+
+    pix = page.get_pixmap(dpi=SCAN_DPI, colorspace=fitz.csGRAY, alpha=False)
+    skew = scan_skew(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, :pix.width])
+    return skew if skew is not None and abs(skew) >= MIN_SCAN_SKEW_DEG else 0.0
+
+
+def page_skews(doc: Any) -> dict[int, float]:
+    """Tilted pages, with the degrees clockwise each is off square."""
+    found = {page.number: page_skew(page) for page in doc}
+    return {number: skew for number, skew in found.items() if skew}
+
+
+def _straighten(page: Any, skew: float) -> None:
+    """Turn an unrotated page's content anticlockwise by ``skew`` about the middle of its box."""
+    page.clean_contents()
+    doc, box = page.parent, page.cropbox
+    centre = fitz.Point((box.x0 + box.x1) / 2, page.mediabox.y1 - (box.y0 + box.y1) / 2)   # PDF axes, y up
+    c, s = math.cos(math.radians(skew)), math.sin(math.radians(skew))
+    x, y = centre
+    head = f"q {c:.12f} {s:.12f} {-s:.12f} {c:.12f} {x - c * x + s * y:.9f} {y - s * x - c * y:.9f} cm\n"
+    stream = page.get_contents()[0]
+    doc.update_stream(stream, head.encode() + doc.xref_stream(stream) + b"\nQ")
+
+
+def upright_pdf(payload: bytes, turns: Mapping[int, int], skews: Mapping[int, float] | None = None) -> bytes:
+    """The same document with the given pages turned and squared up; always the same bytes for the same input."""
+    skews = skews or {}
     with fitz.open(stream=payload, filetype="pdf") as doc:
-        for number, turn in sorted(turns.items()):
+        for number in sorted({*turns, *skews}):
             page = doc[number]
-            page.set_rotation((page.rotation + turn) % 360)
+            page.set_rotation((page.rotation + turns.get(number, 0)) % 360)
             page.remove_rotation()
+            if skews.get(number):
+                _straighten(page, skews[number])
         return doc.tobytes(no_new_id=True)
 
 
-def to_original_matrix(turn: int, width: float, height: float) -> list[float]:
+def to_original_matrix(turn: int, width: float, height: float, skew: float = 0.0) -> list[float]:
     """PDF matrix taking a point on the upright page to the original page as displayed (``width`` x ``height``)."""
-    return [float(v) for v in {0: (1, 0, 0, 1, 0, 0), 90: (0, -1, 1, 0, 0, height), 180: (-1, 0, 0, -1, width, height),
-                               270: (0, 1, -1, 0, width, 0)}[turn]]
+    quarter = fitz.Matrix(*{0: (1, 0, 0, 1, 0, 0), 90: (0, -1, 1, 0, 0, height), 180: (-1, 0, 0, -1, width, height),
+                            270: (0, 1, -1, 0, width, 0)}[turn])
+    if not skew:
+        return [float(v) for v in quarter]
+    x, y = (height / 2, width / 2) if turn % 180 else (width / 2, height / 2)
+    c, s = math.cos(math.radians(skew)), math.sin(math.radians(skew))
+    tilt = fitz.Matrix(c, s, -s, c, x - c * x + s * y, y - s * x - c * y)
+    return [float(v) for v in tilt * quarter]
 
 
-def orientation_record(payload: bytes, upright: bytes, turns: Mapping[int, int]) -> dict[str, Any]:
+def orientation_record(payload: bytes, upright: bytes, turns: Mapping[int, int],
+                       skews: Mapping[int, float] | None = None) -> dict[str, Any]:
     """What was turned, and how a traced point goes back to the registered original."""
+    skews = skews or {}
     with fitz.open(stream=payload, filetype="pdf") as doc:
         return {"basis": "sheet_reading_direction", "upright_copy_sha256": sha256(upright).hexdigest(),
-                "pages": [{"page_index": n, "turned_clockwise_deg": t,
-                           "upright_to_original_matrix": to_original_matrix(t, doc[n].rect.width, doc[n].rect.height)}
-                          for n, t in sorted(turns.items())]}
+                "pages": [{"page_index": n, "turned_clockwise_deg": turns.get(n, 0), "skew_removed_deg": skews.get(n, 0.0),
+                           "upright_to_original_matrix": to_original_matrix(
+                               turns.get(n, 0), doc[n].rect.width, doc[n].rect.height, skews.get(n, 0.0))}
+                          for n in sorted({*turns, *skews})]}
 
 
 def drawn_upright(payload: bytes, report: Mapping[str, Any]) -> bytes:
@@ -161,7 +282,8 @@ def drawn_upright(payload: bytes, report: Mapping[str, Any]) -> bytes:
     record = report.get("sheet_orientation")
     if not record:
         return payload
-    upright = upright_pdf(payload, {int(p["page_index"]): int(p["turned_clockwise_deg"]) for p in record["pages"]})
+    upright = upright_pdf(payload, {int(p["page_index"]): int(p["turned_clockwise_deg"]) for p in record["pages"]},
+                          {int(p["page_index"]): float(p.get("skew_removed_deg") or 0.0) for p in record["pages"]})
     if sha256(upright).hexdigest() != record["upright_copy_sha256"]:
         raise ValueError("upright_copy_does_not_match_report")
     return upright

@@ -249,38 +249,40 @@ def complete_fixed_wall_stage(pdf_path, baseline, *, progress=lambda stage:None)
         return result
 
 
+@shared_native_inventory_scope()
 def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """The ordered review of one document, whichever way its sheets were filed (CL04).
 
-    Sheets that read sideways or upside down are traced from an upright copy made in a temporary folder. The report
+    Sheets that read sideways, upside down or slightly tilted are traced from an upright copy made in a temporary folder. The report
     names the registered original as its source and records each turn with the map back to the original page.
     """
-    from pb_sheet_orientation import native_turns, orientation_record, outlined_turns, upright_pdf, with_original_digest
+    from pb_sheet_orientation import native_turns, orientation_record, outlined_turns, page_skews, upright_pdf, with_original_digest
     from pb_source_floor_plan_page_scope import FLOOR_PLAN
     from tempfile import TemporaryDirectory
     source=Path(pdf_path); payload=source.read_bytes(); digest=sha256(payload).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
-    with fitz.open(stream=payload,filetype='pdf') as doc: turns=native_turns(doc)
-    if not turns:
+    with fitz.open(source) as doc: turns=native_turns(doc); skews=page_skews(doc)
+    if not turns and not skews:
         report=_run_upright_geometry(source,expected_source_sha256=digest,progress=progress)
         if any(p['classification']==FLOOR_PLAN for p in report['page_selection']): return report
         # No floor plan was found: drawn lettering may be lying on its side, which no text can show.
         progress('Check which way the drawn lettering reads')
         with fitz.open(stream=payload,filetype='pdf') as doc: turns=outlined_turns(doc)
         if not turns: return report
-    progress(f'Turn {len(turns)} sheet(s) upright')
-    upright=upright_pdf(payload,turns)
+    elif skews and not turns:
+        with fitz.open(stream=upright_pdf(payload,{},skews),filetype='pdf') as doc: turns=outlined_turns(doc)
+    progress(f'Turn {len({*turns,*skews})} sheet(s) upright')
+    upright=upright_pdf(payload,turns,skews)
     with TemporaryDirectory(prefix='upright-sheets-') as folder:
         copy=Path(folder)/'upright.pdf'; copy.write_bytes(upright)
         report=_run_upright_geometry(copy,progress=progress)
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
-    record=orientation_record(payload,upright,turns)
+    record=orientation_record(payload,upright,turns,skews)
     report=with_original_digest(report,record['upright_copy_sha256'],digest)
     report['sheet_orientation']=record
     return report
 
 
-@shared_native_inventory_scope()
 def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """Automatic document classification, then one locked pipeline per plan.
 

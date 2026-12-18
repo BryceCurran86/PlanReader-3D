@@ -958,6 +958,43 @@ def _end_touches_bar(axis: str, level: float, lo: float, hi: float, bars: Sequen
         if bar.bounds[0] - reach <= x <= bar.bounds[2] + reach and bar.bounds[1] - reach <= y <= bar.bounds[3] + reach
     )
 
+def _drawn_clear_spans_mm(cx: float, cy: float, axis: str, bars: Sequence[Any], mm_per_pt: float) -> list[float]:
+    """Wall-to-wall distances drawn along ``axis`` ("h" or "v") on parallel lines up to 1.5 m either side of a label.
+
+    Lines through a doorway or past the room's end measure something else; the caller takes what several agree on.
+    """
+    spans: list[float] = []
+    along = cx if axis == "h" else cy
+    for step in range(-1500, 1501, 250):
+        across = (cy if axis == "h" else cx) + step / mm_per_pt
+        before, after = [], []
+        for bar in bars:
+            x0, y0, x1, y1 = bar.bounds
+            lo, hi, a0, a1 = (x0, x1, y0, y1) if axis == "h" else (y0, y1, x0, x1)
+            if a0 <= across <= a1:
+                if hi <= along:
+                    before.append(hi)
+                elif lo >= along:
+                    after.append(lo)
+        if before and after:
+            spans.append((min(after) - max(before)) * mm_per_pt)
+    return spans
+
+
+def _figure_for_room(values: Sequence[tuple[float, float]], at: float, drawn_mm: Sequence[float]) -> float:
+    """The printed figure that most drawn wall-to-wall distances agree with; by position alone when none has three.
+
+    A room's clear size and its size over the walls are printed on neighbouring chains at the same place, so position
+    cannot tell them apart.
+    """
+    def agreeing(value: float) -> int:
+        return sum(abs(value - span) <= max(60.0, 0.03 * span) for span in drawn_mm)
+
+    best = max(agreeing(v) for v, _at in values)
+    kept = [v for v in values if agreeing(v[0]) == best] if best >= 3 else list(values)
+    return min(kept, key=lambda v: abs(v[1] - at))[0]
+
+
 def trace_outlined_vector_floor_plan(
     pdf_path: str | Path,
     page_index: int,
@@ -1551,8 +1588,10 @@ def trace_outlined_vector_floor_plan(
             area_f: Optional[float] = None
             basis_f = ""
             if h_vals and v_vals:
-                w_mm_f = min(h_vals, key=lambda item: abs(item[1] - anc["cx"]))[0]
-                d_mm_f = min(v_vals, key=lambda item: abs(item[1] - anc["cy"]))[0]
+                drawn_w = _drawn_clear_spans_mm(anc["cx"], anc["cy"], "h", bars, mm_per_pt)
+                drawn_d = _drawn_clear_spans_mm(anc["cx"], anc["cy"], "v", bars, mm_per_pt)
+                w_mm_f = _figure_for_room(h_vals, anc["cx"], drawn_w)
+                d_mm_f = _figure_for_room(v_vals, anc["cy"], drawn_d)
                 if rname in ocr_area_table:
                     tbl_a = ocr_area_table[rname]
                     best_pair = min(

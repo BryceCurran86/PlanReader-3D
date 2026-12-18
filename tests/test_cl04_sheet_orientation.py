@@ -120,6 +120,58 @@ def test_sparse_sheet_follows_the_set_only_when_it_all_agrees(monkeypatch, answe
     assert so.outlined_turns(doc, object()) == expected
 
 
+def tilted(deg, kind="flag", turn=0, text=True):
+    """The sheet turned, then tilted ``deg`` clockwise on screen."""
+    with fitz.open(stream=drawing(kind, turn, text), filetype="pdf") as doc:
+        page = doc[0]
+        for i in range(12):
+            page.draw_line(fitz.Point(30, 200 + 12 * i) * page.derotation_matrix, fitz.Point(380, 200 + 12 * i) * page.derotation_matrix)
+        page.remove_rotation()
+        so._straighten(page, -deg)
+        return doc.tobytes()
+
+
+@pytest.mark.parametrize("deg", [-3.0, -0.4, 0.05, 1.7, 3.0])
+@pytest.mark.parametrize("text", [True, False])
+def test_small_skew_is_measured_from_text_or_ruled_lines(deg, text):
+    with fitz.open(stream=tilted(deg, text=text), filetype="pdf") as doc:
+        assert so.page_skews(doc) == {0: pytest.approx(deg, abs=0.002)}
+
+
+@pytest.mark.parametrize("turn", [0, 90, 180, 270])
+def test_turned_and_tilted_sheet_is_squared_up_and_maps_back(turn):
+    payload = tilted(1.7, turn=turn)
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        turns, skews = so.native_turns(doc), so.page_skews(doc)
+    upright = so.upright_pdf(payload, turns, skews)
+    with fitz.open(stream=upright, filetype="pdf") as doc:
+        assert so.native_turns(doc) == {} and so.page_skews(doc) == {}
+        line = next(l for b in doc[0].get_text("dict")["blocks"] for l in b.get("lines", ()) if "GROUND" in l["spans"][0]["text"])
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        before = next(l for b in doc[0].get_text("dict")["blocks"] for l in b.get("lines", ()) if "GROUND" in l["spans"][0]["text"])
+    record = so.orientation_record(payload, upright, turns, skews)
+    back = fitz.Point(line["spans"][0]["origin"]) * fitz.Matrix(*record["pages"][0]["upright_to_original_matrix"])
+    assert tuple(back) == pytest.approx(tuple(before["spans"][0]["origin"]), abs=0.05)
+    assert so.drawn_upright(payload, {"sheet_orientation": record}) == upright
+
+
+def test_lines_at_many_angles_are_not_a_skew():
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=600)
+    for i in range(40):
+        page.draw_line((50, 300), (550, 100 + 10 * i))
+    assert so.page_skews(doc) == {}
+
+
+@pytest.mark.parametrize("deg", [0.0, -2.2, 1.3])
+def test_scan_skew_is_read_from_its_picture(deg):
+    with fitz.open(stream=tilted(deg), filetype="pdf") as doc:
+        pix = doc[0].get_pixmap(dpi=150)
+        out = fitz.open()
+        out.new_page(width=600, height=400).insert_image(fitz.Rect(0, 0, 600, 400), pixmap=pix)
+    assert so.page_skews(fitz.open(stream=out.tobytes(), filetype="pdf")).get(0, 0.0) == pytest.approx(deg, abs=0.05)
+
+
 def test_report_names_the_original_and_overlay_document_is_checked(monkeypatch, tmp_path):
     import pb_geometry_fixed_wall_pipeline as pipe
 

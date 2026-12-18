@@ -349,6 +349,16 @@ _STANDALONE_SHEET_TITLE_RE = re.compile(
 )
 
 
+# One storey drawn again for a service trade ("ELECTRICAL FIRST FLOOR PLAN", "GROUND FLOOR LIGHTING LAYOUT"). Its walls
+# are a copy of the floor plan's and must never be measured as another storey.
+_SERVICE = r"(?:ELECTRICAL|LIGHTING|POWER|PLUMBING|HYDRAULICS?|MECHANICAL)"
+_STOREY = r"(?:(?:GROUND|FIRST|SECOND|THIRD|UPPER|LOWER|MAIN|PROPOSED|LEVEL|\d+)\s+)*(?:FLOOR\s+)?"
+_SERVICE_FLOOR_PLAN_RE = re.compile(
+    r"(?:" + _SERVICE + r"\s+" + _STOREY + r"|" + _STOREY + _SERVICE + r"\s+)(?:FLOOR\s+)?(?:PLANS?|LAYOUTS?)" + _SHEET_SUFFIX,
+    re.IGNORECASE,
+)
+
+
 def _title_view_types(text: str) -> frozenset[str]:
     types: set[str] = set()
     full_clean = " ".join(str(text or "").strip().split())
@@ -365,6 +375,9 @@ def _title_view_types(text: str) -> frozenset[str]:
     for part in _TITLE_SPLIT_RE.split(full_clean):
         clean = " ".join(part.strip().split())
         if not clean:
+            continue
+        if _SERVICE_FLOOR_PLAN_RE.fullmatch(clean):
+            types.add("electrical_plan" if re.search(r"ELECTRICAL|LIGHTING|POWER", clean, re.IGNORECASE) else "other_drawing")
             continue
         view_type = DrawingViewClassifier.classify_text(clean).value
         if view_type != DrawingViewType.UNKNOWN.value:
@@ -618,6 +631,8 @@ def _infer_sheet_role(
             title.strip(),
             re.IGNORECASE,
         ):
+            return "electrical_plan"
+        if "electrical_plan" in view_types:
             return "electrical_plan"
     for candidate in (
         DrawingViewType.SCHEDULE.value,

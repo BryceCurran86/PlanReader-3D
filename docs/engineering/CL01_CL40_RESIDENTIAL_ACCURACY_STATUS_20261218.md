@@ -383,5 +383,28 @@ Lot16 and Acacia also kept their rooms at all six turns (90, 180 and 270, by pag
 areas were compared there, Lot16's only by room names and count. These are turned copies of our plans, not sheets a
 customer filed that way.
 
-Not covered: small skew (within 3 degrees) on scans, and an outlined set in which only some sheets are sideways while a
+Not covered: an outlined set in which only some sheets are sideways while a
 floor plan is already readable. Checking drawn lettering adds about 33 s on Q5446, only when no floor plan was found.
+
+### Slightly tilted sheets (CL04, 19 December)
+
+Tilt up to 3.5 degrees is read from the sheet's text, then its ruled lines, then (scans only) the picture, and removed in
+the same upright copy. Tilted copies of the four plans, traced in full:
+
+| Plan | Tilt | Result against upright |
+|---|---|---|
+| Lot16 | 1.7 | all 2,076 values the same |
+| Acacia | -2.5 | all 704 the same |
+| 3Laurel | 0.8 | all 1,904 take-off values the same |
+| Q5446 | 3.0 | one door reads its printed 720 instead of the drawn 770.5; everything else the same |
+| Q5446 | -1.2 | all 2,859 shared values the same; 44 fields on the upright side have no counterpart |
+
+Scan tilt is measured to about 0.05 degrees on drawn test scans. No full take-off from a real scanned house plan was
+compared. In the local library of drawings, no straight sheet was flagged.
+
+The tilted Q5446 runs exposed two faults that did not depend on tilt, both fixed:
+
+- **CL01**: "ELECTRICAL FIRST FLOOR PLAN" counted as another storey whenever its title could be read. Service plans of a
+  storey are no longer measured as floor plans.
+- **CL11**: LIVING could take 3710 (size over the walls) instead of 3230 (the room), because both are printed at the same
+  place. The figure that the drawn walls agree with is now taken.
