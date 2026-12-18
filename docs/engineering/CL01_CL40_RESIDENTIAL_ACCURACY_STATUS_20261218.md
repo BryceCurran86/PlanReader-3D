@@ -42,12 +42,12 @@ Tests: 1086 passed, 3 skipped (one environment-only test deselected: it scans lo
 | CL20 open passages | Done here (outlined route) | Jamb caps both ends, no wall alongside |
 | CL21 space accounting | Done here | Printed names without a region listed; blocks sign-off (Acacia). Count now includes labels already bound to regions: Q5446 15 + 5, Lot16 16, 3Laurel 26 (all bound; producers report no unbound labels), Acacia 14 (13 without a region) |
 | CL22–CL24 complex rooms, closets, voids | Earlier code, not rechecked | |
-| CL25 Acacia + apartment | Open | Acacia runs (fallback) but 4 of 14 legend spaces traced; no apartment plan validated |
+| CL25 Acacia + apartment | Mostly done | Acacia: every walled interior space traces (see below); laundry/bathroom labels missing (OCR). Apartment: NSW Manor Homes 4-unit plan now traces bedrooms 02, baths 01, laundries, services, lobby, stair; bed 01, bath 02 and living areas still leak |
 | CL26 heights, fail closed | Done here (outlined route) | OCR plate height only when its nearest label says PLATE(S) |
 | CL27–CL28 raked ceilings, bulkheads | Earlier code, not rechecked | 3Laurel reports 2 bulkheads, pitch 25°; Lot16 raked zones |
 | CL29–CL30 roofs, eaves | Partly done here | Outlined-text elevations now read by OCR one printed line at a time: Q5446 concrete roof tiles @ 22.5° (was none). Eave width still fail-closed on Q5446 (the 450 figure is a separate token beside "EAVE -") |
 | CL31–CL37 finishes, framing, cabinetry, waterproofing, electrical | Earlier code, not rechecked | Lot16 and 3Laurel MEASURED rows; Q5446/Acacia electrical and plumbing ABSTAINED (no such sheets) |
-| CL38 keys and cent parity | Earlier code, not rechecked | |
+| CL38 keys and cent parity | Done here | 0 duplicate rate/opening keys on four plans; line totals now equal printed qty x rate to the cent (was 2-5 c off); subtotal and GST exact |
 | CL39 publication blockers | Done here | Non-construction issue, unverified scale, unaccounted printed spaces added to the checklist |
 | CL40 tests, CI, <45 s/plan | Partly done | Tests added and passing locally; CI not run (not pushed). Lot16 and Acacia under 45 s; 3Laurel 54 s; Q5446 131–152 s, of which ~85 s is page-title OCR of ten sheets |
 
@@ -177,3 +177,33 @@ laundry, bathroom, bedroom 1, bedroom 2, winter court. Carport, living court, wa
 have no enclosing walls and are correctly not traced. Remaining: laundry and bathroom labels (red room
 numbers not read by OCR), laundry tub bench strip split off as a 1.08 m2 scrap (fixture consolidation
 needs a wall thickness, see CL07).
+
+## CL25 apartment plan: NSW Manor Homes (four units)
+
+`other plans/09_NSW_Planning_Manor_Homes_01_Studio_Johnston.pdf`: ground floor (units 1-2) page 17, first
+floor (units 3-4) page 18, site page 2. Before: all three pages abstained (native exterior gate, then the CAD
+review found no closed rooms). Cause: walls are unstroked 25% grey solid fills, lighter than the 22% wall-ink
+limit. `_solid_wall_fill_polygons` admits neutral fills up to 35% grey whose thickness (2 x area / perimeter)
+is 40-300 mm and length >= 300 mm.
+
+After (page 17): BED 02 x2, BATH 01 x2, LDRY x2, UNIT SERVICES x2, lobby (split in two along the mirror line),
+STAIR. Page 18: same units plus two 73 m2 merged living regions. Still open: BED 01, BATH 02 and
+living/kitchen/dining leak through windows and doors drawn outside the solid wall fills; page 2 (site) has no
+checked scale. Four reference plans: rooms and outputs unchanged (Acacia wall-inventory hash only).
+
+## Audit of remaining earlier-era items (four replays, r15)
+
+| Item | Finding |
+|---|---|
+| CL01 deskew, CL04 rotation/skew, CL02 multi-viewport | Not exercised: all five plan sheets are unrotated A3 with one plan viewport each. No evidence either way. |
+| CL06 furniture filter | Lot16 source cleanup reports original retained, fixture removal incomplete; outlined route excludes < 0.35 pt fixture lines and now admits thin lines only as paired/anchored wall-face frames. |
+| CL09 short walls/nibs | Lot16 5, 3Laurel 49 recovered; Q5446 and Acacia 0 (structural authentication abstains without a wall thickness, CL07). |
+| CL15 hash accountability | Lot16 67 and 3Laurel 98 dimension hashes without a bound wall owner (not 100%). |
+| CL22 complex rooms | Door-swing closure now separates Q5446 GUEST and three first-floor bedrooms; L-shaped and open-plan regions trace as single regions. |
+| CL24 stair voids | No stair void or under-stair store reported on Q5446 (two storeys); under-stair store now traced as an unlabelled region only. Not done. |
+| CL27/CL28 ceilings | Lot16 raked zones + skylights (12 deg); 3Laurel bulkhead + square-set (25 deg); Q5446 and Acacia: no features. Q5446 prints "DENOTES 300mm DEEP BULKHEAD TO PLASTER FACE" (read by OCR) but the ceiling-feature stage reads native text only. Gap; that stage's files are being edited by another session, so not changed here. Room pitch assignment unauthenticated on all four. |
+| CL31-CL34 finishes | Wall finish observations: Lot16 6, 3Laurel 12, Q5446 0, Acacia 0; physical face assignment unauthenticated on all. |
+| CL35 framing | ACKNOWLEDGED_PARTIAL on all four. |
+| CL36 cabinetry | MEASURED Lot16/3Laurel; partial Q5446; abstained Acacia. |
+| CL37 waterproofing/electrical | Costed rows only where a source sheet exists; Q5446/Acacia electrical and plumbing abstain. |
+| CL38 | Fixed (above). |
