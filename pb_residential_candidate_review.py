@@ -84,6 +84,20 @@ def register_candidate_evidence(source, digest, scope):
     return registration
 
 
+_HEIGHT_OCR: list[Any] = []
+
+
+def _height_ocr_engine() -> Any:
+    """One RapidOCR engine per process for height sheets (model load is ~4 s)."""
+    if not _HEIGHT_OCR:
+        try:
+            from rapidocr import RapidOCR
+            _HEIGHT_OCR.append(RapidOCR())
+        except (ImportError, RuntimeError, OSError):
+            return None
+    return _HEIGHT_OCR[0]
+
+
 def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None):
     """Read-only sidecar for a completed, identity-bound candidate page."""
     source=Path(source)
@@ -164,13 +178,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     done("dimension_consensus_and_jamb_candidates_reviewed")
     # CL26: outlined-text CAD sets print heights as glyph outlines; read their
     # height sheets with OCR (label-paired figures only, never a default).
-    height_ocr=None
-    if result.get("trace_method")=="outlined_vector_cad_review":
-        try:
-            from rapidocr import RapidOCR
-            height_ocr=RapidOCR()
-        except (ImportError, RuntimeError, OSError):
-            height_ocr=None
+    height_ocr=_height_ocr_engine() if result.get("trace_method")=="outlined_vector_cad_review" else None
     heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages,ocr_engine=height_ocr).to_dict()
     # Keep printed TP/JL datums but reject a nominal top plate as a universal
     # finished ceiling height. No document-wide height becomes a wall-face owner.

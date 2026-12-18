@@ -37,6 +37,7 @@ quantity is issued. Imported by no live path.
 """
 from __future__ import annotations
 
+import bisect
 from collections import Counter, defaultdict
 import re
 from collections.abc import Mapping
@@ -1301,10 +1302,25 @@ def _attach_caps(strips: list[_Strip]) -> list[_Strip]:
     one-piece wall of the perpendicular orientation and fake an interruption. Caps may chain
     (a cap beside a cap), so this runs to a fixed point."""
     current = list(strips)
+    # Coordinates never change (only the forced orientation does), so an index
+    # on x0 and y0 lists every strip that can satisfy either test below. The
+    # candidates are visited in list order, so the first match is unchanged.
+    by_x0 = sorted((s.x0, i) for i, s in enumerate(current))
+    by_y0 = sorted((s.y0, i) for i, s in enumerate(current))
+    x0_keys = [v for v, _ in by_x0]
+    y0_keys = [v for v, _ in by_y0]
+    margin = 0.02 + 1e-9
+
+    def _cap_candidates(strip: _Strip) -> list[int]:
+        found = {i for _, i in by_x0[bisect.bisect_left(x0_keys, strip.x0 - margin):bisect.bisect_right(x0_keys, strip.x0 + margin)]}
+        found.update(i for _, i in by_y0[bisect.bisect_left(y0_keys, strip.y0 - margin):bisect.bisect_right(y0_keys, strip.y0 + margin)])
+        return sorted(found)
+
+    candidates = [_cap_candidates(s) for s in current]
     for _ in range(len(current)):
         changed = False
         for index, strip in enumerate(current):
-            for other in current:
+            for other in (current[j] for j in candidates[index]):
                 if other is strip:
                     continue
                 if other.vertical and not strip.vertical and _close(strip.x0, other.x0, 0.02) and _close(strip.x1, other.x1, 0.02)                         and (_close(strip.y0, other.y1) or _close(strip.y1, other.y0)):

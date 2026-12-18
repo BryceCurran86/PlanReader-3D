@@ -60,6 +60,19 @@ def _bezier_arc(page, c, r, a0, a1, width=0.72):
     shape.commit()
 
 
+def _dashed_arc(page, c, r, a0, a1, dashes=16, width=0.24):
+    """Each dash its own path; every other dash bends at a vertex (two segments)."""
+    step = (a1 - a0) / dashes
+    for i in range(dashes):
+        s0, s1 = a0 + step * i, a0 + step * (i + 0.6)
+        pts = [(c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a)))
+               for a in ((s0, s1) if i % 2 else (s0, (s0 + s1) / 2, s1))]
+        shape = page.new_shape()
+        shape.draw_polyline(pts)
+        shape.finish(color=(0.1, 0.1, 0.1), width=width, closePath=False)
+        shape.commit()
+
+
 def _plan(arc_kind="polyline"):
     """A 6 m x 4 m room, one 820 door on the bottom wall, one 1810 window on the top."""
     doc = fitz.open()
@@ -89,6 +102,8 @@ def _plan(arc_kind="polyline"):
     r = _pt(820)
     if arc_kind == "polyline":
         _polyline_arc(page, hinge, r, 0, -90)
+    elif arc_kind == "dashed":
+        _dashed_arc(page, hinge, r, 0, -90)
     else:
         _bezier_arc(page, hinge, r, 0, -90)
     page.draw_line(hinge, (hinge[0] + r * math.cos(math.radians(-70)), hinge[1] + r * math.sin(math.radians(-70))),
@@ -98,7 +113,7 @@ def _plan(arc_kind="polyline"):
     return doc, page, (door_lo, door_hi), (win_lo, win_hi)
 
 
-@pytest.mark.parametrize("arc_kind", ["polyline", "bezier"])
+@pytest.mark.parametrize("arc_kind", ["polyline", "bezier", "dashed"])
 def test_swing_arc_found_in_both_encodings(arc_kind):
     doc, page, _, _ = _plan(arc_kind)
     arcs = find_swing_arcs(page.get_drawings(), MM_PER_PT)
@@ -107,7 +122,7 @@ def test_swing_arc_found_in_both_encodings(arc_kind):
     doc.close()
 
 
-@pytest.mark.parametrize("arc_kind", ["polyline", "bezier"])
+@pytest.mark.parametrize("arc_kind", ["polyline", "bezier", "dashed"])
 def test_drawn_openings_one_door_one_window_no_double_count(arc_kind):
     doc, page, (dlo, _dhi), _ = _plan(arc_kind)
     res = detect_drawn_plan_openings(page.get_drawings(), mm_per_pt=MM_PER_PT, words=page.get_text("words"))
@@ -207,4 +222,18 @@ def test_scale_unauthenticated_abstains():
     doc, page, _, _ = _plan()
     res = detect_swing_doors(page.get_drawings(), mm_per_pt=0)
     assert res["status"] == "ABSTAINED" and res["openings"] == []
+    doc.close()
+
+
+def test_dashed_straight_lines_and_rectangles_are_not_swings():
+    """Hidden-line dashes (straight runs, dashed boxes) never stitch into a door arc."""
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=400)
+    for i in range(30):
+        x = 50 + i * 4.0
+        page.draw_line((x, 100), (x + 2.4, 100), color=(0, 0, 0), width=0.24)
+    for i in range(10):  # dashed square corner: two straight runs meeting at 90 degrees
+        page.draw_line((300 + i * 4.0, 200), (302.4 + i * 4.0, 200), color=(0, 0, 0), width=0.24)
+        page.draw_line((340, 200 + i * 4.0), (340, 202.4 + i * 4.0), color=(0, 0, 0), width=0.24)
+    assert find_swing_arcs(page.get_drawings(), MM_PER_PT) == []
     doc.close()

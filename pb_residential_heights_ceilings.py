@@ -194,6 +194,30 @@ def _ocr_page_tokens(page: Any, ocr_engine: Any, *, dpi: int = 170, rotations: S
     return out
 
 
+# One OCR read per (engine, file version, page): a shared elevation sheet is
+# registered to every floor plan of the set and would otherwise be read again
+# for each one. The engine object itself is part of the key and is kept alive.
+_OCR_TOKEN_CACHE: dict[tuple[Any, ...], tuple[Any, list[tuple[str, tuple[float, float, float, float], int]]]] = {}
+
+
+def _cached_ocr_page_tokens(source: Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float, float, float], int]]:
+    try:
+        st = Path(source).stat()
+        key: Optional[tuple[Any, ...]] = (id(ocr_engine), str(Path(source).resolve()), st.st_mtime_ns, st.st_size, int(page.number))
+    except (OSError, AttributeError, TypeError, ValueError):
+        key = None
+    if key is not None:
+        hit = _OCR_TOKEN_CACHE.get(key)
+        if hit is not None and hit[0] is ocr_engine:
+            return list(hit[1])
+    tokens = _ocr_page_tokens(page, ocr_engine)
+    if key is not None:
+        if len(_OCR_TOKEN_CACHE) >= 32:
+            _OCR_TOKEN_CACHE.clear()
+        _OCR_TOKEN_CACHE[key] = (ocr_engine, list(tokens))
+    return tokens
+
+
 def ocr_labelled_plate_heights(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
     """Plate heights printed as a vertical dimension figure with a PLATE(S) label.
 
@@ -277,7 +301,7 @@ def extract_floor_and_ceiling_heights(
                         direct_ceilings[val] += 1
                         page_hit = True
             if ocr_engine is not None and len(doc[idx].get_text("words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
-                tokens = _ocr_page_tokens(doc[idx], ocr_engine)
+                tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
                 for vp in ocr_labelled_plate_heights(tokens):
                     ocr_plates[vp] += 1
                     page_hit = True

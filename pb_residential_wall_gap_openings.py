@@ -340,7 +340,7 @@ def detect_drawn_plan_openings(
     )
 
     arcs = find_swing_arcs(drawings, mm_per_pt) if mm_per_pt and mm_per_pt > 0 else []
-    arc_paths = {a.path_index for a in arcs}
+    arc_paths = {i for a in arcs for i in a.paths}
     segs = [s for s in _straight_segments(drawings) if s[0] not in arc_paths]
     hinge_tol = max(0.6, 25.0 / mm_per_pt) if mm_per_pt else 0.6
     leaf_paths = {i for a in arcs for i in _leaf_lines(a, segs, hinge_tol)}

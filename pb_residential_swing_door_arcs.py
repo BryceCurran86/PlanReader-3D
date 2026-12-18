@@ -55,6 +55,12 @@ class SwingArc:
     end: tuple[float, float]
     sweep_deg: float
     path_index: int
+    member_paths: tuple[int, ...] = ()
+
+    @property
+    def paths(self) -> tuple[int, ...]:
+        """Every native path drawing the arc (one per dash when it is drawn dashed)."""
+        return self.member_paths or (self.path_index,)
 
     @property
     def mid(self) -> tuple[float, float]:
@@ -164,6 +170,113 @@ def path_chains(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[int, list[t
     return chains
 
 
+DASH_MAX_MM = 150.0
+DASH_GAP_MAX_MM = 110.0
+DASH_TURN_MAX_DEG = 35.0
+MIN_DASHES = 4
+
+
+def dash_chains(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[tuple[list[int], list[tuple[float, float]]]]:
+    """Stitch a curve drawn as separate dash paths back into one polyline.
+
+    A dash is a single dark straight stroke no longer than DASH_MAX_MM. Two
+    dashes of the same stroke width and colour link end to start when the
+    gap is short, both continue the same heading (within DASH_TURN_MAX_DEG)
+    and each is the other's nearest such neighbour. Nothing is invented: the
+    polyline's vertices are the dashes' own end points.
+    """
+    if not mm_per_pt or mm_per_pt <= 0:
+        return []
+    max_len, max_gap = DASH_MAX_MM / mm_per_pt, DASH_GAP_MAX_MM / mm_per_pt
+    cos_turn = math.cos(math.radians(DASH_TURN_MAX_DEG))
+    dashes: list[tuple[int, tuple[float, float], tuple[float, float], tuple[Any, ...]]] = []
+    vertices: dict[int, list[tuple[float, float]]] = {}
+    for idx, d in enumerate(drawings):
+        items = d.get("items") or ()
+        if not 1 <= len(items) <= 3 or d.get("fill") is not None or not _is_dark(d.get("color")):
+            continue
+        if any(it[0] != "l" for it in items):
+            continue
+        pts = [_xy(items[0][1])]
+        for it in items:
+            if math.dist(pts[-1], _xy(it[1])) > _JOIN_TOL_PT:
+                pts = []
+                break
+            pts.append(_xy(it[2]))
+        if not pts:
+            continue  # a dash is one connected stroke
+        length = sum(math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+        if 0.05 < length <= max_len and math.dist(pts[0], pts[-1]) > 0.05:
+            style = (round(float(d.get("width") or 0.0), 2), tuple(round(float(c), 2) for c in d.get("color") or ()))
+            vertices[len(dashes)] = pts
+            dashes.append((idx, pts[0], pts[-1], style))
+    if len(dashes) < MIN_DASHES:
+        return []
+    cell = max(max_gap, max_len)
+    grid: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for k, (_, a, b, _) in enumerate(dashes):
+        for e, p in ((0, a), (1, b)):
+            grid.setdefault((int(p[0] // cell), int(p[1] // cell)), []).append((k, e))
+
+    def end_pt(k: int, e: int) -> tuple[float, float]:
+        return dashes[k][1] if e == 0 else dashes[k][2]
+
+    def outward(k: int, e: int) -> tuple[float, float]:
+        p, q = end_pt(k, e), end_pt(k, 1 - e)
+        n = math.dist(p, q)
+        return ((p[0] - q[0]) / n, (p[1] - q[1]) / n)
+
+    def best(k: int, e: int) -> tuple[int, int] | None:
+        p = end_pt(k, e)
+        out = outward(k, e)
+        gx, gy = int(p[0] // cell), int(p[1] // cell)
+        choice, choice_d = None, None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j, f in grid.get((gx + dx, gy + dy), ()):
+                    if j == k or dashes[j][3] != dashes[k][3]:
+                        continue
+                    q = end_pt(j, f)
+                    gap = math.dist(p, q)
+                    if gap > max_gap:
+                        continue
+                    other_in = outward(j, f)
+                    if -(out[0] * other_in[0] + out[1] * other_in[1]) < cos_turn:
+                        continue
+                    if gap > 1e-6 and (out[0] * (q[0] - p[0]) + out[1] * (q[1] - p[1])) / gap < cos_turn:
+                        continue
+                    if choice_d is None or gap < choice_d:
+                        choice, choice_d = (j, f), gap
+        return choice
+
+    link: dict[tuple[int, int], tuple[int, int]] = {}
+    for k in range(len(dashes)):
+        for e in (0, 1):
+            other = best(k, e)
+            if other is not None and best(*other) == (k, e):
+                link[(k, e)] = other
+    seen: set[int] = set()
+    chains: list[tuple[list[int], list[tuple[float, float]]]] = []
+    for k in range(len(dashes)):
+        if k in seen or ((k, 0) in link and (k, 1) in link):
+            continue  # start only from a chain end (closed loops are not door swings)
+        e = 0 if (k, 0) not in link else 1
+        order, pts = [], []
+        cur, entry = k, e
+        while cur not in seen:
+            seen.add(cur)
+            order.append(dashes[cur][0])
+            own = vertices[cur]
+            pts.extend(own if entry == 0 else own[::-1])
+            nxt = link.get((cur, 1 - entry))
+            if nxt is None:
+                break
+            cur, entry = nxt
+        if len(order) >= MIN_DASHES:
+            chains.append((order, pts))
+    return chains
+
+
 def _fit_circle(pts: Sequence[tuple[float, float]]) -> tuple[float, float, float, float] | None:
     """Kasa algebraic fit; returns (cx, cy, r, rms_residual)."""
     n = len(pts)
@@ -225,6 +338,17 @@ def find_swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> 
         if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
             continue
         arcs.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, idx))
+    for members, pts in dash_chains(drawings, mm_per_pt):
+        fit = _fit_circle(pts)
+        if fit is None:
+            continue
+        cx, cy, r, rms = fit
+        if not lo <= r <= hi or rms > MAX_FIT_RESIDUAL_FRACTION * r:
+            continue
+        sweep = _sweep_deg(cx, cy, pts)
+        if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
+            continue
+        arcs.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, members[0], tuple(members)))
     return arcs
 
 
@@ -243,7 +367,7 @@ def _leaf_lines(arc: SwingArc, segs, tol_pt: float) -> list[int]:
     """Paths drawing a straight leaf of the arc's radius from the hinge."""
     found = []
     for idx, a, b in segs:
-        if idx == arc.path_index:
+        if idx in arc.paths:
             continue
         for p, q in ((a, b), (b, a)):
             if math.dist(p, arc.centre) <= tol_pt and abs(math.dist(p, q) - arc.radius_pt) <= LEAF_LENGTH_TOLERANCE * arc.radius_pt:
@@ -354,7 +478,7 @@ def detect_swing_doors(
     if region_of_interest is not None:
         x0, y0, x1, y1 = region_of_interest
         arcs = [a for a in arcs if x0 <= a.centre[0] <= x1 and y0 <= a.centre[1] <= y1]
-    arc_paths = {a.path_index for a in arcs}
+    arc_paths = {i for a in arcs for i in a.paths}
     segs = [s for s in _straight_segments(drawings) if s[0] not in arc_paths]
     hinge_tol = max(0.6, 25.0 / mm_per_pt)
     gaps = list(wall_gaps or ())
@@ -441,7 +565,7 @@ def detect_swing_doors(
             sidelight_mm = round(gap_mm - door_mm, 1)
             kind = kind + "_with_sidelight"
         open_mm = gap_mm if sidelight_mm is None else door_mm
-        arc_idx = [m[0].path_index for m in members]
+        arc_idx = sorted({i for m in members for i in m[0].paths})
         leaf_idx = sorted({i for m in members for i in _leaf_lines(m[0], segs, hinge_tol)})
         centre = ((line[0][0] + line[1][0]) / 2, (line[0][1] + line[1][1]) / 2)
         printed, label = _bind_printed_width(centre, a.radius_pt, leaves, leaf_mm, words, used_words)
