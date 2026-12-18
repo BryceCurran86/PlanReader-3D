@@ -1466,6 +1466,18 @@ def trace_outlined_vector_floor_plan(
             for idx_w, tk in enumerate(all_tokens)
         ]
 
+        # CL16: doors, windows and open passages from drawn ink (swing arcs bound
+        # to wall-band gaps; remaining gaps classified by what is drawn in them).
+        # Outlined CAD exports carry no native opening tags, so this is the only
+        # opening producer on this route. Review-only; regions are untouched.
+        from pb_residential_wall_gap_openings import detect_drawn_plan_openings
+        drawn_openings = detect_drawn_plan_openings(
+            drw,
+            mm_per_pt=mm_per_pt,
+            words=ocr_words,
+            region_of_interest=(bx0, by0, bx1, by1),
+        )
+
         # Compute gross footprint from valid rooms + bounding walls
         wall_touch = cv2.bitwise_and(sealed_used, cv2.dilate(valid_int, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))))
         gross_mask = cv2.bitwise_or(valid_int, wall_touch)
@@ -1512,7 +1524,8 @@ def trace_outlined_vector_floor_plan(
             "figured_room_matches": figured_room_matches,
             "ocr_area_table": ocr_area_table,
             "ocr_words": ocr_words,
-            "openings": [],
+            "openings": list(drawn_openings.get("openings") or ()),
+            "drawn_opening_audit": {k: v for k, v in drawn_openings.items() if k != "openings"},
             "unbound_labels": [],
             "summary_areas_m2": {
                 "net_internal_all_regions_m2": net_m2,
