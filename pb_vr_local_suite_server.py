@@ -74,10 +74,12 @@ def publish_workspace_to_local_vr(
     for c in (d_copy.get("geometry") or {}).get("ceilings") or ():
         c["scopeKey"] = new_key
 
-    (ws_dir / "review_scene.json").write_text(json.dumps(m_copy, indent=2), encoding="utf-8")
-    (ws_dir / "editable_design_copy.json").write_text(json.dumps(d_copy, indent=2), encoding="utf-8")
+    from planreader_performance.parallel_and_serializer import quantize_vr_payload
+
+    (ws_dir / "review_scene.json").write_text(quantize_vr_payload(m_copy, decimals=3), encoding="utf-8")
+    (ws_dir / "editable_design_copy.json").write_text(quantize_vr_payload(d_copy, decimals=3), encoding="utf-8")
     if base_live_costing is not None:
-        (ws_dir / "base_costing.json").write_text(json.dumps(base_live_costing, indent=2), encoding="utf-8")
+        (ws_dir / "base_costing.json").write_text(quantize_vr_payload(dict(base_live_costing), decimals=3), encoding="utf-8")
 
     lan_ip = detect_lan_ip()
     return {

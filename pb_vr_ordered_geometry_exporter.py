@@ -962,6 +962,98 @@ def build_vr_scene_manifest_from_ordered_geometry(
     return manifest
 
 
+def _close_wall_junction_gaps(draft_walls: list[dict[str, Any]]) -> int:
+    """Close genuine thickness-scale L/T/angled wall junction gaps without filling doorways (AG-R09, AG-R15).
+
+    In architectural CAD, internal partitions frequently terminate at the inside face
+    of a perpendicular wall (thickness/2 away from its centreline), leaving 50–140 mm
+    air gaps in centreline-based 3D meshes. This routine uses ``WallSpatialIndex``
+    (O(N log N)) to extend non-collinear wall endpoints cleanly to the intersecting
+    wall centreline while shifting ``start``-side opening offsets so every door and
+    window stays at its exact physical world coordinate.
+    """
+    if len(draft_walls) < 2:
+        return 0
+    try:
+        from planreader_performance.spatial_index import WallSpatialIndex
+    except Exception:
+        WallSpatialIndex = None  # type: ignore[assignment]
+
+    id_to_idx = {id(w): idx for idx, w in enumerate(draft_walls)}
+    spatial = WallSpatialIndex(draft_walls) if WallSpatialIndex is not None else None
+    closed = 0
+
+    def _shift_start(wall: dict[str, Any], new_start: list[float], ext_m: float) -> None:
+        wall["start"] = new_start
+        for op in wall.get("openings") or ():
+            op["offsetM"] = round(float(op.get("offsetM", 0.0)) + ext_m, 4)
+
+    for i, wa in enumerate(draft_walls):
+        for ep_key in ("start", "end"):
+            sx, sz = float(wa["start"][0]), float(wa["start"][1])
+            ex, ez = float(wa["end"][0]), float(wa["end"][1])
+            len_a = math.hypot(ex - sx, ez - sz)
+            if len_a < 0.05:
+                continue
+            if ep_key == "start":
+                px, pz = sx, sz
+                ux, uz = -(ex - sx) / len_a, -(ez - sz) / len_a
+            else:
+                px, pz = ex, ez
+                ux, uz = (ex - sx) / len_a, (ez - sz) / len_a
+
+            thick_a = float((wa.get("assembly") or {}).get("thicknessMm", 116)) / 1000.0
+            cands = spatial.query_near_point(px, pz, 0.28) if spatial is not None else draft_walls
+
+            best: Optional[tuple[float, int, float, float, float, float]] = None
+            for wb in cands:
+                j = id_to_idx.get(id(wb), -1)
+                if j < 0 or j == i:
+                    continue
+                bsx, bsz = float(wb["start"][0]), float(wb["start"][1])
+                bex, bez = float(wb["end"][0]), float(wb["end"][1])
+                bdx, bdz = bex - bsx, bez - bsz
+                len_b = math.hypot(bdx, bdz)
+                if len_b < 0.05:
+                    continue
+                bux, buz = bdx / len_b, bdz / len_b
+                # Non-collinear only: never bridge a collinear doorway or hallway opening!
+                det = ux * (-buz) - uz * (-bux)
+                if abs(det) < 0.25:
+                    continue
+                thick_b = float((wb.get("assembly") or {}).get("thicknessMm", 116)) / 1000.0
+                max_reach = min(0.24, (thick_a + thick_b) * 0.65 + 0.035)
+                rx, rz = bsx - px, bsz - pz
+                t_ray = (rx * (-buz) - rz * (-bux)) / det
+                t_seg_m = (ux * rz - uz * rx) / det
+                if not (0.002 < t_ray <= max_reach):
+                    continue
+                # Allow slight L-corner overshoot on B (when both walls stopped at each other's face)
+                if -max_reach <= t_seg_m <= len_b + max_reach:
+                    if best is None or t_ray < best[0]:
+                        best = (t_ray, j, t_seg_m, len_b, bux, buz)
+
+            if best is not None:
+                t_ray, j, t_seg_m, len_b, bux, buz = best
+                ix = round(px + ux * t_ray, 3)
+                iz = round(pz + uz * t_ray, 3)
+                if ep_key == "start":
+                    _shift_start(wa, [ix, iz], t_ray)
+                else:
+                    wa["end"] = [ix, iz]
+                closed += 1
+                # If L-corner where B also stopped short, extend B to the exact same corner!
+                wb = draft_walls[j]
+                if t_seg_m < -0.002:
+                    _shift_start(wb, [ix, iz], abs(t_seg_m))
+                    closed += 1
+                elif t_seg_m > len_b + 0.002:
+                    wb["end"] = [ix, iz]
+                    closed += 1
+
+    return closed
+
+
 def build_vr_editable_design_from_ordered_geometry(
     page_result: Mapping[str, Any],
     manifest: Mapping[str, Any],
@@ -1131,6 +1223,9 @@ def build_vr_editable_design_from_ordered_geometry(
             "openings": [],
         })
         added_tail_count += 1
+
+    # 3c. Thickness-aware L/T/angled wall junction closure (AG-R09 + AG-R15 WallSpatialIndex)
+    closed_junction_gaps = _close_wall_junction_gaps(draft_walls)
 
     # 4. Room-polygon Ceilings + Raked profiles + Per-Room PBR Floor Finishes
     draft_ceilings: list[dict[str, Any]] = []
@@ -1407,6 +1502,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "exteriorWalls": len(ext_ring) if ext_ring else 0,
             "internalWalls": len(internal_segs) + added_tail_count,
             "recoveredPartitionTails": added_tail_count,
+            "closedJunctionGaps": closed_junction_gaps,
             "doors": opening_counts["door"],
             "windows": opening_counts["window"],
             "passages": opening_counts["passage"],
