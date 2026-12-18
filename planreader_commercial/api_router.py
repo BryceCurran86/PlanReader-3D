@@ -288,46 +288,57 @@ class CommercialApiRouter:
     @staticmethod
     def _render_onboarding_html() -> str:
         """Interactive SaaS Builder Onboarding Wizard (/onboarding)."""
-        return """<!doctype html><html><head><meta charset="utf-8"><title>PlanReader 3D — Builder Onboarding</title>
-        <style>body{font-family:Segoe UI,Arial,sans-serif;max-width:720px;margin:32px auto;padding:0 16px;color:#0f172a;background:#f8fafc}
-        .card{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:22px;margin-bottom:18px}
-        label{display:block;font-size:13px;font-weight:600;margin-top:10px}input{width:100%;padding:8px 10px;margin-top:4px;border:1px solid #94a3b8;border-radius:6px;box-sizing:border-box}
-        button{margin-top:14px;padding:10px 18px;border:none;border-radius:8px;background:#0f766e;color:#fff;font-weight:600;cursor:pointer}
-        .links a{display:inline-block;margin-right:12px;color:#0f766e;font-weight:600}</style></head><body>
-        <h1>Welcome to PlanReader 3D</h1>
-        <p>Set up your Australian builder profile to unlock branded quotes, client e-sign portals, and 3D/VR walkthroughs.</p>
-        <div class="card">
-          <h3>1. Create Builder Workspace</h3>
-          <label>Company Name<input id="co" value="Coastal Homes Pty Ltd"/></label>
-          <label>ABN<input id="abn" value="12 345 678 901"/></label>
-          <label>Builder Licence (QBCC / NSW / VBA)<input id="lic" value="QBCC 1500001"/></label>
-          <label>Owner Email<input id="email" type="email" value="builder@example.com.au"/></label>
-          <label>Password (min 8 chars)<input id="pw" type="password" value="BuilderPass123!"/></label>
-          <button id="regBtn">Create Account &amp; Launch</button>
-          <p id="regOut" style="font-weight:600"></p>
-        </div>
-        <div class="card links">
-          <h3>2. Explore Live Residential 3D &amp; VR Plans</h3>
-          <a href="/?workspace=lot16">Open Lot 16 Residence</a>
-          <a href="/?workspace=3laurel">Open 3 Laurel Dual-Occ</a>
-          <a href="/?workspace=q5446">Open Q5446 Two-Storey</a>
-          <a href="/">Start Blank Block / Starter</a>
+        from .saas_pages import _SHARED_CSS, _topbar
+
+        return f"""<!doctype html><html><head><meta charset="utf-8"><title>PlanReader 3D — Builder Onboarding</title>
+        <style>{_SHARED_CSS}
+        label{{display:block;font-size:13px;font-weight:600;margin-top:12px;color:#334155}}
+        input{{width:100%;padding:9px 12px;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px}}
+        </style></head><body>
+        {_topbar('onboarding')}
+        <div class="wrap">
+          <div class="hero">
+            <h1>Welcome to PlanReader 3D</h1>
+            <p>Set up your Australian builder profile to unlock branded A4 quotes, homeowner e-sign portals, and Meta Quest 3 VR walkthroughs.</p>
+          </div>
+          <div class="grid">
+            <div class="card">
+              <h3 style="margin-top:0">1. Create Builder Workspace</h3>
+              <label>Company Name<input id="co" value="Coastal Homes Pty Ltd"/></label>
+              <label>ABN<input id="abn" value="12 345 678 901"/></label>
+              <label>Builder Licence (QBCC / NSW / VBA)<input id="lic" value="QBCC 1500001"/></label>
+              <label>Owner Email<input id="email" type="email" value="builder@example.com.au"/></label>
+              <label>Password (min 8 chars)<input id="pw" type="password" value="BuilderPass123!"/></label>
+              <button class="btn btn-full" id="regBtn" style="margin-top:16px">Create Account &amp; Launch</button>
+              <p id="regOut" style="font-weight:700;color:#0f766e"></p>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0">2. Explore Live Residential 3D &amp; VR Plans</h3>
+              <p style="color:#475569">Jump straight into a verified residential house or start a blank Australian lot from scratch:</p>
+              <div class="actions" style="flex-direction:column">
+                <a class="btn" href="/?workspace=lot16">Open Lot 16 Residence (60 walls · 4 raked ceilings)</a>
+                <a class="btn" href="/?workspace=3laurel">Open 3 Laurel Dual-Occ (84 walls · 46 openings)</a>
+                <a class="btn" href="/?workspace=q5446">Open Q5446 Two-Storey (266 walls · 39 openings · 22.5° roof)</a>
+                <a class="btn btn-outline" href="/">Start Blank Block / Starter House</a>
+              </div>
+            </div>
+          </div>
         </div>
         <script>
-        document.getElementById('regBtn').onclick = async () => {
-          const res = await fetch('/api/commercial/auth/register', {
-            method: 'POST', headers: {'Content-Type':'application/json'},
-            body: JSON.stringify({
+        document.getElementById('regBtn').onclick = async () => {{
+          const res = await fetch('/api/commercial/auth/register', {{
+            method: 'POST', headers: {{'Content-Type':'application/json'}},
+            body: JSON.stringify({{
               company_name: document.getElementById('co').value,
               abn: document.getElementById('abn').value,
               builder_licence: document.getElementById('lic').value,
               email: document.getElementById('email').value,
               password: document.getElementById('pw').value,
-            })
-          });
+            }})
+          }});
           const d = await res.json();
           document.getElementById('regOut').textContent = res.ok
             ? ('Workspace ready: ' + d.company.name + ' (' + d.company.company_id + ')')
             : ('Error: ' + (d.error || res.status));
-        };
+        }};
         </script></body></html>"""
