@@ -298,6 +298,16 @@ def create_vr_handler(
                     allow_etag=True,
                 )
                 return
+            if path in ("/", "/index.html") and not (DIST_DIR / "index.html").is_file():
+                fallback = (
+                    "<!doctype html><html><head><meta charset='utf-8'><title>PlanReader 3D</title></head>"
+                    "<body><h1>PlanReader 3D &amp; VR Studio</h1>"
+                    "<p>VR Studio bundle not yet built on this host. Run <code>npm run build</code> in <code>vr-editor/</code>.</p>"
+                    "<p><a href='/dashboard'>Builder Dashboard</a> | <a href='/onboarding'>Onboarding</a> | <a href='/pricing'>Pricing</a></p>"
+                    "</body></html>"
+                ).encode("utf-8")
+                self._send_bytes(200, "text/html; charset=utf-8", fallback, cache_control="no-store")
+                return
             super().do_GET()
 
         def do_POST(self) -> None:
