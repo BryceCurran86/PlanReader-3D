@@ -234,3 +234,13 @@ the 96-item score. All 96 items are executed. Failing items (same in both):
 
 This local reproduction gives 91/96, not the 94/96 frozen / 96/96 recorded in the launch runbook; the
 difference predates this session and is in the 3Laurel living ceilings and the Q5446 first-floor bath.
+
+### Follow-up: the five failing items explained
+
+| Item | Cause | Status |
+|---|---|---|
+| q5446-first-bath-floor-tiling-area | Stale map: bound face f821644c, the 12 Dec bathroom face cut at the bath-tub line (4.128 m2). Production now traces the whole BATH (face de7e1684, page 2 first-floor viewport, same room box), 5.844 m2 vs truth 5.8446 | Fixed by map-only commit b2a5dfb0f (bound by room/page/viewport evidence) -> 92/96 |
+| 3laurel-ceiling-gf-living-area, -main-living-area | Committed truth is printed gross areas 60 / 168.1. Owner ruling (inside-face + 10 mm) is PR #5272, still OPEN: 56.094 / 158.925. Production outputs exactly 56.094 / 158.925 | Needs #5272 merged (it edits reference_takeoff.json, which this goal must not touch) -> 94/96 |
+| lot16-floor-ensuite-area, lot16-ceiling-ensuite-raked-12deg-area | L-shaped ensuite; Dec 13 ruling truth/map branch claude/lot16-ensuite-l-truth-20261213 was never committed | Needs that ruling applied -> 96/96 |
+
+Score on committed truth with current maps: 92 within / 2 outside / 2 missed / 0 lineage conflicts.
