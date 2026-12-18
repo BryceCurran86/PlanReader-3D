@@ -21,6 +21,7 @@ from pb_gpt1_documented_raked_ceiling_shadow import (
 )
 from pb_gpt1_figured_chain_metric_shadow import FiguredPolygonMetricShadow
 from pb_migration_contracts import EvidenceResolutionStatus
+from pb_parallel_ocr_reads import ParallelReader
 from pb_residential_opening_rules import measure_opening_with_jamb_rule
 
 RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION = "1.0.0"
@@ -191,10 +192,15 @@ def _ocr_page_tokens(page: Any, ocr_engine: Any, *, dpi: int = 170, rotations: S
     import numpy as np  # type: ignore
 
     out: list[tuple[str, tuple[float, float, float, float], int]] = []
+    images = []
     for rot in rotations:
         pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0).prerotate(rot), alpha=False)
-        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-        res = ocr_engine(img)
+        images.append(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+    if isinstance(ocr_engine, ParallelReader):
+        results = ocr_engine.read_all(images)
+    else:
+        results = [ocr_engine(img) for img in images]
+    for rot, res in zip(rotations, results):
         txts = list(getattr(res, "txts", None) or ())
         boxes = getattr(res, "boxes", None)
         boxes = list(boxes) if boxes is not None else []

@@ -285,8 +285,8 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
         if shared_ocr is None:
             try:
-                from rapidocr import RapidOCR
-                shared_ocr=RapidOCR()
+                from pb_parallel_ocr_reads import shared_reader
+                shared_ocr=shared_reader()
             except Exception:
                 shared_ocr=None
         traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr)

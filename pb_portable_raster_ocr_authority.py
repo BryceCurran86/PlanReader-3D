@@ -579,23 +579,7 @@ class RapidOCRBackend(RasterOCRBackend):
             # active model/config signature, RGB pixel SHA-256, image shape,
             # DPI, and detect mode (never reusing across incompatible configs
             # or caching authorization receipts).
-            config_sig = (
-                type(engine).__qualname__,
-                getattr(engine, "use_det", None),
-                getattr(engine, "use_cls", None),
-                getattr(engine, "use_rec", None),
-                getattr(engine, "text_score", None),
-                getattr(engine, "box_thresh", None),
-                getattr(engine, "lang_type", None),
-            )
-            contig = array if array.flags.c_contiguous else np.ascontiguousarray(array)
-            pixel_context = (
-                config_sig,
-                hashlib.sha256(memoryview(contig)).hexdigest(),
-                tuple(array.shape),
-                float(dpi),
-                bool(detect),
-            )
+            pixel_context = self._pixel_context(engine, array, dpi, detect)
             cache_key = (id(engine), fingerprint, *pixel_context)
             with self._lines_cache_lock:
                 cached_lines = self._lines_cache.get(cache_key)
@@ -616,6 +600,61 @@ class RapidOCRBackend(RasterOCRBackend):
                 if len(self._lines_cache) > self._LINES_CACHE_MAX_ENTRIES:
                     self._lines_cache.popitem(last=False)
         return out
+
+    def preread_lines(self, images, dpi: int = 150) -> int:
+        """Read several images side by side into the in-memory line cache; returns how many were added.
+
+        ``extract_lines`` still owns every answer: it finds these readings under
+        its own engine, configuration, pixel and DPI key. Nothing is pre-read
+        when an engine is model-bound, replaced, or the host is small.
+        """
+        from pb_ocr_model_fingerprint import MANIFEST_ENV, MANIFEST_SHA_ENV
+        from pb_parallel_ocr_reads import ORT_PARAMS, parallel_reader
+
+        import numpy as np
+
+        if (type(self) is not RapidOCRBackend or len(images) < 2 or self._DEFAULT_ORT_PARAMS != ORT_PARAMS
+                or any(os.environ.get(name) for name in (MANIFEST_ENV, MANIFEST_SHA_ENV, "PB_OWNER_OCR_CACHE"))):
+            return 0
+        engine = self._get_engine()
+        if self._persistent_model_binding is not None or type(engine) is not self._load_rapidocr().RapidOCR:
+            return 0
+        pool = parallel_reader()
+        if pool is None:
+            return 0
+        wanted: dict[tuple[Any, ...], Any] = {}
+        for image in images:
+            array = np.asarray(image if image.mode == "RGB" else image.convert("RGB"))
+            key = (id(engine), None, *self._pixel_context(engine, array, dpi, True))
+            with self._lines_cache_lock:
+                if key not in self._lines_cache:
+                    wanted[key] = array
+        added = 0
+        for key, array, result in zip(wanted, wanted.values(), pool.read_all(list(wanted.values()))):
+            if result is None:
+                continue  # extract_lines will read it and report its own error
+            with self._lines_cache_lock:
+                self._lines_cache[key] = self._infer_lines(lambda _array, _r=result: _r, array, dpi, True)
+                while len(self._lines_cache) > self._LINES_CACHE_MAX_ENTRIES:
+                    self._lines_cache.popitem(last=False)
+            added += 1
+        return added
+
+    @staticmethod
+    def _pixel_context(engine, array, dpi, detect) -> tuple[Any, ...]:
+        import numpy as np
+
+        config_sig = (
+            type(engine).__qualname__,
+            getattr(engine, "use_det", None),
+            getattr(engine, "use_cls", None),
+            getattr(engine, "use_rec", None),
+            getattr(engine, "text_score", None),
+            getattr(engine, "box_thresh", None),
+            getattr(engine, "lang_type", None),
+        )
+        contig = array if array.flags.c_contiguous else np.ascontiguousarray(array)
+        return (config_sig, hashlib.sha256(memoryview(contig)).hexdigest(), tuple(array.shape), float(dpi), bool(detect))
 
     @staticmethod
     def _infer_lines(engine, array, dpi, detect) -> tuple[OCRLine, ...]:

@@ -293,3 +293,26 @@ by OCR, so only that line is read again at 300 dpi; page-wide OCR is unchanged.
 
 Length, width, printed depth, underside area and the area of one face are review evidence. Which faces are exposed is
 not assumed, so nothing is added to the ceiling quantity. Lot16, 3Laurel and Acacia print no such key and report none.
+
+### Q5446 speed, with identical output
+
+| Plan | Before | After |
+|---|---|---|
+| Q5446 (two floor plans) | 149 s | 96 s |
+| Acacia | 39 s | 31 s |
+| Lot16 | 32 s | 31 s |
+| 3Laurel | 53 s | 51 s |
+
+The full results of all four plans are identical before and after (field-by-field comparison). OCR resolution, models and
+settings are unchanged. Two changes:
+
+- The search for thin wall lines compares each line only with lines near its level (7.4 s to 1.0 s on Q5446).
+- `pb_parallel_ocr_reads.py` reads up to three images side by side. On 38 title-block images and 12 plan-page images the
+  words, boxes and scores were exactly those of one-at-a-time reading. One inference thread per reader changed some
+  scores, so it is not used.
+
+Side-by-side reading needs about 1.9 GB of free memory for two readers and 2.6 GB for three. A small server keeps reading
+one image at a time, at the old speed. Parity was measured on Windows only.
+
+Q5446 is about 48 s per floor plan, still above the 45 s target when its sheets are counted per plan, and 96 s for the set.
+What remains is mostly OCR with every core busy.

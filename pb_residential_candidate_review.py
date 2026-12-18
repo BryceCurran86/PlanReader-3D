@@ -93,8 +93,8 @@ def _height_ocr_engine() -> Any:
     """One RapidOCR engine per process for height sheets (model load is ~4 s)."""
     if not _HEIGHT_OCR:
         try:
-            from rapidocr import RapidOCR
-            _HEIGHT_OCR.append(RapidOCR())
+            from pb_parallel_ocr_reads import shared_reader
+            _HEIGHT_OCR.append(shared_reader())
         except (ImportError, RuntimeError, OSError):
             return None
     return _HEIGHT_OCR[0]

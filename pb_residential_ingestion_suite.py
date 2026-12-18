@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import hashlib
 import json
 import math
@@ -872,23 +873,32 @@ def _thin_wall_face_frame_lines(drawings: Any, bars: Sequence[Any]) -> set[tuple
                 hairlines.add((di, ii))
     keep: set[tuple[int, int]] = set()
     tol = FRAME_LINE_LEVEL_TOL_PT
+    # Faces and possible partner lines in level order, so each line is compared only with those near its level.
+    axis_faces = {a: sorted({(level, t) for f, level, t in faces if f == a and t > 2 * tol}) for a in ("h", "v")}
+    partners = {a: sorted((level, lo, hi) for di, ii, c, level, lo, hi in cands if c == a and (di, ii) not in hairlines)
+                for a in ("h", "v")}
+
+    def near(rows: list[tuple[float, ...]], level: float) -> list[tuple[float, ...]]:
+        margin = tol + 1e-6  # the exact test below decides; this only narrows the search
+        return rows[bisect_left(rows, (level - margin,)):bisect_right(rows, (level + margin, math.inf, math.inf))]
+
     for di, ii, axis, level, lo, hi in cands:
-        for f_axis, f_level, t in faces:
-            if f_axis != axis or abs(level - f_level) > tol or t <= 2 * tol:
-                continue
-            if (di, ii) in hairlines:
-                if (_share_on_bars(axis, level, lo, hi, bars, tol) <= HAIRLINE_MAX_ON_WALL
-                        and _end_touches_bar(axis, level, lo, hi, bars, tol)):
-                    keep.add((di, ii))
-                break
-            partner = any(
-                (c_di, c_ii) not in hairlines and c_axis == axis and abs(abs(c_level - level) - t) <= tol
-                and min(hi, c_hi) - max(lo, c_lo) >= 0.5 * min(hi - lo, c_hi - c_lo)
-                for c_di, c_ii, c_axis, c_level, c_lo, c_hi in cands
-            )
-            if partner or _end_touches_bar(axis, level, lo, hi, bars, tol):
+        close = [t for f_level, t in near(axis_faces[axis], level) if abs(level - f_level) <= tol]
+        if not close:
+            continue
+        if (di, ii) in hairlines:
+            if (_share_on_bars(axis, level, lo, hi, bars, tol) <= HAIRLINE_MAX_ON_WALL
+                    and _end_touches_bar(axis, level, lo, hi, bars, tol)):
                 keep.add((di, ii))
-                break
+            continue
+        if any(
+            abs(abs(c_level - level) - t) <= tol
+            and min(hi, c_hi) - max(lo, c_lo) >= 0.5 * min(hi - lo, c_hi - c_lo)
+            for t in set(close)
+            for side in (level - t, level + t)
+            for c_level, c_lo, c_hi in near(partners[axis], side)
+        ) or _end_touches_bar(axis, level, lo, hi, bars, tol):
+            keep.add((di, ii))
     return keep
 
 
@@ -907,7 +917,13 @@ def _end_touches_bar(axis: str, level: float, lo: float, hi: float, bars: Sequen
     from shapely.geometry import Point
 
     ends = ((lo, level), (hi, level)) if axis == "h" else ((level, lo), (level, hi))
-    return any(bar.distance(Point(x, y)) <= tol for x, y in ends for bar in bars)
+    reach = tol + 1e-6
+    return any(
+        bar.distance(Point(x, y)) <= tol
+        for x, y in ends
+        for bar in bars
+        if bar.bounds[0] - reach <= x <= bar.bounds[2] + reach and bar.bounds[1] - reach <= y <= bar.bounds[3] + reach
+    )
 
 def trace_outlined_vector_floor_plan(
     pdf_path: str | Path,
@@ -967,11 +983,14 @@ def trace_outlined_vector_floor_plan(
                 ("left_key", fitz.Rect(0.0, h_pt * 0.05, w_pt * 0.22, h_pt * 0.80)),
                 ("plan_core", fitz.Rect(w_pt * 0.14, h_pt * 0.05, w_pt * 0.86, h_pt * 0.82)),
             ]
+            from pb_parallel_ocr_reads import read_all
+
+            images = []
             for rname, clip in rois:
+                pix = page.get_pixmap(dpi=dpi_ocr, clip=clip, alpha=False)
+                images.append(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+            for (rname, clip), res in zip(rois, read_all(ocr_engine, images)):
                 try:
-                    pix = page.get_pixmap(dpi=dpi_ocr, clip=clip, alpha=False)
-                    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                    res = ocr_engine(img)
                     raw_txts = getattr(res, "txts", None)
                     raw_boxes = getattr(res, "boxes", None)
                     raw_scores = getattr(res, "scores", None)
