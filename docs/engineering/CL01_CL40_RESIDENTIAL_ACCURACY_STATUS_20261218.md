@@ -263,3 +263,22 @@ status in the table above. Scores with this change:
 |---|---|---|---|
 | Committed truth | 92 | 4 | 0 |
 | With the rulings in open PRs #5272 and #5287 (scored in a throwaway copy; no truth file changed here) | 96 | 0 | 0 |
+
+### Apartment plan: bedrooms and bathrooms (CL25)
+
+On the Manor Homes sheet (PDF page 18) all four bedrooms and all four bathrooms now trace; before, both BED 01 and both
+BATH 02 leaked. Two general rules were added to `pb_residential_ingestion_suite.py`:
+
+- a dark-grey hairline is a window line only where it reaches a wall and crosses a gap in it (a wall's own outline is
+  drawn the same way and must not thicken the wall);
+- a small solid block flush against a solid wall (a wall end or door jamb drawn separately) is part of that wall.
+
+| Room | Before | After |
+|---|---|---|
+| BED 01 (both units) | leaked | 10.7 m2 |
+| BATH 02 (both units) | leaked | 4.3 m2 |
+| BED 02 (both units) | 9.9 / 9.8 m2, robe included | 8.8 m2, its neighbour's robe separate (0.8 m2) |
+
+Full replays of Lot16, 3Laurel, Q5446 and Acacia are identical before and after. The printed sheet gives no room
+areas, so these sizes were checked by eye against the drawn walls, not against a reference. Living, kitchen, dining
+and hall are one open space and still leak on this page.

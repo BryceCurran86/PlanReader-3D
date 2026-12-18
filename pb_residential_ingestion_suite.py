@@ -746,6 +746,11 @@ def _is_neutral_dark_ink(color: Any, max_lum: float = 0.22) -> bool:
 
 
 FRAME_LINE_MIN_WIDTH_PT = 0.2
+# Some plans draw window lines as dark-grey hairlines. The outline of a solid wall is drawn the same way, so a
+# hairline counts only where it reaches a wall and crosses a gap in it, and never vouches for another line.
+HAIRLINE_MIN_WIDTH_PT = 0.09
+HAIRLINE_MAX_LUM = 0.35
+HAIRLINE_MAX_ON_WALL = 0.25
 FRAME_LINE_LEVEL_TOL_PT = 0.6
 
 
@@ -757,6 +762,7 @@ DOORWAY_CHORD_AXIS_TOL_DEG = 3.0
 SOLID_WALL_FILL_MAX_LUM = 0.35
 SOLID_WALL_FILL_THICKNESS_MM = (40.0, 300.0)
 SOLID_WALL_FILL_MIN_LENGTH_MM = 300.0
+SOLID_WALL_PIECE_MIN_CONTACT_MM = 40.0
 
 
 def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float) -> list[Any]:
@@ -764,9 +770,11 @@ def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt
 
     Thickness is 2 * area / perimeter, which equals the wall thickness for long
     straight, L and T shaped wall fills. Furniture and fixtures are outlined,
-    not solid filled, so they do not reach this test.
+    not solid filled, so they do not reach this test. A wall end or door jamb drawn
+    as its own small block counts when it sits flush against a wall already found.
     """
     out: list[Any] = []
+    pieces: list[Any] = []
     lo_mm, hi_mm = SOLID_WALL_FILL_THICKNESS_MM
     for d in drawings:
         if d.get("type") != "f" or not _is_neutral_dark_ink(d.get("fill"), SOLID_WALL_FILL_MAX_LUM):
@@ -795,8 +803,19 @@ def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt
         if (x1 - x0) > w_pt * 0.65 or (y1 - y0) > h_pt * 0.65:
             continue
         thick_mm = 2.0 * poly.area / poly.length * mm_per_pt
-        if lo_mm <= thick_mm <= hi_mm and max(x1 - x0, y1 - y0) * mm_per_pt >= SOLID_WALL_FILL_MIN_LENGTH_MM:
+        longest_mm = max(x1 - x0, y1 - y0) * mm_per_pt
+        if lo_mm <= thick_mm <= hi_mm and longest_mm >= SOLID_WALL_FILL_MIN_LENGTH_MM:
             out.append(poly)
+        elif longest_mm < SOLID_WALL_FILL_MIN_LENGTH_MM:
+            pieces.append(poly)
+    contact_pt = SOLID_WALL_PIECE_MIN_CONTACT_MM / mm_per_pt
+    grew = bool(out)
+    while grew and pieces:
+        flush = [q for q in pieces if any(q.distance(w) <= 0.1 and q.boundary.intersection(w.buffer(0.1)).length >= contact_pt
+                                          for w in out)]
+        grew = bool(flush)
+        out.extend(flush)
+        pieces = [q for q in pieces if q not in flush]
     return out
 
 def _swing_doorway_chords(drawings: Any, mm_per_pt: float) -> list[tuple[float, float, float, float]]:
@@ -830,12 +849,14 @@ def _thin_wall_face_frame_lines(drawings: Any, bars: Sequence[Any]) -> set[tuple
             t = x1 - x0
             faces += [("v", x0, t), ("v", x1, t)]
     cands: list[tuple[int, int, str, float, float, float]] = []
+    hairlines: set[tuple[int, int]] = set()
     for di, d in enumerate(drawings):
         dashes = str(d.get("dashes") or "").strip()
         if dashes and dashes != "[] 0":
             continue
         lw = float(d.get("width") or 0.0)
-        if lw < FRAME_LINE_MIN_WIDTH_PT or not _is_neutral_dark_ink(d.get("color"), 0.22):
+        hairline = lw < FRAME_LINE_MIN_WIDTH_PT or not _is_neutral_dark_ink(d.get("color"), 0.22)
+        if hairline and (lw < HAIRLINE_MIN_WIDTH_PT or not _is_neutral_dark_ink(d.get("color"), HAIRLINE_MAX_LUM)):
             continue
         for ii, item in enumerate(d.get("items") or ()):
             if item[0] != "l":
@@ -845,21 +866,40 @@ def _thin_wall_face_frame_lines(drawings: Any, bars: Sequence[Any]) -> set[tuple
                 cands.append((di, ii, "h", 0.5 * (ay + by), min(ax, bx), max(ax, bx)))
             elif abs(ax - bx) <= 0.3 and abs(ay - by) > 1.0:
                 cands.append((di, ii, "v", 0.5 * (ax + bx), min(ay, by), max(ay, by)))
+            else:
+                continue
+            if hairline:
+                hairlines.add((di, ii))
     keep: set[tuple[int, int]] = set()
     tol = FRAME_LINE_LEVEL_TOL_PT
     for di, ii, axis, level, lo, hi in cands:
         for f_axis, f_level, t in faces:
             if f_axis != axis or abs(level - f_level) > tol or t <= 2 * tol:
                 continue
+            if (di, ii) in hairlines:
+                if (_share_on_bars(axis, level, lo, hi, bars, tol) <= HAIRLINE_MAX_ON_WALL
+                        and _end_touches_bar(axis, level, lo, hi, bars, tol)):
+                    keep.add((di, ii))
+                break
             partner = any(
-                c_axis == axis and abs(abs(c_level - level) - t) <= tol
+                (c_di, c_ii) not in hairlines and c_axis == axis and abs(abs(c_level - level) - t) <= tol
                 and min(hi, c_hi) - max(lo, c_lo) >= 0.5 * min(hi - lo, c_hi - c_lo)
-                for _, _, c_axis, c_level, c_lo, c_hi in cands
+                for c_di, c_ii, c_axis, c_level, c_lo, c_hi in cands
             )
             if partner or _end_touches_bar(axis, level, lo, hi, bars, tol):
                 keep.add((di, ii))
                 break
     return keep
+
+
+def _share_on_bars(axis: str, level: float, lo: float, hi: float, bars: Sequence[Any], tol: float) -> float:
+    """Share (0 to 1) of an axis line that runs along or inside drawn wall bars."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    line = LineString(((lo, level), (hi, level)) if axis == "h" else ((level, lo), (level, hi)))
+    near = [bar.buffer(tol) for bar in bars if bar.distance(line) <= tol]
+    return line.intersection(unary_union(near)).length / line.length if near else 0.0
 
 
 def _end_touches_bar(axis: str, level: float, lo: float, hi: float, bars: Sequence[Any], tol: float) -> bool:

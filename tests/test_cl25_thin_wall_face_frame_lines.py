@@ -73,3 +73,29 @@ def test_solid_grey_wall_fills_are_walls_and_blobs_are_not():
     light = fill([(0, 300), (100, 300), (100, 300 + t), (0, 300 + t)], lum=0.6)
     polys = _solid_wall_fill_polygons([wall, ell, blob, light], mm, 1190.0, 842.0)
     assert len(polys) == 2
+
+
+def test_hairline_counts_only_across_a_gap_in_the_wall():
+    grey = (0.25, 0.25, 0.25)
+    window = [_line(100.0, 50.0, 100.0, 150.0, 0.099, grey), _line(104.2, 50.0, 104.2, 150.0, 0.099, grey)]
+    outline = [_line(100.0, 0.0, 100.0, 50.0, 0.099, grey), _line(104.2, 0.0, 104.2, 50.0, 0.099, grey)]
+    assert _thin_wall_face_frame_lines(window + outline, BARS) == {(0, 0), (1, 0)}
+    # Lines of normal weight keep their existing behaviour, and a fainter line is never a window.
+    assert _thin_wall_face_frame_lines([_line(100.0, 0.0, 100.0, 50.0), _line(104.2, 0.0, 104.2, 50.0)], BARS)
+    assert not _thin_wall_face_frame_lines([_line(100.0, 50.0, 100.0, 150.0, 0.099, (0.5,) * 3)], BARS)
+
+
+def test_small_solid_block_is_wall_only_when_flush_against_a_wall():
+    from pb_residential_ingestion_suite import _solid_wall_fill_polygons
+
+    def fill(x0, y0, x1, y1):
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        items = [("l", P(x=a[0], y=a[1]), P(x=b[0], y=b[1])) for a, b in zip(pts, pts[1:] + pts[:1])]
+        return {"type": "f", "fill": (0.25,) * 3, "color": None, "width": 0, "items": items}
+
+    mm, t = 35.277778, 4.2
+    wall, end, jamb = fill(0, 0, 100, t), fill(100, 0, 104, t), fill(104, 0, 105.1, t)
+    loose, corner = fill(130, 0, 134, t), fill(-4, t, 0, t + 4)  # clear of the wall; touching at one point
+    got = {q.bounds for q in _solid_wall_fill_polygons([jamb, end, wall, loose, corner], mm, 1190.0, 842.0)}
+    assert got == {(0, 0, 100, t), (100, 0, 104, t), (104, 0, 105.1, t)}
+    assert not _solid_wall_fill_polygons([end, jamb, loose], mm, 1190.0, 842.0)
