@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union

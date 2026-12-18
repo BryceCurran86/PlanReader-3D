@@ -118,6 +118,9 @@ def test_files_are_written_and_only_the_approved_handoff_tool_and_review_route_p
     assert sorted(users) == ["audit_no_job_specific_shared_rules.py", "pb_auto_geometry_v1219.py",
                             "pb_chain_room_ceiling_publication.py",
                             "pb_drawn_opening_publication.py",
+                            # Residential materials module imports read-only drawing predicates;
+                            # it never issues layered-plan publication files.
+                            "pb_residential_materials_measurements.py",
                             # Review-only bridge imports shared drawing predicates;
                             # it never issues measured or commercial rows.
                             "pb_source_wall_finish_region_bridge.py",

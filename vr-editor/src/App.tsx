@@ -1540,7 +1540,7 @@ export function App() {
             </div>
           </details>
 
-          <details className="footprint-tools"><summary>Direct object editing &amp; snapping</summary>
+          <details className="footprint-tools" open><summary>Direct object editing &amp; snapping</summary>
             <div className="tool-group" aria-label="Direct object editing">
               <button type="button" onClick={deselectAll}>Deselect All</button>
               {isStarter&&<button type="button" disabled={!canResetStarter} onClick={()=>{

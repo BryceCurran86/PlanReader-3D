@@ -19,7 +19,7 @@ jobs:
           pip install -r requirements.txt pytest
       - name: Run Commercial Platform UAT & Residential Safety Suites
         run: |
-          pytest tests/test_commercial_platform_c01_c30.py \
+          python -m pytest tests/test_commercial_platform_c01_c30.py \
                  tests/test_commercial_platform_c31_c60.py \
                  tests/test_vr_partition_overlap.py \
                  tests/test_residential_ag01_ag25_accuracy_and_safety.py \
