@@ -87,3 +87,9 @@ passages; W02 now labels a window. Nothing else changed in the replay.
 Dropped: a gap may end at a perpendicular wall (corner). Found Acacia SD1, the living-room
 east slider and the bedroom 1 slider, but added 16 false windows on Q5446 where interior
 fittings draw thin lines inside a wall band.
+
+CI update on `064b76711`: 140 pass, 8 pending, 5 fail. `web-viewer` as above. `shard (3.13/3.14, 0)`
+fail on one test, `tests/test_saas_pages_and_deploy_smoke.py` (HTTP 404 in the deploy smoke
+report; test added in `d792f3fda`, SaaS pages); 10279 other tests in that shard pass.
+`test (3.13/3.14)` only aggregate the shard result. None of the five touch the residential
+Python changed here.
