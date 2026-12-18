@@ -372,9 +372,10 @@ def _extract_rooms_and_origin(
         env = max(env.geoms, key=lambda g: g.area)
     if env.geom_type == "Polygon" and env.interiors:
         env = Polygon(env.exterior.coords)
-    # Remove tiny sawtooth indents (< 0.25m) via subtle morphological closing on the outer shell
+    # Remove tiny sawtooth indents & narrow untraced built-in robe notches (<= 1.35m wide)
+    # via morphological closing on the outer shell while preserving real patios/porches (> 1.8m).
     if env.geom_type == "Polygon":
-        smoothed = env.buffer(0.25, join_style=2).buffer(-0.25, join_style=2)
+        smoothed = env.buffer(0.68, join_style=2).buffer(-0.68, join_style=2)
         if not smoothed.is_empty and smoothed.geom_type == "Polygon":
             env = Polygon(smoothed.exterior.coords)
 
@@ -493,29 +494,29 @@ def _extract_internal_wall_segments_m(
         if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
             continue
         poly_clean = entry["poly_m"]
-        # Heal narrow fixture/island peninsulas inside large rooms without encroaching on other rooms
-        healed = poly_clean.buffer(0.45, join_style=2).buffer(-0.45, join_style=2)
+        # Heal narrow fixture/island/vanity/cooktop/bath cutouts (<= 1.25m) inside rooms
+        # without encroaching on any neighbouring enclosed room.
+        healed = poly_clean.buffer(0.62, join_style=2).buffer(-0.62, join_style=2)
         if not healed.is_empty and healed.geom_type == "Polygon":
-            # Only adopt healed polygon if it doesn't swallow a neighbour room
             encroaches = any(
                 other is not poly_clean
                 and other.area > 0.3
-                and healed.intersection(other).area > 0.25 * other.area
+                and healed.intersection(other).area > 0.20 * other.area
                 for other in other_room_polys
             )
             if not encroaches:
                 poly_clean = Polygon(healed.exterior.coords)
-        ring = _clean_simple_ring_m(poly_clean, ox=ox, oy=oy, simplify_tol_m=0.10, min_edge_m=0.18)
+        ring = _clean_simple_ring_m(poly_clean, ox=ox, oy=oy, simplify_tol_m=0.12, min_edge_m=0.22)
         if not ring:
             continue
         m = len(ring)
         for i in range(m):
             a, b, is_ortho = _snap_ortho(ring[i], ring[(i + 1) % m])
             L = math.hypot(b[0] - a[0], b[1] - a[1])
-            if L < 0.22:
+            if L < 0.30:
                 continue
             # Drop short non-orthogonal diagonal micro-slivers at wall junctions
-            if not is_ortho and L < 0.55:
+            if not is_ortho and L < 0.65:
                 continue
             raw_candidates.append((L, a, b))
 
@@ -523,9 +524,9 @@ def _extract_internal_wall_segments_m(
     raw_candidates.sort(key=lambda item: -item[0])
     internals: list[tuple[tuple[float, float], tuple[float, float]]] = []
     for _L, a, b in raw_candidates:
-        if _is_covered_by(a, b, ext_edges, dist_tol=0.38):
+        if _is_covered_by(a, b, ext_edges, dist_tol=0.42):
             continue
-        if _is_covered_by(a, b, internals, dist_tol=0.32):
+        if _is_covered_by(a, b, internals, dist_tol=0.38):
             continue
         internals.append((a, b))
     return internals

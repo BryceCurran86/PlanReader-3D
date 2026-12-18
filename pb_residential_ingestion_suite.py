@@ -1066,8 +1066,16 @@ def trace_outlined_vector_floor_plan(
                 continue
             if max(x1 - x0, y1 - y0) * mm_per_pt < 120.0:
                 continue
+            # Reject wide cabinetry/robe/vanity/bench/island rectangles (> 340 mm thick)
+            # so built-in robes, linen cupboards, vanities, and kitchen islands are never
+            # filled solid as fake structural masonry blocks.
+            if min(x1 - x0, y1 - y0) * mm_per_pt > 340.0:
+                continue
             bars.append(p)
-        bars.extend(_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h))
+        for sp in _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h):
+            sx0, sy0, sx1, sy1 = sp.bounds
+            if min(sx1 - sx0, sy1 - sy0) * mm_per_pt <= 340.0:
+                bars.append(sp)
 
         if len(bars) < 4:
             return {
