@@ -127,3 +127,24 @@ the four plans, so schedule-to-elevation binding is not exercised. CL11/12 leave
 and 98 (3Laurel) dimension hashes without a bound wall owner; Q5446/Acacia report 0 because
 their outlined text yields no hash-bound figures, not because chains reconcile. CL23 depends
 on a wall thickness, which outlined plans lack (see CL07).
+
+## CL25 Acacia: glazed wall sides now close rooms
+
+Cause: Acacia draws sliders and windows (SD1/SD2/W1/W2...) as dark 0.24 pt frame lines; the
+outlined room mask only admitted frame strokes >= 0.35 pt, so whole glazed room sides were open.
+Rule (`_thin_wall_face_frame_lines`): a thin dark axis line is admitted only when it lies on a
+drawn wall bar's face line and has a partner line one wall thickness away (how a frame in a wall
+is drawn), and then passes the same extent, length (250 mm-18 m) and wall-end checks as every
+other frame stroke. Fixture and furniture lines do not form such pairs.
+
+| Plan | Before | After |
+|---|---|---|
+| Acacia p1 | BEDROOM 1 + 3 unlabelled scraps | LIVING/ENTRY/KITCHEN/MEALS open plan (66.5 m2, also takes POWDER ROOM through its door), WINTER COURT 18.2, BEDROOM 1 10.0, BEDROOM 2 9.3, 2 scraps |
+| Q5446 p0 | | identical |
+| Q5446 p1 | | new WC 1.18 m2 (real room closed by its W17 frame; checked on the drawing); two neighbouring unlabelled regions -0.2/+0.4 m2 |
+| Lot16, 3Laurel | | identical (native route) |
+
+The six Q5446 benchmark items bind to tiled-face and alfresco producers whose regions are unchanged.
+Still open on Acacia: powder room leaks through its doorway; KITCHEN/MEALS legend numbers are inside
+the open-plan region but not bound as labels; laundry, bathroom, carport, living court, water tank and
+services not traced.

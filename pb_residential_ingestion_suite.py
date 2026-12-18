@@ -744,6 +744,60 @@ def _is_neutral_dark_ink(color: Any, max_lum: float = 0.22) -> bool:
     return False
 
 
+
+FRAME_LINE_MIN_WIDTH_PT = 0.2
+FRAME_LINE_LEVEL_TOL_PT = 0.6
+
+
+def _thin_wall_face_frame_lines(drawings: Any, bars: Sequence[Any]) -> set[tuple[int, int]]:
+    """Thin dark axis lines that continue a drawn wall's face and pair across its thickness.
+
+    A glazed slider, window or door frame inside a wall is drawn as thin lines on
+    the wall's two face lines. Fixture lines (benches, baths, vanities) do not sit
+    on a wall face with a partner one wall thickness away, so they stay excluded.
+    Returns (drawing index, item index) keys.
+    """
+    faces: list[tuple[str, float, float]] = []
+    for bar in bars:
+        x0, y0, x1, y1 = bar.bounds
+        if (x1 - x0) >= (y1 - y0):
+            t = y1 - y0
+            faces += [("h", y0, t), ("h", y1, t)]
+        else:
+            t = x1 - x0
+            faces += [("v", x0, t), ("v", x1, t)]
+    cands: list[tuple[int, int, str, float, float, float]] = []
+    for di, d in enumerate(drawings):
+        dashes = str(d.get("dashes") or "").strip()
+        if dashes and dashes != "[] 0":
+            continue
+        lw = float(d.get("width") or 0.0)
+        if lw < FRAME_LINE_MIN_WIDTH_PT or not _is_neutral_dark_ink(d.get("color"), 0.22):
+            continue
+        for ii, item in enumerate(d.get("items") or ()):
+            if item[0] != "l":
+                continue
+            ax, ay, bx, by = float(item[1].x), float(item[1].y), float(item[2].x), float(item[2].y)
+            if abs(ay - by) <= 0.3 and abs(ax - bx) > 1.0:
+                cands.append((di, ii, "h", 0.5 * (ay + by), min(ax, bx), max(ax, bx)))
+            elif abs(ax - bx) <= 0.3 and abs(ay - by) > 1.0:
+                cands.append((di, ii, "v", 0.5 * (ax + bx), min(ay, by), max(ay, by)))
+    keep: set[tuple[int, int]] = set()
+    tol = FRAME_LINE_LEVEL_TOL_PT
+    for di, ii, axis, level, lo, hi in cands:
+        for f_axis, f_level, t in faces:
+            if f_axis != axis or abs(level - f_level) > tol or t <= 2 * tol:
+                continue
+            partner = any(
+                c_axis == axis and abs(abs(c_level - level) - t) <= tol
+                and min(hi, c_hi) - max(lo, c_lo) >= 0.5 * min(hi - lo, c_hi - c_lo)
+                for _, _, c_axis, c_level, c_lo, c_hi in cands
+            )
+            if partner:
+                keep.add((di, ii))
+                break
+    return keep
+
 def trace_outlined_vector_floor_plan(
     pdf_path: str | Path,
     page_index: int,
@@ -971,7 +1025,8 @@ def trace_outlined_vector_floor_plan(
             cv2.fillPoly(wall_mask, [pts], 255)
 
         seg_list: list[tuple[float, float, float, float]] = []
-        for d in drw:
+        wall_face_frame_lines = _thin_wall_face_frame_lines(drw, bars)
+        for d_index, d in enumerate(drw):
             dashes = str(d.get("dashes") or "").strip()
             if dashes and dashes != "[] 0":
                 continue
@@ -983,6 +1038,17 @@ def trace_outlined_vector_floor_plan(
             # so fixtures never slice wet rooms or living spaces in half.
             is_frame_stroke = (_is_neutral_dark_ink(col, 0.22) and lw >= 0.35) or _is_neutral_dark_ink(fill, 0.22)
             if not (is_heavy_cut or is_frame_stroke):
+                # A thin glazing/door frame line is admitted only when it lies on a
+                # drawn wall's own face line and is paired one wall thickness away.
+                for item_index, item in enumerate(d.get("items") or ()):
+                    if (d_index, item_index) not in wall_face_frame_lines:
+                        continue
+                    x0, y0 = float(item[1].x), float(item[1].y)
+                    x1, y1 = float(item[2].x), float(item[2].y)
+                    if not (bx0 <= min(x0, x1) and max(x0, x1) <= bx1 and by0 <= min(y0, y1) and max(y0, y1) <= by1):
+                        continue
+                    if 250.0 <= math.hypot(x1 - x0, y1 - y0) * mm_per_pt <= 18000.0:
+                        seg_list.append((x0, y0, x1, y1))
                 continue
             for item in d.get("items") or ():
                 op = item[0]
