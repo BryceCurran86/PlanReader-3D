@@ -34,14 +34,14 @@ Refreshed 19 December. "Done" means coded, wired, tested and seen working on an 
 | CL05 title block | Done | |
 | CL06 furniture, lettering | Partly | Room lettering no longer read as wall; Lot16 reports fixture removal incomplete |
 | CL07 wall thickness | Done | Includes angled walls |
-| CL08 plasterboard or stud face | Not proven | Not checked against an original yet |
+| CL08 plasterboard or stud face | Done | Read from the plan's own note: frame on Derbyshire 2020, Canterbury, Penrith; lining on 3Laurel. Where no note is printed, that is stated |
 | CL09 short walls and nibs | Partly | Lot16 5, 3Laurel 49; none reported on Q5446 or Acacia |
 | CL10 outer wall | Partly | Q5446, Derbyshire, NatHERS, Tarneit trace; Canterbury and QECAD stay unresolved and say so |
-| CL11 dimensions to walls | Partly | Lot16 67 and 3Laurel 98 dimension hashes have no wall owner |
+| CL11 dimensions to walls | Partly | Every printed size is tested at both ends. Owned: Lot16 56 of 77, 3Laurel 45 of 59, Tarneit 75 of 96, QECAD 95 of 127. The rest are listed with value and place |
 | CL12 dimension runs | Done | |
 | CL13 storey alignment | Done | Q5446 |
-| CL14, CL19 elevations, schedules | Partly | Heights read where printed; the rest are listed for entry |
-| CL15 100 % hash accountability | Not met | See CL11 |
+| CL14, CL19 elevations, schedules | Partly | Printed schedule tables and door notes now read. Openings with a height: Tarneit 24 of 29, Canterbury 22 of 28, Derbyshire 13 of 19, NatHERS 14 of 25 |
+| CL15 100 % accountability | Partly | Every printed size is owned or listed; not all are owned. See CL11 |
 | CL16 openings | Partly | Tarneit and Canterbury still list tags or openings not read |
 | CL17 jambs and architraves | Done | |
 | CL18 sliders, stackers, garage doors | Partly | No corner glass on any plan here to check against |
@@ -51,18 +51,20 @@ Refreshed 19 December. "Done" means coded, wired, tested and seen working on an 
 | CL23 zones, no duplicates | Done | |
 | CL24 stairs | Done | Q5446 opening 5.86 m2 and the 1.03 m2 space under the stair |
 | CL25 Acacia, apartments | Partly | Apartment: every named room on the two unit floors traces, balconies apart. Acacia: laundry and bathroom names not read |
-| CL26 heights fail closed | Done | |
+| CL26 heights fail closed | Done | Also read between level labels, storey by storey, from ceiling-plan notes and the pitching height |
 | CL27 raked ceilings, gables | Partly | Lot16; pitch is not tied to a room on the others |
 | CL28 bulkheads, skylights | Done | Unsized skylights are removed or held for entry |
 | CL29, CL30 roofs, eaves | Partly | Nothing is measured where the outer wall or eave width is not read |
 | CL31 finishes | Partly | Floor finish printed under a room name goes with that room; wall finish is not tied to a wall face |
-| CL32, CL33, CL34 floor extension, tiling, trims | Not proven | Present in the ledger; not checked against a marked-up original |
+| CL32 floor extension | Done | 3Laurel bathroom traces 5.16 m2 against 5.17 m2 printed |
+| CL33 wall tiling | Partly | Measured where elevations draw the tiles (3Laurel 34.4 m2). Lot16 does not draw them, so its 63.7 m2 is a flagged assumption |
+| CL34 square set, cornice | Done | Read by room from the notes |
 | CL35 framing | Partly | Wall runs only where the outer wall is traced; truss spacing only where printed |
 | CL36 cabinetry | Partly | Measured on Lot16 and 3Laurel; abstains on Acacia |
-| CL37 waterproofing, electrical | Partly | A wet room joined to a dry one is not measured. Shower walls are a stated allowance, not a measurement |
+| CL37 waterproofing, electrical | Partly | Shower walls measured where elevations draw them; otherwise a stated allowance. A wet room joined to a dry one is not measured |
 | CL38 keys and cents | Done | |
 | CL39 publication blocked while unresolved | Done | |
-| CL40 tests, CI, 45 s | Partly | See the run-time sections; speed not re-timed since the last room and wall changes |
+| CL40 tests, CI, 45 s | Partly | Under 45 s: Lot16, Acacia, NatHERS, Derbyshire. Over: Canterbury 51, QECAD 64, 3Laurel 66, Tarneit 94, Q5446 107, Manor 224 |
 
 ## Why Q5446 is not under 45 s
 
@@ -707,3 +709,26 @@ Lot16, 3Laurel, Q5446 and Acacia replays: quantities, rooms, openings and totals
 - NSW Manor Homes, two unit floors: living/kitchen/dining 45.9 and 43.2 m2 per unit, balconies 13.9 and 14.0 m2 set apart,
   BED 01 and both bathrooms traced, four D04 stacker doors at 4,100 mm as printed. The two living figures differ because
   one unit's cupboard is a separate unlabelled space. The outer wall is still unresolved, so outside quantities are left out.
+
+### Heights, schedules, tiling and printed sizes (CL08, CL11, CL14, CL15, CL19, CL26, CL32-CL34, CL37, 19 December, later)
+
+**Ceiling heights.** Tarneit, NatHERS, Derbyshire, Canterbury and QECAD had no wall areas because no height was read. It is now
+read from the size drawn between a floor-level and a ceiling or plate label (Tarneit 2740, QECAD 2740, NatHERS 2500 lower and
+2450 ground), from a ceiling plan's notes (Derbyshire 2700) or from the printed pitching height (Canterbury 2745). A storey takes
+only its own height; a plan whose storey is not named takes none where the sheets differ.
+
+**Schedule tables.** One opening to a line or one to a column, with sill and head where printed, also on untitled sheets and
+sheets stored sideways. The printed tag decides. Without a tag, a height is used only where every entry of that width agrees; an
+entry with an illegible height, or a tag given two sizes, rules itself out. An internal-door note covers internal doors only.
+
+| Plan | Openings with a height, before | After | Outside wall net m2, before | After |
+|---|---|---|---|---|
+| Tarneit | 0 of 29 | 24 of 29 | 178.9 | 133.5 |
+| Derbyshire | 3 of 19 | 13 of 19 | 212.5 | 186.0 |
+| Canterbury | 1 of 28 | 22 of 28 | outer wall not traced | outer wall not traced |
+| NatHERS ground | 13 of 25 | 14 of 25 | 160.1 | 160.1 |
+
+**Wall tiles.** Tile areas are measured from the shapes the internal elevations draw, less windows. 3Laurel changes from an assumed
+104.8 m2 to 34.4 m2. Shower waterproofing uses the same walls.
+
+**Times** were taken with nothing else running, before the schedule tables were added. Runs since then shared the machine with tests.
