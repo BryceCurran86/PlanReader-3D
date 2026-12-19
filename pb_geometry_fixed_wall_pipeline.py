@@ -476,8 +476,9 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     fallback.select()
                     try:
                         result,dimension_stage=_outlined_review(d.page_index,fallback)
-                    except ValueError:
-                        raise native_exc from None
+                    except ValueError as review_exc:
+                        # say why the sheet gave no rooms, not why the strict route passed it on
+                        raise ValueError(str(review_exc) or str(native_exc)) from native_exc
                     stages=fallback
                     routes[d.page_index]='native_vector_to_cad_review'
                     result['native_route_abstained_reason']=str(native_exc)

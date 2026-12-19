@@ -37,6 +37,16 @@ class ReviewSource:
         )
 
 
+# Why a floor plan sheet gave no quantities, in words that say what to do about it.
+_NOT_MEASURED = {
+    "outlined_vector_scale_unauthenticated": "Not measured: no drawing scale or usable dimension was found on this sheet. Add the sheet with its scale printed.",
+    "outlined_vector_insufficient_wall_bars": "Not measured: no walls were found on this sheet. It may be a cover sheet, or the walls are drawn in thin lines.",
+    "outlined_vector_no_closed_rooms": "Not measured: the walls on this sheet do not close into rooms.",
+    "mixed_sheet_requires_isolation": "Not measured: this sheet has a floor plan and other drawings on it. Add the floor plan as a sheet of its own.",
+    "ordered_geometry_source_route_unsupported": "Not measured: this kind of scanned or image sheet cannot be traced yet.",
+}
+
+
 def registered_review_source(path, *, workspace_id, document_id, registered_sha):
     source = Path(path) if path else None
     if source is None or source.suffix.lower() != ".pdf" or not source.is_file():
@@ -598,7 +608,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 if page.get("review_only"):
                     st.warning("Raster topology review only: physical exterior and fixture classification remain unverified.")
             else:
-                st.warning(page.get("reason") or "Review required")
+                st.warning(_NOT_MEASURED.get(str(page.get("reason"))) or page.get("reason") or "Review required")
         candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if not candidates:
             st.info("No accepted review candidates. No alternate detector was launched.")

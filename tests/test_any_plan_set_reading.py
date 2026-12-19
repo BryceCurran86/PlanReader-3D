@@ -5,6 +5,7 @@ import fitz
 
 from pb_geometry_approved_interior import structural_plan_with_legend_only
 from pb_residential_heights_ceilings import height_for_storey, read_named_level_heights
+from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
 from pb_residential_room_cells import room_names_without_a_room, without_rooms_inside_rooms
 from pb_residential_takeoff_schedule import build_takeoff_schedule, building_totals
 from pb_source_floor_plan_page_scope import (
@@ -94,9 +95,11 @@ def test_a_table_drawn_on_a_floor_is_not_a_second_room():
     assert len(without_rooms_inside_rooms([ROOM, beside])) == 2
 
 
-def test_a_room_name_in_no_room_holds_the_totals_when_no_outer_wall_can_check_them():
-    names = [("LIVING", 50, 50), ("BED 1", 300, 50), ("LIVING", 900, 50)]
-    assert room_names_without_a_room([ROOM], names) == ["BED 1"]
+def test_a_room_name_in_no_room_holds_the_totals():
+    find = lambda names, **kw: room_names_without_a_room([ROOM], names, _OUTLINED_ROOM_RE, mm_per_pt=35.0, **kw)
+    assert find([("LIVING", 50, 50), ("BED 1", 150, 50), ("LIVING", 110, 50)]) == ["BED 1"]
+    assert find([("BED 2", 900, 50), ("3,000 BED 2", 150, 50), ("DECK OVER", 150, 50)]) == []      # a table, a size string, a note
+    assert find([("BED 1", 150, 50)], outer_wall={"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(-3, -3, 103, 103)}) == []
     takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}]}}
     floor = lambda **kw: next(r for r in build_takeoff_schedule(takeoff, regions=[ROOM], **kw)["rows"] if r["key"] == "floor")
     assert floor()["status"] == "Measured"
@@ -121,3 +124,25 @@ def test_a_void_is_no_floor_and_a_room_with_a_void_noted_in_it_still_is():
     assert rows["floor"]["quantity"] < 2.2 * 12.25 and round(rows["void"]["quantity"], 2) == 12.25
     ceilings = {c["region_id"]: c["measured_ceiling_area_m2"] for c in m["ceiling_measurements"]}
     assert ceilings["VOID"] == 0 and ceilings["GARAGE / VOID OVER"] > 11
+
+
+def test_a_second_storey_on_the_sheet_has_its_own_outer_wall():
+    from pb_residential_wall_envelope import outline_shape, trace_exterior_wall_envelope
+    wall = lambda x0, y0, x1, y1: {"items": [("l", fitz.Point(*a), fitz.Point(*b)) for a, b in zip(SQ(x0, y0, x1, y1), SQ(x0, y0, x1, y1)[1:] + SQ(x0, y0, x1, y1)[:1])],
+                                   "width": 1.0, "color": (0, 0, 0), "type": "s", "rect": fitz.Rect(x0, y0, x1, y1), "seqno": 0}
+    drawings = [wall(0, 0, 200, 200), wall(5, 5, 195, 195), wall(400, 0, 550, 200), wall(405, 5, 545, 195)]
+    regions = [dict(ROOM, polygon_pdf_pts=SQ(5, 5, 195, 195)), dict(ROOM, region_id="b", polygon_pdf_pts=SQ(405, 5, 545, 195))]
+    e = trace_exterior_wall_envelope(drawings, mm_per_pt=35.0, regions=regions, without_attachments=True)
+    assert e["status"] == "CANDIDATE" and len(e["other_outer_rings_pdf_pts"]) == 1
+    assert abs(e["perimeter_m"] - (800 + 700) * 0.035) < 0.1 and outline_shape(e).area > 69000
+
+
+def test_the_outer_wall_at_another_line_weight_needs_the_printed_sizes_both_ways():
+    from pb_residential_wall_envelope import cross_check_scale_against_printed_overalls
+    ring = {"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(100, 100, 400, 300)}                    # 10,500 x 7,000 at 35 mm a point
+    word = lambda cx, cy, t, up=False: (cx - 8, cy - 3, cx + 8, cy + 3, t) if not up else (cx - 3, cy - 8, cx + 3, cy + 8, t)
+    chain = [word(150, 80, "3500"), word(300, 80, "7000")]
+    side = [word(80, 200, "7,000", True)]
+    assert cross_check_scale_against_printed_overalls(ring, chain + side, mm_per_pt=35.0)["status"] == "VERIFIED"
+    moved = [word(250, 80, "3500"), word(390, 80, "7000")]                                          # the same sizes over other parts
+    assert cross_check_scale_against_printed_overalls(ring, moved + side, mm_per_pt=35.0)["status"] == "PARTIAL"

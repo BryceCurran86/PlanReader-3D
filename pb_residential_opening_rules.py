@@ -338,7 +338,7 @@ def _place_on_outer_wall(row: dict[str, Any], outer_wall: Any, regions, mm_per_p
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
     opening = box(*row["bounds_pdf_pts"])
-    outside = outer_wall.exterior.distance(opening) * mm_per_pt <= 60.0
+    outside = outer_wall.boundary.distance(opening) * mm_per_pt <= 60.0
     for reg in regions:
         name = str(reg.get("display_name") or "")
         if not outside and OUTDOOR_SPACE_RE.search(name) and not _INDOOR_ROOM_RE.search(name) and len(reg.get("polygon_pdf_pts") or ()) >= 3:
@@ -368,9 +368,9 @@ def bind_opening_wall_hosts(
     """Bind each opening to its physical wall host (internal partition vs exterior wall)
     and adjacent closed rooms using simple, direct polygon boundary contact.
     """
-    ring = (exterior_wall_envelope or {}).get("outer_ring_pdf_pts") if (exterior_wall_envelope or {}).get("status") == "CANDIDATE" else None
-    outer_wall = Polygon(ring).buffer(0) if ring and len(ring) >= 4 else None
-    if outer_wall is not None and outer_wall.geom_type != "Polygon":
+    from pb_residential_wall_envelope import outline_shape
+    outer_wall = outline_shape(exterior_wall_envelope)
+    if outer_wall is not None and outer_wall.geom_type != "Polygon" and not (exterior_wall_envelope or {}).get("other_outer_rings_pdf_pts"):
         outer_wall = None
     if not regions:
         return [dict(o) for o in openings]

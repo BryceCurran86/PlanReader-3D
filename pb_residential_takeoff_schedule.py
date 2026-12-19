@@ -80,8 +80,10 @@ MIN_UNREAD_M2 = 0.8
 def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float | None,
                  stairs: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """Floor inside the outer wall that no room covers: each piece with its size and where it is. Wall thickness is not floor."""
-    ring = (outer_wall or {}).get("outer_ring_pdf_pts")
-    if not ring or not mm_per_pt or (outer_wall or {}).get("status") != "CANDIDATE":
+    from pb_residential_wall_envelope import outline_shape
+
+    outline = outline_shape(outer_wall)
+    if outline is None or not mm_per_pt:
         return []
     from shapely.geometry import Polygon, box
     from shapely.ops import unary_union
@@ -89,7 +91,7 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
     half, m2 = UNREAD_WALL_MM / 2.0 / float(mm_per_pt), (float(mm_per_pt) / 1000.0) ** 2
     rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
                         + [box(*s["bbox_pdf_pts"]).buffer(half, join_style=2) for s in stairs or ()])
-    left = Polygon(ring).buffer(0).difference(rooms).buffer(-half, join_style=2).buffer(half, join_style=2)
+    left = outline.difference(rooms).buffer(-half, join_style=2).buffer(half, join_style=2)
     return [{"area_m2": round(g.area * m2, 2), "bounds_pdf_pts": [round(v, 1) for v in g.bounds]}
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
 
@@ -352,10 +354,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
                 r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
-                if unread_rooms:
-                    r["status"] = REVIEW
-                    r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}"
     for r in t.rows:
+        if unread_rooms and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
+            r["status"] = REVIEW
+            r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}".strip()
         if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
             r["status"] = REVIEW
             r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()

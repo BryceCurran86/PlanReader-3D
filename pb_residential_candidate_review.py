@@ -308,7 +308,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         # CL11/CL15: what each printed size runs between; an end that meets no wall or opening is listed, not guessed.
         from pb_residential_dimension_owners import own_printed_dimensions
         outer_rings=[ring for ring in (
-            (outer_wall or {}).get("outer_ring_pdf_pts"),
+            (outer_wall or {}).get("outer_ring_pdf_pts"),*((outer_wall or {}).get("other_outer_rings_pdf_pts") or ()),
             (result.get("exterior") or {}).get("polygon_pdf_pts"),
             ((result.get("baseline") or {}).get("approved_exterior") or {}).get("polygon_pdf_pts")) if ring]
         dimension_ownership=own_printed_dimensions(

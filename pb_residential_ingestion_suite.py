@@ -1959,27 +1959,46 @@ def trace_outlined_vector_floor_plan(
             unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 
         # CL10: external wall line from drawn faces closed across those openings.
+        from pb_residential_room_cells import roofs_seen_below, rooms_behind_wall_gaps
         from pb_residential_wall_envelope import (
+            OUTDOOR_SPACE_RE,
             cross_check_scale_against_printed_overalls,
             envelope_at_sheet_wall_weight,
             indoor_name_points,
             trace_exterior_wall_envelope,
         )
-        exterior_wall_envelope = trace_exterior_wall_envelope(
-            drw,
-            mm_per_pt=mm_per_pt,
-            openings=drawn_openings.get("openings") or (),
-            regions=regions,
-            region_of_interest=(bx0, by0, bx1, by1),
-            without_attachments=True,
-            room_names=indoor_name_points([*ocr_words, *(page_text(page, "words") or ())]),
-        )
+        printed_words = [*ocr_words, *(page_text(page, "words") or ())]
+        regions = roofs_seen_below(regions, native_words if len(native_words) >= 20 else [w[:5] for w in ocr_words], mm_per_pt=mm_per_pt)
+        sheet_stroke_pt = (drawn_openings.get("wall_line_reading") or {}).get("stroke_pt")
 
-        exterior_wall_envelope = envelope_at_sheet_wall_weight(
-            exterior_wall_envelope, drw, [*ocr_words, *(page_text(page, "words") or ())], mm_per_pt=mm_per_pt,
-            wall_stroke_pt=(drawn_openings.get("wall_line_reading") or {}).get("stroke_pt"),
-            openings=drawn_openings.get("openings") or (), regions=regions, region_of_interest=(bx0, by0, bx1, by1),
-        )
+        def _outer_wall_of(rooms):
+            across_gaps = [r["polygon_pdf_pts"] for r in rooms if r.get("room_basis") == "wall_lines_carried_across_an_unread_gap"
+                           and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
+            traced = trace_exterior_wall_envelope(
+                drw,
+                mm_per_pt=mm_per_pt,
+                openings=drawn_openings.get("openings") or (),
+                regions=rooms,
+                region_of_interest=(bx0, by0, bx1, by1),
+                without_attachments=True,
+                room_names=indoor_name_points(printed_words),
+                rooms_closed_across_gaps=across_gaps,
+            )
+            return envelope_at_sheet_wall_weight(
+                traced, drw, printed_words, mm_per_pt=mm_per_pt, wall_stroke_pt=sheet_stroke_pt,
+                openings=drawn_openings.get("openings") or (), regions=rooms, region_of_interest=(bx0, by0, bx1, by1),
+                rooms_closed_across_gaps=across_gaps,
+            )
+
+        exterior_wall_envelope = _outer_wall_of(regions)
+        # CL25: a room whose wall has a gap nothing explains, or a skew wall, is closed by carrying its wall lines on.
+        gap_rooms = rooms_behind_wall_gaps(
+            regions, drw, drawn_openings.get("openings") or (), names_printed, _OUTLINED_ROOM_RE, mm_per_pt=mm_per_pt,
+            wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or sheet_stroke_pt or 0.7), region_of_interest=(bx0, by0, bx1, by1),
+            outer_wall=exterior_wall_envelope, finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE))
+        if gap_rooms:
+            regions = [*regions, *gap_rooms]
+            exterior_wall_envelope = _outer_wall_of(regions)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
         from pb_residential_room_cells import halls_by_their_doorways, named_rooms_left_inside
         late_rooms = named_rooms_left_inside(
@@ -1989,7 +2008,7 @@ def trace_outlined_vector_floor_plan(
             regions = [*regions, *late_rooms]
             labelled_net_m2 += sum(r["area_m2"] for r in late_rooms)
 
-        regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt)
+        regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope)
         hall_m2 = sum(r["area_m2"] for r in regions if r.get("name_basis") == "three_or_more_doorways_open_into_it")
         labelled_net_m2 += hall_m2
         unlabelled_roof_or_void_m2 -= hall_m2
@@ -2069,7 +2088,8 @@ def trace_outlined_vector_floor_plan(
             "scale_cross_check": scale_cross_check,
             "stair_wells": stair_wells,
             "unbound_labels": [],
-            "room_names_without_a_room": room_names_without_a_room(regions, names_printed),
+            "room_names_without_a_room": room_names_without_a_room(
+                regions, names_printed, _OUTLINED_ROOM_RE, mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope),
             "summary_areas_m2": {
                 "net_internal_all_regions_m2": net_m2,
                 "labelled_rooms_net_m2": round(labelled_net_m2, 2),
