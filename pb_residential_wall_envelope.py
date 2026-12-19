@@ -68,7 +68,7 @@ def _angled_lines(drawings, roi, heavy_wall_stroke_pt, mm_per_pt: float):
         for it in d.get("items") or ():
             if it[0] != "l":
                 continue
-            (x0, y0), (x1, y1) = (float(it[1].x), float(it[1].y)), (float(it[2].x), float(it[2].y))
+            (x0, y0), (x1, y1) = ((float(q[0]), float(q[1])) for q in it[1:3])
             long = math.hypot(x1 - x0, y1 - y0)
             if long * mm_per_pt < MIN_ANGLED_WALL_MM or min(abs(x1 - x0), abs(y1 - y0)) <= 0.02 * long:
                 continue

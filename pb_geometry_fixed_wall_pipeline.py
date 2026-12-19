@@ -477,7 +477,8 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     try:
                         result,dimension_stage=_outlined_review(d.page_index,fallback)
                     except ValueError as review_exc:
-                        # say why the sheet gave no rooms, not why the strict route passed it on
+                        # say why the sheet gave no rooms, not why the strict route passed it on; a broken safeguard is always named
+                        if str(native_exc).startswith('ordered_geometry_'): raise native_exc
                         raise ValueError(str(review_exc) or str(native_exc)) from native_exc
                     stages=fallback
                     routes[d.page_index]='native_vector_to_cad_review'
