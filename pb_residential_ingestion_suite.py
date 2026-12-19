@@ -1938,6 +1938,24 @@ def trace_outlined_vector_floor_plan(
             tag_words=page_text(page, "words") or (),
         )
 
+        # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
+        from pb_residential_room_cells import printed_room_names, rooms_from_wall_cells, wall_cells
+
+        native_words = page_text(page, "words") or ()
+        names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
+        if len(native_words) < 20:
+            names_printed += printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
+        settled = rooms_from_wall_cells(
+            regions,
+            wall_cells(drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1),
+                       wall_stroke_pt=float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or 0.7)),
+            names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches),
+        )
+        if settled != regions:
+            regions = settled
+            labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
+            unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
+
         # CL10: external wall line from drawn faces closed across those openings.
         from pb_residential_wall_envelope import (
             cross_check_scale_against_printed_overalls,
