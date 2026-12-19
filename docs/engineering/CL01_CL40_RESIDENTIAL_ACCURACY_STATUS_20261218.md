@@ -663,3 +663,21 @@ most 160 MB of images wait. The full Q5446 and Acacia reports are identical befo
 Measured on one six-processor laptop on mains power. On battery it runs at well under half speed (3Laurel 113 s with the old and
 the new code, Q5446 174 s old and 152 s new), so the 45 s figure holds on mains power only. A smaller host reads one image at a
 time and is slower.
+
+### Sliding doors, garage doors, angled walls, several plans on a sheet (CL02, CL07, CL16, CL18, 19 December)
+
+Lot16, 3Laurel, Q5446 and Acacia replays: quantities, rooms, openings and totals identical; only audit fields were added.
+
+- **Sliding robe doors and stackers** (`pb_residential_sliding_panels.py`): lapping panels between two jambs. A robe behind them,
+  a door tag or the printed word names them; otherwise they go on the checklist. QECAD 8 robes and 2 linen doors, Tarneit 3 robes
+  and 2 stackers.
+- **Garage doors** (`pb_residential_garage_doors.py`): a wide doorway the plan calls sectional, panel lift, tilt or roller, or tags
+  RD/GD. QECAD 2, Nat 1, Canterbury 1, Derbyshire 2.
+- **Angled walls** (`pb_residential_angled_walls.py`): openings only. Noosa 0 to 5; several of its windows and all rooms between angled
+  walls are still not read. No false result on the other plans.
+- **Several floor plans on one sheet**: each is measured at its own scale and reported against the original sheet. No real sheet of
+  this kind was found (cover pages with drawing lists and a "not to scale" brochure are left alone), so it was proved on a local
+  test sheet made of two originals at 1:100 and 1:200: openings 19 of 19 and 23 of 25, widths the same as on their own sheets.
+  Rooms on the half-size plan mostly do not trace, because wall line rules are in paper points; some room names are lost on the
+  larger sheet. Sheets whose titles are drawn as outlines are not split.
+- Corner glass: none of the extra plans has any, so nothing new was proved.
