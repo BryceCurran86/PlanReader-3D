@@ -13,8 +13,8 @@ def line(y, *cells):
 
 
 HEAD = line(20, (40, "Window"), (70, "Schedule")) + line(40, (20, "Mark"), (90, "Width"), (160, "Height"), (215, "Head"), (233, "Height"))
-ROWS = HEAD + line(60, (20, "01"), (90, "2100"), (160, "1800"), (230, "2340")) + line(75, (20, "02"), (90, "1400"), (160, "1200"), (230, "2340")) \
-    + line(90, (20, "03"), (90, "1400"), (160, "900"), (230, "2340"))
+ROWS = HEAD + line(60, (20, "01"), (90, "2100"), (160, "1800"), (213, "2340")) + line(75, (20, "02"), (90, "1400"), (160, "1200"), (213, "2340")) \
+    + line(90, (20, "03"), (90, "1400"), (160, "900"), (213, "2340"))
 
 
 def op(oid, width, label=None, kind="window", **kw):
@@ -42,12 +42,12 @@ def test_tag_decides_and_width_alone_only_where_every_entry_agrees():
 
 
 def test_entry_with_an_illegible_height_rules_its_width_out():
-    toks = ROWS + line(105, (20, "04"), (90, "2100"), (160, "1B00"), (230, "2340"))
+    toks = ROWS + line(105, (20, "04"), (90, "2100"), (160, "1B00"), (213, "2340"))
     assert "c" not in heights_from_table([op("c", 2101)], read_schedule_table(toks), schedule_page_index=9)
 
 
 def test_same_tag_with_two_sizes_is_left_out():
-    toks = ROWS + line(105, (20, "01"), (90, "2100"), (160, "1500"), (230, "2340"))
+    toks = ROWS + line(105, (20, "01"), (90, "2100"), (160, "1500"), (213, "2340"))
     assert "W1" not in {r["tag"] for r in read_schedule_table(toks)}
 
 

@@ -401,7 +401,11 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
         line = level(w[3], w[2] - 320.0, w[2] + 260.0)
         if heading(w, line) != "width":
             continue
-        cols = [(heading(t, line), t[2]) for t in line if heading(t, line)]
+        cols = [(kind, t[2]) for t in line if (kind := heading(t, line)) in ("width", "height")]
+        for t in line:
+            if heading(t, line) in ("head", "sill"):               # a two-word heading stands over its figures as a whole
+                first = max((q for q in line if q[1][2] <= t[1][0]), key=lambda q: q[1][2])
+                cols.append((heading(t, line), (first[1][0] + t[1][2]) / 2.0))
         tall = [x for k, x in cols if k == "height"]
         if not tall:
             continue
