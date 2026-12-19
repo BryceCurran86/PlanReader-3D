@@ -50,7 +50,7 @@ Refreshed 19 December. "Done" means coded, wired, tested and seen working on an 
 | CL22 open-plan rooms | Partly | Open-plan spaces stay one measured region; merged rooms now part at walls and doorways |
 | CL23 zones, no duplicates | Done | |
 | CL24 stairs | Done | Q5446 opening 5.86 m2 and the 1.03 m2 space under the stair |
-| CL25 Acacia, apartments | Partly | Acacia laundry and bathroom names not read; apartment living areas, BED 01 and BATH 02 still open |
+| CL25 Acacia, apartments | Partly | Apartment: every named room on the two unit floors traces, balconies apart. Acacia: laundry and bathroom names not read |
 | CL26 heights fail closed | Done | |
 | CL27 raked ceilings, gables | Partly | Lot16; pitch is not tied to a room on the others |
 | CL28 bulkheads, skylights | Done | Unsized skylights are removed or held for entry |
@@ -704,3 +704,6 @@ Lot16, 3Laurel, Q5446 and Acacia replays: quantities, rooms, openings and totals
   printed. Tarneit: width 11,227 against 11,230; its traced depth, 21,402, matches no printed overall.
 - Wall faces closed across the openings part merged spaces and add or name rooms: Tarneit 4 spaces to 14, QECAD 18 spaces
   named, the NatHERS garage added. Q5446 and Acacia rooms are unchanged.
+- NSW Manor Homes, two unit floors: living/kitchen/dining 45.9 and 43.2 m2 per unit, balconies 13.9 and 14.0 m2 set apart,
+  BED 01 and both bathrooms traced, four D04 stacker doors at 4,100 mm as printed. The two living figures differ because
+  one unit's cupboard is a separate unlabelled space. The outer wall is still unresolved, so outside quantities are left out.
