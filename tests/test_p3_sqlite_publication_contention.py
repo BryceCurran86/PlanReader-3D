@@ -281,7 +281,7 @@ class TestP3SQLitePublicationContention(unittest.TestCase):
         cur.execute("SELECT status, notes FROM jobs WHERE id=301")
         job = cur.fetchone()
         self.assertEqual(job["status"], "Published")
-        self.assertIn("Published by PB PlanReader", job["notes"])
+        self.assertIn("Published by PlanReader", job["notes"])
 
         # 3. Verify painting_takeoff_lines
         cur.execute("SELECT * FROM painting_takeoff_lines WHERE package_id=? ORDER BY id", (pkg["id"],))

@@ -14,9 +14,10 @@ def inputs():
          revision_id="r",source_sha256="a"*64,polygon_pdf_pts=RING,evidence_ids=("e",),area_m2=20)
     room=NS(canonical_room_id="room",physical_room_id="physical",page_id="1",viewport_id="v",
             snapshot_id="s",document_id="d",revision_id="r",source_sha256="a"*64,
-            polygon_pdf_pts=RING,source_room_face_record_id="face")
+            polygon_pdf_pts=RING,source_room_face_record_id="face",geometry_complete=True)
     q=NS(family="room_area",status=AuthorityStatus.FIRM.value,authority=authority,abstained=False,
-         blocking_reasons=(),quantity_id="q",evidence_ids=("e",),value=20)
+         blocking_reasons=(),quantity_id="q",evidence_ids=("e",),value=20,
+         unit="m2",input_entity_ids=("room",))
     atom=NS(status=Status.CORROBORATED,evidence_id="e",document_id="d",page_id="1",
             viewport_id="v",normalized_value=20,metadata=dict(source_dimension_snapshot_id="s",
             room_snapshot_id="s",room_revision_id="r",source_sha256="a"*64,
@@ -88,3 +89,55 @@ def test_connected_rcp_viewport_requires_exact_original_page_and_view(monkeypatc
     # Ordinary authority must win, without calling the fallback.
     monkeypatch.setattr(authority, "_rcp_viewports", lambda *a, **k: {("1", "v"): (1, 1, 5, 5)})
     assert resolve() == ((1, 1, 5, 5), False)
+
+
+def test_independent_scaled_rcp_net_parent_requires_original_scale(monkeypatch):
+    from pb_physical_scale_authority import PhysicalScaleProducer
+    c,r,q,_=inputs()
+    c.measurement_authority=q.authority=MeasurementAuthorityType.PDF_SCALED.value
+    r.geometry_complete=True
+    r.area_page_pts2=96
+    r.interior_hole_rings_pdf_pts=(((4,4),(6,4),(6,6),(4,6)),)
+    c.area_m2=q.value=.96
+    c.physical_scale_record_id="e"
+    q.unit="m2"
+    q.input_entity_ids=("room",)
+    q.metadata=dict(page_no=1,viewport_id="v",source_sha256="a"*64,revision_id="r")
+    result=[]
+    def publish(selector):
+        e=NS(selector=selector,record_id="e",source_kind="native_graphic_scale_bar",
+             source_segment_observation_ids=("line",),source_text_observation_ids=("text",),
+             mm_per_point=100)
+        result.append(e)
+        return NS(status=Status.CORROBORATED,evidence=e)
+    monkeypatch.setattr(PhysicalScaleProducer,"from_source_visibility_producer",
+                        lambda source: NS(publish_scope=publish))
+    source=object()
+    assert module.resolve_scaled_ceiling_metric_receipt(c,r,q,source=source)=="e"
+    assert result[-1].selector.page_id=="1" and result[-1].selector.viewport_id=="v"
+    # Gross rectangle includes the excluded island: not the same physical area.
+    c.area_m2=q.value=1
+    assert module.resolve_scaled_ceiling_metric_receipt(c,r,q,source=source) is None
+    c.area_m2=q.value=.96
+    q.metadata["page_no"]=2
+    assert module.resolve_scaled_ceiling_metric_receipt(c,r,q,source=source) is None
+    q.metadata["page_no"]=1
+    q.evidence_ids=("foreign",)
+    assert module.resolve_scaled_ceiling_metric_receipt(c,r,q,source=source) is None
+    q.evidence_ids=("e",)
+    q.metadata["scale_conflicts"]=("disputed",)
+    assert module.resolve_scaled_ceiling_metric_receipt(c,r,q,source=source) is None
+
+
+@pytest.mark.parametrize("unit,owners,complete", [
+    ("m", ("room",), True),
+    ("m2", ("other",), True),
+    ("m2", ("room", "other"), True),
+    ("m2", ("room",), False),
+])
+def test_figured_rcp_requires_exact_metric_parent(monkeypatch,unit,owners,complete):
+    def change(c,r,q,record):
+        q.unit=unit
+        q.input_entity_ids=owners
+        r.geometry_complete=complete
+    assert check(monkeypatch,change) is None

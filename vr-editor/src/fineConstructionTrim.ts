@@ -29,7 +29,7 @@ function collect(mesh:THREE.Mesh,parts:THREE.BufferGeometry[]){
 function batch(parts:THREE.BufferGeometry[],name:string){
  if(!parts.length)return null;
  const merged=mergeGeometries(parts,false);parts.forEach(p=>p.dispose());if(!merged)return null;const g=mergeVertices(merged,1e-7);merged.dispose();
- const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xf4f1e8,roughness:.61,side:THREE.DoubleSide}));m.name=name;m.receiveShadow=true;m.userData.illustrativeTrim=true;m.visible=false;return m;
+ const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xf7f5f0,roughness:.36,metalness:.02,envMapIntensity:1.1,side:THREE.DoubleSide}));m.name=name;m.castShadow=true;m.receiveShadow=true;m.userData.illustrativeTrim=true;m.visible=false;return m;
 }
 /** Replace box trim with moulded profiles. Complete door architraves use
  * complementary mitres; clipped/near-corner openings retain safe fragments. */

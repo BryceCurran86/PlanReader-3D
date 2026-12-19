@@ -10,7 +10,9 @@ export function roofSurfaceVisual(vertices:readonly (readonly number[])[],detail
  const geometry=profiled??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));
  if(!profiled){geometry.computeVertexNormals();roofProfileUV(geometry,tiled?.30:.076,tiled?.33:1.4);}
  const maps=details.get(tiled?"roof-tile":"roof");
- const material=new THREE.MeshStandardMaterial({color:finish?.color??0x687783,side:THREE.DoubleSide,roughness:tiled?.9:metal?.48:.82,metalness:metal?.25:0});
+ const material=metal
+  ? new THREE.MeshPhysicalMaterial({color:finish?.color??0x474f56,side:THREE.DoubleSide,roughness:.36,metalness:.36,clearcoat:.34,clearcoatRoughness:.32,envMapIntensity:1.4})
+  : new THREE.MeshStandardMaterial({color:finish?.color??0x687783,side:THREE.DoubleSide,roughness:tiled?.88:.82,metalness:0,envMapIntensity:1.05});
  if(tiled||metal){
   material.map=maps.map;material.normalMap=maps.normalMap;material.roughnessMap=maps.roughnessMap;
   material.normalScale.setScalar(profiled?.16:1);

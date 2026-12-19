@@ -22,7 +22,9 @@ only with positive evidence on both sides: at least one selected page is
 positively a floor plan AND at least one other selected page is positively
 titled as a different drawing (that page is then evidence-only). A page with no
 title or viewport evidence is never removed, and an unreadable source is never
-narrowed, so the default remains the CURRENT behaviour.
+narrowed, so the default remains the CURRENT behaviour. A separately proven
+engineering detail sheet can be routed to evidence-only when at least one
+other page remains available for topology, even in a structural-only set.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import pb_page_title_authority as title_authority
 from pb_drawing_evidence_binding import DrawingViewClassifier, DrawingViewType
 from pb_page_registration_v1225 import weighted_page_type
 from pb_viewport_segmentation import ViewportSegmentationStatus, segment_page_viewports
+from pb_shared_native_vector_inventory import once_per_page, page_text
 
 
 SOURCE_FLOOR_PLAN_PAGE_SCOPE_SCHEMA_VERSION = "1.1.0"
@@ -45,6 +48,7 @@ NOT_FLOOR_PLAN_PAGE_BOUND_TITLE = "not_floor_plan_bound_title"
 NOT_FLOOR_PLAN_PAGE_CORROBORATED_OCR_TITLE = "not_floor_plan_corroborated_ocr_title"
 NOT_FLOOR_PLAN_PAGE_DOCUMENT_HEADER = "not_floor_plan_document_header"
 NOT_FLOOR_PLAN_PAGE_SCHEDULE_VIEWPORT = "not_floor_plan_schedule_viewport"
+NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL = "not_floor_plan_engineering_detail"
 UNPROVEN_FLOOR_PLAN_PAGE = "floor_plan_page_unproven"
 UNREADABLE_FLOOR_PLAN_PAGE = "floor_plan_page_unreadable"
 
@@ -136,6 +140,7 @@ class SourceSetAdmissionPacket:
     slab_plan_pages: tuple[int, ...] = ()
     structural_plan_pages: tuple[int, ...] = ()
     roof_plan_pages: tuple[int, ...] = ()
+    electrical_plan_pages: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -156,6 +161,7 @@ class SourceSetAdmissionPacket:
             "slab_plan_pages": list(self.slab_plan_pages),
             "structural_plan_pages": list(self.structural_plan_pages),
             "roof_plan_pages": list(self.roof_plan_pages),
+            "electrical_plan_pages": list(self.electrical_plan_pages),
         }
 
 
@@ -171,16 +177,27 @@ class SourceFloorPlanPageScope:
     def restricts(self) -> bool:
         """True only with positive evidence on both sides.
 
-        At least one page must be positively a floor plan, and at least one page
-        must positively be titled as a different drawing. A page with no title
-        or viewport evidence is never removed.
+        Ordinary architectural sets require a positive floor/non-floor split.
+        Engineering detail sheets require their own positive report and body
+        evidence, and at least one remaining possible topology page.
+        Unknown and unreadable pages are never removed.
         """
-        return bool(self.floor_plan_page_indices) and bool(self.other_drawing_page_indices)
+        return bool(self._topology_exclusions())
+
+    def _topology_exclusions(self) -> tuple[int, ...]:
+        if self.floor_plan_page_indices:
+            return self.other_drawing_page_indices
+        # Engineering-only drawing sets have detail sheets alongside possible
+        # structural layouts. Remove only the independently proven detail
+        # sheets, never the unknown pages or a whole document.
+        details = tuple(d.page_index for d in self.decisions
+                        if d.reason_code == NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL)
+        return details if len(details) < len(self.selected_page_indices) else ()
 
     @property
     def evidence_page_indices(self) -> tuple[int, ...]:
         """Pages that only supply cross-sheet evidence (empty unless ``restricts``)."""
-        return self.other_drawing_page_indices if self.restricts else ()
+        return self._topology_exclusions()
 
     @property
     def room_area_support_page_indices(self) -> tuple[int, ...]:
@@ -193,7 +210,7 @@ class SourceFloorPlanPageScope:
         """
         if not self.restricts:
             return ()
-        other = set(self.other_drawing_page_indices)
+        other = set(self._topology_exclusions())
         return tuple(
             decision.page_index
             for decision in self.decisions
@@ -206,7 +223,7 @@ class SourceFloorPlanPageScope:
         """Pages to use as topology scope, or ``None`` meaning "no restriction"."""
         if not self.restricts:
             return None
-        other = set(self.other_drawing_page_indices)
+        other = set(self._topology_exclusions())
         return tuple(index for index in self.selected_page_indices if index not in other)
 
     def build_source_set_admission_packet(self) -> SourceSetAdmissionPacket:
@@ -274,6 +291,8 @@ class SourceFloorPlanPageScope:
                                         if d.sheet_role == "structural_plan"),
             roof_plan_pages=tuple(d.page_index for d in self.decisions
                                   if d.sheet_role == DrawingViewType.ROOF_PLAN.value),
+            electrical_plan_pages=tuple(d.page_index for d in self.decisions
+                                        if d.sheet_role == "electrical_plan"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -306,18 +325,143 @@ class SourceFloorPlanPageScope:
         }
 
 
+_CORROBORATED_TITLE_BLOCK_ANCHOR_RE = re.compile(
+    r"\b(?:DRAWING\s*NO|SHEET\s*NO|SHEET\s*SIZE|SCALE|DRAWN|ISSUE\s*DATE|JOB\s*NUMBER|"
+    r"PROJECT\s*NO|PROJECT\s*NAME|AUTHORISED\s+FOR\s+ISSUE|DISCIPLINE\s+TEAM\s+LEADER|REV(?:ISION)?)\b",
+    re.IGNORECASE,
+)
+_SHEET_SUFFIX = r"(?:\s+(?:SHEET\s+\d+|\d+\s+OF\s+\d+|\d+))?"
+_STANDALONE_SHEET_TITLE_RE = re.compile(
+    r"^(?:COVER\s+SHEET|TITLE\s+SHEET|DRAWING\s+LIST|DEVELOPMENT\s+DATA|SITE\s+PLAN|EXTERNAL\s+WORKS\s+PLAN|"
+    r"(?:GENERAL\s+ARRANGEMENT\s+)?PLAN\s*[-–]\s*(?:GROUND\s+LEVEL|LEVEL\s+\d+|BASEMENT|ROOF\s+PLAN)|"
+    r"(?:(?:GROUND|UPPER|FIRST|SECOND|THIRD|LOWER|MAIN|PROPOSED|EXISTING|OVERALL|LEVEL\s+\d+)\s+)*FLOOR\s+PLAN(?:S)?" + _SHEET_SUFFIX + r"|"
+    r"(?:(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|SIDE|EXTERNAL|INTERNAL|BUILDING)\s+)*ELEVATION(?:S)?" + _SHEET_SUFFIX + r"|"
+    r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL|SITE)\s+)*SECTION(?:S)?" + _SHEET_SUFFIX + r"|"
+    r"UNIT\s+PLANS?" + _SHEET_SUFFIX + r"|"
+    r"PERSPECTIVE\s+VIEWS?" + _SHEET_SUFFIX + r"|"
+    r"(?:ELECTRICAL|LIGHTING)(?:\s+(?:LAYOUT|PLAN|&\s*LIGHTING\s+PLAN))?" + _SHEET_SUFFIX + r"|"
+    r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)" + _SHEET_SUFFIX + r"|"
+    r"ROOF\s+PLAN" + _SHEET_SUFFIX + r"|LANDSCAPE\s+PLAN" + _SHEET_SUFFIX + r"|DRAINAGE\s+PLAN" + _SHEET_SUFFIX + r"|"
+    r"BRACING\s+PLAN" + _SHEET_SUFFIX + r"|FRAMING\s+PLAN" + _SHEET_SUFFIX + r"|"
+    r"REFLECTED\s+CEILING\s+PLAN" + _SHEET_SUFFIX + r"|CEILING\s+PLAN" + _SHEET_SUFFIX + r"|"
+    r"(?:(?:WINDOW|DOOR|FINISHES?)(?:\s*(?:&|AND|/)\s*(?:WINDOW|DOOR|FINISHES?))*)\s+SCHEDULE" + _SHEET_SUFFIX + r")$",
+    re.IGNORECASE,
+)
+
+
+# One storey drawn again for a service trade ("ELECTRICAL FIRST FLOOR PLAN", "GROUND FLOOR LIGHTING LAYOUT"). Its walls
+# are a copy of the floor plan's and must never be measured as another storey.
+_SERVICE = r"(?:ELECTRICAL|LIGHTING|POWER|PLUMBING|HYDRAULICS?|MECHANICAL)"
+_STOREY = r"(?:(?:GROUND|FIRST|SECOND|THIRD|UPPER|LOWER|MAIN|PROPOSED|LEVEL|\d+)\s+)*(?:FLOOR\s+)?"
+_SERVICE_FLOOR_PLAN_RE = re.compile(
+    r"(?:" + _SERVICE + r"\s+" + _STOREY + r"|" + _STOREY + _SERVICE + r"\s+)(?:FLOOR\s+)?(?:PLANS?|LAYOUTS?)" + _SHEET_SUFFIX,
+    re.IGNORECASE,
+)
+
+
 def _title_view_types(text: str) -> frozenset[str]:
     types: set[str] = set()
-    for part in _TITLE_SPLIT_RE.split(str(text or "")):
-        if not part.strip():
+    full_clean = " ".join(str(text or "").strip().split())
+    if re.search(r"\bPLAN\s*[-–]\s*ROOF\s+PLAN\b", full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.ROOF_PLAN.value})
+    if re.search(r"\bPLAN\s*[-–]\s*(?:GROUND\s+LEVEL|LEVEL\s+\d+)\b", full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.FLOOR_PLAN.value})
+    if re.fullmatch(r"UNIT\s+PLANS?" + _SHEET_SUFFIX, full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.DETAIL.value})
+    if re.fullmatch(r"(?:DEVELOPMENT\s+DATA|EXTERNAL\s+WORKS\s+PLAN|PERSPECTIVE\s+VIEWS?" + _SHEET_SUFFIX + r")", full_clean, re.IGNORECASE):
+        return frozenset({"other_drawing"})
+    if re.fullmatch(r"(?:(?:WINDOW|DOOR|FINISHES?)(?:\s*(?:&|AND|/)\s*(?:WINDOW|DOOR|FINISHES?))*)\s+SCHEDULE" + _SHEET_SUFFIX, full_clean, re.IGNORECASE):
+        return frozenset({DrawingViewType.SCHEDULE.value})
+    for part in _TITLE_SPLIT_RE.split(full_clean):
+        clean = " ".join(part.strip().split())
+        if not clean:
             continue
-        view_type = DrawingViewClassifier.classify_text(part).value
+        if _SERVICE_FLOOR_PLAN_RE.fullmatch(clean):
+            types.add("electrical_plan" if re.search(r"ELECTRICAL|LIGHTING|POWER", clean, re.IGNORECASE) else "other_drawing")
+            continue
+        view_type = DrawingViewClassifier.classify_text(clean).value
         if view_type != DrawingViewType.UNKNOWN.value:
             types.add(view_type)
-        page_type, confidence, _evidence = weighted_page_type("", "", part)
+        page_type, confidence, _evidence = weighted_page_type("", "", clean)
         if page_type == "Floor Plan" and confidence >= _MIN_PAGE_TYPE_CONFIDENCE:
             types.add(DrawingViewType.FLOOR_PLAN.value)
+        if re.fullmatch(r"(?:(?:CROSS|LONGITUDINAL|BUILDING|TYPICAL|SITE)\s+)*SECTION(?:S)?" + _SHEET_SUFFIX, clean, re.IGNORECASE):
+            types.add(DrawingViewType.SECTION.value)
+        elif re.fullmatch(r"(?:(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|SIDE|EXTERNAL|INTERNAL|BUILDING)\s+)*ELEVATION(?:S)?" + _SHEET_SUFFIX, clean, re.IGNORECASE):
+            types.add(DrawingViewType.ELEVATION.value)
+        elif re.fullmatch(r"COVER\s+SHEET|TITLE\s+SHEET", clean, re.IGNORECASE):
+            types.add("register")
+        elif re.fullmatch(r"(?:SITE|LANDSCAPE|DRAINAGE|EXTERNAL\s+WORKS)\s+PLAN" + _SHEET_SUFFIX, clean, re.IGNORECASE):
+            types.add("other_drawing")
+        elif re.fullmatch(r"(?:SLAB|FOOTING|FOUNDATION)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)" + _SHEET_SUFFIX, clean, re.IGNORECASE):
+            types.add("slab_plan")
+        elif re.fullmatch(r"(?:ELECTRICAL|LIGHTING)\s+(?:LAYOUT|PLAN)" + _SHEET_SUFFIX, clean, re.IGNORECASE):
+            types.add("electrical_plan")
     return frozenset(types)
+
+
+def _corroborated_title_block_titles(page: Any) -> list[str]:
+    """Read standalone sheet titles from a corroborated native title block strip.
+
+    Only fires when explicit field-labelled title extraction returns nothing AND
+    the title-block strip contains >= 2 standard title-block metadata anchors
+    (e.g. DRAWING NO, SCALE, SHEET SIZE, DRAWN, ISSUE DATE, JOB NUMBER, PROJECT NAME).
+    """
+    try:
+        mb = getattr(page, "mediabox", None) or page.rect
+        width = float(mb.width)
+        height = float(mb.height)
+    except Exception:  # noqa: BLE001
+        return []
+    if width <= 0 or height <= 0:
+        return []
+    import fitz  # local import to keep module import-safe in mock tests
+
+    strips = (
+        fitz.Rect(width * 0.70, height * 0.80, width, height),
+        fitz.Rect(width * 0.82, 0.0, width, height),
+        fitz.Rect(0.0, height * 0.82, width, height),
+    )
+    for clip in strips:
+        try:
+            raw_text = page.get_text("text", clip=clip)
+        except Exception:  # noqa: BLE001
+            continue
+        if not raw_text:
+            continue
+        anchors = {m.group(0).upper() for m in _CORROBORATED_TITLE_BLOCK_ANCHOR_RE.finditer(raw_text)}
+        if len(anchors) < 2:
+            continue
+        lines = [" ".join(line.strip().split()) for line in raw_text.splitlines() if line.strip()]
+        # Skip boilerplate drawing-category legend blocks that list 3+ plural disciplines
+        # (e.g. "CEILING PLANS | ELEVATIONS | FLOOR PLANS | ROOF PLANS | SECTIONS") on every sheet.
+        _PLURAL_LEGEND_RE = re.compile(
+            r"^(?:CEILING\s+PLANS|ELEVATIONS|FLOOR\s+PLANS|ROOF\s+PLANS|SECTIONS|CONSTRUCTION\s+DETAILS|SITE\s+PLAN)$",
+            re.IGNORECASE,
+        )
+        plural_legend_count = sum(1 for ln in lines if _PLURAL_LEGEND_RE.fullmatch(ln))
+        ignore_plural_legend = plural_legend_count >= 3
+        hits: list[str] = []
+        for idx, clean in enumerate(lines):
+            if ignore_plural_legend and _PLURAL_LEGEND_RE.fullmatch(clean):
+                continue
+            # Check 2-line wrapped title first (e.g. "GENERAL ARRANGEMENT" + "PLAN - GROUND LEVEL")
+            if idx + 1 < len(lines):
+                joined = f"{clean} {lines[idx + 1]}"
+                if _STANDALONE_SHEET_TITLE_RE.fullmatch(joined):
+                    if joined not in hits:
+                        hits.append(joined)
+                    continue
+            if _STANDALONE_SHEET_TITLE_RE.fullmatch(clean):
+                if not any(clean in h for h in hits):
+                    hits.append(clean)
+        if not hits and ignore_plural_legend:
+            # If the sheet itself IS "SITE PLAN" (no other specific title found), recover it
+            if any(re.fullmatch(r"SITE\s+PLAN", ln, re.IGNORECASE) for ln in lines):
+                hits.append("SITE PLAN")
+        if hits:
+            return hits
+    return []
 
 
 def _bound_titles(page: Any, page_number: int) -> list[str]:
@@ -326,7 +470,7 @@ def _bound_titles(page: Any, page_number: int) -> list[str]:
     analysis = title_authority.analyse_cells(
         title_authority.page_cells(page), width, height, int(page_number), "native"
     )
-    return [
+    explicit = [
         str(candidate.text)
         for candidate in analysis.candidates
         if candidate.kind == "label"
@@ -335,6 +479,9 @@ def _bound_titles(page: Any, page_number: int) -> list[str]:
         and candidate.text
         and float(candidate.score) >= _MIN_TITLE_SCORE
     ]
+    if explicit:
+        return explicit
+    return _corroborated_title_block_titles(page)
 
 
 def _viewport_scope_signals(
@@ -388,7 +535,7 @@ def _document_header_non_plan_role(page: Any) -> Optional[tuple[str, str]]:
     if height <= 0.0:
         return None
     top_limit = height * _HEADER_TOP_FRACTION
-    blocks = page.get_text("blocks") or ()
+    blocks = page_text(page, "blocks") or ()
     header_lines: list[str] = []
     for block in blocks:
         if len(block) < 5:
@@ -410,6 +557,56 @@ def _document_header_non_plan_role(page: Any) -> Optional[tuple[str, str]]:
     return None
 
 
+# These are generic source-document phrases, never job identifiers or
+# sheet numbers. Report metadata alone is insufficient to exclude a page.
+_ENGINEERING_REPORT = re.compile(
+    r"^(?:WIND LOADING|STRUCTURAL ENGINEERING|STRUCTURAL DESIGN|STRUCTURAL NOTES(?: AND DETAILS)?)$", re.I)
+_ENGINEERING_CAPTION = re.compile(
+    r"\b(?:BRACING|TIE[ -]?DOWN|BEAM|COLUMN|JOIST|RAFTER|TRUSS|FRAMING|"
+    r"PLATE|LINTEL|FOOTING|STRUCTURAL STEELWORK|TIMBER)\b", re.I)
+_DETAIL_CAPTION = re.compile(r"\b(?:DETAILS?|CONNECTIONS?|FIXINGS?|NOTES|SCHEDULE|SUPPORT)\b", re.I)
+# A structural layout is not a connection detail. Preserve every page with a
+# plan heading, not just architectural floor plans.
+_PLAN_CAPTION = re.compile(r"^(?:[A-Z0-9][A-Z0-9 .&/()'-]{0,65}\s+)?PLAN(?:\s+\d+)?$", re.I)
+
+
+def _engineering_detail_role(page: Any) -> Optional[str]:
+    """Positive native report title block AND independent technical captions.
+
+    Called only after the existing explicit-title and floor-plan viewport
+    paths fail. Unknown or mixed evidence stays in the topology universe.
+    The relative footer boundary locates metadata, not wall geometry.
+    """
+    height = float(getattr(getattr(page, "rect", None), "height", 0.0) or 0.0)
+    if height <= 0 or int(getattr(page, "rotation", 0)) != 0:
+        return None
+    footer, body = [], []
+    for block in page_text(page, "blocks") or ():
+        if len(block) < 5 or (len(block) >= 7 and block[6] != 0):
+            continue
+        lines = [" ".join(line.upper().split()) for line in str(block[4]).splitlines()]
+        (footer if float(block[1]) >= .85 * height else body).extend(line for line in lines if line)
+    fields = set(footer)
+    if not (("REPORT NAME" in fields or "REPORT TITLE" in fields)
+            and any(re.fullmatch(r"(?:DRG|DRAWING|SHEET)\s+(?:NO\.?|NUMBER)", item) for item in fields)
+            and ("SCALE" in fields or "DATE" in fields)
+            and any(_ENGINEERING_REPORT.fullmatch(item) for item in fields)):
+        return None
+    # An amendment note is not an actual view title; never ignore body plan
+    # titles, including bracing, slab, framing, and mixed architectural plans.
+    if any(_PLAN_CAPTION.fullmatch(line) and not re.search(r"\b(?:KEY|ABBREVIATION|AMENDMENT)\b", line)
+           for line in body):
+        return None
+    captions = {line for line in body if len(line) <= 120
+                and _ENGINEERING_CAPTION.search(line) and _DETAIL_CAPTION.search(line)
+                and not re.match(r"^\d+[.)]\s", line)}
+    if len(captions) < 2:
+        return None
+    # Independent drawing metadata: a notes/connection sheet has repeated
+    # detail captions, explicit NTS notation, or independently titled notes.
+    return next(item for item in footer if _ENGINEERING_REPORT.fullmatch(item))
+
+
 def _infer_sheet_role(
     classification: str,
     view_types: tuple[str, ...],
@@ -425,10 +622,18 @@ def _infer_sheet_role(
     # from architectural floor plans. Notes mentioning beams or slabs are
     # not titles and never select a role. No dimensions or counts are issued.
     if title and not is_mixed:
-        if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:SLAB|FOUNDATION|FOOTING)\s+PLAN", title.strip(), re.IGNORECASE):
+        if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:SLAB|FOUNDATION|FOOTING)\s+(?:PLAN|SETOUT|SET[\s-]?OUT)", title.strip(), re.IGNORECASE):
             return "slab_plan"
         if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:BRACING|FRAMING|STRUCTURAL)\s+PLAN", title.strip(), re.IGNORECASE):
             return "structural_plan"
+        if re.fullmatch(
+            r"(?:[A-Z0-9]+\s+)*(?:ELECTRICAL|LIGHTING)(?:\s*(?:&|AND|/|\+)\s*(?:ELECTRICAL|LIGHTING|POWER|DATA|COMMUNICATIONS))*\s+(?:PLAN|LAYOUT)",
+            title.strip(),
+            re.IGNORECASE,
+        ):
+            return "electrical_plan"
+        if "electrical_plan" in view_types:
+            return "electrical_plan"
     for candidate in (
         DrawingViewType.SCHEDULE.value,
         DrawingViewType.LEGEND.value,
@@ -483,6 +688,21 @@ def _classify_page(page: Any, page_index: int) -> SourceFloorPlanPageDecision:
                 viewport_types=vp_types,
                 is_mixed_sheet=is_mixed,
             )
+        # Cover sheets / title sheets / drawing registers often contain a table
+        # of contents listing "FLOOR PLAN" and "ROOF PLAN" — never let an F07
+        # viewport hit on a cover sheet override an explicit cover-sheet title.
+        if "register" in types and re.fullmatch(r"COVER\s+SHEET|TITLE\s+SHEET", str(title or "").strip(), re.IGNORECASE):
+            return SourceFloorPlanPageDecision(
+                page_index,
+                NOT_FLOOR_PLAN,
+                NOT_FLOOR_PLAN_PAGE_BOUND_TITLE,
+                title,
+                types,
+                sheet_role="register",
+                authenticated_floor_plan_viewport_count=0,
+                viewport_types=(),
+                is_mixed_sheet=False,
+            )
         # A title naming a different drawing must not discard an independently
         # authenticated floor-plan viewport on a mixed sheet. Preserve the
         # page, but do not infer floor geometry from the title or other views.
@@ -536,6 +756,20 @@ def _classify_page(page: Any, page_index: int) -> SourceFloorPlanPageDecision:
             viewport_types=vp_types,
             is_mixed_sheet=is_mixed,
         )
+    # No positive floor-plan viewport exists here. Do not override an
+    # independently authenticated plan or a mixed/unknown viewport inventory.
+    if not vp_types or set(vp_types) <= {DrawingViewType.DETAIL.value, DrawingViewType.SCHEDULE.value,
+                                        DrawingViewType.SPECIFICATION.value, DrawingViewType.LEGEND.value}:
+        try:
+            engineering_report = _engineering_detail_role(page)
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            engineering_report = None
+        if engineering_report is not None:
+            return SourceFloorPlanPageDecision(
+                page_index, NOT_FLOOR_PLAN, NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL,
+                title=engineering_report, view_types=(DrawingViewType.DETAIL.value,),
+                sheet_role=DrawingViewType.DETAIL.value, viewport_types=vp_types,
+            )
     try:
         header_hit = _document_header_non_plan_role(page)
     except Exception:  # noqa: BLE001
@@ -665,7 +899,11 @@ def classify_source_floor_plan_pages(
     selected = tuple(
         sorted({int(i) for i in page_indices if isinstance(i, int) and 0 <= int(i) < len(doc)})
     )
-    decisions = tuple(_classify_page(doc[index], index) for index in selected)
+    # One set is classified by several stages of a run: each page's native evidence is judged once.
+    decisions = tuple(
+        once_per_page(page, ("floor-plan-page-role", index), lambda page=page, index=index: _classify_page(page, index))
+        for index, page in ((index, doc[index]) for index in selected)
+    )
     if (
         allow_corroborated_ocr_titles
         and decisions
@@ -743,6 +981,7 @@ __all__ = [
     "NOT_FLOOR_PLAN_PAGE_CORROBORATED_OCR_TITLE",
     "NOT_FLOOR_PLAN_PAGE_DOCUMENT_HEADER",
     "NOT_FLOOR_PLAN_PAGE_SCHEDULE_VIEWPORT",
+    "NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL",
     "SOURCE_FLOOR_PLAN_PAGE_SCOPE_SCHEMA_VERSION",
     "SourceFloorPlanPageDecision",
     "SourceFloorPlanPageScope",

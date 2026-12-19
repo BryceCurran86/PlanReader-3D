@@ -122,13 +122,22 @@ def authenticate_original_doorway_transitions(doorways,owned,installed):
     """Prove closed-door seams meet adjacent finishes without gap or overlap."""
     for d in doorways:
         ids=tuple(d["finish_ids"])
-        if len(ids)!=2 or any(i not in owned for i in ids):
+        if len(ids)!=2 or ids[0]==ids[1] or any(i not in owned for i in ids):
             return "source_door_adjacent_finish_ownership_unavailable"
         aperture=Polygon(d["aperture_ring_pdf_pts"])
         line=LineString(d["closed_leaf_line_pdf_pts"])
-        if not aperture.is_valid or aperture.area<=0 or line.is_empty or line.length<=0:
+        if (not aperture.is_valid or aperture.area<=0 or line.is_empty
+                or not line.is_valid or line.length<=0 or not aperture.covers(line)):
             return "original_doorway_transition_geometry_invalid"
         a,b=(owned[i][1] for i in ids)
+        # The designated adjacent surfaces, not the union of all floor paint,
+        # must own the full aperture. A third finish cannot hide a missing
+        # strip, and touching the leaf does not prove disjoint coverage.
+        if (not a.union(b).buffer(1e-9).covers(aperture)
+                or a.intersection(b).intersection(aperture).area>1e-9
+                or any(i not in ids and item[1].intersection(aperture).area>1e-9
+                       for i,item in owned.items())):
+            return "original_installation_closed_leaf_seam_conflict"
         common=a.boundary.intersection(b.boundary).intersection(aperture)
         shared=(common.intersection(line) if aperture.boundary.covers(line)
                 else common.difference(aperture.boundary))
@@ -200,8 +209,40 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
     """Exact existing opening ownership and leaf receipt; no nearest-box election."""
     ids={f.canonical_floor_id:f for f in floors}
     faces={i:Polygon(f.polygon_pdf_pts) for i,f in ids.items()}
-    wall_ids=set().union(*(set(f.bounding_wall_ids)|set(f.canonical_bounding_wall_ids) for f in floors))
-    wall_ids.update(m.wall_candidate_id for w in claim.canonical_walls if w.canonical_wall_id in wall_ids for m in w.plan_members)
+    # Resolve native member IDs per floor, not just in the global census.
+    # Two rooms can reference different members of the same proven wall.
+    # Never let an alias shared by competing walls establish ownership.
+    wall_aliases=defaultdict(set)
+    aliases_by_wall={}
+    for wall in claim.canonical_walls:
+        if (getattr(wall,"source_sha256",sha)!=sha or
+                getattr(wall,"page_id",page)!=page):
+            continue
+        canonical=wall.canonical_wall_id
+        if canonical in aliases_by_wall:
+            return None,"source_door_wall_ownership_conflict"
+        aliases={canonical}|{m.wall_candidate_id for m in wall.plan_members}
+        aliases_by_wall[canonical]=aliases
+        for alias in aliases:
+            wall_aliases[alias].add(canonical)
+    floor_wall_ids={}
+    for i,f in ids.items():
+        direct=set(f.bounding_wall_ids)|set(f.canonical_bounding_wall_ids)
+        expanded=set(direct)
+        for alias in direct:
+            candidates=wall_aliases.get(alias,set())
+            if len(candidates)>1:
+                return None,"source_door_wall_ownership_conflict"
+            if candidates:
+                canonical=next(iter(candidates))
+                if canonical not in f.canonical_bounding_wall_ids:
+                    return None,"source_door_wall_ownership_conflict"
+                for member in aliases_by_wall[canonical]:
+                    if len(wall_aliases[member])!=1:
+                        return None,"source_door_wall_ownership_conflict"
+                    expanded.add(member)
+        floor_wall_ids[i]=expanded
+    wall_ids=set().union(*floor_wall_ids.values())
     native=[o for o in claim.canonical_openings if o.source_sha256==sha and o.page_id==page
             and o.viewport_id==viewport and o.host_wall_id in wall_ids]
     # Also check declared opening identities on all owned walls. A lost
@@ -233,14 +274,30 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
                 or stable_contract_id("source_drawn_closed_leaf",proof,digest_chars=32)!=eid
                 or eid in used):
             return None,"source_closed_leaf_receipt_conflict"
-        aperture=box(*x["opening_box_pdf_pts"])
-        owners=tuple(i for i,p in faces.items() if p.boundary.intersection(aperture.boundary).length>1e-8)
-        if (len(owners)!=2 or any(o.host_wall_id not in (set(ids[i].bounding_wall_ids)|set(ids[i].canonical_bounding_wall_ids))
-                                  for i in owners)):
-            return None,"source_door_adjacent_finish_ownership_unavailable"
-        line=tuple(tuple(p) for p in x["closed_leaf_line_pdf_pts"])
-        if line!=tuple(tuple(p) for p in proof["source_swing"]["closed_leaf_line_pdf_pts"]):
+        # A valid receipt for another aperture on this sheet is not a valid
+        # receipt for this opening. Bind the original swing/pocket proof to
+        # the exact same aperture already matched to canonical geometry.
+        swing=proof.get("source_swing")
+        aperture_bounds=_bounds(x.get("opening_box_pdf_pts"))
+        if (not isinstance(swing,dict) or aperture_bounds is None
+                or _bounds(swing.get("aperture_bbox_pdf_pts"))!=aperture_bounds):
             return None,"source_closed_leaf_receipt_conflict"
+        try:
+            line=tuple(tuple(p) for p in x["closed_leaf_line_pdf_pts"])
+            original_line=tuple(tuple(p) for p in swing["closed_leaf_line_pdf_pts"])
+            if (line!=original_line or len(line)!=2
+                    or any(len(p)!=2 or any(type(v) not in (int,float)
+                           or not math.isfinite(v) for v in p) for p in line)):
+                return None,"source_closed_leaf_receipt_conflict"
+            leaf=LineString(line)
+        except (KeyError,TypeError,ValueError):
+            return None,"source_closed_leaf_receipt_conflict"
+        aperture=box(*aperture_bounds)
+        if not leaf.is_valid or leaf.length<=0 or not aperture.covers(leaf):
+            return None,"source_closed_leaf_receipt_conflict"
+        owners=tuple(i for i,p in faces.items() if p.boundary.intersection(aperture.boundary).length>1e-8)
+        if (len(owners)!=2 or any(o.host_wall_id not in floor_wall_ids[i] for i in owners)):
+            return None,"source_door_adjacent_finish_ownership_unavailable"
         doors.append({"opening_id":o.canonical_opening_id,"finish_ids":owners,
                       "aperture_ring_pdf_pts":tuple(aperture.exterior.coords),
                       "closed_leaf_line_pdf_pts":line,
@@ -253,9 +310,23 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
             if x.get("status")=="ABSTAINED":
                 return None,"source_opening_inventory_unresolved"
             continue
-        if any(p.boundary.intersects(box(*b)) for p in faces.values()) and x.get("closed_leaf_source_evidence_id"):
-            if x["closed_leaf_source_evidence_id"] not in used:
-                return None,"source_door_canonical_owner_unresolved"
+        if any(p.boundary.intersects(box(*b)) for p in faces.values()):
+            if x.get("closed_leaf_source_evidence_id"):
+                if x["closed_leaf_source_evidence_id"] not in used:
+                    return None,"source_door_canonical_owner_unresolved"
+            else:
+                # The source review can see an opening even when canonical
+                # tracing omitted it. Absence of a closed-leaf receipt is
+                # not evidence of absence. Only an exact already-resolved
+                # door aperture or source-owned window can discharge it.
+                known_doors = [d for d in doors
+                               if tuple(Polygon(d["aperture_ring_pdf_pts"]).bounds)==b]
+                known_windows = [o for o in native if o.opening_kind=="window"
+                                 and o.geometry_complete and o.host_frame_record_id
+                                 and o.host_binding_record_id
+                                 and b in {_bounds(raw) for raw in o.source_geometries}]
+                if len(known_doors)+len(known_windows)!=1:
+                    return None,"source_opening_inventory_unresolved"
     # Preserve the canonical tracer's unresolved closure inventory as a
     # negative gate. A missing physical opening cannot become a proof of
     # absence merely because the commercial opening publisher abstained.
@@ -276,6 +347,62 @@ def _source_doorways(claim, floors, reviews, sha, page, viewport):
             if sum(p.buffer(1e-6).covers(closure) for p in (*apertures,*windows))!=1:
                 return None,"canonical_closure_without_exact_flooring_owner"
     return tuple(doors),"source_doorway_inventory_resolved"
+
+
+def _reconcile_corrected_doorways(receipt, doors, openings, faces):
+    """Carry the original closed leaf with its rigidly translated host.
+
+    Original native paint is NOT translated. The existing installation
+    authority must subsequently verify the corrected seam against that paint.
+    """
+    from pb_dimension_corrected_geometry_authority import CorrectedGeometryReceipt
+    if type(receipt) is not CorrectedGeometryReceipt:
+        return None,"corrected_door_receipt_unavailable"
+    translated=dict(receipt.wall_translations_mm)
+    positions=dict(receipt.wall_positions_mm)
+    frames={row[0]:row[1:] for row in receipt.opening_plan_frames}
+    by_id={o.canonical_opening_id:o for o in openings}
+    if len(by_id)!=len(openings):
+        return None,"corrected_door_identity_conflict"
+    out=[]
+    for d in doors:
+        o=by_id.get(d["opening_id"])
+        frame=frames.get(o.physical_opening_id) if o is not None else None
+        if frame is None or not d.get("source_evidence_ids"):
+            return None,"corrected_door_frame_missing"
+        members,origin,axis,u0,u1=frame
+        if not members or any(w not in translated or w not in positions for w in members):
+            return None,"corrected_door_host_missing"
+        offsets=[translated[w]/receipt.mm_per_pt for w in members]
+        if any(not math.isfinite(v) or abs(v-offsets[0])>1e-8 for v in offsets):
+            return None,"corrected_door_host_translation_conflict"
+        # Wall solver translations are signed global x or y displacements.
+        if abs(axis[0])<1e-8 and abs(abs(axis[1])-1)<1e-8:
+            dx,dy=offsets[0],0.0
+        elif abs(axis[1])<1e-8 and abs(abs(axis[0])-1)<1e-8:
+            dx,dy=0.0,offsets[0]
+        else:
+            return None,"corrected_door_axis_unresolved"
+        aperture=tuple((x+dx,y+dy) for x,y in d["aperture_ring_pdf_pts"])
+        leaf=tuple((x+dx,y+dy) for x,y in d["closed_leaf_line_pdf_pts"])
+        p=Polygon(aperture);line=LineString(leaf)
+        if not p.is_valid or p.area<=0 or not p.buffer(1e-8).covers(line) or line.length<=0:
+            return None,"corrected_door_geometry_invalid"
+        # Match actual aperture station endpoints to the corrected host frame.
+        stations=[sum((q[i]-origin[i])*axis[i] for i in range(2)) for q in aperture]
+        if abs(min(stations)-u0)>1e-6 or abs(max(stations)-u1)>1e-6:
+            return None,"corrected_door_aperture_station_conflict"
+        owners=tuple(i for i,ring in faces.items()
+                     if Polygon(ring).boundary.intersection(p.boundary).length>1e-8)
+        if len(owners)!=2 or set(owners)!=set(d["finish_ids"]):
+            return None,"corrected_door_adjacent_finish_conflict"
+        out.append({**d,"aperture_ring_pdf_pts":aperture,"closed_leaf_line_pdf_pts":leaf,
+                    "source_evidence_ids":(*d["source_evidence_ids"],receipt.record_id),
+                    "original_aperture_ring_pdf_pts":d["aperture_ring_pdf_pts"],
+                    "original_closed_leaf_line_pdf_pts":d["closed_leaf_line_pdf_pts"],
+                    "host_translation_pdf_pts":(dx,dy),
+                    "corrected_geometry_receipt_id":receipt.record_id})
+    return tuple(out),"corrected_doorway_inventory_resolved"
 
 
 def project_live_floor_installation_work(*,claim,verified_native_rows,opening_reviews,workspace_id,project_id):
@@ -355,10 +482,40 @@ def project_live_floor_installation_work(*,claim,verified_native_rows,opening_re
         doors,why=_source_doorways(claim,floors,opening_reviews,sha,page,viewport)
         if doors is None:
             diagnostics.append(why);continue
+        faces={f.canonical_floor_id:f.polygon_pdf_pts for f in floors}
+        correction_id=None
+        corrections=[c for c in getattr(claim,"dimension_corrected_geometry_receipts",())
+                     if c.scope[1:5]==(rev,sha,snap,str(page))]
+        if corrections:
+            if len(corrections)!=1:
+                diagnostics.append("competing_corrected_installation_scopes");continue
+            c=corrections[0]
+            if not math.isclose(c.mm_per_pt,scales[0],rel_tol=1e-12):
+                diagnostics.append("corrected_installation_scale_conflict");continue
+            room_map={rm.canonical_room_id:rm.source_room_face_record_id for rm in original_rooms}
+            rings={rid:(shell,holes) for rid,shell,holes in c.room_polygons_mm}
+            original_rings=dict(c.original_room_polygons_mm)
+            new_faces={}
+            for f in floors:
+                rid=room_map.get(f.room_entity_id)
+                if rid not in rings or rid not in original_rings:
+                    break
+                shell,holes=rings[rid]
+                old=Polygon([(x/c.mm_per_pt,y/c.mm_per_pt) for x,y in original_rings[rid]])
+                if holes or old.symmetric_difference(Polygon(f.polygon_pdf_pts)).area>1e-8:
+                    break
+                new_faces[f.canonical_floor_id]=tuple((x/c.mm_per_pt,y/c.mm_per_pt) for x,y in shell)
+            if len(new_faces)!=len(floors) or set(room_map.values())!=set(rings):
+                diagnostics.append("corrected_installation_finished_face_binding_incomplete");continue
+            doors,why=_reconcile_corrected_doorways(c,doors,claim.canonical_openings,new_faces)
+            if doors is None:
+                diagnostics.append(why);continue
+            faces=new_faces
+            correction_id=c.record_id
         with fitz.open(stream=payload,filetype="pdf") as doc:
             geometry,why=_source_installation_geometry(
                 drawings=doc[int(page)-1].get_drawings(),viewport=box(*bounds),
-                faces={f.canonical_floor_id:f.polygon_pdf_pts for f in floors},
+                faces=faces,
                 mm_per_pt=scales[0],doorways=doors)
         if geometry is None:
             diagnostics.append(why);continue
@@ -367,6 +524,8 @@ def project_live_floor_installation_work(*,claim,verified_native_rows,opening_re
             proof={**geometry[f.canonical_floor_id],"source_sha256":sha,"source_page":page,
                    "revision_id":rev,"snapshot_id":snap,"viewport_id":viewport,"metric_record_id":metric,
                    "clear_quantity_id":q.quantity_id,"floor_id":f.canonical_floor_id}
+            if correction_id is not None:
+                proof["corrected_geometry_receipt_id"]=correction_id
             proof_id=stable_contract_id("floor_installation_cost_review",proof,digest_chars=32)
             work.append({"quantity":proof["installed_area_m2"],"location":row["location"],
                          "finish_system":row["finish_system"],"source_page":page,

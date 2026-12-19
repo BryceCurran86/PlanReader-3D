@@ -144,7 +144,7 @@ try:
 except Exception:
     psycopg2 = None
 
-APP_NAME = "Premier Brushworks Plan Reader & 3D Take-off"
+APP_NAME = "PlanReader 3D — Construction Take-off & Estimating"
 APP_VERSION = "1.0.0"
 PB_DARK = "#171717"
 PB_GOLD = "#D7A21B"
@@ -1077,8 +1077,9 @@ def authenticate_jobhub_user(bridge: JobHubBridge, username: str, password: str)
     active_filter = "AND COALESCE(active,1)=1" if "active" in cols else ""
     role_expr = "COALESCE(role,'employee') AS role" if "role" in cols else "'employee' AS role"
     employee_expr = "employee_id" if "employee_id" in cols else "NULL AS employee_id"
+    company_expr = "company_id" if "company_id" in cols else "NULL AS company_id"
     rows = bridge.query(
-        f"SELECT id,username,password_hash,{role_expr},{employee_expr} FROM app_users WHERE lower(username)=lower(?) {active_filter}",
+        f"SELECT id,username,password_hash,{role_expr},{employee_expr},{company_expr} FROM app_users WHERE lower(username)=lower(?) {active_filter}",
         (username.strip(),),
     )
     if not rows:
@@ -2607,8 +2608,8 @@ DEFAULT_RATES_M2 = {
 def default_rate_for(substrate: Any, element: Any, finish_system: Any, unit: Any) -> float:
     """Return an editable default $/unit rate for a take-off row.
 
-    The AI is instructed not to invent rates. This library applies Premier
-    Brushworks' own default estimating rates so a take-off is always priced,
+    The AI is instructed not to invent rates. This library applies PlanReader's
+    default estimating rates so a take-off is always priced,
     with every figure remaining editable in the schedule.
     """
     sub = str(substrate or "").strip().lower()
@@ -2872,7 +2873,7 @@ def build_3d_figure(workspace_id: int) -> go.Figure:
 
 def generate_obj(workspace_id: int) -> str:
     masses = lquery("SELECT * FROM model_masses WHERE workspace_id=? ORDER BY id", (workspace_id,))
-    lines = ["# Premier Brushworks PlanReader OBJ", f"# Generated {now_stamp()}"]
+    lines = ["# PlanReader 3D OBJ", f"# Generated {now_stamp()}"]
     vertex_offset = 1
     for mass in masses:
         x, y, z = to_float(mass.get("x")), to_float(mass.get("y")), to_float(mass.get("z"))
@@ -3210,7 +3211,7 @@ def run_ai_plan_read(workspace_id: int, page_ids: Sequence[int], api_key: str, m
     )
     prompt = """
 You are a senior Australian commercial painting estimator and plan take-off reviewer.
-Read the supplied architectural drawing pages and extracted text using the Premier Brushworks subscription take-off method.
+Read the supplied architectural drawing pages and extracted text using the PlanReader take-off method.
 
 Required method:
 1. Establish a source and drawing register.
@@ -3604,7 +3605,7 @@ def _quote_settings(workspace_id: int) -> dict[str, Any]:
         "default_productivity_m2_per_hour": f("default_productivity_m2_per_hour", 8.0, 0.01),
         "default_wall_height_m": f("default_wall_height_m", 2.7, 0.01),
         "internal_pricing_basis": str(workspace_setting(workspace_id, "internal_pricing_basis", "wall_m2") or "wall_m2").strip().lower(),
-        "quote_header": str(workspace_setting(workspace_id, "quote_header", "Premier Brushworks Pty Ltd")),
+        "quote_header": str(workspace_setting(workspace_id, "quote_header", "PlanReader Estimating")),
         "quote_footer": str(workspace_setting(workspace_id, "quote_footer", "Valid for 30 days. All quantities require estimator review against the current issued drawings and specification before pricing or construction use.")),
     }
 
@@ -4414,7 +4415,7 @@ def excel_export_bytes(workspace_id: int) -> bytes:
             ["Estimator", workspace.get("estimator", "")],
             ["Status", workspace.get("status", "")],
             ["Generated", now_stamp()],
-            ["Take-off method", "Premier Brushworks subscription paint take-off workflow"],
+            ["Take-off method", "PlanReader construction take-off workflow"],
             ["3D model status", "Conceptual unless masses are marked Measured or Verified"],
         ],
         columns=["Field", "Value"],
@@ -4485,7 +4486,7 @@ def zip_export_bytes(workspace_id: int) -> bytes:
                 zf.write(path, f"rendered_pages/{safe_name(page.get('page_label'))}_{page.get('id')}.png")
         zf.writestr(
             "README.txt",
-            "Premier Brushworks PlanReader export. The 3D model is conceptual unless geometry is marked Measured or Verified. All quantities must be reviewed against the current issued drawings and specifications before pricing or construction use.\n",
+            "PlanReader export. The 3D model is conceptual unless geometry is marked Measured or Verified. All quantities must be reviewed against the current issued drawings and specifications before pricing or construction use.\n",
         )
     return output.getvalue()
 
@@ -4773,11 +4774,11 @@ def next_jobhub_job_no(bridge: JobHubBridge | None) -> str:
     back to a dated local number when JobHub is not reachable.
     """
     if not bridge:
-        return f"PB-{datetime.now().strftime('%y%m%d')}"
+        return f"PR-{datetime.now().strftime('%y%m%d')}"
     try:
         tables = set(bridge.table_names())
     except Exception:
-        return f"PB-{datetime.now().strftime('%y%m%d')}"
+        return f"PR-{datetime.now().strftime('%y%m%d')}"
     if "jobs" not in tables:
         return "PB25001"
     try:
@@ -4789,7 +4790,7 @@ def next_jobhub_job_no(bridge: JobHubBridge | None) -> str:
     try:
         rows = bridge.query("SELECT job_no FROM jobs WHERE job_no LIKE 'PB%' ORDER BY job_no DESC LIMIT 1")
     except Exception:
-        return f"PB-{datetime.now().strftime('%y%m%d')}"
+        return f"PR-{datetime.now().strftime('%y%m%d')}"
     if not rows:
         return "PB25001"
     last = str(rows[0].get("job_no") or "")
@@ -4831,7 +4832,7 @@ def create_linked_jobhub_job(bridge: JobHubBridge | None, job_no: str, job_name:
         bridge.execute(
             "INSERT INTO jobs(job_no,job_name,site_address,status,notes,start_date,end_date) VALUES(?,?,?,?,?,?,?)",
             (job_no, str(job_name or ""), str(site_address or ""), str(status or "Active"),
-             "Created by PB PlanReader sync.", datetime.now().date().isoformat(), ""),
+             "Created by PlanReader sync.", datetime.now().date().isoformat(), ""),
         )
     except Exception:
         return None
@@ -4908,7 +4909,7 @@ def _takeoff_summary_csv(takeoff: pd.DataFrame) -> str:
 
 def _progress_package_readme(workspace: dict[str, Any], takeoff: pd.DataFrame, pages: pd.DataFrame) -> str:
     lines = [
-        "PB PlanReader — progress marker package",
+        "PlanReader — progress marker package",
         "=======================================",
         f"Job number:        {workspace.get('job_no', '')}",
         f"Project:           {workspace.get('job_name', '')}",
@@ -5148,7 +5149,7 @@ def push_progress_marker_to_jobhub(workspace_id: int, bridge: JobHubBridge, crea
                 blob_data=excluded.blob_data, created_at=excluded.created_at
             """,
             (job_id_int, file_name, "application/zip", "Progress Marker",
-             f"PB PlanReader progress marker: 3D render + take-off + job documents. Generated by {created_by}.",
+             f"PlanReader progress marker: 3D render + take-off + job documents. Generated by {created_by}.",
              base64.b64encode(blob_bytes).decode("ascii"), stamp),
         )
         blob_recorded = True
@@ -5234,7 +5235,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
 
     job_num = safe_name(workspace.get("job_no")) or "NOJOB"
     takeoff_no = f"PR-{job_num}-PUB-{preflight_fingerprint[:12]}"
-    pkg_fp_note = f"Published by PB PlanReader. Preflight Fingerprint: {preflight_fingerprint} | Payload Hash: {payload_hash}"
+    pkg_fp_note = f"Published by PlanReader. Preflight Fingerprint: {preflight_fingerprint} | Payload Hash: {payload_hash}"
     fp_pattern = f"%{preflight_fingerprint}%"
 
     docs = ", ".join(d["file_name"] for d in lquery("SELECT file_name FROM documents WHERE workspace_id=? ORDER BY id", (workspace_id,)))
@@ -5301,7 +5302,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                        WHERE job_id=? AND (takeoff_no=? OR notes LIKE ?) AND status IN ('Published', 'Pending')
                    ) RETURNING id""",
                 (job_id_int, takeoff_no, datetime.now().date().isoformat(), "Pending", docs, interior, exterior,
-                 total_hours, total_litres, "PB PlanReader subscription method",
+                 total_hours, total_litres, "PlanReader take-off method",
                  "Final quantities approved for pricing.", workspace.get("executive_summary", ""),
                  created_by, stamp, stamp, "Publish in progress...",
                  job_id_int, takeoff_no, fp_pattern),
@@ -5317,7 +5318,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                        WHERE job_id=? AND (takeoff_no=? OR notes LIKE ?) AND status IN ('Published', 'Pending')
                    )""",
                 (job_id_int, takeoff_no, datetime.now().date().isoformat(), "Pending", docs, interior, exterior,
-                 total_hours, total_litres, "PB PlanReader subscription method",
+                 total_hours, total_litres, "PlanReader take-off method",
                  "Final quantities approved for pricing.", workspace.get("executive_summary", ""),
                  created_by, stamp, stamp, "Publish in progress...",
                  job_id_int, takeoff_no, fp_pattern),
@@ -5340,7 +5341,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                        blob_data=excluded.blob_data, created_at=excluded.created_at""",
                 (job_id_int, quote_name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                  "Final quotation",
-                 f"Priced per-level quotation generated by PB PlanReader ({created_by}).",
+                 f"Priced per-level quotation generated by PlanReader ({created_by}).",
                  base64.b64encode(quote_bytes).decode("ascii"), stamp),
                 conn=conn
             )
@@ -5380,7 +5381,7 @@ def publish_job_to_jobhub(workspace_id: int, bridge: JobHubBridge, created_by: s
                 line_count += 1
 
             bridge.execute(
-                "UPDATE jobs SET status=?, notes=COALESCE(notes, '') || ' | Published by PB PlanReader.' WHERE id=?",
+                "UPDATE jobs SET status=?, notes=COALESCE(notes, '') || ' | Published by PlanReader.' WHERE id=?",
                 ("Published", job_id_int),
                 conn=conn
             )
@@ -5545,7 +5546,7 @@ def login_screen(bridge: JobHubBridge | None) -> None:
 
 
 def sidebar_workspace_selector(bridge: JobHubBridge | None) -> int | None:
-    st.sidebar.markdown("## PB PlanReader")
+    st.sidebar.markdown("## PlanReader 3D")
     st.sidebar.caption(f"Standalone app · v{APP_VERSION}")
     if st.sidebar.button("Sign out"):
         for key in ["planreader_user", "workspace_id"]:
@@ -6077,13 +6078,51 @@ def _run_with_progress(worker: Callable[[], Any], caption: str) -> Any:
     return holder["value"]
 
 
+def load_ordered_takeoff_into_workspace(
+    workspace_id: int,
+    live_costing: dict[str, Any],
+    page_no: int,
+    *,
+    document_id: int,
+) -> int:
+    """Stage page-scoped provisional rows atomically via canonical COMMERCIAL_FIELDS; no commercial authority."""
+    from pb_ordered_review_schedule import replace_ordered_review_rows
+
+    conn, owned = _helper_connection()
+    try:
+        return replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_costing, now_stamp())
+    finally:
+        if owned:
+            conn.close()
+
+
 def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, ai_provider: str = "OpenAI") -> None:
     hero(workspace)
     target_row_id = st.session_state.pop("active_takeoff_row_id", None)
     if target_row_id:
         st.info(f"🎯 Target take-off row #{target_row_id} selected from Review & QA workspace.")
-    tabs=st.tabs(["AI plan read","Take-off schedule","Scope registers","Door schedule","Source & basis","AI vs drawn"])
+    tabs=st.tabs(["Ordered Geometry Take-off","AI plan read","Take-off schedule","Scope registers","Door schedule","Source & basis","AI vs drawn"])
     with tabs[0]:
+        docs=lquery("SELECT id,file_name,path,sha256 FROM documents WHERE workspace_id=? ORDER BY id DESC",(int(workspace["id"]),))
+        if not docs:
+            st.info("Upload and process a residential PDF in Job & Documents first.")
+        else:
+            doc_labels=[f"#{int(d['id'])} · {d['file_name']}" for d in docs]
+            sel_doc_label=st.selectbox("Source PDF for Ordered Geometry Take-off",doc_labels,key=f"takeoff_ordered_doc_{workspace['id']}")
+            sel_doc=docs[doc_labels.index(sel_doc_label)]
+            from pb_ordered_geometry_review_ui import render_ordered_geometry_review
+            render_ordered_geometry_review(
+                st,
+                path=sel_doc.get("path"),
+                workspace_id=int(workspace["id"]),
+                document_id=int(sel_doc["id"]),
+                registered_sha=sel_doc.get("sha256"),
+                selected_page_index=0,
+                on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(
+                    int(workspace["id"]), lc, pno, document_id=int(sel_doc["id"])
+                ),
+            )
+    with tabs[1]:
         pages=ldf("SELECT id,page_label,page_type,image_path,selected FROM pages WHERE workspace_id=? ORDER BY id",(workspace["id"],))
         if pages.empty:
             st.info("Process plan documents first.")
@@ -6114,7 +6153,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                     st.rerun()
             if not resolve_ai_key(ai_provider,session_api_key):
                 st.warning("Configure the AI API key (OPENAI_API_KEY or GEMINI_API_KEY) or enter a session key in the sidebar to enable AI plan reading. Manual mapping and 3D modelling still work without it.")
-    with tabs[1]:
+    with tabs[2]:
         takeoff_import_panel(int(workspace["id"]))
         scale_issues=scale_gate_issues(int(workspace["id"]))
         if scale_issues:
@@ -6326,7 +6365,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                     n=copy_takeoff_rows_to_level(int(workspace["id"]),[copy_options[x] for x in picked],str(target_level))
                     st.success(f"Copied {n} row(s) to {target_level}." if n else "No new rows created (they may already exist for that level).")
                     st.rerun()
-    with tabs[2]:
+    with tabs[3]:
         names=["inclusions","exclusions","clarifications","assumptions","rfis","colour_finish_schedule","access_constraints","risks"]
         selected_reg=st.selectbox("Register",names,format_func=lambda x:x.replace("_"," ").title())
         frame=ldf("SELECT id,item_no,title,detail,priority,source_reference,status FROM register_items WHERE workspace_id=? AND register_name=? ORDER BY id",(workspace["id"],selected_reg))
@@ -6338,11 +6377,11 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
             if delete and st.button("Delete register items"):
                 for item in delete: lexecute("DELETE FROM register_items WHERE id=?",(choices[item],))
                 st.rerun()
-    with tabs[3]:
+    with tabs[4]:
         frame=ldf("SELECT id,item_no,title,detail,priority,source_reference,status FROM register_items WHERE workspace_id=? AND register_name='door_schedule' ORDER BY id",(workspace["id"],))
         st.dataframe(frame,use_container_width=True,hide_index=True)
         add_register_item_form(int(workspace["id"]),"door_schedule","doors")
-    with tabs[4]:
+    with tabs[5]:
         source=ldf("SELECT id,item_no,title,detail,priority,source_reference,status FROM register_items WHERE workspace_id=? AND register_name='source_basis' ORDER BY id",(workspace["id"],))
         st.dataframe(source,use_container_width=True,hide_index=True)
         add_register_item_form(int(workspace["id"]),"source_basis","source")
@@ -6354,7 +6393,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                 if not exists:
                     lexecute("INSERT INTO register_items(workspace_id,register_name,item_no,title,detail,priority,source_reference,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(workspace["id"],"source_basis",p.get("page_label",""),p.get("page_type",""),f"Scale: {p.get('scale_text') or 'not confirmed'}","",ref,"Used / review",now_stamp()))
             st.rerun()
-    with tabs[5]:
+    with tabs[6]:
         st.subheader("AI vs drawn reconciliation")
         st.markdown("<div class='pb-note'>Compares AI-drafted quantities with quantities drawn on the plan (and JobHub imports). Rows are grouped by scope line so differences stand out before the take-off is priced. This does not change data — it only reports it.</div>",unsafe_allow_html=True)
         reco=reconcile_ai_vs_drawn(int(workspace["id"]))
@@ -6382,6 +6421,34 @@ def overlay_image(page:dict[str,Any],zones:list[dict[str,Any]]) -> Image.Image |
     return img
 
 
+def ensure_mapper_page_image(page: dict[str, Any]) -> dict[str, Any]:
+    """Render one selected PDF page without reclassifying the document."""
+    from pb_memory_stability_v1220 import regular_file
+    if regular_file(page.get("image_path")) is not None:
+        return page
+    rows = lquery("SELECT path,sha256,workspace_id FROM documents WHERE id=?", (int(page["document_id"]),))
+    if not rows or int(rows[0]["workspace_id"]) != int(page["workspace_id"]):
+        return page
+    source = Path(str(rows[0].get("path") or ""))
+    if not source.is_file() or source.suffix.lower() != ".pdf":
+        return page
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if rows[0].get("sha256") and str(rows[0]["sha256"]).strip().lower() != digest:
+        return page
+    with fitz.open(source) as pdf:
+        zoom = _pdf_render_zoom(pdf[int(page["page_no"])-1])
+    target = workspace_path(int(page["workspace_id"])) / "pages" / f"doc_{int(page['document_id'])}_page_{int(page['page_no'])}.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    ok, width, height, _error = _render_pdf_page_safely(str(source), int(page["page_no"]), zoom, str(target))
+    if not ok or regular_file(str(target)) is None:
+        return page
+    if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+        return page
+    lexecute("UPDATE pages SET image_path=?,width_px=?,height_px=?,render_zoom=? WHERE id=? AND workspace_id=? AND document_id=?",
+             (str(target), width, height, zoom, int(page["id"]), int(page["workspace_id"]), int(page["document_id"])))
+    return dict(page, image_path=str(target), width_px=width, height_px=height, render_zoom=zoom)
+
+
 def plan_mapper_page(workspace:dict[str,Any]) -> None:
     # Canonical runtime owns the source_native_trace_preview( invocation and
     # validates its producer/model before this UI stores or displays it.
@@ -6389,7 +6456,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     target_page_id = st.session_state.pop("active_page_id", None)
     if target_page_id:
         st.info(f"🎯 Target drawing page #{target_page_id} selected from Review & QA workspace.")
-    pages=ldf("SELECT * FROM pages WHERE workspace_id=? ORDER BY id",(workspace["id"],))
+    pages=ldf("SELECT * FROM pages WHERE workspace_id=? AND COALESCE(selected,0)=1 ORDER BY id",(workspace["id"],))
     if pages.empty:
         st.info("Process drawings first.")
         return
@@ -6402,6 +6469,35 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 break
     chosen=st.selectbox("Drawing page",labels,index=default_page_index,key=f"plan_mapper_page_select_{workspace['id']}")
     page=pages.iloc[labels.index(chosen)].to_dict()
+    # Exactly one review route per interaction. Do not run the legacy
+    # canonical page trace, page image render, or 3D tools after ordered
+    # document review. Legacy guided/manual tools retain their own evidence
+    # contract and remain explicitly selectable until quantity integration.
+    from pb_ordered_geometry_review_ui import ORDERED_REVIEW, EXISTING_TOOLS, REVIEW_MODES, render_ordered_geometry_review
+    review_mode=st.radio("Plan Mapper mode",REVIEW_MODES,index=0,
+                         key=f"plan_mapper_review_mode_{workspace['id']}")
+    if review_mode==ORDERED_REVIEW:
+        source_rows=lquery("SELECT path,sha256 FROM documents WHERE id=? AND workspace_id=?",
+                           (int(page["document_id"]),int(workspace["id"])))
+        source=source_rows[0] if source_rows else {}
+        render_ordered_geometry_review(st,path=source.get("path"),workspace_id=int(workspace["id"]),
+            document_id=int(page["document_id"]),registered_sha=source.get("sha256"),
+            selected_page_index=int(page["page_no"])-1,
+            on_load_to_workspace=lambda lc, pno: load_ordered_takeoff_into_workspace(
+                int(workspace["id"]), lc, pno, document_id=int(page["document_id"])
+            ))
+        return
+    if review_mode!=EXISTING_TOOLS:
+        st.error("Unknown Plan Mapper mode. No geometry route launched.")
+        return
+    st.caption("Existing guided/manual tools: separate source-evidence contract; ordered review is not run here.")
+    from pb_memory_stability_v1220 import regular_file
+    if regular_file(page.get("image_path")) is None:
+        with st.spinner("Rendering the selected drawing only..."):
+            page = ensure_mapper_page_image(page)
+    if regular_file(page.get("image_path")) is None:
+        st.error("The selected drawing image could not be rendered. Check its registered source.")
+        return
     # Live progress is drawn into bounded Streamlit placeholders while the
     # same source-native worker runs. This NEVER persists a wall/door/quantity.
     live_status=st.empty()
@@ -6485,6 +6581,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         # Default page viewing still traces only the selected drawing. A
         # bounded batch lets people WATCH each PDF page without retaining
         # large overlays for every page in session memory.
+        from pb_guided_review_recalculation import session_piece_cache
         batch_clicked=False
         try:
             import fitz as _live_fitz
@@ -6531,6 +6628,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     item_trace=trace_canonical_source_page(
                         doc_path,pdf_page_number-1,
                         progress_callback=_show_live_trace,
+                        expected_source_sha256=digest,
+                        piece_cache=session_piece_cache(st.session_state),
                         source_owned_doorway_chord_closures=True,
                     )
                     item_summary,item_png=(
@@ -6582,6 +6681,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     page_trace=trace_canonical_source_page(
                         doc_path,int(page["page_no"])-1,
                         progress_callback=_show_live_trace,
+                        expected_source_sha256=digest,
+                        piece_cache=session_piece_cache(st.session_state),
                         source_owned_doorway_chord_closures=True,
                     )
                     trace_summary,trace_png=(
@@ -6838,7 +6939,15 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         # Source-native closed geometry is a read-only REVIEW lane. Reuse the
         # canonical page trace already shown above: no second exterior/room
         # tracer is permitted to create competing candidate identities.
-        spatial_key=f"native_spatial_review_{int(page['id'])}"
+        # The room content receipt also binds holes/owners which some legacy
+        # canonical room IDs do not bind. Invalidate old review overlays when
+        # their exact room payload changes even if the PDF digest is unchanged.
+        spatial_key=f"native_spatial_review_v2_{int(page['id'])}"
+        spatial_model=native_report.get("canonical_source_trace_model") or {}
+        spatial_review_identity=(
+            spatial_model.get("trace_model_id"),
+            (spatial_model.get("content_receipts") or {}).get("rooms"),
+        )
         with st.expander("Source-enclosed regions — unverified review", expanded=False):
             st.caption(
                 "Inspect original PDF wall geometry, not estimated floor areas. "
@@ -6879,11 +6988,13 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                                 )
                         st.session_state[spatial_key]={
                             "digest":source_digest,"report":spatial_report,
+                            "review_identity":spatial_review_identity,
                             "png":spatial_overlay_png,
                         }
                     except Exception as spatial_error:
                         st.session_state[spatial_key]={
                             "digest":source_digest,
+                            "review_identity":spatial_review_identity,
                             "report":{
                                 "status":"abstained",
                                 "reason":"source_spatial_review_failed:"
@@ -6891,7 +7002,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                             },
                         }
             spatial_cached=st.session_state.get(spatial_key) or {}
-            if spatial_cached.get("digest")==native_trace.get("digest"):
+            if (spatial_cached.get("digest")==native_trace.get("digest")
+                    and spatial_cached.get("review_identity")==spatial_review_identity):
                 spatial_summary=spatial_cached.get("report") or {}
                 room_witnesses=spatial_summary.get("source_room_opening_review") or {}
                 if room_witnesses.get("ambiguous_opening_count",0):
@@ -7003,32 +7115,40 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 if spatial_cached.get("png"):
                     st.image(
                         spatial_cached["png"],use_container_width=True,
-                        caption="Coloured source-enclosed candidates only. "
-                        "Not proven rooms or billable floor/wall areas.",
+                        caption="Filled colours: source-enclosed candidates; amber outlines: unresolved spaces. "
+                        "Interior-hole rings remain unfilled. Not proven rooms or billable areas.",
                     )
                 st.caption(
-                    "Source room candidates: "
-                    +str(spatial_summary.get("interior_room_count",0))
-                    +"; uniquely hosted internal door closures: "
-                    +str(spatial_summary.get("internal_swing_room_barrier_count",0))
-                    +"; other unverified enclosed shapes: "
+                    "Canonical space records accounted for: "
+                    +str(spatial_summary.get("total_region_count",0))
+                    +"; enclosed candidates: "
                     +str(spatial_summary.get("unverified_enclosed_count",0))
-                    +"; small wall-ink voids (not rooms): "
-                    +str(spatial_summary.get("micro_source_void_count",0))
-                    +". No physical rooms authenticated or quantities released."
+                    +"; unresolved spaces: "
+                    +str(spatial_summary.get("unresolved_space_count",0))
+                    +" (without wall owners: "
+                    +str(spatial_summary.get("unowned_space_count",0))
+                    +"); interior-hole rings: "
+                    +str(spatial_summary.get("interior_hole_ring_count",0))
+                    +" (without complete hole-owner receipts: "
+                    +str(spatial_summary.get("unresolved_interior_hole_ring_count",0))
+                    +"). No physical rooms authenticated or quantities released."
                 )
                 spatial_rows=[
                     {
                         "Region":rec.get("region_id"),
                         "Status":rec.get("status"),
                         "Kind":rec.get("kind"),
+                        "Interior-hole rings":rec.get("interior_hole_ring_count",0),
+                        "Unresolved hole ownership":rec.get("unresolved_interior_hole_ring_count",0),
+                        "Review reason":rec.get("reason"),
                         "Original path IDs":", ".join(
                             map(str,(rec.get("bounding_native_path_ids") or [])[:16])
                         ),
                     }
                     for rec in (spatial_summary.get("regions") or [])
                     if rec.get("kind") in (
-                        "unverified_enclosed_candidate", "interior_enclosed_room"
+                        "unverified_enclosed_candidate", "interior_enclosed_room",
+                        "unresolved_space_candidate",
                     )
                 ]
                 if spatial_rows:
@@ -7773,7 +7893,11 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
     st.subheader("Analysis Options")
     col1, col2, col3 = st.columns(3)
     with col1:
-        analyze_dims = st.checkbox("Detect dimensions", value=True)
+        analyze_dims = st.checkbox(
+            "Detect dimensions",
+            value=True,
+            help="Detect printed length callouts. Scale detection remains active for wall calibration.",
+        )
     with col2:
         analyze_walls = st.checkbox("Detect walls", value=True)
     with col3:
@@ -7806,7 +7930,15 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
             try:
                 # Run offline analysis
                 analysis = analyze_page_offline(
-                    str(doc_path), page_no, use_ocr=use_ocr
+                    str(doc_path),
+                    page_no,
+                    use_ocr=use_ocr,
+                    include_dimensions=analyze_dims,
+                    include_walls=analyze_walls,
+                    include_rooms=analyze_rooms,
+                    include_materials=analyze_materials,
+                    include_colours=analyze_colours,
+                    include_grid=analyze_grid,
                 )
                 results.append(analysis)
                 
@@ -7909,7 +8041,7 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
                             })
                 
                 # Schedule/Specification takeoff
-                elif "Schedule" in page_type or "Specification" in page_type:
+                elif ("Schedule" in page_type or "Specification" in page_type) and analyze_materials:
                     for word in analysis.get("words", []):
                         text_lower = word.get("text", "").strip().lower()
                         if any(kw in text_lower for kw in ["paint", "coat", "primer", "sealer", "finish"]):
@@ -7982,6 +8114,7 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
             
             for analysis in results:
                 with st.expander(f"Page {analysis['page_no']} - {analysis['page_type']} ({analysis['label']})", expanded=False):
+                    detectors_run = analysis.get("detectors_run", {})
                     col1, col2 = st.columns(2)
                     
                     with col1:
@@ -7995,16 +8128,36 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
                         st.markdown("**Vector Graphics:**")
                         st.write(f"- Lines: {analysis['line_count']}")
                         st.write(f"- Rectangles: {analysis['rect_count']}")
-                        st.write(f"- Walls detected: {analysis['wall_count']}")
-                        st.write(f"- Grid detected: {'Yes' if analysis['grid']['grid_detected'] else 'No'}")
+                        wall_count = (
+                            analysis["wall_count"]
+                            if detectors_run.get("walls", True)
+                            else "Not analyzed"
+                        )
+                        grid_status = (
+                            "Yes" if analysis["grid"]["grid_detected"] else "No"
+                        ) if detectors_run.get("grid", True) else "Not analyzed"
+                        st.write(f"- Walls detected: {wall_count}")
+                        st.write(f"- Grid detected: {grid_status}")
                     
                     with col2:
                         st.markdown("**Extracted Data:**")
                         st.write(f"- Words: {analysis['word_count']}")
-                        st.write(f"- Dimensions: {len(analysis['dimensions'])}")
-                        st.write(f"- Rooms: {len(analysis['rooms'])}")
-                        st.write(f"- Materials: {len(analysis['materials'])}")
-                        st.write(f"- Colours: {len(analysis['colours'])}")
+                        st.write(
+                            f"- Dimensions: "
+                            f"{len(analysis['dimensions']) if detectors_run.get('dimensions', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Rooms: "
+                            f"{len(analysis['rooms']) if detectors_run.get('rooms', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Materials: "
+                            f"{len(analysis['materials']) if detectors_run.get('materials', True) else 'Not analyzed'}"
+                        )
+                        st.write(
+                            f"- Colours: "
+                            f"{len(analysis['colours']) if detectors_run.get('colours', True) else 'Not analyzed'}"
+                        )
                     
                     if analysis["dimensions"]:
                         st.markdown("**Dimensions Found:**")
@@ -8188,7 +8341,7 @@ def settings_page(workspace:dict[str,Any],bridge:JobHubBridge | None,session_api
         margin=p1.number_input("Pricing mark-up (%)",min_value=0.0,value=float(workspace_setting(wid,"pricing_margin_pct",0.0)),step=0.5)
         gst=p2.number_input("GST rate (%)",min_value=0.0,value=float(workspace_setting(wid,"gst_rate_pct",10.0)),step=0.5)
         basis=st.radio("Internal wall pricing basis",options=["wall_m2","floor_m2"],format_func=lambda o:"Wall m² (rate × measured wall area)" if o=="wall_m2" else "Floor m² (rate × each level's floor area)",index=0 if workspace_setting(wid,"internal_pricing_basis","wall_m2")!="floor_m2" else 1,help="Wall m² prices internal wall rows from their measured wall area. Floor m² prices internal wall rows from each level's internal floor area (rate × floor m²), with measured wall m² still shown for reference in the schedule and quotation. Floor-area rows are never priced themselves.")
-        header=st.text_input("Quote header / company name",value=str(workspace_setting(wid,"quote_header","Premier Brushworks Pty Ltd")))
+        header=st.text_input("Quote header / company name",value=str(workspace_setting(wid,"quote_header","PlanReader Estimating")))
         footer=st.text_area("Quote footer",value=str(workspace_setting(wid,"quote_footer","Valid for 30 days. All quantities require estimator review against the current issued drawings and specification before pricing or construction use.")),height=90)
         if st.form_submit_button("Save project settings",type="primary"):
             for key,val in [("default_coverage_m2_per_litre",coverage),("default_productivity_m2_per_hour",productivity),("default_wall_height_m",wall_height),("pricing_margin_pct",margin),("gst_rate_pct",gst),("internal_pricing_basis",basis),("quote_header",header),("quote_footer",footer)]:

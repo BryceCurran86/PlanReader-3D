@@ -1,0 +1,895 @@
+"""Residential heights, opening heads/sills, raked/pitched and feature ceilings (AG14-AG17).
+
+Extracts authenticated floor levels, plate heights, ceiling heights, joinery
+head heights, sill heights, roof/ceiling pitches and ceiling features directly
+from registered residential elevations, sections, roof plans and floor plans.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+import math
+import re
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+import fitz
+
+from pb_gpt1_documented_raked_ceiling_shadow import (
+    DocumentedSourceCeilingPitch,
+    measure_figured_raked_ceiling_shadow,
+)
+from pb_gpt1_figured_chain_metric_shadow import FiguredPolygonMetricShadow
+from pb_migration_contracts import EvidenceResolutionStatus
+from pb_parallel_ocr_reads import ParallelReader
+from pb_residential_opening_rules import measure_opening_with_jamb_rule
+from pb_shared_native_vector_inventory import page_text
+
+RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION = "1.0.0"
+
+_DATUM_VALUE_RE = re.compile(
+    r"\b(FSL|FFL|FCL|CL|TP|JL)\s*[:=]?\s*(\d{4,6})\b",
+    re.IGNORECASE,
+)
+_DIRECT_JOINERY_HEAD_RE = re.compile(
+    r"(?<!SGD\s)\b(?:JOINERY|DOOR|WINDOW)\s+(?:(?:HEAD\s+)?HEIGHTS?\s+(?:TO\s+BE\s+|[:=]\s*)?)?(\d{4})\s*(?:MM|AFL)?\b",
+    re.IGNORECASE,
+)
+_DIRECT_CEILING_HEIGHT_RE = re.compile(
+    r"\b(\d{4})\s*(?:MM)?\s*(?:HIGH\s+)?(?:CEILING|PLATE)\s*HEIGHT"
+    r"|\b(?:CEILING|PLATE)\s*HEIGHT\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{4})\b"
+    r"|\bCEILING\s*@\s*(\d{4})\s*(?:MM)?\b"
+    r"|\bCEILING\s+(\d{4})\s*MM\s+HIGH\b",
+    re.IGNORECASE,
+)
+_DIRECT_FRAME_PLATE_RE = re.compile(
+    r"\bFRAME\s+(?:HEIGHT\s*[:=]?\s*)?(\d{4})\s*(?:MM)?\b",
+    re.IGNORECASE,
+)
+_RL_STOREY_LEVEL_RE = re.compile(
+    r"\b(GROUND\s+(?:FLOOR|LEVEL)|LEVEL\s+\d+)\s+RL\s*[:=]?\s*(\d{1,3}\.\d{2,3})\b",
+    re.IGNORECASE,
+)
+_DOOR_LEAF_HEIGHT_RE = re.compile(
+    r"\bDOOR\s+LEAF\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_SILL_RE = re.compile(
+    r"\b(\d{3,4})\s*(?:MM)?\s*SILL\s*HEIGHT|\bSILL\s*HEIGHTS?\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{3,4})\b",
+    re.IGNORECASE,
+)
+_PITCH_DEG_RE = re.compile(
+    r"(?:@\s*)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:°|º|DEG(?:REES?)?)(?:\s*PITCH)?",
+    re.IGNORECASE,
+)
+_FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bulkhead", re.compile(r"\b(?:PLASTER\s+)?BULKHEAD(?:\s+OVER)?\b", re.IGNORECASE)),
+    ("dropped_ceiling", re.compile(r"\b(?:DROPPED|LOWERED|STEPPED)\s+CEILING\b", re.IGNORECASE)),
+    ("recessed_ceiling", re.compile(r"\b(?:RECESSED|COFFERED)\s+CEILING\b", re.IGNORECASE)),
+    ("skylight", re.compile(r"\bSKYLIGHT(?:\s+(?:OVER|SHAFT))?\b", re.IGNORECASE)),
+    ("raked_ceiling_zone", re.compile(r"\[?\b(?:RAK|SLOP)(?:ED|ING)\s+CEILING\b\]?", re.IGNORECASE)),
+    ("flat_ceiling_zone", re.compile(r"\[?\bFLAT\s+CEILING\b\]?", re.IGNORECASE)),
+    ("squareset_ceiling", re.compile(r"\bSQUARE[\s-]?SET\s+CEILING\b", re.IGNORECASE)),
+)
+
+
+@dataclass(frozen=True)
+class FloorAndCeilingHeights:
+    status: str
+    floor_level_mm: Optional[float]
+    floor_level_tag: Optional[str]
+    ceiling_level_mm: Optional[float]
+    plate_level_mm: Optional[float]
+    joinery_level_mm: Optional[float]
+    plate_height_mm: Optional[float]
+    ceiling_height_mm: Optional[float]
+    joinery_head_height_mm: Optional[float]
+    ceiling_height_basis: str
+    evidence_pages: tuple[int, ...]
+    evidence_notes: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "floor_level_mm": self.floor_level_mm,
+            "floor_level_tag": self.floor_level_tag,
+            "ceiling_level_mm": self.ceiling_level_mm,
+            "plate_level_mm": self.plate_level_mm,
+            "joinery_level_mm": self.joinery_level_mm,
+            "plate_height_mm": self.plate_height_mm,
+            "ceiling_height_mm": self.ceiling_height_mm,
+            "joinery_head_height_mm": self.joinery_head_height_mm,
+            "ceiling_height_basis": self.ceiling_height_basis,
+            "evidence_pages": list(self.evidence_pages),
+            "evidence_notes": list(self.evidence_notes),
+        }
+
+
+_VERTICAL_HEIGHT_NUM_RE = re.compile(r"^([2-4]),?(\d{3})$")
+
+
+def _extract_vertical_datum_span_heights(words: Sequence[tuple[Any, ...]]) -> tuple[list[int], list[int]]:
+    """Recover ceiling (FCL/CL) and plate (TP) heights from vertical elevation/section dimension bars.
+
+    On architectural elevations and sections where FFL/FSL sits below FCL/TP
+    without inline RL numbers, a vertical dimension figure (2,000..4,500 mm)
+    positioned vertically between the floor datum tag and upper datum tag and
+    horizontally aligned with FCL or TP authenticates that vertical span.
+    """
+    floor_tags: list[tuple[float, float]] = []
+    upper_tags: list[tuple[str, float, float]] = []
+    height_nums: list[tuple[int, float, float]] = []
+
+    for w in words:
+        if len(w) < 5:
+            continue
+        tok = str(w[4]).strip().upper()
+        cx = (float(w[0]) + float(w[2])) / 2.0
+        cy = (float(w[1]) + float(w[3])) / 2.0
+        if tok in ("FFL", "FSL"):
+            floor_tags.append((cx, cy))
+        elif tok in ("FCL", "CL", "TP"):
+            upper_tags.append((tok, cx, cy))
+        else:
+            m = _VERTICAL_HEIGHT_NUM_RE.fullmatch(tok)
+            if m:
+                val = int(m.group(1) + m.group(2))
+                if 2300 <= val <= 4500:
+                    height_nums.append((val, cx, cy))
+
+    if not floor_tags or not upper_tags or not height_nums:
+        return [], []
+
+    ceilings: list[int] = []
+    plates: list[int] = []
+    for fx, fy in floor_tags:
+        # Pair with upper datum tags directly above this floor datum tag on the same elevation view
+        paired_uppers = [
+            (tag, ux, uy)
+            for tag, ux, uy in upper_tags
+            if abs(ux - fx) <= 45.0 and 25.0 <= (fy - uy) <= 300.0
+        ]
+        if not paired_uppers:
+            continue
+        # Collect all candidate vertical height figures in this elevation's datum column
+        min_uy = min(uy for _, _, uy in paired_uppers)
+        view_nums = [
+            (val, nx, ny)
+            for val, nx, ny in height_nums
+            if (min_uy - 5.0) <= ny <= (fy + 5.0)
+            and any(abs(nx - ux) <= 25.0 for _, ux, _ in paired_uppers)
+        ]
+        if not view_nums:
+            continue
+        # 1-to-1 left-to-right monotonic assignment when multiple upper tags (e.g. TP & FCL)
+        # sit side by side with their own vertical dimension bars.
+        uppers_sorted = sorted(paired_uppers, key=lambda u: u[1])
+        nums_sorted = sorted(view_nums, key=lambda n: n[1])
+        if len(uppers_sorted) == len(nums_sorted):
+            for (tag, _ux, _uy), (val, _nx, _ny) in zip(uppers_sorted, nums_sorted):
+                if tag in ("FCL", "CL"):
+                    ceilings.append(val)
+                elif tag == "TP":
+                    plates.append(val)
+        else:
+            for tag, ux, uy in uppers_sorted:
+                cands = sorted((abs(nx - ux), val) for val, nx, ny in nums_sorted if abs(nx - ux) <= 20.0)
+                if not cands:
+                    continue
+                if tag in ("FCL", "CL"):
+                    ceilings.append(cands[0][1])
+                elif tag == "TP":
+                    plates.append(cands[0][1])
+    return ceilings, plates
+
+
+
+_OCR_HEIGHT_NUM_RE = re.compile(r"^([2-4]),?(\d{3})$")
+_OCR_PLATE_LABEL_RE = re.compile(r"\bPLATES?\b", re.IGNORECASE)
+OUTLINED_PAGE_MAX_NATIVE_WORDS = 20
+
+_FLOOR_LABEL_RE = re.compile(r"^(?:([GLUF])?F[FS]?L|([GLUF])FSL|([GFLU1])\.?F\.? LEVEL)(?:\s+(\d{2,3}\.\d{2,3}|\d{4,6}))?$", re.IGNORECASE)
+_CEILING_LABEL_RE = re.compile(r"^(?:F?CL|CFL|[GFLU1]\.?F\.?C\.? LEVEL)(?:\s+[\d.]+)?$", re.IGNORECASE)
+_PLATE_LABEL_RE = re.compile(r"^[LU]?TP(?:\s+[\d.]+)?$", re.IGNORECASE)
+_PITCHING_HEIGHT_RE = re.compile(r"\bPITCHING\s+HEIGHT(?:\(S\)|S)?\s*[:=]?\s*(\d,?\d{3})\s*(?:MM)?\b", re.IGNORECASE)
+_JOINERY_LABEL_RE = re.compile(r"^[LU]?JL(?:\s+[\d.]+)?$", re.IGNORECASE)
+_STOREY_PLAN_RE = re.compile(r"\b(GROUND|LOWER|UPPER|FIRST)\s+FLOOR\s+PLAN\b", re.IGNORECASE)
+
+
+def read_labelled_height_spans(page: Any) -> list[dict[str, Any]]:
+    """Vertical sizes drawn between a floor-level label and the ceiling or plate label above it.
+
+    The figure stands half way between the two labels' lines and beside them, so the pairing comes from where things
+    are drawn. The floor label's own letter (GFL, LFL) and level say which storey the height belongs to.
+    """
+    matrix = page.rotation_matrix
+    floors, tops, sizes = [], [], []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            if not text or len(text) > 22:
+                continue
+            r = fitz.Rect(line["bbox"]) * matrix
+            at = ((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+            floor = _FLOOR_LABEL_RE.match(text)
+            if floor:
+                floors.append((*at, (floor.group(1) or floor.group(2) or floor.group(3) or "").upper(), floor.group(4)))
+            elif _CEILING_LABEL_RE.match(text):
+                tops.append((*at, "ceiling"))
+            elif _PLATE_LABEL_RE.match(text):
+                tops.append((*at, "plate"))
+            elif _JOINERY_LABEL_RE.match(text):
+                tops.append((*at, "joinery"))
+            elif _VERTICAL_HEIGHT_NUM_RE.fullmatch(text) and r.height > r.width:
+                value = int(text.replace(",", ""))
+                if 2300 <= value <= 4500:
+                    sizes.append((*at, value))
+    found = []
+    for sx, sy, value in sizes:
+        near = []
+        for fx, fy, storey, level in floors:
+            if abs(fx - sx) > 90.0 or fy <= sy:
+                continue
+            for tx, ty, kind in tops:
+                if abs(tx - sx) > 90.0 or abs(tx - fx) > 45.0 or ty >= sy or fy - ty < 20.0:
+                    continue
+                off = abs((fy + ty) / 2 - sy) / (fy - ty)
+                if off <= 0.15:
+                    # a plate and a joinery line can stand 10 pt apart: the right one makes the drawing a usual scale
+                    ratio = value / ((fy - ty) * 25.4 / 72.0)
+                    near.append((round(min(abs(ratio / n - 1.0) for n in (20, 25, 50, 75, 100, 125, 150, 200)), 2), fy - ty, off, storey, level, kind))
+        if near:
+            _misfit, _span, _off, storey, level, kind = min(near, key=lambda n: n[:3])
+            found.append({"value_mm": value, "kind": kind, "storey": storey, "level": level})
+    return found
+
+
+def height_for_storey(spans: Sequence[Mapping[str, Any]], plan_text: str) -> tuple[Optional[float], Optional[str], str]:
+    """(height, "ceiling" or "plate", note) for the storey a floor plan is titled; nothing when the sheets disagree."""
+    if not spans:
+        return None, None, ""
+    def settled(rows: Sequence[Mapping[str, Any]]) -> Optional[float]:
+        ranked = Counter(int(r["value_mm"]) for r in rows).most_common()
+        return float(ranked[0][0]) if ranked and (len(ranked) == 1 or ranked[0][1] >= 2 * ranked[1][1]) else None
+    kind = "ceiling" if any(s["kind"] == "ceiling" for s in spans) else "plate"
+    rows = [s for s in spans if s["kind"] == kind]
+    if not rows:
+        return None, None, ""
+    if len({s["value_mm"] for s in rows}) == 1:
+        return float(rows[0]["value_mm"]), kind, "every_labelled_height_agrees"
+    flat = " ".join(plan_text.split())
+    # the drawing's own title carries its scale; a title block may name another sheet's storey
+    titles = {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat) if re.match(r"\s*(?:SCALE\s*)?1\s*:\s*\d", flat[m.end():], re.IGNORECASE)}
+    titles = titles or {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat)}
+    if len(titles) == 1:
+        title = titles.pop()
+        letter = title[0]
+        levels = Counter(s["level"] for s in rows if s["storey"] == letter and s["level"]).most_common(1)
+        own = [s for s in rows if s["storey"] == letter or (levels and s["level"] == levels[0][0])]
+        value = settled(own)
+        if value is not None:
+            return value, kind, f"labelled_height_of_the_{title.lower()}_floor"
+    return None, None, "labelled_heights_differ_between_storeys=" + ",".join(str(v) for v in sorted({s["value_mm"] for s in rows}))
+
+
+def height_sheet_images(page: Any, *, dpi: int = 170, rotations: Sequence[int] = (0, 90)) -> list[Any]:
+    import numpy as np  # type: ignore
+
+    images = []
+    for rot in rotations:
+        pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0).prerotate(rot), alpha=False)
+        images.append(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+    return images
+
+
+def _ocr_page_tokens(page: Any, ocr_engine: Any, *, dpi: int = 170, rotations: Sequence[int] = (0, 90)) -> list[tuple[str, tuple[float, float, float, float], int]]:
+    """OCR a page in each rotation; boxes stay in that rotation's pixel frame."""
+    out: list[tuple[str, tuple[float, float, float, float], int]] = []
+    images = height_sheet_images(page, dpi=dpi, rotations=rotations)
+    if isinstance(ocr_engine, ParallelReader):
+        results = ocr_engine.read_all(images)
+    else:
+        results = [ocr_engine(img) for img in images]
+    for rot, res in zip(rotations, results):
+        txts = list(getattr(res, "txts", None) or ())
+        boxes = getattr(res, "boxes", None)
+        boxes = list(boxes) if boxes is not None else []
+        for k, txt in enumerate(txts):
+            if k >= len(boxes):
+                break
+            bx = boxes[k]
+            xs = [float(p[0]) for p in bx]
+            ys = [float(p[1]) for p in bx]
+            out.append((str(txt).strip(), (min(xs), min(ys), max(xs), max(ys)), rot))
+    return out
+
+
+# One OCR read per (engine, file version, page): a shared elevation sheet is
+# registered to every floor plan of the set and would otherwise be read again
+# for each one. The engine object itself is part of the key and is kept alive.
+_OCR_TOKEN_CACHE: dict[tuple[Any, ...], tuple[Any, list[tuple[str, tuple[float, float, float, float], int]]]] = {}
+
+
+def _ocr_page_key(source: Path, page: Any, ocr_engine: Any) -> Optional[tuple[Any, ...]]:
+    try:
+        st = Path(source).stat()
+        return (id(ocr_engine), str(Path(source).resolve()), st.st_mtime_ns, st.st_size, int(page.number))
+    except (OSError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def ocr_page_already_read(source: Path, page: Any, ocr_engine: Any) -> bool:
+    return _ocr_page_key(source, page, ocr_engine) in _OCR_TOKEN_CACHE
+
+
+def _cached_ocr_page_tokens(source: Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float, float, float], int]]:
+    key = _ocr_page_key(source, page, ocr_engine)
+    if key is not None:
+        hit = _OCR_TOKEN_CACHE.get(key)
+        if hit is not None and hit[0] is ocr_engine:
+            return list(hit[1])
+    tokens = _ocr_page_tokens(page, ocr_engine)
+    if key is not None:
+        if len(_OCR_TOKEN_CACHE) >= 32:
+            _OCR_TOKEN_CACHE.clear()
+        _OCR_TOKEN_CACHE[key] = (ocr_engine, list(tokens))
+    return tokens
+
+
+def ocr_text_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int], ocr_engine: Any) -> dict[int, str]:
+    """OCR text (one token per line, both rotations) of sheets with no native text.
+
+    Uses the same per-page cache as the height reader, so sheets it already
+    read are not read again.
+    """
+    out: dict[int, str] = {}
+    if ocr_engine is None:
+        return out
+    with fitz.open(pdf_path) as doc:
+        for idx in sorted({int(i) for i in page_indices}):
+            if not 0 <= idx < len(doc) or len(page_text(doc[idx], "words")) >= OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                continue
+            tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
+            out[idx] = "\n".join(t for t, _, _ in tokens)
+    return out
+
+
+_EAVE_LABEL_RE = re.compile(r"EAVES?\s*[-\u2013:]?", re.IGNORECASE)
+
+
+def ocr_labelled_eave_widths(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
+    """Eave widths printed as a dimension figure with the word EAVE on the line touching it. Bare figures never count."""
+    found: list[int] = []
+    labels = [(b, rot) for t, b, rot in tokens if _EAVE_LABEL_RE.fullmatch(t.strip())]
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        if not re.fullmatch(r"[1-9]\d{2}", txt.strip()) or not 200 <= int(txt) <= 1200:
+            continue
+        line = min(x1 - x0, y1 - y0)
+        for (a0, b0, a1, b1), r2 in labels:
+            dx, dy = max(a0, x0) - min(a1, x1), max(b0, y0) - min(b1, y1)
+            if r2 == rot and max(dx, dy) <= 0.5 * line and min(dx, dy) <= -0.5 * min(x1 - x0, a1 - a0, y1 - y0, b1 - b0):
+                found.append(int(txt))
+                break
+    return found
+
+
+def ocr_eave_widths_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int], ocr_engine: Any) -> list[int]:
+    """Labelled eave widths on the sheets with no native text; reads only what the height reader already read."""
+    out: list[int] = []
+    if ocr_engine is None:
+        return out
+    with fitz.open(pdf_path) as doc:
+        for idx in sorted({int(i) for i in page_indices}):
+            if 0 <= idx < len(doc) and len(page_text(doc[idx], "words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                out.extend(ocr_labelled_eave_widths(_cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)))
+    return out
+
+
+def ocr_labelled_plate_heights(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
+    """Plate heights printed as a vertical dimension figure with a PLATE(S) label.
+
+    A 2,000-4,500 figure counts only when its nearest OCR neighbour (same
+    rotation frame, within 1.5 text heights) is a line containing PLATE or
+    PLATES. Bare figures never count.
+    """
+    found: list[int] = []
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        m = _OCR_HEIGHT_NUM_RE.fullmatch(txt.replace(" ", ""))
+        if not m:
+            continue
+        val = int(m.group(1) + m.group(2))
+        if not 2000 <= val <= 4500:
+            continue
+        h = max(1.0, y1 - y0)
+        nearest = None
+        for t2, (a0, b0, a1, b1), r2 in tokens:
+            if r2 != rot or (t2 == txt and (a0, b0) == (x0, y0)):
+                continue
+            # Gap between boxes (0 when they overlap), not centre distance:
+            # a long label line beside a short figure is still adjacent.
+            dx = max(0.0, max(a0, x0) - min(a1, x1))
+            dy = max(0.0, max(b0, y0) - min(b1, y1))
+            d = math.hypot(dx, dy)
+            if nearest is None or d < nearest[0]:
+                nearest = (d, t2)
+        if nearest is not None and nearest[0] <= 1.5 * h and _OCR_PLATE_LABEL_RE.search(nearest[1]):
+            found.append(val)
+    return found
+
+
+def extract_floor_and_ceiling_heights(
+    pdf_path: str | Path,
+    *,
+    evidence_page_indices: Optional[Sequence[int]] = None,
+    ocr_engine: Any = None,
+    floor_plan_page_index: Optional[int] = None,
+) -> FloorAndCeilingHeights:
+    """AG14: recover authenticated floor levels, ceiling heights and plate heights.
+
+    CL26: pages whose text was converted to outlines (fewer than
+    ``OUTLINED_PAGE_MAX_NATIVE_WORDS`` native words) are read with
+    ``ocr_engine`` when one is supplied; only label-paired plate figures and
+    the same printed-text rules are accepted. Without printed evidence the
+    result abstains (no default height is ever supplied).
+    """
+    datum_counts: dict[str, Counter[int]] = {
+        tag: Counter() for tag in ("FSL", "FFL", "FCL", "CL", "TP", "JL")
+    }
+    direct_heads: Counter[int] = Counter()
+    direct_ceilings: Counter[int] = Counter()
+    vertical_ceilings: Counter[int] = Counter()
+    vertical_plates: Counter[int] = Counter()
+    ocr_plates: Counter[int] = Counter()
+    used_pages: set[int] = set()
+    notes: list[str] = []
+
+    with fitz.open(pdf_path) as doc:
+        indices = list(evidence_page_indices) if evidence_page_indices is not None else list(range(len(doc)))
+        for idx in indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            text = page_text(doc[idx], "text") or ""
+            page_hit = False
+            for m in _DATUM_VALUE_RE.finditer(text):
+                tag = m.group(1).upper()
+                val = int(m.group(2))
+                if 0 <= val <= 500000:
+                    datum_counts[tag][val] += 1
+                    page_hit = True
+            for m in _DIRECT_JOINERY_HEAD_RE.finditer(text):
+                val = int(m.group(1))
+                if 1800 <= val <= 3000:
+                    direct_heads[val] += 1
+                    page_hit = True
+            for m in _DIRECT_CEILING_HEIGHT_RE.finditer(text):
+                raw = next((g for g in m.groups() if g), None)
+                if raw:
+                    val = int(raw)
+                    if 2100 <= val <= 4500:
+                        direct_ceilings[val] += 1
+                        page_hit = True
+            for m in _DIRECT_FRAME_PLATE_RE.finditer(text):
+                val = int(m.group(1))
+                if 2100 <= val <= 4500:
+                    vertical_plates[val] += 1
+                    page_hit = True
+            for m in _DOOR_LEAF_HEIGHT_RE.finditer(text):
+                val = int(m.group(1))
+                if 1800 <= val <= 2700:
+                    direct_heads[val] += 1
+                    page_hit = True
+            rl_levels: dict[str, list[int]] = {}
+            for m in _RL_STOREY_LEVEL_RE.finditer(text):
+                lvl_key = " ".join(m.group(1).upper().split())
+                rl_mm = int(round(float(m.group(2)) * 1000.0))
+                rl_levels.setdefault(lvl_key, []).append(rl_mm)
+            ground_rls = rl_levels.get("GROUND LEVEL") or rl_levels.get("GROUND FLOOR") or []
+            lvl1_rls = rl_levels.get("LEVEL 1") or []
+            if ground_rls and lvl1_rls:
+                g_mm = Counter(ground_rls).most_common(1)[0][0]
+                l1_mm = Counter(lvl1_rls).most_common(1)[0][0]
+                span = l1_mm - g_mm
+                if 2400 <= span <= 4500:
+                    datum_counts["FFL"][g_mm] += 1
+                    vertical_plates[span] += 1
+                    page_hit = True
+            if ocr_engine is not None and len(page_text(doc[idx], "words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
+                for vp in ocr_labelled_plate_heights(tokens):
+                    ocr_plates[vp] += 1
+                    page_hit = True
+                ocr_text = "\n".join(t for t, _, rot in tokens if rot == 0)
+                for m in _DIRECT_CEILING_HEIGHT_RE.finditer(ocr_text):
+                    raw = next((g for g in m.groups() if g), None)
+                    if raw and 2100 <= int(raw) <= 4500:
+                        direct_ceilings[int(raw)] += 1
+                        page_hit = True
+                if tokens:
+                    notes.append(f"page_{idx}_read_by_ocr_outlined_text")
+            v_ceils, v_plates = _extract_vertical_datum_span_heights(page_text(doc[idx], "words"))
+            for vc in v_ceils:
+                vertical_ceilings[vc] += 1
+                page_hit = True
+            for vp in v_plates:
+                vertical_plates[vp] += 1
+                page_hit = True
+            if page_hit:
+                used_pages.add(idx)
+
+    def _consensus(counter: Counter[int]) -> Optional[float]:
+        if not counter:
+            return None
+        ranked = counter.most_common()
+        if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+            return None
+        return float(ranked[0][0])
+
+    fsl = _consensus(datum_counts["FSL"])
+    ffl = _consensus(datum_counts["FFL"])
+    floor_lvl = fsl if fsl is not None else ffl
+    floor_tag = "FSL" if fsl is not None else ("FFL" if ffl is not None else None)
+
+    fcl = _consensus(datum_counts["FCL"])
+    cl = _consensus(datum_counts["CL"])
+    ceil_lvl = fcl if fcl is not None else cl
+    tp_lvl = _consensus(datum_counts["TP"])
+    jl_lvl = _consensus(datum_counts["JL"])
+
+    plate_h = round(tp_lvl - floor_lvl, 1) if (tp_lvl is not None and floor_lvl is not None and 2000 <= tp_lvl - floor_lvl <= 5000) else None
+    if plate_h is None and _consensus(vertical_plates) is not None:
+        plate_h = _consensus(vertical_plates)
+    if plate_h is None and _consensus(ocr_plates) is not None:
+        plate_h = _consensus(ocr_plates)
+        notes.append("plate_height_from_ocr_labelled_vertical_dimension")
+        others = sorted(v for v in ocr_plates if v != plate_h)
+        if others:
+            notes.append("other_labelled_plate_heights_mm=" + ",".join(str(v) for v in others))
+    ceil_h: Optional[float] = None
+    basis = "unresolved"
+    if ceil_lvl is not None and floor_lvl is not None and 2000 <= ceil_lvl - floor_lvl <= 5000:
+        ceil_h = round(ceil_lvl - floor_lvl, 1)
+        basis = "datum_difference_FCL_minus_floor"
+    elif _consensus(vertical_ceilings) is not None:
+        ceil_h = _consensus(vertical_ceilings)
+        basis = "vertical_datum_span_FFL_to_FCL"
+    elif _consensus(direct_ceilings) is not None:
+        ceil_h = _consensus(direct_ceilings)
+        basis = "direct_printed_ceiling_height"
+    elif plate_h is not None:
+        ceil_h = plate_h
+        basis = "nominal_datum_difference_TP_minus_floor"
+        notes.append("ceiling_height_derived_from_TP_minus_floor_nominal_not_universal")
+
+    spans: list[dict[str, Any]] = []
+    if ceil_h is None and plate_h is None:
+        # The sheets linked to the plan gave nothing: read the sizes drawn between level labels, then a ceiling plan's notes.
+        with fitz.open(pdf_path) as doc:
+            plan_text = page_text(doc[floor_plan_page_index], "text") or "" if floor_plan_page_index is not None else ""
+            for idx in range(len(doc)):
+                got = read_labelled_height_spans(doc[idx])
+                if got:
+                    used_pages.add(idx)
+                    spans += got
+            value, kind, note = height_for_storey(spans, plan_text)
+            if note:
+                notes.append(note)
+            if value is not None and kind == "ceiling":
+                ceil_h, basis = value, "size_drawn_between_floor_and_ceiling_levels"
+            elif value is not None:
+                ceil_h = plate_h = value
+                basis = "nominal_datum_difference_TP_minus_floor"
+                notes.append("ceiling_height_derived_from_TP_minus_floor_nominal_not_universal")
+            elif not spans:
+                printed: Counter[int] = Counter()
+                for idx in range(len(doc)):
+                    hits = [int(g) for m in _DIRECT_CEILING_HEIGHT_RE.finditer(page_text(doc[idx], "text") or "") for g in m.groups() if g]
+                    hits = [h for h in hits if 2100 <= h <= 4500]
+                    if hits:
+                        printed.update(hits)
+                        used_pages.add(idx)
+                if _consensus(printed) is not None:
+                    ceil_h, basis = _consensus(printed), "direct_printed_ceiling_height"
+                else:
+                    pitching = {int(m.group(1).replace(",", "")): idx for idx in range(len(doc))
+                                for m in _PITCHING_HEIGHT_RE.finditer(" ".join((page_text(doc[idx], "text") or "").split()))}
+                    if len(pitching) == 1 and 2100 <= next(iter(pitching)) <= 4500:
+                        (height, idx), = pitching.items()
+                        ceil_h = plate_h = float(height)
+                        used_pages.add(idx)
+                        basis = "nominal_datum_difference_TP_minus_floor"
+                        notes.append("printed_pitching_height_of_the_frame")
+
+    joinery_h: Optional[float] = None
+    if jl_lvl is not None and floor_lvl is not None and 1800 <= jl_lvl - floor_lvl <= 3000:
+        joinery_h = round(jl_lvl - floor_lvl, 1)
+    elif _consensus(direct_heads) is not None:
+        joinery_h = _consensus(direct_heads)
+    elif ceil_h is not None:
+        heads = {s["value_mm"] for s in spans if s["kind"] == "joinery"}
+        if len(heads) == 1:
+            joinery_h = float(heads.pop())
+
+    status = "AUTHENTICATED" if (ceil_h is not None or joinery_h is not None or plate_h is not None) else "ABSTAINED"
+    return FloorAndCeilingHeights(
+        status=status,
+        floor_level_mm=floor_lvl,
+        floor_level_tag=floor_tag,
+        ceiling_level_mm=ceil_lvl,
+        plate_level_mm=tp_lvl,
+        joinery_level_mm=jl_lvl,
+        plate_height_mm=plate_h,
+        ceiling_height_mm=ceil_h,
+        joinery_head_height_mm=joinery_h,
+        ceiling_height_basis=basis,
+        evidence_pages=tuple(sorted(used_pages)),
+        evidence_notes=tuple(notes),
+    )
+
+
+def bind_opening_heights_and_sills(
+    openings: Sequence[Mapping[str, Any]],
+    heights: FloorAndCeilingHeights,
+    *,
+    mm_per_pt: Optional[float] = None,
+    explicit_sill_notes_mm: Optional[Sequence[float]] = None,
+) -> list[dict[str, Any]]:
+    """AG15: bind head and sill heights to openings without overriding explicit dimensions."""
+    bound: list[dict[str, Any]] = []
+    default_head = heights.joinery_head_height_mm
+    wall_h = heights.ceiling_height_mm or heights.plate_height_mm
+    fallback_sill = (
+        float(explicit_sill_notes_mm[0])
+        if explicit_sill_notes_mm and len(set(explicit_sill_notes_mm)) == 1
+        else None
+    )
+    for row in openings:
+        enriched = dict(row)
+        if enriched.get("sill_height_mm") is None and fallback_sill is not None:
+            # Never override a window whose explicit height + head already yields a sill.
+            if not (enriched.get("height_mm") and default_head):
+                enriched["sill_height_mm"] = fallback_sill
+        m = measure_opening_with_jamb_rule(
+            enriched,
+            mm_per_pt=mm_per_pt,
+            default_head_height_mm=default_head,
+            wall_height_mm=wall_h,
+        )
+        bound.append(m.to_dict())
+    return bound
+
+
+def calculate_raked_ceiling_geometry(
+    flat_area_m2: float,
+    *,
+    pitch_degrees: Optional[float] = None,
+    rise_mm: Optional[float] = None,
+    run_mm: Optional[float] = None,
+    base_height_mm: Optional[float] = None,
+    source_sha256: str = "residential-source",
+    surface_id: str = "ceiling-raked-001",
+    evidence_ids: Sequence[str] = ("source-pitch",),
+) -> dict[str, Any]:
+    """AG16: calculate actual sloped ceiling geometry via documented raked shadow."""
+    if not isinstance(flat_area_m2, (int, float)) or not math.isfinite(flat_area_m2) or flat_area_m2 <= 0:
+        return {"status": "ABSTAINED", "reason": "invalid_flat_area_m2"}
+
+    footprint = FiguredPolygonMetricShadow(
+        status=EvidenceResolutionStatus.CANDIDATE,
+        reason_codes=("residential_ceiling_footprint",),
+        candidate_area_m2=float(flat_area_m2),
+        metric_vertices_mm=(),
+        source_figure_ids=(),
+        closure_inferred_side_ids=(),
+        source_sha256=source_sha256,
+        revision_id="rev-active",
+        page_id="floor-plan",
+        physical_room_id=surface_id,
+        diagnostic_only=True,
+    )
+    use_rise_run = rise_mm is not None and run_mm is not None
+    pitch = DocumentedSourceCeilingPitch(
+        physical_ceiling_surface_id=surface_id,
+        source_pitch_evidence_ids=tuple(evidence_ids),
+        source_sha256=source_sha256,
+        revision_id="rev-active",
+        page_id="floor-plan",
+        slope_degrees=pitch_degrees,
+        documented_rise_mm=rise_mm if use_rise_run else None,
+        documented_run_mm=run_mm if use_rise_run else None,
+    )
+    shadow = measure_figured_raked_ceiling_shadow(footprint, pitch)
+    if shadow.status is not EvidenceResolutionStatus.CANDIDATE or shadow.candidate_surface_m2 is None:
+        return {
+            "status": "ABSTAINED",
+            "reason": ",".join(shadow.reason_codes),
+            "flat_area_m2": round(float(flat_area_m2), 4),
+        }
+
+    angle_deg = float(shadow.resolved_pitch_degrees or 0.0)
+    apex_height_mm: Optional[float] = None
+    if base_height_mm is not None and run_mm is not None and run_mm > 0:
+        apex_height_mm = round(float(base_height_mm) + float(run_mm) * math.tan(math.radians(angle_deg)), 1)
+    elif base_height_mm is not None and rise_mm is not None and rise_mm >= 0:
+        apex_height_mm = round(float(base_height_mm) + float(rise_mm), 1)
+
+    return {
+        "status": "AUTHENTICATED",
+        "surface_id": surface_id,
+        "flat_area_m2": round(float(flat_area_m2), 4),
+        "pitch_degrees": round(angle_deg, 3),
+        "sloped_area_m2": round(float(shadow.candidate_surface_m2), 4),
+        "slope_factor": round(1.0 / math.cos(math.radians(angle_deg)), 6),
+        "base_height_mm": base_height_mm,
+        "apex_height_mm": apex_height_mm,
+    }
+
+
+def extract_line_and_wrapped_text_spans(
+    words: Sequence[tuple[Any, ...]],
+    *,
+    max_vertical_gap_pt: float = 10.0,
+    max_horizontal_offset_pt: float = 14.0,
+) -> tuple[list[tuple[str, list[float]]], list[tuple[str, list[float], int, int]]]:
+    """Build single-line text spans plus vertically wrapped 2-line CAD callout pairs.
+
+    In narrow residential rooms (e.g. ensuites, WIRs, laundries), CAD frequently
+    wraps annotations such as ``[RAKED CEILING]`` or ``[FLAT CEILING]`` across
+    two stacked lines. Returning single-line spans alongside vertically adjacent,
+    horizontally aligned 2-line pairs lets callers match wrapped callouts while
+    avoiding double-counting whenever a constituent single line already matched.
+    """
+    lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for w in words:
+        if len(w) >= 8:
+            lines.setdefault((w[5], w[6]), []).append(w)
+
+    single_spans: list[tuple[str, list[float]]] = []
+    for ws in lines.values():
+        ws = sorted(ws, key=lambda x: x[7])
+        txt = " ".join(str(w[4]) for w in ws).strip()
+        if not txt:
+            continue
+        bbox = [
+            round(min(float(w[0]) for w in ws), 2),
+            round(min(float(w[1]) for w in ws), 2),
+            round(max(float(w[2]) for w in ws), 2),
+            round(max(float(w[3]) for w in ws), 2),
+        ]
+        single_spans.append((txt, bbox))
+
+    single_spans.sort(key=lambda item: (item[1][1], item[1][0]))
+    wrapped_pairs: list[tuple[str, list[float], int, int]] = []
+    n = len(single_spans)
+    for i in range(n):
+        t1, b1 = single_spans[i]
+        cx1 = 0.5 * (b1[0] + b1[2])
+        w1 = max(1.0, b1[2] - b1[0])
+        for j in range(i + 1, n):
+            t2, b2 = single_spans[j]
+            dy = b2[1] - b1[3]
+            if dy > max_vertical_gap_pt:
+                break
+            if dy < -3.0:
+                continue
+            cx2 = 0.5 * (b2[0] + b2[2])
+            w2 = max(1.0, b2[2] - b2[0])
+            horiz_overlap = min(b1[2], b2[2]) - max(b1[0], b2[0])
+            if horiz_overlap < -max_horizontal_offset_pt and abs(cx1 - cx2) > max(w1, w2) * 0.8 + max_horizontal_offset_pt:
+                continue
+            merged_bbox = [
+                round(min(b1[0], b2[0]), 2),
+                round(min(b1[1], b2[1]), 2),
+                round(max(b1[2], b2[2]), 2),
+                round(max(b1[3], b2[3]), 2),
+            ]
+            wrapped_pairs.append((f"{t1} {t2}", merged_bbox, i, j))
+    return single_spans, wrapped_pairs
+
+
+_CEILING_PITCH_RE = re.compile(r"\b(?:RAK|SLOP)(?:ED|ING)\b[A-Z ]{0,25}\bCEILING\b[^0-9]{0,6}(\d{1,2}(?:\.\d{1,2})?)\s*(?:°|º|DEG)", re.IGNORECASE)
+
+
+def ceiling_falls(words: Sequence[Sequence[Any]]) -> list[tuple[float, float, str]]:
+    """Which way each ceiling marked "SLOPING CEILING ... DN" falls: (x, y, "top" | "bottom" | "left" | "right"), where the note is printed.
+
+    DN is written at the low end of the arrow, in line with the note."""
+    def middle(w) -> tuple[float, float]:
+        return (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0
+
+    starts = [w for w in words or () if re.fullmatch(r"\[?(?:RAK|SLOP)(?:ED|ING)", str(w[4]), re.IGNORECASE)]
+    out = []
+    for dn in (w for w in words or () if str(w[4]).upper() == "DN"):
+        x, y = middle(dn)
+        letter = min(float(dn[2]) - float(dn[0]), float(dn[3]) - float(dn[1]))
+        for s in starts:
+            sx, sy = middle(s)
+            across, along = sorted((abs(x - sx), abs(y - sy)))
+            if across <= letter and letter * 3 < along <= letter * 16:
+                out.append(((x + sx) / 2.0, (y + sy) / 2.0,
+                            ("left" if x < sx else "right") if abs(x - sx) > abs(y - sy) else ("top" if y < sy else "bottom")))
+    return out
+
+
+def extract_ceiling_pitches_and_features(
+    pdf_path: str | Path,
+    *,
+    page_indices: Optional[Sequence[int]] = None,
+) -> dict[str, Any]:
+    """AG16 + AG17: extract documented roof/ceiling pitches and feature ceiling annotations."""
+    pitches: list[dict[str, Any]] = []
+    features: list[dict[str, Any]] = []
+    explicit_sills: list[float] = []
+    ceiling_pitches: set[float] = set()
+
+    with fitz.open(pdf_path) as doc:
+        indices = list(page_indices) if page_indices is not None else list(range(len(doc)))
+        for idx in indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            page = doc[idx]
+            words = page_text(page, "words")
+            single_spans, wrapped_pairs = extract_line_and_wrapped_text_spans(words)
+            matched_line_feats: set[tuple[int, str]] = set()
+            for line_idx, (line_text, bbox) in enumerate(single_spans):
+                for m in _PITCH_DEG_RE.finditer(line_text):
+                    deg = float(m.group(1))
+                    if 1.0 <= deg <= 60.0:
+                        pitches.append({
+                            "page_index": idx,
+                            "pitch_degrees": deg,
+                            "source_text": line_text,
+                            "bbox_pdf_pts": bbox,
+                        })
+                ceiling_pitches.update(float(m.group(1)) for m in _CEILING_PITCH_RE.finditer(line_text) if 1.0 <= float(m.group(1)) <= 60.0)
+                for m in _EXPLICIT_SILL_RE.finditer(line_text):
+                    raw = m.group(1) or m.group(2)
+                    if raw:
+                        val = float(int(raw))
+                        if 300.0 <= val <= 2100.0:
+                            explicit_sills.append(val)
+                for feat_kind, pat in _FEATURE_PATTERNS:
+                    if pat.search(line_text):
+                        matched_line_feats.add((line_idx, feat_kind))
+                        features.append({
+                            "page_index": idx,
+                            "feature_type": feat_kind,
+                            "source_text": line_text,
+                            "bbox_pdf_pts": bbox,
+                        })
+            used_pair_lines: set[tuple[int, str]] = set()
+            for pair_text, pair_bbox, i1, i2 in wrapped_pairs:
+                for feat_kind, pat in _FEATURE_PATTERNS:
+                    if (
+                        (i1, feat_kind) in matched_line_feats
+                        or (i2, feat_kind) in matched_line_feats
+                        or (i1, feat_kind) in used_pair_lines
+                        or (i2, feat_kind) in used_pair_lines
+                    ):
+                        continue
+                    if pat.search(pair_text):
+                        used_pair_lines.add((i1, feat_kind))
+                        used_pair_lines.add((i2, feat_kind))
+                        features.append({
+                            "page_index": idx,
+                            "feature_type": feat_kind,
+                            "source_text": pair_text,
+                            "bbox_pdf_pts": pair_bbox,
+                        })
+
+    pitch_counts = Counter(p["pitch_degrees"] for p in pitches)
+    dominant_pitch = pitch_counts.most_common(1)[0][0] if pitch_counts else None
+    feature_counts = Counter(f["feature_type"] for f in features)
+    has_raked = feature_counts.get("raked_ceiling_zone", 0) > 0
+    has_flat = feature_counts.get("flat_ceiling_zone", 0) > 0
+    has_transitions = has_raked and has_flat
+
+    return {
+        "schema_version": RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION,
+        "dominant_pitch_degrees": dominant_pitch,
+        "printed_ceiling_pitch_degrees": next(iter(ceiling_pitches)) if len(ceiling_pitches) == 1 else None,
+        "pitch_observations": pitches,
+        "explicit_sill_heights_mm": sorted(set(explicit_sills)),
+        "feature_counts": dict(sorted(feature_counts.items())),
+        "has_ceiling_height_transitions": has_transitions,
+        "features": features,
+    }

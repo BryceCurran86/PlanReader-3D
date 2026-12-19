@@ -4,13 +4,24 @@ import * as THREE from "three";
 import type {WallVisual,CeilingDraft} from "./buildPlacement.ts";
 import {planLength} from "./buildPlacement.ts";
 import type {DraftShell} from "./connectedDraftShell.ts";
-import {auWallFramingVisual,type AuSheet} from "./auFramingVisual.ts";
+import {auWallFramingVisual,type AuSheet,type AuWindClass} from "./auFramingVisual.ts";
+import {galvanizedHardwareMaterial,structuralBracingPlyMaterial,structuralTimberMaterial} from "./photorealMaterials.ts";
+import {freezeStaticMesh,sharedUnitBox,sharedUnitCylinder10} from "./renderPerformancePool.ts";
 
 type Point=[number,number,number];
 type Member={a:Point;b:Point;width:number;depth:number};
-function memberMesh(members:Member[],color:number,kind:string,round=false){
+function memberMesh(members:Member[],color:number,kind:string,round=false,hardwareKind?:"rod"|"washer"|"strap"|"nail-plate"|"nut"){
  if(!members.length)return null;
- const mesh=new THREE.InstancedMesh(round?new THREE.CylinderGeometry(.5,.5,1,10):new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color,roughness:.85,metalness:kind==="tie-down"?.35:0}),members.length);
+ const mat=hardwareKind
+  ? galvanizedHardwareMaterial(hardwareKind)
+  : kind==="tie-down"
+   ? galvanizedHardwareMaterial(round?"rod":"washer")
+   : kind==="bracing"
+    ? galvanizedHardwareMaterial("strap")
+    : kind==="ceiling-frame"||kind==="roof-frame"
+     ? structuralTimberMaterial(kind,false)
+     : new THREE.MeshStandardMaterial({color,roughness:.85,metalness:0});
+ const mesh=new THREE.InstancedMesh(round?sharedUnitCylinder10():sharedUnitBox(),mat,members.length);
  const a=new THREE.Vector3(),b=new THREE.Vector3(),up=new THREE.Vector3(0,1,0),dir=new THREE.Vector3(),obj=new THREE.Object3D();
  members.forEach((m,i)=>{
   a.set(...m.a);b.set(...m.b);dir.subVectors(b,a);
@@ -19,11 +30,13 @@ function memberMesh(members:Member[],color:number,kind:string,round=false){
   obj.scale.set(m.width,dir.length(),m.depth);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);
  });
  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();
- mesh.userData.constructionAccessory=kind;mesh.visible=false;return mesh;
+ mesh.castShadow=hardwareKind!=="nut";mesh.receiveShadow=true;
+ mesh.userData.constructionAccessory=kind;mesh.visible=false;
+ return freezeStaticMesh(mesh);
 }
 function bracingSheetMesh(sheets:AuSheet[]){
  if(!sheets.length)return null;
- const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:0xb08968,roughness:.9}),sheets.length);
+ const mesh=new THREE.InstancedMesh(sharedUnitBox(),structuralBracingPlyMaterial(),sheets.length);
  const x=new THREE.Vector3(),y=new THREE.Vector3(),z=new THREE.Vector3(),obj=new THREE.Object3D();
  const basis=new THREE.Matrix4();
  sheets.forEach((s,i)=>{
@@ -39,19 +52,22 @@ function bracingSheetMesh(sheets:AuSheet[]){
   mesh.setMatrixAt(i,obj.matrix);
  });
  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();
- mesh.userData.constructionAccessory="bracing";mesh.userData.auBracingSheets=true;mesh.visible=false;return mesh;
+ mesh.castShadow=true;mesh.receiveShadow=true;
+ mesh.userData.constructionAccessory="bracing";mesh.userData.auBracingSheets=true;mesh.visible=false;
+ return freezeStaticMesh(mesh);
 }
 /** AS 1684-style wall bracing sheets / straps and continuous cyclone rods.
- * Follows exact free solid bays and openings. Not a capacity schedule. */
-export function nominalWallConnections(wall:WallVisual){
+ * Follows exact free solid bays, openings, and wind class. Not a capacity schedule. */
+export function nominalWallConnections(wall:WallVisual,windClass:AuWindClass="N2"){
  const group=new THREE.Group();
- const visual=auWallFramingVisual(wall);
- group.userData.auFraming={freeBays:visual.freeBays,certified:false,sheets:visual.sheets.length,rods:visual.rods.length};
+ const visual=auWallFramingVisual(wall,windClass);
+ group.userData.auFraming={freeBays:visual.freeBays,certified:false,sheets:visual.sheets.length,rods:visual.rods.length,windClass:visual.windClass,bracingCapacityKn:visual.bracingCapacityKn};
  const sheets=bracingSheetMesh(visual.sheets);
- const straps=memberMesh(visual.straps,0x7a8790,"bracing");
- const rods=memberMesh(visual.rods,0x8a9094,"tie-down",true);
- const washers=memberMesh(visual.washers,0x9aa0a4,"tie-down");
- if(sheets)group.add(sheets);if(straps)group.add(straps);if(rods)group.add(rods);if(washers)group.add(washers);
+ const straps=memberMesh(visual.straps,0x7a8790,"bracing",false,"strap");
+ const rods=memberMesh(visual.rods,0x8a9094,"tie-down",true,"rod");
+ const washers=memberMesh(visual.washers,0x9aa0a4,"tie-down",false,"washer");
+ const nuts=memberMesh(visual.hexNuts,0x8e989e,"tie-down",true,"nut");
+ if(sheets)group.add(sheets);if(straps)group.add(straps);if(rods)group.add(rods);if(washers)group.add(washers);if(nuts)group.add(nuts);
  return group;
 }
 /** Perimeter backing follows the actual polygon and sloped ceiling. */
@@ -238,9 +254,9 @@ export function nominalShellFraming(shell:DraftShell){
  const frame=memberMesh([...clippedSurfaceMembers(ceilingVertices,direction,.6,.07),...(ceilingVertices.length?(shell.bearingWalls??[]).map(w=>({a:[w.start[0],shell.heightM+.058,w.start[1]] as Point,b:[w.end[0],shell.heightM+.058,w.end[1]] as Point,width:.045,depth:.09})):[]),...skylightTrimMembers(shell,false)],0xc99c65,"ceiling-frame");
  const rafters=memberMesh([...(truss.stations||truss.blocked?truss.members:clippedSurfaceMembers(roofVertices,roofDirection,.6,-.07)),...clippedSurfaceMembers(roofVertices,[-roofDirection[1],roofDirection[0]],.6,-.025).map(m=>({...m,width:.045,depth:.045})),...skylightTrimMembers(shell,true)],0xc99c65,"roof-frame");
  if(frame)group.add(frame);if(rafters)group.add(rafters);
- const rods=memberMesh(truss.rods,0x8a9094,"tie-down",true),plates=memberMesh(truss.plates,0x9aa0a4,"tie-down");
- const speed=memberMesh(truss.speedBrace??[],0x6e7a84,"bracing");
- const nails=memberMesh(truss.nailPlates??[],0xa8adb0,"roof-frame");
+ const rods=memberMesh(truss.rods,0x8a9094,"tie-down",true,"rod"),plates=memberMesh(truss.plates,0x9aa0a4,"tie-down",false,"washer");
+ const speed=memberMesh(truss.speedBrace??[],0x6e7a84,"bracing",false,"strap");
+ const nails=memberMesh(truss.nailPlates??[],0xa8adb0,"roof-frame",false,"nail-plate");
  if(rods)group.add(rods);if(plates)group.add(plates);if(speed)group.add(speed);if(nails)group.add(nails);
  group.userData.trussPreview.spacingAuthority=truss.spacingAuthority??"illustrative";
  group.userData.trussPreview.speedBrace=truss.speedBrace?.length??0;

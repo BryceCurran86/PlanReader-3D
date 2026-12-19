@@ -82,7 +82,8 @@ def test_section_discovery_role_filter_excludes_cross_trade_marks(monkeypatch):
     ring = ((0, 0), (20, 0), (20, 20), (0, 20))
     source = NS(
         published_snapshot_for_revision=lambda rev: NS(
-            snapshot=NS(snapshot_id="s"), coverage=NS(decoded_pages=("1",))
+            snapshot=NS(snapshot_id="s"), revision=NS(document_id="doc",source_sha256="a"*64),
+            coverage=NS(decoded_pages=("1",),failed_pages=())
         ) if rev == "r" else None
     )
     floor_mark = NS(
@@ -123,11 +124,11 @@ def test_section_discovery_role_filter_excludes_cross_trade_marks(monkeypatch):
             return NS(
                 resolve_definition=lambda sel: NS(
                     status=Status.CORROBORATED, record=defs.get(sel.code)
-                )
+                ),
+                resolve_occurrences=lambda sel: NS(
+                    records=(floor_mark, wall_mark, ceil_mark),
+                    status=Status.CORROBORATED,scope_complete=True)
             )
-
-        def published_occurrence_results(self):
-            return (NS(records=(floor_mark, wall_mark, ceil_mark), status=Status.CORROBORATED, scope_complete=True),)
 
     monkeypatch.setattr(discovery, "SourceMaterialSemanticProducer", Producer)
     monkeypatch.setattr(floor_auth, "_definition_is_floor_finish", lambda d: d.role == "floor")

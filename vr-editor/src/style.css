@@ -23,9 +23,9 @@ body { margin: 0; }
 .project-actions, .empty-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .header-state { color: #9ce0d5; font-size: 12px; }
 .eyebrow { color: #71c9c0; font-weight: 750; letter-spacing: .13em; font-size: 10px; }
-.workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 350px); }
+.workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(310px, 390px); }
 .viewer-panel { min-width: 0; background: #101920; }
-.viewport { position: relative; height: clamp(390px, 63dvh, 800px); }
+.viewport { position: relative; height: clamp(460px, 74dvh, 920px); }
 .scene-canvas { position: absolute; inset: 0; }
 .scene-canvas canvas { display: block; width: 100%; height: 100%; }
 .viewer-empty {
@@ -38,7 +38,7 @@ body { margin: 0; }
   display: flex; gap: .45rem 1rem; flex-wrap: wrap; justify-content: space-between;
   padding: .6rem 1rem; background: #15232a; color: #b5cbd3; font-size: 12px;
 }
-.inspector { border-left: 1px solid #29363f; background: #131f27; min-width: 0; }
+.inspector { border-left: 1px solid #29363f; background: #131f27; min-width: 0; max-height: calc(100dvh - 68px); overflow-y: auto; }
 .inspector-nav {
   display: flex; flex-wrap: wrap; gap: 4px; padding: .65rem .7rem;
   border-bottom: 1px solid #344754; background: #17262f;
@@ -310,6 +310,174 @@ dl > .dlrow { display: contents; }
 
 .footprint-tools { padding: .65rem .9rem; border-bottom: 1px solid #344754; }
 .footprint-tools form { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; margin-top: .45rem; }
-.footprint-tools label { display: grid; gap: .2rem; font-size: .82rem; }
-.footprint-tools input[type="number"] { width: 7rem; }
-.footprint-tools p { margin: .5rem 0 0; font-size: .86rem; }
+.footprint-tools label { display: grid; gap: .2rem; font-size: .82rem; margin-top: .35rem; }
+.footprint-tools input[type="number"] { width: 7rem; background: #202f38; border: 1px solid #4c6772; color: #e3edf0; border-radius: 5px; padding: 4px 6px; }
+.footprint-tools p { margin: .5rem 0 0; font-size: .84rem; color: #b7ccd3; }
+.quick-room-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: .6rem; }
+.quick-room-grid button:last-child { grid-column: 1 / -1; background: #174b3a; border-color: #3da584; }
+.setback-ok, .setback-warn { display: grid; gap: 3px; padding: 8px 10px; border-radius: 6px; margin: .45rem 0; font-size: 12px; }
+.setback-ok { background: #14372d; border: 1px solid #2f8c6f; color: #c8f7e6; }
+.setback-warn { background: #47281e; border: 1px solid #c97349; color: #ffd9c7; }
+.setback-warn small { color: #ffb79c; }
+
+/* PV05: Paint & layout containment for large multi-storey sidebar accordions */
+.sidebar details:not([open]) > :not(summary) {
+  content-visibility: auto;
+}
+.perf-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.85);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.room-schedule-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 6px;
+}
+.room-schedule-table th,
+.room-schedule-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  text-align: left;
+}
+.quick-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+/* ── Commercial Architectural Studio Theme Polish (Inviting & Organised) ── */
+:root {
+  background: #0d161e;
+  color: #edf4f7;
+}
+.app-header {
+  background: linear-gradient(135deg, #0f1d27 0%, #162a38 100%);
+  border-bottom: 1px solid rgba(94, 234, 212, 0.22);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+  padding: 0.7rem 1.35rem;
+}
+.app-header h1 {
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: -0.03em;
+}
+.header-state {
+  background: rgba(20, 184, 166, 0.14);
+  border: 1px solid rgba(94, 234, 212, 0.28);
+  color: #99f6e4;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.inspector {
+  background: #111d26;
+  border-left: 1px solid rgba(148, 163, 184, 0.18);
+  scrollbar-width: thin;
+  scrollbar-color: #2c4a58 #111d26;
+}
+.inspector-nav {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: rgba(17, 29, 38, 0.96);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid rgba(94, 234, 212, 0.18);
+  gap: 6px;
+  padding: 0.65rem 0.85rem;
+}
+.inspector-nav button {
+  flex: 1 1 auto;
+  font-weight: 600;
+  border-radius: 8px;
+}
+button {
+  background: #1c3240;
+  color: #f1f7f9;
+  border: 1px solid rgba(148, 197, 205, 0.28);
+  border-radius: 8px;
+  padding: 0.46rem 0.75rem;
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+}
+button:hover:not(:disabled) {
+  background: #244254;
+  border-color: #5eead4;
+}
+button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+button[aria-pressed="true"],
+button[aria-expanded="true"] {
+  background: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%);
+  border-color: #5eead4;
+  color: #042f2e;
+  font-weight: 700;
+}
+.footprint-tools {
+  margin: 0.65rem 0.75rem;
+  padding: 0.75rem 0.85rem;
+  background: #162530;
+  border: 1px solid rgba(148, 197, 205, 0.18);
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+.footprint-tools > summary {
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 13px;
+  color: #f0fdfa;
+  list-style-position: inside;
+  padding: 2px 0;
+}
+.footprint-tools[open] > summary {
+  margin-bottom: 0.65rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid rgba(148, 197, 205, 0.16);
+}
+.footprint-tools label {
+  display: block;
+  font-size: 12px;
+  color: #cbd5e1;
+  margin-top: 0.5rem;
+}
+.footprint-tools input[type="number"],
+.footprint-tools input[type="text"],
+.footprint-tools select {
+  background: #0f1b24;
+  border: 1px solid rgba(148, 197, 205, 0.28);
+  color: #f8fafc;
+  border-radius: 7px;
+  padding: 0.42rem 0.55rem;
+}
+.quick-room-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0.55rem 0;
+}
+.view-toolbar {
+  background: #12212c;
+  border-bottom: 1px solid rgba(148, 197, 205, 0.18);
+  padding: 0.6rem 0.9rem;
+}
+.viewer-footer {
+  background: #12212c;
+  border-top: 1px solid rgba(148, 197, 205, 0.14);
+  color: #cbd5e1;
+}
+.perf-hud-pill {
+  background: rgba(15, 118, 110, 0.2);
+  border: 1px solid rgba(45, 212, 191, 0.4);
+  color: #99f6e4;
+  padding: 4px 10px;
+}

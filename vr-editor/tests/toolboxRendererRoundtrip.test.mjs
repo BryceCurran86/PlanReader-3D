@@ -61,3 +61,29 @@ test("context selection on a physical draft wall applies a finish to the same ho
  assert.ok(hosts[0].mesh.children.some(o=>o.material?.color?.getHex()===next.visual.color));
  catalogue.clear();
 });
+test("XR hover uses thick transparent-pass strips over the atlas and clears on disabled keys",()=>{
+ const previous=globalThis.document;
+ globalThis.document={createElement(){return {width:0,height:0,getContext(){return {setTransform(){},clearRect(){},fillRect(){},strokeRect(){},beginPath(){},arc(){},closePath(){},fill(){},stroke(){},fillText(){}};}};}};
+ const scene=new THREE.Scene();let overlay;
+ try {
+  overlay=createBuildOverlay(scene);
+  const camera=new THREE.PerspectiveCamera();camera.position.set(0,1.65,2);camera.lookAt(0,1.65,0);camera.updateMatrixWorld(true);
+  const action={area:"done"},layout={title:"Tools",note:"",width:400,height:200,buttons:[
+   {label:"Move",x:10,y:20,w:180,h:70,action},
+   {label:"Resize",x:210,y:20,w:180,h:70,action,disabled:true}
+  ]};
+  overlay.positionMenu(camera,true,true);overlay.sizeMenu(layout);overlay.drawMenu(layout,-1);
+  const menu=scene.children.find(o=>o.renderOrder===23),highlight=menu.getObjectByName("toolbox-hover-highlight");
+  assert.equal(menu.material.transparent,true);assert.equal(highlight.visible,false);
+  const version=menu.material.map.version;
+  overlay.drawMenu(layout,0);assert.equal(highlight.visible,true);assert.equal(highlight.children.length,4);
+  for(const strip of highlight.children){
+   assert.equal(strip.material.transparent,true,"must render after the transparent menu atlas");
+   assert.equal(strip.material.depthTest,false);assert.ok(strip.renderOrder>menu.renderOrder);
+   assert.ok(strip.scale.x>0&&strip.scale.y>0);
+  }
+  assert.equal(menu.material.map.version,version,"rectangular hover must not upload the atlas");
+  overlay.drawMenu(layout,1);assert.equal(highlight.visible,false);
+  overlay.drawMenu(layout,0);overlay.hideMenu();assert.equal(highlight.visible,false);
+ } finally {overlay?.dispose();if(previous===undefined)delete globalThis.document;else globalThis.document=previous;}
+});

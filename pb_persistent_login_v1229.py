@@ -1,4 +1,4 @@
-"""Persistent browser login for Premier Brushworks PlanReader.
+"""Persistent browser login for PlanReader.
 
 Passwords are never stored in the browser. A random revocable token is saved in
 browser localStorage and mapped to the authenticated user locally, with a

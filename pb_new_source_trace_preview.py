@@ -44,6 +44,7 @@ from pb_migration_contracts import stable_contract_id
 from pb_next_wall_ring_preview import (
     KIND_SOURCE_OWNED_CHORD,
     LayeredPieceCache,
+    LayeredBaseStripCache,
     REASON_PRIMITIVE_CAP,
     _clip_drawing_items,
     _collect_cavity_multi_face_strips,
@@ -56,6 +57,9 @@ from pb_next_wall_ring_preview import (
     build_layered_wall_doorway_room_rings,
 )
 from pb_source_ocr_glyph_fastpath import get_source_words_with_glyph_fastpath
+from pb_shared_native_vector_inventory import (
+    shared_native_drawings, shared_native_words, shared_native_inventory_scope,
+)
 from pb_user_assisted_review_topology import (
     BarrierRecorder,
     abstained_review_block,
@@ -138,7 +142,7 @@ def _canonical_source_trace_model(
         payload = {
             "source_sha256": source_sha256,
             "page_index": page_index,
-            "native_path_indices": [path_index],
+            "native_path_indices": list(recorder.recovered_strip_paths.get(key, (path_index,))),
             "bounds_pdf_pts": bounds,
         }
         wall_strips.append({
@@ -213,6 +217,7 @@ def _canonical_source_trace_model(
 
     rooms = []
     for ring in sorted(result.rings, key=lambda row: row.record_id):
+        hole_paths = getattr(ring, "bounding_wall_path_indices_per_hole", ())
         rooms.append({
             "trace_room_id": str(ring.record_id),
             "source_sha256": source_sha256,
@@ -223,11 +228,13 @@ def _canonical_source_trace_model(
             ],
             "interior_hole_rings_pdf_pts": [
                 [
-                    [round(float(x), 6), round(float(y), 6)]
+                    [float(x), float(y)] if hole_paths else [round(float(x), 6), round(float(y), 6)]
                     for x, y in hole
                 ]
                 for hole in getattr(ring, "interior_hole_rings_pdf_pts", ())
             ],
+            **({"bounding_wall_path_indices_per_hole": [list(ids) for ids in hole_paths]}
+               if hole_paths else {}),
             "area_pt2": round(float(ring.area_pt2), 6),
             "bbox_pdf_pts": [
                 round(float(value), 6) for value in ring.bbox_pdf_pts
@@ -420,11 +427,19 @@ def _source_scope_progress_canvas(document, page_index, frame, rows, *, excluded
     # A single PDF content stream avoids quadratic wrap_contents scans.
     batch = canvas.new_shape()
     contents = []
+    # Shape construction re-reads the PDF page coordinate matrices. The
+    # canvas/frame never changes here; reuse its Shape with fresh per-path
+    # state, preserving separate paint operators and their original order.
+    shape = canvas.new_shape()
     for row in rows:
         items = row.get("items") or ()
         if not items:
             continue
-        shape = canvas.new_shape()
+        shape.draw_cont = ""
+        shape.text_cont = ""
+        shape.totalcont = ""
+        shape.last_point = None
+        shape.rect = None
         try:
             for item in items:
                 if item[0] == "l": shape.draw_line(*item[1:3])
@@ -454,6 +469,7 @@ def _source_scope_progress_canvas(document, page_index, frame, rows, *, excluded
     return output, canvas
 
 
+@shared_native_inventory_scope()
 def source_native_trace_preview(
     pdf_path: str | Path,
     page_index: int,
@@ -466,7 +482,13 @@ def source_native_trace_preview(
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
     dimension_reference_stage: bool = True,
-) -> tuple[dict, bytes]:
+    include_preview_png: bool = True,
+    hash_geometry_correction: bool = False,
+    exterior_only: bool = False,
+    require_exterior_checkpoint: bool = False,
+    raster_ordered_review: bool = False,
+    raster_review_progress: Callable[[str], None] | None = None,
+) -> tuple[dict, bytes | None]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
     The function DOES NOT call legacy auto_detect_building_envelope or generate
@@ -506,6 +528,8 @@ def source_native_trace_preview(
     use it, so a later call for the same page and options forms rooms again without reading the walls again. The output is the
     same with or without it. Only the room tracer is cached; the earlier steps on the page still run on every call.
     """
+    if type(raster_ordered_review) is not bool:
+        raise ValueError("raster_ordered_review_must_be_bool")
     pdf_path = Path(pdf_path)
     if pdf_path.suffix.lower() != ".pdf":
         raise ValueError("new_trace_original_pdf_required_no_legacy_fallback")
@@ -521,6 +545,9 @@ def source_native_trace_preview(
         raise ValueError("new_trace_admit_wall_joint_paint_must_be_bool")
     if piece_cache is not None and not isinstance(piece_cache, LayeredPieceCache):
         raise ValueError("new_trace_piece_cache_must_be_a_layered_piece_cache")
+    if type(include_preview_png) is not bool:
+        raise ValueError("new_trace_include_preview_png_must_be_bool")
+    render_overlay = include_preview_png or progress_callback is not None
     source_bytes = pdf_path.read_bytes()
     sha = hashlib.sha256(source_bytes).hexdigest()
     with fitz.open(stream=source_bytes, filetype="pdf") as document:
@@ -531,7 +558,7 @@ def source_native_trace_preview(
             frame = native_page_frame(page)
         except NativePageFrameUnresolved as exc:
             raise ValueError("new_trace_" + NATIVE_PAGE_FRAME_UNRESOLVED) from exc
-        drawings = page.get_drawings()
+        drawings = list(shared_native_drawings(page))
         rect = page.rect
         page_count = len(document)
         packet = None if review_packet is None else read_review_packet(
@@ -585,6 +612,7 @@ def source_native_trace_preview(
         )
         raster_inside_face = ()
         raster_boundary_evidence = {}
+        raster_pixel_lattice = {}
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
         cur_b01_review_census = None
@@ -613,7 +641,7 @@ def source_native_trace_preview(
         )
         # Hairline frames hugging a text label (tags, callouts) are drafting
         # on whatever layer they were drawn: never exterior-wall boundary.
-        frame_words = page.get_text("words")
+        frame_words = list(shared_native_words(page))
         from pb_source_named_post_path_scope import mark_source_named_post_paths
         source_role_drawings, _ = mark_source_named_post_paths(
             drawings, drawings, frame_words,
@@ -657,6 +685,7 @@ def source_native_trace_preview(
         # GPT owns physical room closure — this step never invents rings.
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
             drawings, strict_wall_drawings, wall_drawings, frame_words,
+            legend_lines=legend_lines,
         )
         try:
             cur_b01_review_census = grouped_nonstructural_review_census(
@@ -746,6 +775,7 @@ def source_native_trace_preview(
                 page, source_raster_xrefs=source_modality.raster_unique_xrefs,
                 boundary_evidence=raster_boundary_evidence,
                 viewport_pdf_pts=viewport_pdf_pts,
+                source_pixel_lattice=raster_pixel_lattice if dimension_reference_stage else None,
             )
             # Preserve every native path offset, but mask ALL native-vector
             # wall candidates for this image-backed plan page.
@@ -812,6 +842,14 @@ def source_native_trace_preview(
                 live_doc.close()
         else:
             _report("outer_boundary_evidence_ready", .38)
+        exterior_review = None
+        if exterior_only or require_exterior_checkpoint:
+            from pb_geometry_exterior_checkpoint import exterior_checkpoint, render_exterior_checkpoint
+            exterior_review = exterior_checkpoint(page, outer_wall, page_index=page_index, source_sha256=sha)
+            if exterior_only:
+                return exterior_review, render_exterior_checkpoint(page, exterior_review) if include_preview_png else None
+            if not exterior_review["interior_tracing_allowed"]:
+                raise ValueError("exterior_checkpoint:" + exterior_review["reason"])
         # The same original-native preview also exposes independently paired
         # printed two-axis window figures ↔ native hosted aperture witnesses.
         # This stage is deliberately non-authoritative and cannot alter wall,
@@ -890,7 +928,7 @@ def source_native_trace_preview(
                 for i, w in enumerate(
                     source_words
                     if source_modality.route != "tiled_raster_underlay"
-                    else page.get_text("words")
+                    else frame_words
                 )
             ),
             stroke_pair_wall_faces=True,
@@ -903,6 +941,11 @@ def source_native_trace_preview(
             # copies: the applied notes written into the block below must not change the tracer's inputs between traces
             source_owned_doorway_chords=() if doorway_chords is None else tuple(dict(c) for c in doorway_chords["chords"]),
         )
+        # Dense native source may use multiple monotonic recovery hypotheses.
+        # Their common source strips do not need re-extraction; each new
+        # recovery still reconstructs its own barriers and passes all gates.
+        if source_modality.route == "native_vector" and len(drawings) > 20000:
+            tracer_kwargs["base_strip_cache"] = LayeredBaseStripCache()
         if piece_cache is not None:
             tracer_kwargs["piece_cache"] = piece_cache  # both room traces below; keyed by every tracer input
         # Always retain the exact automatic barrier pieces. Plan Mapper,
@@ -914,17 +957,69 @@ def source_native_trace_preview(
             **tracer_kwargs,
             barrier_view=recorder,
         )
-        # Recover historical face/jamb source evidence only when a dense
-        # native plan has no canonical enclosed-room candidate. Never
-        # substitute speculative bands for the canonical barrier model.
+        # Recover source-backed walls even when some rooms already exist.
+        # A literal uncovered label is only a retry trigger; the existing
+        # independent source viewport and monotonic topology gates still apply.
+        # Read the existing dimension stage once for a possible recovery
+        # trigger and reuse it if the final canonical topology is unchanged.
+        dimension_reference_block = None
+        dimension_page_role = None
+        if dimension_reference_stage is True:
+            from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
+            from pb_dimension_referenced_room_stage import SCOPE_STRUCTURAL, dimension_page_scope
+            try:
+                scope = classify_source_floor_plan_pages(
+                    document, (page_index,), allow_corroborated_ocr_titles=True,
+                )
+                dimension_page_role = next((d for d in scope.decisions
+                                            if d.page_index == page_index), None)
+            except Exception:
+                dimension_page_role = None
+        def read_dimension_stage():
+            if dimension_page_role is None or dimension_page_scope(dimension_page_role) != SCOPE_STRUCTURAL:
+                return None
+            from pb_dimension_referenced_room_stage import stage_for_page
+            return stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
+                                    rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
+                                    words=frame_words, source_sha256=sha, page_role=dimension_page_role,
+                                    companion_plans="auto",
+                                    raster_segments=(raster_trace.candidate_axis_segments_pdf_pts
+                                        if source_modality.route == "tiled_raster_underlay"
+                                        and raster_trace.status == "CANDIDATE" else ()))
+        preliminary_dimension_stage = None
+        preliminary_dimension_error = None
+        preliminary_dimension_read = False
+        preliminary_topology = (result, recorder)
         historical_wall_recovery = None
-        if (source_modality.route == "native_vector" and len(drawings) > 20000
-                and not any(r.status.value == "candidate" for r in result.rings)):
+        historical_room_recorder = None
+        retry_needed = False
+        hash_gap_retry = False
+        if source_modality.route == "native_vector":
+            from pb_source_historical_wall_recovery_review import needs_historical_wall_retry
+            if len(drawings) > 20000:
+                retry_needed = needs_historical_wall_retry(
+                    result, viewports=outer_wall.viewport_pdf_pts or (),
+                    source_words=frame_words)
+            # Hash evidence guides source recovery on every native plan,
+            # not just dense drawings. Read once, reuse if topology survives.
+            if outer_wall.viewport_pdf_pts and dimension_reference_stage:
+                from pb_source_historical_wall_recovery_review import dimension_gap_requests_native_review
+                preliminary_dimension_read = True
+                try:
+                    preliminary_dimension_stage = read_dimension_stage()
+                    hash_gap_retry = dimension_gap_requests_native_review(preliminary_dimension_stage)
+                    retry_needed = retry_needed or hash_gap_retry
+                except Exception as exc:
+                    preliminary_dimension_error = {"status": "ERROR", "error": type(exc).__name__,
+                                                   "diagnostic_only": True, "takeoff_eligible": False}
+        if retry_needed:
             from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
             try:
                 historical_wall_recovery = recover_historical_wall_candidate_review(
                     source_bytes, strict_wall_drawings, source_sha256=sha,
                     page_index=page_index)
+                if hash_gap_retry:
+                    historical_wall_recovery["retry_trigger"] = "dimension_reference_gap_review"
             except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
                 historical_wall_recovery = {
                     "status": "ABSTAINED", "reason": "historical_source_recovery_unavailable",
@@ -945,7 +1040,7 @@ def source_native_trace_preview(
             # Preserve the independently accepted narrow recovery even if a
             # larger painted-body hypothesis competes with a retained opening.
             # Each stage compares against the most recent accepted topology.
-            source_words_for_retry = page.get_text("words")
+            source_words_for_retry = frame_words
             retry_stages = [("paired_jamb_retry", False)]
             if historical_wall_recovery.get("source_painted_body_candidate_count", 0):
                 retry_stages.append(("painted_body_retry", True))
@@ -961,7 +1056,16 @@ def source_native_trace_preview(
                 accepted = accepts_paired_jamb_retry(
                     result, retried, recorder, retry_recorder,
                     viewport=retry_viewport, source_words=source_words_for_retry)
+                hash_split = False
+                if not accepted and hash_gap_retry and result is preliminary_topology[0]:
+                    from pb_source_historical_wall_recovery_review import accepts_dimension_gap_split
+                    hash_split = accepts_dimension_gap_split(
+                        result, retried, recorder, retry_recorder,
+                        viewport=retry_viewport, source_words=source_words_for_retry,
+                        dimension_stage=preliminary_dimension_stage)
+                    accepted = hash_split
                 historical_wall_recovery[retry_name] = {
+                    "hash_supported_native_room_split": hash_split,
                     "accepted": accepted,
                     "wall_strip_count": retried.wall_strip_count,
                     "unresolved_gap_count": retried.unresolved_gap_count,
@@ -971,17 +1075,24 @@ def source_native_trace_preview(
                     result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
                     historical_wall_recovery["applies_to_canonical_barriers"] = True
             # Next collector historically omitted the dark-painted face/jamb
-            # pathway. When jamb/painted retries still leave zero labelled
-            # rooms, transfer only labelled dark-painted candidates that keep
-            # every prior closure. Never bridge unresolved gaps or mint FIRM.
-            if not any(r.status.value == "candidate" for r in result.rings):
+            # pathway. Do not let one recovered room suppress all further
+            # source-backed recovery. Preserve the original candidate objects
+            # and retry only for a missing literal label inside this viewport.
+            from pb_source_historical_wall_recovery_review import needs_labelled_dark_room_retry
+            if needs_labelled_dark_room_retry(
+                result, viewport=retry_viewport, source_words=source_words_for_retry,
+            ):
+                prior_room_ids = tuple(
+                    r.record_id for r in result.rings if r.status.value == "candidate"
+                )
                 from pb_layered_wall_doorway_room_ring_shadow import (
                     build_layered_wall_doorway_room_rings as build_dark_painted_rings,
                 )
                 from pb_source_historical_wall_recovery_review import (
-                    labelled_dark_painted_room_recovery,
+                    labelled_dark_painted_room_recovery, retain_recovered_room_barriers,
                 )
                 dark = None
+                dark_barriers = []
                 try:
                     dark = build_dark_painted_rings(
                         wall_drawings,
@@ -989,6 +1100,7 @@ def source_native_trace_preview(
                         page_index=page_index,
                         dark_painted_wall_source=True,
                         door_jamb_returns=True,
+                        barrier_observer=lambda strips, fills: dark_barriers.append((strips, fills)),
                     )
                     recovered, why = labelled_dark_painted_room_recovery(
                         result,
@@ -996,6 +1108,16 @@ def source_native_trace_preview(
                         viewport=retry_viewport,
                         source_words=source_words_for_retry,
                     )
+                    if recovered is not None:
+                        historical_room_recorder = (
+                            retain_recovered_room_barriers(
+                                recorder, recovered, *dark_barriers[0],
+                                prior_room_ids=prior_room_ids,
+                            )
+                            if len(dark_barriers) == 1 else None
+                        )
+                        if historical_room_recorder is None:
+                            recovered, why = None, "historical_room_barrier_lineage_incomplete"
                 except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
                     recovered, why = None, "dark_painted_room_recovery_unavailable"
                 historical_wall_recovery["dark_painted_room_recovery"] = {
@@ -1009,6 +1131,8 @@ def source_native_trace_preview(
                 }
                 if recovered is not None:
                     result = recovered
+                    historical_wall_recovery["retained_room_barrier_piece_count"] = len(
+                        historical_room_recorder.recovered_strip_paths)
                     historical_wall_recovery["applies_to_canonical_barriers"] = True
                     historical_wall_recovery["canonical_room_source"] = (
                         "labelled_dark_painted_face_jamb_pathway"
@@ -1031,6 +1155,12 @@ def source_native_trace_preview(
             if REASON_PRIMITIVE_CAP in result.reason_codes:
                 review_block = abstained_review_block(packet, source_sha256=sha, page_index=page_index,
                                                       reason="page_over_primitive_cap")
+            elif historical_room_recorder is not None:
+                # The editable Next barrier hook must not pretend to rerun
+                # the independently recovered historical room producer.
+                review_block = abstained_review_block(
+                    packet, source_sha256=sha, page_index=page_index,
+                    reason="historical_room_review_requires_matching_producer")
             elif not recorder.strips:
                 review_block = abstained_review_block(packet, source_sha256=sha, page_index=page_index,
                                                       reason="no_traced_walls_on_this_page")
@@ -1051,34 +1181,38 @@ def source_native_trace_preview(
                     automatic_rings=result.rings, user_rings=assisted.rings,
                     endpoint_reviews=outer_wall.source_wall_endpoint_aperture_review.to_dict().get("endpoint_reviews", ()),
                 )
+        if historical_room_recorder is not None:
+            recorder = historical_room_recorder
         _report("wall_room_topology_ready", .56)
         dimension_reference_block = None
-        dimension_page_role = None
-        if dimension_reference_stage is True:
-            from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages
-            from pb_dimension_referenced_room_stage import SCOPE_STRUCTURAL, dimension_page_scope
-            try:
-                scope = classify_source_floor_plan_pages(
-                    document, (page_index,), allow_corroborated_ocr_titles=True,
-                )
-                dimension_page_role = next((d for d in scope.decisions
-                                            if d.page_index == page_index), None)
-            except Exception:
-                dimension_page_role = None
-        if dimension_page_role is not None and dimension_page_scope(dimension_page_role) == SCOPE_STRUCTURAL:
-            # The stage isolates horizontal viewports and registers companion evidence.
-            # Diagnostic evidence never changes the canonical trace or quantity authority.
-            from pb_dimension_referenced_room_stage import ANIMATION_FRAMES, draw_stage_frame, stage_for_page
-            try:
-                staged = stage_for_page(page, page_index=page_index, strips=dict(recorder.strips),
-                                        rings=result.rings, outer_polygon=outer_wall.polygon_pdf_pts or (),
-                                        words=page.get_text("words"), source_sha256=sha, page_role=dimension_page_role,
-                                        companion_plans="auto",
-                                        raster_segments=(raster_trace.candidate_axis_segments_pdf_pts
-                                            if source_modality.route == "tiled_raster_underlay"
-                                            and raster_trace.status == "CANDIDATE" else ()))
+        try:
+            if (preliminary_dimension_read and result is preliminary_topology[0]
+                    and recorder is preliminary_topology[1]):
+                staged = preliminary_dimension_stage
+                if preliminary_dimension_error is not None:
+                    dimension_reference_block = preliminary_dimension_error
+            else:
+                staged = read_dimension_stage()
+            if staged is not None:
                 dimension_reference_block = staged.to_dict()
+                if raster_pixel_lattice:
+                    from pb_raster_hash_short_wall_review import review_short_hash_bands
+                    dimension_reference_block["short_raster_hash_band_review"] = review_short_hash_bands(
+                        **raster_pixel_lattice, stage=dimension_reference_block,
+                        segments=raster_trace.candidate_axis_segments_pdf_pts, outer_polygon=raster_inside_face)
+                # DH03.2 review suggestions are nested under the existing diagnostic
+                # stage; they must not alter signed or canonical geometry.
+                try:
+                    from pb_dimension_wall_position_review import propose_stage_wall_positions
+                    dimension_reference_block["wall_position_review"] = propose_stage_wall_positions(
+                        dimension_reference_block, dict(recorder.strips))
+                except Exception as exc:
+                    dimension_reference_block["wall_position_review"] = {
+                        "status": "ERROR", "error": type(exc).__name__,
+                        "diagnostic_only": True, "takeoff_eligible": False,
+                        "tracer_geometry_changed": False}
                 if progress_callback is not None:
+                    from pb_dimension_referenced_room_stage import ANIMATION_FRAMES, draw_stage_frame
                     for stage_name, fraction in ANIMATION_FRAMES:
                         stage_doc = fitz.open()
                         try:
@@ -1087,11 +1221,42 @@ def source_native_trace_preview(
                             _report(stage_name, fraction, snapshot=stage_canvas)
                         finally:
                             stage_doc.close()
-            except Exception as exc:   # the stage is diagnostic; a failure must not change the trace
-                dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
-                                             "diagnostic_only": True, "takeoff_eligible": False}
-        preview = fitz.open()
-        canvas = _new_native_frame_canvas(preview, document, page_index, frame)
+        except Exception as exc:
+            dimension_reference_block = {"status": "ERROR", "error": type(exc).__name__,
+                                         "diagnostic_only": True, "takeoff_eligible": False}
+        raster_ordered_block = None
+        if raster_ordered_review and source_modality.route == "tiled_raster_underlay":
+            from pb_raster_ordered_geometry_review import review_raster_ordered_geometry
+            if raster_pixel_lattice and dimension_reference_block:
+                raster_ordered_block = review_raster_ordered_geometry(
+                    page, **raster_pixel_lattice, stage=dimension_reference_block,
+                    outer_polygon=raster_inside_face, boundary_evidence=raster_boundary_evidence,
+                    progress=raster_review_progress or (lambda _: None))
+            else:
+                raster_ordered_block = {
+                    "status": "ABSTAINED", "reason": "raster_source_lattice_or_hashes_unavailable",
+                    "physical_exterior_authenticated": False, "quantity_authorized": False,
+                    "commercial_publishable": False}
+        hash_correction_block = None
+        if hash_geometry_correction:
+            hash_correction_block = {"status": "ABSTAINED", "reason": "source_geometry_correction_unavailable",
+                                     "source_trace_unchanged": True, "takeoff_eligible": False}
+            if (dimension_reference_block and source_modality.route == "native_vector"
+                    and historical_room_recorder is None):
+                try:
+                    from pb_geometry_hash_correction import reconstruct_hash_geometry
+                    def rerun_hash_barriers(hook):
+                        return build_layered_wall_doorway_room_rings(
+                            wall_drawings, source_native_cs_jamb_closure=False,
+                            source_native_internal_swing_closure=False,
+                            **tracer_kwargs, barrier_view=hook)
+                    hash_correction_block = reconstruct_hash_geometry(
+                        dimension_reference_block, result, recorder,
+                        outer_wall.polygon_pdf_pts, rerun_hash_barriers)
+                except (ValueError, TypeError, RuntimeError, AttributeError, KeyError, IndexError) as exc:
+                    hash_correction_block["reason"] = "hash_geometry_correction_error:" + type(exc).__name__
+        preview = fitz.open() if render_overlay else None
+        canvas = _new_native_frame_canvas(preview, document, page_index, frame) if preview is not None else None
         clean_doc = fitz.open() if progress_callback is not None else None
         clean_canvas = None
         if clean_doc is not None:
@@ -1146,6 +1311,8 @@ def source_native_trace_preview(
                         continue
                     seen.add(key)
                     native_wall_counts[kind] = native_wall_counts.get(kind, 0) + 1
+                    if canvas is None:
+                        continue
                     try:
                         points = [fitz.Point(float(x), float(y)) for x, y in polygon.exterior.coords]
                         canvas.draw_polyline(points, color=color, width=1.7, stroke_opacity=0.78)
@@ -1166,6 +1333,11 @@ def source_native_trace_preview(
         if clean_canvas is not None:
             for bridge in outer_wall.window_footprint_bridges:
                 clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.02,.43,.95), fill=(.15,.7,1.), fill_opacity=.3, width=2.2)
+            for assembly in outer_wall.framed_shopfront_assemblies:
+                for bay in assembly.bays:
+                    clean_canvas.draw_rect(fitz.Rect(*bay.bounds_pdf_pts), color=(.02,.43,.95), width=2.2)
+                    if bay.entrance_bounds_pdf_pts is not None:
+                        clean_canvas.draw_rect(fitz.Rect(*bay.entrance_bounds_pdf_pts), color=(.85,.65,.02), width=2.2)
             for bridge in (*outer_wall.garage_door_footprint_bridges, *outer_wall.swing_door_footprint_bridges, *outer_wall.sliding_door_footprint_bridges):
                 clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.85,.65,.02), fill=(1.,.85,.1), fill_opacity=.4, width=2.2)
             for closure in result.closures:
@@ -1175,153 +1347,160 @@ def source_native_trace_preview(
                     clean_canvas.draw_rect(rect_gap,color=(.85,.65,.02),width=1.4)
             _report("clean_wall_opening_evidence", .81, snapshot=clean_canvas if clean_canvas is not None and clean_canvas.get_contents() else None, wall_candidates=sum(native_wall_counts.values()))
             clean_doc.close()
-        # Raster branch shows actual source image line-candidate geometry,
-        # not any native-vector page furniture or old envelope contour.
-        # The render is a diagnostic: magenta may include dimension lines.
-        for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts[:1200]:
-            canvas.draw_line(
-                fitz.Point(x0,y0),fitz.Point(x1,y1),
-                color=(.88,.07,.55),width=.75,stroke_opacity=.68,
-            )
-        if raster_inside_face:
-            points = [fitz.Point(*point) for point in raster_inside_face]
-            canvas.draw_polyline(points + [points[0]], color=(.95,.40,.05), width=2.4, dashes="[5 2] 0")
-        # Show an outer boundary ONLY if the source actually traces a joined
-        # wall-band perimeter. A boxed drawing/landscape hull is never shown.
-        if outer_wall.polygon_pdf_pts:
-            outer_pts = [
-                fitz.Point(float(x), float(y))
-                for x, y in outer_wall.polygon_pdf_pts
-            ]
-            canvas.draw_polyline(
-                outer_pts + [outer_pts[0]],
-                color=(0.95, 0.07, 0.13),
-                width=2.8,
-            )
-        _report("drawing_outer_boundary", .83, snapshot=canvas,
-                wall_candidates=sum(native_wall_counts.values()))
-        # Blue spans are native window aperture CONTINUITY of the footprint,
-        # not solid walls or customer-measurable material.
-        for bridge in outer_wall.window_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.0, 0.43, 0.95), fill=(0.15, 0.7, 1.0),
-                fill_opacity=0.25, width=2.2,
-            )
-        # Orange denotes a hosted garage panel-lift aperture. Its 2D
-        # boundary continues across the door, but it is never wall material.
-        for bridge in outer_wall.garage_door_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.96, 0.48, 0.02), fill=(1., 0.64, 0.08),
-                fill_opacity=0.17, width=2.2,
-            )
-        # Magenta is a native hosted swing DOOR aperture between real
-        # exterior wall ends. Its arc and both jamb caps are source-owned.
-        # It is not a full-depth physical wall or a billable wall face.
-        for bridge in outer_wall.swing_door_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.74, 0.05, 0.56), fill=(0.95, 0.31, 0.72),
-                fill_opacity=0.20, width=2.2,
-            )
-        # Indigo denotes native ASD/SGD SLIDING doors: verified jamb
-        # caps + track path receipts, never billable wall/door quantities.
-        for bridge in outer_wall.sliding_door_footprint_bridges:
-            canvas.draw_rect(
-                fitz.Rect(*bridge.bounds_pdf_pts),
-                color=(0.30, 0.23, 0.87), fill=(0.48, 0.43, 0.99),
-                fill_opacity=0.19, width=2.2,
-            )
-        # Gold = actual original neutral-grey wall seam paint between
-        # source-owned black exterior host faces; this is NOT a blind snap
-        # or an authenticated/billable physical wall quantity.
-        for seam in outer_wall.neutral_wall_seams:
-            canvas.draw_rect(
-                fitz.Rect(*seam.bounds_pdf_pts),
-                color=(0.77, 0.50, 0.03), fill=(0.99, 0.79, 0.21),
-                fill_opacity=0.22, width=2.2,
-            )
-        # Purple identifies an original annotated PARTY wall candidate.
-        # This can separate two dwelling rooms INSIDE ONE building envelope;
-        # its inside-face loop MUST NOT become the outside footprint.
-        # Native wall ink + nearby PARTY WALL annotation + occupied zones
-        # on BOTH sides are required; still no authoritative building ring.
-        for divider in outer_wall.shared_dwelling_divider_candidates:
-            canvas.draw_rect(
-                fitz.Rect(*divider.wall_bounds_pdf_pts),
-                color=(0.55, 0.11, 0.77),
-                fill=(0.68, 0.34, 0.91),
-                fill_opacity=0.13,
-                width=2.8,
-            )
-        # The TRUE outside-facing walk can enclose multiple dwellings while
-        # the internally shared PARTY wall remains purple. Draw blue only
-        # after both source dwelling regions are demonstrably enclosed.
-        outside_walk = outer_wall.source_outside_face_walk
-        if outside_walk is not None and outside_walk.status == "CANDIDATE":
-            polyline = [
-                fitz.Point(float(x), float(y))
-                for x, y in outside_walk.clockwise_pdf_pts
-            ]
-            if len(polyline) >= 5:
+        png = None
+        if canvas is not None:
+            # Raster branch shows actual source image line-candidate geometry,
+            # not any native-vector page furniture or old envelope contour.
+            # The render is a diagnostic: magenta may include dimension lines.
+            for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts[:1200]:
+                canvas.draw_line(
+                    fitz.Point(x0,y0),fitz.Point(x1,y1),
+                    color=(.88,.07,.55),width=.75,stroke_opacity=.68,
+                )
+            if raster_inside_face:
+                points = [fitz.Point(*point) for point in raster_inside_face]
+                canvas.draw_polyline(points + [points[0]], color=(.95,.40,.05), width=2.4, dashes="[5 2] 0")
+            # Show an outer boundary ONLY if the source actually traces a joined
+            # wall-band perimeter. A boxed drawing/landscape hull is never shown.
+            if outer_wall.polygon_pdf_pts:
+                outer_pts = [
+                    fitz.Point(float(x), float(y))
+                    for x, y in outer_wall.polygon_pdf_pts
+                ]
                 canvas.draw_polyline(
-                    polyline, color=(0.02, 0.42, 0.97), width=3.0,
+                    outer_pts + [outer_pts[0]],
+                    color=(0.95, 0.07, 0.13),
+                    width=2.8,
                 )
-        # Do NOT turn unresolved components into a blue/firm footprint.
-        # Amber dashed tracing is the exact-source unsealed review receipt.
-        if not _draw_unsealed_source_ring_preview(canvas, outside_walk):
-            _draw_unsealed_preflight_ring(canvas, outer_wall)
-        # Proposed 0.5pt joins are SMALL CYAN dots/segments only; never
-        # applied to native geometry and never counted as physical walls.
-        for ax,ay,bx,by,distance in (
-            outer_wall.graph.second_stage_05pt_join_proposals[:128]
-        ):
-            canvas.draw_line(
-                fitz.Point(ax,ay),fitz.Point(bx,by),
-                color=(0.,.95,.95),width=1.8,
-            )
-        # Native source-backed FREE ENDPOINTS from the connected wall network
-        # are diagnostic only, not authenticated openings or outside walls.
-        # Do NOT render a bounding rectangle as the external wall footprint.
-        for x, y in outer_wall.graph.largest_component_open_endpoints_pdf_pts[:300]:
-            canvas.draw_circle(
-                fitz.Point(x,y), radius=2.4,
-                color=(.98,.12,.17), fill=(1.,.88,.07), width=0.8,
-            )
-        # Magenta: separate native wall components whose ORIGINAL endpoints
-        # are near each other; NEVER an inferred physical wall or doorway.
-        for hit in outer_wall.graph.endpoint_near_misses:
-            canvas.draw_circle(
-                fitz.Point(*hit.tip_pdf_pts), radius=4.0,
-                color=(0.70, 0.08, 0.72), width=1.5,
-            )
-        _report("drawing_openings_and_wall_ends", .91, snapshot=canvas,
-                wall_candidates=sum(native_wall_counts.values()))
-        for closure in result.closures:
-            lo, hi = closure.gap_interval
-            a, b = closure.band
-            box = fitz.Rect(lo, a, hi, b) if closure.horizontal else fitz.Rect(a, lo, b, hi)
-            if not box.is_empty:
-                canvas.draw_rect(box, color=(1.0, 0.45, 0.0), fill=(1.0, 0.58, 0.0),
-                                 fill_opacity=0.30, width=1.4)
-        for ring in result.rings:
-            if len(ring.polygon_pdf_pts) >= 3:
-                points = [fitz.Point(float(x), float(y)) for x, y in ring.polygon_pdf_pts]
-                canvas.draw_polyline(points + [points[0]], color=(0.01, 0.70, 0.15), width=3.0)
-        if outer_wall.viewport_pdf_pts:
-            for vp_box in outer_wall.viewport_pdf_pts:
+            _report("drawing_outer_boundary", .83, snapshot=canvas,
+                    wall_candidates=sum(native_wall_counts.values()))
+            # Blue spans are native window aperture CONTINUITY of the footprint,
+            # not solid walls or customer-measurable material.
+            for bridge in outer_wall.window_footprint_bridges:
                 canvas.draw_rect(
-                    fitz.Rect(*vp_box),
-                    color=(0.10, 0.75, 0.75),
-                    dashes="[5 3] 0",
-                    width=1.5,
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.0, 0.43, 0.95), fill=(0.15, 0.7, 1.0),
+                    fill_opacity=0.25, width=2.2,
                 )
-        _report("drawing_enclosed_room_candidates", .97, snapshot=canvas,
-                wall_candidates=sum(native_wall_counts.values()))
-        zoom = min(1.2, 1800 / max(float(rect.width), float(rect.height)))
-        png = canvas.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
-        preview.close()
+            for assembly in outer_wall.framed_shopfront_assemblies:
+                for bay in assembly.bays:
+                    canvas.draw_rect(fitz.Rect(*bay.bounds_pdf_pts), color=(.02,.43,.95), width=2.2)
+                    if bay.entrance_bounds_pdf_pts is not None:
+                        canvas.draw_rect(fitz.Rect(*bay.entrance_bounds_pdf_pts), color=(.85,.65,.02), width=2.2)
+            # Orange denotes a hosted garage panel-lift aperture. Its 2D
+            # boundary continues across the door, but it is never wall material.
+            for bridge in outer_wall.garage_door_footprint_bridges:
+                canvas.draw_rect(
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.96, 0.48, 0.02), fill=(1., 0.64, 0.08),
+                    fill_opacity=0.17, width=2.2,
+                )
+            # Magenta is a native hosted swing DOOR aperture between real
+            # exterior wall ends. Its arc and both jamb caps are source-owned.
+            # It is not a full-depth physical wall or a billable wall face.
+            for bridge in outer_wall.swing_door_footprint_bridges:
+                canvas.draw_rect(
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.74, 0.05, 0.56), fill=(0.95, 0.31, 0.72),
+                    fill_opacity=0.20, width=2.2,
+                )
+            # Indigo denotes native ASD/SGD SLIDING doors: verified jamb
+            # caps + track path receipts, never billable wall/door quantities.
+            for bridge in outer_wall.sliding_door_footprint_bridges:
+                canvas.draw_rect(
+                    fitz.Rect(*bridge.bounds_pdf_pts),
+                    color=(0.30, 0.23, 0.87), fill=(0.48, 0.43, 0.99),
+                    fill_opacity=0.19, width=2.2,
+                )
+            # Gold = actual original neutral-grey wall seam paint between
+            # source-owned black exterior host faces; this is NOT a blind snap
+            # or an authenticated/billable physical wall quantity.
+            for seam in outer_wall.neutral_wall_seams:
+                canvas.draw_rect(
+                    fitz.Rect(*seam.bounds_pdf_pts),
+                    color=(0.77, 0.50, 0.03), fill=(0.99, 0.79, 0.21),
+                    fill_opacity=0.22, width=2.2,
+                )
+            # Purple identifies an original annotated PARTY wall candidate.
+            # This can separate two dwelling rooms INSIDE ONE building envelope;
+            # its inside-face loop MUST NOT become the outside footprint.
+            # Native wall ink + nearby PARTY WALL annotation + occupied zones
+            # on BOTH sides are required; still no authoritative building ring.
+            for divider in outer_wall.shared_dwelling_divider_candidates:
+                canvas.draw_rect(
+                    fitz.Rect(*divider.wall_bounds_pdf_pts),
+                    color=(0.55, 0.11, 0.77),
+                    fill=(0.68, 0.34, 0.91),
+                    fill_opacity=0.13,
+                    width=2.8,
+                )
+            # The TRUE outside-facing walk can enclose multiple dwellings while
+            # the internally shared PARTY wall remains purple. Draw blue only
+            # after both source dwelling regions are demonstrably enclosed.
+            outside_walk = outer_wall.source_outside_face_walk
+            if outside_walk is not None and outside_walk.status == "CANDIDATE":
+                polyline = [
+                    fitz.Point(float(x), float(y))
+                    for x, y in outside_walk.clockwise_pdf_pts
+                ]
+                if len(polyline) >= 5:
+                    canvas.draw_polyline(
+                        polyline, color=(0.02, 0.42, 0.97), width=3.0,
+                    )
+            # Do NOT turn unresolved components into a blue/firm footprint.
+            # Amber dashed tracing is the exact-source unsealed review receipt.
+            if not _draw_unsealed_source_ring_preview(canvas, outside_walk):
+                _draw_unsealed_preflight_ring(canvas, outer_wall)
+            # Proposed 0.5pt joins are SMALL CYAN dots/segments only; never
+            # applied to native geometry and never counted as physical walls.
+            for ax,ay,bx,by,distance in (
+                outer_wall.graph.second_stage_05pt_join_proposals[:128]
+            ):
+                canvas.draw_line(
+                    fitz.Point(ax,ay),fitz.Point(bx,by),
+                    color=(0.,.95,.95),width=1.8,
+                )
+            # Native source-backed FREE ENDPOINTS from the connected wall network
+            # are diagnostic only, not authenticated openings or outside walls.
+            # Do NOT render a bounding rectangle as the external wall footprint.
+            for x, y in outer_wall.graph.largest_component_open_endpoints_pdf_pts[:300]:
+                canvas.draw_circle(
+                    fitz.Point(x,y), radius=2.4,
+                    color=(.98,.12,.17), fill=(1.,.88,.07), width=0.8,
+                )
+            # Magenta: separate native wall components whose ORIGINAL endpoints
+            # are near each other; NEVER an inferred physical wall or doorway.
+            for hit in outer_wall.graph.endpoint_near_misses:
+                canvas.draw_circle(
+                    fitz.Point(*hit.tip_pdf_pts), radius=4.0,
+                    color=(0.70, 0.08, 0.72), width=1.5,
+                )
+            _report("drawing_openings_and_wall_ends", .91, snapshot=canvas,
+                    wall_candidates=sum(native_wall_counts.values()))
+            for closure in result.closures:
+                lo, hi = closure.gap_interval
+                a, b = closure.band
+                box = fitz.Rect(lo, a, hi, b) if closure.horizontal else fitz.Rect(a, lo, b, hi)
+                if not box.is_empty:
+                    canvas.draw_rect(box, color=(1.0, 0.45, 0.0), fill=(1.0, 0.58, 0.0),
+                                     fill_opacity=0.30, width=1.4)
+            for ring in result.rings:
+                if len(ring.polygon_pdf_pts) >= 3:
+                    points = [fitz.Point(float(x), float(y)) for x, y in ring.polygon_pdf_pts]
+                    canvas.draw_polyline(points + [points[0]], color=(0.01, 0.70, 0.15), width=3.0)
+            if outer_wall.viewport_pdf_pts:
+                for vp_box in outer_wall.viewport_pdf_pts:
+                    canvas.draw_rect(
+                        fitz.Rect(*vp_box),
+                        color=(0.10, 0.75, 0.75),
+                        dashes="[5 3] 0",
+                        width=1.5,
+                    )
+            _report("drawing_enclosed_room_candidates", .97, snapshot=canvas,
+                    wall_candidates=sum(native_wall_counts.values()))
+            zoom = min(1.2, 1800 / max(float(rect.width), float(rect.height)))
+            png = canvas.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png") if include_preview_png else None
+            preview.close()
         # Cursor MB05/MB06/MB07: exclusion classification + net-area candidate +
         # open-plan section grouping. Additive summary only — never FIRM.
         mb05_mb07_evidence = None
@@ -1489,6 +1668,9 @@ def source_native_trace_preview(
             "external_source_path_ids_outside_rejected_loop_sample": list(
                 outer_wall.diagnostic_outside_source_path_sample
             ),
+            "external_outside_wall_band_census": [
+                band.to_dict() for band in outer_wall.diagnostic_outside_wall_band_census
+            ],
             "source_figured_window_review_status": source_figured_window_reason,
             "source_figured_window_unique_review_count": (
                 len(source_figured_window_review.unique_source_figured_window_bridges)
@@ -1517,6 +1699,10 @@ def source_native_trace_preview(
             ),
             "source_figured_window_review_commercial_authority": False,
             "source_window_footprint_continuity_count": len(outer_wall.window_footprint_bridges),
+            "source_framed_shopfront_assembly_count": len(outer_wall.framed_shopfront_assemblies),
+            "source_framed_shopfront_assemblies": [
+                assembly.to_dict() for assembly in outer_wall.framed_shopfront_assemblies
+            ],
             "source_garage_door_footprint_continuity_count": len(outer_wall.garage_door_footprint_bridges),
             "source_swing_door_footprint_continuity_count": len(outer_wall.swing_door_footprint_bridges),
             "source_sliding_door_footprint_continuity_count": len(
@@ -1699,7 +1885,13 @@ def source_native_trace_preview(
             summary["external_wall_joint_paint_count"] = len(outer_wall.source_wall_joint_paint)
         if review_block is not None:
             summary["user_assisted_review"] = review_block
+        if exterior_review is not None:
+            summary["exterior_checkpoint"] = exterior_review
         if dimension_reference_block is not None:
             summary["dimension_reference_stage"] = dimension_reference_block
+        if raster_ordered_block is not None:
+            summary["raster_ordered_geometry_review"] = raster_ordered_block
+        if hash_correction_block is not None:
+            summary["hash_corrected_geometry"] = hash_correction_block
         _report("trace_complete", 1.0, wall_candidates=sum(native_wall_counts.values()))
         return summary, png

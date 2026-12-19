@@ -31,16 +31,22 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
   vertexShader:"varying vec3 vDirection; void main(){vDirection=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}",
   fragmentShader:`varying vec3 vDirection; uniform float night; uniform vec3 sunDirection;
   void main(){
-   vec3 d=normalize(vDirection); float t=smoothstep(-0.035,0.85,d.y);
-   vec3 day=mix(vec3(.84,.89,.94),vec3(.19,.43,.76),pow(t,.65));
+   vec3 d=normalize(vDirection); float t=smoothstep(-0.04,0.88,d.y);
+   vec3 day=mix(vec3(.80,.88,.96),vec3(.13,.38,.74),pow(t,.58));
    float sunFacing=max(0.0,dot(d,sunDirection));
-   float haze=exp(-max(0.0,d.y)*7.0);
-   day=mix(day,vec3(.97,.91,.82),haze*.32);
-   day+=vec3(.30,.23,.14)*pow(sunFacing,24.0)*.48;
-   float cloudField=sin(d.x*18.0+d.z*11.0)*.35+sin(d.z*31.0-d.x*9.0)*.18+sin(d.x*57.0+d.z*41.0)*.09;
-   float cloud=smoothstep(.16,.43,cloudField)*smoothstep(.03,.28,d.y)*(1.0-smoothstep(.72,.95,d.y));
-   day=mix(day,vec3(.94,.95,.96),cloud*.64);
-   vec3 dark=mix(vec3(.12,.18,.24),vec3(.015,.035,.09),t);
+   float haze=exp(-max(0.0,d.y)*6.2);
+   day=mix(day,vec3(.99,.94,.86),haze*.42);
+   // Mie solar glow + crisp photographic sun disc
+   day+=vec3(.38,.29,.18)*pow(sunFacing,18.0)*.52;
+   day+=vec3(1.0,.96,.86)*smoothstep(.9982,.9995,sunFacing)*1.15;
+   // Multi-octave backlit cumulus clouds
+   float c1=sin(d.x*14.0+d.z*9.0)*.42+sin(d.z*27.0-d.x*13.0)*.22+sin(d.x*53.0+d.z*37.0)*.11+cos(d.x*89.0-d.z*71.0)*.05;
+   float cloudMask=smoothstep(.12,.48,c1)*smoothstep(.04,.26,d.y)*(1.0-smoothstep(.74,.96,d.y));
+   vec3 cloudCol=mix(vec3(.83,.87,.92),vec3(1.0,.98,.95),smoothstep(0.0,1.0,sunFacing*.7+.35));
+   day=mix(day,cloudCol,cloudMask*.72);
+   vec3 dark=mix(vec3(.09,.14,.22),vec3(.012,.025,.065),t);
+   float starHash=fract(sin(dot(floor(d*240.0),vec3(12.9898,78.233,37.719)))*43758.5453);
+   dark+=vec3(.75,.82,1.0)*step(.9965,starHash)*smoothstep(.1,.5,d.y);
    gl_FragColor=vec4(clamp(mix(day,dark,night),0.0,1.0),1.0);
   }`
  }));
@@ -52,13 +58,13 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  const leafGeometry=new THREE.IcosahedronGeometry(1,2);
  const leafPositions=leafGeometry.getAttribute("position");
  const leafColors=new Float32Array(leafPositions.count*3);
- for(let i=0;i<leafPositions.count;i++){const x=leafPositions.getX(i),y=leafPositions.getY(i),z=leafPositions.getZ(i);const ripple=1+.12*Math.sin(x*19+z*11)*Math.cos(y*17);leafPositions.setXYZ(i,x*ripple,y*ripple,z*ripple);const shade=.68+.32*(.5+.5*Math.sin(x*21+y*13+z*17));leafColors.set([shade*.88,shade,shade*.74],i*3);}
+ for(let i=0;i<leafPositions.count;i++){const x=leafPositions.getX(i),y=leafPositions.getY(i),z=leafPositions.getZ(i);const ripple=1+.16*Math.sin(x*17+z*13)*Math.cos(y*19);leafPositions.setXYZ(i,x*ripple,y*ripple,z*ripple);const heightShade=.55+.45*Math.max(0,Math.min(1,(y+1)*.5));const dapple=.82+.18*(.5+.5*Math.sin(x*23+y*15+z*19));const shade=heightShade*dapple;leafColors.set([shade*.82,shade*1.02,shade*.68],i*3);}
  leafGeometry.setAttribute("color",new THREE.BufferAttribute(leafColors,3));leafGeometry.computeVertexNormals();
- const trunkMaterial=new THREE.MeshStandardMaterial({color:0x786550,roughness:.95});
- const leafMaterial=new THREE.MeshStandardMaterial({color:0x728858,roughness:.96,vertexColors:true});
- const mulchMaterial=new THREE.MeshStandardMaterial({color:0x65513e,roughness:1});
+ const trunkMaterial=new THREE.MeshStandardMaterial({color:0x6d5a47,roughness:.94});
+ const leafMaterial=new THREE.MeshStandardMaterial({color:0x6c864e,roughness:.92,vertexColors:true});
+ const mulchMaterial=new THREE.MeshStandardMaterial({color:0x523f2e,roughness:.98});
  const pavingPhoto=photoTexture("concrete-colour.jpg");
- const pavingMaterial=new THREE.MeshStandardMaterial({color:0xb0aaa0,map:pavingPhoto??null,roughness:.91});
+ const pavingMaterial=new THREE.MeshStandardMaterial({color:0xb8b3aa,map:pavingPhoto??null,roughness:.82,envMapIntensity:1.05});
  const bedGeometry=new THREE.BoxGeometry(1,.045,1);
  const pathGeometry=new THREE.BoxGeometry(1,.045,1);
  function populate(b:Bounds|null){

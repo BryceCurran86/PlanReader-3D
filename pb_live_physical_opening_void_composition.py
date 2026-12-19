@@ -52,6 +52,7 @@ from pb_physical_opening_void_authority import (
 )
 from pb_physical_scale_authority import PhysicalScaleProducer, PhysicalScaleSelector
 from pb_schedule_opening_instance_binding_authority import (
+    _competing_plan_tag_observation_ids,
     ScheduleOpeningInstanceBindingProducer,
 )
 from pb_schedule_row_height_authority import (
@@ -149,6 +150,7 @@ class LiveCanonicalOpeningObject:
     local_aperture_width_record_id: Optional[str] = None
     opening_subtype: Optional[str] = None
     opening_subtype_record_id: Optional[str] = None
+    external_glazing_review: Optional[Mapping[str, object]] = None
 
     def to_dict(self) -> dict:
         result = {
@@ -204,6 +206,8 @@ class LiveCanonicalOpeningObject:
             "schedule_row_description": self.schedule_row_description,
             "schema_version": self.schema_version,
         }
+        if self.external_glazing_review is not None:
+            result["external_glazing_review"] = dict(self.external_glazing_review)
         if self.owner_approved_second_axis_record_id is not None:
             # Emitted only when set, so every default object serialises exactly as before.
             result.update({
@@ -304,6 +308,7 @@ class LivePhysicalOpeningVoidComposition:
     void_selectors: Mapping[str, PhysicalOpeningVoidSelector]
     canonical_openings: tuple[LiveCanonicalOpeningObject, ...] = ()
     schema_version: str = LIVE_PHYSICAL_OPENING_VOID_SCHEMA_VERSION
+    glazing_review_inputs: tuple = ()
 
     @property
     def physical_opening_dimension_quantities(self):
@@ -560,6 +565,7 @@ def compose_live_physical_opening_voids(
                 decision_scope_id=binding_selector.decision_scope_id,
             )
     schedule_binding_authority = schedule_binding_producer.authority()
+    competing_elevation_tags = schedule_binding_authority.shared_tag_observation_ids()
 
     row_height_producer = ScheduleRowHeightProducer.from_source_visibility_producer(
         source_visibility_producer
@@ -713,6 +719,7 @@ def compose_live_physical_opening_voids(
 
     traces: list[LivePhysicalOpeningVoidTrace] = []
     canonical_openings: list[LiveCanonicalOpeningObject] = []
+    glazing_review_inputs = []
     kind_conflict_opening_ids: set[str] = set()
     void_selectors: dict[str, PhysicalOpeningVoidSelector] = {}
     binding_by_opening = {
@@ -882,7 +889,13 @@ def compose_live_physical_opening_voids(
         )
         opening_kind = kind_resolution.opening_kind
         elevation_frame_record = None
-        if type_mark and opening_kind in {"door", "window"}:
+        # A reused observation is a contested plan instance, even if the
+        # elevation type itself has a fully authenticated frame. Keep the
+        # independent physical-void and schedule paths unchanged.
+        if (type_mark and opening_kind in {"door", "window"}
+                and tag_observation_id
+                and tag_observation_id == tag_observation_id.strip()
+                and tag_observation_id not in competing_elevation_tags):
             elevation_frame_result = elevation_frame_area_authority.resolve(
                 OpeningElevationFrameAreaSelector(
                     document_id=published.revision.document_id,
@@ -1229,6 +1242,31 @@ def compose_live_physical_opening_voids(
                                     ),
                                     opening_id, "sliding_door", text_ids, path_ids,
                                 )
+        if (existence_record is not None and opening_kind == "window"
+                and host_frame_record_id and scale is not None
+                and scale.status is EvidenceResolutionStatus.CORROBORATED
+                and scale_evidence is not None):
+            from pb_opening_host_frame_authority import OpeningHostFrameSelector
+            from pb_live_external_glazing_review import collect_glazing_review_inputs
+            frame_selector = OpeningHostFrameSelector(
+                document_id=existence_record.document_id,
+                revision_id=existence_record.revision_id,
+                source_sha256=existence_record.source_sha256,
+                snapshot_id=existence_record.snapshot_id,
+                page_id=page_id, decision_scope_id=binding_selector.decision_scope_id,
+                opening_identity_id=opening_id,
+            )
+            frame_result = wall_opening_composition.opening_host_frame_authority.resolve(frame_selector)
+            inputs = collect_glazing_review_inputs(
+                existence=existence_record, frame_result=frame_result,
+                scale=scale_evidence, schedule=schedule_record,
+                elevation=elevation_frame_record, mark=type_mark,
+                host_wall_id=host_wall_id, host_frame_id=host_frame_record_id,
+                viewport_id=existence_record.viewport_id or page_viewport_id(page_id),
+                tag_unique=bool(tag_observation_id and tag_observation_id not in competing_elevation_tags),
+            )
+            if inputs is not None:
+                glazing_review_inputs.append(inputs)
         if existence_record is not None:
             evidence_ids = _canonical_provenance_ids(
                 (
@@ -1531,6 +1569,7 @@ def compose_live_physical_opening_voids(
         reason_codes=_reason_tuple(reasons),
         traces=tuple(traces),
         canonical_openings=tuple(canonical_openings),
+        glazing_review_inputs=tuple(glazing_review_inputs),
         physical_opening_void_authorities=MappingProxyType(dict(void_authorities)),
         void_selectors=MappingProxyType(dict(void_selectors)),
     )

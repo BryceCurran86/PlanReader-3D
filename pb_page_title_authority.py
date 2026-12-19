@@ -1119,6 +1119,13 @@ def reset_ocr_stats() -> None:
             _OCR_STATS[key] = 0
 
 
+class _RegionWanted(BaseException):
+    """Stops a trial run of the page logic at the first region nobody has read yet (see ``_preread_regions``)."""
+
+
+_WANTED = threading.local()
+
+
 def _page_identity(pdf_page: Any) -> Optional[tuple]:
     try:
         name = str(pdf_page.parent.name or "")
@@ -1155,6 +1162,9 @@ def ocr_cells(pdf_page: Any, engine: Any = None, clip: Optional[Box] = None, dpi
                 _OCR_CACHE.move_to_end(key)
                 _OCR_STATS["cache_hits"] += 1
                 return list(cached)
+    if key is not None and getattr(_WANTED, "regions", None) is not None:
+        _WANTED.regions.append((pdf_page, clip, int(dpi)))
+        raise _RegionWanted
     if engine is None:
         from pb_drawing_ocr_evidence_layer import DrawingOCREngine
 
@@ -1745,6 +1755,54 @@ def _recover_page(page: PageAnalysis, region: Optional[Box], opened: Dict[str, A
     return replace(page, recovery=None, ocr=info)
 
 
+_PREREAD_ROUNDS = 8
+
+
+def _preread_regions(pages: Sequence[PageAnalysis], regions: Dict[int, Optional[Box]], opened: Dict[str, Any]) -> None:
+    """Read side by side what ``_recover_page`` will ask for. Speed only: the ordinary pass still judges every page.
+
+    Each round runs the ordinary page logic until it wants a region that has not been read, and stops it there. The
+    regions wanted by all pages are then read together, into the caches the ordinary pass looks in first.
+    """
+    try:
+        import fitz
+        from PIL import Image
+
+        from pb_parallel_ocr_reads import parallel_reader
+        from pb_portable_raster_ocr_authority import RapidOCRBackend
+
+        backend = RapidOCRBackend()
+        if not backend.is_available() or parallel_reader() is None:
+            return
+        waiting = [index for index in regions if pages[index].recovery.engine is None and pages[index].recovery.identity is not None]
+        for _round in range(_PREREAD_ROUNDS):
+            wanted: List[Tuple[Any, Optional[Box], int]] = []
+            still = []
+            for index in waiting:
+                _WANTED.regions = []
+                try:
+                    _recover_page(pages[index], regions[index], opened)
+                except _RegionWanted:
+                    wanted.extend(_WANTED.regions)
+                    still.append(index)
+                finally:
+                    _WANTED.regions = None
+            if len(still) < 2:
+                return
+            images = []
+            for pdf_page, clip, dpi in wanted:
+                # The same image ocr_cells asks the evidence layer to render.
+                pix = pdf_page.get_pixmap(clip=fitz.Rect(*clip) if clip else None, dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
+                images.append(Image.frombytes("L", [pix.width, pix.height], pix.samples))
+            if not backend.preread_lines(images, dpi=150):
+                return
+            for pdf_page, clip, dpi in wanted:
+                ocr_cells(pdf_page, None, clip, dpi=dpi)
+            waiting = still
+    except Exception:  # noqa: BLE001 - every region is still read in turn by the ordinary pass
+        return
+
+
 def _recover_document(pages: Sequence[PageAnalysis]) -> List[PageAnalysis]:
     """Read the planned OCR regions of the pages that need them, using regions their siblings demonstrate."""
     todo = [index for index, page in enumerate(pages) if page.recovery is not None]
@@ -1753,10 +1811,14 @@ def _recover_document(pages: Sequence[PageAnalysis]) -> List[PageAnalysis]:
     regions = _learned_regions(pages)
     out = list(pages)
     opened: Dict[str, Any] = {}
+    by_page = {index: next((box for size, box, _count in regions
+                            if _same_size(size, (pages[index].width, pages[index].height))), None) for index in todo}
     try:
+        if 2 <= len(todo) <= 60:
+            _preread_regions(pages, by_page, opened)
         for index in todo:
             page = pages[index]
-            region = next((box for size, box, _count in regions if _same_size(size, (page.width, page.height))), None)
+            region = by_page[index]
             try:
                 out[index] = _recover_page(page, region, opened)
             except Exception:

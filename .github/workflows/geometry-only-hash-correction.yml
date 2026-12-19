@@ -1,0 +1,69 @@
+name: Geometry-only hash correction
+on:
+  pull_request:
+    paths:
+      - 'pb_geometry_only_engine.py'
+      - 'pb_geometry_hash_correction.py'
+      - 'pb_geometry_exterior_checkpoint.py'
+      - 'pb_geometry_exterior_residual_roles.py'
+      - 'pb_geometry_nested_entrance_rail_review.py'
+      - 'pb_geometry_approved_interior.py'
+      - 'pb_geometry_shared_room_recovery.py'
+      - 'pb_geometry_fixed_wall_pipeline.py'
+      - 'pb_residential_*.py'
+      - 'pb_drawn_opening_symbol_shadow.py'
+      - 'pb_new_source_modality_router.py'
+      - 'pb_source_floor_plan_page_scope.py'
+      - 'tests/test_residential_phase*.py'
+      - 'tools/review_residential_reference_discrepancies.py'
+      - 'pb_ordered_geometry_review_ui.py'
+      - 'tests/test_ordered_geometry_review_ui.py'
+      - 'pb_raster_hash_short_wall_review.py'
+      - 'pb_raster_fixed_wall_contacts.py'
+      - 'pb_raster_ordered_geometry_review.py'
+      - 'pb_raster_ordered_source_cleanup.py'
+      - 'tests/test_raster_ordered_source_cleanup.py'
+      - 'pb_source_structural_cleanup.py'
+      - 'tests/test_source_structural_cleanup.py'
+      - 'tests/test_raster_ordered_geometry_review.py'
+      - 'tests/test_raster_fixed_wall_contacts.py'
+      - 'pb_raster_perimeter_candidate.py'
+      - 'tests/test_raster_hash_short_wall_review.py'
+      - 'pb_planreader_3d_app.py'
+      - 'pb_dimension_referenced_room_stage.py'
+      - 'pb_dimension_wall_position_review.py'
+      - 'pb_new_source_trace_preview.py'
+      - 'pb_canonical_source_trace_runtime.py'
+      - 'pb_source_historical_wall_recovery_review.py'
+      - 'tests/test_geometry*.py'
+      - 'tests/test_dimension_referenced_room_stage.py'
+      - 'tests/test_dimension_wall_position_review.py'
+      - 'tests/test_source_historical_wall_recovery_review.py'
+      - '.github/workflows/geometry-only-hash-correction.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Package exact tracked source for private local replay
+        if: matrix.python == '3.13'
+        run: git archive --format=zip --output=/tmp/geometry-source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.13'
+        with:
+          name: geometry-source
+          path: /tmp/geometry-source.zip
+          retention-days: 1
+      - run: python -m pip install -r requirements.txt -r requirements-ci-v1228.txt
+      - run: python -m pytest -q tests/test_residential_phase*.py tests/test_source_structural_cleanup.py tests/test_raster_ordered_source_cleanup.py tests/test_raster_ordered_geometry_review.py tests/test_raster_fixed_wall_contacts.py tests/test_raster_hash_short_wall_review.py tests/test_raster_perimeter_candidate.py tests/test_geometry_fixed_wall_pipeline.py tests/test_ordered_geometry_review_ui.py tests/test_geometry_shared_room_recovery.py tests/test_geometry_approved_interior.py tests/test_geometry_nested_entrance_rail_review.py tests/test_geometry_exterior_residual_roles.py tests/test_geometry_exterior_checkpoint.py tests/test_geometry_only_engine.py tests/test_geometry_hash_correction.py tests/test_dimension_wall_position_review.py tests/test_dimension_referenced_room_stage.py tests/test_source_historical_wall_recovery_review.py

@@ -47,6 +47,10 @@ def apply(app: Any) -> None:
     base_mapper = app.plan_mapper_page
 
     def _guarded_mapper(workspace: Dict[str, Any]):
+        # The native mapper owns selected-page filtering and regular-file
+        # validation; keep legacy preflight only for older mapper surfaces.
+        if callable(getattr(app, "ensure_mapper_page_image", None)):
+            return base_mapper(workspace)
         workspace_id = int(workspace["id"])
         rows = _render_missing(app, workspace_id)
         valid_ids = {

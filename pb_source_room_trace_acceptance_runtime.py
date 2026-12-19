@@ -1088,15 +1088,30 @@ def classify_architectural_symbol_holes(holes, drawings, words, legend_lines, *,
         return [labels[int(i)] for i in sorted(label_tree.query(box(x-distance,y-distance,X+distance,Y+distance)))]
     def classify_mask(mid,m):
         x,y,X,Y=m.bounds; width=X-x;height=Y-y; small=min(width,height);long=max(width,height)
-        nearby=[(i,a,b) for i,a,b in (strokes[int(j)] for j in sorted(stroke_tree.query(box(x-long-3,y-long-3,X+long+3,Y+long+3)))) if x-long-3<=a[0]<=X+long+3 and y-long-3<=a[1]<=Y+long+3 and x-long-3<=b[0]<=X+long+3 and y-long-3<=b[1]<=Y+long+3]
         if long/small<=2:
-            from shapely.geometry import LineString
-            expanded=m.buffer(.6)
-            outline=[i for i,a,b in nearby if expanded.covers(LineString([a,b])) and LineString([a,b]).length>.5]
+            # A compact mask can never be a long door leaf. Prove its unique
+            # legend label before doing any expensive line geometry work.
             hits=[(code,b) for code,b in local_labels(m,small*.3) if m.distance(b)<=small*.3 and (m.covers(b) or abs(m.centroid.y-b.centroid.y)<=height*.35 or abs(m.centroid.x-b.centroid.x)<=width*.35)]
-            if len(hits)==1 and len(outline)>=8:
+            if len(hits)!=1:
+                return None
+            # The original broad query included a full mask-width margin.
+            # A covered segment must intersect the expanded mask's bounds.
+            # Restrict only this broad phase; retain the exact GEOS covers
+            # and length predicates, and the original native path order.
+            import shapely
+            expanded=m.buffer(.6)
+            candidates=[strokes[int(j)] for j in sorted(stroke_tree.query(box(*expanded.bounds)))]
+            if len(candidates)<8:
+                return None
+            geometry=shapely.linestrings([[a,b] for _,a,b in candidates])
+            shapely.prepare(expanded)
+            accepted=shapely.covers(expanded,geometry) & (shapely.length(geometry)>.5)
+            outline=[i for (i,_,_),keep in zip(candidates,accepted) if keep]
+            if len(outline)>=8:
                 code,b=hits[0];return {"classification":"nonstructural_fixture","legend_code":code,"legend_description":next(iter(codes[code])),"native_label_bbox":tuple(b.bounds),"source_path_ids":(mid,*outline)}
+            return None
         if long/small<6:return None
+        nearby=[(i,a,b) for i,a,b in (strokes[int(j)] for j in sorted(stroke_tree.query(box(x-long-3,y-long-3,X+long+3,Y+long+3)))) if x-long-3<=a[0]<=X+long+3 and y-long-3<=a[1]<=Y+long+3 and x-long-3<=b[0]<=X+long+3 and y-long-3<=b[1]<=Y+long+3]
         # A door leaf has a narrow filled rectangle and a connected quarter
         # circle starting at its free end. The hinge can sit beyond the mask.
         axis=0 if width>height else 1; normal=1-axis
@@ -1695,6 +1710,26 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         drawings = page.get_drawings() or ()
         opening_words = ()
         own_ring = ring_result is None
+
+        def outline_retry(*, complete_gap_inventory=False):
+            # The ordinary source path and any caller-owned ring remain
+            # unchanged. On original-byte recovery, reuse exactly the masks
+            # from the existing production room-face fallback (#1813cde).
+            # Never feed the masked drawings to finish/scale/exclusion proof.
+            outline_drawings = drawings
+            if source_bytes is not None:
+                from pb_layered_wall_doorway_room_ring_shadow import mask_native_outline_recovery_drawings
+                outline_drawings = mask_native_outline_recovery_drawings(
+                    drawings, words, page.get_text("text").splitlines())
+            return build_layered_wall_doorway_room_rings(
+                outline_drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
+                dark_painted_wall_source=True, door_jamb_returns=True,
+                jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+                sliding_leaf_frame_closure=True, aperture_complete_closures=True,
+                wall_end_stroke_closures=True, source_opening_words=opening_words,
+                complete_gap_inventory=complete_gap_inventory,
+                wall_outline_continuity=True)
+
         if ring_result is None:
             # Open-passage evidence: only this section's own floor-plan viewport's printed opening notes.
             opening_words = selected_view_opening_words(
@@ -1732,6 +1767,16 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         if required_labels and excluded_labels:
             directed = recover_directed_opening_boundary(ring_result, words,
                 required_labels=required_labels, excluded_labels=excluded_labels)
+            if directed is None and own_ring and source_bytes is not None:
+                # The directed branch used to return before the established
+                # outline-continuity recovery could run. Try that existing
+                # source-only pathway with the complete native gap inventory.
+                # The SAME directed threshold/ownership gates still decide.
+                outlined = outline_retry(complete_gap_inventory=True)
+                directed = recover_directed_opening_boundary(outlined, words,
+                    required_labels=required_labels, excluded_labels=excluded_labels)
+                if directed is not None:
+                    result["parent_ring_evidence"] = "source_wall_outline_continuity"
             # A finish sheet's topology alone cannot complete its metric review.
             # When an architectural support view is supplied, independently
             # register the finished faces even if the target has its own cut.
@@ -1744,7 +1789,8 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             if architectural_page_id is not None and str(architectural_page_id)!=str(page_id) and finish_code:
                 plan=review_original_section_quantity(document,source_sha256=source_sha256,
                     page_id=architectural_page_id,room_label=room_label,family="floor",
-                    required_labels=required_labels,excluded_labels=excluded_labels)
+                    required_labels=required_labels,excluded_labels=excluded_labels,
+                    source_bytes=source_bytes)
                 registered=register_directed_perimeter_to_finish(plan,drawings,words,
                     required_labels=required_labels,excluded_labels=excluded_labels,finish_code=finish_code,
                     architectural_drawings=document[int(architectural_page_id)-1].get_drawings())
@@ -1828,13 +1874,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         if not matches and own_ring:
             # Last resort, only when no reading above owns this label: the same build, with the source's own door frames,
             # short wall steps and unbroken floor pattern read as evidence. Candidate topology for review only.
-            outlined = build_layered_wall_doorway_room_rings(
-                drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
-                dark_painted_wall_source=True, door_jamb_returns=True,
-                jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
-                sliding_leaf_frame_closure=True, aperture_complete_closures=True,
-                wall_end_stroke_closures=True, source_opening_words=opening_words,
-                wall_outline_continuity=True)
+            outlined = outline_retry()
             retried = audit_open_plan_room_rings(
                 drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
                 native_words=words, open_section_labels=labels, ring_result=outlined)

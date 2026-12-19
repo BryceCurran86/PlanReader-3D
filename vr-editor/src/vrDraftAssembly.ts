@@ -12,7 +12,7 @@ import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 export type AssemblyProfile={spacingMm:number;nogginRows:number;wastePct:number;sheetM2:number;paintCoverage:number;paintCoats:number;paintPackL:number;floorM2:number|null;floorPackM2:number;slabMm:number;roofPlanM2:number|null;roofPitchDeg:number;electricalPoints:number|null;plumbingPoints:number|null};
 export const STUDY_PROFILE:AssemblyProfile={spacingMm:450,nogginRows:1,wastePct:10,sheetM2:2.88,paintCoverage:16,paintCoats:2,paintPackL:4,floorM2:null,floorPackM2:1.44,slabMm:100,roofPlanM2:null,roofPitchDeg:22.5,electricalPoints:null,plumbingPoints:null};
 export type AssemblyLine={id:string;trade:string;label:string;unit:string;quantity:number|null;purchase:number|null};
-export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number;ceilingDeltaM2?:number};verandah?:VerandahQuantities;structure?:ReturnType<typeof structuralPreviewMetrics>;ceilingFrameM?:number;timberCeilingM2?:number};
+export type ShellStudyMetrics={gableFinishes?:Partial<Record<import("./roofPresentation.ts").RoofMaterial|"unspecified",number>>;floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number;ceilingDeltaM2?:number};verandah?:VerandahQuantities;structure?:ReturnType<typeof structuralPreviewMetrics>;ceilingFrameM?:number;timberCeilingM2?:number};
 export type AssemblyRates=Record<string,{material?:string;labour?:string}>;
 const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
@@ -112,6 +112,12 @@ export function draftAssembly(
  if(independentSlabM3>0)add("independent-slabs","Concrete","Independent slabs (nominal, overlap not deducted)","m³",independentSlabM3);
  for(const finish of COSTED_SLAB_FINISHES){const area=slabFinishM2[finish]??0;if(area>0)add("independent-slab-finish-"+finish,"Concrete",SLAB_FINISH_LABELS[finish]+" (top face, overlap not deducted)","m²",area);}
  add("roof","Roofing",shell?"Local draft shell roof area":"Entered projected area × pitch factor","m²",shell?shell.roofM2:p.roofPlanM2===null?null:p.roofPlanM2/Math.cos(p.roofPitchDeg*Math.PI/180));
+ if(shell?.gableFinishes){
+  for(const [finish,area] of Object.entries(shell.gableFinishes)){
+   if(!["steel","tile","painted","timber","aluminium","unspecified"].includes(finish)||!inRange(area,0,100000))throw Error("Invalid independent gable takeoff");
+   if(area>0)add("gable-wall-"+finish,"Exterior cladding","Independent gable wall face · "+finish,"m²",area);
+  }
+ }
  if(shell?.skylights){
   const {fixed,operable}=shell.skylights;
   if(![fixed,operable].every(n=>Number.isInteger(n)&&inRange(n,0,12))||fixed+operable>12)throw Error("Invalid skylight takeoff");

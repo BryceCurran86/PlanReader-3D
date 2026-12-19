@@ -178,6 +178,7 @@ try {
   await page.keyboard.press("Control+Shift+z");
   await walls.waitFor();
   await button(tools,"Done").click();
+  await page.locator(".inspector-nav").getByRole("button",{name:"Build & Site",exact:true}).click();
   await page.getByLabel("Pick",{exact:true}).selectOption("walls");
   const wallId=await selection.locator("option").nth(1).getAttribute("value");
   await selection.selectOption(wallId);
@@ -253,6 +254,7 @@ try {
   await page.waitForFunction(() => innerWidth === 390 && document.documentElement.scrollWidth <= 391);
   assert.equal(await layoutClear(), true, "The toolbar obscures the narrow-view canvas");
   await page.setViewportSize({width:1280,height:900});
+  await button(page.locator(".inspector-nav"),"Build & Site").click();
   await selection.selectOption(wallId);
   assert.equal(await selection.inputValue(),wallId);
   await button(view,"Architectural plan (2D)").click();

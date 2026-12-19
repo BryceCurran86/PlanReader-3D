@@ -136,9 +136,119 @@ def test_the_measurement_records_buildings_without_changing_its_review_output():
     m = M.measure_layered_plan(sheet(), 1, door_head_mm=2100.0)
     by_name = {r.names: b for r, b in zip(m.rooms, m.room_buildings)}
     assert by_name == {("LIVING",): 0, ("BED",): 0, ("STORE",): 1} and len(m.enclosed_m2) == 2
-    assert set(m.to_dict()) == {f.name for f in fields(m)} - {"room_buildings"} | {"totals"}
+    hidden = {"room_buildings", "room_rings_pdf_pts", "building_rings_pdf_pts", "ceiling_height_witnesses"}
+    assert set(m.to_dict()) == {f.name for f in fields(m)} - hidden | {"totals"}
     before = m.room_buildings
     assert set(building_ceiling_rooms(m).values()) == {0, 1} and m.room_buildings == before
+
+
+def test_two_buildings_keep_independent_geometry_height_and_allowance_receipts():
+    from hashlib import sha256
+    from shapely.geometry import Polygon
+    from pb_migration_contracts import stable_contract_id
+
+    pdf = sheet()
+    result = publish(pdf, building_ceiling_totals=True)
+    ceilings = [q for q in result.quantities if q.family == "ceiling_lining"]
+    assert len(ceilings) == 2
+    outlines, members = [], set()
+    for q in ceilings:
+        proof = q.metadata["source_layered_ceiling_scope"]
+        pid = q.metadata["source_layered_ceiling_scope_id"]
+        assert pid == stable_contract_id("layered_ceiling_source_scope", proof, digest_chars=32)
+        assert pid in q.evidence_ids
+        assert proof["source_sha256"] == sha256(pdf).hexdigest()
+        assert proof["source_page"] == "1" and proof["scale_witness_ids"]
+        assert proof["source_height_witnesses"]
+        assert all(w["source_page"] == "2" and w["height_mm"] == 2700
+                   and w["figure_word"] and w["ceiling_words"] and w["floor_words"]
+                   for w in proof["source_height_witnesses"])
+        polygon = lambda rings: Polygon(rings[0], rings[1:])
+        outline = polygon(proof["outline_rings_pdf_pts"])
+        outlines.append(outline)
+        ids = {m["room_entity_id"] for m in proof["members"]}
+        assert ids == set(q.metadata["member_room_entity_ids"]) and not members & ids
+        members.update(ids)
+        assert all(outline.covers(polygon(m["wall_face_rings_pdf_pts"])) for m in proof["members"])
+        assert all(m["allowance_m2"] == pytest.approx(m["perimeter_m"] * 0.01)
+                   for m in proof["members"])
+        assert q.value == pytest.approx(fsum(m["measured_area_m2"] + m["allowance_m2"]
+                                             for m in proof["members"]), abs=0.00051)
+    assert outlines[0].intersection(outlines[1]).area == 0
+
+
+def test_building_membership_requires_the_whole_room_not_its_centre():
+    from shapely.geometry import box
+    room = box(0, 0, 10, 10)
+    assert M._unique_building_membership(room, (box(-1, -1, 11, 11),)) == 0
+    assert M._unique_building_membership(room, (box(0, 0, 6, 10),)) == -1
+    assert M._unique_building_membership(room, (box(-1, -1, 11, 11), box(9, 0, 12, 10))) == -1
+    measured = M.measure_layered_plan(sheet(), 1, door_head_mm=2100.0)
+    assert building_ceiling_rooms(replace(measured, room_buildings=tuple(1 - b for b in measured.room_buildings))) == {}
+    assert building_ceiling_rooms(replace(measured, room_rings_pdf_pts=())) == {}
+    # Correct indices cannot authenticate a metric from another room.
+    changed = replace(measured.rooms[0], perimeter_m=measured.rooms[0].perimeter_m + 1)
+    assert building_ceiling_rooms(replace(measured, rooms=(changed, *measured.rooms[1:]))) == {}
+
+
+def test_explicit_raked_tag_is_not_issued_as_flat_building_coverage(monkeypatch):
+    import pb_layered_plan_publication as publication
+    from test_layered_plan_publication import confirmed
+    pdf = sheet()
+    confirmed(monkeypatch)
+    monkeypatch.setattr(publication, "_explicit_raked_rooms",
+                        lambda plan, words, shapes: {id(r) for r in plan.rooms if r.where == "LIVING"})
+    on = publish(pdf, building_ceiling_totals=True)
+    assert {name for name, _ in ceilings(on)} == {"BED", "STORE"}
+    assert any("raked ceiling" in n["reason"] for n in on.not_published)
+    assert publication.publish_whole_project(pdf, project_id="p", workspace_id=1,
+                                             building_ceiling_totals=True).reason == "explicit_raked_scope_requires_independent_issuer"
+
+
+def test_owner_allowance_cannot_be_applied_to_unknown_perimeter():
+    from pb_layered_plan_publication import ceiling_allowance_from_perimeter_m
+    assert ceiling_allowance_from_perimeter_m(20) == pytest.approx(0.2)
+    for value in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            ceiling_allowance_from_perimeter_m(value)
+
+
+def test_scoped_workspace_ceiling_reuses_one_plan_and_the_same_sealed_issuer(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import pb_layered_plan_publication as P
+    from pb_source_floor_plan_page_scope import (
+        FLOOR_PLAN, NOT_FLOOR_PLAN, SourceFloorPlanPageDecision, SourceFloorPlanPageScope,
+    )
+    from test_layered_plan_publication import confirmed
+
+    pdf = sheet()
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(pdf)
+    confirmed(monkeypatch)
+    expected = tuple(r for r in publish(pdf, building_ceiling_totals=True).customer_rows
+                     if r["quantity_family"] == "ceiling_lining")
+    floor = SourceFloorPlanPageDecision(0, FLOOR_PLAN, "bound", view_types=("floor_plan",), sheet_role="floor_plan")
+    section = SourceFloorPlanPageDecision(1, NOT_FLOOR_PLAN, "bound", view_types=("section",), sheet_role="section")
+    scope = SourceFloorPlanPageScope((floor, section), (0, 1), (0,), (1,))
+    args = dict(source_sha256=sha256(pdf).hexdigest(), source_scope=scope, selected_page_indices=(0, 1),
+                project_id="p", workspace_id=1)
+    original = M.measure_layered_plan
+    calls = []
+
+    def measured(*a, **kw):
+        calls.append(a[1])
+        return original(*a, **kw)
+
+    monkeypatch.setattr(M, "measure_layered_plan", measured)
+    monkeypatch.setattr(P, "_detail_readings", lambda *_: pytest.fail("ceiling-only route read unrelated details"))
+    recovered = P.project_scoped_layered_ceiling_rows(path, **args)
+    assert recovered == expected and len(recovered) == 2
+    assert calls == [1]
+    assert P.project_scoped_layered_ceiling_rows(path, **{**args, "source_sha256": "b" * 64}) == ()
+    mixed = replace(scope, decisions=(replace(floor, view_types=("floor_plan", "elevation")), section))
+    assert P.project_scoped_layered_ceiling_rows(path, **{**args, "source_scope": mixed}) == ()
+    wrong_height = replace(scope, decisions=(floor, replace(section, sheet_role="detail", view_types=("detail",))))
+    assert P.project_scoped_layered_ceiling_rows(path, **{**args, "source_scope": wrong_height}) == ()
 
 
 def test_the_handoff_passes_the_switch_only_when_asked(tmp_path, monkeypatch):
@@ -190,21 +300,22 @@ def test_the_all_roles_runner_forwards_both_effective_modes(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("enabled", (False, True))
-def test_the_benchmark_runner_forwards_the_switch_only_when_asked(tmp_path, monkeypatch, enabled):
+def test_the_benchmark_runner_forwards_both_effective_modes(tmp_path, monkeypatch, enabled):
     from tools import gpt3_owner_all_source_role_handoff as handoff
     from tools import run_frozen120_owner_benchmark as runner
 
     seen = []
     monkeypatch.setattr(handoff, "produce_all_source_roles", lambda **kwargs: (seen.append(kwargs), {"status": "COMPLETE"})[1])
     runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20,
-                            **({"layered_building_ceiling_totals": True} if enabled else {}))
-    assert "layered_building_ceiling_totals" in seen[0]
-    assert seen[0].get("layered_building_ceiling_totals", False) is enabled
+                            layered_building_ceiling_totals=enabled, chain_room_areas=enabled)
+    assert seen[0]["layered_building_ceiling_totals"] is enabled
+    assert seen[0]["chain_room_areas"] is enabled
     maps = tmp_path / "maps"
     maps.mkdir()
-    context = runner._checkpoint_context("app", maps, (), False, enabled)
-    # a run without the switch keeps the context of checkpoints saved before the switch existed
-    assert (context == runner._checkpoint_context("app", maps, (), False)) is not enabled
+    context = runner._checkpoint_context("app", maps, (), False, enabled, enabled)
+    assert context["publication_controls_schema"] == 2
+    assert context["layered_building_ceiling_totals"] is enabled and context["chain_room_areas"] is enabled
+    assert (context == runner._checkpoint_context("app", maps, (), False)) is enabled
 
 
 @pytest.mark.parametrize("mode", ("--check-only", "--saved-run-dir"))
@@ -350,3 +461,13 @@ def test_detail_finish_replaces_only_its_paired_room_frame_floor(monkeypatch):
     assert not any(q.family=="floor_finish_area" and q.metadata["source_page"]=="2" for q in ambiguous.quantities)
     assert any(q.family=="floor_finish_area" and q.metadata["location"]==target.where
                for q in ambiguous.quantities)
+
+
+def test_explicit_pitched_tag_excluded_from_flat_building_scope():
+    from types import SimpleNamespace
+    from shapely.geometry import box
+    from pb_layered_plan_publication import _explicit_raked_rooms
+    a,b=SimpleNamespace(),SimpleNamespace()
+    plan=SimpleNamespace(rooms=(a,b))
+    words=[(3,3,8,4,"[PITCHED",1,0,0),(8,3,10,4,"CEILING]",1,0,1)]
+    assert _explicit_raked_rooms(plan,words,(box(0,0,12,12),box(20,20,40,40)))=={id(a)}

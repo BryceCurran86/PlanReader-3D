@@ -162,7 +162,20 @@ def _corroborate_same_page_room_figure_scale(
     return (*matched_h, *matched_v)
 
 
-def _filled_same_page_scale_receipt(page, drawings, face, viewport_id, ref_x, ref_y):
+def _face_bound_span_witnesses(witnesses, face_bbox):
+    """Admit only the filled-terminator spans whose ends own this extent."""
+    x0, y0, x1, y1 = face_bbox
+    tolerance = 0.15  # native representation jitter, not the wall snap
+    return tuple(w for w in witnesses if (
+        (w.axis == "x" and abs(w.bbox_pdf_pts[0] - x0) <= tolerance
+         and abs(w.bbox_pdf_pts[2] - x1) <= tolerance
+         and y0 - tolerance <= (w.bbox_pdf_pts[1] + w.bbox_pdf_pts[3]) / 2 <= y1 + tolerance)
+        or (w.axis == "y" and abs(w.bbox_pdf_pts[1] - y0) <= tolerance
+            and abs(w.bbox_pdf_pts[3] - y1) <= tolerance
+            and x0 - tolerance <= (w.bbox_pdf_pts[0] + w.bbox_pdf_pts[2]) / 2 <= x1 + tolerance)))
+
+
+def _filled_same_page_scale_receipt(page, drawings, face, viewport_id, ref_x, ref_y, *, require_face_bound_spans=False):
     from pb_source_filled_dimension_spans import recover_filled_dimension_spans
     from pb_source_same_page_figured_scale_shadow import corroborate_same_page_figured_scale_shadow
 
@@ -230,11 +243,51 @@ def _filled_same_page_scale_receipt(page, drawings, face, viewport_id, ref_x, re
     witnesses = recover_filled_dimension_spans(
         drawings, verified, source_sha256=SOURCE_SHA256,
         page_number=face.page_number, viewport_id=viewport_id)
+    if require_face_bound_spans:
+        # A strictly expanded source face requires metric witnesses tied to
+        # both actual extents, rather than a coincident sheet calibration.
+        witnesses = _face_bound_span_witnesses(witnesses, face.source_bbox_pts)
     return corroborate_same_page_figured_scale_shadow(
         source_sha256=SOURCE_SHA256, page_number=face.page_number,
         target_viewport_id=viewport_id, page_rect_pts=tuple(page.rect),
         target_room_bbox_pdf_pts=face.source_bbox_pts, witnesses=witnesses,
         reference_mm_per_pt_x=ref_x, reference_mm_per_pt_y=ref_y)
+
+
+def _reconcile_native_and_structural_face(native, structural):
+    """Keep exact physical candidates without selecting by a room or expected area.
+
+    An enlarged structural ring is only a candidate here. Its material,
+    local figured spans, and source seal still have to pass the existing
+    issuer. Equivalent geometry keeps the previously accepted identity.
+    """
+    from shapely.geometry import Polygon, box
+
+    if native is None or structural is None:
+        return (structural if native is None else native), None
+    for face in (native, structural):
+        if (not isinstance(face, NativeTiledRoomFace)
+                or not face.physical_source_verified or face.commercial_permission
+                or not face.wall_support_source_path_ids or not face.hatch_support_source_path_ids
+                or len(set(face.raster_ocr_render_dpis)) < 2
+                or len(face.source_bbox_pts) != 4
+                or not all(math.isfinite(v) for v in face.source_bbox_pts)):
+            return None, "native_structural_face_authority_conflict"
+    if (native.page_number, native.room_label) != (structural.page_number, structural.room_label):
+        return None, "native_structural_face_identity_conflict"
+    if not structural.polygon_pdf_pts or not structural.boundary_source_path_ids:
+        return None, "native_structural_face_boundary_unavailable"
+    a = Polygon(native.polygon_pdf_pts) if native.polygon_pdf_pts else box(*native.source_bbox_pts)
+    b = Polygon(structural.polygon_pdf_pts)
+    if (not a.is_valid or not b.is_valid or min(a.area, b.area) <= 0
+            or any(abs(v-w) > .0001 for v,w in zip(b.bounds, structural.source_bbox_pts))):
+        return None, "native_structural_face_geometry_invalid"
+    if a.equals_exact(b, .0001) or a.symmetric_difference(b).area <= .0001 * (a.length + b.length):
+        return native, None
+    if (b.buffer(.0001).covers(a) and b.area > a.area
+            and set(native.hatch_support_source_path_ids) & set(structural.hatch_support_source_path_ids)):
+        return structural, None
+    return None, "native_structural_face_extent_conflict"
 
 
 def _issue_original_q5446_native_tiled_floor(
@@ -346,22 +399,42 @@ def _issue_original_q5446_native_tiled_floor(
                 page=target_page, page_number=page_number, room_label=room_label,
                 source_sha256=SOURCE_SHA256,
             )
-            if face is None:
+            expanded_structural_face = False
+            # Use the same original structural review for any hatch-owned
+            # rectangular face without a complete native room boundary.
+            # Do not choose a plan page, named room, or target quantity.
+            if face is None or (isinstance(face, NativeTiledRoomFace)
+                                and face.hatch_support_source_path_ids and not face.polygon_pdf_pts):
+                native_face = face
                 from pb_source_native_tiled_room_face_authority import find_footprint_bounded_native_tiled_room_face
-                face = find_footprint_bounded_native_tiled_room_face(
-                    pdf_bytes=payload, source_sha256=SOURCE_SHA256, page=target_page,
-                    page_number=page_number, room_label=room_label,
-                    require_plan_tile_hatch=not specification_names_floor)
+                try:
+                    structural_face = find_footprint_bounded_native_tiled_room_face(
+                        pdf_bytes=payload, source_sha256=SOURCE_SHA256, page=target_page,
+                        page_number=page_number, room_label=room_label,
+                        require_plan_tile_hatch=not specification_names_floor)
+                except (RuntimeError, OSError, ValueError, TypeError, KeyError, IndexError):
+                    if native_face is None:
+                        raise
+                    # Optional recovery failure is not contrary source
+                    # evidence and does not erase the existing source face.
+                    structural_face = None
+                face, conflict = _reconcile_native_and_structural_face(native_face, structural_face)
+                if conflict:
+                    return _blocked(conflict)
+                expanded_structural_face = (native_face is not None and structural_face is not None
+                                            and face is structural_face and face is not native_face)
             same_page_scale_pids: tuple[int, ...] = ()
             filled_scale_receipt = None
-            if page_number != 1 and isinstance(face, NativeTiledRoomFace):
-                corroborated_pids = _corroborate_same_page_room_figure_scale(
-                    target_drawings, face, mm_per_pt_x, mm_per_pt_y,
-                )
+            if (page_number != 1 or expanded_structural_face) and isinstance(face, NativeTiledRoomFace):
+                corroborated_pids = (None if expanded_structural_face else
+                    _corroborate_same_page_room_figure_scale(
+                        target_drawings, face, mm_per_pt_x, mm_per_pt_y,
+                    ))
                 if corroborated_pids is None:
                     receipt = _filled_same_page_scale_receipt(
                         target_page, target_drawings, face, viewport_id,
-                        mm_per_pt_x, mm_per_pt_y)
+                        mm_per_pt_x, mm_per_pt_y,
+                        require_face_bound_spans=expanded_structural_face)
                     if receipt.status != "CORROBORATED_SAME_PAGE_FIGURED_SCALE_SHADOW":
                         return _blocked("original_same_page_figured_scale_unavailable")
                     corroborated_pids = receipt.supporting_source_path_ids

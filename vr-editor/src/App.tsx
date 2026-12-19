@@ -23,6 +23,20 @@ import {DesignReviewPanel} from "./DesignReviewPanel";
 import {captureAlternative,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
+import { AU_WIND_CLASSES, type AuWindClass } from "./auFramingVisual";
+import { evaluateAuBuildingCompliance } from "./auStandardsCompliance";
+import {
+  AU_HOUSE_TEMPLATES,
+  AU_STYLE_PALETTES,
+  computeLiveQuantityPill,
+  computeRoomSchedule,
+  computeSunPosition,
+  instantiateHouseTemplate,
+  measureLaserSegment,
+  type HouseTemplateId,
+} from "./vrEditorToolkit";
+import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
+import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
@@ -62,11 +76,21 @@ import {PreciseCommandPanel} from "./PreciseCommandPanel";
 import {localBuildingShell,DEFAULT_SHELL,skylightLayoutFits} from "./connectedDraftShell";
 import {starterManifest,starterBuild,starterBounds,STARTER_SHELL} from "./starterHouse";
 import {starterFurnishings} from "./starterFurnishings";
+import {
+  AU_LOT_PRESETS,
+  BLANK_BLOCK_SHELL,
+  DEFAULT_AU_SETBACKS,
+  blankBlockBuild,
+  blankBlockManifest,
+  checkLotSetbackCompliance,
+  createLotSiteBounds,
+  createRectangularRoomWalls,
+} from "./scratchHouse";
 import type {DraftPickKind} from "./buildScene";
 import type {ShellSettings} from "./connectedDraftShell";
 import {canChangeShell,recordShellEdit,shellHistoryDestination,stepShellHistory} from "./shellHistory";
 import type {ShellHistory} from "./shellHistory";
-import {DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation";
+import {DEFAULT_ROOF_OPTIONS,validRoofOptions,addGableDraft,removeGableDraft,transformGableDraft,gableArea,roofComponentMaterial,setRoofComponentMaterial,upsertRoofSection,removeRoofSection,sectionArea,connectSectionGable,disconnectSectionGable,sectionSeams} from "./roofPresentation";
 import { PcVr2SetupPanel } from "./PcVr2SetupPanel";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
 import { freshReviewNotes } from "./reviewNotes";
@@ -124,9 +148,14 @@ export function App() {
   const [draftPickKind,setDraftPickKind]=useState<DraftPickKind>("auto");
   const [draftSelection,setDraftSelection]=useState<string|null>(null);
   const [deselectSerial,setDeselectSerial]=useState(0);
-  const [panel, setPanel] = useState<"plan" | "items" | "review" | "settings">("plan");
+  const [panel, setPanel] = useState<"plan" | "build" | "items" | "review" | "settings">("build");
+  const [lotPresetId, setLotPresetId] = useState<string>(AU_LOT_PRESETS[1].id);
+  const [selectedCeilingId, setSelectedCeilingId] = useState<string>("");
   const catalogueOpen = panel === "items";
   const [stage, setStage] = useState<ConstructionStage>("finished");
+  const [windClass, setWindClass] = useState<AuWindClass>("N2");
+  const [auJurisdiction, setAuJurisdiction] = useState("QLD");
+  const [auBuildingClass, setAuBuildingClass] = useState("housing");
   const [planPreview,setPlanPreview]=useState(false);
   const [gestureSettings,setGestureSettings]=useState(DEFAULT_GESTURE_SETTINGS);
   const [liningBoard,setLiningBoard]=useState<LiningBoard>("standard");
@@ -148,8 +177,10 @@ export function App() {
   const [siteStore,setSiteStore]=useState<{scene:SceneManifest;bounds:SiteBounds|null;fence:FenceSettings;autoFence?:AutoFenceSettings}|null>(null);
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
-  const [renderQuality, setRenderQuality] = useState<RenderQuality>("balanced");
+  const [renderQuality, setRenderQuality] = useState<RenderQuality>("high");
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
+  const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
+  const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
   const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number}>({mode:"isometric",focus:"scene",serial:0});
@@ -225,7 +256,8 @@ export function App() {
   }, []);
 
   const finishLoad = useCallback((request: AbortController, result: SceneManifest | Error,
-    origin: "workspace" | "local" | "demo" | "starter",
+    origin: "workspace" | "local" | "demo" | "starter" | "scratch",
+    scratchLot?: { widthM: number; depthM: number },
   ) => {
     if (pendingLoad.current !== request || request.signal.aborted) return;
     pendingLoad.current = null;
@@ -234,23 +266,31 @@ export function App() {
       setError(result.message);
       return;
     }
+    latestManifest.current = result;
     setManifest(result);
     setSlabStore(null);
     const initialSite=result.siteBoundary!==undefined
       ? {scene:result,bounds:importSiteBoundary(result.siteBoundary,result.scope.sourceSha256),fence:DEFAULT_FENCE}
-      : null;
+      : origin === "scratch"
+        ? {scene:result,bounds:createLotSiteBounds(scratchLot?.widthM ?? 15, scratchLot?.depthM ?? 30),fence:DEFAULT_FENCE}
+        : null;
     setSiteStore(initialSite);
     originalStarter.current=null;
     setStarterReset(null);
     setAuthenticatedSource(origin === "workspace");
     setDemoScene(origin === "demo" ? result : null);
-    setStarterScene(origin==="starter"?result:null);
+    setStarterScene(origin==="starter"||origin==="scratch"?result:null);
     setDraftSelection(null);setDraftPickKind("auto");
     setDraftState(freshDrafts(result)); setReviewNotes(freshReviewNotes(result));
     setWallMoveState(freshWallMoves(result)); setMoveMode("inspect"); setMoveError(null);
     setTeleportMode(false); setTeleportMessage(null);
     originalFinishDraft.current=emptyItemDraft(scopeKey(result));
-    if (origin === "starter") {
+    if (origin === "scratch") {
+      const build = blankBlockBuild();
+      const items = emptyItemDraft(scopeKey(result));
+      setPlaced({scene:result,build});
+      setCatalogueSession({scene:result,itemId:null,turn:0,draft:items});
+    } else if (origin === "starter") {
       const initial=starterBuild(result);
       const key=scopeKey(result);
       let normalized:{build:BuildState;items:ItemDraft}={build:initial,items:starterFurnishings(result)};
@@ -268,13 +308,13 @@ export function App() {
       setCatalogueSession(null);
     }
     setResize(null);
-    setShellStore(origin==="starter"?{scene:result,settings:STARTER_SHELL}:null);
+    setShellStore(origin==="starter"||origin==="scratch"?{scene:result,settings:origin==="scratch"?BLANK_BLOCK_SHELL:STARTER_SHELL}:null);
     setAddedWallSketch(null); setAddedWallBatchSketches([]); setWallReview(null);
     setSelectedId(null); setClipboardMessage(null); setCaptureStatus(null);
     setInspection({ ...DEFAULT_INSPECTION }); setSourceSheet(""); setLevel("all");
-    setStage("finished"); setPanel("plan"); setLastEdit("source");
-    setBuildHint(""); setToolMessage("");setVrRate("");setVrDraftStatus("");
-    setCameraRequest(current => ({ mode: "isometric", focus: "scene", serial: current.serial + 1 }));
+    setStage("finished"); setPanel(origin==="scratch"||origin==="starter"?"build":"plan"); setLastEdit("source");
+    setBuildHint(""); setToolMessage(origin==="scratch"?"Blank block ready · draw walls or use Quick Add Room in Build & Site.":"");setVrRate("");setVrDraftStatus("");
+    setCameraRequest(current => ({ mode: origin==="scratch"?"plan":"isometric", focus: "scene", serial: current.serial + 1 }));
   }, []);
 
   useEffect(() => {
@@ -299,6 +339,33 @@ export function App() {
         if (!isSceneManifest(data) || data.scope.workspaceId !== workspace)
           throw new Error("The workspace returned an invalid scene or different workspace ID.");
         finishLoad(request, data, "workspace");
+        // If this workspace also publishes a schema-valid editable 3D design draft
+        // (walls, doors, windows, ceilings, floor finishes & roof), hydrate it automatically.
+        try {
+          const draftResponse = await fetch(`/api/editor/workspaces/${encodeURIComponent(workspace)}/draft`, {
+            credentials: "include", headers: { Accept: "application/json" },
+            cache: "no-store",
+          });
+          if (draftResponse.ok) {
+            const draftData: unknown = await draftResponse.json();
+            if (latestManifest.current === data) {
+              const leftOut: string[] = [];
+              const restored = restoreVrReview(data, draftData, leftOut);
+              setPlaced({ scene: data, build: restored.build });
+              setServiceStore({ scene: data, connections: restored.services });
+              setSiteStore(restored.site ? { scene: data, ...restored.site } : null);
+              setSlabStore({ scene: data, history: freshSlabHistory(restored.slabs) });
+              setShellStore(restored.shell ? { scene: data, settings: restored.shell } : null);
+              setCatalogueSession({ scene: data, itemId: null, turn: 0, draft: restored.itemDraft });
+              setLastEdit("draw");
+              if (leftOut.length) setToolMessage(`Building loaded. ${leftOut.length} fitting${leftOut.length === 1 ? "" : "s"} could not be read and ${leftOut.length === 1 ? "was" : "were"} left out: ${leftOut.slice(0, 5).join(", ")}${leftOut.length > 5 ? "…" : ""}`);
+            }
+          }
+        } catch (error) {
+          // The read-only source view stays open, but say why the finished building is missing.
+          if (latestManifest.current === data)
+            setToolMessage(`The saved 3D building could not be opened, so only the basic source view is shown: ${error instanceof Error ? error.message : "unknown error"}.`);
+        }
       } catch (error) {
         finishLoad(request, error instanceof Error ? error : new Error("Workspace failed to load."), "workspace");
       }
@@ -342,7 +409,7 @@ export function App() {
   const buildState = placed && placed.scene === manifest ? placed.build : EMPTY_BUILD;
   const sourceLevels=useMemo(()=>[...new Set((manifest?.objects??[]).map(o=>o.levelId).filter((id):id is string=>!!id))].sort(),[manifest]);
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
-  const buildLevel=level==="all"?(levels.length===1?levels[0]:null):levels.includes(level)?level:null;
+  const buildLevel=level==="all"?(levels[0]??null):levels.includes(level)?level:null;
   const storeySupport=nextStoreySupport(sourceLevels,buildState,buildLevel);
   // Undoing a newly added storey must not strand editing on a removed level.
   useEffect(()=>{
@@ -408,6 +475,48 @@ export function App() {
       setRecoveryScene(manifest);
     }catch{setVrDraftStatus("Browser local storage unavailable.");}
   }
+  const [availableWorkspaces, setAvailableWorkspaces] = useState<string[]>([]);
+  const [qualityTier, setQualityTier] = useState<QualityTier>(() =>
+    detectRecommendedQualityTier(typeof navigator !== "undefined" ? navigator.userAgent : "", false),
+  );
+  const [sunHour, setSunHour] = useState<number>(11.5);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<HouseTemplateId>("au-3bed-family");
+  const [customLotW, setCustomLotW] = useState<number>(15);
+  const [customLotD, setCustomLotD] = useState<number>(30);
+  const [laserA, setLaserA] = useState<[number, number, number]>([0, 0, 0]);
+  const [laserB, setLaserB] = useState<[number, number, number]>([4, 2.59, 3]);
+  const [tourRoomIdx, setTourRoomIdx] = useState<number>(0);
+  const [showGroundGhost, setShowGroundGhost] = useState<boolean>(true);
+  useEffect(() => {
+    let active = true;
+    fetch("/api/workspaces", { headers: { Accept: "application/json" } })
+      .then(r => (r.ok ? r.json() : null))
+      .then((d: { workspaces?: string[] } | null) => {
+        if (active && Array.isArray(d?.workspaces)) setAvailableWorkspaces(d.workspaces);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        stepHistory("undo");
+      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) {
+        e.preventDefault();
+        stepHistory("redo");
+      } else if (e.key === "Escape") {
+        onBuildAction({ kind: "done" });
+      } else if (e.shiftKey && e.key.toLowerCase() === "p" && manifest) {
+        e.preventDefault();
+        setClientMode(v => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
   function discardRecovery(){
     if(!recoveryKey)return;
     try{setRecoveryScene(null);localStorage.removeItem(recoveryKey);setVrDraftStatus("Local recovery discarded.");}
@@ -416,7 +525,26 @@ export function App() {
   const activeItem = getCatalogueItem(catalogue?.itemId ?? null);
   const isDemo = manifest !== null && manifest === demoScene;
   const isStarter=!!manifest&&manifest===starterScene;
-  const baseFootprint = useMemo(() => manifest && (isStarter?starterBounds(buildState.walls):footprintBounds(manifest, isDemo)), [manifest, isDemo,isStarter,buildState.walls]);
+  const baseFootprint = useMemo(() => {
+    if (!manifest) return null;
+    // An opened plan keeps its own outline: one drawn wall must not become the whole building.
+    const planned = isStarter ? null : footprintBounds(manifest, isDemo);
+    if (planned) return planned;
+    if (buildState.walls.length > 0) {
+      const sb = starterBounds(buildState.walls);
+      if (sb) return sb;
+      const pts = buildState.walls.flatMap(w => [w.start, w.end]);
+      if (pts.length) {
+        return {
+          minX: Math.min(...pts.map(p => p[0])),
+          maxX: Math.max(...pts.map(p => p[0])),
+          minZ: Math.min(...pts.map(p => p[1])),
+          maxZ: Math.max(...pts.map(p => p[1])),
+        };
+      }
+    }
+    return footprintBounds(manifest, isDemo);
+  }, [manifest, isDemo, isStarter, buildState.walls]);
   const site=siteStore&&siteStore.scene===manifest?siteStore:null;
   const siteBounds=site?.bounds??null;
   const fence=site?.fence??DEFAULT_FENCE;
@@ -539,10 +667,10 @@ export function App() {
     if (!manifest) return;
     const candidate=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
     if((candidate.walls!==buildState.walls||candidate.ceilings!==buildState.ceilings)&&!skylightLayoutFits(candidate.walls,candidate.ceilings,shellSettings,buildLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Remove or reposition it first.");return;}
-    if(action.kind!=="undo"&&action.kind!=="redo"&&action.kind!=="tool"&&action.kind!=="done"&&commitJunctionEdit(updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes)))return;
+    if(action.kind!=="undo"&&action.kind!=="redo"&&action.kind!=="tool"&&action.kind!=="done"&&commitJunctionEdit(candidate))return;
     setPlaced(previous => {
       const current = previous?.scene === manifest ? previous.build : EMPTY_BUILD;
-      const build = updateBuild(current, action, scopeKey(manifest), buildLevel, buildSizes);
+      const build = current === buildState ? candidate : updateBuild(current, action, scopeKey(manifest), buildLevel, buildSizes);
       return build === current ? previous : { scene: manifest, build };
     });
   }
@@ -1014,6 +1142,17 @@ export function App() {
     if (activeAddedWallSketch) drafts.push(activeAddedWallSketch);
     return currentItemPlacements(catalogue.draft.items, manifest, drafts, isDemo, buildState.ceilings);
   }, [manifest, catalogue?.draft.items, activeBatchSketches, buildState.walls, buildState.ceilings, activeAddedWallSketch, isDemo]);
+  const auCompliance = useMemo(() => manifest ? evaluateAuBuildingCompliance({
+    walls: buildState.walls,
+    ceilings: buildState.ceilings,
+    items: placedItems,
+    designStoreys: buildState.designStoreys,
+    windClass,
+    jurisdiction: auJurisdiction,
+    buildingClass: auBuildingClass,
+    levelId: buildLevel,
+    scopeKey: scopeKey(manifest),
+  }) : null, [manifest, buildState.walls, buildState.ceilings, buildState.designStoreys, placedItems, windClass, auJurisdiction, auBuildingClass, buildLevel]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
   const routedStudyGeometry=useMemo(()=>({...pricedStudyGeometry,...(serviceConnections.length?{serviceLengths:serviceStudy.lengths}:{}),siteFence:displayedSite}),[pricedStudyGeometry,serviceStudy,serviceConnections.length,displayedSite]);
   const assemblyStudy=useAssemblyStudy(routedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
@@ -1126,15 +1265,213 @@ export function App() {
   const cameraOptions: readonly [CameraView, string][] = [
     ["isometric", "3D"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
   ];
-  const panels = manifest ? [["plan", "Plan"], ["items", "Items"], ["review", "Review"], ["settings", "Settings"]] as const :
+  const panels = manifest ? [["plan", "Plan"], ["build", "Build & Site"], ["items", "Items"], ["review", "Review"], ["settings", "Settings"]] as const :
     [["plan", "Plan"], ["settings", "Settings"]] as const;
+  const levelCeilings = useMemo(
+    () => manifest && buildLevel ? buildState.ceilings.filter(c => c.levelId === buildLevel && c.scopeKey === scopeKey(manifest)) : [],
+    [manifest, buildLevel, buildState.ceilings],
+  );
+  const activeCeilingForPanel = useMemo(() => {
+    if (!levelCeilings.length) return null;
+    const fromDraft = draftSelection ? levelCeilings.find(c => c.proposalId === draftSelection) : undefined;
+    if (fromDraft) return fromDraft;
+    const fromSelect = selectedCeilingId ? levelCeilings.find(c => c.proposalId === selectedCeilingId) : undefined;
+    return fromSelect ?? levelCeilings[0];
+  }, [levelCeilings, draftSelection, selectedCeilingId]);
+  const setbackCompliance = useMemo(
+    () => checkLotSetbackCompliance(buildState.walls.filter(w => !buildLevel || w.levelId === buildLevel), displayedSite.bounds, DEFAULT_AU_SETBACKS),
+    [buildState.walls, buildLevel, displayedSite.bounds],
+  );
+  function startBlankBlock(widthM?: number, depthM?: number) {
+    const preset = AU_LOT_PRESETS.find(p => p.id === lotPresetId) ?? AU_LOT_PRESETS[1];
+    const w = widthM ?? preset.widthM;
+    const d = depthM ?? preset.depthM;
+    finishLoad(startLoad(), blankBlockManifest(w, d), "scratch", { widthM: w, depthM: d });
+  }
+  const liveRoomSchedule = useMemo(
+    () => (manifest && buildLevel ? computeRoomSchedule(buildState.walls, buildState.ceilings, buildLevel, scopeKey(manifest)) : []),
+    [manifest, buildLevel, buildState.walls, buildState.ceilings],
+  );
+  const liveQtyPill = useMemo(
+    () => (manifest && buildLevel ? computeLiveQuantityPill(buildState.walls, buildState.ceilings, buildLevel, scopeKey(manifest)) : null),
+    [manifest, buildLevel, buildState.walls, buildState.ceilings],
+  );
+  const sunTelemetry = useMemo(() => computeSunPosition(sunHour), [sunHour]);
+
+  function applyHouseTemplate(templateId: HouseTemplateId) {
+    if (!manifest || !buildLevel) return;
+    const lot = displayedSite.bounds;
+    const ox = lot ? Math.round((lot.minX + 1.5) * 100) / 100 : 0;
+    const oz = lot ? Math.round((lot.minZ + 6.0) * 100) / 100 : 0;
+    const walls = instantiateHouseTemplate(templateId, {
+      originX: ox,
+      originZ: oz,
+      heightM: buildSizes.wallHeightM,
+      scopeKey: scopeKey(manifest),
+      levelId: buildLevel,
+    });
+    onBuildAction({ kind: "add-room-box", walls });
+    const tpl = AU_HOUSE_TEMPLATES.find(t => t.id === templateId);
+    setToolMessage(`Placed ${tpl?.label ?? templateId} with automatic slab, room ceilings, floors & roof.`);
+  }
+
+  function quickAddRoom(widthM: number, depthM: number, external = true) {
+    if (!manifest || !buildLevel) return;
+    const lot = displayedSite.bounds;
+    const baseX = lot ? Math.round((lot.minX + Math.max(1.5, (lot.maxX - lot.minX - widthM) / 2)) * 100) / 100 : 0;
+    const baseZ = lot ? Math.round((lot.minZ + Math.min(6.0, Math.max(1.5, (lot.maxZ - lot.minZ - depthM) / 3))) * 100) / 100 : 0;
+    const walls = createRectangularRoomWalls({
+      x: baseX,
+      z: baseZ,
+      widthM,
+      depthM,
+      heightM: buildSizes.wallHeightM,
+      scopeKey: scopeKey(manifest),
+      levelId: buildLevel,
+      external,
+    });
+    onBuildAction({ kind: "add-room-box", walls });
+    setToolMessage(`Added ${widthM} × ${depthM} m ${external ? "exterior shell" : "room"} with automatic slab, floor, ceiling & roof.`);
+  }
+
+  async function syncLiveTakeoffQuote() {
+    if (!manifest || !authenticatedSource) return;
+    try {
+      setLiveQuoteSync("Recalculating 17-trade quote…");
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/recalculate`, {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: draftJson,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { grand_total_inc_gst?: number; delta_inc_gst?: number };
+      const tot = Number(d.grand_total_inc_gst ?? 0);
+      const del = Number(d.delta_inc_gst ?? 0);
+      const sign = del >= 0 ? "+" : "";
+      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Inc GST (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`);
+    } catch {
+      setLiveQuoteSync("Live server quote sync unavailable.");
+    }
+  }
+
+  async function saveDraftToServer() {
+    if (!manifest || !authenticatedSource) return;
+    try {
+      setLiveQuoteSync("Saving revision to server…");
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/save`, {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: draftJson,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { revision_id?: string };
+      setLiveQuoteSync(`Saved revision ${d.revision_id ?? "ok"}`);
+    } catch {
+      setLiveQuoteSync("Server save unavailable.");
+    }
+  }
+
+  async function generateVariationOrder() {
+    if (!manifest || !authenticatedSource) return;
+    try {
+      setLiveQuoteSync("Generating Variation Order…");
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/variation`, {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ project_name: manifest.scope.projectId, draft: JSON.parse(draftJson) }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { variation_order?: { variation_number?: string; delta_inc_gst_aud?: number } };
+      const vo = d.variation_order;
+      const blob = new Blob([JSON.stringify(d, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${vo?.variation_number ?? "variation-order"}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      const del = Number(vo?.delta_inc_gst_aud ?? 0);
+      setLiveQuoteSync(`${vo?.variation_number ?? "VO"} exported (${del >= 0 ? "+" : ""}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Inc GST)`);
+    } catch {
+      setLiveQuoteSync("Variation Order export unavailable.");
+    }
+  }
+
+  function export2dFloorPlanSvg() {
+    if (!manifest || !buildLevel) return;
+    const svg = buildDimensionedFloorPlanSvg({
+      projectName: manifest.scope.projectId || "PlanReader 3D",
+      levelLabel: buildLevel,
+      walls: buildState.walls,
+      ceilings: buildState.ceilings,
+      levelId: buildLevel,
+      scopeKey: scopeKey(manifest),
+      siteBounds: displayedSite.bounds,
+    });
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(manifest.scope.workspaceId || "planreader").replace(/[^a-z0-9-_]/gi, "_")}_2d_plan.svg`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setToolMessage("Exported printable dimensioned 2D architectural floor plan SVG.");
+  }
+
+  function exportViewportSnapshotPng() {
+    const canvas = document.querySelector<HTMLCanvasElement>(".viewport canvas");
+    if (!canvas) { setToolMessage("3D canvas not ready for snapshot."); return; }
+    try {
+      const out = document.createElement("canvas");
+      out.width = canvas.width;
+      out.height = canvas.height + 44;
+      const ctx = out.getContext("2d");
+      if (!ctx) return;
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(canvas, 0, 0);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "600 15px Segoe UI, sans-serif";
+      const title = `${manifest?.scope.projectId ?? "PlanReader 3D"} · ${buildState.walls.length} walls · ${new Date().toLocaleDateString("en-AU")}`;
+      ctx.fillText(title, 16, canvas.height + 28);
+      const a = document.createElement("a");
+      a.href = out.toDataURL("image/png");
+      a.download = `${(manifest?.scope.workspaceId ?? "planreader-3d").replace(/[^a-z0-9-_]/gi, "_")}_snapshot.png`;
+      a.click();
+      setToolMessage("Exported branded 3D PNG snapshot.");
+    } catch {
+      setToolMessage("Snapshot export failed.");
+    }
+  }
 
   return <div className="app-shell">
     <header className="app-header">
-      <h1>PlanReader 3D &amp; VR</h1>
+      <h1>PlanReader 3D &amp; VR{clientMode ? " · Client Walkthrough" : ""}</h1>
       <div className="project-actions">
         {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
-        <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>
+        {liveQtyPill && liveQtyPill.wallsCount > 0 && <span className="perf-hud-pill" title="Live local geometry summary & GPU tier">{liveQtyPill.summaryText} · {QUALITY_PRESETS[qualityTier].label}</span>}
+        {liveQuoteSync && <span className="header-state" data-live-quote="true">{liveQuoteSync}</span>}
+        {manifest && authenticatedSource && <button type="button" onClick={() => void syncLiveTakeoffQuote()}>Recalculate Quote</button>}
+        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
+        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
+        {manifest && <button type="button" onClick={export2dFloorPlanSvg}>2D Plan SVG</button>}
+        {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
+        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
+        {!clientMode && availableWorkspaces.length > 0 && (
+          <select
+            aria-label="Switch published residential project"
+            value={availableWorkspaces.includes(manifest?.scope.workspaceId ?? "") ? manifest!.scope.workspaceId : ""}
+            onChange={e => {
+              const slug = e.currentTarget.value;
+              if (slug) {
+                window.location.href = `/?workspace=${encodeURIComponent(slug)}`;
+              }
+            }}
+          >
+            <option value="">Switch plan…</option>
+            {availableWorkspaces.map(ws => <option key={ws} value={ws}>{ws.toUpperCase()}</option>)}
+          </select>
+        )}
+        {!clientMode && <button type="button" onClick={() => startBlankBlock()}>New Blank Block</button>}
+        {!clientMode && <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>}
         <input ref={planFile} type="file" accept="application/json,.json" hidden
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
@@ -1142,11 +1479,43 @@ export function App() {
     {busy && <p className="load-message" role="status">Opening scene…</p>}
     {error && <p className="load-message error" role="alert">{error}</p>}
 
+    {clientMode && manifest && liveRoomSchedule.length > 0 && (
+      <div className="quick-preset-row" style={{ padding: "8px 14px", background: "#0f172a", color: "#f8fafc", alignItems: "center", justifyContent: "space-between" }} aria-label="Client walkthrough presentation bar">
+        <span><strong>Client Walkthrough:</strong> {liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].label} ({liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].areaM2.toFixed(1)} m²)</span>
+        <div className="quick-preset-row" style={{ margin: 0 }}>
+          <button type="button" onClick={() => setTourRoomIdx(i => (i - 1 + liveRoomSchedule.length) % liveRoomSchedule.length)}>◀ Prev Room</button>
+          <button type="button" onClick={() => setTourRoomIdx(i => (i + 1) % liveRoomSchedule.length)}>Next Room ▶</button>
+          {([8.5, 12.0, 17.0] as const).map((hr, idx) => <button key={hr} type="button" onClick={() => setSunHour(hr)}>{["Morning", "Noon", "Golden Hr"][idx]}</button>)}
+          {AU_STYLE_PALETTES.slice(0, 2).map(pal => <button key={pal.id} type="button" onClick={() => editDisplayedFence({ ...displayedSite.fence, color: pal.fenceColour })}>{pal.label}</button>)}
+        </div>
+      </div>
+    )}
+    {!clientMode && manifest && levels.length > 1 && (
+      <div className="quick-preset-row" style={{ padding: "4px 14px", background: "#1e293b", color: "#e2e8f0", alignItems: "center" }} aria-label="Multi-storey level switcher">
+        <span><strong>Storey:</strong></span>
+        {levels.map(lv => <button key={lv} type="button" aria-pressed={level === lv} onClick={() => setLevel(lv)}>{lv}</button>)}
+        <label style={{ marginLeft: "10px", fontSize: "12px" }}><input type="checkbox" checked={showGroundGhost} onChange={e => setShowGroundGhost(e.currentTarget.checked)} /> Ground alignment guide</label>
+      </div>
+    )}
     <main className="workspace-layout">
       <section className="viewer-panel" aria-label="Building scene">
         {manifest ? <>
           <div className="view-toolbar" aria-label="Scene views">
             <ConstructionView stage={stage} onStage={onStage} />
+            <label title="AS 4055 Wind Class driving live AS 1684.2/3 bracing and cyclone tie-down rods">Wind
+              <select value={windClass} onChange={e => setWindClass(e.currentTarget.value as AuWindClass)}>
+                {AU_WIND_CLASSES.map(code => <option key={code} value={code}>{code}</option>)}
+              </select>
+            </label>
+            {auCompliance && <button type="button" onClick={() => setPanel("settings")}
+              title={auCompliance.disclaimer}
+              style={{
+                background: auCompliance.summary.fail > 0 ? "#6a2128" : auCompliance.summary.warn > 0 ? "#5a3f11" : "#174b3a",
+                color: "#fff",
+                border: "1px solid rgba(255,255,255,0.22)",
+              }}>
+              AU Standards ({windClass}): {auCompliance.summary.pass}✓ {auCompliance.summary.warn > 0 ? `· ${auCompliance.summary.warn}⚠` : ""} {auCompliance.summary.fail > 0 ? `· ${auCompliance.summary.fail}✕` : ""}
+            </button>}
             <button type="button" aria-pressed={outdoor} onClick={()=>setOutdoor(v=>!v)}>{outdoor?"Grass & sky: on":"Grass & sky: off"}</button>
             <label>Preview board <select value={liningBoard} onChange={e=>setLiningBoard(e.currentTarget.value as LiningBoard)} title="Visual board colour only, not a certified assembly"><option value="standard">Standard</option><option value="wet-area">Wet-area</option><option value="fire-rated">Fire-rated</option></select></label>
             <ConstructionLayerPanel layers={layers} onLayers={setLayers}/>
@@ -1178,124 +1547,12 @@ export function App() {
             {!resizeEnabled && <button type="button" onClick={resetFootprint}>Return to source size</button>}
           </p>}
 
-          <details className="footprint-tools"><summary>Independent concrete slabs</summary>
-            <p>Local design rectangles, independent of the building shell. Volumes are nominal; overlapping slabs are not deducted.</p>
-            <button type="button" disabled={!buildLevel || resizeEnabled || !!projection || independentSlabs.length >= 100}
-              onClick={() => createLocalSlab("driveway")}>Add independent slab</button>
-            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>editLocalSlab(s,{...s,...patch});return <fieldset key={s.id} disabled={resizeEnabled||!!projection}><legend>{s.kind} · {s.levelId}</legend>
-              <label>Type <select value={s.kind} onChange={e=>edit({kind:e.currentTarget.value as SlabKind})}>{SLAB_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
-              {([["x","X (m)"],["z","Z (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
-              <label>Slab finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
-              <p>{slabArea(s).toFixed(2)} m² · {slabVolume(s).toFixed(3)} m³ nominal concrete</p>
-              <button type="button" onClick={()=>deleteLocalSlab(s.id,s.levelId)}>Remove slab</button></fieldset>;})}
-          </details>
-          <details className="footprint-tools"><summary>Property boundary &amp; visual fence</summary>
-            <label>Import registered site boundary JSON <input type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void importBoundaryFile(file);}}/></label>
-            {siteBounds?.evidence&&<p>Source-matched review candidate · site page {siteBounds.evidence.pageIndex+1}{siteBounds.evidence.dwellingPageIndex!==undefined?` · dwelling page ${siteBounds.evidence.dwellingPageIndex+1}`:" · graphical dwelling match"}. Not a verified cadastral survey.</p>}
-            <p>Manual site outline only, not a verified survey. Coordinates are model metres; the land does not resize with the dwelling.</p>
-            {!siteBounds?<button type="button" disabled={!baseFootprint} onClick={()=>{if(baseFootprint)editSite({minX:baseFootprint.minX-3,maxX:baseFootprint.maxX+3,minZ:baseFootprint.minZ-3,maxZ:baseFootprint.maxZ+3});}}>Create illustrative boundary (3 m around building)</button>:<>
-              {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;editSite({...siteBounds,[key]:n});}}/></label>)}
-              <p>Draft site: {siteArea(siteBounds).toFixed(2)} m² · {sitePerimeter(siteBounds).toFixed(2)} m perimeter · {siteBounds.verticesXZ?.length??4} edges</p>
-              <button type="button" onClick={()=>editSite(null)}>Hide boundary</button></>}
-            {!siteBounds&&manifest.siteBoundary===undefined&&<>
-              <label><input type="checkbox" checked={fallbackFence.enabled} onChange={e=>setFallbackFence({...fallbackFence,enabled:e.currentTarget.checked})}/> Automatic fence around building and slabs when the plan has no boundary</label>
-              <label>Automatic fence offset (m)<input type="number" min=".5" max="50" step=".1" key={fallbackFence.offsetM} defaultValue={fallbackFence.offsetM} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(validFallbackOffset(n))setFallbackFence({...fallbackFence,offsetM:n});}}/></label>
-              {displayedSite.source==="fallback"&&displayedSite.bounds&&<p>Automatic {displayedSite.fence.style} fence · {sitePerimeter(displayedSite.bounds).toFixed(2)} m of fence · {displayedSite.bounds.verticesXZ?.length??4} edges · follows the building and slabs as they are resized. Illustrative only.</p>}
-            </>}
-            <label>Fence style <select value={displayedSite.fence.style} onChange={e=>editDisplayedFence({...displayedSite.fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
-            <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={displayedSite.fence.heightM} defaultValue={displayedSite.fence.heightM} onBlur={e=>editDisplayedFence({...displayedSite.fence,heightM:e.currentTarget.valueAsNumber})}/></label>
-            <label>Fence colour<input type="color" value={displayedSite.fence.color} onChange={e=>editDisplayedFence({...displayedSite.fence,color:e.currentTarget.value})}/></label>
-            {displayedSite.bounds&&<><p>{fenceLayout(displayedSite.bounds,displayedSite.fence).fenceM.toFixed(2)} m net fencing · {fenceLayout(displayedSite.bounds,displayedSite.fence).gateCount} gates · {fenceLayout(displayedSite.bounds,displayedSite.fence).unresolved} unresolved gate positions.</p>
-            {displayedSite.source==="fallback"&&<button type="button" onClick={()=>editSite(displayedSite.bounds,displayedSite.fence)}>Make current fence manually editable</button>}
-            {siteBounds&&!siteBounds.evidence&&<details><summary>Edit individual fence corners (metres)</summary>{siteCorners(siteBounds).map((v,i)=><fieldset key={i}><legend>Corner {i+1}</legend>{([0,1] as const).map(k=><label key={k}>{k===0?"X":"Z"}<input type="number" step=".05" key={v[k]} defaultValue={v[k]} onBlur={e=>{const q:[number,number]=[...v];q[k]=e.currentTarget.valueAsNumber;const b=moveFenceVertex(siteBounds,i,q);if(b)editSite(b);else setToolMessage("Invalid or intersecting fence corner.");}}/></label>)}</fieldset>)}</details>}
-            {displayedSite.source!=="fallback"&&<details><summary>Gate placement</summary><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:[...(displayedSite.fence.gates??[]),{edge:0,center:.5,widthM:1}]})}>Add gate</button>{(displayedSite.fence.gates??[]).map((g,i)=>{const edit=(patch:Partial<typeof g>)=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.map((v,j)=>j===i?{...v,...patch}:v)});return <fieldset key={i}><legend>Gate {i+1}</legend><label>Fence edge<select value={g.edge} onChange={e=>edit({edge:Number(e.currentTarget.value)})}>{siteCorners(displayedSite.bounds!).map((_,j)=><option key={j} value={j}>{j+1}</option>)}</select></label><label>Position (0–1)<input type="number" min=".01" max=".99" step=".01" key={g.center} defaultValue={g.center} onBlur={e=>edit({center:e.currentTarget.valueAsNumber})}/></label><label>Width (m)<input type="number" min=".6" max="6" step=".05" key={g.widthM} defaultValue={g.widthM} onBlur={e=>edit({widthM:e.currentTarget.valueAsNumber})}/></label><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.filter((_,j)=>j!==i)})}>Remove gate</button></fieldset>;})}</details>}</>}
-            <p>Local design budget only; no structural specification or certified survey. Property settings are included in draft exports and recovery.</p>
-          </details>
-          {buildLevel && <LocalOutlinePanel key={"outline:"+scopeKey(manifest)+":"+buildLevel}
-            walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
-            blocked={!!(projection||resizeEnabled)}
-            onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
-          {buildState.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)).map(c=><CeilingPolygonPanel key={c.proposalId} ceiling={c} blocked={!!(projection||resizeEnabled)} onEdit={polygon=>{enterMode("inspect");onBuildAction({kind:"reshape-ceiling",proposalId:c.proposalId,polygon});}} onFeatures={features=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:c,ceiling:{...c,features}});}} onProfile={profile=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:c,ceiling:{...c,profile}});}}/>)}
-          {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
-            <p>Preview only. Uses one closed, equal-height local wall ring. Flat and two-plane pitched roofs follow valid irregular rings. Set a fixed ridge angle to keep its direction while editing. Concrete slab can be enabled independently of roof generation. Does not replace source surfaces. Shell settings are included in local draft exports. Undo and redo apply to roof and main slab edits.</p>
-            <label>Shell roof <select value={shellSettings.roof} onChange={e=>editShellSettings({...shellSettings,roof:e.currentTarget.value as ShellSettings["roof"]})}><option value="off">Off</option><option value="flat">Flat</option><option value="gable">Two-plane pitched roof</option></select></label>
-            <label>Roof pitch (degrees) <input type="number" min="5" max="60" step=".5" value={shellSettings.pitchDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=5&&n<=60)editShellSettings({...shellSettings,pitchDeg:n});}}/></label>
-            {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>editShellSettings({...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined})}/></label>
-            {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)editShellSettings({...shellSettings,ridgeDeg:n});}}/></label>}</>}
-            {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))editShellSettings({...shellSettings,roofOptions:options});}}/></label>)}
-            <fieldset><legend>Skylights · generated roof and ceiling</legend>
-              <p>Position and size in millimetres. Openings must fit one roof slope and a ceiling surface with clearance.</p>
-              <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const skylights=[...(options.skylights??[]),{id:crypto.randomUUID(),xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable:data.get("sky-operable")==="on",openDeg:0}];const roofOptions={...options,skylights};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight dimensions or overlapping opening.");}}>
-                <label>Skylight centre X (mm)<input name="sky-x" type="number" required step="1"/></label><label>Skylight centre Z (mm)<input name="sky-z" type="number" required step="1"/></label>
-                <label>Skylight width (mm)<input name="sky-width" type="number" min="300" max="3000" required defaultValue="600"/></label><label>Skylight depth (mm)<input name="sky-depth" type="number" min="300" max="3000" required defaultValue="900"/></label>
-                <label>Opening skylight<input name="sky-operable" type="checkbox"/></label>
-                <button type="submit" disabled={!shell||shellSettings.roof==="off"||(shellSettings.roofOptions?.skylights?.length??0)>=12}>Install skylight</button>
-              </form>
-              {(shellSettings.roofOptions?.skylights??[]).map((f,i)=><fieldset key={f.id}><legend>Skylight {i+1}</legend>
-                <form key={JSON.stringify(f)} onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,operable=data.get("sky-operable")==="on";const changed={...f,xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable,openDeg:operable?Number(data.get("sky-angle")):0};const roofOptions={...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?changed:s)};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight edit.");}}>
-                  {([["sky-x","Centre X",f.xM],["sky-z","Centre Z",f.zM],["sky-width","Width",f.widthM],["sky-depth","Depth",f.depthM]] as const).map(([name,label,value])=><label key={name}>{label} (mm)<input name={name} type="number" required step="1" defaultValue={Math.round(value*1000)}/></label>)}
-                  <label>Opening skylight<input name="sky-operable" type="checkbox" defaultChecked={f.operable}/></label>
-                  <label>Opening angle (degrees)<input name="sky-angle" type="number" min="0" max="45" required defaultValue={f.openDeg??0}/></label>
-                  <button type="submit">Apply skylight edit</button>
-                </form>
-                {f.operable&&<button type="button" onClick={()=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:{...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?{...s,openDeg:(s.openDeg??0)>0?0:30}:s)}});}}>{(f.openDeg??0)>0?"Close":"Open"} skylight</button>}
-                <button type="button" onClick={()=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:{...options,skylights:(options.skylights??[]).filter(s=>s.id!==f.id)}});}}>Remove skylight</button>
-              </fieldset>)}
-              {shell?.skylightBlocked&&<p role="alert">Skylight layout cannot be cut into this roof and ceiling. Remove or reposition the opening. No holes have been applied.</p>}
-              {shell?.skylights&&<p>{shell.skylights.fixtures.length} installed · {shell.skylights.fixtures.reduce((n,f)=>n+f.shaftAreaM2,0).toFixed(2)} m² light shaft lining.</p>}
-              <p>Concept geometry only; installation needs engineered framing and manufacturer clearance.</p>
-            </fieldset>
-            <label>Verandah supports <input type="checkbox" checked={!!shellSettings.roofOptions?.verandah} onChange={e=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const {verandah:_,...base}=options;editShellSettings({...shellSettings,roofOptions:e.currentTarget.checked?{...base,verandah:{side:"south",depthM:2,postWidthM:.14,beamHeightM:.24,beamWidthM:.14}}:base});}}/></label>
-            {shellSettings.roofOptions?.verandah&&<fieldset><legend>Verandah support geometry (nominal)</legend>
-              <label>Side <select value={shellSettings.roofOptions.verandah.side} onChange={e=>{const options=shellSettings.roofOptions!;const side=e.currentTarget.value as NonNullable<typeof options.verandah>["side"];editShellSettings({...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,side}}});}}>{["north","south","east","west"].map(side=><option key={side}>{side}</option>)}</select></label>
-              {([{field:"depthM",label:"Depth",min:600,max:4000},{field:"postWidthM",label:"Post width",min:90,max:300},{field:"beamHeightM",label:"Beam height",min:140,max:450},{field:"beamWidthM",label:"Beam width",min:90,max:300}] as const).map(({field,label,min,max})=><label key={field}>{label} (mm)<input type="number" min={min} max={max} step="10" value={Math.round(shellSettings.roofOptions!.verandah![field]*1000)} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(!Number.isFinite(n)||n<min||n>max)return;const options=shellSettings.roofOptions!;editShellSettings({...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,[field]:n/1000}}});}}/></label>)}
-              <p>Support preview only. No engineered beam span, footing or verandah roof is implied.</p>
-            </fieldset>}
-            <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
-            <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
-            {shellSettings.roof==="gable"&&trussPreview&&<p role="status">Concept framing: {trussPreview.stations} trusses ({trussPreview.scissorStations??0} raised-ceiling profiles), {trussPreview.rods.length} indicative tie-down rods. {(trussPreview.blockedAperture??0)>0&&`${trussPreview.blockedAperture} station(s) omitted at skylights. `}{trussPreview.reason??(trussPreview.blocked?`${trussPreview.blocked} station(s) need separate engineered details.`:"")} Wind rating, timber sizes and anchorage require an approved structural design.</p>}
-            {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
-          </details>}
-          <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. New storeys are local design proposals, not source measurements. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
-          <FloorFinishPanel key={"floor-finish:"+scopeKey(manifest)+":"+buildLevel} state={buildState} scope={scopeKey(manifest)} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
-          <PreciseCommandPanel key={"precise-command:"+scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
-          <div className="tool-group" aria-label="Direct object editing">
-            <button type="button" onClick={deselectAll}>Deselect All</button>
-            {isStarter&&<button type="button" disabled={!canResetStarter} onClick={()=>{
-              if(window.confirm("Restore the starter house? Undo will bring back your local design."))resetStarterHouse();
-            }}>Reset starter house…</button>}
-            <label>Pick <select aria-label="Pick" value={draftPickKind} onChange={e=>setDraftPickKind(e.currentTarget.value as DraftPickKind)}><option value="auto">Automatic</option><option value="walls">Walls</option><option value="ceilings">Ceilings</option></select></label>
-            <label>Selected draft object <select id="selected-draft-object" value={draftSelection??""} onChange={e=>{enterMode("inspect");setDraftSelection(e.currentTarget.value||null);}}><option value="">None</option>{buildState.walls.filter(w=>w.levelId===buildLevel).map((w,i)=><option key={w.proposalId} value={w.proposalId}>Wall {i+1} · {w.proposalId}</option>)}{buildState.ceilings.filter(c=>c.levelId===buildLevel).map((c,i)=><option key={c.proposalId} value={c.proposalId}>Ceiling {i+1} · {c.proposalId}</option>)}</select></label>
-            {draftSelection&&starterRestoreAction(draftSelection)&&<button type="button"
-              onClick={()=>restoreSelectedStarterObject(draftSelection)}>Return to original geometry</button>}
-            {draftSelection&&buildState.walls.some(w=>w.proposalId===draftSelection)&&<button type="button" onClick={()=>reviewWall(draftSelection)}>Edit wall details</button>}
-            {draftSelection&&buildState.ceilings.filter(c=>c.proposalId===draftSelection).map(c=><label key={c.proposalId}>Selected ceiling height (mm)<input type="number" min={100} max={20000} step={10} key={c.heightM} defaultValue={Math.round(c.heightM*1000)} onBlur={e=>{const h=e.currentTarget.valueAsNumber/1000;if(Number.isFinite(h)&&h>=.1&&h<=20)onBuildAction({kind:"adjust-ceiling",previous:c,ceiling:{...c,heightM:h}});}}/></label>)}
-            {draftSelection&&[...buildState.walls,...buildState.ceilings].filter(o=>o.proposalId===draftSelection).map(o=><output key={o.proposalId} aria-label="Selected draft position">Start {o.start.map(v=>Math.round(v*1000)).join(", ")} · End {o.end.map(v=>Math.round(v*1000)).join(", ")} mm</output>)}
-            {isStarter&&<span className="muted">Local draft house · not an authenticated plan</span>}
-          </div>
-          <details className="scene-edit-settings">
-            <summary>3D drag and snapping</summary>
-            <label><input type="checkbox" checked={gestureSettings.magnetic}
-              onChange={e=>{const magnetic=e.currentTarget.checked;setGestureSettings(s=>({...s,magnetic}));}} />
-              Magnetic snapping
-            </label>
-            <label>Magnetic attraction <select value={gestureSettings.magnetDistance} disabled={!gestureSettings.magnetic}
-              onChange={e=>{const value=Number(e.currentTarget.value),magnetDistance=MAGNET_DISTANCES.find(m=>m===value);
-                if(magnetDistance!==undefined)setGestureSettings(s=>({...s,magnetDistance}));}}>
-              {MAGNET_DISTANCES.map(m=><option key={m} value={m}>{Math.round(m*1000)} mm</option>)}
-            </select></label>
-            <label>Drag sensitivity <select value={gestureSettings.dragGain}
-              onChange={e=>{const value=Number(e.currentTarget.value),dragGain=DRAG_GAINS.find(g=>g===value);
-                if(dragGain!==undefined)setGestureSettings(s=>({...s,dragGain}));}}>
-              {DRAG_GAINS.map(g=><option key={g} value={g}>{g}×</option>)}
-            </select></label>
-          </details>
           <BuildTools state={buildState} sizes={buildSizes} levelId={buildLevel}
             layoutEnabled={!projection && !resizeEnabled} hint={hint} onAction={onBuildAction} onSizes={setBuildSizes}
             onReview={reviewWall} catalogueOpen={catalogueOpen} busy={mode !== "inspect"}
             undoLabel={historyLabel} canUndo={canUndo} canRedo={canRedo}
             onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")} onDone={cancelTool}
-            onCatalogueToggle={() => openPanel(catalogueOpen ? "review" : "items")} />
+            onCatalogueToggle={() => openPanel(catalogueOpen ? "build" : "items")} />
           {toolMessage && <span className="sr-only" role="status">{toolMessage}</span>}
 
           <div className="viewport">
@@ -1311,7 +1568,7 @@ export function App() {
                 gestureSettings={gestureSettings} onGestureSettings={setGestureSettings} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
-                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={editShellSettings} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
+                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} windClass={windClass} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={editShellSettings} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
                 footprint={{ box: activeFootprint, projection, enabled: resizeEnabled, hint: scopedResize?.hint ?? "",
                   onToggle: toggleFootprint, onResize: resizeFootprint, onReset: resetFootprint }}
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}
@@ -1339,7 +1596,7 @@ export function App() {
         </div>}
       </section>
 
-      <aside className="inspector" aria-label="Plan tools">
+      <aside className="inspector" aria-label="Plan tools" hidden={clientMode && panel !== "items"}>
         <div className="inspector-nav" role="group" aria-label="Plan tools sections">
           {panels.map(([id, title]) => <button key={id} type="button" aria-pressed={panel === id}
             aria-controls={"panel-" + id} onClick={() => openPanel(id)}>{title}</button>)}
@@ -1357,6 +1614,7 @@ export function App() {
               {authenticatedSource && <div><span>Source SHA</span><code title={manifest.scope.sourceSha256}>{manifest.scope.sourceSha256.slice(0, 14)}…</code></div>}
             </div> : <p className="muted">Open a workspace from PlanReader or inspect a scene saved as JSON.</p>}
             {manifest && !isDemo && <button type="button" onClick={() => void openSyntheticDemo()}>Open example</button>}
+            {manifest && <button type="button" onClick={() => startBlankBlock()}>New blank block (from scratch)</button>}
             {manifest&&!isStarter&&<button type="button" onClick={()=>finishLoad(startLoad(),starterManifest(),"starter")}>New starter house</button>}
           </div>
           {manifest && <div className="section-block">
@@ -1364,6 +1622,230 @@ export function App() {
               workspace={manifest} authenticated={sourceCommandsEnabled} />
           </div>}
         </section>
+
+        {manifest && <section id="panel-build" hidden={panel !== "build"} aria-label="Build and site tools">
+          <details className="footprint-tools" open><summary>Build from scratch · Lot &amp; Quick Rooms</summary>
+            <p>Start on a clean Australian residential block with editable boundary, setbacks, automatic concrete slab, ceilings &amp; roof.</p>
+            <label>Australian lot preset <select value={lotPresetId} onChange={e=>{const id=e.currentTarget.value;setLotPresetId(id);const p=AU_LOT_PRESETS.find(x=>x.id===id);if(p){setCustomLotW(p.widthM);setCustomLotD(p.depthM);}}}>{AU_LOT_PRESETS.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></label>
+            <div className="quick-preset-row">
+              <label>Lot W (m)<input type="number" min="6" max="150" step="0.5" key={customLotW} defaultValue={customLotW} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=6&&n<=150)setCustomLotW(n);}}/></label>
+              <label>Lot D (m)<input type="number" min="10" max="200" step="0.5" key={customLotD} defaultValue={customLotD} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=10&&n<=200)setCustomLotD(n);}}/></label>
+            </div>
+            <button type="button" onClick={()=>startBlankBlock(customLotW, customLotD)}>Start blank block ({customLotW} × {customLotD} m)</button>
+            <div className="quick-room-grid">
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(10,8,true)}>+ 10 × 8 m House Shell</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(6,6,true)}>+ 6 × 6 m Garage</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(4.5,4,false)}>+ 4.5 × 4 m Master</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(5,3.8,false)}>+ 5 × 3.8 m Kitchen</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>quickAddRoom(5,3.5,true)}>+ 5 × 3.5 m Alfresco</button>
+              <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>onBuildAction({kind:"sync-auto-ceilings"})}>Auto-fit ceilings &amp; floors to walls</button>
+            </div>
+            <label>Complete Australian House Template
+              <select value={selectedTemplateId} onChange={e=>setSelectedTemplateId(e.currentTarget.value as HouseTemplateId)}>
+                {AU_HOUSE_TEMPLATES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>applyHouseTemplate(selectedTemplateId)}>Drop complete house template on lot</button>
+            <div className="quick-preset-row" aria-label="Batch storey ceiling height">
+              {([2440, 2590, 2700, 3000] as const).map(mm=><button key={mm} type="button" disabled={!buildLevel||!buildState.walls.length} onClick={()=>{onBuildAction({kind:"batch-wall-height",heightM:mm/1000});setToolMessage(`Set all storey walls & ceilings to ${mm} mm.`);}}>All walls {mm} mm</button>)}
+            </div>
+          </details>
+
+          <details className="footprint-tools"><summary>3D Laser Tape Measure ({measureLaserSegment(laserA, laserB).distanceMm} mm)</summary>
+            {(()=>{const m=measureLaserSegment(laserA,laserB);return <>
+              <p><strong>{m.distanceM.toFixed(3)} m</strong> ({m.distanceMm} mm) · Horiz {m.horizontalM.toFixed(2)} m · Vert {m.verticalM.toFixed(2)} m · Slope {m.slopeDeg}°</p>
+              <div className="quick-preset-row">
+                {(["X","Y","Z"] as const).map((ax,i)=><label key={"a"+ax}>A {ax}<input type="number" step="0.1" key={laserA[i]} defaultValue={laserA[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserA(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
+              </div>
+              <div className="quick-preset-row">
+                {(["X","Y","Z"] as const).map((ax,i)=><label key={"b"+ax}>B {ax}<input type="number" step="0.1" key={laserB[i]} defaultValue={laserB[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserB(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
+              </div>
+            </>;})()}
+          </details>
+
+          <details className="footprint-tools"><summary>Live room schedule ({liveRoomSchedule.length} rooms · {liveQtyPill?.floorAreaM2.toFixed(1) ?? "0.0"} m²)</summary>
+            {liveRoomSchedule.length === 0 ? <p className="muted">Close a wall loop or drop a template to measure enclosed rooms live.</p> : (
+              <table className="room-schedule-table">
+                <thead><tr><th>Room</th><th>Floor m²</th><th>Perim m</th><th>Height</th></tr></thead>
+                <tbody>{liveRoomSchedule.map(r=><tr key={r.roomIndex}><td>{r.label}</td><td>{r.areaM2.toFixed(2)}</td><td>{r.perimeterM.toFixed(2)}</td><td>{Math.round(r.heightM*1000)} mm</td></tr>)}</tbody>
+              </table>
+            )}
+          </details>
+
+          <details className="footprint-tools"><summary>Performance, daylight &amp; style presets</summary>
+            <label>GPU Quality Tier
+              <select value={qualityTier} onChange={e=>setQualityTier(e.currentTarget.value as QualityTier)}>
+                {(Object.keys(QUALITY_PRESETS) as QualityTier[]).map(k=><option key={k} value={k}>{QUALITY_PRESETS[k].label} (DPR ≤ {QUALITY_PRESETS[k].maxPixelRatio}×)</option>)}
+              </select>
+            </label>
+            <label>Australian Sun Hour ({sunHour.toFixed(1)}h · Elev {sunTelemetry.elevationDeg}°)
+              <input type="range" min="6" max="18.5" step="0.5" value={sunHour} onChange={e=>setSunHour(Number(e.currentTarget.value))}/>
+            </label>
+            <div className="quick-preset-row">
+              {AU_STYLE_PALETTES.map(pal=><button key={pal.id} type="button" onClick={()=>{editDisplayedFence({...displayedSite.fence,color:pal.fenceColour});setToolMessage(`Applied ${pal.label} style palette.`);}}>{pal.label}</button>)}
+            </div>
+          </details>
+
+          <details className="footprint-tools" open><summary>Direct object editing &amp; snapping</summary>
+            <div className="tool-group" aria-label="Direct object editing">
+              <button type="button" onClick={deselectAll}>Deselect All</button>
+              {isStarter&&<button type="button" disabled={!canResetStarter} onClick={()=>{
+                if(window.confirm("Restore the starter house? Undo will bring back your local design."))resetStarterHouse();
+              }}>Reset starter house…</button>}
+              <label>Pick <select aria-label="Pick" value={draftPickKind} onChange={e=>setDraftPickKind(e.currentTarget.value as DraftPickKind)}><option value="auto">Automatic</option><option value="walls">Walls</option><option value="ceilings">Ceilings</option></select></label>
+              <label>Selected draft object <select id="selected-draft-object" value={draftSelection??""} onChange={e=>{enterMode("inspect");setDraftSelection(e.currentTarget.value||null);}}><option value="">None</option>{buildState.walls.filter(w=>w.levelId===buildLevel).map((w,i)=><option key={w.proposalId} value={w.proposalId}>Wall {i+1} · {w.proposalId}</option>)}{buildState.ceilings.filter(c=>c.levelId===buildLevel).map((c,i)=><option key={c.proposalId} value={c.proposalId}>Ceiling {i+1} · {c.proposalId}</option>)}</select></label>
+              {draftSelection&&starterRestoreAction(draftSelection)&&<button type="button"
+                onClick={()=>restoreSelectedStarterObject(draftSelection)}>Return to original geometry</button>}
+              {draftSelection&&buildState.walls.some(w=>w.proposalId===draftSelection)&&<button type="button" onClick={()=>reviewWall(draftSelection)}>Edit wall details</button>}
+              {draftSelection&&buildState.ceilings.filter(c=>c.proposalId===draftSelection).map(c=><label key={c.proposalId}>Selected ceiling height (mm)<input type="number" min={100} max={20000} step={10} key={c.heightM} defaultValue={Math.round(c.heightM*1000)} onBlur={e=>{const h=e.currentTarget.valueAsNumber/1000;if(Number.isFinite(h)&&h>=.1&&h<=20)onBuildAction({kind:"adjust-ceiling",previous:c,ceiling:{...c,heightM:h}});}}/></label>)}
+              {draftSelection&&[...buildState.walls,...buildState.ceilings].filter(o=>o.proposalId===draftSelection).map(o=><output key={o.proposalId} aria-label="Selected draft position">Start {o.start.map(v=>Math.round(v*1000)).join(", ")} · End {o.end.map(v=>Math.round(v*1000)).join(", ")} mm</output>)}
+              {isStarter&&<span className="muted">Local draft house · not an authenticated plan</span>}
+            </div>
+            <details className="scene-edit-settings">
+              <summary>3D drag and snapping</summary>
+              <label><input type="checkbox" checked={gestureSettings.magnetic}
+                onChange={e=>{const magnetic=e.currentTarget.checked;setGestureSettings(s=>({...s,magnetic}));}} />
+                Magnetic snapping
+              </label>
+              <label>Magnetic attraction <select value={gestureSettings.magnetDistance} disabled={!gestureSettings.magnetic}
+                onChange={e=>{const value=Number(e.currentTarget.value),magnetDistance=MAGNET_DISTANCES.find(m=>m===value);
+                  if(magnetDistance!==undefined)setGestureSettings(s=>({...s,magnetDistance}));}}>
+                {MAGNET_DISTANCES.map(m=><option key={m} value={m}>{Math.round(m*1000)} mm</option>)}
+              </select></label>
+              <label>Drag sensitivity <select value={gestureSettings.dragGain}
+                onChange={e=>{const value=Number(e.currentTarget.value),dragGain=DRAG_GAINS.find(g=>g===value);
+                  if(dragGain!==undefined)setGestureSettings(s=>({...s,dragGain}));}}>
+                {DRAG_GAINS.map(g=><option key={g} value={g}>{g}×</option>)}
+              </select></label>
+            </details>
+          </details>
+
+          <details className="footprint-tools"><summary>Property boundary &amp; visual fence</summary>
+            {setbackCompliance && <div className={setbackCompliance.compliant ? "setback-ok" : "setback-warn"} role="status">
+              <strong>{setbackCompliance.insideBoundary ? (setbackCompliance.compliant ? "Setbacks compliant" : "Setback check") : "Building outside boundary"}</strong>
+              <span>Front {setbackCompliance.clearances.frontM.toFixed(2)}m · Rear {setbackCompliance.clearances.rearM.toFixed(2)}m · Left {setbackCompliance.clearances.leftM.toFixed(2)}m · Right {setbackCompliance.clearances.rightM.toFixed(2)}m</span>
+              {setbackCompliance.warnings.map(w=><small key={w}>{w}</small>)}
+            </div>}
+            <label>Import registered site boundary JSON <input type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void importBoundaryFile(file);}}/></label>
+            {siteBounds?.evidence&&<p>Source-matched review candidate · site page {siteBounds.evidence.pageIndex+1}{siteBounds.evidence.dwellingPageIndex!==undefined?` · dwelling page ${siteBounds.evidence.dwellingPageIndex+1}`:" · graphical dwelling match"}. Not a verified cadastral survey.</p>}
+            <p>Manual site outline only, not a verified survey. Coordinates are model metres.</p>
+            {!siteBounds?<button type="button" onClick={()=>{if(baseFootprint)editSite({minX:baseFootprint.minX-3,maxX:baseFootprint.maxX+3,minZ:baseFootprint.minZ-3,maxZ:baseFootprint.maxZ+3});else editSite(createLotSiteBounds(15,30));}}>Create illustrative boundary (3 m around building)</button>:<>
+              {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))editSite({...siteBounds,[key]:n});}}/></label>)}
+              <p>Draft site: {siteArea(siteBounds).toFixed(2)} m² · {sitePerimeter(siteBounds).toFixed(2)} m perimeter · {siteBounds.verticesXZ?.length??4} edges</p>
+              <button type="button" onClick={()=>editSite(null)}>Hide boundary</button></>}
+            {!siteBounds&&manifest.siteBoundary===undefined&&<>
+              <label><input type="checkbox" checked={fallbackFence.enabled} onChange={e=>setFallbackFence({...fallbackFence,enabled:e.currentTarget.checked})}/> Automatic fence around building and slabs when the plan has no boundary</label>
+              <label>Automatic fence offset (m)<input type="number" min=".5" max="50" step=".1" key={fallbackFence.offsetM} defaultValue={fallbackFence.offsetM} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(validFallbackOffset(n))setFallbackFence({...fallbackFence,offsetM:n});}}/></label>
+              {displayedSite.source==="fallback"&&displayedSite.bounds&&<p>Automatic {displayedSite.fence.style} fence · {sitePerimeter(displayedSite.bounds).toFixed(2)} m of fence · {displayedSite.bounds.verticesXZ?.length??4} edges · follows the building and slabs as they are resized. Illustrative only.</p>}
+            </>}
+            <label>Fence style <select value={displayedSite.fence.style} onChange={e=>editDisplayedFence({...displayedSite.fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
+            <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={displayedSite.fence.heightM} defaultValue={displayedSite.fence.heightM} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=0.6&&n<=3)editDisplayedFence({...displayedSite.fence,heightM:n});}}/></label>
+            <label>Fence colour<input type="color" value={displayedSite.fence.color} onChange={e=>editDisplayedFence({...displayedSite.fence,color:e.currentTarget.value})}/></label>
+            {displayedSite.bounds&&<><p>{fenceLayout(displayedSite.bounds,displayedSite.fence).fenceM.toFixed(2)} m net fencing · {fenceLayout(displayedSite.bounds,displayedSite.fence).gateCount} gates · {fenceLayout(displayedSite.bounds,displayedSite.fence).unresolved} unresolved gate positions.</p>
+            {displayedSite.source==="fallback"&&<button type="button" onClick={()=>editSite(displayedSite.bounds,displayedSite.fence)}>Make current fence manually editable</button>}
+            {siteBounds&&!siteBounds.evidence&&<details><summary>Edit individual fence corners (metres)</summary>{siteCorners(siteBounds).map((v,i)=><fieldset key={i}><legend>Corner {i+1}</legend>{([0,1] as const).map(k=><label key={k}>{k===0?"X":"Z"}<input type="number" step=".05" key={v[k]} defaultValue={v[k]} onBlur={e=>{const q:[number,number]=[...v];q[k]=e.currentTarget.valueAsNumber;const b=moveFenceVertex(siteBounds,i,q);if(b)editSite(b);else setToolMessage("Invalid or intersecting fence corner.");}}/></label>)}</fieldset>)}</details>}
+            {displayedSite.source!=="fallback"&&<details><summary>Gate placement</summary><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:[...(displayedSite.fence.gates??[]),{edge:0,center:.5,widthM:1}]})}>Add gate</button>{(displayedSite.fence.gates??[]).map((g,i)=>{const edit=(patch:Partial<typeof g>)=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.map((v,j)=>j===i?{...v,...patch}:v)});return <fieldset key={i}><legend>Gate {i+1}</legend><label>Fence edge<select value={g.edge} onChange={e=>edit({edge:Number(e.currentTarget.value)})}>{siteCorners(displayedSite.bounds!).map((_,j)=><option key={j} value={j}>{j+1}</option>)}</select></label><label>Position (0–1)<input type="number" min=".01" max=".99" step=".01" key={g.center} defaultValue={g.center} onBlur={e=>edit({center:e.currentTarget.valueAsNumber})}/></label><label>Width (m)<input type="number" min=".6" max="6" step=".05" key={g.widthM} defaultValue={g.widthM} onBlur={e=>edit({widthM:e.currentTarget.valueAsNumber})}/></label><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.filter((_,j)=>j!==i)})}>Remove gate</button></fieldset>;})}</details>}</>}
+          </details>
+
+          {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
+            <p>Automatically follows your closed exterior wall footprint — extending concrete slab, ceiling, and roof as walls are built or extended.</p>
+            <label>Shell roof <select value={shellSettings.roof} onChange={e=>{const roof=e.currentTarget.value as ShellSettings["roof"];if(roof!=="off"&&shellSettings.roofOptions?.sections?.some(s=>s.levelId===buildLevel)){setToolMessage("Remove independent sections before enabling the generated roof.");return;}editShellSettings({...shellSettings,roof});}}><option value="off">Off</option><option value="flat">Flat</option><option value="gable">Two-plane pitched roof</option></select></label>
+            <label>Roof pitch (degrees) <input type="number" min="5" max="60" step=".5" key={shellSettings.pitchDeg} defaultValue={shellSettings.pitchDeg} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=5&&n<=60)editShellSettings({...shellSettings,pitchDeg:n});else e.currentTarget.value=String(shellSettings.pitchDeg);}}/></label>
+            {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>editShellSettings({...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined})}/></label>
+            {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" key={shellSettings.ridgeDeg} defaultValue={shellSettings.ridgeDeg} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=0&&n<=360)editShellSettings({...shellSettings,ridgeDeg:n});else e.currentTarget.value=String(shellSettings.ridgeDeg);}}/></label>}</>}
+            {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=>{const curMm=Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000);return <label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" key={curMm} defaultValue={curMm} onBlur={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))editShellSettings({...shellSettings,roofOptions:options});else e.currentTarget.value=String(curMm);}}/></label>;})}
+            <fieldset><legend>Independent roof sections</legend>
+              {shellSettings.roof==="off"&&<form onSubmit={e=>{e.preventDefault();if(!buildLevel)return;const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const id=Array.from({length:100},(_,i)=>"roof@north~"+i).find(id=>!o.sections?.some(s=>s.id===id));if(!id)return;const next=upsertRoofSection(o,{id,levelId:buildLevel,kind:String(d.get("kind")) as import("./roofPresentation").RoofSection["kind"],ridge:String(d.get("ridge")) as "x"|"z",x:n("x"),z:n("z"),y:n("y"),width:n("w"),depth:n("d"),pitch:n("p")});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Invalid or overlapping roof section.");}}>
+                <label>Type<select name="kind"><option value="gable">Pitched</option><option value="flat">Flat</option><option value="skillion">Skillion</option><option value="hip">Hip</option></select></label><label>Ridge direction<select name="ridge"><option value="x">X</option><option value="z">Z</option></select></label>
+                {([["x","X (m)",0],["z","Z (m)",0],["y","Bearing height (m)",2.7],["w","Width (m)",4],["d","Depth (m)",4],["p","Pitch (deg)",22.5]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" required step=".01" defaultValue={v}/></label>)}
+                <button type="submit">Add roof section</button>
+              </form>}
+              {(shellSettings.roofOptions?.sections??[]).filter(s=>s.levelId===buildLevel).map(s=><fieldset key={s.id}><legend>{s.id} · {sectionArea(s).toFixed(2)} m²</legend>
+                <form key={JSON.stringify(s)} onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const next=upsertRoofSection(o,{...s,x:n("x"),z:n("z"),y:n("y"),width:n("width"),depth:n("depth"),pitch:n("pitch"),kind:String(d.get("kind")) as typeof s.kind,ridge:String(d.get("ridge")) as typeof s.ridge});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Invalid or overlapping roof edit.");}}>
+                  <label>Type<select name="kind" defaultValue={s.kind}><option value="gable">Pitched</option><option value="flat">Flat</option><option value="skillion">Skillion</option><option value="hip">Hip</option></select></label><label>Ridge<select name="ridge" defaultValue={s.ridge}><option value="x">X</option><option value="z">Z</option></select></label>
+                  {(["x","z","y","width","depth","pitch"] as const).map(k=><label key={k}>{k}<input name={k} type="number" required step=".01" defaultValue={s[k]}/></label>)}<button type="submit">Apply roof edit</button>
+                </form><button type="button" onClick={()=>editShellSettings({...shellSettings,roofOptions:removeRoofSection(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,s.id)})}>Remove roof section (retain gables)</button>
+              </fieldset>)}
+              <p>{sectionSeams(shellSettings.roofOptions?.sections??[]).length} matching edges · {shell?.roofUnion?.joins.filter(j=>j.kind==="valley").length??0} resolved valley segments.</p>
+            </fieldset>
+            <fieldset><legend>Independent gable walls</legend>
+              {(shell?.gableCandidates??[]).map(g=><button key={g.id} type="button" disabled={!!shellSettings.roofOptions?.gables?.some(v=>v.id===g.id)} onClick={()=>editShellSettings({...shellSettings,roofOptions:addGableDraft(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g)})}>Install {g.id}</button>)}
+              <form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const x=n("gx"),z=n("gz"),y=n("gy"),w=n("gw"),h=n("gh"),angle=n("ga")*Math.PI/180;if(!(w>0&&h>0))return;const k=Array.from({length:100},(_,i)=>"gable@north~"+i).find(id=>!o.gables?.some(g=>g.id===id));if(!k)return;const next=addGableDraft(o,{id:k,vertices:[[x,y,z],[x+w*Math.cos(angle),y,z+w*Math.sin(angle)],[x+w/2*Math.cos(angle),y+h,z+w/2*Math.sin(angle)]]});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});}}>
+                {([["gx","Start X (m)",0],["gz","Start Z (m)",0],["gy","Base height (m)",2.7],["gw","Width (m)",3],["gh","Rise (m)",1],["ga","Direction (deg)",0]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" required step=".01" defaultValue={v}/></label>)}
+                <button type="submit">Add independent gable</button>
+              </form>
+              {(shellSettings.roofOptions?.gables??[]).map(g=><fieldset key={g.id}><legend>{g.id} · {gableArea(g).toFixed(2)} m²</legend>
+                {g.connection?<button type="button" onClick={()=>editShellSettings({...shellSettings,roofOptions:disconnectSectionGable(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)})}>Disconnect from roof (retain shape)</button>:<form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const next=connectSectionGable(o,g.id,String(d.get("section")),String(d.get("end")) as "start"|"end");if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Connection unavailable or already occupied.");}}><label>Roof section<select name="section">{(shellSettings.roofOptions?.sections??[]).filter(s=>s.levelId===buildLevel&&s.kind==="gable").map(s=><option key={s.id} value={s.id}>{s.id}</option>)}</select></label><label>End<select name="end"><option value="start">Start</option><option value="end">End</option></select></label><button type="submit">Snap gable to roof end</button></form>}
+                <form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const next=transformGableDraft(o,g.id,n("dx"),n("dy"),n("dz"),n("ws"),n("hs"));if(next!==o)editShellSettings({...shellSettings,roofOptions:next});}}>
+                  {([["dx","Move X (m)",0],["dy","Move Y (m)",0],["dz","Move Z (m)",0],["ws","Width multiplier",1],["hs","Height multiplier",1]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" step=".01" required defaultValue={v}/></label>)}
+                  <button type="submit" disabled={!!g.connection}>Apply gable edit</button>
+                </form>
+                <label>Cladding finish <select value={roofComponentMaterial(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)?.material??""} onChange={e=>{const o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const material=e.currentTarget.value as import("./roofPresentation").RoofMaterial;if(material)editShellSettings({...shellSettings,roofOptions:setRoofComponentMaterial(o,g.id,material,roofComponentMaterial(o,g.id)?.color??0xbcb8ac)});}}><option value="" disabled>Unspecified</option>{["steel","tile","painted","timber","aluminium"].map(m=><option key={m}>{m}</option>)}</select></label>
+                <label>Colour <input type="color" value={"#"+(roofComponentMaterial(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)?.color??0xbcb8ac).toString(16).padStart(6,"0")} onChange={e=>{const o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:setRoofComponentMaterial(o,g.id,roofComponentMaterial(o,g.id)?.material??"painted",parseInt(e.currentTarget.value.slice(1),16))});}}/></label>
+                <button type="button" onClick={()=>editShellSettings({...shellSettings,roofOptions:removeGableDraft(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)})}>Remove gable</button>
+              </fieldset>)}
+            </fieldset>
+            <fieldset><legend>Skylights · generated roof and ceiling</legend>
+              <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const skylights=[...(options.skylights??[]),{id:crypto.randomUUID(),xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable:data.get("sky-operable")==="on",openDeg:0}];const roofOptions={...options,skylights};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight dimensions or overlapping opening.");}}>
+                <label>Skylight centre X (mm)<input name="sky-x" type="number" required step="1"/></label><label>Skylight centre Z (mm)<input name="sky-z" type="number" required step="1"/></label>
+                <label>Skylight width (mm)<input name="sky-width" type="number" min="300" max="3000" required defaultValue="600"/></label><label>Skylight depth (mm)<input name="sky-depth" type="number" min="300" max="3000" required defaultValue="900"/></label>
+                <label>Opening skylight<input name="sky-operable" type="checkbox"/></label>
+                <button type="submit" disabled={!shell||shellSettings.roof==="off"||(shellSettings.roofOptions?.skylights?.length??0)>=12}>Install skylight</button>
+              </form>
+              {(shellSettings.roofOptions?.skylights??[]).map((f,i)=><fieldset key={f.id}><legend>Skylight {i+1}</legend>
+                <form key={JSON.stringify(f)} onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,operable=data.get("sky-operable")==="on";const changed={...f,xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable,openDeg:operable?Number(data.get("sky-angle")):0};const roofOptions={...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?changed:s)};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight edit.");}}>
+                  {([["sky-x","Centre X",f.xM],["sky-z","Centre Z",f.zM],["sky-width","Width",f.widthM],["sky-depth","Depth",f.depthM]] as const).map(([name,label,value])=><label key={name}>{label} (mm)<input name={name} type="number" required step="1" defaultValue={Math.round(value*1000)}/></label>)}
+                  <label>Opening skylight<input name="sky-operable" type="checkbox" defaultChecked={f.operable}/></label>
+                  <label>Opening angle (degrees)<input name="sky-angle" type="number" min="0" max="45" required defaultValue={f.openDeg??0}/></label>
+                  <button type="submit">Apply skylight edit</button>
+                </form>
+                {f.operable&&<button type="button" onClick={()=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:{...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?{...s,openDeg:(s.openDeg??0)>0?0:30}:s)}});}}>{(f.openDeg??0)>0?"Close":"Open"} skylight</button>}
+                <button type="button" onClick={()=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:{...options,skylights:(options.skylights??[]).filter(s=>s.id!==f.id)}});}}>Remove skylight</button>
+              </fieldset>)}
+              {shell?.skylightBlocked&&<p role="alert">Skylight layout cannot be cut into this roof and ceiling. Remove or reposition the opening. No holes have been applied.</p>}
+              {shell?.skylights&&<p>{shell.skylights.fixtures.length} installed · {shell.skylights.fixtures.reduce((n,f)=>n+f.shaftAreaM2,0).toFixed(2)} m² light shaft lining.</p>}
+            </fieldset>
+            <label>Verandah supports <input type="checkbox" checked={!!shellSettings.roofOptions?.verandah} onChange={e=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const {verandah:_,...base}=options;editShellSettings({...shellSettings,roofOptions:e.currentTarget.checked?{...base,verandah:{side:"south",depthM:2,postWidthM:.14,beamHeightM:.24,beamWidthM:.14}}:base});}}/></label>
+            {shellSettings.roofOptions?.verandah&&<fieldset><legend>Verandah support geometry (nominal)</legend>
+              <label>Side <select value={shellSettings.roofOptions.verandah.side} onChange={e=>{const options=shellSettings.roofOptions!;const side=e.currentTarget.value as NonNullable<typeof options.verandah>["side"];editShellSettings({...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,side}}});}}>{["north","south","east","west"].map(side=><option key={side}>{side}</option>)}</select></label>
+              {([{field:"depthM",label:"Depth",min:600,max:4000},{field:"postWidthM",label:"Post width",min:90,max:300},{field:"beamHeightM",label:"Beam height",min:140,max:450},{field:"beamWidthM",label:"Beam width",min:90,max:300}] as const).map(({field,label,min,max})=>{const curMm=Math.round(shellSettings.roofOptions!.verandah![field]*1000);return <label key={field}>{label} (mm)<input type="number" min={min} max={max} step="10" key={curMm} defaultValue={curMm} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(!Number.isFinite(n)||n<min||n>max){e.currentTarget.value=String(curMm);return;}const options=shellSettings.roofOptions!;editShellSettings({...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,[field]:n/1000}}});}}/></label>;})}
+            </fieldset>}
+            <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
+            <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" key={shellSettings.slabMm} defaultValue={shellSettings.slabMm} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=50&&n<=600)changeSlab(n);else e.currentTarget.value=String(shellSettings.slabMm);}}/></label>
+            {shellSettings.roof==="gable"&&trussPreview&&<p role="status">Concept framing: {trussPreview.stations} trusses ({trussPreview.scissorStations??0} raised-ceiling profiles), {trussPreview.rods.length} indicative tie-down rods.</p>}
+            {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {(shell.gableM2??0).toFixed(2)} m² independent gables · {shell.slabM3.toFixed(2)} m³ nominal slab.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: close an exterior wall loop to generate slab and roof.</p>:null}
+          </details>}
+
+          <details className="footprint-tools"><summary>Independent concrete slabs</summary>
+            <p>Local design rectangles (driveway, patio, alfresco, garage), independent of the building shell.</p>
+            <button type="button" disabled={!buildLevel || resizeEnabled || !!projection || independentSlabs.length >= 100}
+              onClick={() => createLocalSlab("driveway")}>Add independent slab</button>
+            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>editLocalSlab(s,{...s,...patch});return <fieldset key={s.id} disabled={resizeEnabled||!!projection}><legend>{s.kind} · {s.levelId}</legend>
+              <label>Type <select value={s.kind} onChange={e=>edit({kind:e.currentTarget.value as SlabKind})}>{SLAB_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
+              {([["x","X (m)"],["z","Z (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
+              <label>Slab finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
+              <p>{slabArea(s).toFixed(2)} m² · {slabVolume(s).toFixed(3)} m³ nominal concrete</p>
+              <button type="button" onClick={()=>deleteLocalSlab(s.id,s.levelId)}>Remove slab</button></fieldset>;})}
+          </details>
+
+          {buildLevel && <LocalOutlinePanel key={"outline:"+scopeKey(manifest)+":"+buildLevel}
+            walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
+            blocked={!!(projection||resizeEnabled)}
+            onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
+
+          {levelCeilings.length > 0 && <div className="footprint-tools">
+            <label>Edit room ceiling ({levelCeilings.length} rooms)
+              <select value={activeCeilingForPanel?.proposalId ?? ""} onChange={e=>setSelectedCeilingId(e.currentTarget.value)}>
+                {levelCeilings.map((c, idx) => <option key={c.proposalId} value={c.proposalId}>Room {idx + 1} · {c.proposalId}</option>)}
+              </select>
+            </label>
+            {activeCeilingForPanel && <CeilingPolygonPanel key={activeCeilingForPanel.proposalId} ceiling={activeCeilingForPanel} blocked={!!(projection||resizeEnabled)} onEdit={polygon=>{enterMode("inspect");onBuildAction({kind:"reshape-ceiling",proposalId:activeCeilingForPanel.proposalId,polygon});}} onFeatures={features=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:activeCeilingForPanel,ceiling:{...activeCeilingForPanel,features}});}} onProfile={profile=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:activeCeilingForPanel,ceiling:{...activeCeilingForPanel,profile}});}}/>}
+          </div>}
+
+          <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
+          <FloorFinishPanel key={"floor-finish:"+scopeKey(manifest)+":"+buildLevel} state={buildState} scope={scopeKey(manifest)} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
+          <PreciseCommandPanel key={"precise-command:"+scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
+        </section>}
 
         {manifest && <section id="panel-items" hidden={!catalogueOpen} aria-label="Items">
           <div className="section-block catalogue-section">
@@ -1537,7 +2019,7 @@ export function App() {
           <div className="section-block">
             <button type="button" disabled={!!projection || pcVrSession.presenting}
               onClick={() => { setCapture8k(false); setCaptureStatus(null); setCaptureSerial(value => value + 1); }}>Export review image</button>
-            <button type="button" disabled={!!projection || pcVrSession.presenting} onClick={()=>{setCapture8k(true);setCaptureStatus("Rendering 8K review image?");setCaptureSerial(v=>v+1);}}>Export 8K review image (7680 x 4320)</button>
+            <button type="button" disabled={!!projection || pcVrSession.presenting} onClick={()=>{setCapture8k(true);setCaptureStatus("Rendering 8K review image…");setCaptureSerial(v=>v+1);}}>Export 8K review image (7680 x 4320)</button>
             {captureStatus && <p role="status" className="muted">{captureStatus}</p>}
           </div>
         </section>}
@@ -1582,7 +2064,7 @@ export function App() {
             </div>
             {manifest && <p className="muted">{sourceDimensionCount(visible?.objects ?? [])} source dimension labels available.</p>}
           </div>
-          <div className="section-block"><StandardsPanel /></div>
+          <div className="section-block"><StandardsPanel windClass={windClass} onWindClass={setWindClass} compliance={auCompliance} jurisdiction={auJurisdiction} onJurisdiction={setAuJurisdiction} buildingClass={auBuildingClass} onBuildingClass={setAuBuildingClass} /></div>
         </section>
       </aside>
     </main>

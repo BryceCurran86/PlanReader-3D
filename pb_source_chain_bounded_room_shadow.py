@@ -46,7 +46,9 @@ _DIVIDER_SHARE = 0.5
 _GAP_MAX_MM = 300.0          # a longer run with no wall behind it must be a labelled opening, else the room goes on
 _LABEL_REACH_MM = 1000.0
 _DPI = 300
-_TAGS = ("[RAKED CEILING]", "[FLAT CEILING]")
+CEILING_TAG_PROFILES = {"[RAKED CEILING]": "raked", "[PITCHED CEILING]": "pitched",
+                        "[FLAT CEILING]": "flat"}
+_TAGS = tuple(CEILING_TAG_PROFILES)
 _OPENING_LABEL = re.compile(r"^(\d{3,4}|PANEL|LIFT|STACK|STACKER|CSD|SGD|SLIDER|ROLLER|NICHE)$")
 
 Rect = tuple[float, float, float, float]
@@ -483,7 +485,13 @@ def _l_shaped_fits(mask, k, chains, words, tags, own_box, cx, cy, band, pt_per_m
                             and not _divided(mask, k, r1, wall_mm * pt_per_mm * 2)
                             and not _divided(mask, k, bay, wall_mm * pt_per_mm * 2)):
                         depth_mm = gap.value_mm + deep.value_mm
-                        fits.setdefault((w.value_mm, d.value_mm, side, b.value_mm, depth_mm), (r1, bay, w, d, b))
+                        # Two sets of equal printed sizes can describe different
+                        # bays. Only co-located parts are the same candidate.
+                        # Keep the actual gap AND deep figures used in the
+                        # second part's calculation, not just its width.
+                        key = (w.value_mm, d.value_mm, side, b.value_mm, depth_mm, r1, bay)
+                        boxes = (w.word_box, d.word_box, b.word_box, gap.word_box, deep.word_box)
+                        fits[key] = tuple(sorted(set((*fits.get(key, ()), *boxes))))
     return fits
 
 
@@ -498,7 +506,7 @@ def room_tags(words) -> list[tuple[str, Rect]]:
         box = (min(w[0] for w in line), min(w[1] for w in line), max(w[2] for w in line), max(w[3] for w in line))
         texts.append((" ".join(str(w[4]) for w in line).upper(), box))
     out = [(t, b) for t, b in texts if t in _TAGS]
-    heads = [(t, b) for t, b in texts if t in ("[RAKED", "[FLAT")]
+    heads = [(t, b) for t, b in texts if t in ("[RAKED", "[PITCHED", "[FLAT")]
     tails = [b for t, b in texts if t == "CEILING]"]
     for t, b in heads:
         below = [c for c in tails if 0 <= c[1] - b[3] <= (b[3] - b[1]) and min(b[2], c[2]) - max(b[0], c[0]) > 0]
@@ -516,13 +524,15 @@ class RakedPitchWitness:
     pitch_word: tuple
 
 
-def raked_pitch_witnesses(section_pages):
+def ceiling_pitch_witnesses(section_pages, *, profile):
     """Retain the actual source note and angle, not merely a numeric pitch.
 
     Each input is (zero-based source page index, original native words).
     Competing angles over any note, or different angles across notes,
     invalidate the shared pitch. Never use unrelated roof-angle text.
     """
+    if profile not in ("raked", "pitched"):
+        raise ValueError("explicit sloped ceiling profile required")
     found = []
     for page_index, words in section_pages:
         words = tuple(words)
@@ -532,7 +542,7 @@ def raked_pitch_witnesses(section_pages):
         for line in lines.values():
             line = sorted(line, key=lambda w: w[7])
             text = [str(w[4]).upper() for w in line]
-            if len(text) < 2 or text[0] != "RAKED" or not text[1].startswith("CEILING"):
+            if len(text) < 2 or text[0] != profile.upper() or not text[1].startswith("CEILING"):
                 continue
             x0, x1, top = min(w[0] for w in line), max(w[2] for w in line), min(w[1] for w in line)
             over = []
@@ -550,6 +560,11 @@ def raked_pitch_witnesses(section_pages):
     if len({w.degrees for w in found}) != 1:
         return ()
     return tuple(sorted(set(found), key=lambda w: (w.page_index, w.note_words, w.pitch_word)))
+
+
+def raked_pitch_witnesses(section_pages):
+    """Historical raked-only path: never substitute a pitched/roof note."""
+    return ceiling_pitch_witnesses(section_pages, profile="raked")
 
 
 def raked_pitch_degrees(section_pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
@@ -596,7 +611,8 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
             ls = _l_shaped_fits(mask, k, chains, words, tags, box, cx, cy, band, pt_per_mm, wall_mm)
             if len(ls) > 1:
                 out.append(ChainRoom(STATUS_ABSTAINED, "several_chain_l_shapes_fit", tag, box,
-                                     alternatives=tuple(sorted((a, b, c, e) for a, b, _s, c, e in ls))))
+                                     alternatives=tuple(sorted((a, b, c, e, *primary, *bay)
+                                                               for a, b, _s, c, e, primary, bay in ls))))
                 continue
             if not ls:
                 recovered=_recover_hatched_rectangle(page,words,tags,box,chains,cx,cy,wall_mm,pt_per_mm,band)
@@ -612,13 +628,13 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                     continue
                 out.append(ChainRoom(STATUS_ABSTAINED, "no_chain_rectangle_is_bounded_by_walls", tag, box))
                 continue
-            (wv, dv, side, bv, ev), (r1, bay, w, d, b) = next(iter(ls.items()))
+            (wv, dv, side, bv, ev, r1, bay), figure_boxes = next(iter(ls.items()))
             bound = (min(r1[0], bay[0]), min(r1[1], bay[1]), max(r1[2], bay[2]), max(r1[3], bay[3]))
             width, depth = (wv, dv + ev) if side in "TB" else (wv + ev, dv)
             area = ((Decimal(str(wv)) * Decimal(str(dv)) + Decimal(str(bv)) * Decimal(str(ev))) / Decimal(1_000_000)
                     ).quantize(Decimal("0.0001"))
             room = ChainRoom(STATUS_RESOLVED, "printed_chain_l_shape_bounded_by_walls", tag, box, bound, width, depth,
-                             area, (), (w.word_box, d.word_box, b.word_box), wall_pt=wall_mm * pt_per_mm, parts=(r1, bay))
+                             area, (), figure_boxes, wall_pt=wall_mm * pt_per_mm, parts=(r1, bay))
             out.append(replace(room, names=_room_names(words, box, room)))
             continue
         if len(fits) > 1:
@@ -766,6 +782,12 @@ class FinishGridWitness:
     sample_box: Rect
 
 
+@dataclass(frozen=True)
+class FinishGridConflict:
+    """Competing original lattices; not equivalent to observing no hatch."""
+    witnesses: tuple[FinishGridWitness, ...]
+
+
 def _finish_grid_witness(page, words, bounds, pt_per_mm, *, anchor=None):
     """Repeated light perpendicular source lines, not a semantic guess from a room name.
 
@@ -848,12 +870,19 @@ def _finish_grid_witness(page, words, bounds, pt_per_mm, *, anchor=None):
     if not winners:
         return None
     winners.sort(reverse=True)
-    _,_,pitch,angle,a,b=winners[0]
+    pitch,angle=winners[0][2:4]
     # A materially different lattice with comparable support is ambiguous.
-    if any((other[3]!=angle or abs(other[2]-pitch)>max(1.,pitch*.1))
-           and other[0]>=winners[0][0] and other[1]>=winners[0][1]*.85 for other in winners[1:]):
-        return None
-    return FinishGridWitness(float(pitch),angle,(tuple(map(float,a)),tuple(map(float,b))),tuple(clip))
+    competing = [other for other in winners[1:] if
+                 (other[3]!=angle or abs(other[2]-pitch)>max(1.,pitch*.1))
+                 and other[0]>=winners[0][0] and other[1]>=winners[0][1]*.85]
+
+    def witness(candidate):
+        _,_,p,deg,x,y = candidate
+        return FinishGridWitness(float(p), deg, (tuple(map(float,x)), tuple(map(float,y))), tuple(clip))
+
+    if competing:
+        return FinishGridConflict(tuple(dict.fromkeys(witness(candidate) for candidate in (winners[0], *competing))))
+    return witness(winners[0])
 
 
 def room_pattern_finish(page, words, room):
@@ -868,15 +897,34 @@ def room_pattern_finish(page, words, room):
     pt=(room.rect_pdf_pts[2]-room.rect_pdf_pts[0])/room.width_mm
     parts=sorted(room.parts or (room.rect_pdf_pts,),key=lambda b:(b[2]-b[0])*(b[3]-b[1]),reverse=True)
     witnesses=[]
+    has_conflict = False
     for a,b,c,d in parts:
         inset=min(room.wall_pt/2 if room.wall_pt else 1.,1.5)
         witness=_finish_grid_witness(page,words,(a+inset,b+inset,c-inset,d-inset),pt)
-        if witness is None:
-            return ("",tuple(witnesses),()) if witnesses else None
-        witnesses.append(witness)
+        if isinstance(witness, FinishGridConflict):
+            witnesses.extend(witness.witnesses)
+            has_conflict = True
+        elif witness is not None:
+            witnesses.append(witness)
+    # Inspect all original parts, even if the largest has no grid witness.
+    # Partial hatch evidence is a material conflict, not permission to inherit
+    # a neighbouring finish. The existing explicit-label and fully proved
+    # grid rules remain unchanged; no missing part is filled synthetically.
+    if has_conflict:
+        return ("", tuple(witnesses), ())
+    if not witnesses:
+        return None
+    if len(witnesses)!=len(parts):
+        return ("",tuple(witnesses),())
     primary=witnesses[0]
     matches=[]
+    secondary_matches=[]
+    ambiguous_references=[]
     labels=_label_words(words)
+
+    def same_period(a, b):
+        return abs(a.pitch_pt-b.pitch_pt)<=max(.9,b.pitch_pt*.08)
+
     for word in labels:
         x,y=_centre(word)
         if _inside(room,x,y):
@@ -891,16 +939,30 @@ def room_pattern_finish(page, words, room):
                and str(other[4]).strip(".,:").upper()!=code for other in labels):
             continue
         ref=_finish_grid_witness(page,words,bounds,pt,anchor=(x,y))
-        if ref and abs(ref.pitch_pt-primary.pitch_pt)<=max(.9,primary.pitch_pt*.08):
-            matches.append((code,tuple(float(v) for v in word[:4]),ref))
+        label_box = tuple(float(v) for v in word[:4])
+        if isinstance(ref, FinishGridConflict):
+            ambiguous_references.extend((code,label_box,candidate) for candidate in ref.witnesses
+                                        if any(same_period(candidate, w) for w in witnesses))
+        elif ref:
+            if same_period(ref, primary):
+                matches.append((code,label_box,ref))
+            if any(same_period(ref, w) for w in witnesses[1:]):
+                secondary_matches.append((code,label_box,ref))
     codes={code for code,_,_ in matches}
     if len(codes)!=1 or len(matches)<2:
-        return ("",tuple(witnesses),tuple(matches))
+        return ("",tuple(witnesses),tuple((*matches,*secondary_matches,*ambiguous_references)))
+    code = next(iter(codes))
+    # A smaller/rotated bay may share the primary finish, but don't ignore
+    # an independently labelled different material compatible with its grid.
+    # A competing plausible reference from an ambiguous lattice also vetoes
+    # transfer of a material identity.
+    if any(other != code for other,_,_ in (*secondary_matches,*ambiguous_references)):
+        return ("",tuple(witnesses),tuple((*matches,*secondary_matches,*ambiguous_references)))
     # Two independently located printed marks, not duplicates of one label.
     if not any(math.dist(_centre(a[1]),_centre(b[1]))>2*radius
                for i,a in enumerate(matches) for b in matches[i+1:]):
         return ("",tuple(witnesses),tuple(matches))
-    return (next(iter(codes)),tuple(witnesses),tuple(matches))
+    return (code,tuple(witnesses),tuple(matches))
 
 
 def doorway_neighbour_finish_words(page, words, room: ChainRoom) -> tuple[tuple[str, tuple[str, ...]], ...]:

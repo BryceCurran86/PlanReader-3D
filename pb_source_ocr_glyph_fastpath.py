@@ -19,6 +19,7 @@ from typing import Any
 from PIL import Image
 
 from pb_portable_raster_ocr_authority import RapidOCRBackend
+from pb_shared_native_vector_inventory import shared_native_words, shared_native_ocr_image
 
 _ARCH_KEYWORD = re.compile(
     r"^(?:bed|bedroom|living|bath|bathroom|ens|ensuite|kitchen|meals|dining|family|lounge|"
@@ -42,7 +43,7 @@ def get_source_words_with_glyph_fastpath(
     are extracted and appended.
     """
     try:
-        raw_words = page.get_text("words")
+        raw_words = shared_native_words(page)
         native_words: list[tuple[float, float, float, float, str, int, int, int]] = [
             (
                 float(w[0]),
@@ -76,17 +77,19 @@ def get_source_words_with_glyph_fastpath(
     from pb_source_vector_outlined_text_ocr_shadow import normalize_outlined_token
 
     def read_lines(render_dpi):
-        pix = page.get_pixmap(dpi=render_dpi)
-        try:
-            if all(hasattr(pix, name) for name in ("samples", "n", "width", "height")):
-                mode = "RGB" if pix.n == 3 else ("RGBA" if pix.n == 4 else "L")
-                img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
-            else:
-                img = Image.open(io.BytesIO(pix.tobytes("png")))
-            with img:
-                lines = backend.extract_lines(img, dpi=render_dpi)
-        finally:
-            del pix
+        img = shared_native_ocr_image(page, render_dpi)
+        if img is None:
+            pix = page.get_pixmap(dpi=render_dpi)
+            try:
+                if all(hasattr(pix, name) for name in ("samples", "n", "width", "height")):
+                    mode = "RGB" if pix.n == 3 else ("RGBA" if pix.n == 4 else "L")
+                    img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                else:
+                    img = Image.open(io.BytesIO(pix.tobytes("png")))
+            finally:
+                del pix
+        with img:
+            lines = backend.extract_lines(img, dpi=render_dpi)
         valid = []
         for line in lines:
             text = normalize_outlined_token(line.text)

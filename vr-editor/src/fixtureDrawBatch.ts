@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
+import {safeDisposeGeometry} from "./renderPerformancePool.ts";
 /** Only bake static, opaque children within their existing editable fixture.
  * Moving fronts are separate groups; attachment surfaces are explicitly protected.
  * Equal materials and shadow flags are required. No geometry/UV decimation. */
@@ -23,9 +24,9 @@ export function batchStaticFixtureParts(group:THREE.Group,protectedMesh?:THREE.M
   mesh.userData.batchedParts=list.map(m=>m.name);group.add(mesh);
   const originals=new Set(list.map(m=>m.geometry));
   for(const m of list)group.remove(m);
-  // Do not dispose geometry still used by another part in this fixture.
+  // Do not dispose geometry still used by another part in this fixture or shared globally.
   group.traverse(o=>{if(o instanceof THREE.Mesh)originals.delete(o.geometry);});
-  for(const g of originals)g.dispose();removed+=list.length-1;
+  for(const g of originals)safeDisposeGeometry(g);removed+=list.length-1;
  }
  return removed;
 }

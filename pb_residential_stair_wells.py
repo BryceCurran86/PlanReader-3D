@@ -1,0 +1,191 @@
+"""CL24: stairs read from drawn treads, so an upper floor can leave the stair opening out of its floor area.
+
+A flight is a run of evenly spaced, equally wide tread lines at a stair going; an UP or DN beside it is required, so
+tiles, decking and hatching are not stairs. The well reaches the walls the drawing shows round the flights, never a
+guessed size. ``DN`` means the floor is open over the stair; ``UP`` alone means the floor runs under it.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping, Sequence
+
+from shapely.geometry import Polygon, box
+from shapely.ops import unary_union
+
+GOING_MM = (215.0, 355.0)
+WIDTH_MM = (600.0, 2000.0)
+MIN_TREADS = 5
+MIN_PAIRED_TREADS = 3
+MAX_TREADS = 24
+EVEN_TOL = 0.12
+EDGE_TOL_MM = 110.0
+SIDE_GAP_MM = 250.0
+LANDING_MM = 1500.0
+LABEL_REACH_MM = 500.0
+SAME_STAIR_TOL = 0.05
+_DIRECTION = re.compile(r"^(UP|DN|DOWN)\b\.?", re.IGNORECASE)
+
+Box = tuple[float, float, float, float]
+
+
+def _tread_lines(drawings: Any, mm: float) -> dict[str, list[tuple[float, float, float]]]:
+    """Axis lines of stair width: ``{"h": [(level, lo, hi)], "v": ...}``, one per level and extent."""
+    out: dict[str, set[tuple[float, float, float]]] = {"h": set(), "v": set()}
+    for drawing in drawings:
+        if drawing.get("color") is None:
+            continue
+        for item in drawing.get("items") or ():
+            if item[0] != "l":
+                continue
+            a, b = item[1], item[2]
+            dx, dy = abs(b.x - a.x), abs(b.y - a.y)
+            if dy <= 0.3 and WIDTH_MM[0] <= dx * mm <= WIDTH_MM[1]:
+                out["h"].add((round(0.5 * (a.y + b.y), 1), round(min(a.x, b.x), 1), round(max(a.x, b.x), 1)))
+            elif dx <= 0.3 and WIDTH_MM[0] <= dy * mm <= WIDTH_MM[1]:
+                out["v"].add((round(0.5 * (a.x + b.x), 1), round(min(a.y, b.y), 1), round(max(a.y, b.y), 1)))
+    return {axis: sorted(lines) for axis, lines in out.items()}
+
+
+def _flights(lines: Sequence[tuple[float, float, float]], mm: float) -> list[list[tuple[float, float, float]]]:
+    """Longest even runs of lines with the same two ends."""
+    edge, runs = EDGE_TOL_MM / mm, []
+    for start, first in enumerate(lines):
+        for second in lines[start + 1:]:
+            step = second[0] - first[0]
+            if step * mm > GOING_MM[1]:
+                break
+            if step * mm < GOING_MM[0] or not _same_ends(first, second, edge):
+                continue
+            run = [first, second]
+            while True:
+                # The going is re-measured over the whole run, so a rounded first step does not drift.
+                going = (run[-1][0] - run[0][0]) / (len(run) - 1)
+                following = [t for t in lines if abs(t[0] - run[-1][0] - going) <= EVEN_TOL * going and _same_ends(first, t, edge)]
+                if not following:
+                    break
+                run.append(min(following, key=lambda t: abs(t[0] - run[-1][0] - going)))
+            if len(run) >= MIN_PAIRED_TREADS:
+                runs.append(run)
+    runs.sort(key=len, reverse=True)
+    kept: list[list[tuple[float, float, float]]] = []
+    for run in runs:
+        if all(_overlap_share(run, other) < 0.2 for other in kept):
+            kept.append(run)
+    return kept
+
+
+def _same_ends(a: tuple[float, float, float], b: tuple[float, float, float], tol: float) -> bool:
+    return abs(a[1] - b[1]) <= tol and abs(a[2] - b[2]) <= tol
+
+
+def _extent(run: Sequence[tuple[float, float, float]]) -> Box:
+    """(lo, first level, hi, last level) in the run's own axes."""
+    return min(t[1] for t in run), run[0][0], max(t[2] for t in run), run[-1][0]
+
+
+def _overlap_share(a: Sequence[tuple[float, float, float]], b: Sequence[tuple[float, float, float]]) -> float:
+    p, q = box(*_extent(a)), box(*_extent(b))
+    return p.intersection(q).area / max(1e-9, min(p.area, q.area))
+
+
+def _beside(a: Box, b: Box, mm: float) -> bool:
+    """Two flights of one stair: side by side, close together, over a shared length."""
+    gap = max(a[0], b[0]) - min(a[2], b[2])
+    return -0.1 * (a[2] - a[0]) <= gap <= SIDE_GAP_MM / mm and min(a[3], b[3]) - max(a[1], b[1]) > 0
+
+
+def _to_wall(page_box: Box, side: int, reach: float, walls: Sequence[Any]) -> float:
+    """Move one side (0 left, 1 top, 2 right, 3 bottom) out to the nearest wall face that faces most of it."""
+    level, across = page_box[side], 1 - side % 2
+    lo, hi = page_box[across], page_box[across + 2]
+    best: float | None = None
+    for wall in walls:
+        b = wall.bounds
+        if min(hi, b[across + 2]) - max(lo, b[across]) < 0.5 * (hi - lo):
+            continue
+        face = b[side + 2] if side < 2 else b[side - 2]
+        out = level - face if side < 2 else face - level
+        if -1.0 <= out <= reach and (best is None or out < best):
+            best = out
+    return level if best is None else level - best if side < 2 else level + best
+
+
+def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Sequence[Any], mm_per_pt: float | None,
+                     regions: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """Every stair on the page that is drawn with treads and marked UP or DN."""
+    if not mm_per_pt or mm_per_pt <= 0:
+        return []
+    marks = [(m.group(1).upper().replace("DOWN", "DN"), 0.5 * (float(w[0]) + float(w[2])), 0.5 * (float(w[1]) + float(w[3])))
+             for w in words for m in [_DIRECTION.match(str(w[4]).strip())] if m and len(str(w[4]).split()) == 1]
+    if not marks:
+        return []
+    wells = []
+    for axis, lines in _tread_lines(drawings, mm_per_pt).items():
+        runs = _flights(lines, mm_per_pt)
+        while runs:
+            group, rest = [runs.pop(0)], []
+            for run in runs:
+                (group if any(_beside(_extent(run), _extent(g), mm_per_pt) for g in group) else rest).append(run)
+            runs = rest
+            if len(group[0]) < MIN_TREADS or any(len(g) > MAX_TREADS for g in group):
+                continue
+            parts = [_extent(g) if axis == "h" else (_extent(g)[1], _extent(g)[0], _extent(g)[3], _extent(g)[2]) for g in group]
+            b: Box = (min(p[0] for p in parts), min(p[1] for p in parts), max(p[2] for p in parts), max(p[3] for p in parts))
+            near = LABEL_REACH_MM / mm_per_pt
+            found = sorted({d for d, x, y in marks if b[0] - near <= x <= b[2] + near and b[1] - near <= y <= b[3] + near})
+            if not found:
+                continue
+            ends = {1, 3} if axis == "h" else {0, 2}
+            reach = [(LANDING_MM if side in ends and len(group) > 1 else SIDE_GAP_MM) / mm_per_pt for side in range(4)]
+            well: Box = tuple(_to_wall(b, side, reach[side], walls) for side in range(4))  # type: ignore[assignment]
+            wells.append({
+                "bbox_pdf_pts": [round(v, 2) for v in well],
+                "width_mm": round((well[2] - well[0]) * mm_per_pt), "depth_mm": round((well[3] - well[1]) * mm_per_pt),
+                "area_m2": round((well[2] - well[0]) * (well[3] - well[1]) * mm_per_pt**2 / 1e6, 3),
+                "directions": found, "floor_is_open": "DN" in found,
+                "tread_lines": [len(g) for g in group],
+                "going_mm": round((group[0][-1][0] - group[0][0][0]) / (len(group[0]) - 1) * mm_per_pt),
+                "under_stair_region_ids": [] if "DN" in found else _under_stair(regions, parts, axis, mm_per_pt),
+                "basis": "drawn_treads_with_up_dn_mark_bounded_by_drawn_walls", "quantity_authorized": False,
+            })
+    return wells
+
+
+def _under_stair(regions: Sequence[Mapping[str, Any]], parts: Sequence[Box], axis: str, mm: float) -> list[str]:
+    """Enclosed spaces in line with a flight, starting where its drawn treads stop: the store under the stair."""
+    out = []
+    lo, hi, near, far = (0, 2, 1, 3) if axis == "h" else (1, 3, 0, 2)
+    for region in regions:
+        pts = region.get("polygon_pdf_pts") or ()
+        if len(pts) < 3 or region.get("labels"):
+            continue
+        r = Polygon(pts).bounds
+        for p in parts:
+            inline = min(r[hi], p[hi]) - max(r[lo], p[lo]) >= 0.8 * (r[hi] - r[lo]) and r[hi] - r[lo] >= 0.5 * (p[hi] - p[lo])
+            gap = max(r[near] - p[far], p[near] - r[far])
+            if inline and abs(gap) * mm <= SIDE_GAP_MM and (r[far] - r[near]) * mm <= 3000.0:
+                out.append(str(region.get("region_id")))
+                break
+    return out
+
+
+def open_floor_overlap_m2(wells: Sequence[Mapping[str, Any]], counted: Sequence[Any], mm_per_pt: float) -> tuple[float, float]:
+    """(opening area, the part of it inside ``counted`` page-point polygons), both in square metres."""
+    holes = [box(*w["bbox_pdf_pts"]) for w in wells if w.get("floor_is_open")]
+    if not holes:
+        return 0.0, 0.0
+    opening, unit = unary_union(holes), mm_per_pt**2 / 1e6
+    return opening.area * unit, (opening.intersection(unary_union(list(counted))).area * unit if counted else 0.0)
+
+
+def shared_stair_corners_m(pages: Sequence[Mapping[str, Any]]) -> list[tuple[float, float]]:
+    """The top-left corner (metres) of one stair on every level, or nothing unless it is clearly the same stair."""
+    if len(pages) < 2 or any(len(p.get("stair_wells") or ()) != 1 or not p.get("mm_per_pt") for p in pages):
+        return []
+    wells = [p["stair_wells"][0] for p in pages]
+    first = wells[0]
+    for well in wells[1:]:
+        if abs(well["width_mm"] - first["width_mm"]) > SAME_STAIR_TOL * first["width_mm"] or abs(well["going_mm"] - first["going_mm"]) > 5:
+            return []
+    return [(w["bbox_pdf_pts"][0] * p["mm_per_pt"] / 1000.0, w["bbox_pdf_pts"][1] * p["mm_per_pt"] / 1000.0)
+            for w, p in zip(wells, pages)]

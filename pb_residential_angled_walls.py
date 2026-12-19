@@ -1,0 +1,117 @@
+"""Openings in walls that are neither level nor upright on the sheet (CL07/CL16).
+
+The sheet is turned until those walls are square to it, the same opening reader is run, and what it finds is turned back.
+Nothing here measures differently from the square walls.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Callable, Mapping, Sequence
+
+MIN_WALL_LENGTH_MM = 700.0
+MIN_FAMILY_MM = 2400.0                # total of paired wall faces in one direction
+FACE_APART_MM = (70.0, 400.0)
+SAME_DIRECTION_DEG = 0.35
+MAX_FAMILIES = 10
+
+
+def _lines(drawings, least_pt: float, weight: float):
+    for d in drawings:
+        if float(d.get("width") or 0.0) < weight or d.get("color") is None or sum(tuple(d["color"])[:3]) > 1.2:
+            continue
+        for item in d.get("items") or ():
+            if item[0] == "l":
+                (ax, ay), (bx, by) = (float(item[1][0]), float(item[1][1])), (float(item[2][0]), float(item[2][1]))
+                if math.hypot(bx - ax, by - ay) >= least_pt:
+                    yield ax, ay, bx, by
+
+
+def wall_directions(drawings, *, mm_per_pt: float, weight: float) -> list[float]:
+    """Directions, in degrees from square (0 to 90, not 0), in which wall faces are drawn in pairs a wall apart."""
+    families: dict[float, list] = {}
+    for ax, ay, bx, by in _lines(drawings, MIN_WALL_LENGTH_MM / mm_per_pt, weight):
+        deg = math.degrees(math.atan2(by - ay, bx - ax)) % 180.0
+        if min(deg % 90.0, 90.0 - deg % 90.0) <= SAME_DIRECTION_DEG:
+            continue
+        key = next((k for k in families if abs(k - deg % 90.0) <= SAME_DIRECTION_DEG), deg % 90.0)
+        families.setdefault(key, []).append((ax, ay, bx, by, deg))
+    found = []
+    for key, rows in families.items():
+        paired = 0.0
+        for quarter in (0, 1):
+            t = math.radians(key + 90.0 * quarter)
+            c, s = math.cos(t), math.sin(t)
+            runs = []
+            for ax, ay, bx, by, deg in rows:
+                if abs((deg - key - 90.0 * quarter + 90.0) % 180.0 - 90.0) <= 2 * SAME_DIRECTION_DEG:
+                    u0, u1 = sorted((ax * c + ay * s, bx * c + by * s))
+                    runs.append((-ax * s + ay * c, u0, u1))
+            runs.sort()
+            for i, (v, lo, hi) in enumerate(runs):
+                best = 0.0
+                for v2, lo2, hi2 in runs[i + 1:]:
+                    if (v2 - v) * mm_per_pt > FACE_APART_MM[1]:
+                        break
+                    if (v2 - v) * mm_per_pt >= FACE_APART_MM[0]:
+                        best = max(best, min(hi, hi2) - max(lo, lo2))
+                paired += max(0.0, best) * mm_per_pt
+        if paired >= MIN_FAMILY_MM:
+            found.append((paired, key))
+    return [key for _p, key in sorted(found, reverse=True)[:MAX_FAMILIES]]
+
+
+def _turned(drawings, turn: Callable[[float, float], tuple[float, float]]):
+    out = []
+    for d in drawings:
+        items = []
+        for item in d.get("items") or ():
+            if item[0] in ("l", "c"):
+                items.append((item[0], *(turn(float(p[0]), float(p[1])) for p in item[1:])))
+            elif item[0] == "re":
+                x0, y0, x1, y1 = (float(v) for v in tuple(item[1])[:4])
+                q = [turn(x0, y0), turn(x1, y0), turn(x1, y1), turn(x0, y1)]
+                items += [("l", q[k], q[(k + 1) % 4]) for k in range(4)]
+            elif item[0] == "qu":
+                q = [turn(float(p[0]), float(p[1])) for p in (item[1][0], item[1][1], item[1][3], item[1][2])]
+                items += [("l", q[k], q[(k + 1) % 4]) for k in range(4)]
+        xs = [p[0] for i in items for p in i[1:]]
+        ys = [p[1] for i in items for p in i[1:]]
+        out.append({**d, "items": items, "rect": (min(xs), min(ys), max(xs), max(ys)) if xs else d.get("rect")})
+    return out
+
+
+def angled_wall_openings(
+    drawings: Sequence[Mapping[str, Any]], *, mm_per_pt: float, weight: float, words=(), tag_words=(),
+    region_of_interest=None, taken=(), read: Callable[..., Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Openings in angled walls, with their true four corners. ``read`` is the square-wall opening reader."""
+    out: list[dict[str, Any]] = []
+    for deg in wall_directions(drawings, mm_per_pt=mm_per_pt, weight=weight):
+        t = math.radians(deg)
+        c, s = math.cos(t), math.sin(t)
+
+        def turn(x, y, c=c, s=s):
+            return x * c + y * s, -x * s + y * c
+
+        def back(u, v, c=c, s=s):
+            return u * c - v * s, u * s + v * c
+
+        def turn_word(w):
+            x, y = turn((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+            hw, hh = (float(w[2]) - float(w[0])) / 2, (float(w[3]) - float(w[1])) / 2
+            return (x - hw, y - hh, x + hw, y + hh, *tuple(w)[4:])
+
+        found = read(_turned(drawings, turn), mm_per_pt=mm_per_pt, words=[turn_word(w) for w in words],
+                     tag_words=[turn_word(w) for w in tag_words], include_open_passages=False)
+        for o in found.get("openings") or ():
+            x0, y0, x1, y1 = o["bounds_pdf_pts"]
+            corners = [back(x0, y0), back(x1, y0), back(x1, y1), back(x0, y1)]
+            cx, cy = sum(p[0] for p in corners) / 4, sum(p[1] for p in corners) / 4
+            if region_of_interest and not (region_of_interest[0] <= cx <= region_of_interest[2] and region_of_interest[1] <= cy <= region_of_interest[3]):
+                continue
+            box = [min(p[0] for p in corners), min(p[1] for p in corners), max(p[0] for p in corners), max(p[1] for p in corners)]
+            if any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
+                continue
+            out.append({**o, "bounds_pdf_pts": [round(v, 3) for v in box], "corners_pdf_pts": [[round(v, 3) for v in p] for p in corners],
+                        "wall_angle_deg": round(deg if o.get("axis") == "horizontal" else deg + 90.0, 2), "axis": "angled"})
+    return out

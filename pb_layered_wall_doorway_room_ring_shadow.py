@@ -37,6 +37,7 @@ quantity is issued. Imported by no live path.
 """
 from __future__ import annotations
 
+import bisect
 from collections import Counter, defaultdict
 import re
 from collections.abc import Mapping
@@ -50,7 +51,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
-from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id, layered_room_ring_identity
 from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
 
 LAYERED_ROOM_RING_SCHEMA_VERSION = "1.0.0"
@@ -441,6 +442,9 @@ class LayeredRoomRingRecord:
     # exclusions, not partitions or additional room owners.
     interior_hole_rings_pdf_pts: tuple[tuple[tuple[float, float], ...], ...] = ()
     _seal: object = None
+    # Native wall-strip support per interior boundary, never inferred from
+    # the exterior wall inventory. Empty means incomplete support.
+    bounding_wall_path_indices_per_hole: tuple[tuple[int, ...], ...] = ()
 
     def __post_init__(self) -> None:
         if self._seal is not _RECORD_SEAL:
@@ -1298,10 +1302,25 @@ def _attach_caps(strips: list[_Strip]) -> list[_Strip]:
     one-piece wall of the perpendicular orientation and fake an interruption. Caps may chain
     (a cap beside a cap), so this runs to a fixed point."""
     current = list(strips)
+    # Coordinates never change (only the forced orientation does), so an index
+    # on x0 and y0 lists every strip that can satisfy either test below. The
+    # candidates are visited in list order, so the first match is unchanged.
+    by_x0 = sorted((s.x0, i) for i, s in enumerate(current))
+    by_y0 = sorted((s.y0, i) for i, s in enumerate(current))
+    x0_keys = [v for v, _ in by_x0]
+    y0_keys = [v for v, _ in by_y0]
+    margin = 0.02 + 1e-9
+
+    def _cap_candidates(strip: _Strip) -> list[int]:
+        found = {i for _, i in by_x0[bisect.bisect_left(x0_keys, strip.x0 - margin):bisect.bisect_right(x0_keys, strip.x0 + margin)]}
+        found.update(i for _, i in by_y0[bisect.bisect_left(y0_keys, strip.y0 - margin):bisect.bisect_right(y0_keys, strip.y0 + margin)])
+        return sorted(found)
+
+    candidates = [_cap_candidates(s) for s in current]
     for _ in range(len(current)):
         changed = False
         for index, strip in enumerate(current):
-            for other in current:
+            for other in (current[j] for j in candidates[index]):
                 if other is strip:
                     continue
                 if other.vertical and not strip.vertical and _close(strip.x0, other.x0, 0.02) and _close(strip.x1, other.x1, 0.02)                         and (_close(strip.y0, other.y1) or _close(strip.y1, other.y0)):
@@ -3013,6 +3032,7 @@ def build_layered_wall_doorway_room_rings(
     source_opening_words: Sequence[SourceOpeningWord] = (),
     complete_gap_inventory: bool = False,
     wall_outline_continuity: bool = False,
+    barrier_observer=None,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -3447,6 +3467,10 @@ def build_layered_wall_doorway_room_rings(
     median_thickness = thicknesses[len(thicknesses) // 2]
     wall_strip_count = len(strips)
     strips = [*strips, *outline_strips]  # an outline piece owns the room edges it draws; it is not a counted wall strip
+    # Read-only transport of the exact pieces used above. No second
+    # detector, alternate closure or callback-selected geometry.
+    if barrier_observer is not None:
+        barrier_observer(tuple(strips), tuple(other_fills))
     sliver_count = 0
     free_space_part_count = 0
     free_space_exterior_touching_count = 0
@@ -3538,11 +3562,13 @@ def build_layered_wall_doorway_room_rings(
         status = EvidenceResolutionStatus.ABSTAINED if reasons else EvidenceResolutionStatus.CANDIDATE
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
-        record_id = stable_contract_id(
-            "layered_wall_doorway_room_ring",
-            {"source_sha256": source_sha256, "page_index": page_index, "polygon": coords,
-             "closures": sorted(bounding_closures), "reasons": reasons, "owners": [list(o) for o in edge_owners]},
-            digest_chars=32,
+        hole_wall_paths = _interior_wall_path_inventory(part, strips, strip_polygons)
+        record_id = layered_room_ring_identity(
+            source_sha256=source_sha256, page_index=page_index, polygon=coords,
+            closures=bounding_closures, reasons=reasons, owners=edge_owners,
+            interior_hole_rings=[tuple(tuple(p) for p in list(h.coords)[:-1])
+                                 for h in part.interiors],
+            interior_wall_paths=hole_wall_paths,
         )
         rings.append(LayeredRoomRingRecord(
             record_id=record_id, source_sha256=source_sha256, page_index=page_index,
@@ -3554,6 +3580,7 @@ def build_layered_wall_doorway_room_rings(
             interior_hole_rings_pdf_pts=tuple(
                 tuple((float(x),float(y)) for x,y in list(hole.coords)[:-1])
                 for hole in part.interiors), _seal=_RECORD_SEAL,
+            bounding_wall_path_indices_per_hole=hole_wall_paths,
         ))
     rings.sort(key=lambda r: r.record_id)
     closures.sort(key=lambda c: c.closure_id)
@@ -3595,6 +3622,80 @@ def build_layered_wall_doorway_room_rings(
     )
 
 
+def _interior_wall_path_inventory(part, strips, strip_polygons):
+    """Retain complete per-hole native strip support, not structural authority.
+
+    A midpoint hit or exterior wall ID cannot authenticate an interior island.
+    Require coverage of the whole hole boundary by original retained strip
+    boundaries within the builder's representation noise. No doorway chord,
+    other fill or inferred wall is sufficient on its own.
+    """
+    from shapely.errors import GEOSException
+
+    tolerance = NOISE_PT * 2
+    rows = []
+    for hole in part.interiors:
+        try:
+            nearby = np.flatnonzero(shapely.intersects(strip_polygons, hole.buffer(tolerance)))
+            owners = set()
+            supported = []
+            for position in nearby:
+                strip = strips[int(position)]
+                ids = strip.native_path_indices()
+                if not ids or any(type(i) is not int or i < 0 for i in ids):
+                    continue
+                boundary = strip.polygon.boundary
+                if hole.intersection(boundary.buffer(tolerance)).length <= tolerance * 2:
+                    continue
+                supported.append(boundary)
+                owners.update(ids)
+            if (supported and hole.difference(
+                    unary_union(supported).buffer(tolerance)).length <= 1e-8):
+                rows.append(tuple(sorted(owners)))
+            else:
+                rows.append(())
+        except (GEOSException, TypeError, ValueError, OverflowError):
+            rows.append(())
+    return tuple(rows)
+
+
+def mask_native_outline_recovery_drawings(original, native_words, legend_lines):
+    """Established original-source masks, shared by all outline retries.
+
+    Native ordinal placeholders and explicit wall/opening ownership survive.
+    Use original rows for semantic, metric and physical authority reproof.
+    """
+    from pb_source_site_wheel_stop_scope import blank_wheel_stop_outline_paths
+    from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+    from pb_source_grouped_trace_filter import (
+        blank_grouped_nonstructural_paths,
+        _is_protected_structural_or_opening_layer,
+    )
+    # The canonical preview already uses these original-source masks.
+    # Reuse them for the production outline fallback, which previously
+    # reopened the raw PDF and reinstated rejected fixture/drafting ink.
+    # Keep the ordinary ring pass unchanged, and preserve native path
+    # ordinals, opaque paint, explicit structural/opening ownership.
+    site_filtered, _site_path_ids = blank_wheel_stop_outline_paths(original, native_words)
+    fixtures_filtered, _fixture_path_ids = blank_legend_fixture_paths(
+        original, site_filtered, native_words, legend_lines,
+    )
+    if len(fixtures_filtered) != len(original) or len(site_filtered) != len(original):
+        drawings = site_filtered if len(site_filtered) == len(original) else original
+    else:
+        fixtures_filtered = tuple(
+            prior if _is_protected_structural_or_opening_layer(raw.get("layer"))
+            else masked
+            for raw, prior, masked in zip(original, site_filtered, fixtures_filtered)
+        )
+        _, drawings, _grouped_counts = blank_grouped_nonstructural_paths(
+            original, fixtures_filtered, fixtures_filtered, native_words,
+        )
+        if len(drawings) != len(original):
+            drawings = site_filtered
+    return drawings
+
+
 def build_from_pdf_bytes(
     source_bytes: bytes, *,     source_sha256: str, page_index: int, sliding_leaf_frame_closure: bool = False,
     stacker_leaf_frame_closure: bool = False,
@@ -3621,8 +3722,8 @@ def build_from_pdf_bytes(
         page = document[page_index]
         drawings = page.get_drawings()
         if wall_outline_continuity and dark_painted_wall_source:
-            from pb_source_site_wheel_stop_scope import blank_wheel_stop_outline_paths
-            drawings, _site_path_ids = blank_wheel_stop_outline_paths(drawings, page.get_text("words"))
+            drawings = mask_native_outline_recovery_drawings(
+                drawings, page.get_text("words"), page.get_text("text").splitlines())
         words = (source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
                  if read_source_opening_text else ())
     finally:

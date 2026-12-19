@@ -72,9 +72,9 @@ export function BuildTools({ state, sizes, levelId, layoutEnabled, onAction, onS
     </div>
     <p className="build-hint" id="editor-instructions">{hint}</p>
     <div className="build-options">
-      <details open><summary>Wall construction · new walls</summary>
+      <details><summary>Wall construction · new walls</summary>
         <label>Assembly <select value={wallAssembly(sizes.wallAssembly).profile} onChange={e=>onSizes({...sizes,wallAssembly:defaultWallAssembly(e.currentTarget.value as WallProfileId)})}>{WALL_PROFILES.map(p=><option key={p.id} value={p.id}>{p.label} · {p.thicknessMm} mm</option>)}</select></label>
-        <label>Overall thickness (mm) <input type="number" min={50} max={600} step={1} value={wallAssembly(sizes.wallAssembly).thicknessMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isInteger(n)&&n>=50&&n<=600)onSizes({...sizes,wallAssembly:{...wallAssembly(sizes.wallAssembly),thicknessMm:n}});}}/></label>
+        <label>Overall thickness (mm) <input type="number" min={50} max={600} step={1} key={wallAssembly(sizes.wallAssembly).thicknessMm} defaultValue={wallAssembly(sizes.wallAssembly).thicknessMm} onBlur={e=>{const n=Math.round(e.currentTarget.valueAsNumber);if(Number.isInteger(n)&&n>=50&&n<=600)onSizes({...sizes,wallAssembly:{...wallAssembly(sizes.wallAssembly),thicknessMm:n}});else e.currentTarget.value=String(wallAssembly(sizes.wallAssembly).thicknessMm);}}/></label>
         <label>Exterior side (looking along wall start → end) <select value={wallAssembly(sizes.wallAssembly).exteriorSide} onChange={e=>onSizes({...sizes,wallAssembly:{...wallAssembly(sizes.wallAssembly),exteriorSide:e.currentTarget.value==="right"?"right":"left"}})}><option value="left">Left</option><option value="right">Right</option></select></label>
         <p>Nominal design assembly. Imported wall specifications must be verified; no structural certification.</p>
       </details>

@@ -10,7 +10,9 @@ test("upholstery gets repeatable bounded tintable weave without new mesh draws",
  const p=fabricPixels();assert.equal(p.colour.length,64*64*4);assert.notDeepEqual(p.colour,p.relief);
  const spec={kind:"fixture",shape:"sofa",widthM:2.1,heightM:.82,depthM:.86,count:1,color:0xc5bba9,metalness:0};
  const {group}=createCatalogueFixture(spec,"floor");
- const original=group.children.length;assert.equal(original,16);
+ const original=group.children.length;assert.ok(original<=16);
+ assert.equal(group.children.find(c=>c.name==="Sofa feet").userData.detailParts.length,4);
+ assert.equal(group.children.find(c=>c.name==="Batched upholstery welt seams").userData.detailParts.length,3);
  const saved=batchStaticFixtureParts(group);assert.ok(saved>2);assert.ok(group.children.length<=14);
  assert.equal(group.children.length,original-saved);
  const material=group.children.find(c=>c.material?.bumpMap)?.material,bump=material.bumpMap;

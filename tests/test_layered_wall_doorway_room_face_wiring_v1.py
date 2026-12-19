@@ -918,6 +918,12 @@ def test_automatic_scope_reconciliation_retains_existing_faces_and_rejects_overl
     merged=reconcile_automatic_ring_scope(baseline,selector,candidate)
     assert merged.scope.records==(*original.records,shifted)
     assert not merged.scope.face_universe_complete
+    rival = replace(shifted, record_id="rival-record", face_id="rival-face")
+    for order in ((shifted, rival), (rival, shifted)):
+        competing = replace(original, records=order)
+        candidate = SourceRoomFaceScopeOverride(scope=competing,
+            receipt_digest=scope_override_digest(competing), _seal=SCOPE_OVERRIDE_SEAL)
+        assert reconcile_automatic_ring_scope(baseline, selector, candidate) is None
 
 
 def test_reference_stage_recovers_real_owned_area_from_offset_rails():

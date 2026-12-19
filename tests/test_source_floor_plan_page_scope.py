@@ -422,7 +422,7 @@ def test_customer_bridge_forwards_only_source_classified_evidence_pages_for_room
         auto._try_physical_net_wall_rows(app, 1, _pages(1, 2, 3, 4), [])
     assert collect.call_args.kwargs == {
         "pages": (0, 1, 2, 3),
-        "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "recover_supported_opening_areas": True, "retain_section_runtime": True, "source_native_finish_text_shadow": True,
         "topology_pages": (0, 1),
         "room_area_support_pages": (2,),
     }
@@ -455,7 +455,7 @@ def test_customer_bridge_passes_only_proven_floor_plan_pages_as_topology(tmp_pat
     assert classify.call_args.kwargs == {"allow_corroborated_ocr_titles": True}
     assert collect.call_args.kwargs == {
         "pages": (0, 1, 2), "topology_pages": (2,),
-        "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "recover_supported_opening_areas": True, "retain_section_runtime": True, "source_native_finish_text_shadow": True,
     }
     report = app._ag09_family_coverage_by_workspace[1]["source_reports"][0]
     assert report["page_scope"]["floor_plan_page_indices"] == [2]
@@ -468,7 +468,7 @@ def test_customer_bridge_does_not_narrow_when_scope_is_unproven(tmp_path: Path, 
     with patch(SCOPE_TOOL, return_value=scope), patch(CLAIM_TOOL, return_value=_abstained()) as collect:
         auto._try_physical_net_wall_rows(app, 1, _pages(1, 2), [])
     assert collect.call_args.kwargs == {
-        "pages": (0, 1), "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "pages": (0, 1), "recover_supported_opening_areas": True, "retain_section_runtime": True, "source_native_finish_text_shadow": True,
     }
 
 
@@ -477,7 +477,7 @@ def test_customer_bridge_survives_a_failing_scope_classifier(tmp_path: Path) -> 
     with patch(SCOPE_TOOL, side_effect=RuntimeError("boom")), patch(CLAIM_TOOL, return_value=_abstained()) as collect:
         auto._try_physical_net_wall_rows(app, 1, _pages(1, 2), [])
     assert collect.call_args.kwargs == {
-        "pages": (0, 1), "recover_supported_opening_areas": True, "retain_section_runtime": True,
+        "pages": (0, 1), "recover_supported_opening_areas": True, "retain_section_runtime": True, "source_native_finish_text_shadow": True,
     }
 
 
@@ -738,3 +738,50 @@ def test_ocr_title_without_known_role_cannot_remove_page():
         assert result.topology_page_indices() == (0, 2)
     finally:
         doc.close()
+
+
+def _engineering_detail_fixture(doc, *, mixed=False, report=True):
+    page = doc.new_page(width=1190, height=842)
+    for x, text in [(60,"REPORT NAME"), (240,"DRG NO."), (400,"SCALE"), (550,"DATE")]:
+        page.insert_text((x, 765), text, fontsize=9)
+    if report:
+        page.insert_text((60, 790), "WIND LOADING", fontsize=12)
+    page.insert_text((130, 200), "TYPICAL BEAM CONNECTION DETAIL", fontsize=12)
+    page.insert_text((130, 400), "COLUMN TIE DOWN DETAIL", fontsize=12)
+    if mixed:
+        page.insert_text((130, 100), "GROUND FLOOR WALL BRACING PLAN", fontsize=14)
+    return page
+
+
+def test_engineering_detail_routing_keeps_unknown_and_structural_layout_pages(monkeypatch):
+    # Control the existing viewport branch so this isolates native report evidence.
+    monkeypatch.setattr(scope_module, "_bound_titles", lambda *_: [])
+    monkeypatch.setattr(scope_module, "_viewport_scope_signals", lambda *_: (0, (), False))
+    with fitz.open() as doc:
+        _engineering_detail_fixture(doc)
+        _engineering_detail_fixture(doc, mixed=True)
+        _engineering_detail_fixture(doc, report=False)
+        scope = classify_source_floor_plan_pages(doc, range(3))
+        assert scope.topology_page_indices() == (1, 2)
+        assert scope.evidence_page_indices == (0,)
+        assert scope.decisions[0].reason_code == scope_module.NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL
+        assert scope.decisions[1].classification == UNPROVEN
+        assert scope.decisions[2].classification == UNPROVEN
+
+
+def test_all_engineering_detail_pages_do_not_create_empty_topology_scope(monkeypatch):
+    monkeypatch.setattr(scope_module, "_bound_titles", lambda *_: [])
+    monkeypatch.setattr(scope_module, "_viewport_scope_signals", lambda *_: (0, (), False))
+    with fitz.open() as doc:
+        _engineering_detail_fixture(doc)
+        _engineering_detail_fixture(doc)
+        scope = classify_source_floor_plan_pages(doc, range(2))
+        assert scope.topology_page_indices() is None
+
+
+def test_engineering_detail_title_cannot_override_authenticated_floor_view(monkeypatch):
+    monkeypatch.setattr(scope_module, "_bound_titles", lambda *_: [])
+    monkeypatch.setattr(scope_module, "_viewport_scope_signals", lambda *_: (1, ("floor_plan",), False))
+    with fitz.open() as doc:
+        _engineering_detail_fixture(doc)
+        assert classify_source_floor_plan_pages(doc, (0,)).decisions[0].classification == FLOOR_PLAN

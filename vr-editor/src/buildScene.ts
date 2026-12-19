@@ -35,6 +35,9 @@ import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js"
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {physicalUV} from "./materialDetail.ts";
 import type {MaterialDetailLibrary} from "./materialDetail.ts";
+import type {AuWindClass} from "./auFramingVisual.ts";
+import {cavityInsulationMaterial,structuralTimberMaterial} from "./photorealMaterials.ts";
+import {freezeStaticMesh,getPooledMaterial,sharedUnitBox} from "./renderPerformancePool.ts";
 
 function atOffset(wall: WallVisual, offset: number, height: number): THREE.Vector3 {
   const t = offset / planLength(wall.start, wall.end);
@@ -67,20 +70,14 @@ export function illustrativeTimberFrame(wall: WallVisual) {
   const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
   let members:ReturnType<typeof nominalFrameLayout>;
   try{members=nominalFrameLayout(length,wall.heightM,holes);}catch{return group;}
-  // Role-coloured instances so framing stage reads as real AU stick framing.
-  const roleColor:Record<string,number>=profile.core==="steel"?{
-    "bottom-plate":0x8a969b,"top-plate":0x8a969b,stud:0x9aa8ad,king:0x7f8c91,trimmer:0x7f8c91,
-    lintel:0x6e7a7f,sill:0x8a969b,cripple:0x9aa8ad,nogging:0x93a0a5,"end-backing":0x9aa8ad,
-  }:{
-    "bottom-plate":0xa67c52,"top-plate":0xa67c52,stud:0xd2a56c,king:0xc09058,trimmer:0xc09058,
-    lintel:0x8b6914,sill:0xb88955,cripple:0xd2a56c,nogging:0xc9a06a,"end-backing":0xd2a56c,
-  };
+  // G07 + P01/P02/P06: Pooled procedural MGP10 pine / LVL / galvanized steel stick framing
+  const isSteel=profile.core==="steel";
   const byRole=new Map<string,typeof members>();
   for(const m of members){const list=byRole.get(m.role)??[];list.push(m);byRole.set(m.role,list);}
   const transform=new THREE.Object3D();
   for(const [role,chunk] of byRole){
     if(!chunk.length)continue;
-    const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:roleColor[role]??0xc99c65,roughness:.86}),chunk.length);
+    const mesh=new THREE.InstancedMesh(sharedUnitBox(),structuralTimberMaterial(role,isSteel),chunk.length);
     chunk.forEach((m,i)=>{
       transform.position.copy(atOffset(wall,(m.x0+m.x1)/2,(m.y0+m.y1)/2));
       transform.rotation.y=angle;
@@ -94,12 +91,13 @@ export function illustrativeTimberFrame(wall: WallVisual) {
     mesh.computeBoundingBox();mesh.computeBoundingSphere();
     mesh.userData.illustrativeFraming=true;
     mesh.castShadow=true;mesh.receiveShadow=true;
+    freezeStaticMesh(mesh);
     group.add(mesh);
   }
   return group;
 }
 
-export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,joins:WallCornerJoins={},details?:MaterialDetailLibrary) {
+export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,joins:WallCornerJoins={},details?:MaterialDetailLibrary,windClass:AuWindClass="N2") {
   const group = new THREE.Group();
   const faces: number[] = [],colors:number[]=[],mountFaces:number[]=[],exteriorFaces:number[]=[],exteriorUV:number[]=[],leftFinish:number[]=[],rightFinish:number[]=[];
   const texture=textures?.get(wallAssembly(wall.assembly).profile);
@@ -124,7 +122,17 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       return point?new THREE.Vector3(point[0],v.y,point[1]):v.clone().addScaledVector(normal,side==="left"?half:-half);
     };
     const a=p.map((v,i)=>facePoint(v,i,"left")),b=p.map((v,i)=>facePoint(v,i,"right"));
-    function face(points:THREE.Vector3[],color:THREE.Color){panel(points,faces);for(let k=0;k<6;k++)colors.push(color.r,color.g,color.b);}
+    function face(points:THREE.Vector3[],color:THREE.Color){
+      panel(points,faces);
+      const maxH=Math.max(wall.heightM,wall.endHeightM??wall.heightM,0.5);
+      for(const idx of [0,1,2,0,2,3]){
+        const y=points[idx].y;
+        const floorAo=Math.min(1,Math.max(0,y/0.24));
+        const ceilAo=Math.min(1,Math.max(0,(maxH-y)/0.18));
+        const ao=0.89+0.11*(0.35+0.65*floorAo)*(0.45+0.55*ceilAo);
+        colors.push(color.r*ao,color.g*ao,color.b*ao);
+      }
+    }
     face([...a].reverse(),left);face(b,rightColor);
     panel([...a].reverse(),leftFinish);panel(b,rightFinish);
     if(texture&&profile.role==="external"){
@@ -172,7 +180,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     surface(opening.offsetM, right, 0, opening.sillHeightM);
     surface(opening.offsetM, right, opening.sillHeightM + opening.heightM, wall.heightM,true);
     const frame=openingFrameVisual(wall,opening);if(frame)group.add(frame);
-    group.add(...openingTrimVisual(wall,opening));
+    const trims=openingTrimVisual(wall,opening);if(trims.length)group.add(...trims);
     const points = openingOutline(wall, opening);
     const openingGuide=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({ color: 0xf5d9ad }));openingGuide.userData.draftGuide=true;group.add(openingGuide);
     if(opening.openingKind==="window"){
@@ -227,20 +235,111 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       for(const detail of openingAccessoryVisual(wall,opening))group.add(detail);
       door.userData.localDoorMotion=localDoorMotion(wall,opening,wallAssembly(wall.assembly).thicknessMm/2000);
       door.userData.doorHinge=door.userData.localDoorMotion?.kind==="swing"?new THREE.Vector3(...door.userData.localDoorMotion.pivot):atOffset(wall,opening.offsetM,opening.sillHeightM);
+      // Render a moving latch and leaf-side hinge plates independently of
+      // the fixed jamb accessories. These are nominal visual details only.
+      let movingHardware:THREE.BufferGeometry|null=null;
+      if((opening.doorMechanism??"swing")==="swing"&&opening.widthM>=.4&&opening.heightM>=1.2&&door instanceof THREE.Mesh){
+        const width=opening.doorLeafWidthM??(opening.widthM-.014);
+        const end=opening.doorHingeEnd==="end",sign=end?-1:1;
+        const hinge=(opening.widthM-width)/2+(end?width:0);
+        const latch=(opening.widthM-width)/2+(end?0:width);
+        const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
+        const face=opening.doorSwingSide==="left"?1:-1;
+        const parts:THREE.BufferGeometry[]=[];
+        function detail(g:THREE.BufferGeometry,x:number,y:number,z:number){
+          const pos=atOffset(wall,opening.offsetM+x,opening.sillHeightM+y).addScaledVector(normal,z);
+          g.rotateY(angle);g.translate(pos.x,pos.y,pos.z);if(g.index){const flat=g.toNonIndexed();g.dispose();parts.push(flat);}else parts.push(g);
+        }
+        for(const y of [.18,opening.heightM*.5,opening.heightM-.18]){
+          detail(new RoundedBoxGeometry(.025,.071,.0025,1,.001),hinge+sign*.014,y,face*.020);
+          for(const dy of [-.023,.023])detail(new THREE.SphereGeometry(.003,8,5).scale(1,1,.25),hinge+sign*.016,y+dy,face*.022);
+        }
+        const y=Math.min(1.02,opening.heightM*.6);
+        detail(new RoundedBoxGeometry(.0025,.052,.024,1,.001),latch+sign*.001,y,0);
+        detail(new RoundedBoxGeometry(.009,.011,.013,1,.002),latch+sign*.005,y,0);
+        movingHardware=mergeGeometries(parts,false);parts.forEach(g=>g.dispose());
+      }
       if(opening.doorMechanism!=="garage"&&opening.widthM>=.4&&opening.heightM>=1.2){
 
-        const material=hardwareMaterial(opening.doorHardware);
+        const material=getPooledMaterial(`opening-hw:${opening.doorHardware??"chrome"}`,()=>hardwareMaterial(opening.doorHardware));
         const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
+        const sliding=["cavity","sliding","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");
+        const isExtEntry=profile.role==="external"&&!sliding;
+        const extSign=assembly.exteriorSide==="left"?1:-1;
+        const hingeAtEnd=opening.doorHingeEnd==="end";
+        const handleDir=hingeAtEnd?1:-1;
+        const latchY=Math.min(1.02,opening.heightM*.6);
+        const nonIdx=(g:THREE.BufferGeometry)=>{if(!g.index)return g;const f=g.toNonIndexed();g.dispose();return f;};
         for(const side of [-1,1]){
-          const position=atOffset(wall,opening.offsetM+(opening.doorHingeEnd==="end"?.10:opening.widthM-.10),opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,side*.04);
-          const plate=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>(new RoundedBoxGeometry(.045,.095,.018,2,.005),material);plate.name="Door hardware backplate";plate.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
-          plate.position.copy(position);plate.rotation.y=angle;door.add(plate);
-          const sliding=["cavity","sliding","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");const lever=new THREE.Mesh(new RoundedBoxGeometry(sliding?.032:.105,sliding?.115:.024,sliding?.008:.035,2,.003),material);lever.name=sliding?"Sliding door recessed pull":"Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
-          lever.position.copy(position).addScaledVector(normal,side*.025);lever.rotation.y=angle;door.add(lever);
-          const escutcheon=new RoundedBoxGeometry(.027,.026,.008,2,.003).translate(0,-.065,0);
-          const combinedPlate=mergeGeometries([plate.geometry,escutcheon],false);escutcheon.dispose();
-          if(combinedPlate){plate.geometry.dispose();plate.geometry=combinedPlate;plate.userData.detailParts=["Backplate","Door lock escutcheon"];}
+          const position=atOffset(wall,opening.offsetM+(hingeAtEnd?.10:opening.widthM-.10),opening.sillHeightM+latchY).addScaledVector(normal,side*.023);
+          // 1. Rose escutcheon + lock/privacy snib + entry deadbolt + entry kickplate (batched into 1 plate mesh per side)
+          const plateParts:THREE.BufferGeometry[]=[];
+          const detailParts:string[]=[];
+          if(sliding){
+            plateParts.push(nonIdx(new RoundedBoxGeometry(.036,.132,.008,2,.004)));
+            detailParts.push("Flush pull bezel");
+          }else{
+            plateParts.push(nonIdx(new THREE.CylinderGeometry(.027,.027,.009,18).rotateX(Math.PI/2)));
+            plateParts.push(nonIdx(new THREE.CylinderGeometry(.016,.016,.009,16).rotateX(Math.PI/2).translate(0,-.068,0)));
+            plateParts.push(nonIdx(new RoundedBoxGeometry(isExtEntry?.010:.022,.008,.014,1,.002).translate(0,-.068,side*.009)));
+            detailParts.push("Rose escutcheon",isExtEntry?"Lock cylinder":"Privacy turn-snib");
+            if(isExtEntry){
+              plateParts.push(nonIdx(new THREE.CylinderGeometry(.024,.024,.010,16).rotateX(Math.PI/2).translate(0,.105,0)));
+              plateParts.push(nonIdx(new RoundedBoxGeometry(.014,.024,.014,1,.003).translate(0,.105,side*.009)));
+              detailParts.push("Upper deadbolt");
+              if(side===extSign){
+                const kpWidth=Math.max(.3,(opening.doorLeafWidthM??(opening.widthM-.014))-.08);
+                const kpDx=opening.widthM/2-(hingeAtEnd?.10:opening.widthM-.10);
+                plateParts.push(nonIdx(new THREE.BoxGeometry(kpWidth,.18,.003).translate(kpDx,.115-latchY,0)));
+                detailParts.push("Entry door kickplate");
+              }
+            }
+          }
+          const combinedPlate=mergeGeometries(plateParts,false);plateParts.forEach(g=>g.dispose());
+          const plate=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>(combinedPlate??new RoundedBoxGeometry(.045,.095,.018,2,.005),material);
+          plate.name="Door hardware backplate";
+          plate.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
+          plate.userData.detailParts=detailParts;
+          plate.position.copy(position);plate.rotation.y=angle;plate.castShadow=false;plate.receiveShadow=true;door.add(plate);
+
+          // 2. Ergonomic lever with spindle neck (or sliding finger grip) — preserves 4 child meshes per door leaf
+          let leverGeo:THREE.BufferGeometry;
+          if(sliding){
+            leverGeo=new RoundedBoxGeometry(.028,.105,.006,2,.003);
+          }else{
+            const neck=nonIdx(new THREE.CylinderGeometry(.009,.009,.036,12).rotateX(Math.PI/2));
+            const grip=nonIdx(new RoundedBoxGeometry(.115,.019,.016,2,.005).translate(handleDir*.046,0,side*.016));
+            leverGeo=mergeGeometries([neck,grip],false)??new RoundedBoxGeometry(.105,.024,.035,2,.003);
+            neck.dispose();grip.dispose();
+          }
+          const lever=new THREE.Mesh(leverGeo,material);
+          lever.name=sliding?"Sliding door recessed pull":"Radiused door lever";
+          lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
+          lever.position.copy(position).addScaledVector(normal,side*.020);lever.rotation.y=angle;
+          lever.castShadow=false;lever.receiveShadow=true;door.add(lever);
+
+          if(movingHardware){
+            // Convert world-coordinate nominal hardware into this backplate's
+            // local coordinates; all pieces then follow the same leaf pivot.
+            plate.updateMatrix();
+            const local=movingHardware.clone().applyMatrix4(plate.matrix.clone().invert());
+            const base=plate.geometry.index?plate.geometry.toNonIndexed():plate.geometry.clone();
+            const joined=mergeGeometries([base,local],false);
+            base.dispose();local.dispose();
+            if(joined){
+              plate.geometry.dispose();plate.geometry=joined;movingHardware.dispose();movingHardware=null;
+              plate.userData.detailParts=[...(plate.userData.detailParts??["Backplate"]),
+                "Moving hinge leaves, fasteners and latch"];
+            }
+          }
         }
+      }
+      if(movingHardware){
+        // Conservative fallback: never drop detail if the geometry layouts
+        // cannot be merged.
+        const detail=new THREE.Mesh(movingHardware,hardwareMaterial(opening.doorHardware));
+        detail.name="Moving hinge leaves, fasteners and latch";
+        detail.userData.openingComponent={openingId:opening.openingId,part:"hardware"};door.add(detail);
       }
     }
   }
@@ -251,15 +350,17 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   if(texture&&exteriorFaces.length){
     const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(exteriorFaces,3)).setAttribute("uv",new THREE.Float32BufferAttribute(exteriorUV,2));
     g.computeVertexNormals();
-    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:1,normalMap:texture.normalMap,roughnessMap:texture.roughnessMap,normalScale:new THREE.Vector2(.65,.65),side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
-    mesh.userData.exteriorTexture=true;group.add(mesh);
+    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:1,normalMap:texture.normalMap,roughnessMap:texture.roughnessMap,normalScale:new THREE.Vector2(1.05,1.05),envMapIntensity:1.15,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
+    mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.exteriorTexture=true;group.add(mesh);
   }
-  // Centre-plane witness retains the existing catalogue anchor convention.
+  // G09: Fibrous earthwool/glasswool R-value thermal cavity insulation batts
   if(mountFaces.length&&profile.core!=="masonry"){
     const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(mountFaces,3));
     g.computeVertexNormals();
-    const insulation=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xd8bb6d,side:THREE.DoubleSide,roughness:1,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1}));
-    insulation.userData.illustrativeInsulation=true;insulation.visible=false;group.add(insulation);
+    physicalUV(g,.58,1.16,[(wall.end[0]-wall.start[0])/length,(wall.end[1]-wall.start[1])/length]);
+    const insulation=new THREE.Mesh(g,cavityInsulationMaterial());
+    insulation.name="Thermal cavity insulation batts";
+    insulation.userData.illustrativeInsulation=true;insulation.receiveShadow=true;insulation.visible=false;group.add(insulation);
   }
   if(mountFaces.length){
     const mountGeometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(mountFaces,3));
@@ -278,7 +379,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   }
   const trim=fineTrimMesh(wall,joins);if(trim)group.add(trim);
   const timber=illustrativeTimberFrame(wall);if(timber)group.add(timber);
-  for(const accessory of nominalWallConnections(wall).children.slice())group.add(accessory);
+  for(const accessory of nominalWallConnections(wall,windClass).children.slice())group.add(accessory);
   if(profile.core!=="masonry"&&Math.abs((wall.endHeightM??wall.heightM)-wall.heightM)<1e-7){
     const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
     const sides=profile.role==="internal"?[1,-1]:[assembly.exteriorSide==="left"?-1:1];
@@ -809,21 +910,26 @@ export function createBuildOverlay(scene: THREE.Scene) {
   menu.renderOrder = 23;
   menu.visible = false;
   scene.add(menu);
-  // A single reusable outline provides immediate hover feedback without
-  // uploading the full text atlas. Its normalized local coordinates use
-  // exactly the same hit layout as the visible keys.
-  const hoverGeometry=new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(-.5,-.5,0),new THREE.Vector3(.5,-.5,0),
-    new THREE.Vector3(.5,.5,0),new THREE.Vector3(-.5,.5,0)]);
-  const hoverMaterial=new THREE.LineBasicMaterial({color:0x8df3dc,depthTest:false,depthWrite:false,toneMapped:false});
-  const menuHighlight=new THREE.LineLoop(hoverGeometry,hoverMaterial);menuHighlight.renderOrder=24;menuHighlight.visible=false;menu.add(menuHighlight);
+  // Render in the same transparent pass as the menu atlas. An opaque
+  // LineLoop is drawn BEFORE the transparent menu even with higher renderOrder,
+  // and is therefore hidden by its background on WebXR. Four reusable solid
+  // strips give a legible outline without atlas uploads or thin GL lines.
+  const hoverGeometry=new THREE.PlaneGeometry(1,1);
+  const hoverMaterial=new THREE.MeshBasicMaterial({color:0xffd75a,transparent:true,opacity:1,depthTest:false,depthWrite:false,toneMapped:false,side:THREE.DoubleSide});
+  const menuHighlight=new THREE.Group();menuHighlight.name="toolbox-hover-highlight";menuHighlight.visible=false;menu.add(menuHighlight);
+  const strips=Array.from({length:4},()=>{
+    const mesh=new THREE.Mesh(hoverGeometry,hoverMaterial);mesh.renderOrder=24;mesh.frustumCulled=false;menuHighlight.add(mesh);return mesh;
+  });
   function highlightMenu(layout:MenuLayout,hover:number){
     const b=layout.buttons[hover];
-    menuHighlight.visible=!layout.radial&&!!b&&!b.disabled;
-    if(menuHighlight.visible){
-      menuHighlight.position.set((b.x+b.w/2)/layout.width-.5,.5-(b.y+b.h/2)/layout.height,.003);
-      menuHighlight.scale.set((b.w-4)/layout.width,(b.h-4)/layout.height,1);
-    }
+    menuHighlight.visible=!layout.radial&&!!b&&!b.disabled&&layout.width>0&&layout.height>0;
+    if(!menuHighlight.visible)return;
+    const x=(b.x+b.w/2)/layout.width-.5,y=.5-(b.y+b.h/2)/layout.height;
+    const w=b.w/layout.width,h=b.h/layout.height,dx=Math.min(7,b.w/4)/layout.width,dy=Math.min(7,b.h/4)/layout.height;
+    strips[0].position.set(x,y+h/2-dy/2,.003);strips[0].scale.set(w,dy,1);
+    strips[1].position.set(x,y-h/2+dy/2,.003);strips[1].scale.set(w,dy,1);
+    strips[2].position.set(x-w/2+dx/2,y,.003);strips[2].scale.set(dx,h,1);
+    strips[3].position.set(x+w/2-dx/2,y,.003);strips[3].scale.set(dx,h,1);
   }
   const mark = new THREE.Mesh(new THREE.RingGeometry(0.037, 0.057, 24),
     new THREE.MeshBasicMaterial({ color: 0x71f7dc, side: THREE.DoubleSide }));

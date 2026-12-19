@@ -346,8 +346,37 @@ def _authenticate_doorway_transition(
         if row is None:
             continue
         iou = side_ious.get(wall_side)
-        if iou is None or iou < 0.55:
+        if (type(iou) not in (int, float) or not math.isfinite(iou)
+                or not 0.0 <= iou <= 1.0):
             continue
+        # Raw overlap includes an open doorway. Only actual bounded jambs
+        # and wall flanks on both original sheets may reach the existing
+        # 95% measured flank gate when raw overlap is below the legacy floor.
+        if iou < 0.55:
+            side = measured_sides.get(wall_side, {})
+            if side.get("wall_side") != "with_openings":
+                continue
+            along = 1 if wall_side.startswith("x") else 0
+            start, end = box_sup[along], box_sup[along + 2]
+            shift = translation[along]
+            support = side.get("support_sheet", {}).get("covered_intervals", ())
+            target = side.get("target_sheet", {}).get("covered_intervals", ())
+            if not support or not target:
+                continue
+            target_in_support = [(a-shift, b-shift) for a,b in target]
+            gaps_sup = _interval_gaps(start, end, support)
+            gaps_tgt = _interval_gaps(start, end, target_in_support)
+            if len(gaps_tgt) != 1 or len(gaps_sup) > 1:
+                continue
+            lo, hi = gaps_tgt[0]
+            # A missing wall at an end of the scope is not a bounded opening.
+            if not start < lo < hi < end:
+                continue
+            if not gaps_sup:
+                if not any(a <= lo and b >= hi for a,b in support):
+                    continue
+            elif (interval_iou(gaps_sup, gaps_tgt) or 0.0) < 0.98:
+                continue
         jamb_sup: tuple[float, ...] = ()
         jamb_tgt: tuple[float, ...] = ()
         door_cov: Optional[float] = None
@@ -1768,9 +1797,14 @@ def register_cross_sheet_floor_finish_correspondences(
         }
         full_sides = [
             side for side, iou in side_ious.items()
-            if iou is not None and iou >= SIDE_FULL
+            if type(iou) in (int, float) and math.isfinite(iou) and SIDE_FULL <= iou <= 1.0
         ]
-        if len(full_sides) < 3 or any(iou is None or iou < 0.55 for iou in side_ious.values()):
+        # Three full sides are still required. The fourth can only be
+        # admitted through its actual source jamb and measured flank proof.
+        if len(full_sides) < 3 or any(
+            type(iou) not in (int, float) or not math.isfinite(iou) or not 0.0 <= iou <= 1.0
+            for iou in side_ious.values()
+        ):
             continue
 
         schedule_pages = _door_schedule_pages(sha, payload)

@@ -1,0 +1,415 @@
+"""The take-off as one organised list: each surface is measured once.
+
+A row is one of three kinds.
+
+* ``total``: a surface, length or count. Only these are measured.
+* ``part``: a share of the row named in ``of``. The parts of a row always add up to it.
+* ``same``: work by another trade on a surface already counted in ``of``. It is a quantity for that trade, never more surface.
+
+So the totals never count a surface twice, and one trade's list never holds a row together with its own parts. Every sum is checked
+and the result of each check is returned with the rows. Nothing is measured here: the figures come from the measurement stages.
+"""
+from __future__ import annotations
+
+import csv
+import io
+from typing import Any, Mapping, Optional, Sequence
+
+SCHEMA_VERSION = "pb_residential_takeoff_schedule.v1"
+SECTIONS = ("Floors", "Ceilings", "Internal walls", "External walls", "Doors and windows", "Skirting, architraves and cornice",
+            "Wet areas", "Cabinetry", "Framing", "Roof", "Slab", "Insulation", "Electrical and plumbing")
+ALL_TRADES = ("Painting", "Plastering", "Flooring", "Tiling", "Waterproofing", "Carpentry", "Cabinetry", "Glazing", "Cladding",
+              "Roofing", "Concreting", "Insulation", "Electrical", "Plumbing")
+MEASURED, ESTIMATE, REVIEW = "Measured", "Estimate", "Needs review"
+_TOLERANCE = 0.02
+
+
+def _num(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _words(text: Any) -> str:
+    return str(text or "").replace("_", " ").strip()
+
+
+class _Rows:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def add(self, key: str, section: str, item: str, quantity: Any, unit: str, trades: Sequence[str], *, kind: str = "total",
+            of: str | None = None, status: str = MEASURED, note: str = "", always: bool = False) -> None:
+        q = _num(quantity)
+        if q is None and not always:
+            return
+        if q == 0.0 and not always:
+            return
+        self.rows.append({"key": key, "section": section, "item": item, "quantity": None if q is None else round(q, 3), "unit": unit,
+                          "kind": kind, "of": of, "status": REVIEW if q is None else status, "trades": list(trades), "note": note})
+
+
+def _check(name: str, whole: Any, parts: Sequence[Any], unit: str) -> Optional[dict[str, Any]]:
+    total, values = _num(whole), [_num(p) or 0.0 for p in parts]
+    if total is None:
+        return None
+    gap = round(sum(values) - total, 3)
+    return {"check": name, "total": round(total, 3), "sum_of_parts": round(sum(values), 3), "difference": gap, "unit": unit,
+            "passed": abs(gap) <= _TOLERANCE}
+
+
+def overlapping_spaces(regions: Sequence[Mapping[str, Any]], counted_ids: Sequence[str], mm_per_pt: float | None) -> list[dict[str, Any]]:
+    """Pairs of counted spaces that lie on the same floor, with the floor they share."""
+    if not mm_per_pt:
+        return []
+    from shapely.geometry import Polygon
+
+    m2, wanted = (float(mm_per_pt) / 1000.0) ** 2, set(counted_ids)
+    shapes = [(str(r.get("region_id")), str(r.get("display_name") or ""), Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in regions or ()
+              if str(r.get("region_id")) in wanted and len(r.get("polygon_pdf_pts") or ()) >= 3]
+    out = []
+    for i, (a, a_name, p) in enumerate(shapes):
+        for b, b_name, q in shapes[i + 1:]:
+            if p.intersects(q) and (shared := p.intersection(q).area * m2) > 0.05:
+                out.append({"spaces": [a, b], "names": [a_name, b_name], "shared_floor_m2": round(shared, 3)})
+    return out
+
+
+UNREAD_WALL_MM = 450.0
+MIN_UNREAD_M2 = 0.8
+
+
+def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float | None) -> list[dict[str, Any]]:
+    """Floor inside the outer wall that no room covers: each piece with its size and where it is. Wall thickness is not floor."""
+    ring = (outer_wall or {}).get("outer_ring_pdf_pts")
+    if not ring or not mm_per_pt or (outer_wall or {}).get("status") != "CANDIDATE":
+        return []
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    half, m2 = UNREAD_WALL_MM / 2.0 / float(mm_per_pt), (float(mm_per_pt) / 1000.0) ** 2
+    rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3])
+    left = Polygon(ring).buffer(0).difference(rooms).buffer(-half, join_style=2).buffer(half, join_style=2)
+    return [{"area_m2": round(g.area * m2, 2), "bounds_pdf_pts": [round(v, 1) for v in g.bounds]}
+            for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
+
+
+def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Sequence[Mapping[str, Any]],
+                             mm_per_pt: float | None) -> tuple[list[str], Optional[float]]:
+    """Rooms with a sloping ceiling, and the wall they have above its low side: known only when every slope and its direction are printed."""
+    import math
+
+    sloping = [r for r in ceilings if r.get("ceiling_profile") == "raked"]
+    shapes = {str(r.get("region_id")): r.get("polygon_pdf_pts") or () for r in regions or ()}
+    extra: Optional[float] = 0.0 if mm_per_pt else None
+    for row in sloping:
+        ring, way, pitch = shapes.get(str(row.get("region_id"))) or (), row.get("falls_towards"), _num(row.get("pitch_degrees"))
+        if extra is None or len(ring) < 3 or not way or not pitch:
+            extra = None
+            break
+        axis, sign = (1 if way in ("top", "bottom") else 0), (1 if way in ("top", "left") else -1)
+        low = min(sign * p[axis] for p in ring)
+        for a, b in zip(ring, [*ring[1:], ring[0]]):
+            above = (sign * a[axis] + sign * b[axis]) / 2.0 - low
+            extra += math.dist(a, b) * above * math.tan(math.radians(pitch)) * (float(mm_per_pt) / 1000.0) ** 2
+    return [str(r.get("display_name")) for r in sloping], extra
+
+
+def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
+                           outer_wall: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
+    m = takeoff.get("measurements") or {}
+    w = m.get("wall_measurements") or {}
+    roof_ext = takeoff.get("roof_and_exterior") or {}
+    roof, junction, outside = (roof_ext.get(k) or {} for k in ("roof_and_drainage", "ceiling_wall_junctions", "external_finishes"))
+    trades = takeoff.get("complete_trades") or {}
+    split, slab, wet = (trades.get(k) or {} for k in ("wall_tiling_and_painting_split", "slab_and_siteworks", "waterproofing"))
+    detail = trades.get("roof_details_and_insulation") or {}
+    joinery, steel = trades.get("detailed_cabinetry") or {}, trades.get("bracing_and_steel") or {}
+    points = trades.get("electrical_and_plumbing") or {}
+    sk, arch, fr, cab = (takeoff.get(k) or {} for k in ("skirting", "architraves", "framing", "cabinetry"))
+    t, checks = _Rows(), []
+    add = t.add
+
+    # Floors. A cupboard measured inside its room is not listed again.
+    floors = [r for r in m.get("floor_measurements") or () if not r.get("included_in_parent_figured_region_id")]
+    by_finish = {k: v for k, v in (m.get("floor_totals_by_finish_m2") or {}).items() if v}
+    if floors:
+        total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
+        add("floor", "Floors", "Total floor area", total, "m²", (), note="Inside wall faces, with the lap under the plaster and at doorways")
+        for finish, area in sorted(by_finish.items(), key=lambda p: -p[1]):
+            unknown = finish in ("unspecified", "unknown", "")
+            trade = "Tiling" if "til" in finish else "Concreting" if finish in ("concrete", "epoxy") else "Flooring"
+            add(f"floor.{finish or 'unspecified'}", "Floors", "Finish not printed on the plan" if unknown else f"{_words(finish).capitalize()} floor",
+                area, "m²", (trade,), kind="part", of="floor", status=REVIEW if unknown else MEASURED)
+        checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
+
+    # Ceilings, measured on their own and never copied from the floor.
+    ceilings = list(m.get("ceiling_measurements") or ())
+    if ceilings:
+        unread = [str(r.get("display_name")) for r in ceilings if _num(r.get("measured_ceiling_area_m2")) is None]
+        known = sum(_num(r.get("measured_ceiling_area_m2")) or 0.0 for r in ceilings)
+        add("ceiling", "Ceilings", "Total ceiling area", None if unread else known, "m²", ("Plastering", "Painting"), always=True,
+            note=f"Ceiling shape not settled in: {', '.join(unread)}. Settled so far: {known:.2f} m²" if unread else "Sloped ceilings on the slope")
+        shapes: dict[str, float] = {}
+        for r in ceilings:
+            if (area := _num(r.get("measured_ceiling_area_m2"))):
+                shapes[str(r.get("ceiling_profile") or "flat")] = shapes.get(str(r.get("ceiling_profile") or "flat"), 0.0) + area
+        if len(shapes) > 1 and not unread:
+            for shape, area in sorted(shapes.items(), key=lambda p: -p[1]):
+                add(f"ceiling.{shape}", "Ceilings", f"{_words(shape).capitalize()} ceilings", area, "m²", (), kind="part", of="ceiling")
+        checks.append(_check("Rooms add up to the ceiling total", m.get("known_ceiling_projection_subtotal_m2"),
+                             [r.get("measured_ceiling_area_m2") for r in ceilings], "m²"))
+
+    # Internal walls: one lining, then who finishes it.
+    if w:
+        net, gross, cut = (w.get(k) for k in ("total_net_wall_area_m2", "total_gross_wall_area_m2", "total_opening_deduction_m2"))
+        why = "" if net is not None else "No wall height is printed on the plan, so wall areas are held"
+        high_rooms, extra = walls_above_the_low_side(ceilings, regions, m.get("mm_per_pt") or takeoff.get("mm_per_pt"))
+        basis = why or f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows"
+        if high_rooms and not why:
+            basis += (f". Measured to the standard ceiling height: the walls also run up under the sloping ceiling in {', '.join(high_rooms)}"
+                      + (f", about {extra:,.1f} m² more if the low side is at the standard height" if extra else ". Check the sections for that height"))
+        add("inner_wall", "Internal walls", "Total internal wall area, openings taken out", net, "m²", ("Plastering",), always=True,
+            note=basis, **({"status": ESTIMATE} if high_rooms and not why else {}))
+        for key, item, field in (("dry", "Dry rooms", "internal_dry_plasterboard_net_m2"), ("wet", "Wet rooms", "internal_wet_area_net_m2"),
+                                 ("garage", "Garage", "internal_garage_net_m2")):
+            add(f"inner_wall.{key}", "Internal walls", item, w.get(field), "m²", (), kind="part", of="inner_wall")
+        tiled, painted = split.get("internal_wall_tiling_m2"), split.get("total_internal_wall_painting_m2")
+        tile_status = MEASURED if "MEASURED" in str(split.get("wall_tiling_status") or "MEASURED") else REVIEW
+        add("inner_wall.tiled", "Internal walls", "Wall tiles", tiled, "m²", ("Tiling",), kind="same", of="inner_wall", status=tile_status,
+            note=_words(split.get("wall_tiling_basis")))
+        add("inner_wall.painted", "Internal walls", "Painted walls, tiles taken out", painted, "m²", ("Painting",), kind="same", of="inner_wall",
+            status=tile_status)
+        checks += [_check("Internal walls less openings give the net area", net, [gross, -(_num(cut) or 0.0)], "m²") if net is not None else None,
+                   _check("Dry, wet and garage walls add up to the net area", net,
+                          [w.get(k) for k in ("internal_dry_plasterboard_net_m2", "internal_wet_area_net_m2", "internal_garage_net_m2")], "m²"),
+                   _check("Tiled and painted walls add up to the net area", net, [tiled, painted], "m²") if split and net is not None else None]
+        if w.get("rooms") and gross is not None:
+            checks.append(_check("Rooms add up to the internal wall total", net, [r.get("net_wall_area_m2") for r in w["rooms"]], "m²"))
+
+        # External walls: one face, then what goes on and behind it.
+        net, gross, cut, run = (w.get(k) for k in ("external_wall_net_area_m2", "external_wall_gross_area_m2",
+                                                   "external_wall_opening_deduction_m2", "exterior_perimeter_m"))
+        untraced = w.get("exterior_perimeter_basis") == "outer_wall_line_not_traced"
+        outline = w.get("exterior_perimeter_basis") == "room_union_envelope"
+        add("outer_run", "External walls", "Outside wall length", None if untraced else run, "m", (), always=True,
+            status=ESTIMATE if outline else MEASURED,
+            note="The outer wall line did not close, so outside walls are held" if untraced else
+                 "From the outline round the rooms" if outline else "From the drawn outer wall")
+        add("outer_wall", "External walls", "Total external wall area, openings taken out", net, "m²", ("Cladding", "Painting"), always=True,
+            status=ESTIMATE if outline else MEASURED,
+            note=f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. Finish: "
+                 f"{_words(outside.get('primary_cladding_system')) or 'not printed'}" if net is not None else
+                 "Held until the outside wall length and the wall height are both known")
+        if net is not None:
+            checks.append(_check("External walls less openings give the net area", net, [gross, -(_num(cut) or 0.0)], "m²"))
+
+    # Doors and windows: one row for each kind, never a count and its parts in the same trade.
+    openings = [o for o in takeoff.get("openings") or ()]
+    if openings:
+        kinds: dict[str, int] = {}
+        for o in openings:
+            kinds[str(o.get("opening_category") or "opening")] = kinds.get(str(o.get("opening_category") or "opening"), 0) + 1
+        add("openings", "Doors and windows", "Total openings", len(openings), "No.", ())
+        for kind, n in sorted(kinds.items(), key=lambda p: (p[0] != "window", -p[1])):
+            glass = any(k in kind for k in ("window", "stacker", "bifold", "sliding_door", "glaz"))
+            add(f"openings.{kind}", "Doors and windows", f"{_words(kind).capitalize()}s" if not kind.endswith("s") else _words(kind).capitalize(), n, "No.",
+                ("Glazing",) if glass else () if "passage" in kind else ("Carpentry",), kind="part", of="openings")
+        ids = [str(o.get("opening_id")) for o in openings]
+        checks.append({"check": "No opening is listed twice", "total": len(ids), "sum_of_parts": len(set(ids)), "difference": len(set(ids)) - len(ids),
+                       "unit": "No.", "passed": len(ids) == len(set(ids))})
+
+    section = "Skirting, architraves and cornice"
+    add("skirting", section, "Timber skirting, doorways taken out", sk.get("total_net_skirting_lm"), "lm", ("Carpentry", "Painting"))
+    add("architrave", section, "Architraves", arch.get("total_architrave_lm"), "lm", ("Carpentry", "Painting"),
+        status=REVIEW if arch.get("unresolved_opening_count") else MEASURED,
+        note=f"{arch['unresolved_opening_count']} openings have no size yet" if arch.get("unresolved_opening_count") else "")
+    total = junction.get("total_ceiling_junction_lm")
+    if total is None and junction:
+        total = sum(_num(junction.get(k)) or 0.0 for k in ("square_set_lm", "shadowline_lm", "cornice_lm"))
+    add("cornice", section, "Wall to ceiling joins", total, "lm", ())
+    for key, item in (("square_set_lm", "Square set"), ("shadowline_lm", "Shadowline"), ("cornice_lm", "Cornice")):
+        guess = key == "cornice_lm" and any(s in str(junction.get("primary_cornice_style")) for s in ("tbc", "not_specified"))
+        add(f"cornice.{key[:-3]}", section, item, junction.get(key), "lm", ("Plastering",), kind="part", of="cornice",
+            status=REVIEW if guess else MEASURED, note="Cornice type is not printed on the plan" if guess else "")
+    if junction:
+        checks.append(_check("Ceiling joins add up", total, [junction.get(k) for k in ("square_set_lm", "shadowline_lm", "cornice_lm")], "lm"))
+
+    allowance = "allowance" in str(wet.get("shower_wall_basis") or "") or "assumed" in str(wet.get("shower_wall_basis") or "").lower()
+    add("membrane", "Wet areas", "Total waterproofing membrane", wet.get("total_waterproofing_membrane_m2"), "m²", ("Waterproofing",),
+        status=ESTIMATE if allowance else MEASURED, note=_words(wet.get("shower_wall_basis")))
+    floor_part, shower_part = _num(wet.get("floor_membrane_m2")), _num(wet.get("shower_wall_membrane_m2"))
+    whole = _num(wet.get("total_waterproofing_membrane_m2"))
+    if whole is not None:
+        add("membrane.floor", "Wet areas", "Wet room floors", floor_part, "m²", (), kind="part", of="membrane")
+        add("membrane.shower", "Wet areas", "Shower walls", shower_part, "m²", (), kind="part", of="membrane", status=ESTIMATE if allowance else MEASURED)
+        upturn = round(whole - (floor_part or 0.0) - (shower_part or 0.0), 3)
+        add("membrane.upturn", "Wet areas", "Turn-up at the wall base, 150 mm", upturn, "m²", (), kind="part", of="membrane")
+        length = _num(wet.get("wall_floor_upturn_150mm_lm"))
+        if length is not None:
+            checks.append(_check("Membrane floors, showers and turn-ups add up", whole, [floor_part, shower_part, length * 0.15], "m²"))
+    add("tile_skirting", "Wet areas", "Tile skirting", sk.get("total_wet_area_tile_skirting_lm"), "lm", ("Tiling",))
+    add("waterstop", "Wet areas", "Doorway waterstop angles", wet.get("doorway_waterstop_angles_lm"), "lm", ("Waterproofing",))
+
+    if cab.get("counts_by_type"):
+        add("cabinetry", "Cabinetry", "Total cabinetry units", sum(cab["counts_by_type"].values()), "No.", ())
+        for kind, n in sorted(cab["counts_by_type"].items()):
+            add(f"cabinetry.{kind}", "Cabinetry", _words(kind).capitalize(), n, "No.", ("Cabinetry",), kind="part", of="cabinetry")
+    add("cabinetry_run", "Cabinetry", "Cabinetry length", joinery.get("total_joinery_linear_m"), "lm", (), status=ESTIMATE)
+    add("benchtop", "Cabinetry", "Benchtops", joinery.get("estimated_benchtop_area_m2"), "m²", ("Cabinetry",), status=ESTIMATE)
+
+    outline_status = ESTIMATE if w.get("exterior_perimeter_basis") == "room_union_envelope" else MEASURED
+    add("frame", "Framing", "Wall frame length", fr.get("estimated_wall_frame_run_lm"), "lm", (), status=outline_status)
+    add("frame.outer", "Framing", "Outside walls", fr.get("exterior_wall_frame_run_lm"), "lm", (), kind="part", of="frame", status=outline_status)
+    add("frame.inner", "Framing", "Inside walls", fr.get("internal_wall_frame_run_lm"), "lm", (), kind="part", of="frame", status=outline_status)
+    checks.append(_check("Outside and inside frames add up", fr.get("estimated_wall_frame_run_lm"),
+                         [fr.get("exterior_wall_frame_run_lm"), fr.get("internal_wall_frame_run_lm")], "lm"))
+    add("plates", "Framing", "Wall plates, one bottom and two top", fr.get("total_wall_plates_lm"), "lm", ("Carpentry",), status=outline_status)
+    add("lintels", "Framing", "Lintels, with 150 mm bearing each end", fr.get("total_lintel_order_length_lm"), "lm", ("Carpentry",),
+        note=f"{fr.get('lintel_count')} openings")
+    add("studs", "Framing", "Studs", steel.get("estimated_stud_count"), "No.", ("Carpentry",), status=ESTIMATE)
+    add("trusses", "Framing", "Roof trusses", fr.get("estimated_truss_count"), "No.", ("Carpentry",), status=ESTIMATE,
+        note=f"At {fr.get('source_truss_spacing_mm')} mm centres" if fr.get("source_truss_spacing_mm") else "")
+
+    roof_status = MEASURED if roof.get("status") == "MEASURED" else ESTIMATE
+    main, patio = _num(roof.get("sloped_main_roof_sheeting_area_m2")), _num(roof.get("secondary_patio_roof_sheeting_area_m2"))
+    if main is not None:
+        if patio:
+            add("roof", "Roof", "Total roof area, on the slope", main + patio, "m²", (), status=roof_status)
+            add("roof.main", "Roof", "Main roof", main, "m²", ("Roofing",), kind="part", of="roof", status=roof_status,
+                note=_words(roof.get("roof_material")))
+            add("roof.patio", "Roof", "Patio, porch and alfresco roof", patio, "m²", ("Roofing",), kind="part", of="roof", status=roof_status)
+        else:
+            add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=roof_status, note=_words(roof.get("roof_material")))
+    cap = detail.get("roof_capping") or {}
+    for key, item, value, who in (("ridge", "Ridge and hip capping", cap.get("total_ridge_and_hip_lm"), ("Roofing",)),
+                                  ("fascia", "Fascia", roof.get("fascia_lm"), ("Roofing", "Painting")), ("gutter", "Gutters", roof.get("gutter_lm"), ("Roofing",))):
+        add(key, "Roof", item, value, "lm", who, status=roof_status)
+    add("soffit", "Roof", "Eaves lining", roof.get("eaves_soffit_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status)
+    add("soffit_bead", "Roof", "Eaves beading", roof.get("external_soffit_beading_lm"), "lm", ("Carpentry", "Painting"), status=roof_status)
+    add("downpipes", "Roof", "Downpipes", roof.get("downpipe_count"), "No.", ("Roofing",), note=f"{roof.get('total_downpipe_drop_lm')} lm of drop"
+        if roof.get("total_downpipe_drop_lm") else "")
+    gables = roof.get("gables") or {}
+    add("gables", "Roof", "Gable end walls", gables.get("gable_wall_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status,
+        note="Above the external wall area, not part of it")
+
+    slab_total = slab.get("total_slab_area_m2")
+    slab_status = MEASURED if roof.get("roof_outline_basis") not in ("joined_rooms", None) else ESTIMATE
+    add("slab", "Slab", "Total slab area", slab_total, "m²", ("Concreting",), status=slab_status)
+    if slab.get("outdoor_poured_with_main_slab_m2"):
+        add("slab.house", "Slab", "Under the house", slab.get("dwelling_slab_area_m2"), "m²", (), kind="part", of="slab", status=slab_status)
+        add("slab.outdoor", "Slab", "Outdoor, poured with the main slab", slab.get("outdoor_poured_with_main_slab_m2"), "m²", (), kind="part", of="slab",
+            status=slab_status)
+        checks.append(_check("Slab areas add up", slab_total, [slab.get("dwelling_slab_area_m2"), slab.get("outdoor_poured_with_main_slab_m2")], "m²"))
+    add("slab_edge", "Slab", "Slab edge", slab.get("slab_edge_perimeter_lm"), "lm", ("Concreting",), status=slab_status)
+    add("slab_volume", "Slab", "Slab concrete", slab.get("slab_topping_concrete_volume_m3"), "m³", ("Concreting",), status=slab_status)
+
+    batts = detail.get("insulation") or {}
+    for key, item, value, of in (("ceiling", "Ceiling insulation", batts.get("ceiling_batts_area_m2"), "ceiling"),
+                                 ("wall", "Outside wall insulation", batts.get("external_wall_batts_area_m2"), "outer_wall"),
+                                 ("roof", "Roof blanket", batts.get("roof_blanket_sarking_area_m2"), "roof")):
+        spec = {"ceiling": "ceiling_batts_spec", "wall": "external_wall_batts_spec", "roof": "roof_blanket_sarking_spec"}[key]
+        add(f"insulation.{key}", "Insulation", item, value, "m²", ("Insulation",), kind="same", of=of,
+            status=roof_status if key == "roof" else MEASURED, note=_words(batts.get(spec)))
+
+    for key, trade in (("electrical", "Electrical"), ("plumbing", "Plumbing")):
+        found = points.get(key) or {}
+        counts = found.get("counts_by_type") or {}
+        add(key, "Electrical and plumbing", f"Total {key} points found", found.get("total_fixture_count"), "No.", (), status=REVIEW,
+            note="Counted from labels on the plan. Check against the plan before ordering")
+        for kind, n in sorted(counts.items(), key=lambda p: -p[1]):
+            add(f"{key}.{kind}", "Electrical and plumbing", _words(kind).capitalize(), n, "No.", (trade,), kind="part", of=key, status=REVIEW)
+        if counts:
+            checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
+
+    shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in floors], m.get("mm_per_pt"))
+    if regions:
+        checks.append({"check": "No two rooms cover the same floor", "total": 0, "sum_of_parts": round(sum(s["shared_floor_m2"] for s in shared), 3),
+                       "difference": round(sum(s["shared_floor_m2"] for s in shared), 3), "unit": "m²", "passed": not shared, "spaces": shared})
+    gaps = unread_floor(outer_wall, regions, m.get("mm_per_pt"))
+    if (outer_wall or {}).get("status") == "CANDIDATE" and regions:
+        missing = round(sum(g["area_m2"] for g in gaps), 2)
+        checks.append({"check": "Rooms fill the space inside the outer wall", "total": 0, "sum_of_parts": missing, "difference": missing, "unit": "m²",
+                       "passed": not gaps, "spaces": gaps})
+        add("floor_left", "Floors", "Inside the house but in no room: cupboards, benches or stairs", missing, "m²", (), status=REVIEW,
+            note="Not in the floor total. Add it where the floor runs under")
+        for r in t.rows:
+            if gaps and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
+                r["status"] = REVIEW
+                r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so this total may be short. {r['note']}".strip()
+    listed = {r["key"] for r in t.rows}
+    for r in t.rows:
+        if r["kind"] in ("part", "same") and r["of"] not in listed:
+            # the total it belongs to could not be measured, so it stands alone
+            r["kind"], r["of"] = "total", ""
+    rows = sorted(t.rows, key=lambda r: SECTIONS.index(r["section"]))
+    checks = [c for c in checks if c]
+    problems = schedule_problems(rows)
+    checks.append({"check": "No quantity is listed twice", "total": len(rows), "sum_of_parts": len(rows) - len(problems), "difference": -len(problems),
+                   "unit": "No.", "passed": not problems, "problems": problems})
+    return {"schema_version": SCHEMA_VERSION, "rows": rows, "checks": checks, "all_checks_passed": all(c["passed"] for c in checks),
+            "rows_needing_review": sum(r["status"] == REVIEW for r in rows), "quantity_authorized": False, "commercial_publishable": False}
+
+
+def schedule_problems(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What would make a total count something twice. Empty for a sound list."""
+    out, seen, keys = [], set(), {r["key"]: r for r in rows}
+    if len(keys) != len(rows):
+        out.append("a row key is used twice")
+    for r in rows:
+        if (name := (r["section"], r["item"])) in seen:
+            out.append(f"{r['item']} is listed twice in {r['section']}")
+        seen.add(name)
+        parent = keys.get(r["of"]) if r["of"] else None
+        if r["kind"] == "total":
+            continue
+        if parent is None:
+            out.append(f"{r['item']} belongs to a row that is not listed")
+        elif r["kind"] == "part" and (both := set(r["trades"]) & set(parent["trades"])):
+            out.append(f"{', '.join(sorted(both))} is given {r['item']} and the total it is part of")
+    return out
+
+
+def trade_rows(schedule: Mapping[str, Any], trade: str | None = None) -> list[dict[str, Any]]:
+    """What one trade has to do, each quantity once. Without a trade, every row."""
+    return [dict(r) for r in schedule.get("rows") or () if not trade or trade in r["trades"]]
+
+
+_KIND_TEXT = {"total": "Total", "part": "Part of", "same": "Same surface as"}
+
+
+def display_rows(schedule: Mapping[str, Any], trade: str | None = None) -> list[dict[str, Any]]:
+    names = {r["key"]: r["item"] for r in schedule.get("rows") or ()}
+    return [{"Section": r["section"], "Item": ("    " if r["kind"] == "part" and not trade else "") + r["item"], "Quantity": r["quantity"], "Unit": r["unit"],
+             "How it counts": _KIND_TEXT[r["kind"]] + (f": {names.get(r['of'], '')}" if r["kind"] != "total" else ""),
+             "Status": r["status"], "Trades": ", ".join(r["trades"]), "Notes": r["note"]} for r in trade_rows(schedule, trade)]
+
+
+def building_totals(schedules: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The four areas people ask for first, over every storey. One storey without a figure leaves that total open."""
+    out = []
+    for key, label in (("floor", "Floors"), ("ceiling", "Ceilings"), ("inner_wall", "Internal walls"), ("outer_wall", "External walls")):
+        found = [next((r for r in s.get("rows") or () if r["key"] == key), None) for s in schedules]
+        values = [r["quantity"] if r else None for r in found]
+        ready = bool(values) and all(v is not None for v in values)
+        status = REVIEW if not ready else next((x for x in (REVIEW, ESTIMATE) if any(r["status"] == x for r in found)), MEASURED)
+        out.append({"key": key, "Surface": label, "Total (m²)": round(sum(values), 2) if ready else None, "Status": status,
+                    "Notes": "" if ready else "; ".join(dict.fromkeys(r["note"] for r in found if r and r["quantity"] is None)) or "Not measured on every storey"})
+    return out
+
+
+def export_schedule_csv(schedule: Mapping[str, Any]) -> str:
+    buf = io.StringIO()
+    out = csv.writer(buf)
+    out.writerow(["Section", "Item", "Quantity", "Unit", "How it counts", "Status", "Trades", "Notes", "Authorised"])
+    for r in display_rows(schedule):
+        out.writerow([r["Section"], r["Item"].strip(), "" if r["Quantity"] is None else r["Quantity"], r["Unit"], r["How it counts"], r["Status"], r["Trades"],
+                      r["Notes"], "NO (Review Only)"])
+    out.writerow([])
+    out.writerow(["Checks", "Result", "Total", "Sum of parts", "Difference", "Unit"])
+    for c in schedule.get("checks") or ():
+        out.writerow([c["check"], "OK" if c["passed"] else "CHECK THIS", c["total"], c["sum_of_parts"], c["difference"], c["unit"]])
+    return buf.getvalue()
+
+
+__all__ = ["ALL_TRADES", "SECTIONS", "build_takeoff_schedule", "building_totals", "display_rows", "export_schedule_csv", "overlapping_spaces",
+           "schedule_problems", "trade_rows", "unread_floor"]

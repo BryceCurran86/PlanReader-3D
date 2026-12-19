@@ -32,6 +32,7 @@ class SectionFinishBinding:
     semantic_finish: str
     # Additional corroborating marks, not additional billable regions.
     additional_mark_pairs: tuple[tuple[str, str], ...] = ()
+    authenticated_section_label: str | None = None
 
 
 def section_binding_marks(binding):
@@ -134,6 +135,16 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                     "scale_conflicts"):
             if key in parent.metadata:
                 metadata[key] = parent.metadata[key]
+        # Preserve the sealed parent lineage for independently measured RCP
+        # sections. These are original receipt IDs, not a new physical owner.
+        if parent.family == "ceiling_area" and parent.metadata.get("independent_rcp_parent_receipt_id"):
+            for key in ("physical_room_id", "source_room_face_record_id",
+                        "geometry_snapshot_id", "independent_rcp_parent_receipt_id"):
+                if not _valid_id(parent.metadata.get(key)):
+                    raise ValueError("independent RCP parent lineage incomplete")
+                metadata[key] = parent.metadata[key]
+            if metadata["independent_rcp_parent_receipt_id"] not in parent.evidence_ids:
+                raise ValueError("independent RCP parent receipt not retained")
         metadata.update(parent_quantity_id=parent.quantity_id,
                         parent_surface_id=parent.input_entity_ids[0],
                         parent_metric_receipt_id=parent_metric_receipt_id,
@@ -145,6 +156,10 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                         finish_definition_record_id=binding.definition_id,
                         finish_code=binding.finish_code,semantic_finish=binding.semantic_finish)
         metadata["canonical_floor_id" if family == "floor_finish_area" else "canonical_ceiling_id"] = identity
+        if binding.authenticated_section_label is not None:
+            if not _valid_id(binding.authenticated_section_label):
+                raise ValueError("invalid authenticated section label")
+            metadata["authenticated_section_label"] = binding.authenticated_section_label
         if binding.additional_mark_pairs:
             metadata["additional_finish_mark_pairs"] = binding.additional_mark_pairs
         evidence = tuple(dict.fromkeys((*parent.evidence_ids,

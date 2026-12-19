@@ -67,11 +67,68 @@ from pb_source_wall_endpoint_aperture_review_shadow import (
     OriginalSourceWallEndpointAudit,
     reconcile_original_wall_ink_endpoints_with_hosted_apertures,
 )
-from pb_source_shopfront_glazing_continuity import detect_exterior_shopfront_glazing_bridges
+from pb_source_shopfront_glazing_continuity import (
+    FramedShopfrontAssembly, detect_exterior_shopfront_glazing_bridges,
+)
 from pb_source_window_footprint_continuity import (
     WindowFootprintBridge,
     detect_exterior_window_footprint_bridges,
 )
+
+
+@dataclass(frozen=True)
+class OutsideWallBandReview:
+    """One actual source band, not a deduplicated or truncated path sample."""
+
+    band_index: int
+    primary_native_path_id: int
+    native_path_ids: tuple[int, ...]
+    bounds_pdf_pts: tuple[float, float, float, float]
+    existing_source_role: str
+    existing_source_role_reason: str
+    disposition: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "band_index": self.band_index,
+            "primary_native_path_id": self.primary_native_path_id,
+            "native_path_ids": list(self.native_path_ids),
+            "bounds_pdf_pts": list(self.bounds_pdf_pts),
+            "existing_source_role": self.existing_source_role,
+            "existing_source_role_reason": self.existing_source_role_reason,
+            "disposition": self.disposition,
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+        }
+
+
+def _outside_wall_band_census(
+    bands: Sequence[Any],
+    drawings: Sequence[Mapping[str, Any] | object],
+    source_words: Sequence[Any],
+    *,
+    disposition: str,
+) -> tuple[OutsideWallBandReview, ...]:
+    """Expose every residual band for review; never use this ledger to drop ink.
+
+    Separate bands can share an owner, and composite bands can have several
+    owners. Preserve each record and every local native path index.
+    """
+    from pb_source_outer_house_continuity_shadow import classify_outside_envelope_role
+
+    rows = []
+    for index, band in enumerate(bands):
+        role, reason = classify_outside_envelope_role(band, drawings, source_words)
+        rows.append(OutsideWallBandReview(
+            band_index=index,
+            primary_native_path_id=int(band.path_index),
+            native_path_ids=tuple(sorted({int(v) for v in band.native_path_indices()})),
+            bounds_pdf_pts=tuple(float(v) for v in band.polygon.bounds),
+            existing_source_role=role,
+            existing_source_role_reason=reason,
+            disposition=disposition,
+        ))
+    return tuple(rows)
 
 
 @dataclass(frozen=True)
@@ -116,6 +173,8 @@ class SourceNativeOuterWallAttempt:
     diagnostic_unsealed_ring_pdf_pts: tuple[tuple[float, float], ...] = ()
     # Why ink outside a closed perimeter was, or was not, accepted as detached and unnamed.
     outside_ink_acceptance_reason: str = ""
+    framed_shopfront_assemblies: tuple[FramedShopfrontAssembly, ...] = ()
+    diagnostic_outside_wall_band_census: tuple[OutsideWallBandReview, ...] = ()
 
 
 def _independent_outside_nonwall_audit_complete(
@@ -788,8 +847,10 @@ def attempt_source_native_outer_wall_first(
     ) if source_words else ()
     # Shopfront/curtain-wall runs have no wall fill beside each pane, so the
     # punched-window detector cannot host them; add them as window continuity.
+    framed_shopfronts: list[FramedShopfrontAssembly] = []
     window_bridges = (*window_bridges, *detect_exterior_shopfront_glazing_bridges(
         opening_drawings, source_words, page_index=source_page_index, wall_bars=bars,
+        framed_assemblies=framed_shopfronts,
     )) if source_words else window_bridges
     garage_bridges = detect_exterior_garage_door_footprint_bridges(
         opening_drawings, source_words, page_index=source_page_index,
@@ -813,6 +874,18 @@ def attempt_source_native_outer_wall_first(
         else ()
     )
     source_bar_paths = {path for bar in bars for path in bar.native_path_indices()}
+    # Compound frame topology requires the actual exterior host candidates,
+    # not merely two native path ordinals. It remains separate from the
+    # ordinary window/door inventory (the nested door belongs to its bay).
+    shopfront_assemblies = tuple(
+        a for a in framed_shopfronts
+        if a.left_host_path_id in source_bar_paths
+        and a.right_host_path_id in source_bar_paths
+        and (viewports is None or any(
+            v[0] <= a.bounds_pdf_pts[0] and v[1] <= a.bounds_pdf_pts[1]
+            and v[2] >= a.bounds_pdf_pts[2] and v[3] >= a.bounds_pdf_pts[3]
+            for v in viewports))
+    )
     window_bridges = tuple(
         bridge for bridge in window_bridges
         if (
@@ -899,6 +972,7 @@ def attempt_source_native_outer_wall_first(
     )
     counts = {
         "window_footprint_bridges": window_bridges,
+        "framed_shopfront_assemblies": shopfront_assemblies,
         "garage_door_footprint_bridges": garage_bridges,
         "swing_door_footprint_bridges": swing_bridges,
         "sliding_door_footprint_bridges": sliding_bridges,
@@ -967,6 +1041,7 @@ def attempt_source_native_outer_wall_first(
     union = unary_union(
         [bar.polygon for bar in bars]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in window_bridges]
+        + [_bridge_paint(assembly.bounds_pdf_pts) for assembly in shopfront_assemblies]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in garage_bridges]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in swing_bridges]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in sliding_bridges]
@@ -1145,6 +1220,9 @@ def attempt_source_native_outer_wall_first(
             diagnostic_rejected_loop_bbox_pdf_pts=bbox,
             diagnostic_wall_bands_outside_loop=len(structural_outside),
             diagnostic_outside_source_path_sample=outside_source_paths[:32],
+            diagnostic_outside_wall_band_census=_outside_wall_band_census(
+                structural_outside, wall_ink, source_words, disposition="unresolved_veto",
+            ),
             diagnostic_unsealed_ring_pdf_pts=review_ring,
             **counts,
         )
@@ -1191,6 +1269,9 @@ def attempt_source_native_outer_wall_first(
         diagnostic_wall_bands_outside_loop=len(detached_outside),
         diagnostic_outside_source_path_sample=tuple(dict.fromkeys(
             int(bar.path_index) for bar in detached_outside))[:32],
+        diagnostic_outside_wall_band_census=_outside_wall_band_census(
+            detached_outside, wall_ink, source_words, disposition="detached_by_existing_gate",
+        ),
         # Retain source-positive PARTY / original aperture / outside-walk
         # evidence on the successful path, just as on ABSTAIN paths.
         **counts,

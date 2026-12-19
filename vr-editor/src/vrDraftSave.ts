@@ -105,10 +105,18 @@ function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   if(!validFloorFinishRegions(floorFinishRegions,walls,key))throw Error("Invalid flooring geometry");
   return {walls,ceilings,designStoreys,floorFinishRegions};
 }
-function readItems(value:unknown,key:string):PlacedItem[] {
+function readItems(value:unknown,key:string,leftOut?:string[]):PlacedItem[] {
   if(!Array.isArray(value)||value.length>1000)throw Error("Too many saved draft items");
   const ids=new Set<string>();
-  return value.map(x=>{
+  if(!leftOut)return value.map(x=>readItem(x,ids));
+  const kept:PlacedItem[]=[],refused=new Set<string>();
+  for(const x of value){
+    try{kept.push(readItem(x,ids));}
+    catch{const id=record(x)&&string(x.id)?x.id as string:"unnamed item";leftOut.push(id);if(!ids.has(id))refused.add("worktop:"+id);}
+  }
+  return kept.filter(x=>{if(!refused.has(x.hostId))return true;leftOut.push(x.id);return false;});
+}
+function readItem(x:unknown,ids:Set<string>):PlacedItem {
     if(!record(x)||!string(x.id)||ids.has(x.id)||!string(x.itemId)||
       !string(x.hostId)||!getCatalogueItem(x.itemId as string)?.targets.includes(x.target as never)||
       !vector(x.point,3)||!vector(x.normal,3)||![1,-1].includes(x.side as number)||
@@ -138,7 +146,6 @@ function readItems(value:unknown,key:string):PlacedItem[] {
       turn:x.turn, ...(anchor?{anchor:{...anchor}}:{}),
       ...(opening?{opening:{...opening}}:{}),
       ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{}),...(x.cabinet?{cabinet:{...(x.cabinet as CabinetOptions)}}:{}),...(x.fixtureSize?{fixtureSize:{...(x.fixtureSize as FixtureSize)}}:{}),...(x.rotationDeg!==undefined?{rotationDeg:x.rotationDeg}:{})} as PlacedItem;
-  });
 }
 export type SavedSite={bounds:SiteBounds|null;fence:FenceSettings;autoFence?:AutoFenceSettings};
 export type RestoredVrDraft = {build:BuildState;itemDraft:ItemDraft;site?:SavedSite;slabs:IndependentSlab[];shell?:ShellSettings;services:ServiceConnection[]};
@@ -168,7 +175,8 @@ export function saveVrReview(scene:SceneManifest,build:BuildState,items:ItemDraf
       items:items.items,history:items.history.slice(-50),future:(items.future??[]).slice(-50)
     } : {items:[],history:[],future:[]}},null,2);
 }
-export function restoreVrReview(scene:SceneManifest,data:unknown):RestoredVrDraft {
+/** With `leftOut`, an item the editor cannot read is named there and left out, so one bad fitting never costs the building. */
+export function restoreVrReview(scene:SceneManifest,data:unknown,leftOut?:string[]):RestoredVrDraft {
   if(!record(data)||data.format!=="planreader-local-vr-review"||data.schema!==1||
     data.previewOnly!==true||data.commercialPublicationAllowed!==false||
     data.sourceKey!==scopeKey(scene)||!record(data.source))
@@ -187,7 +195,7 @@ export function restoreVrReview(scene:SceneManifest,data:unknown):RestoredVrDraf
   if(!record(catalogue)||!Array.isArray(catalogue.history)||
     !Array.isArray(catalogue.future)||catalogue.history.length>50||catalogue.future.length>50)
     throw Error("Invalid item draft history");
-  const items=readItems(catalogue.items,scopeKey(scene));
+  const items=readItems(catalogue.items,scopeKey(scene),leftOut);
   const itemHistory=catalogue.history.map(x=>readItems(x,scopeKey(scene)));
   const itemFuture=catalogue.future.map(x=>readItems(x,scopeKey(scene)));
   return {services:readServiceConnections(data.services),slabs:readSlabs(data.slabs,new Set([...levels,...geometry.designStoreys.map(s=>s.id)])),...(data.shell!==undefined?{shell:readShell(data.shell)}:{}),...(data.site!==undefined?{site:readSite(data.site,scene.scope.sourceSha256)}:{}),build:{...EMPTY_BUILD,...geometry,history:past,future:ahead,tool:null,start:null},

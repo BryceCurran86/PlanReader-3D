@@ -53,6 +53,7 @@ test("hardware is attached to moving local door and undo restores finish",()=>{
  const mesh=displayWallDraft(next.walls[0]);
  const leaf=mesh.children.find(c=>c.userData.catalogueDoorLeaf===opening.openingId);
  assert.equal(leaf.children.length,4);assert.equal(leaf.children[0].material.color.getHex(),0x292c2e);
+ assert.ok(leaf.children.some(c=>c.userData.detailParts?.includes("Moving hinge leaves, fasteners and latch")));
  assert.equal(updateBuild(next,{kind:"undo"},key,"ground",STARTING_SIZES).walls,build.walls);
 });
 test("outdoor scene is lightweight, switchable and separate from design",()=>{

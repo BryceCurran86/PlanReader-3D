@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import {nominalLiningLayout} from "./constructionDetailLayout.ts";
 import type {Rect} from "./constructionDetailLayout.ts";
+import {getCachedDetailMaps} from "./renderPerformancePool.ts";
 export type LiningFinish="sheeted"|"set"|"sanded"|"undercoat";
 export type LiningBoard="standard"|"wet-area"|"fire-rated";
 const paper:Record<LiningBoard,number>={standard:0xb1b3ad,"wet-area":0xa0b7a0,"fire-rated":0xc3a2a2};
@@ -99,7 +100,16 @@ export function makeLiningVisual(width:number,height:number,holes:readonly Rect[
  const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(positions,3));
  geometry.computeVertexNormals();
  geometry.setAttribute("color",new THREE.BufferAttribute(new Float32Array(positions.length),3));
- const mesh=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,side:THREE.DoubleSide,roughness:.92}));
+ // G10: subtle gypsum paper / compound / eggshell primer micro-relief via cached pooled maps
+ const uv=new Float32Array((positions.length/3)*2);
+ for(let i=0;i<positions.length/3;i++){uv[i*2]=positions[i*3]*.9+positions[i*3+2]*.9;uv[i*2+1]=positions[i*3+1]*.9;}
+ geometry.setAttribute("uv",new THREE.BufferAttribute(uv,2));
+ const plasterMaps=getCachedDetailMaps("plaster",256);
+ const mesh=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({
+  color:0xffffff,vertexColors:true,side:THREE.DoubleSide,roughness:.89,
+  normalMap:plasterMaps.normalMap,roughnessMap:plasterMaps.roughnessMap,normalScale:new THREE.Vector2(.14,.14),
+ }));
+ mesh.receiveShadow=true;
  mesh.userData.illustrativeLining=true;
  mesh.userData.liningSamples=new Uint16Array(samples);
  setLiningAppearance(mesh,"set",board);
@@ -118,6 +128,10 @@ export function setLiningAppearance(mesh:THREE.Mesh,finish:LiningFinish,board:Li
   attribute.setXYZ(i,shade.r,shade.g,shade.b);
  }
  attribute.needsUpdate=true;mesh.userData.liningFinish=finish;mesh.userData.liningBoard=board;
+ if(mesh.material instanceof THREE.MeshStandardMaterial){
+  // G10: bare sheeted paper is matte (.94), set compound slightly smoother (.86), undercoat eggshell sealer (.72)
+  mesh.material.roughness=finish==="undercoat"?.72:finish==="sanded"?.82:finish==="set"?.86:.94;
+ }
 }
 export function setLiningFinish(mesh:THREE.Mesh,finish:LiningFinish){
  setLiningAppearance(mesh,finish,mesh.userData.liningBoard??"standard");
