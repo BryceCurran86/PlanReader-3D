@@ -13,10 +13,12 @@ from typing import Any, Mapping, Sequence
 PANEL_THICK_MM = (15.0, 60.0)
 PANEL_LONG_MM = (350.0, 2600.0)
 LAP_MM = (8.0, 320.0)                 # how far one panel passes the next
+FRAME_BETWEEN_MM = 110.0              # glass drawn inside a frame: the next glass starts past the two frames, one step to the side
 SAME_LENGTH = 0.15
 SIDE_BY_SIDE_MM = 30.0
 END_TO_JAMB_MM = 90.0
 JAMB_MM = (55.0, 400.0)
+GLASS_LONG_MM = 700.0
 ROBE_REACH_MM = 1000.0
 TAG_REACH_MM = 900.0
 WORD_REACH_MM = 1700.0                # a note on a leader line stands further off
@@ -80,7 +82,8 @@ def _runs(panels, mm: float):
         long_a, long_b = a[4] - a[3], b[4] - b[3]
         beside = max(b[1] - a[2], a[1] - b[2])             # between the two, negative when they lie over each other
         return (a[0] == b[0] and abs(long_a - long_b) <= SAME_LENGTH * max(long_a, long_b)
-                and LAP_MM[0] <= (a[4] - b[3]) * mm <= min(LAP_MM[1], 0.4 * long_a * mm)
+                and (LAP_MM[0] <= (a[4] - b[3]) * mm <= min(LAP_MM[1], 0.4 * long_a * mm)
+                     or long_a * mm >= GLASS_LONG_MM and 0.0 <= (b[3] - a[4]) * mm <= FRAME_BETWEEN_MM)
                 and -0.3 <= beside and beside * mm <= SIDE_BY_SIDE_MM)
 
     panels = sorted(set(panels), key=lambda r: (r[0], r[3]))
@@ -126,7 +129,8 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
             """The line across the wall the last panel closes on: the nearest one reaching beyond the panels' own band."""
             near = [(abs(k - at), k, c0, c1) for ax, k, c0, c1 in segs if ax != axis and -0.3 <= (k - at) * out <= END_TO_JAMB_MM / mm
                     and (c1 - c0) * mm >= JAMB_MM[0] and min(c1, b1) - max(c0, b0) >= 0.7 * thick]
-            return min(near) if near else None
+            past = [n for n in near if n[2] < b0 - 0.3 or n[3] > b1 + 0.3]
+            return min(past) if past else max(near) if near else None          # the frame's own end line is not the wall
 
         left, right = jamb(lo, -1.0), jamb(hi, 1.0)
         if left is None or right is None:

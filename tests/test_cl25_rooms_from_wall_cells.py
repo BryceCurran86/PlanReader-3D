@@ -79,3 +79,33 @@ def test_an_added_room_leaves_out_floor_already_counted():
     assert [r["display_name"] for r in got] == ["BED 1", "LIVING"]
     a, b = (Polygon(r["polygon_pdf_pts"]) for r in got)
     assert a.intersection(b).area == 0 and b.area > 9500
+
+
+def solid(x0, y0, x1, y1):
+    from shapely.geometry import box as shape
+
+    return shape(x0, y0, x1, y1)
+
+
+# a 5,250 x 3,500 mm living room in solid 245 mm walls, a wide door on its right side, a balcony beyond; shapes are a hair apart
+SOLID = [solid(-7, -7, 157, 0), solid(-7, 100.3, 157, 107), solid(-7, 0.3, 0, 100), solid(150, 0.3, 157, 10), solid(150, 90, 157, 100)]
+WIDE_DOOR = [{"bounds_pdf_pts": [151, 10.4, 154, 89.8], "axis": "vertical"}]
+UNIT = [("LIVING", 60.0, 50.0), ("BATH", 20.0, 20.0), ("PRIVATE OPEN SPACE", 200.0, 50.0)]
+
+
+def test_a_balcony_is_parted_from_the_living_room_at_the_wide_door():
+    spaces = wall_cells([], WIDE_DOOR, mm_per_pt=MM, wall_stroke_pt=0.7, solid_walls=SOLID)
+    assert len(spaces) == 1 and abs(spaces[0].area - 15000) < 400
+    merged = dict(region(0, 250, "LIVING"), polygon_pdf_pts=[[0, 0], [250, 0], [250, 100], [0, 100]])
+    bath = dict(region(0, 40, "BATH", "outlined-region-2"), polygon_pdf_pts=[[3, 3], [40, 3], [40, 40], [3, 40]])
+    got = rooms_from_wall_cells([merged], spaces, UNIT[::2], mm_per_pt=MM)
+    assert [r["display_name"] for r in got] == ["LIVING", "PRIVATE OPEN SPACE"]
+    assert abs(got[0]["area_m2"] - 18.4) < 0.6 and abs(got[1]["area_m2"] - 11.6) < 0.8
+    living = next(r for r in rooms_from_wall_cells([bath], spaces, UNIT[:2], mm_per_pt=MM) if r["region_id"] == "wall-cell-region-1")
+    assert living["display_name"] == "LIVING" and living["interior_hole_rings_pdf_pts"] == [] and living["area_m2"] < 16.9
+
+
+def test_the_unit_title_is_not_a_room_and_private_open_space_is():
+    words = [(0, 0, 30, 8, "2", 1, 0, 0), (32, 0, 60, 8, "BED", 1, 0, 1), (62, 0, 90, 8, "UNIT", 1, 0, 2),
+             (0, 20, 40, 28, "PRIVATE", 2, 0, 0), (0, 30, 40, 38, "OPEN", 2, 1, 0), (0, 40, 40, 48, "SPACE", 2, 2, 0)]
+    assert [n[0] for n in printed_room_names(words, _OUTLINED_ROOM_RE)] == ["PRIVATE OPEN SPACE"]

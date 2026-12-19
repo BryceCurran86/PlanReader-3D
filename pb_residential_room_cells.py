@@ -7,12 +7,18 @@ to name spaces from the PDF's own text. A space already traced on its own keeps 
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, Sequence
 
+_NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)", re.IGNORECASE)
 MIN_ROOM_WIDTH_MM = 800.0
 MIN_ROOM_M2 = 0.8
 INSIDE = 0.85
+MOSTLY = 0.70
 COVERED = 0.70
+WALL_STRIP_MM = 200.0
+SOLID_TOUCH_MM = 45.0
+MIN_OUTDOOR_M2 = 2.0
 MAX_ROOM_M2 = 150.0
 
 
@@ -20,7 +26,10 @@ def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[st
     """Room names as printed, a number kept with its word: "BED 01"."""
     out = []
     for text, x, y, _height in _lines(words):
-        if len(text) > 30 or not pattern.search(text) or any(c in text for c in ":=") or text.upper().startswith(("TO ", "FROM ", "REFER", "SEE ")):
+        if text.upper() == "PRIVATE":                  # "PRIVATE / OPEN / SPACE", a word to a line on apartment plans
+            out.append(("PRIVATE OPEN SPACE", x, y))
+            continue
+        if len(text) > 30 or not pattern.search(text) or any(c in text for c in ":=") or _NOT_A_ROOM_RE.match(text):
             continue
         out.append((text.upper().strip(" ,."), x, y))
     return out
@@ -53,16 +62,31 @@ def _lines(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, float, floa
     return out
 
 
-def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None):
+def _between_solid_walls(solid_walls, openings, mm_per_pt: float):
+    """What is left inside walls drawn as solid shapes once each opening is filled in. Shapes a hair apart are taken to touch."""
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+
+    if len(solid_walls) < 4:
+        return []
+    touch = SOLID_TOUCH_MM / mm_per_pt
+    boxes = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or ()
+             if o.get("axis") != "angled" and len(o.get("bounds_pdf_pts") or ()) == 4]
+    solid = unary_union([g.buffer(touch, join_style=2) for g in (*solid_walls, *boxes)]).buffer(-touch, join_style=2)
+    return [Polygon(ring) for g in getattr(solid, "geoms", [solid]) if g.geom_type == "Polygon" for ring in g.interiors]
+
+
+def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None, solid_walls=()):
+    """Spaces closed by wall face lines, or by the edges of walls drawn as solid shapes, and by the openings between them."""
     from shapely.ops import polygonize, unary_union
 
     from pb_residential_wall_envelope import _face_lines, _opening_closures
 
     lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings)
-    if len(lines) < 4:
-        return []
+    spaces = list(polygonize(unary_union(lines))) if len(lines) >= 4 else []
+    spaces += _between_solid_walls(solid_walls, openings, mm_per_pt)
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
-    return [c for c in polygonize(unary_union(lines))
+    return [c for c in spaces
             if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty]
 
 
@@ -70,6 +94,8 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
     """The regions, with merged ones parted, missing named rooms added and unnamed ones named. ``keep`` ids are never parted."""
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
     m2 = (mm_per_pt / 1000.0) ** 2
     points = [(text, Point(x, y)) for text, x, y in names]
@@ -94,6 +120,18 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
                 "interior_hole_rings_pdf_pts": [[[round(x, 3), round(y, 3)] for x, y in ring.coords[:-1]] for ring in cell.interiors],
                 "holes_pdf_pts": [], "finish_hints": finishes_in(cell), "room_basis": basis}
 
+    def clear_of(cell, others):
+        """The space without floor another room already counts, and without a sliver of it left around that room."""
+        taken = [o for o in others if not o.is_empty and cell.intersection(o).area * m2 > 0.005]
+        if not taken:
+            return cell
+        for grow in (0.01, WALL_STRIP_MM / mm_per_pt):
+            left = cell.difference(unary_union(taken).buffer(grow, join_style=2))
+            left = max(getattr(left, "geoms", [left]), key=lambda g: g.area)
+            if len(left.interiors) <= len(cell.interiors):
+                break
+        return left
+
     out: list[dict[str, Any]] = []
     used: list[Any] = []
     for k, (r, shape) in enumerate(zip(regions, shapes)):
@@ -105,9 +143,25 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
                  and all(c.intersection(o).area <= 0.1 * c.area for j, o in enumerate(shapes) if j != k)]
         if sum(bool(found) for _c, found in parts) >= 2 and sum(c.area for c, _f in parts) >= COVERED * shape.area:
             for n, (c, found) in enumerate(sorted(parts, key=lambda p: -p[0].area), 1):
-                out.append(made(c, found, f"{rid}-{n}", "parted_by_wall_faces_closed_across_openings"))
+                c = clear_of(c, [o for j, o in enumerate(shapes) if j != k])
+                out.append(made(c, inside(c), f"{rid}-{n}", "parted_by_wall_faces_closed_across_openings"))
                 used.append(c)
             continue
+        # an indoor space traced together with the balcony or yard beyond its closed wall and door
+        most = [(c, found) for c, found in named_cells if found and c.intersection(shape).area >= MOSTLY * c.area
+                and all(c.intersection(o).area <= 0.15 * c.area for j, o in enumerate(shapes) if j != k)]
+        indoor = [(c, found) for c, found in most if not any(OUTDOOR_SPACE_RE.search(t) for t in found)]
+        if len(indoor) == 1 and len(most) == 1:
+            c, found = indoor[0]
+            rest = shape.difference(c.buffer(0.01, join_style=2)).buffer(-200.0 / mm_per_pt, join_style=2).buffer(200.0 / mm_per_pt, join_style=2)
+            rest = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area) if not rest.is_empty else rest
+            outside = [] if rest.is_empty else inside(rest)
+            if outside and all(OUTDOOR_SPACE_RE.search(t) for t in outside) and rest.area * m2 >= MIN_OUTDOOR_M2:
+                c = clear_of(c, [o for j, o in enumerate(shapes) if j != k])
+                out.append(made(c, inside(c), f"{rid}-1", "parted_by_wall_faces_closed_across_openings"))
+                out.append(made(rest, outside, f"{rid}-2", "outdoor_part_beyond_the_closed_wall"))
+                used += [c, rest]
+                continue
         row = dict(r)
         if row.get("role") != "named_region" and (found := inside(shape)):
             row.update(labels=found, display_name=" / ".join(found[:4]), role="named_region", name_basis="pdf_text_inside_the_space")
@@ -118,8 +172,9 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
     extra = 0
     for c, found in sorted(named_cells, key=lambda p: -p[0].area):
         if found and all(c.intersection(u).area <= 0.1 * c.area for u in used):
-            clear = c.difference(unary_union([u for u in used if not u.is_empty]).buffer(0.01, join_style=2))      # floor already counted is not counted again
-            clear = max(getattr(clear, "geoms", [clear]), key=lambda g: g.area)
+            clear = clear_of(c, used)
+            if not (found := inside(clear)):
+                continue
             extra += 1
             out.append(made(clear, found, f"wall-cell-region-{extra}", "enclosed_by_wall_faces_closed_across_openings"))
             used.append(c)

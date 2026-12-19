@@ -1948,7 +1948,8 @@ def trace_outlined_vector_floor_plan(
         settled = rooms_from_wall_cells(
             regions,
             wall_cells(drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1),
-                       wall_stroke_pt=float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or 0.7)),
+                       wall_stroke_pt=float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or 0.7),
+                       solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h)),
             names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
         if settled != regions:
