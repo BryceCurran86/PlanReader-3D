@@ -436,6 +436,99 @@ def _extract_unique_wall_segments_m(
     return deduped
 
 
+def _extract_internal_walls_from_direct_cad_segments(
+    cad_segments_pdf_pts: Sequence[Mapping[str, Any]],
+    ext_ring_pts: Sequence[tuple[float, float]],
+    env_poly_m: Polygon | None,
+    *,
+    scale_m: float,
+    ox: float,
+    oy: float,
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Build exact internal partition walls directly from merged CAD structural wall centerlines.
+
+    Clips out exterior eave/downpipe ticks outside the building envelope and subtracts
+    segments already covered by the closed exterior wall ring.
+    """
+    ext_edges = list(zip(ext_ring_pts, (*ext_ring_pts[1:], *ext_ring_pts[:1]))) if len(ext_ring_pts) >= 3 else []
+    clip_poly = None
+    if env_poly_m is not None and not env_poly_m.is_empty:
+        # Translate env_poly_m into origin-normalised (0..W, 0..H) VR space and pad slightly
+        # so wall centerlines sitting on the inside face of exterior walls are retained.
+        from shapely.affinity import translate
+        clip_poly = translate(env_poly_m, xoff=-ox, yoff=-oy).buffer(0.18, join_style=2)
+
+    def _covered(
+        a: tuple[float, float],
+        b: tuple[float, float],
+        pool: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+        dist_tol: float,
+    ) -> list[tuple[float, float]]:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(dx, dy)
+        if L < 0.15:
+            return [(0.0, L)]
+        ux, uy = dx / L, dy / L
+        cuts: list[tuple[float, float]] = []
+        for ea, eb in pool:
+            edx, edy = eb[0] - ea[0], eb[1] - ea[1]
+            eL = math.hypot(edx, edy)
+            if eL < 0.05:
+                continue
+            eux, euy = edx / eL, edy / eL
+            if abs(ux * eux + uy * euy) < 0.96:
+                continue
+            p0 = (ea[0] - a[0]) * ux + (ea[1] - a[1]) * uy
+            p1 = (eb[0] - a[0]) * ux + (eb[1] - a[1]) * uy
+            lo, hi = max(0.0, min(p0, p1)), min(L, max(p0, p1))
+            if hi - lo <= 0.02 or abs(p1 - p0) < 1e-6:
+                continue
+            n0 = -(ea[0] - a[0]) * uy + (ea[1] - a[1]) * ux
+            n1 = -(eb[0] - a[0]) * uy + (eb[1] - a[1]) * ux
+            if any(abs(n0 + (n1 - n0) * (t - p0) / (p1 - p0)) > dist_tol for t in (lo, hi)):
+                continue
+            cuts.append((lo, hi))
+        return cuts
+
+    candidates: list[tuple[float, tuple[float, float], tuple[float, float]]] = []
+    for seg in cad_segments_pdf_pts:
+        sp = seg.get("start")
+        ep = seg.get("end")
+        if not (isinstance(sp, (list, tuple)) and isinstance(ep, (list, tuple)) and len(sp) == 2 and len(ep) == 2):
+            continue
+        ax, ay = float(sp[0]) * scale_m - ox, float(sp[1]) * scale_m - oy
+        bx, by = float(ep[0]) * scale_m - ox, float(ep[1]) * scale_m - oy
+        line = LineString([(ax, ay), (bx, by)])
+        if clip_poly is not None:
+            clipped = line.intersection(clip_poly)
+            if clipped.is_empty:
+                continue
+            parts = list(clipped.geoms) if hasattr(clipped, "geoms") else [clipped]
+        else:
+            parts = [line]
+        for part in parts:
+            if part.geom_type != "LineString" or part.length < 0.28:
+                continue
+            coords = list(part.coords)
+            p_a = (round(coords[0][0], 3), round(coords[0][1], 3))
+            p_b = (round(coords[-1][0], 3), round(coords[-1][1], 3))
+            L = math.hypot(p_b[0] - p_a[0], p_b[1] - p_a[1])
+            if L >= 0.28:
+                candidates.append((L, p_a, p_b))
+
+    candidates.sort(key=lambda item: -item[0])
+    internals: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for L, a, b in candidates:
+        cuts = _covered(a, b, ext_edges, dist_tol=0.38)
+        cuts += _covered(a, b, internals, dist_tol=0.25)
+        ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+        for lo, hi in _subtract_intervals(L, cuts, min_seg=0.32):
+            sa = (round(a[0] + ux * lo, 3), round(a[1] + uy * lo, 3))
+            sb = (round(a[0] + ux * hi, 3), round(a[1] + uy * hi, 3))
+            internals.append((sa, sb))
+    return internals
+
+
 def _extract_internal_wall_segments_m(
     room_entries: Sequence[Mapping[str, Any]],
     ext_ring_pts: Sequence[tuple[float, float]],
@@ -1258,7 +1351,19 @@ def build_vr_editable_design_from_ordered_geometry(
 
     room_entries, env, scale_m, ox, oy = _extract_rooms_and_origin(page_result)
     ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.14, min_edge_m=0.22) if env is not None else None
-    internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
+    direct_cad_segs = page_result.get("structural_wall_segments_pdf_pts") or ()
+    using_direct_cad_walls = bool(direct_cad_segs)
+    if using_direct_cad_walls:
+        internal_segs = _extract_internal_walls_from_direct_cad_segments(
+            direct_cad_segs,
+            ext_ring or (),
+            env,
+            scale_m=scale_m,
+            ox=ox,
+            oy=oy,
+        )
+    else:
+        internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
 
     draft_walls: list[dict[str, Any]] = []
     # 1. Closed exterior wall ring -> drives connectedDraftShell (slab + pitched roof + eaves + fascia + gutters!)
@@ -1319,7 +1424,7 @@ def build_vr_editable_design_from_ordered_geometry(
     # Recover source-boundary tails only after hosting all existing openings.
     # Existing wall identities and the opening assignments are never reselected.
     recovered_tails = []
-    if not opening_counts["unhosted"]:
+    if (not using_direct_cad_walls) and (not opening_counts["unhosted"]):
         recovered_tails = _recover_uncovered_partition_tails(room_entries, ext_ring or (), draft_walls, ox=ox, oy=oy)
     added_tail_count = 0
     for a,b in recovered_tails:
