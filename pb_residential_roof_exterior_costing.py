@@ -13,7 +13,7 @@ import io
 import math
 from pathlib import Path
 import re
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import fitz
 from shapely.geometry import Polygon
