@@ -60,3 +60,58 @@ def test_the_limits_are_the_editors_own():
     src = (Path(E.__file__).parent / "vr-editor/src/itemPlacement.ts").read_text(encoding="utf-8")
     assert re.search(r"validFixtureSize.*v>=\.05&&v<=10", src) and "o.widthM>=.25&&o.widthM<=3&&" in src
     assert "o.heightM>=.35&&o.heightM<=2.5&&o.depthM>=.25&&o.depthM<=1.2" in src
+
+
+def overlay(p):
+    m = E.build_vr_scene_manifest_from_ordered_geometry(p, for_editable_overlay=True)
+    return m, E.build_vr_editable_design_from_ordered_geometry(p, m)
+
+
+def test_no_second_set_of_thin_walls_stands_beside_the_framed_ones():
+    m, d = overlay(page())
+    assert not [o for o in m["objects"] if o["objectType"] == "wall"] and [o for o in m["objects"] if o["objectType"] == "room"]
+    assert d["geometry"]["walls"]
+
+
+def test_a_door_leaf_drawn_in_a_room_cuts_neither_its_floor_nor_its_ceiling():
+    p = page()
+    p["residential_review"]["resolved_regions"][0]["polygon_pdf_pts"] = [[0, 0], [100, 0], [100, 100], [52, 100], [52, 60], [48, 60], [48, 100], [0, 100]]
+    rooms, *_ = E._extract_rooms_and_origin(p)
+    assert len(rooms[0]["poly_m"].simplify(0.001).exterior.coords) == 5
+    ceilings = [E.Polygon(c["polygon"]) for c in overlay(p)[1]["geometry"]["ceilings"]]
+    assert ceilings[0].area >= 0.97 * 3.5 * 3.5
+    assert all(a.intersection(b).area < 0.01 for i, a in enumerate(ceilings) for b in ceilings[i + 1:])
+
+
+def test_a_sink_sits_on_its_own_bench_whichever_way_the_bench_faces():
+    bench = {"kind": "vanity", "item_id": "cabinets-double-vanity-1200-mm-polar-white", "cx_pt": 300, "cy_pt": 50,
+             "width_m": 2.0, "depth_m": 0.6, "height_m": 0.9, "turn": 1}
+    sink = {"kind": "sink", "item_id": "bathroom-double-bowl-kitchen-sink-white", "host_kind": "vanity", "cx_pt": 300, "cy_pt": 40,
+            "width_m": 0.76, "depth_m": 0.39, "height_m": 0.085, "turn": 1}
+    top = next(i for i in overlay(page(fixtures=[bench, sink]))[1]["catalogue"]["items"] if i["target"] == "worktop")
+    # a bench turned to face +x runs along z: 0.35 m up the page is 0.35 m towards its +x end
+    assert [round(v, 2) for v in top["point"]] == [0.35, 0.02, 0.0] and top["turn"] == 0
+
+
+def test_nothing_is_guessed_into_a_room_or_left_out_in_the_yard():
+    toilet = {"kind": "toilet", "item_id": "bathroom-close-coupled-toilet-white", "cx_pt": 900, "cy_pt": 50, "width_m": 0.39, "depth_m": 0.66,
+              "height_m": 0.79, "turn": 0}
+    _, d = overlay(page(fixtures=[toilet]))
+    assert not [i for i in d["catalogue"]["items"] if i["target"] != "ceiling"]
+    assert d["orderedGeometrySummary"]["fixturesOutsideHouse"] == 1
+
+
+def test_a_door_opens_from_its_drawn_hinge_whichever_way_the_wall_runs():
+    op = {"hinge_pdf_pts": [[10, 0]], "open_leaf_end_pdf_pts": [[10, 24]]}
+    at = dict(scale_m=0.035, ox=0.0, oy=0.0)
+    assert E._drawn_swing(op, {"start": [0, 0], "end": [3, 0]}, mid=0.77, **at) == ("start", "left")
+    assert E._drawn_swing(op, {"start": [3, 0], "end": [0, 0]}, mid=3 - 0.77, **at) == ("end", "right")
+    assert E._drawn_swing({}, {"start": [0, 0], "end": [3, 0]}, mid=1, **at) is None
+
+
+def test_a_wall_is_carried_over_an_opening_drawn_at_its_end():
+    walls = [{"start": [1.0, 2.0], "end": [3.0, 2.0], "assembly": {"sourceRole": "internal"}}]
+    op = {"bounds_pdf_pts": [100, 1990, 1000, 2010], "wall_location": "internal"}
+    assert E._carry_walls_across_end_openings(walls, [op], scale_m=0.001, ox=0.0, oy=0.0) == 1
+    assert walls[0]["start"] == [0.1, 2.0] and walls[0]["end"] == [3.0, 2.0]
+    assert E._carry_walls_across_end_openings(walls, [op], scale_m=0.001, ox=0.0, oy=0.0) == 0

@@ -42,6 +42,10 @@ def _is_outdoor_unenclosed_room(display_name: str) -> bool:
     return bool(_OUTDOOR_UNENCLOSED_RE.search(str(display_name or "")))
 
 
+def _outdoors(entry: Mapping[str, Any]) -> bool:
+    return bool(entry.get("outside_the_walls")) or _is_outdoor_unenclosed_room(str(entry.get("display_name") or ""))
+
+
 _FLOOR_HINT_MAP: dict[str, str] = {
     "vinyl": "vinyl",
     "tiles": "tile",
@@ -263,6 +267,64 @@ def _ear_clip_triangulate(pts: Sequence[tuple[float, float]]) -> list[tuple[tupl
     return [t for t in tris if abs(_seg_cross(t[0], t[1], t[2])) * 0.5 > 1e-5]
 
 
+OUTER_WALL_INSET_M = 0.07              # from the traced outside face to the middle of the wall
+TRACED_WALL_MIN_SHARE = 0.97
+LIGHT_WALL_BELOW_MM = 160.0
+
+
+def _traced_outer_wall_m(page_result: Mapping[str, Any], room_entries: Sequence[Mapping[str, Any]], scale_m: float) -> Polygon | None:
+    """The middle of the outer wall traced on the plan, when it holds the rooms; None leaves the outline to be made from the rooms."""
+    ring = (page_result.get("exterior_wall_envelope") or {}).get("outer_ring_pdf_pts") or ()
+    if len(ring) < 4:
+        return None
+    outer = Polygon([(float(x) * scale_m, float(y) * scale_m) for x, y in ring]).buffer(0)
+    inside = outer.buffer(-OUTER_WALL_INSET_M, join_style=2)
+    indoor = [e["poly_m"] for e in room_entries
+              if e["role"] != "unclassified_enclosed_region" and not _is_outdoor_unenclosed_room(e.get("display_name", ""))]
+    total = sum(p.area for p in indoor)
+    if inside.geom_type != "Polygon" or not total or sum(p.intersection(outer).area for p in indoor) < TRACED_WALL_MIN_SHARE * total:
+        return None
+    return Polygon(inside.exterior.coords)
+
+
+def _ceilings_up_to_the_walls(polys: Sequence[Polygon], walls: Sequence[Mapping[str, Any]], ext_ring: Sequence[tuple[float, float]],
+                              *, reach_m: float = 1.3, step_m: float = 0.1) -> tuple[list[Polygon], list[Polygon]]:
+    """Each room's ceiling carried to the walls around it, then the ceilings of cupboards and robes no room covers.
+
+    ``polys`` are in the model's own metres. A room traced round a bench, a vanity or a door leaf stops short of the wall there, which
+    left holes open to the roof.
+    """
+    if len(ext_ring) < 3:
+        return list(polys), []
+    bands = [LineString([w["start"], w["end"]]).buffer(max(0.05, float(w["assembly"]["thicknessMm"]) / 2000.0 if w["assembly"]["sourceRole"] == "internal"
+                                                           else OUTER_WALL_INSET_M), cap_style=3)
+             for w in walls if math.dist(w["start"], w["end"]) > 0.02]
+    space = Polygon(ext_ring).buffer(0).difference(unary_union(bands))
+
+    def joined_to(shape, seed):
+        parts = [g for g in getattr(shape, "geoms", [shape]) if g.geom_type == "Polygon" and g.intersection(seed).area > 1e-4]
+        return max(parts, key=lambda g: g.intersection(seed).area) if parts else None
+
+    grown: list[Any] = []
+    for p in polys:
+        start = joined_to(p.intersection(space), p)
+        grown.append(start if start is not None and start.area >= 0.5 * p.area else p)
+    fixed = [g is p for g, p in zip(grown, polys)]          # outside the walls: left as it is
+    for _ in range(int(round(reach_m / step_m))):
+        for i, g in enumerate(grown):
+            if fixed[i]:
+                continue
+            near = [o for k, o in enumerate(grown) if k != i and o.distance(g) <= step_m * 1.5]
+            wider = g.buffer(step_m, join_style=2).intersection(space)
+            wider = joined_to(wider.difference(unary_union(near)) if near else wider, g)
+            if wider is not None and wider.area > g.area:
+                grown[i] = wider
+    grown = [Polygon(g.exterior.coords) if g.interiors else g for g in grown]
+    left = space.difference(unary_union(grown)).buffer(-0.05, join_style=2).buffer(0.05, join_style=2)
+    cupboards = [Polygon(g.exterior.coords) for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and g.area >= 0.2]
+    return grown, cupboards
+
+
 def _extract_rooms_and_origin(
     page_result: Mapping[str, Any],
 ) -> tuple[list[dict[str, Any]], Polygon | None, float, float, float]:
@@ -348,10 +410,22 @@ def _extract_rooms_and_origin(
     if not room_polys_m:
         return [], None, scale_m, 0.0, 0.0
 
+    for entry, whole in zip(room_entries, _without_drawn_line_slits(room_polys_m, DRAWN_LINE_SLIT_M)):
+        entry["poly_m"] = whole
+    room_polys_m = [entry["poly_m"] for entry in room_entries]
+
+    traced = _traced_outer_wall_m(page_result, room_entries, scale_m)
+    if traced is not None:
+        room_entries = [e for e in room_entries if not (e["role"] == "unclassified_enclosed_region"
+                                                        and e["poly_m"].intersection(traced).area < 0.5 * e["poly_m"].area)]
+        for entry in room_entries:
+            entry["outside_the_walls"] = entry["poly_m"].intersection(traced).area < 0.5 * entry["poly_m"].area
+        room_polys_m = [entry["poly_m"] for entry in room_entries]
+
     # Build ONE unified, clean exterior building envelope ONLY from ENCLOSED interior rooms
     # (never wrap open outdoor PATIO / PORCH / ALFRESCO / BALCONY zones in solid exterior brick walls!).
     enclosed_polys_m = [
-        e["poly_m"] for e in room_entries if not _is_outdoor_unenclosed_room(e.get("display_name", ""))
+        e["poly_m"] for e in room_entries if not _outdoors(e)
     ] or room_polys_m
 
     env = None
@@ -378,6 +452,8 @@ def _extract_rooms_and_origin(
         smoothed = env.buffer(0.68, join_style=2).buffer(-0.68, join_style=2)
         if not smoothed.is_empty and smoothed.geom_type == "Polygon":
             env = Polygon(smoothed.exterior.coords)
+    if traced is not None:                                  # the outer wall as traced on the plan, not a guess around the rooms
+        env = traced
 
     all_bounds = unary_union([env, *room_polys_m]).bounds
     ox = round(float(all_bounds[0]), 3)
@@ -436,6 +512,27 @@ def _extract_unique_wall_segments_m(
     return deduped
 
 
+DRAWN_LINE_SLIT_M = 0.17      # a single drawn line (door leaf, bench edge, arrow) leaves a slit this wide; the thinnest wall leaves about 0.24
+
+
+def _without_drawn_line_slits(polys: Sequence[Polygon], width_m: float) -> list[Polygon]:
+    """Each room with the slits narrower than ``width_m`` closed, never over another room."""
+    half = width_m / 2.0
+    out: list[Polygon] = []
+    for i, poly in enumerate(polys):
+        closed = poly.buffer(half, join_style=2).buffer(-half, join_style=2)
+        added = closed.difference(poly)
+        near = [q for k, q in enumerate(polys) if k != i and q.distance(poly) < width_m]
+        if near and not added.is_empty:
+            added = added.difference(unary_union(near))
+        whole = unary_union([poly, added]).buffer(0)
+        if whole.geom_type == "MultiPolygon":
+            whole = max(whole.geoms, key=lambda g: g.area)
+        out.append(whole if whole.geom_type == "Polygon" and whole.is_valid and whole.area >= poly.area - 1e-9 else poly)
+    return out
+
+
+CEILING_SLIT_M = 0.30
 DIRECT_WALL_MIN_SHARE = 0.85
 # What vr-editor/src/itemPlacement.ts accepts. One item outside these limits used to make the editor refuse the whole house.
 _EDITOR_CABINET_RE = re.compile(r"^cabinets-.*(?:cabinet|vanity|island|bench)")
@@ -463,6 +560,20 @@ def _sized_for_editor(item: Mapping[str, Any], fx: Mapping[str, Any]) -> list[di
         point = [x, y, round(z + along, 3)] if int(item.get("turn", 0)) % 2 else [round(x + along, 3), y, z]
         out.append(dict(item, id=item["id"] if k == 0 else f"{item['id']}-{k + 1}", point=point, cabinet=dict(options)))
     return out
+
+
+def _point_on_worktop(parent: Mapping[str, Any], wx: float, wz: float, turn: int, fx: Mapping[str, Any]) -> list[float]:
+    """Where a sink or cooktop sits, measured from the middle of its own benchtop as the editor does, not from the house corner."""
+    size = parent.get("cabinet") or {}
+    bench_w, bench_d, bench_h = (float(size.get(k) or v) for k, v in (("widthM", 0.9), ("depthM", 0.6), ("heightM", 0.9)))
+    angle = int(parent.get("turn", 0)) * math.pi / 2.0
+    dx, dz = wx - parent["point"][0], wz - parent["point"][2]
+    along = dx * math.cos(angle) - dz * math.sin(angle)
+    back = dx * math.sin(angle) + dz * math.cos(angle)
+    across = (turn - int(parent.get("turn", 0))) % 2
+    half = [float(fx.get(k) or 0.5) / 2.0 for k in (("depth_m", "width_m") if across else ("width_m", "depth_m"))]
+    keep = lambda v, room: round(max(-room, min(room, v)), 4) if room > 0 else 0.0
+    return [keep(along, bench_w / 2.0 - half[0]), round(0.0235 * bench_h, 5), keep(back, bench_d / 2.0 - half[1])]
 
 
 def _extract_internal_walls_from_direct_cad_segments(
@@ -623,7 +734,7 @@ def _extract_internal_wall_segments_m(
     merged_polys: list[Polygon] = []
     consumed_indices: set[int] = set()
     for idx_e, entry in enumerate(room_entries):
-        if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
+        if _outdoors(entry):
             consumed_indices.add(idx_e)
             continue
         if _WET_ROOM_RE.search(str(entry.get("display_name") or "")):
@@ -746,7 +857,7 @@ def _recover_uncovered_partition_tails(
 
     tails = []
     for entry in room_entries:
-        if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
+        if _outdoors(entry):
             continue
         ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.12, min_edge_m=0.22)
         if not ring:
@@ -767,6 +878,56 @@ def _recover_uncovered_partition_tails(
                     continue
                 tails.append(segment)
     return tails
+
+
+def _carry_walls_across_end_openings(walls: list[dict[str, Any]], openings: Sequence[Mapping[str, Any]], *, scale_m: float, ox: float, oy: float) -> int:
+    """Carry an inside wall on over an opening drawn between its end and the next wall, so the opening has its own wall to stand in."""
+    carried = 0
+    for op in openings:
+        b = op.get("bounds_pdf_pts")
+        if not (isinstance(b, (list, tuple)) and len(b) == 4) or str(op.get("wall_location") or "") == "external":
+            continue
+        lo = (min(b[0], b[2]) * scale_m - ox, min(b[1], b[3]) * scale_m - oy)
+        hi = (max(b[0], b[2]) * scale_m - ox, max(b[1], b[3]) * scale_m - oy)
+        axis = 0 if hi[0] - lo[0] >= hi[1] - lo[1] else 1
+        wide, level = hi[axis] - lo[axis], (lo[1 - axis] + hi[1 - axis]) / 2.0
+        if wide < 0.5:
+            continue
+        in_line = [w for w in walls if abs(w["start"][1 - axis] - level) <= 0.12 and abs(w["end"][1 - axis] - level) <= 0.12]
+        spans = [(min(w["start"][axis], w["end"][axis]), max(w["start"][axis], w["end"][axis])) for w in in_line]
+        if any(min(h, hi[axis]) - max(l, lo[axis]) >= 0.5 * wide for l, h in spans):
+            continue                                        # it already stands in a wall
+        for w, (l, h) in zip(in_line, spans):
+            if (w.get("assembly") or {}).get("sourceRole") != "internal":
+                continue
+            far = hi[axis] if abs(h - lo[axis]) <= 0.15 else lo[axis] if abs(l - hi[axis]) <= 0.15 else None
+            if far is None:
+                continue
+            end = "end" if (w["end"][axis] > w["start"][axis]) == (far == hi[axis]) else "start"
+            point = list(w[end])
+            point[axis] = round(far, 3)
+            w[end] = point
+            carried += 1
+            break
+    return carried
+
+
+def _drawn_swing(
+    op: Mapping[str, Any], wall: Mapping[str, Any], *, scale_m: float, ox: float, oy: float, mid: float,
+) -> tuple[str, str] | None:
+    """Which end the drawn leaf hangs from and which side it opens to, seen along the wall the door stands in."""
+    hinges, ends = op.get("hinge_pdf_pts") or (), op.get("open_leaf_end_pdf_pts") or ()
+    if len(hinges) != 1 or len(ends) != 1:                 # a pair of leaves is not one swing
+        return None
+    (sx, sy), (ex, ey) = wall["start"], wall["end"]
+    length = math.hypot(ex - sx, ey - sy)
+    ux, uy = (ex - sx) / length, (ey - sy) / length
+    hx, hy = (float(hinges[0][0]) * scale_m - ox, float(hinges[0][1]) * scale_m - oy)
+    tx, ty = (float(ends[0][0]) * scale_m - ox, float(ends[0][1]) * scale_m - oy)
+    across = -(tx - hx) * uy + (ty - hy) * ux
+    if abs(across) < 0.25:
+        return None
+    return ("start" if (hx - sx) * ux + (hy - sy) * uy < mid else "end"), ("left" if across > 0 else "right")
 
 
 def _project_openings_onto_draft_walls(
@@ -821,7 +982,7 @@ def _project_openings_onto_draft_walls(
             elif isinstance(head_mm, (int, float)) and head_mm > h_m * 1000:
                 sill_m = max(0.0, float(head_mm) / 1000.0 - h_m)
             else:
-                sill_m = max(0.10, min(0.90, default_door_h_m - h_m))
+                sill_m = max(0.0, default_door_h_m - h_m)          # window heads line up with the door heads
             if sill_m + h_m > wall_h_m - 0.05:
                 sill_m = max(0.0, wall_h_m - h_m - 0.05)
                 if sill_m + h_m > wall_h_m - 0.05:
@@ -944,7 +1105,10 @@ def _project_openings_onto_draft_walls(
             else:
                 entry["doorMechanism"] = "swing"
                 sw = str(op.get("swing_direction") or "").lower()
-                if "hinge:low" in sw and ("swing:left" in sw or "swing:right" in sw):
+                drawn = _drawn_swing(op, best_wall, scale_m=scale_m, ox=ox, oy=oy, mid=(lo + hi) * 0.5)
+                if drawn:
+                    entry["doorHingeEnd"], entry["doorSwingSide"] = drawn
+                elif "hinge:low" in sw and ("swing:left" in sw or "swing:right" in sw):
                     entry["doorHingeEnd"] = "start"
                     entry["doorSwingSide"] = "left" if "swing:left" in sw else "right"
                 elif "hinge:high" in sw and ("swing:left" in sw or "swing:right" in sw):
@@ -1030,7 +1194,8 @@ def build_vr_scene_manifest_from_ordered_geometry(
     cutout_count = 0
     seg_idx = 0
 
-    for a, b in wall_segs:
+    # The editable house draws its own framed walls. Room edges sent as well would stand beside them as thin walls nobody can delete.
+    for a, b in () if for_editable_overlay else wall_segs:
         dx, dy = b[0] - a[0], b[1] - a[1]
         L = math.hypot(dx, dy)
         if L < 0.08:
@@ -1338,6 +1503,12 @@ def build_vr_editable_design_from_ordered_geometry(
         ext_profile, ext_thick = "blockwork", 190
     else:
         ext_profile, ext_thick = "external-timber", 140
+    # A house with brick named on it may be mostly light-clad: the drawn thickness at its outside openings says which it is.
+    outside_ids = {str(o.get("opening_id")) for o in (ev.get("opening_completeness_audit") or {}).get("openings") or () if o.get("wall_location") == "external"}
+    drawn_thick = sorted(float(o["wall_thickness_mm"]) for o in page_result.get("openings") or ()
+                         if isinstance(o, Mapping) and str(o.get("opening_id")) in outside_ids and o.get("wall_thickness_mm"))
+    if len(drawn_thick) >= 4 and drawn_thick[len(drawn_thick) // 2] < LIGHT_WALL_BELOW_MM:
+        ext_profile, ext_thick = "external-timber", 140
 
     scope = dict(manifest["scope"])
     source_key = json.dumps(
@@ -1379,6 +1550,9 @@ def build_vr_editable_design_from_ordered_geometry(
         }
 
     room_entries, env, scale_m, ox, oy = _extract_rooms_and_origin(page_result)
+    if env is not None and ext_thick / 2000.0 > OUTER_WALL_INSET_M and _traced_outer_wall_m(page_result, room_entries, scale_m) is not None:
+        further = env.buffer(OUTER_WALL_INSET_M - ext_thick / 2000.0, join_style=2)                  # a thicker wall's middle stands further in
+        env = further if further.geom_type == "Polygon" and not further.is_empty else env
     ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.14, min_edge_m=0.22) if env is not None else None
     direct_cad_segs = page_result.get("structural_wall_segments_pdf_pts") or ()
     internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
@@ -1443,7 +1617,13 @@ def build_vr_editable_design_from_ordered_geometry(
 
     # 3. Host every authenticated door, window, and open passage onto its physical 3D wall
     oa = ev.get("opening_completeness_audit") or {}
-    openings = oa.get("openings") or ()
+    drawn_by_id = {str(o.get("opening_id")): o for o in page_result.get("openings") or () if isinstance(o, Mapping) and o.get("hinge_pdf_pts")}
+    openings = [
+        {**o, **{k: drawn_by_id[str(o.get("opening_id"))].get(k) for k in ("hinge_pdf_pts", "open_leaf_end_pdf_pts")}}
+        if str(o.get("opening_id")) in drawn_by_id else o
+        for o in oa.get("openings") or ()
+    ]
+    _carry_walls_across_end_openings(draft_walls, openings, scale_m=scale_m, ox=ox, oy=oy)
     opening_counts = _project_openings_onto_draft_walls(
         draft_walls,
         openings,
@@ -1482,9 +1662,15 @@ def build_vr_editable_design_from_ordered_geometry(
     draft_ceilings: list[dict[str, Any]] = []
     raked_ceiling_count = 0
     floor_finish_rooms = 0
-    for idx, entry in enumerate(room_entries):
-        if _is_outdoor_unenclosed_room(entry.get("display_name", "")):
+    from shapely.affinity import translate
+
+    lined = _without_drawn_line_slits([e["poly_m"] for e in room_entries], CEILING_SLIT_M)     # a ceiling runs over a short nib wall
+    lined, cupboards = _ceilings_up_to_the_walls([translate(p, -ox, -oy) for p in lined], draft_walls, ext_ring or ())
+    lined = [translate(p, ox, oy) for p in (*lined, *cupboards)]
+    for idx, entry in enumerate([*room_entries, *({"display_name": "Cupboard"} for _ in cupboards)]):
+        if _outdoors(entry):
             continue
+        entry = dict(entry, poly_m=lined[idx])
         ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.05, min_edge_m=0.07)
         if not ring:
             ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.02, min_edge_m=0.055)
@@ -1585,6 +1771,7 @@ def build_vr_editable_design_from_ordered_geometry(
     placed_items: list[dict[str, Any]] = []
     placed_fixtures = 0
     placed_downlights = 0
+    fixtures_outside = 0
     _res_rev = page_result.get("residential_review") if isinstance(page_result.get("residential_review"), Mapping) else {}
     source_fx = (
         page_result.get("source_fixtures_and_electrical")
@@ -1599,32 +1786,29 @@ def build_vr_editable_design_from_ordered_geometry(
             return None
         best_c: Optional[dict[str, Any]] = None
         best_d = 1e9
+        here = Point(wx, wz)
         for c in draft_ceilings:
-            x0, z0 = c["start"]
-            x1, z1 = c["end"]
-            if x0 - 0.15 <= wx <= x1 + 0.15 and z0 - 0.15 <= wz <= z1 + 0.15:
-                return c
-            cx = 0.5 * (x0 + x1)
-            cz = 0.5 * (z0 + z1)
-            d = math.hypot(wx - cx, wz - cz)
+            d = Polygon(c["polygon"]).distance(here)
             if d < best_d:
                 best_d = d
                 best_c = c
-        return best_c if best_d <= 2.5 else None
+        return best_c if best_d <= 0.15 else None          # a light drawn off the ceilings stays off the model
 
     if include_authenticated_fixtures and draft_ceilings:
         # 6A. Place exact source-evidenced floor cabinetry & plumbing fixtures (from CAD floor plan)
-        placed_source_kinds: set[str] = set()
         parent_benches: dict[str, list[dict[str, Any]]] = {}
         # Place floor-hosted items first so worktop-hosted items (cooktop, kitchen sink) can attach to them
         floor_first = [f for f in src_floor_fx if not f.get("host_kind")]
         worktop_next = [f for f in src_floor_fx if f.get("host_kind")]
+        floors = [env] if env is not None else [e["poly_m"] for e in room_entries]        # a bench or vanity is drawn out of its room's floor
         for fi, fx in enumerate(floor_first):
             wx = round(float(fx["cx_pt"]) * scale_m - ox, 3)
             wz = round(float(fx["cy_pt"]) * scale_m - oy, 3)
+            if min(p.distance(Point(wx + ox, wz + oy)) for p in floors) > 0.10:
+                fixtures_outside += 1                       # not standing in the house: never drawn out in the yard
+                continue
             pid = f"src-fx-{fi + 1:03d}"
             kind = str(fx.get("kind") or "")
-            placed_source_kinds.add(kind)
             item_entry: dict[str, Any] = {
                 "id": pid,
                 "itemId": str(fx["item_id"]),
@@ -1647,16 +1831,19 @@ def build_vr_editable_design_from_ordered_geometry(
                 continue
             wx = round(float(fx["cx_pt"]) * scale_m - ox, 3)
             wz = round(float(fx["cy_pt"]) * scale_m - oy, 3)
-            parent_pid = min(parent_benches[hk], key=lambda b: math.hypot(b["point"][0] - wx, b["point"][2] - wz))["id"]
+            parent = min(parent_benches[hk], key=lambda b: math.hypot(b["point"][0] - wx, b["point"][2] - wz))
+            parent_pid = parent["id"]
+            turn = int(fx.get("turn", 0)) % 4
+            on_top = _point_on_worktop(parent, wx, wz, turn, fx)
             item_entry = {
                 "id": f"src-wt-{wi + 1:03d}",
                 "itemId": str(fx["item_id"]),
                 "hostId": f"worktop:{parent_pid}",
                 "target": "worktop",
-                "point": [wx, 0.902, wz],
+                "point": on_top,
                 "normal": [0, 1, 0],
                 "side": 1,
-                "turn": int(fx.get("turn", 0)) % 4,
+                "turn": (turn - int(parent.get("turn", 0))) % 4,
             }
             # the editor sizes floor items only; a benchtop fitting keeps its catalogue size
             placed_items.append(item_entry)
@@ -1690,7 +1877,7 @@ def build_vr_editable_design_from_ordered_geometry(
             placed_downlights += 1
 
         # 6C. Smart room ceiling lights, 3D ceiling fans & exhaust grilles (only when not already drawn on Electrical Plan)
-        # + fallback floor fixtures ONLY for fixture kinds not already extracted from source CAD
+        # Floor fixtures and furniture are placed only where the plan draws them; none is guessed into a room.
         elec_info = (complete_trades.get("electrical_and_plumbing") or {}).get("electrical") or {}
         has_lights = bool(elec_info.get("total_fixture_count") or 0) or True
         ceil_by_idx = {int(c["proposalId"].split("-")[-1]) - 1: c for c in draft_ceilings if c["proposalId"].split("-")[-1].isdigit()}
@@ -1797,107 +1984,6 @@ def build_vr_editable_design_from_ordered_geometry(
                         })
                         placed_downlights += 1
 
-            # Fallback heuristic floor placement ONLY for rooms/categories not already source-evidenced
-            def _room_slots(poly: Polygon, margin_m: float = 0.48) -> list[tuple[float, float]]:
-                inner = poly.buffer(-margin_m)
-                if inner.is_empty:
-                    inner = poly.buffer(-0.22)
-                if inner.is_empty:
-                    p = poly.representative_point()
-                    return [(round(float(p.x) - ox, 3), round(float(p.y) - oy, 3))]
-                if inner.geom_type == "MultiPolygon":
-                    inner = max(inner.geoms, key=lambda g: g.area)
-                bx0, by0, bx1, by1 = inner.bounds
-                cx, cy = (bx0 + bx1) * 0.5, (by0 + by1) * 0.5
-                candidates_xy = [
-                    (cx, cy),
-                    (bx0 + (bx1 - bx0) * 0.22, by0 + (by1 - by0) * 0.25),
-                    (bx0 + (bx1 - bx0) * 0.78, by0 + (by1 - by0) * 0.25),
-                    (bx0 + (bx1 - bx0) * 0.22, by0 + (by1 - by0) * 0.75),
-                    (bx0 + (bx1 - bx0) * 0.78, by0 + (by1 - by0) * 0.75),
-                    (cx, by0 + (by1 - by0) * 0.18),
-                    (cx, by0 + (by1 - by0) * 0.82),
-                ]
-                out_pts: list[tuple[float, float]] = []
-                for px, py in candidates_xy:
-                    if inner.contains(Point(px, py)):
-                        out_pts.append((round(float(px) - ox, 3), round(float(py) - oy, 3)))
-                if not out_pts:
-                    p = inner.representative_point()
-                    out_pts.append((round(float(p.x) - ox, 3), round(float(p.y) - oy, 3)))
-                return out_pts
-
-            room_plan: list[tuple[str, float, int]] = []  # (itemId, min_spacing_m, turn)
-            is_living_dining_kitchen = bool(re.search(r"\b(?:LIVING|DINING|KITCHEN|FAMILY|MEALS)\b", dname))
-            if not is_living_dining_kitchen and area_m2 <= 18.0 and re.search(r"\b(?:WC|TOILET|PDR|POWDER)\b", dname) and not re.search(r"\b(?:ENS|ENSUITE|BATH|BATHROOM)\b", dname):
-                if "toilet" not in placed_source_kinds:
-                    room_plan.append(("bathroom-close-coupled-toilet-white", 0.55, 0))
-            elif not is_living_dining_kitchen and area_m2 <= 18.0 and re.search(r"\b(?:ENSUITE|ENS\.?)\b", dname):
-                if "vanity" not in placed_source_kinds:
-                    room_plan.append(("cabinets-double-vanity-1200-mm-polar-white" if area_m2 >= 6.0 else "cabinets-vanity-900-mm-polar-white", 0.85, 0))
-                if "shower" not in placed_source_kinds and area_m2 >= 3.2:
-                    room_plan.append(("bathroom-walk-in-shower-screen-900-mm-white", 0.90, 0))
-            elif not is_living_dining_kitchen and area_m2 <= 18.0 and re.search(r"\b(?:BATH|BATHROOM)\b", dname):
-                if "bath" not in placed_source_kinds and area_m2 >= 4.2:
-                    room_plan.append(("bathroom-freestanding-bath-1500-mm-white", 1.05, 0))
-                if "vanity" not in placed_source_kinds:
-                    room_plan.append(("cabinets-vanity-900-mm-polar-white", 0.85, 0))
-            elif re.search(r"\bKITCHEN\b", dname):
-                if "kitchen_island" not in placed_source_kinds:
-                    room_plan.append(("cabinets-kitchen-island-2100-mm-polar-white" if area_m2 >= 16.0 else ("cabinets-kitchen-island-1600-mm-polar-white" if area_m2 >= 7.0 else "cabinets-base-cabinet-600-mm-polar-white"), 1.25, 0))
-                if "kitchen_bench" not in placed_source_kinds and area_m2 >= 8.0:
-                    room_plan.append(("cabinets-drawer-base-cabinet-900-mm-polar-white", 1.15, 0))
-            elif re.search(r"\b(?:LAUNDRY|L'DRY|LDRY|LDY)\b", dname):
-                if "laundry_cabinet" not in placed_source_kinds:
-                    room_plan.append(("cabinets-drawer-base-cabinet-900-mm-polar-white" if area_m2 >= 3.5 else "cabinets-base-cabinet-450-mm-polar-white", 0.80, 0))
-            elif re.search(r"\b(?:MASTER|BED\s*\d+|BEDROOM|BED)\b", dname):
-                if area_m2 >= 9.0:
-                    room_plan.append(("furniture-queen-bed-linen", 1.40, 0))
-                elif area_m2 >= 6.5:
-                    room_plan.append(("furniture-single-bed-linen", 1.15, 0))
-            elif re.search(r"\b(?:LIVING|FAMILY|MEDIA|LOUNGE)\b", dname):
-                if area_m2 >= 10.0:
-                    room_plan.append(("furniture-three-seat-sofa-linen", 1.35, 0))
-                if area_m2 >= 14.0:
-                    room_plan.append(("furniture-round-coffee-table-oak", 1.10, 0))
-            elif re.search(r"\b(?:DINING|MEALS)\b", dname):
-                if area_m2 >= 8.0:
-                    room_plan.append(("furniture-dining-table-1800-mm-oak", 1.40, 0))
-            elif re.search(r"\b(?:WIP|W\.I\.P|PANTRY)\b", dname) and area_m2 >= 1.6:
-                room_plan.append(("cabinets-tall-pantry-cabinet-polar-white", 0.70, 0))
-
-            if room_plan and len(placed_items) < 260:
-                slots = _room_slots(poly_m)
-                used_pts: list[tuple[float, float]] = [
-                    (float(it["point"][0]), float(it["point"][2]))
-                    for it in placed_items
-                    if it.get("target") == "floor"
-                ]
-                for sub_i, (fx_id, min_sp, fx_turn) in enumerate(room_plan):
-                    if len(placed_items) >= 280:
-                        break
-                    chosen_pt: Optional[tuple[float, float]] = None
-                    for cand_pt in slots:
-                        if all(math.hypot(cand_pt[0] - up[0], cand_pt[1] - up[1]) >= min_sp for up in used_pts):
-                            chosen_pt = cand_pt
-                            break
-                    if chosen_pt is None and not used_pts:
-                        chosen_pt = (rx, rz)
-                    if chosen_pt is None:
-                        continue
-                    used_pts.append(chosen_pt)
-                    placed_items.append({
-                        "id": f"auto-fx-{idx + 1:03d}" if sub_i == 0 else f"auto-fx-{idx + 1:03d}-{sub_i + 1}",
-                        "itemId": fx_id,
-                        "hostId": "draft-floor:level-1",
-                        "target": "floor",
-                        "point": [chosen_pt[0], 0.002, chosen_pt[1]],
-                        "normal": [0, 1, 0],
-                        "side": 1,
-                        "turn": fx_turn,
-                    })
-                    placed_fixtures += 1
-
     return {
         "format": "planreader-local-vr-review",
         "schema": 1,
@@ -1937,6 +2023,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "rakedCeilings": raked_ceiling_count,
             "roomFloorFinishes": floor_finish_rooms,
             "placedFixtures": placed_fixtures,
+            "fixturesOutsideHouse": fixtures_outside,
             "placedDownlights": placed_downlights,
             "slabThicknessMm": slab_mm,
             "roofMode": shell["roof"],

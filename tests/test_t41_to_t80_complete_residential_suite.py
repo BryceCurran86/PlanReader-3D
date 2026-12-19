@@ -621,7 +621,7 @@ def test_t67_t68_t72_t73_ag19_ag20_vr_exporter_guards_recalculate_and_multistore
     d_ok = build_vr_editable_design_from_ordered_geometry(p_ok, m_ok)
     assert d_ok["orderedGeometrySummary"]["exteriorWalls"] >= 4
     assert d_ok["orderedGeometrySummary"]["rakedCeilings"] >= 1
-    assert d_ok["orderedGeometrySummary"]["placedFixtures"] >= 1
+    assert d_ok["orderedGeometrySummary"]["placedFixtures"] == 0  # this page draws none, and none is guessed
     assert d_ok["orderedGeometrySummary"]["placedDownlights"] >= 1
     assert d_ok["orderedGeometrySummary"]["roofMode"] == "gable"
     assert d_ok["orderedGeometrySummary"]["roofPitchDeg"] == 22.5
