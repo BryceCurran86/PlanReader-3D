@@ -292,6 +292,74 @@ def _traced_outer_wall_m(page_result: Mapping[str, Any], room_entries: Sequence[
 
 
 ROOF_OVER_CEILING_M = 0.2
+HIGH_WALL_M = 0.2
+BESIDE_A_CEILING_M = 0.2
+
+
+def _raked_height(ceiling: Mapping[str, Any], point: Sequence[float]) -> float:
+    """How high a raked ceiling is over a point of the plan."""
+    profile = ceiling["profile"]
+    k = 1 if profile["axis"] == "z" else 0
+    lo, hi = sorted((float(ceiling["start"][k]), float(ceiling["end"][k])))
+    t = max(0.0, min(1.0, (float(point[k]) - lo) / (hi - lo)))
+    return float(ceiling["heightM"]) + float(profile["riseM"]) * (t if profile.get("highSide", "max") == "max" else 1.0 - t)
+
+
+def _walls_up_to_raked_ceilings(walls: Sequence[Mapping[str, Any]], ceilings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Walls beside a raked ceiling rise with it. One that runs on past the room is cut where the room ends, never through an opening."""
+    raked = [x for x in ceilings if (x.get("profile") or {}).get("kind") == "raked" and len(x.get("polygon") or ()) >= 3]
+    out: list[dict[str, Any]] = []
+    for wall in walls:
+        (ax, ay), (bx, by) = wall["start"], wall["end"]
+        length = math.hypot(bx - ax, by - ay)
+        if not raked or length < 0.05:
+            out.append(dict(wall))
+            continue
+        at = lambda d: [round(ax + (bx - ax) * d / length, 3), round(ay + (by - ay) * d / length, 3)]
+        beside: list[tuple[float, float, Mapping[str, Any]]] = []
+        for ceiling in raked:
+            met = LineString([(ax, ay), (bx, by)]).intersection(Polygon(ceiling["polygon"]).buffer(BESIDE_A_CEILING_M, join_style=2))
+            for g in getattr(met, "geoms", [met]):
+                if g.geom_type != "LineString" or g.length < min(3 * BESIDE_A_CEILING_M, 0.9 * length):
+                    continue
+                d0, d1 = sorted(math.hypot(p[0] - ax, p[1] - ay) for p in (g.coords[0], g.coords[-1]))
+                beside.append((0.0 if d0 < BESIDE_A_CEILING_M else d0 + 0.1, length if d1 > length - BESIDE_A_CEILING_M else d1 - 0.1, ceiling))
+        cuts = []
+        for d in sorted({round(v, 3) for b in beside for v in b[:2]}):
+            for o in wall.get("openings") or ():                # move a cut off any opening it falls in
+                lo, hi = float(o["offsetM"]) - 0.05, float(o["offsetM"]) + float(o["widthM"]) + 0.05
+                if lo < d < hi:
+                    d = lo if d - lo < hi - d else hi
+            if 0.1 < d < length - 0.1 and all(abs(d - e) > 0.1 for e in cuts):
+                cuts.append(round(d, 3))
+        cuts = [e for e in sorted(cuts) if not any(float(o["offsetM"]) < e < float(o["offsetM"]) + float(o["widthM"]) for o in wall.get("openings") or ())]
+        ends = [0.0, *cuts, length]
+        for n, (d0, d1) in enumerate(zip(ends, ends[1:])):
+            piece = dict(wall, start=at(d0) if n else list(wall["start"]), end=at(d1) if d1 < length else list(wall["end"]))
+            if n:
+                piece["proposalId"] = f"{wall['proposalId']}-r{n}"
+            piece["openings"] = [dict(o, offsetM=round(float(o["offsetM"]) - d0, 4)) for o in wall.get("openings") or ()
+                                 if d0 <= float(o["offsetM"]) + float(o["widthM"]) / 2.0 < d1 or (d1 == length and float(o["offsetM"]) >= d0)]
+            over = [x for lo, hi, x in beside if lo <= (d0 + d1) / 2.0 <= hi]
+            if over:
+                a, b = (round(max(float(wall["heightM"]), *(_raked_height(x, at(d)) for x in over)), 3) for d in (d0, d1))
+                piece["heightM"] = a
+                if abs(a - b) > 1e-3:
+                    piece["endHeightM"] = b
+            out.append(piece)
+    return out
+
+
+_NO_FINISH_PRINTED = (("concrete", re.compile(r"GARAGE|CARPORT", re.I)), ("tile", re.compile(r"\b(?:WC|ENS|ENSUITE|BATH|L'?DRY|LAUNDRY|PDR|POWDER|TOILET)\b", re.I)),
+                      ("open plan", re.compile(r"HALL|ENTRY|PASSAGE|CORRIDOR|LINEN|CUPBOARD|STORE|PANTRY|BROOM", re.I)))
+
+
+def _finish_shown(entry: Mapping[str, Any], open_plan_finish: Optional[str]) -> Optional[str]:
+    """What the model shows on a floor whose finish the plan does not print. For looks only: the take-off still says it is not printed."""
+    for finish, pattern in _NO_FINISH_PRINTED:
+        if pattern.search(str(entry.get("display_name") or "")):
+            return open_plan_finish if finish == "open plan" else finish
+    return open_plan_finish
 
 
 def _split_roof(ceilings: Sequence[Mapping[str, Any]], ext_ring: Sequence[Sequence[float]], pitches: Sequence[float], plate_m: float) -> Optional[dict[str, Any]]:
@@ -315,7 +383,7 @@ def _split_roof(ceilings: Sequence[Mapping[str, Any]], ext_ring: Sequence[Sequen
         return None
     far = next(p for p in pitches if p != near)
     lo, hi = [min(p[i] for p in ext_ring) for i in (0, 1)], [max(p[i] for p in ext_ring) for i in (0, 1)]
-    high, across = max(reach), 1 - k
+    high, across = round(max(reach) + HIGH_WALL_M, 3), 1 - k                    # the upper roof runs over the high wall
     front, back = high - lo[k], hi[k] - high
     if not 1.0 < back <= front or min(near, far) < 5.0 or max(near, far) > 60.0:
         return None
@@ -1746,6 +1814,8 @@ def build_vr_editable_design_from_ordered_geometry(
     draft_ceilings: list[dict[str, Any]] = []
     raked_ceiling_count = 0
     floor_finish_rooms = 0
+    living = [e for e in room_entries if e.get("floor_finish") and re.search(r"LIVING|FAMILY|KITCHEN|DINING|MEALS", str(e.get("display_name") or ""), re.I)]
+    open_plan_finish = max(living, key=lambda e: e["poly_m"].area)["floor_finish"] if living else None
     from shapely.affinity import translate
 
     lined = _without_drawn_line_slits([e["poly_m"] for e in room_entries], CEILING_SLIT_M)     # a ceiling runs over a short nib wall
@@ -1785,8 +1855,9 @@ def build_vr_editable_design_from_ordered_geometry(
             "polygon": [[p[0], p[1]] for p in ring],
         }
         if entry.get("floor_finish"):
-            ceil_item["previewFloorFinish"] = entry["floor_finish"]
             floor_finish_rooms += 1
+        if shown := entry.get("floor_finish") or _finish_shown(entry, open_plan_finish):
+            ceil_item["previewFloorFinish"] = shown
         if entry.get("ceiling_profile") == "raked":
             pitch_deg = entry.get("ceiling_pitch_deg") or roof_info.get("main_pitch_degrees") or roof_info.get("pitch_degrees") or 12.0
             span_x, span_z = x1 - x0, z1 - z0
@@ -1859,8 +1930,16 @@ def build_vr_editable_design_from_ordered_geometry(
     printed = {float(o["pitch_degrees"]) for o in (ev.get("ceiling_features") or {}).get("pitch_observations") or () if o.get("pitch_degrees")}
     if roof_mode == "gable" and (split := _split_roof(draft_ceilings, ext_ring or (), sorted(printed), wall_h_m)):
         shell["roofOptions"] = {"overhangM": 0.3, "fasciaM": 0.17, "gutterWidthM": 0.13, "gutterDepthM": 0.14, "materials": {}, **split}
+        # the sloping ceilings hang under one roof plane, so a room set back from the low outside wall starts higher
+        near = split["sections"][0]
+        k, climb = (1 if near["ridge"] == "x" else 0), math.tan(math.radians(near["pitch"]))
+        for item in draft_ceilings:
+            if (item.get("profile") or {}).get("kind") == "raked":
+                item["heightM"] = round(wall_h_m + max(0.0, float(item["start"][k]) - near["xz"[k]]) * climb, 3)
         shell["roof"] = "off"                                    # sections stand in for the editor's one roof over the whole outline
         roof_authority = "two_printed_pitches_meeting_where_the_sloping_ceilings_top_out"
+
+    draft_walls = _walls_up_to_raked_ceilings(draft_walls, draft_ceilings)
 
     # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
@@ -2085,6 +2164,11 @@ def build_vr_editable_design_from_ordered_geometry(
                         })
                         placed_downlights += 1
 
+    raked_by_id = {x["proposalId"]: x for x in draft_ceilings if (x.get("profile") or {}).get("kind") == "raked"}
+    for item in placed_items:                                    # lights and fans hang from the slope, not from the plate height
+        if host := raked_by_id.get(str(item.get("hostId") or "").removeprefix("draft-ceiling:")):
+            item["point"][1] = round(_raked_height(host, (item["point"][0], item["point"][2])), 3)
+
     return {
         "format": "planreader-local-vr-review",
         "schema": 1,
@@ -2169,6 +2253,7 @@ def recalculate_takeoff_from_vr_draft(
         s, e = w.get("start") or [0, 0], w.get("end") or [0, 0]
         L = math.hypot(float(e[0]) - float(s[0]), float(e[1]) - float(s[1]))
         H = float(w.get("heightM") or 0.0)
+        H = (H + float(w.get("endHeightM") or H)) / 2.0
         is_ext = (w.get("assembly") or {}).get("sourceRole") == "exterior"
         if is_ext:
             ext_run_m += L

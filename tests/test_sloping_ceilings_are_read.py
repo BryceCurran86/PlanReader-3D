@@ -45,9 +45,24 @@ def test_two_printed_pitches_make_a_split_roof_only_where_the_ceilings_say_so():
     room = {"polygon": [[1, 0], [8, 0], [8, 6], [1, 6]], "profile": {"kind": "raked", "axis": "z", "riseM": rise, "highSide": "max"}}
     got = _split_roof([room], ring, [10.0, 15.0], 2.4)
     near, far = got["sections"]
-    assert (near["kind"], near["z"], near["depth"], near["pitch"]) == ("skillion", 0, 6, 15.0)
-    assert (far["kind"], far["z"], far["depth"], far["pitch"]) == ("gable", 2, 8, 10.0)          # its front half is hidden under the near slope
-    assert max(v[1] for g in got["gables"] for v in g["vertices"]) < 2.4 + 0.2 + rise + 0.01
+    assert (near["kind"], near["z"], near["depth"], near["pitch"]) == ("skillion", 0, 6.2, 15.0)                          # it runs 200 mm over the high wall
+    assert (far["kind"], far["z"], far["depth"], far["pitch"]) == ("gable", 2.4, 7.6, 10.0)          # its front half is hidden under the near slope
+    assert max(v[1] for g in got["gables"] for v in g["vertices"]) < 2.4 + 0.2 + rise + 0.07
     assert _split_roof([room], ring, [15.0], 2.4) is None
     assert _split_roof([], ring, [10.0, 15.0], 2.4) is None
     assert _split_roof([{**room, "profile": {**room["profile"], "highSide": "min"}}], ring, [10.0, 15.0], 2.4) is None
+
+
+def test_walls_rise_with_the_raked_ceiling_beside_them_and_are_cut_where_the_room_ends():
+    from pb_vr_ordered_geometry_exporter import _walls_up_to_raked_ceilings
+
+    ceiling = {"start": [0, 0], "end": [5, 4], "heightM": 2.4, "polygon": [[0, 0], [5, 0], [5, 4], [0, 4]],
+               "profile": {"kind": "raked", "axis": "z", "riseM": 1.0, "highSide": "max"}}
+    wall = lambda name, a, b, openings=(): {"proposalId": name, "start": a, "end": b, "heightM": 2.4, "openings": list(openings)}
+    door = {"openingId": "d", "offsetM": 7.0, "widthM": 0.9}
+    out = {w["proposalId"]: w for w in _walls_up_to_raked_ceilings(
+        [wall("side", [-0.05, 0], [-0.05, 4]), wall("high", [0, 4.05], [10, 4.05], [door]), wall("far", [8, 0], [8, 4])], [ceiling])}
+    assert (out["side"]["heightM"], out["side"]["endHeightM"]) == (2.4, 3.4)
+    assert out["high"]["heightM"] == 3.4 and abs(out["high"]["end"][0] - 5.1) < 0.02 and out["high"]["openings"] == []
+    assert out["high-r1"]["heightM"] == 2.4 and abs(out["high-r1"]["openings"][0]["offsetM"] - 1.9) < 0.02
+    assert out["far"] == wall("far", [8, 0], [8, 4])

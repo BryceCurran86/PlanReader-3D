@@ -341,6 +341,85 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
     return out
 
 
+OPEN_TO_A_ROOM_MM = 500.0
+MAX_CUPBOARD_M2 = 3.0
+SHORT_CUPBOARD_NAMES = {"RO": "ROBE", "ROBE": "ROBE", "BIR": "ROBE", "W/R": "ROBE", "LIN": "LINEN", "LIN'": "LINEN", "BR": "BROOM", "BR'": "BROOM",
+                        "ST": "STORE", "CPD": "CUPBOARD", "CO": "COATS", "PA": "PANTRY", "PTY": "PANTRY", "PR": "PANTRY", "FR": "FRIDGE SPACE"}
+
+
+def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, solid_walls=(), stairs=(),
+                             keep=()) -> list[dict[str, Any]]:
+    """The regions, with the floor inside the outer wall that no room reached given to the room it lies open to.
+
+    Walls are taken out and every wall line parts the floor. A piece with wall all round it is a cupboard of its own, named from what is
+    printed in it. Stairs are left alone, and so is any larger closed space with no name: that still shows as floor not read."""
+    from shapely.geometry import Point, Polygon, box
+    from shapely.ops import polygonize, unary_union
+
+    from pb_residential_wall_envelope import WALL_CELL_MM, _face_lines, _opening_closures
+
+    ring = (outer_wall or {}).get("outer_ring_pdf_pts")
+    if (outer_wall or {}).get("status") != "CANDIDATE" or not ring or not regions:
+        return [dict(r) for r in regions]
+    m2, mm = (mm_per_pt / 1000.0) ** 2, 1.0 / mm_per_pt
+    faces = _face_lines(drawings, None, 0.97 * wall_stroke_pt) + _opening_closures(openings)
+    drawn = unary_union(faces) if faces else Polygon()
+    half = WALL_CELL_MM / 2.0 * mm
+    strips = unary_union([c for c in polygonize(drawn) if c.buffer(-half, join_style=2).is_empty])
+    walls = [strips.difference(strips.buffer(-half, join_style=2).buffer(half, join_style=2))]       # floorboards and bench lines side by side are no wall
+    walls += [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
+    solid = unary_union([*walls, *solid_walls, *(box(*s["bbox_pdf_pts"]).buffer(SOLID_TOUCH_MM * mm, join_style=2) for s in stairs or ())])
+    shapes = [Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) >= 3]).buffer(0)
+              if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon() for r in regions]
+    line = drawn.buffer(10.0 * mm)
+    thin = MIN_CUPBOARD_WIDTH_MM / 2.0 * mm
+    out, gap = [dict(r) for r in regions], SKIN_MM * mm
+    wall_side = solid.buffer(25.0 * mm, join_style=2)
+    made = 0
+    boards = strips.buffer(-half, join_style=2).buffer(half, join_style=2)
+    # first parted at every wall line, then, for what is left behind sinks and bench fronts, at walls alone
+    for parted_by in (line.difference(boards), Polygon()):
+        left = Polygon(ring).buffer(0).difference(unary_union([*shapes, solid, parted_by]))
+        left = left.buffer(-thin, join_style=2).buffer(thin, join_style=2)
+        pieces = sorted((g for g in getattr(left, "geoms", [left]) if g.area * m2 >= MIN_CUPBOARD_M2), key=lambda g: -g.area)
+        for piece in pieces:
+            best, length = None, OPEN_TO_A_ROOM_MM * mm
+            for k, room in enumerate(shapes):
+                if room.is_empty or piece.distance(room) > gap:
+                    continue
+                # where the two meet with no wall between them; a line alone is a bench, a shelf, a door track or a floor joint
+                near = piece.exterior.intersection(room.buffer(gap, join_style=2))
+                between = unary_union([piece, room]).buffer(gap / 2.0, join_style=2).buffer(-gap / 2.0, join_style=2).difference(unary_union([piece, room]))
+                met = max(near.difference(wall_side).length, near.difference(between.intersection(drawn).buffer(gap * 1.1)).length)
+                if met >= length:
+                    best, length = k, met
+            if best is not None:
+                if str(out[best].get("region_id") or "") in keep:
+                    continue
+                others = unary_union([s for j, s in enumerate(shapes) if j != best])
+                one = unary_union([shapes[best], piece]).buffer(gap / 2.0 + 0.01, join_style=2).buffer(-gap / 2.0 - 0.01, join_style=2)
+                one = unary_union([one.difference(unary_union([solid, others])), shapes[best], piece.difference(others)]).buffer(0)
+                one = max(getattr(one, "geoms", [one]), key=lambda g: g.area)
+                if one.area < shapes[best].area + 0.9 * piece.area:
+                    continue
+                shapes[best] = one
+                out[best].update(area_m2=round(one.area * m2, 3), polygon_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in one.exterior.coords[:-1]],
+                                 interior_hole_rings_pdf_pts=[[[round(x, 3), round(y, 3)] for x, y in h.coords[:-1]] for h in one.interiors],
+                                 floor_given_back_m2=round(float(out[best].get("floor_given_back_m2") or 0.0) + piece.area * m2, 3))
+                continue
+            printed = list(dict.fromkeys(SHORT_CUPBOARD_NAMES[t] for w in words or () if (t := str(w[4]).strip().upper().rstrip(".,")) in SHORT_CUPBOARD_NAMES
+                                         and piece.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0))))
+            if piece.area * m2 > MAX_CUPBOARD_M2 and not printed:
+                continue
+            made += 1
+            name = " / ".join(printed) or "CUPBOARD (no name on plan)"
+            shapes.append(piece)
+            out.append({"region_id": f"cupboard-region-{made}", "labels": printed or ["CUPBOARD"], "display_name": name, "role": "named_region",
+                        "area_m2": round(piece.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in piece.exterior.coords[:-1]],
+                        "interior_hole_rings_pdf_pts": [], "holes_pdf_pts": [], "finish_hints": [], "room_basis": "closed_space_left_inside_the_outer_wall"})
+    return out
+
+
 HALL_DOORWAYS = 3
 MIN_HALL_M2 = 1.5
 

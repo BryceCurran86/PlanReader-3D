@@ -2002,6 +2002,15 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_stair_wells import find_stair_wells
         stair_wells = find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions)
 
+        # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
+        from pb_residential_room_cells import floor_given_to_its_rooms
+        regions = floor_given_to_its_rooms(
+            exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
+            wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h),
+            stairs=stair_wells, keep=set(figured_room_matches))
+        labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
+        unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
+
         # Compute gross footprint from valid rooms + bounding walls
         wall_touch = cv2.bitwise_and(sealed_used, cv2.dilate(valid_int, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))))
         gross_mask = cv2.bitwise_or(valid_int, wall_touch)

@@ -77,16 +77,18 @@ UNREAD_WALL_MM = 450.0
 MIN_UNREAD_M2 = 0.8
 
 
-def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float | None) -> list[dict[str, Any]]:
+def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float | None,
+                 stairs: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """Floor inside the outer wall that no room covers: each piece with its size and where it is. Wall thickness is not floor."""
     ring = (outer_wall or {}).get("outer_ring_pdf_pts")
     if not ring or not mm_per_pt or (outer_wall or {}).get("status") != "CANDIDATE":
         return []
-    from shapely.geometry import Polygon
+    from shapely.geometry import Polygon, box
     from shapely.ops import unary_union
 
     half, m2 = UNREAD_WALL_MM / 2.0 / float(mm_per_pt), (float(mm_per_pt) / 1000.0) ** 2
-    rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3])
+    rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+                        + [box(*s["bbox_pdf_pts"]).buffer(half, join_style=2) for s in stairs or ()])
     left = Polygon(ring).buffer(0).difference(rooms).buffer(-half, join_style=2).buffer(half, join_style=2)
     return [{"area_m2": round(g.area * m2, 2), "bounds_pdf_pts": [round(v, 1) for v in g.bounds]}
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
@@ -114,7 +116,7 @@ def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Seq
 
 
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
-                           outer_wall: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                           outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -325,7 +327,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if regions:
         checks.append({"check": "No two rooms cover the same floor", "total": 0, "sum_of_parts": round(sum(s["shared_floor_m2"] for s in shared), 3),
                        "difference": round(sum(s["shared_floor_m2"] for s in shared), 3), "unit": "m²", "passed": not shared, "spaces": shared})
-    gaps = unread_floor(outer_wall, regions, m.get("mm_per_pt"))
+    gaps = unread_floor(outer_wall, regions, m.get("mm_per_pt"), stairs)
+    add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (), note="Left out of the floor and ceiling totals")
     if (outer_wall or {}).get("status") == "CANDIDATE" and regions:
         missing = round(sum(g["area_m2"] for g in gaps), 2)
         checks.append({"check": "Rooms fill the space inside the outer wall", "total": 0, "sum_of_parts": missing, "difference": missing, "unit": "m²",
