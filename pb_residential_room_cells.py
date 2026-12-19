@@ -389,6 +389,19 @@ def roofs_seen_below(regions, words, *, mm_per_pt: float) -> list[dict[str, Any]
     return [dict(r, roof_below=True) if k in roofs else dict(r) for k, r in enumerate(regions)]
 
 
+def rooms_inside_or_outdoor(rooms, outer_wall) -> list[dict[str, Any]]:
+    """The rooms that lie inside the outer wall, and the outdoor ones."""
+    from shapely.geometry import Polygon
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    house, kept = outline_shape(outer_wall), []
+    for r in rooms:
+        shape = Polygon(r["polygon_pdf_pts"]).buffer(0)
+        if house is None or OUTDOOR_SPACE_RE.search(str(r.get("display_name") or "")) or shape.intersection(house).area >= 0.5 * shape.area:
+            kept.append(r)
+    return kept
+
+
 def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None,
                            outer_wall=None, finishes=()) -> list[dict[str, Any]]:
     """Rooms whose name is printed but whose walls did not close: the wall lines are carried across the gap, and skew walls are taken in.

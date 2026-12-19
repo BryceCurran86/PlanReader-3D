@@ -1959,7 +1959,7 @@ def trace_outlined_vector_floor_plan(
             unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 
         # CL10: external wall line from drawn faces closed across those openings.
-        from pb_residential_room_cells import roofs_seen_below, rooms_behind_wall_gaps
+        from pb_residential_room_cells import roofs_seen_below, rooms_behind_wall_gaps, rooms_inside_or_outdoor
         from pb_residential_wall_envelope import (
             OUTDOOR_SPACE_RE,
             cross_check_scale_against_printed_overalls,
@@ -2000,8 +2000,14 @@ def trace_outlined_vector_floor_plan(
             wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or sheet_stroke_pt or 0.7), region_of_interest=(bx0, by0, bx1, by1),
             outer_wall=exterior_wall_envelope, finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE))
         if gap_rooms:
-            regions = [*regions, *gap_rooms]
-            exterior_wall_envelope = _outer_wall_of(regions)
+            before, retraced = exterior_wall_envelope, _outer_wall_of([*regions, *gap_rooms])
+            if before.get("status") == "CANDIDATE" and retraced.get("status") != "CANDIDATE":
+                # room names printed along the dimension lines are not rooms: the outer wall already proved stays, and what is outside it goes
+                gap_rooms = rooms_inside_or_outdoor(gap_rooms, before)
+                retraced = _outer_wall_of([*regions, *gap_rooms]) if gap_rooms else before
+                if retraced.get("status") != "CANDIDATE":
+                    gap_rooms, retraced = [], before
+            regions, exterior_wall_envelope = [*regions, *gap_rooms], retraced
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
         from pb_residential_room_cells import halls_by_their_doorways, named_rooms_left_inside
         late_rooms = named_rooms_left_inside(

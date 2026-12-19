@@ -217,3 +217,11 @@ def test_the_floor_area_printed_on_the_plan_confirms_or_holds_the_traced_floor()
         return next(r for r in build_takeoff_schedule(takeoff, outer_wall=wall, printed_floor_area_m2=printed)["rows"] if r["key"] == "floor")
     assert floor(142.17, 128.0)["status"] == "Needs review" and floor(128.1, 128.0)["status"] == "Measured"
     assert floor(142.17, 600.0)["status"] == "Measured"
+
+
+def test_a_room_name_on_a_dimension_line_outside_a_proved_outer_wall_is_not_a_room():
+    from pb_residential_room_cells import rooms_inside_or_outdoor
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [200, 0], [200, 160], [0, 160], [0, 0]]}
+    def room(name, x):
+        return {"display_name": name, "polygon_pdf_pts": [[x, 10], [x + 40, 10], [x + 40, 50], [x, 50]]}
+    assert [r["display_name"] for r in rooms_inside_or_outdoor([room("BATH", 20), room("HALL", 220), room("DECK", 220)], wall)] == ["BATH", "DECK"]
