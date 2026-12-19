@@ -660,6 +660,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         gst_pct=saved_rb.get("gst_pct", 10.0),
     )
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+    nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall)
     nine_trade_takeoff["canonical_provisional_rows"]=emit_canonical_takeoff_rows(
         nine_trade_takeoff, source_page=f"PDF page {page_index+1}",
     )

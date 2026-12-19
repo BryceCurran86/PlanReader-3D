@@ -93,6 +93,42 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
             if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty]
 
 
+def named_rooms_left_inside(outer_wall, regions, names, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, finishes=()) -> list[dict[str, Any]]:
+    """Rooms inside the traced outer wall that nothing read, where a room name is printed in the space.
+
+    The space is what the outer wall encloses, less every room already read and less the walls themselves. A room open to the next
+    one has no wall on that side and is bounded there by the room already read.
+    """
+    from shapely.geometry import Point, Polygon, box
+    from shapely.ops import polygonize, unary_union
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, WALL_CELL_MM, _face_lines, _opening_closures
+
+    ring = (outer_wall or {}).get("outer_ring_pdf_pts")
+    if (outer_wall or {}).get("status") != "CANDIDATE" or not ring:
+        return []
+    half, m2 = WALL_CELL_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
+    lines = _face_lines(drawings, None, 0.97 * wall_stroke_pt) + _opening_closures(openings)
+    walls = [c for c in polygonize(unary_union(lines)) if c.buffer(-half, join_style=2).is_empty]
+    walls += [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
+    read = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    left = Polygon(ring).buffer(0).difference(unary_union([*read, *walls]))
+    wide = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt
+    left = left.buffer(-wide, join_style=2).buffer(wide, join_style=2)
+    out: list[dict[str, Any]] = []
+    for c in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area):
+        found = list(dict.fromkeys(text for text, x, y in names if c.contains(Point(x, y)) and not OUTDOOR_SPACE_RE.search(text)))
+        if not found or not MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2:
+            continue
+        near = list(dict.fromkeys(f for f, x, y, h in finishes if c.contains(Point(x, y))
+                                  and any(c.contains(Point(a, b)) and Point(a, b).distance(Point(x, y)) <= FINISH_REACH * h for _t, a, b in names)))
+        out.append({"region_id": f"inside-outer-wall-region-{len(out) + 1}", "labels": found, "display_name": " / ".join(found[:4]), "role": "named_region",
+                    "area_m2": round(c.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in c.exterior.coords[:-1]],
+                    "interior_hole_rings_pdf_pts": [], "holes_pdf_pts": [], "finish_hints": near,
+                    "room_basis": "named_space_left_inside_the_outer_wall"})
+    return out
+
+
 def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *, mm_per_pt: float, keep=(), finishes=()) -> list[dict[str, Any]]:
     """The regions, with merged ones parted, missing named rooms added and unnamed ones named. ``keep`` ids are never parted."""
     from shapely.geometry import Point, Polygon

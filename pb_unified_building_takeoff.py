@@ -845,7 +845,13 @@ def emit_canonical_takeoff_rows(
 ) -> list[dict[str, Any]]:
     """T27: emit canonical 21-field pb_takeoff_row_contract provisional rows for all 9 trades."""
     rows: list[dict[str, Any]] = []
-    for entry in nine_trade_takeoff.get("trade_ledger") or ():
+    schedule = nine_trade_takeoff.get("schedule") or {}
+    entries = nine_trade_takeoff.get("trade_ledger") or ()
+    if schedule.get("rows"):
+        # one row for each thing a trade does; a total is left out when its parts are the trade's rows
+        entries = [{"trade": r["item"], "primary_quantity": r["quantity"], "unit": r["unit"], "status": r["status"], "section": r["section"],
+                    "notes": " · ".join(x for x in (", ".join(r["trades"]), r["note"]) if x)} for r in schedule["rows"] if r["trades"]]
+    for entry in entries:
         qty = entry.get("primary_quantity")
         if not isinstance(qty, (int, float)) or qty <= 0:
             continue
@@ -855,7 +861,7 @@ def emit_canonical_takeoff_rows(
         trade_name = str(entry.get("trade") or "trade")
         rows.append({
             "workspace_id": int(workspace_id),
-            "section": "Unified 9-Trade Takeoff",
+            "section": str(entry.get("section") or "Unified 9-Trade Takeoff"),
             "element": trade_name,
             "location": "Whole Building (Ordered Geometry Review)",
             "substrate": "Source Documented",
@@ -880,74 +886,21 @@ def emit_canonical_takeoff_rows(
 
 
 def export_nine_trade_boq_csv(nine_trade_takeoff: Mapping[str, Any]) -> str:
-    """T30: export the 9-trade Bill of Quantities ledger + detailed trade breakdown to clean CSV."""
+    """T30: the take-off as one organised CSV, each surface counted once, with the result of every check below it."""
+    from pb_residential_takeoff_schedule import build_takeoff_schedule, export_schedule_csv
+
+    schedule = nine_trade_takeoff.get("schedule")
+    if not schedule and nine_trade_takeoff.get("measurements"):
+        schedule = build_takeoff_schedule(nine_trade_takeoff)
+    if schedule:
+        return export_schedule_csv(schedule)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["Trade", "Acknowledged", "Status", "Primary Quantity", "Unit", "Notes", "Authorised"])
     for row in nine_trade_takeoff.get("trade_ledger") or ():
-        writer.writerow([
-            row.get("trade", ""),
-            "YES" if row.get("acknowledged") else "NO",
-            row.get("status", ""),
-            "" if row.get("primary_quantity") is None else row.get("primary_quantity"),
-            row.get("unit", ""),
-            row.get("notes", ""),
-            "NO (Review Only)",
-        ])
-    # Detailed sub-lines for purchasing & trade breakdown
-    wall_m = (nine_trade_takeoff.get("measurements") or {}).get("wall_measurements") or {}
-    if wall_m.get("external_wall_net_area_m2") is not None:
-        writer.writerow(["1a_external_facade_walls_net", "YES", "MEASURED", wall_m["external_wall_net_area_m2"], "m²", f"gross={wall_m.get('external_wall_gross_area_m2')} m², ext_perim={wall_m.get('exterior_perimeter_m')} m", "NO (Review Only)"])
-    if wall_m.get("internal_dry_plasterboard_net_m2") is not None:
-        writer.writerow(["1b_internal_dry_plasterboard_walls_net", "YES", "MEASURED", wall_m["internal_dry_plasterboard_net_m2"], "m²", "dry rooms internal faces", "NO (Review Only)"])
-    if wall_m.get("internal_wet_area_net_m2") is not None:
-        writer.writerow(["1c_internal_wet_area_walls_net", "YES", "MEASURED", wall_m["internal_wet_area_net_m2"], "m²", "bath/ensuite/laundry/WC internal faces", "NO (Review Only)"])
-    sk = nine_trade_takeoff.get("skirting") or {}
-    if sk.get("total_wet_area_tile_skirting_lm"):
-        writer.writerow(["6b_wet_area_tile_skirting", "YES", "MEASURED", sk["total_wet_area_tile_skirting_lm"], "lm", "wet rooms perimeter minus doorways", "NO (Review Only)"])
-    fr = nine_trade_takeoff.get("framing") or {}
-    if fr.get("total_wall_plates_lm"):
-        writer.writerow(["9b_wall_plates_bottom_and_double_top", "YES", "MEASURED", fr["total_wall_plates_lm"], "lm", f"1x bottom ({fr.get('bottom_plate_lm')} lm) + 2x top ({fr.get('double_top_plate_lm')} lm)", "NO (Review Only)"])
-    if fr.get("total_lintel_order_length_lm"):
-        writer.writerow(["9c_lintels_order_length_incl_150mm_bearing", "YES", "MEASURED", fr["total_lintel_order_length_lm"], "lm", f"{fr.get('lintel_count')} openings (+300 mm bearing per opening)", "NO (Review Only)"])
-    if fr.get("estimated_truss_count"):
-        writer.writerow(["9d_roof_trusses_at_documented_centres", "YES", "MEASURED", fr["estimated_truss_count"], "No.", f"truss_spacing={fr.get('source_truss_spacing_mm')} mm, sloped_roof={fr.get('sloped_roof_framing_area_m2')} m²", "NO (Review Only)"])
-    rext = nine_trade_takeoff.get("roof_and_exterior") or {}
-    rd = rext.get("roof_and_drainage") or {}
-    if rd.get("secondary_patio_roof_sheeting_area_m2"):
-        writer.writerow(["10b_patio_alfresco_porch_roof_sheeting", "YES", "MEASURED", rd["secondary_patio_roof_sheeting_area_m2"], "m²", f"zones={rd.get('outdoor_covered_zones_m2')}, secondary_pitch={rd.get('secondary_pitches_degrees')}", "NO (Review Only)"])
-    if rd.get("eaves_soffit_area_m2"):
-        writer.writerow(["10c_eaves_soffit_lining", "YES", "MEASURED", rd["eaves_soffit_area_m2"], "m²", f"overhang={rd.get('eave_overhang_mm')} mm, spec={rd.get('eaves_soffit_lining_spec')}", "NO (Review Only)"])
-    if rd.get("external_soffit_beading_lm"):
-        writer.writerow(["10c2_external_soffit_timber_beading", "YES", "MEASURED", rd["external_soffit_beading_lm"], "lm", f"spec={rd.get('external_soffit_beading_spec')}", "NO (Review Only)"])
-    if rd.get("fascia_lm"):
-        writer.writerow(["10d_fascia", "YES", "MEASURED", rd["fascia_lm"], "lm", f"spec={rd.get('fascia_and_gutter_spec')}", "NO (Review Only)"])
-    if rd.get("gutter_lm"):
-        writer.writerow(["10e_eaves_gutters", "YES", "MEASURED", rd["gutter_lm"], "lm", f"spec={rd.get('fascia_and_gutter_spec')}", "NO (Review Only)"])
-    if rd.get("downpipe_count"):
-        writer.writerow(["10f_downpipes", "YES", "MEASURED", rd["downpipe_count"], "No.", f"total_drop={rd.get('total_downpipe_drop_lm')} lm (source page {rd.get('downpipe_source_page')})", "NO (Review Only)"])
-    gables = rd.get("gables") or {}
-    if gables:
-        writer.writerow(["10g_gables_separate_from_roof", "YES", gables.get("status", ""), "" if gables.get("gable_wall_area_m2") is None else gables.get("gable_wall_area_m2"), "m²", "kept strictly separate from roof sheeting", "NO (Review Only)"])
-    cj = rext.get("ceiling_wall_junctions") or {}
-    if cj.get("square_set_lm"):
-        writer.writerow(["12a_ceiling_junction_square_set", "YES", "MEASURED", cj["square_set_lm"], "lm", f"rooms={cj.get('square_set_target_rooms_detected')}", "NO (Review Only)"])
-    if cj.get("shadowline_lm"):
-        writer.writerow(["12b_ceiling_junction_shadowline", "YES", "MEASURED", cj["shadowline_lm"], "lm", "P50/shadowline perimeter", "NO (Review Only)"])
-    if cj.get("cornice_lm"):
-        writer.writerow(["12c_ceiling_junction_cornice", "YES", "MEASURED", cj["cornice_lm"], "lm", f"style={cj.get('primary_cornice_style')}", "NO (Review Only)"])
-    ct = nine_trade_takeoff.get("complete_trades") or {}
-    wt_sp = ct.get("wall_tiling_and_painting_split") or {}
-    if wt_sp.get("internal_wall_tiling_m2"):
-        writer.writerow(["1d_internal_wall_tiling_zero_overlap", "YES", wt_sp.get("wall_tiling_status") or "MEASURED", wt_sp["internal_wall_tiling_m2"], "m²", f"basis={wt_sp.get('wall_tiling_basis')}", "NO (Review Only)"])
-    if wt_sp.get("total_internal_wall_painting_m2"):
-        writer.writerow(["1e_internal_wall_painting_net_excl_tiles", "YES", "MEASURED", wt_sp["total_internal_wall_painting_m2"], "m²", f"dry={wt_sp.get('internal_dry_wall_painting_m2')}, wet_untiled={wt_sp.get('internal_wet_wall_painting_m2')}, garage={wt_sp.get('internal_garage_wall_painting_m2')}", "NO (Review Only)"])
-    cab_d = ct.get("detailed_cabinetry") or {}
-    if cab_d.get("estimated_benchtop_area_m2"):
-        writer.writerow(["8b_cabinetry_benchtops_and_joinery_run", "YES", "MEASURED", cab_d["estimated_benchtop_area_m2"], "m²", f"total_run={cab_d.get('total_joinery_linear_m')} lm (kit={cab_d.get('kitchen_cabinetry_run_lm')}, ldry={cab_d.get('laundry_cabinetry_run_lm')}, vanity={cab_d.get('vanity_run_lm')}, storage={cab_d.get('storage_robe_pantry_run_lm')})", "NO (Review Only)"])
-    bs = ct.get("bracing_and_steel") or {}
-    if bs.get("estimated_stud_count"):
-        writer.writerow(["9e_wall_studs_and_noggings", "YES", "MEASURED", bs["estimated_stud_count"], "No.", f"spacing={bs.get('effective_stud_spacing_mm')} mm ({bs.get('stud_spacing_source')}), noggings={bs.get('nogging_run_lm')} lm", "NO (Review Only)"])
+        writer.writerow([row.get("trade", ""), "YES" if row.get("acknowledged") else "NO", row.get("status", ""),
+                         "" if row.get("primary_quantity") is None else row.get("primary_quantity"), row.get("unit", ""), row.get("notes", ""),
+                         "NO (Review Only)"])
     return buf.getvalue()
 
 

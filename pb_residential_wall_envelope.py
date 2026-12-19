@@ -80,6 +80,7 @@ BUMP_WIDTH_MM = 5000.0
 MIN_WALL_MM = 70.0
 PARTY_WALL_GAP_MM = 150.0
 DOOR_REACH_MM = 120.0
+MAX_ROOM_M2 = 150.0
 
 
 def _indoor_space(regions, openings, mm_per_pt: float):
@@ -152,13 +153,14 @@ def _without_attachments(cells, rooms_all, room_names, mm_per_pt: float):
 
     names = [Point(p) for p in room_names]
     half = WALL_CELL_MM / 2.0 / mm_per_pt
+    room = MAX_ROOM_M2 * (1000.0 / mm_per_pt) ** 2     # names are printed in size strings and area tables too, outside the house
 
     def wide(c) -> bool:
         return not c.buffer(-half, join_style=2).is_empty
 
     def is_attachment(c) -> bool:
         # the space itself, or what its outer edge goes round: a pad drawn round a tank is as wide as the pad, not its rim
-        return any(wide(s) and s.intersection(rooms_all).area < 0.2 * s.area and not any(s.contains(n) for n in names)
+        return any(wide(s) and s.intersection(rooms_all).area < 0.2 * s.area and not (s.area <= room and any(s.contains(n) for n in names))
                    for s in ((c, Polygon(c.exterior)) if c.interiors else (c,)))
 
     loose = [c for c in cells if is_attachment(c)]

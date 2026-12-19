@@ -250,6 +250,6 @@ def test_full_engine_external_walls_tile_skirting_architrave_sides_and_exact_fra
     assert fr["wind_class"] == "N3"
 
     csv_text = export_nine_trade_boq_csv(nt)
-    assert "1a_external_facade_walls_net" in csv_text
-    assert "6b_wet_area_tile_skirting" in csv_text
-    assert "9b_wall_plates_bottom_and_double_top" in csv_text
+    assert "Total external wall area, openings taken out" in csv_text
+    assert "Tile skirting" in csv_text
+    assert "Wall plates, one bottom and two top" in csv_text

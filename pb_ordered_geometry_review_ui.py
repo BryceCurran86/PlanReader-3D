@@ -170,6 +170,11 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 + f") · Combined Total (Inc GST): ${ms.get('combined_grand_total_inc_gst', 0.0):,.2f} AUD"
             )
             st.dataframe(ms.get("levels") or [], use_container_width=True)
+        from pb_residential_takeoff_schedule import building_totals
+        _schedules=[s for s in (((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") for p in report["pages"]) if s]
+        if _schedules:
+            st.write("**Building totals**")
+            st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules)], use_container_width=True)
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             if page["status"] == "CANDIDATE":
@@ -196,20 +201,20 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                     if nine_trade.get("trade_ledger"):
                         from pb_residential_roof_exterior_costing import compute_live_trade_costing, export_priced_boq_csv
                         from pb_unified_building_takeoff import export_nine_trade_boq_csv
-                        st.caption(f"Complete Building Takeoff Ledger ({nine_trade.get('trades_acknowledged_count', 0)}/{nine_trade.get('total_trades', 11)} trades acknowledged — candidate review only):")
-                        st.dataframe(
-                            [
-                                {
-                                    "Trade": row["trade"],
-                                    "Status": row["status"],
-                                    "Quantity": row["primary_quantity"],
-                                    "Unit": row["unit"],
-                                    "Notes": row["notes"],
-                                }
-                                for row in nine_trade["trade_ledger"]
-                            ],
-                            use_container_width=True,
-                        )
+                        from pb_residential_takeoff_schedule import ALL_TRADES, build_takeoff_schedule, display_rows
+                        schedule = nine_trade.get("schedule") or build_takeoff_schedule(nine_trade)
+                        trade = "All trades"
+                        if hasattr(st, "selectbox"):
+                            trade = st.selectbox("Show the take-off for", ["All trades", *ALL_TRADES],
+                                                 key=f"ordered_trade_{workspace_id}_{document_id}_{page['page_index']}")
+                        only = trade if trade in ALL_TRADES else None
+                        st.caption("Each surface is counted once. \"Part of\" rows add up to their total; \"Same surface as\" rows are another trade's work on it. For review, not authorised.")
+                        st.dataframe(display_rows(schedule, only), use_container_width=True, hide_index=True)
+                        failed = [c for c in schedule["checks"] if not c["passed"]]
+                        if failed:
+                            st.warning("Check these before using the totals: " + "; ".join(f"{c['check']} (out by {abs(c['difference']):g} {c['unit']})" for c in failed))
+                        else:
+                            st.caption(f"All {len(schedule['checks'])} checks passed: every total equals its parts and no two rooms overlap.")
                         nt_meas = nine_trade.get("measurements") or {}
                         nt_sk = {r["region_id"]: r for r in ((nine_trade.get("skirting") or {}).get("rooms") or ())}
                         nt_floors = nt_meas.get("floor_measurements") or []

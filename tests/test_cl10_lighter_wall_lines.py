@@ -65,7 +65,8 @@ def space(name, x0, y0, x1, y1, role="named_region"):
 
 def test_a_porch_a_sheet_border_and_a_tank_on_a_pad_are_outside_the_outer_wall():
     porch, pad = box(-60, 20, 0, 90), box(48, -42, 112, 0)
-    e = outer([*HOUSE, box(52, -38, 108, -4), pad, porch, box(-300, -300, 500, 500), box(-290, -290, 490, 490)], [*ROOM, space("PORCH", -60, 20, 0, 90)])
+    e = outer([*HOUSE, box(52, -38, 108, -4), pad, porch, box(-300, -300, 500, 500), box(-290, -290, 490, 490)], [*ROOM, space("PORCH", -60, 20, 0, 90)],
+              words=[*SIZES, word("LIVING", 250, 300)])      # an area table names the rooms again
     assert e["perimeter_m"] == pytest.approx(24.5, abs=0.02)
 
 

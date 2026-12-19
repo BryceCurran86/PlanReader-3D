@@ -1979,6 +1979,15 @@ def trace_outlined_vector_floor_plan(
             wall_stroke_pt=(drawn_openings.get("wall_line_reading") or {}).get("stroke_pt"),
             openings=drawn_openings.get("openings") or (), regions=regions, region_of_interest=(bx0, by0, bx1, by1),
         )
+        # CL25: a named room nothing read shows as floor left over inside the outer wall.
+        from pb_residential_room_cells import named_rooms_left_inside
+        late_rooms = named_rooms_left_inside(
+            exterior_wall_envelope, regions, names_printed, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
+            wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE))
+        if late_rooms:
+            regions = [*regions, *late_rooms]
+            labelled_net_m2 += sum(r["area_m2"] for r in late_rooms)
+
         scale_cross_check = cross_check_scale_against_printed_overalls(
             exterior_wall_envelope, ocr_words, mm_per_pt=mm_per_pt,
         )
