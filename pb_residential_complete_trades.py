@@ -474,6 +474,7 @@ def compute_ncc_waterproofing_takeoff(
     *,
     mm_per_pt: Optional[float],
     space_accounting: Optional[Mapping[str, Any]] = None,
+    drawn_wall_tiles: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Item #5: NCC 2022 Part 10.2 wet-area waterproofing membrane (floor m², shower walls m², upturn lm, waterstops lm)."""
     if not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0:
@@ -524,6 +525,20 @@ def compute_ncc_waterproofing_takeoff(
             "wall_floor_upturn_lm": round(perim_m, 3),
         })
 
+    # The elevations that draw a shower's tiles give its real wall width; the allowance stays only for showers not drawn.
+    drawn_showers: dict[str, float] = {}
+    for wall in (drawn_wall_tiles or {}).get("walls") or ():
+        if wall.get("shower_wall_width_mm"):
+            drawn_showers[wall["room"]] = drawn_showers.get(wall["room"], 0.0) + float(wall["shower_wall_width_mm"])
+    shower_basis = "allowance_2_4_m_x_1_8_m_per_bathroom_not_measured"
+    allowed = [r for r in wet_rooms_detail if r["shower_wall_membrane_m2"]]
+    if drawn_showers and allowed:
+        not_drawn = max(0, len(allowed) - len(drawn_showers))
+        shower_wall_membrane_m2 = sum(drawn_showers.values()) / 1000.0 * 1.8 + not_drawn * round(2.4 * 1.8, 3)
+        shower_basis = "shower_walls_drawn_on_elevations_x_1_8_m" + (f"_and_allowance_for_{not_drawn}_not_drawn" if not_drawn else "")
+        for r in allowed:
+            r["shower_wall_membrane_m2"] = None  # an elevation is titled by room type, not by the room's outline
+
     # Doorway waterstop angles for every doorway entering a wet area
     seen_ws_ops: set[str] = set()
     for op in openings:
@@ -541,7 +556,8 @@ def compute_ncc_waterproofing_takeoff(
     return {
         "acknowledged": len(wet_rooms_detail) > 0 or bool(joined_to_dry),
         "unresolved_wet_rooms": joined_to_dry,
-        "shower_wall_basis": "allowance_2_4_m_x_1_8_m_per_bathroom_not_measured",
+        "shower_wall_basis": shower_basis,
+        "drawn_shower_wall_widths_mm": drawn_showers,
         "status": "ACKNOWLEDGED_PARTIAL" if joined_to_dry else "MEASURED" if total_membrane_m2 > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
         "standard": "NCC 2022 Part 10.2 / AS 3740",
         "wet_room_count": len(wet_rooms_detail),

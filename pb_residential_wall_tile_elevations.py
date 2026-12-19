@@ -121,6 +121,18 @@ def _is_tiled(shape, upright, mm_per_pt: float, printed: Iterable[int] = ()) -> 
     return tile <= _MAX_GRID_MM and max(gaps) <= 2.2 * tile and (xs[0] - x0) * mm_per_pt <= 1.3 * tile and (x1 - xs[-1]) * mm_per_pt <= 1.3 * tile
 
 
+SHOWER_MEMBRANE_MM = 1800.0
+
+
+def _shower_width_mm(shapes, mm_per_pt: float) -> float:
+    """Width of tile standing at 1.8 m above the floor the tiles start from, windows included: the shower's walls."""
+    floor = max(s.bounds[3] for s in shapes)
+    level = floor - (SHOWER_MEMBRANE_MM - _FLOOR_FINISH_MM) / mm_per_pt
+    whole = [Polygon(p.exterior) for s in shapes for p in getattr(s, "geoms", [s])]
+    spans = unary_union(whole).intersection(LineString([(-1e5, level), (1e5, level)]))
+    return round(spans.length * mm_per_pt)
+
+
 def measure_tiled_elevations(doc: fitz.Document) -> dict[str, Any]:
     walls: list[dict[str, Any]] = []
     for page in doc:
@@ -139,13 +151,13 @@ def measure_tiled_elevations(doc: fitz.Document) -> dict[str, Any]:
             if shape.is_empty or not shape.area:
                 continue
             x0, _, x1, y1 = shape.bounds
-            below = [(i, t) for i, t in enumerate(titles) if t["bbox"][1] > y1 - 1.0 and t["bbox"][0] - 70.0 < x1 and t["bbox"][2] + 70.0 > x0]
-            # a drawing belongs to the nearest title below it, then the one it stands over
+            middle = (x0 + x1) / 2
+            # titles stand under their drawing and start at its left: the first row below, the last title begun by then
+            below = [(i, t) for i, t in enumerate(titles) if -1.0 < t["bbox"][1] - y1 < 170.0 and 0.0 <= middle - t["bbox"][0] <= 0.27 * page.rect.width]
             if not below:
                 continue
             row = min(t["bbox"][1] for _, t in below)
-            same = [(i, t) for i, t in below if t["bbox"][1] < row + 15.0]
-            i, t = min(same, key=lambda q: abs((q[1]["bbox"][0] + q[1]["bbox"][2]) / 2 - (x0 + x1) / 2))
+            i, t = max((q for q in below if q[1]["bbox"][1] < row + 15.0), key=lambda q: q[1]["bbox"][0])
             if _NOT_WALL.search(t["title"]):
                 continue
             mm = t["scale"] * 25.4 / 72.0
@@ -159,6 +171,7 @@ def measure_tiled_elevations(doc: fitz.Document) -> dict[str, Any]:
             agree = [h for h in heights if any(-5 <= p - h <= _FLOOR_FINISH_MM for p in printed)]
             walls.append({"page_index": page.number, "title": t["title"], "room": room_of_title(t["title"]), "scale": f"1:{t['scale']}",
                           "tiled_area_m2": round(tiled.area * (mm / 1000.0) ** 2, 4), "drawn_heights_mm": heights,
+                          "shower_wall_width_mm": _shower_width_mm(found, mm),
                           "heights_matching_printed_mm": agree, "bbox_pdf_pts": [round(v, 2) for v in tiled.bounds]})
     checked = {w["page_index"] for w in walls if w["heights_matching_printed_mm"]}
     rooms: dict[str, float] = {}

@@ -551,6 +551,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         openings["openings"],
         mm_per_pt=scale,
         space_accounting=space_accounting,
+        drawn_wall_tiles=wt_split.get("wall_tiling_drawn"),
     )
     # Source review is account-neutral; authorised scoped pricing is applied in the UI.
     saved_rb: dict[str, Any] = {}

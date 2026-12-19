@@ -98,3 +98,15 @@ def test_squareset_throughout_except_the_room_printed_with_a_cornice(tmp_path):
     for i, note in enumerate(("SQUARE SET CORNICE THROUGHOUT THE HOUSE", "ALL CEILING AREAS TO BE SQUARE SET UNLESS NOTED OTHERWISE")):
         notes = [(50, 400, note), (80, 130, "GARAGE"), (75, 145, "COVED CORNICE"), (280, 130, "BED 1"), (270, 145, "SQUARE SET CORNICE")]
         assert _junctions(tmp_path / f"{i}.pdf", notes, rooms) == ["BED 11"]
+
+
+def test_shower_waterproofing_is_the_drawn_shower_walls_and_the_allowance_only_for_the_rest(tmp_path):
+    with fitz.open(_sheet(tmp_path / "s.pdf")) as doc:
+        drawn = measure_tiled_elevations(doc)
+    assert drawn["walls"][0]["shower_wall_width_mm"] == pytest.approx(900, abs=2)
+    from pb_residential_complete_trades import compute_ncc_waterproofing_takeoff
+    rooms = [{"region_id": n, "display_name": n, "polygon_pdf_pts": [(0, 0), (60, 0), (60, 60), (0, 60)]} for n in ("BATH", "ENSUITE")]
+    got = compute_ncc_waterproofing_takeoff(rooms, [], mm_per_pt=35.0, drawn_wall_tiles=drawn)
+    assert got["shower_wall_membrane_m2"] == pytest.approx(0.9 * 1.8 + 4.32, abs=0.01)
+    assert got["shower_wall_basis"].endswith("_and_allowance_for_1_not_drawn")
+    assert compute_ncc_waterproofing_takeoff(rooms, [], mm_per_pt=35.0)["shower_wall_membrane_m2"] == pytest.approx(8.64)
