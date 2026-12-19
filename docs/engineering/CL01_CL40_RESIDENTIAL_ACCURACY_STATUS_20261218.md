@@ -34,7 +34,7 @@ Refreshed 19 December. "Done" means coded, wired, tested and seen working on an 
 | CL05 title block | Done | |
 | CL06 furniture, lettering | Partly | Room lettering no longer read as wall; Lot16 reports fixture removal incomplete |
 | CL07 wall thickness | Done | Includes angled walls |
-| CL08 plasterboard or stud face | Not proven | No plan here prints which face it measures to often enough to check |
+| CL08 plasterboard or stud face | Not proven | Not checked against an original yet |
 | CL09 short walls and nibs | Partly | Lot16 5, 3Laurel 49; none reported on Q5446 or Acacia |
 | CL10 outer wall | Partly | Q5446, Derbyshire, NatHERS, Tarneit trace; Canterbury and QECAD stay unresolved and say so |
 | CL11 dimensions to walls | Partly | Lot16 67 and 3Laurel 98 dimension hashes have no wall owner |
@@ -62,7 +62,7 @@ Refreshed 19 December. "Done" means coded, wired, tested and seen working on an 
 | CL37 waterproofing, electrical | Partly | A wet room joined to a dry one is not measured. Shower walls are a stated allowance, not a measurement |
 | CL38 keys and cents | Done | |
 | CL39 publication blocked while unresolved | Done | |
-| CL40 tests, CI, 45 s | Partly | See the run-time sections; Q5446 and Tarneit take longer than 45 s on this laptop |
+| CL40 tests, CI, 45 s | Partly | See the run-time sections; speed not re-timed since the last room and wall changes |
 
 ## Why Q5446 is not under 45 s
 
