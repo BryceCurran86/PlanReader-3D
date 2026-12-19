@@ -194,3 +194,12 @@ def test_an_outer_wall_that_does_not_close_is_offered_round_the_rooms_for_review
     takeoff = {"measurements": {"mm_per_pt": 50.0, "wall_measurements": {"exterior_perimeter_basis": "outer_wall_line_not_traced", **got}}}
     row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "outer_wall")
     assert row["quantity"] == 73.0 and row["status"] == "Needs review" and "did not close" in row["note"]
+
+
+def test_a_plan_titled_by_its_storey_alone_needs_its_scale_under_it():
+    from pb_source_floor_plan_page_scope import _leading_floor_plan_title
+    title, scale = (12.0, "GROUND FLOOR", (60, 370, 160, 384)), (7.0, "1 : 100", (60, 388, 90, 396))
+    beside = (12.0, "REFLECTED CEILING PLAN", (340, 370, 500, 384))
+    assert _leading_floor_plan_title([title, scale, beside]) == "GROUND FLOOR"
+    assert _leading_floor_plan_title([title, beside]) is None
+    assert _leading_floor_plan_title([(9.0, "Upstairs Floor Plan", (0, 0, 90, 9))]) == "Upstairs Floor Plan"
