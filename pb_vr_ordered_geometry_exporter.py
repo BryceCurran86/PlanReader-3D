@@ -436,6 +436,35 @@ def _extract_unique_wall_segments_m(
     return deduped
 
 
+DIRECT_WALL_MIN_SHARE = 0.85
+# What vr-editor/src/itemPlacement.ts accepts. One item outside these limits used to make the editor refuse the whole house.
+_EDITOR_CABINET_RE = re.compile(r"^cabinets-.*(?:cabinet|vanity|island|bench)")
+_EDITOR_CABINET_MAX_WIDTH_M = 3.0
+_EDITOR_MIN_SIDE_M = 0.05
+
+
+def _sized_for_editor(item: Mapping[str, Any], fx: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The floor item at its drawn size in the editor's own terms. A bench wider than one cabinet may be becomes equal cabinets."""
+    if not (fx.get("width_m") and fx.get("depth_m") and fx.get("height_m")):
+        return [dict(item)]
+    width, depth, height = (float(fx[k]) for k in ("width_m", "depth_m", "height_m"))
+    if not _EDITOR_CABINET_RE.match(str(item["itemId"])):
+        w, h, d = (round(max(_EDITOR_MIN_SIDE_M, v), 3) for v in (width, height, depth))
+        return [dict(item, fixtureSize={"widthM": w, "heightM": h, "depthM": d})]
+    count = max(1, math.ceil(width / _EDITOR_CABINET_MAX_WIDTH_M - 1e-6))
+    each = width / count
+    options = {"widthM": round(max(0.25, each), 3), "heightM": round(min(2.5, max(0.35, height)), 3),
+               "depthM": round(min(1.2, max(0.25, depth)), 3), "front": "flat", "handle": "bar",
+               "frontColor": 0xE3DFD4, "handleColor": 0x2D3337, "topColor": 0xF0ECE2}
+    out = []
+    for k in range(count):
+        along = (k - (count - 1) / 2.0) * each
+        x, y, z = item["point"]
+        point = [x, y, round(z + along, 3)] if int(item.get("turn", 0)) % 2 else [round(x + along, 3), y, z]
+        out.append(dict(item, id=item["id"] if k == 0 else f"{item['id']}-{k + 1}", point=point, cabinet=dict(options)))
+    return out
+
+
 def _extract_internal_walls_from_direct_cad_segments(
     cad_segments_pdf_pts: Sequence[Mapping[str, Any]],
     ext_ring_pts: Sequence[tuple[float, float]],
@@ -1352,9 +1381,10 @@ def build_vr_editable_design_from_ordered_geometry(
     room_entries, env, scale_m, ox, oy = _extract_rooms_and_origin(page_result)
     ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.14, min_edge_m=0.22) if env is not None else None
     direct_cad_segs = page_result.get("structural_wall_segments_pdf_pts") or ()
-    using_direct_cad_walls = bool(direct_cad_segs)
-    if using_direct_cad_walls:
-        internal_segs = _extract_internal_walls_from_direct_cad_segments(
+    internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
+    using_direct_cad_walls = False
+    if direct_cad_segs:
+        drawn_segs = _extract_internal_walls_from_direct_cad_segments(
             direct_cad_segs,
             ext_ring or (),
             env,
@@ -1362,8 +1392,11 @@ def build_vr_editable_design_from_ordered_geometry(
             ox=ox,
             oy=oy,
         )
-    else:
-        internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
+        # Drawn wall bars are often only part of the walls (outlined plans give a handful for a whole house). They replace
+        # the walls around the rooms only when they account for them; otherwise whole rooms would lose their walls and doors.
+        around_rooms = sum(math.dist(a, b) for a, b in internal_segs)
+        if sum(math.dist(a, b) for a, b in drawn_segs) >= DIRECT_WALL_MIN_SHARE * around_rooms:
+            internal_segs, using_direct_cad_walls = drawn_segs, True
 
     draft_walls: list[dict[str, Any]] = []
     # 1. Closed exterior wall ring -> drives connectedDraftShell (slab + pitched roof + eaves + fascia + gutters!)
@@ -1582,7 +1615,7 @@ def build_vr_editable_design_from_ordered_geometry(
     if include_authenticated_fixtures and draft_ceilings:
         # 6A. Place exact source-evidenced floor cabinetry & plumbing fixtures (from CAD floor plan)
         placed_source_kinds: set[str] = set()
-        parent_bench_ids: dict[str, str] = {}
+        parent_benches: dict[str, list[dict[str, Any]]] = {}
         # Place floor-hosted items first so worktop-hosted items (cooktop, kitchen sink) can attach to them
         floor_first = [f for f in src_floor_fx if not f.get("host_kind")]
         worktop_next = [f for f in src_floor_fx if f.get("host_kind")]
@@ -1592,8 +1625,6 @@ def build_vr_editable_design_from_ordered_geometry(
             pid = f"src-fx-{fi + 1:03d}"
             kind = str(fx.get("kind") or "")
             placed_source_kinds.add(kind)
-            if kind in ("kitchen_island", "kitchen_bench", "vanity", "laundry_cabinet"):
-                parent_bench_ids[kind] = pid
             item_entry: dict[str, Any] = {
                 "id": pid,
                 "itemId": str(fx["item_id"]),
@@ -1604,22 +1635,19 @@ def build_vr_editable_design_from_ordered_geometry(
                 "side": 1,
                 "turn": int(fx.get("turn", 0)) % 4,
             }
-            if fx.get("width_m") and fx.get("depth_m") and fx.get("height_m"):
-                item_entry["fixtureSize"] = {
-                    "widthM": round(float(fx["width_m"]), 3),
-                    "heightM": round(float(fx["height_m"]), 3),
-                    "depthM": round(float(fx["depth_m"]), 3),
-                }
-            placed_items.append(item_entry)
+            pieces = _sized_for_editor(item_entry, fx)
+            placed_items += pieces
             placed_fixtures += 1
+            if kind in ("kitchen_island", "kitchen_bench", "vanity", "laundry_cabinet"):
+                parent_benches[kind] = pieces
 
         for wi, fx in enumerate(worktop_next):
             hk = str(fx.get("host_kind") or "")
-            parent_pid = parent_bench_ids.get(hk)
-            if not parent_pid:
+            if not parent_benches.get(hk):
                 continue
             wx = round(float(fx["cx_pt"]) * scale_m - ox, 3)
             wz = round(float(fx["cy_pt"]) * scale_m - oy, 3)
+            parent_pid = min(parent_benches[hk], key=lambda b: math.hypot(b["point"][0] - wx, b["point"][2] - wz))["id"]
             item_entry = {
                 "id": f"src-wt-{wi + 1:03d}",
                 "itemId": str(fx["item_id"]),
@@ -1630,12 +1658,7 @@ def build_vr_editable_design_from_ordered_geometry(
                 "side": 1,
                 "turn": int(fx.get("turn", 0)) % 4,
             }
-            if fx.get("width_m") and fx.get("depth_m") and fx.get("height_m"):
-                item_entry["fixtureSize"] = {
-                    "widthM": round(float(fx["width_m"]), 3),
-                    "heightM": round(float(fx["height_m"]), 3),
-                    "depthM": round(float(fx["depth_m"]), 3),
-                }
+            # the editor sizes floor items only; a benchtop fitting keeps its catalogue size
             placed_items.append(item_entry)
             placed_fixtures += 1
 

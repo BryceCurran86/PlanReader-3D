@@ -349,7 +349,8 @@ export function App() {
           if (draftResponse.ok) {
             const draftData: unknown = await draftResponse.json();
             if (latestManifest.current === data) {
-              const restored = restoreVrReview(data, draftData);
+              const leftOut: string[] = [];
+              const restored = restoreVrReview(data, draftData, leftOut);
               setPlaced({ scene: data, build: restored.build });
               setServiceStore({ scene: data, connections: restored.services });
               setSiteStore(restored.site ? { scene: data, ...restored.site } : null);
@@ -357,10 +358,13 @@ export function App() {
               setShellStore(restored.shell ? { scene: data, settings: restored.shell } : null);
               setCatalogueSession({ scene: data, itemId: null, turn: 0, draft: restored.itemDraft });
               setLastEdit("draw");
+              if (leftOut.length) setToolMessage(`Building loaded. ${leftOut.length} fitting${leftOut.length === 1 ? "" : "s"} could not be read and ${leftOut.length === 1 ? "was" : "were"} left out: ${leftOut.slice(0, 5).join(", ")}${leftOut.length > 5 ? "…" : ""}`);
             }
           }
-        } catch {
-          // Optional workspace draft unavailable or schema-mismatched; stay in read-only manifest view.
+        } catch (error) {
+          // The read-only source view stays open, but say why the finished building is missing.
+          if (latestManifest.current === data)
+            setToolMessage(`The saved 3D building could not be opened, so only the basic source view is shown: ${error instanceof Error ? error.message : "unknown error"}.`);
         }
       } catch (error) {
         finishLoad(request, error instanceof Error ? error : new Error("Workspace failed to load."), "workspace");
