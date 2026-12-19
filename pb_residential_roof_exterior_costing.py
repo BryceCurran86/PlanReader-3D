@@ -16,7 +16,7 @@ import re
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import fitz
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 from pb_shared_native_vector_inventory import page_text
 
@@ -80,9 +80,59 @@ _CEILING_SQUARESET_ROOM_RE = re.compile(
     re.IGNORECASE,
 )
 _CEILING_SQUARESET_ALL_RE = re.compile(
-    r"\b(?:SQUARE[\s-]*SET|SQ\.?\s*SET)\s+(?:CEILINGS?\s+)?(?:THROUGHOUT|TO\s+ALL)\b|\bALL\s+CEILINGS?\s+(?:TO\s+BE\s+)?(?:SQUARE[\s-]*SET|SQ\.?\s*SET)\b",
+    r"\b(?:SQUARE[\s-]*SET|SQ\.?\s*SET)\s+(?:(?:CEILINGS?|CORNICES?)\s+)?(?:THROUGHOUT|TO\s+ALL)\b|\bALL\s+CEILING(?:S|\s+AREAS?)?\s+(?:TO\s+BE\s+)?(?:SQUARE[\s-]*SET|SQ\.?\s*SET)\b",
     re.IGNORECASE,
 )
+_PRINTED_CORNICE_RE = re.compile(r"(?<!SET )\bCORNICE\b", re.IGNORECASE)
+_ROOM_TITLE_RE = re.compile(
+    r"^(?:ENSUITE|ENS\.?|BATH(?:ROOM)?|KITCHEN|LIVING|DINING|ENTRY|LAUNDRY|L'DRY|WC|TOILET|HALL(?:WAY)?|PASSAGE|MASTER(?:\s+BED)?|BED\s*\d+|MEDIA|GARAGE|ROBE|WIR|WIP|PANTRY|STUDY)$",
+    re.IGNORECASE,
+)
+
+
+def _rooms_printed_with_a_cornice(page: fitz.Page) -> set[str]:
+    """Rooms whose own ceiling note names a cornice, e.g. GARAGE / PLASTERBOARD / COVED CORNICE."""
+    lines = []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            if text:
+                lines.append((text, line["bbox"], tuple(round(v) for v in line["dir"])))
+    titles = [x for x in lines if _ROOM_TITLE_RE.match(x[0])]
+    cornice: set[str] = set()
+    square: set[str] = set()
+    for text, b, way in lines:
+        is_square = bool(re.search(r"\bSQ(?:UARE|\.)?[\s-]*SET\b", text, re.IGNORECASE))
+        if not is_square and not _PRINTED_CORNICE_RE.search(text):
+            continue
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        along, down = (0, 1) if way[0] else (1, 0)
+        near = []
+        for name, t, tway in titles:
+            if tway != way:
+                continue
+            d = (abs((t[0] + t[2]) / 2 - cx), abs((t[1] + t[3]) / 2 - cy))
+            if d[along] <= 35.0 and d[down] <= 45.0:
+                near.append((d[down] + d[along], name.upper()))
+        if near:
+            (square if is_square else cornice).add(min(near)[1])
+    return cornice - square
+
+
+def _rooms_a_note_means(page: fitz.Page, token: str, regions: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The one room a note stands closest to, when several rooms answer to the name in it."""
+    pattern = _ROOM_TARGET_NORMALISE.get(token) or re.compile(re.escape(token), re.IGNORECASE)
+    rooms = [(str(g.get("region_id")), poly) for g in regions
+             if pattern.search(str(g.get("display_name") or "")) and (poly := _polygon_from_region(g)) is not None]
+    if page.rotation or len(rooms) < 2:
+        return {rid for rid, _ in rooms}
+    notes = [b for b in page.get_text("blocks")
+             if any(m.group(1).upper().strip(".") == token for m in _CEILING_SQUARESET_ROOM_RE.finditer(" ".join(b[4].split())))]
+    if not notes:
+        return {rid for rid, _ in rooms}
+    return {min(rooms, key=lambda x: x[1].distance(box(*b[:4])))[0] for b in notes}
+
+
 _CEILING_SHADOWLINE_RE = re.compile(r"\b(?:P50\s+)?SHADOW[\s-]*LINE\s*(?:CEILING|JUNCTION|CORNICE|STOP)?\b", re.IGNORECASE)
 _CORNICE_STYLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("cove_55mm", re.compile(r"\b55\s*MM\s*(?:COVE|STANDARD)?\s*CORNICE\b|\bCOVE\s*55\b", re.IGNORECASE)),
@@ -443,6 +493,8 @@ def extract_and_measure_roof_exterior_envelope(
     outdoor_covered_areas: dict[str, float] = {}
     square_set_target_tokens: set[str] = set()
     square_set_whole_house = False
+    square_set_region_ids: dict[str, set[str]] = {}
+    rooms_with_cornice: set[str] = set()
     shadowline_detected = False
     cornice_styles_found: Counter[str] = Counter()
     soffit_beading_found: Counter[str] = Counter()
@@ -502,6 +554,10 @@ def extract_and_measure_roof_exterior_envelope(
             for m in _CEILING_SQUARESET_ROOM_RE.finditer(flat_txt):
                 tok = m.group(1).upper().strip(".")
                 square_set_target_tokens.add(tok)
+                if idx == floor_plan_page_index:
+                    square_set_region_ids.setdefault(tok, set()).update(_rooms_a_note_means(doc[idx], tok, regions))
+            if "CORNICE" in flat_txt.upper():
+                rooms_with_cornice |= _rooms_printed_with_a_cornice(doc[idx])
             for name, pat in _EXTERNAL_CLADDING_PATTERNS:
                 for m in pat.finditer(flat_txt):
                     external_cladding_specs[name] += 1
@@ -628,9 +684,16 @@ def extract_and_measure_roof_exterior_envelope(
             perim_m = round(float(poly.length) * scale_m, 3)
             if re.search(r"\b(?:VOID|OPEN\s+TO\s+SKY|UNLINED)\b", rname, re.IGNORECASE):
                 continue
-            is_room_sq = square_set_whole_house
+            is_room_sq = square_set_whole_house and not any(
+                re.search(rf"\b{re.escape(name)}(?!\w)", rname, re.IGNORECASE) for name in rooms_with_cornice
+            )
             if not is_room_sq and square_set_target_tokens:
                 for tok in square_set_target_tokens:
+                    if tok in square_set_region_ids:
+                        if str(reg.get("region_id")) in square_set_region_ids[tok]:
+                            is_room_sq = True
+                            break
+                        continue
                     tpat = _ROOM_TARGET_NORMALISE.get(tok)
                     if tpat and tpat.search(rname):
                         is_room_sq = True

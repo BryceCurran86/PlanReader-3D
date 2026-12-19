@@ -27,6 +27,7 @@ from pb_carpentry_trade_authority import (
     CarpentryElementSpec,
     calculate_wall_framing_items,
 )
+from pb_residential_wall_tile_elevations import measure_tiled_elevations, wet_area_total
 from pb_shared_native_vector_inventory import page_text
 
 COMPLETE_TRADES_SCHEMA_VERSION = "1.0.0"
@@ -322,6 +323,7 @@ def compute_wall_tiling_painting_and_cladding_split(
     splashback_evidenced = False
 
     with fitz.open(pdf_path) as doc:
+        drawn = measure_tiled_elevations(doc)
         for pg in doc:
             txt = " ".join((page_text(pg, "text") or "").split())
             if _FULL_HEIGHT_TILE_RE.search(txt):
@@ -340,7 +342,16 @@ def compute_wall_tiling_painting_and_cladding_split(
     # Determine wall tiling height fraction cleanly from drawing evidence (zero overlap with painter!)
     wall_tile_m2 = 0.0
     tile_basis = "no_wall_tile_height_documented"
-    if wet_net_m2 > 0 and wall_h_m:
+    tile_status = "NOT_SHOWN_ON_PLAN"
+    drawn_wet_m2 = wet_area_total(drawn)
+    if drawn_wet_m2 > 0 and wet_net_m2 > 0:
+        # The elevations draw the tiles themselves; a note about one tile height says nothing about the other walls.
+        wall_tile_m2 = round(min(wet_net_m2, drawn_wet_m2), 4)
+        tile_basis = "tiled_shapes_measured_on_internal_elevations"
+        tile_status = "MEASURED_FROM_ELEVATIONS"
+    elif wet_net_m2 > 0 and wall_h_m:
+        if full_height_tiling or tile_heights_mm or splashback_evidenced:
+            tile_status = "ASSUMED_EXTENT_NEEDS_REVIEW"
         if full_height_tiling:
             # Bathroom/Ensuite full-height tiles + Laundry/WC splashback & tile skirting (~70% of combined wet rooms if WC/Laundry present)
             rooms = wall_measurements.get("rooms") or ()
@@ -374,6 +385,8 @@ def compute_wall_tiling_painting_and_cladding_split(
     return {
         "zero_overlap_verified": abs((wall_tile_m2 + total_internal_painted_m2) - total_internal_net_m2) <= 0.02,
         "wall_tiling_basis": tile_basis,
+        "wall_tiling_status": tile_status,
+        "wall_tiling_drawn": drawn,
         "internal_wall_tiling_m2": wall_tile_m2,
         "internal_wet_wall_painting_m2": wet_painted_m2,
         "internal_dry_wall_painting_m2": round(dry_net_m2, 4),

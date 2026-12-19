@@ -934,7 +934,7 @@ def export_nine_trade_boq_csv(nine_trade_takeoff: Mapping[str, Any]) -> str:
     ct = nine_trade_takeoff.get("complete_trades") or {}
     wt_sp = ct.get("wall_tiling_and_painting_split") or {}
     if wt_sp.get("internal_wall_tiling_m2"):
-        writer.writerow(["1d_internal_wall_tiling_zero_overlap", "YES", "MEASURED", wt_sp["internal_wall_tiling_m2"], "m²", f"basis={wt_sp.get('wall_tiling_basis')}", "NO (Review Only)"])
+        writer.writerow(["1d_internal_wall_tiling_zero_overlap", "YES", wt_sp.get("wall_tiling_status") or "MEASURED", wt_sp["internal_wall_tiling_m2"], "m²", f"basis={wt_sp.get('wall_tiling_basis')}", "NO (Review Only)"])
     if wt_sp.get("total_internal_wall_painting_m2"):
         writer.writerow(["1e_internal_wall_painting_net_excl_tiles", "YES", "MEASURED", wt_sp["total_internal_wall_painting_m2"], "m²", f"dry={wt_sp.get('internal_dry_wall_painting_m2')}, wet_untiled={wt_sp.get('internal_wet_wall_painting_m2')}, garage={wt_sp.get('internal_garage_wall_painting_m2')}", "NO (Review Only)"])
     cab_d = ct.get("detailed_cabinetry") or {}
@@ -971,6 +971,9 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     merged = ((evidence.get("complete_trades") or {}).get("waterproofing") or {}).get("unresolved_wet_rooms") or ()
     if merged:
         items.append({"category": "wet_room_joined_to_dry_rooms", "detail": f"{', '.join(merged)} traced as one space, so the wet part's waterproofing is not measured; split the room or enter it"})
+    tiling = (evidence.get("complete_trades") or {}).get("wall_tiling_and_painting_split") or {}
+    if tiling.get("wall_tiling_status") == "ASSUMED_EXTENT_NEEDS_REVIEW":
+        items.append({"category": "wall_tiling_extent_not_drawn", "detail": f"the plans mention wall tiles but do not draw which walls carry them; {tiling.get('internal_wall_tiling_m2')} m2 is an assumption, so confirm or enter the wall tiling"})
     sp = evidence.get("space_accounting") or {}
     if sp.get("unresolved_region_count", 0) > 0:
         items.append({"category": "unresolved_enclosed_spaces", "detail": f"{sp['unresolved_region_count']} unlabelled/narrow regions retained for review"})
