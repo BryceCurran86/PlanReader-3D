@@ -1,0 +1,123 @@
+"""Rules learned from public plan sets: plans titled under the drawing, levels that give heights, boxes on a floor, unread sheets."""
+from types import SimpleNamespace
+
+import fitz
+
+from pb_geometry_approved_interior import structural_plan_with_legend_only
+from pb_residential_heights_ceilings import height_for_storey, read_named_level_heights
+from pb_residential_room_cells import room_names_without_a_room, without_rooms_inside_rooms
+from pb_residential_takeoff_schedule import build_takeoff_schedule, building_totals
+from pb_source_floor_plan_page_scope import (
+    FLOOR_PLAN, NOT_FLOOR_PLAN_PAGE_EXISTING_BUILDING, classify_source_floor_plan_pages, drawn_floor_plan_title)
+
+SQ = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+def sheet(doc, *texts, lines=250):
+    page = doc.new_page(width=1190, height=842)
+    for k in range(lines):
+        page.draw_line((100 + k, 100), (100 + k, 400))
+    for k, (text, size) in enumerate(texts):
+        page.insert_text((60, 500 + 30 * k), text, fontsize=size)
+    return page
+
+
+def picked(doc):
+    return [d.page_index for d in classify_source_floor_plan_pages(doc, range(len(doc)), allow_drawn_titles=True).decisions
+            if d.classification == FLOOR_PLAN]
+
+
+def test_a_plan_titled_under_its_drawing_is_a_floor_plan():
+    doc = fitz.open()
+    assert drawn_floor_plan_title(sheet(doc, ("UNIT 1 - FLOOR PLAN 1:100", 14)))
+    assert drawn_floor_plan_title(sheet(doc, ("Floor Plan - Upper", 12)))
+    assert picked(doc) == [0, 1]
+    assert [d for d in classify_source_floor_plan_pages(doc, range(2)).decisions if d.classification == FLOOR_PLAN] == []
+
+
+def test_a_note_a_drawing_list_and_another_drawing_are_not():
+    doc = fitz.open()
+    assert drawn_floor_plan_title(sheet(doc, ("REFER TO FLOOR PLAN FOR SETOUT", 14))) is None
+    assert drawn_floor_plan_title(sheet(doc, ("FLOOR PLAN", 10), ("SITE PLAN", 10), ("ROOF PLAN", 10), ("ELEVATIONS", 10))) is None
+    assert drawn_floor_plan_title(sheet(doc, ("SITE PLAN", 18), ("FLOOR PLAN", 10))) is None
+    assert drawn_floor_plan_title(sheet(doc, ("FLOOR PLAN", 14), lines=5)) is None
+
+
+def test_the_building_as_it_stands_is_left_out_only_beside_a_proposed_plan():
+    doc = fitz.open()
+    sheet(doc, ("EXISTING FLOOR PLAN", 14))
+    assert picked(doc) == [0]
+    sheet(doc, ("PROPOSED FLOOR PLAN", 14))
+    assert picked(doc) == [1]
+    assert classify_source_floor_plan_pages(doc, range(2), allow_drawn_titles=True).decisions[0].reason_code == NOT_FLOOR_PLAN_PAGE_EXISTING_BUILDING
+
+
+def test_a_schedule_or_notes_beside_the_plan_do_not_make_two_drawings():
+    d = lambda *views: SimpleNamespace(classification=FLOOR_PLAN, is_mixed_sheet=True, view_types=views, viewport_types=(), title="GROUND FLOOR PLAN",
+                                       authenticated_floor_plan_viewport_count=1)
+    assert structural_plan_with_legend_only(d(FLOOR_PLAN, "schedule", "legend"))
+    assert not structural_plan_with_legend_only(d(FLOOR_PLAN, "elevation"))
+
+
+def levels(*rows):
+    page = fitz.open().new_page(width=1190, height=842)
+    for x, y, text in rows:
+        page.insert_text((x, y), text, fontsize=8)
+    return read_named_level_heights(page)
+
+
+def test_two_printed_levels_give_the_height_when_the_drawing_agrees():
+    gap = 2400 / 100 / 25.4 * 72            # 2.4 m at 1:100
+    assert [h["value_mm"] for h in levels((100, 300, "CEILING RL 45.600"), (100, 300 + gap, "GROUND FLOOR FFL 43.200"))] == [2400]
+    assert levels((100, 300, "CEILING RL 45.600"), (100, 300 + 1.15 * gap, "GROUND FLOOR FFL 43.200")) == []      # another drawing's level
+    assert levels((100, 300, "RAKED CEILING RL 45.600"), (100, 300 + gap, "GROUND FLOOR FFL 43.200")) == []
+
+
+def test_two_bare_level_names_take_the_size_drawn_between_them():
+    page = fitz.open().new_page(width=1190, height=842)
+    page.insert_text((100, 300), "CEILING", fontsize=8)
+    page.insert_text((100, 374), "FLOOR LEVEL", fontsize=8)
+    assert read_named_level_heights(page) == []
+    page.insert_text((170, 347), "2,550", fontsize=8, rotate=90)
+    assert [h["value_mm"] for h in read_named_level_heights(page)] == [2550]
+
+
+ROOM = {"region_id": "a", "labels": ["LIVING"], "display_name": "LIVING", "role": "named_region", "polygon_pdf_pts": SQ(0, 0, 100, 100)}
+TABLE = {"region_id": "b", "labels": ["DINING"], "display_name": "DINING", "role": "named_region", "polygon_pdf_pts": SQ(20, 20, 50, 40)}
+
+
+def test_a_table_drawn_on_a_floor_is_not_a_second_room():
+    rows = without_rooms_inside_rooms([ROOM, TABLE])
+    assert [(r["region_id"], r["labels"]) for r in rows] == [("a", ["LIVING", "DINING"])]
+    assert len(without_rooms_inside_rooms([ROOM, TABLE], keep={"b"})) == 2      # a zone with a printed size
+    beside = dict(TABLE, polygon_pdf_pts=SQ(90, 20, 130, 60))
+    assert len(without_rooms_inside_rooms([ROOM, beside])) == 2
+
+
+def test_a_room_name_in_no_room_holds_the_totals_when_no_outer_wall_can_check_them():
+    names = [("LIVING", 50, 50), ("BED 1", 300, 50), ("LIVING", 900, 50)]
+    assert room_names_without_a_room([ROOM], names) == ["BED 1"]
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}]}}
+    floor = lambda **kw: next(r for r in build_takeoff_schedule(takeoff, regions=[ROOM], **kw)["rows"] if r["key"] == "floor")
+    assert floor()["status"] == "Measured"
+    held = floor(unread_rooms=["BED 1"])
+    assert held["status"] == "Needs review" and "BED 1" in held["note"]
+
+
+def test_a_floor_plan_that_gave_nothing_keeps_the_building_total_open():
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}]}}
+    s = build_takeoff_schedule(takeoff, regions=[ROOM])
+    assert building_totals([s])[0]["Status"] == "Measured"
+    held = building_totals([s], [4])[0]
+    assert held["Status"] == "Needs review" and "PDF page 5" in held["Notes"]
+
+
+def test_a_void_is_no_floor_and_a_room_with_a_void_noted_in_it_still_is():
+    from pb_residential_materials_measurements import compute_independent_residential_measurements
+    regions = [dict(ROOM, labels=[n], display_name=n, region_id=n, polygon_pdf_pts=SQ(x, 0, x + 100, 100))
+               for n, x in (("VOID", 0), ("GARAGE / VOID OVER", 110), ("BED 1", 220))]
+    m = compute_independent_residential_measurements(regions, [], mm_per_pt=35.0, wall_height_mm=None)
+    rows = {r["region_id"]: r for r in build_takeoff_schedule({"measurements": m}, regions=regions)["rows"] for r in [dict(r, region_id=r["key"])]}
+    assert rows["floor"]["quantity"] < 2.2 * 12.25 and round(rows["void"]["quantity"], 2) == 12.25
+    ceilings = {c["region_id"]: c["measured_ceiling_area_m2"] for c in m["ceiling_measurements"]}
+    assert ceilings["VOID"] == 0 and ceilings["GARAGE / VOID OVER"] > 11

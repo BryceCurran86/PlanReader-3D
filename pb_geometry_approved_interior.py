@@ -15,14 +15,14 @@ from pb_dimension_referenced_room_stage import stage_for_page
 
 
 def structural_plan_with_legend_only(decision):
-    """A positively titled plan and its legend are not two physical views."""
+    """A positively titled plan and its legend, schedule or notes are not two physical views."""
     from pb_source_floor_plan_page_scope import FLOOR_PLAN
     if decision is None or decision.classification != FLOOR_PLAN:
         return False
     if not decision.is_mixed_sheet:
         return True
     views=set(getattr(decision,'view_types',()))|set(getattr(decision,'viewport_types',()))
-    return bool(FLOOR_PLAN in views and views<={FLOOR_PLAN,'legend'}
+    return bool(FLOOR_PLAN in views and views<={FLOOR_PLAN,'legend','schedule','specification'}
                 and (getattr(decision,'title',None) or getattr(decision,'authenticated_floor_plan_viewport_count',0)==1))
 
 
@@ -134,7 +134,7 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None,
     page_index = receipt['page_index']
     with fitz.open(stream=payload,filetype='pdf') as doc:
         page=doc[page_index]
-        scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True)
+        scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True,allow_drawn_titles=True)
         decision=next((d for d in scope.decisions if d.page_index==page_index),None)
         if not structural_plan_with_legend_only(decision):
             raise ValueError('reviewed_exterior_not_on_isolated_structural_plan')

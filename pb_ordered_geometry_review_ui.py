@@ -171,10 +171,11 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
             )
             st.dataframe(ms.get("levels") or [], use_container_width=True)
         from pb_residential_takeoff_schedule import building_totals
-        _schedules=[s for s in (((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") for p in report["pages"]) if s]
+        _by_page=[(p["page_index"],((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule")) for p in report["pages"]]
+        _schedules,_unread=[s for _i,s in _by_page if s],[i for i,s in _by_page if not s]
         if _schedules:
             st.write("**Building totals**")
-            st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules)], use_container_width=True)
+            st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             if page["status"] == "CANDIDATE":

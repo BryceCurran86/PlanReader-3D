@@ -116,7 +116,8 @@ def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Seq
 
 
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
-                           outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                           outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
+                           unread_rooms: Sequence[str] = ()) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -134,7 +135,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     # Floors. A cupboard measured inside its room is not listed again.
     floors = [r for r in m.get("floor_measurements") or () if not r.get("included_in_parent_figured_region_id")]
     courts = [r for r in floors if r.get("open_to_sky")]
-    floors = [r for r in floors if not r.get("open_to_sky")]
+    voids = [r for r in floors if r.get("void_to_below")]
+    floors = [r for r in floors if not r.get("open_to_sky") and not r.get("void_to_below")]
     by_finish = {k: v for k, v in (m.get("floor_totals_by_finish_m2") or {}).items() if v}
     if floors:
         total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
@@ -147,6 +149,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
     add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
         note="Left out of the floor and ceiling totals")
+
+    add("void", "Floors", "Void, open to the floor below", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in voids), "m²", (),
+        note="Left out of the floor total")
 
     # Ceilings, measured on their own and never copied from the floor.
     ceilings = list(m.get("ceiling_measurements") or ())
@@ -327,7 +332,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 
-    shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in [*floors, *courts]], m.get("mm_per_pt"))
+    shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in [*floors, *courts, *voids]], m.get("mm_per_pt"))
     if regions:
         checks.append({"check": "No two rooms cover the same floor", "total": 0, "sum_of_parts": round(sum(s["shared_floor_m2"] for s in shared), 3),
                        "difference": round(sum(s["shared_floor_m2"] for s in shared), 3), "unit": "m²", "passed": not shared, "spaces": shared})
@@ -347,6 +352,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
                 r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
+                if unread_rooms:
+                    r["status"] = REVIEW
+                    r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}"
+    for r in t.rows:
+        if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
+            r["status"] = REVIEW
+            r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
     listed = {r["key"] for r in t.rows}
     for r in t.rows:
         if r["kind"] in ("part", "same") and r["of"] not in listed:
@@ -395,16 +407,23 @@ def display_rows(schedule: Mapping[str, Any], trade: str | None = None) -> list[
              "Status": r["status"], "Trades": ", ".join(r["trades"]), "Notes": r["note"]} for r in trade_rows(schedule, trade)]
 
 
-def building_totals(schedules: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The four areas people ask for first, over every storey. One storey without a figure leaves that total open."""
+def building_totals(schedules: Sequence[Mapping[str, Any]], unread_pages: Sequence[int] = ()) -> list[dict[str, Any]]:
+    """The four areas people ask for first, over every storey. One storey without a figure leaves that total open.
+
+    ``unread_pages`` are floor plan sheets that gave no quantities: their floor is in no total, so no total is called measured.
+    """
     out = []
     for key, label in (("floor", "Floors"), ("ceiling", "Ceilings"), ("inner_wall", "Internal walls"), ("outer_wall", "External walls")):
         found = [next((r for r in s.get("rows") or () if r["key"] == key), None) for s in schedules]
         values = [r["quantity"] if r else None for r in found]
         ready = bool(values) and all(v is not None for v in values)
         status = REVIEW if not ready else next((x for x in (REVIEW, ESTIMATE) if any(r["status"] == x for r in found)), MEASURED)
-        out.append({"key": key, "Surface": label, "Total (m²)": round(sum(values), 2) if ready else None, "Status": status,
-                    "Notes": "" if ready else "; ".join(dict.fromkeys(r["note"] for r in found if r and r["quantity"] is None)) or "Not measured on every storey"})
+        note = "" if ready else "; ".join(dict.fromkeys(r["note"] for r in found if r and r["quantity"] is None)) or "Not measured on every storey"
+        if unread_pages:
+            status = REVIEW
+            pages = ", ".join(str(int(p) + 1) for p in unread_pages)
+            note = f"PDF page{'s' if len(unread_pages) > 1 else ''} {pages}: floor plan found but not measured, so not in this total. {note}".strip()
+        out.append({"key": key, "Surface": label, "Total (m²)": round(sum(values), 2) if ready else None, "Status": status, "Notes": note})
     return out
 
 

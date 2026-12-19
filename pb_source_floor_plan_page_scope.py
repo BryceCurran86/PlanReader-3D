@@ -49,6 +49,8 @@ NOT_FLOOR_PLAN_PAGE_CORROBORATED_OCR_TITLE = "not_floor_plan_corroborated_ocr_ti
 NOT_FLOOR_PLAN_PAGE_DOCUMENT_HEADER = "not_floor_plan_document_header"
 NOT_FLOOR_PLAN_PAGE_SCHEDULE_VIEWPORT = "not_floor_plan_schedule_viewport"
 NOT_FLOOR_PLAN_PAGE_ENGINEERING_DETAIL = "not_floor_plan_engineering_detail"
+FLOOR_PLAN_PAGE_DRAWN_TITLE = "floor_plan_drawn_title"
+NOT_FLOOR_PLAN_PAGE_EXISTING_BUILDING = "not_floor_plan_existing_building"
 UNPROVEN_FLOOR_PLAN_PAGE = "floor_plan_page_unproven"
 UNREADABLE_FLOOR_PLAN_PAGE = "floor_plan_page_unreadable"
 
@@ -507,6 +509,8 @@ def _viewport_scope_signals(
                 for viewport in viewports
                 if getattr(viewport, "view_type", None)
                 and str(viewport.view_type) != DrawingViewType.UNKNOWN.value
+                # "Section Diagram": the small key picture showing which storey the sheet is
+                and not re.search(r"\bDIAGRAM\b", str(getattr(viewport, "label", None) or ""), re.IGNORECASE)
             }
         )
     )
@@ -887,11 +891,82 @@ def _apply_corroborated_ocr_title_fallback(
     return tuple(updated)
 
 
+# A sheet's title need not stand in a labelled title block: most offices print it under the drawing or in a plain corner box
+# ("UNIT 1 - FLOOR PLAN", "Floor Plan - Upper", "PROPOSED FLOOR PLAN 1:100"). Every word of such a title is one of these.
+_STOREY_WORDS = frozenset("GROUND GRD FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH UPPER LOWER MAIN TOP MEZZANINE LOFT".split())
+_PLAN_TITLE_WORDS = _STOREY_WORDS | frozenset(
+    "FLOOR FLOORS LEVEL LEVELS PLAN PLANS LAYOUT LAYOUTS PROPOSED NEW EXISTING TYPICAL OVERALL GENERAL ARRANGEMENT GA UNIT UNITS DWELLING DWELLINGS "
+    "HOUSE RESIDENCE TOWNHOUSE TOWNHOUSES TERRACE TERRACES TH APARTMENT APARTMENTS BLOCK BUILDING STAGE LOT TYPE SITE SHEET OF AND SCALE DIMENSION DIMENSIONED "
+    "ONE TWO THREE FOUR FIVE SIX".split())
+_OTHER_DRAWING_TITLE_RE = re.compile(
+    r"(?:(?:[A-Z0-9&/]+ ){0,5}(?:SITE|ROOF|DEMOLITION|ELECTRICAL|LIGHTING|PLUMBING|SLAB|FOOTING|FOUNDATION|LANDSCAPE|LANDSCAPING|DRAINAGE|STORMWATER|SURVEY|"
+    r"LOCALITY|LOCATION|SHADOW|CEILING|FRAMING|BRACING|SERVICE|SERVICES|HYDRAULIC|SEDIMENT|EROSION|FINISHES|CIVIL|KEY)(?: [A-Z&/]+){0,3} (?:PLANS?|LAYOUT)"
+    r"|(?:[A-Z0-9&/]+ ){0,3}(?:ELEVATIONS?|SECTIONS?|SCHEDULES?|PERSPECTIVES?))(?: [A-Z0-9-]{1,3}){0,2}")
+_MIN_PLAN_LINEWORK = 200
+
+
+def drawn_floor_plan_title(page: Any) -> Optional[str]:
+    """The floor-plan title printed on a sheet, when it is the leading drawing title there and the sheet is drawn on.
+
+    A list of drawings (three or more other titles) and a note that only mentions a floor plan are not titles.
+    """
+    import unicodedata
+
+    plans: list[tuple[float, str]] = []
+    others: dict[str, float] = {}
+    for block in (page_text(page, "dict") or {}).get("blocks", ()):
+        for line in block.get("lines", ()):
+            spans = [span for span in line.get("spans", ()) if str(span.get("text", "")).strip()]
+            raw = unicodedata.normalize("NFKC", " ".join("".join(str(span["text"]) for span in spans).split()))
+            if not spans or not 4 <= len(raw) <= 60:
+                continue
+            size = max(float(span["size"]) for span in spans)
+            text = " ".join(re.sub(r"[-\u2010-\u2015\u2212:()\[\],.|]", " ", re.sub(r"1\s*:\s*\d+", " ", raw.upper())).split())
+            words = text.replace("/", " ").replace("&", " ").split()
+            named = set(words)
+            if (named & {"PLAN", "PLANS", "LAYOUT"} and named & (_STOREY_WORDS | {"FLOOR", "FLOORS", "LEVEL", "LEVELS", "ARRANGEMENT", "GA"})
+                    and all(w in _PLAN_TITLE_WORDS or re.fullmatch(r"\d{1,3}|[A-Z]\d{0,2}|\d[A-Z]", w) for w in words)
+                    and not ("SITE" in named and "FLOOR" not in named)):
+                plans.append((size, raw))
+            elif _OTHER_DRAWING_TITLE_RE.fullmatch(text):
+                others[text] = max(size, others.get(text, 0.0))
+    if not plans or len(others) >= 3:
+        return None
+    size, title = max(plans, key=lambda found: found[0])
+    if any(other > size + 0.5 for other in others.values()):
+        return None
+    from pb_shared_native_vector_inventory import shared_native_drawings
+    return title if len(shared_native_drawings(page)) >= _MIN_PLAN_LINEWORK else None
+
+
+def _with_drawn_titles(doc: Any, decisions: tuple[SourceFloorPlanPageDecision, ...]) -> tuple[SourceFloorPlanPageDecision, ...]:
+    """Add the sheets titled as floor plans outside a labelled title block, and set aside the building as it stands today.
+
+    A sheet is only looked at again when its own title named no kind of drawing. Where a proposed plan is in the set, the
+    plan of the existing building is not material to be supplied.
+    """
+    found = []
+    for d in decisions:
+        unread = d.reason_code in (UNPROVEN_FLOOR_PLAN_PAGE, NOT_FLOOR_PLAN_PAGE_SCHEDULE_VIEWPORT) or (
+            d.reason_code == NOT_FLOOR_PLAN_PAGE_BOUND_TITLE and not d.view_types)
+        title = drawn_floor_plan_title(doc[d.page_index]) if unread else None
+        found.append(d if title is None else SourceFloorPlanPageDecision(
+            d.page_index, FLOOR_PLAN, FLOOR_PLAN_PAGE_DRAWN_TITLE, title, (DrawingViewType.FLOOR_PLAN.value,), sheet_role=FLOOR_PLAN))
+    existing = [d for d in found if d.classification == FLOOR_PLAN and re.search(
+        r"\bEXISTING\b", d.title or drawn_floor_plan_title(doc[d.page_index]) or "", re.IGNORECASE)]
+    if existing and any(d.classification == FLOOR_PLAN and d not in existing for d in found):
+        found = [d if d not in existing else SourceFloorPlanPageDecision(
+            d.page_index, NOT_FLOOR_PLAN, NOT_FLOOR_PLAN_PAGE_EXISTING_BUILDING, d.title, d.view_types, sheet_role="other_drawing",
+            viewport_types=d.viewport_types) for d in found]
+    return tuple(found)
+
+
 def classify_source_floor_plan_pages(
     doc: Any,
     page_indices: Iterable[int],
     *,
     allow_corroborated_ocr_titles: bool = False,
+    allow_drawn_titles: bool = False,
 ) -> SourceFloorPlanPageScope:
     """Classify the selected pages of one open PDF from source evidence only."""
     if type(allow_corroborated_ocr_titles) is not bool:
@@ -904,6 +979,8 @@ def classify_source_floor_plan_pages(
         once_per_page(page, ("floor-plan-page-role", index), lambda page=page, index=index: _classify_page(page, index))
         for index, page in ((index, doc[index]) for index in selected)
     )
+    if allow_drawn_titles:
+        decisions = _with_drawn_titles(doc, decisions)
     if (
         allow_corroborated_ocr_titles
         and decisions

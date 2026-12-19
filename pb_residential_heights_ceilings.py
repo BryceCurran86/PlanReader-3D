@@ -193,7 +193,88 @@ _CEILING_LABEL_RE = re.compile(r"^(?:F?CL|CFL|[GFLU1]\.?F\.?C\.? LEVEL)(?:\s+[\d
 _PLATE_LABEL_RE = re.compile(r"^[LU]?TP(?:\s+[\d.]+)?$", re.IGNORECASE)
 _PITCHING_HEIGHT_RE = re.compile(r"\bPITCHING\s+HEIGHT(?:\(S\)|S)?\s*[:=]?\s*(\d,?\d{3})\s*(?:MM)?\b", re.IGNORECASE)
 _JOINERY_LABEL_RE = re.compile(r"^[LU]?JL(?:\s+[\d.]+)?$", re.IGNORECASE)
+_PLAN_OF_STOREY_RE = re.compile(r"\bFLOOR\s+PLAN\s*[-\u2013:]?\s*(GROUND|LOWER|UPPER|FIRST|LEVEL\s+[12])\b", re.IGNORECASE)
 _STOREY_PLAN_RE = re.compile(r"\b(GROUND|LOWER|UPPER|FIRST)\s+FLOOR\s+PLAN\b", re.IGNORECASE)
+
+
+# "U1 - Ground floor FFL 43.20", "FFL +20,900 mm", "Ceiling RL: 29.400", "RL 188.630 - TOP OF WALL": a level named beside its value.
+_LEVEL_VALUE_RE = re.compile(r"[+]?(\d{1,3}\.\d{2,3}|\d{1,3},\d{3}|\d{4,6})(?:\s*(?:MM|M|AHD))?(?![\d.,])")
+_FLOOR_LEVEL_NAME_RE = re.compile(r"\b(?:FFL|FSL|FL|FLOOR LEVEL|FINISHED FLOOR)\b|\b(?:GROUND|FIRST|SECOND|THIRD|UPPER|LOWER) FLOOR$")
+_CEILING_LEVEL_NAME_RE = re.compile(r"\b(?:FCL|CFL|CL|CEILING(?: (?:LEVEL|HEIGHT|LINE|RL))?)$")
+_PLATE_LEVEL_NAME_RE = re.compile(r"\b(?:TOP OF (?:WALL|PLATE)|TOP PLATE|TP|PLATE LEVEL)$")
+_STOREY_NAMES = (("G", r"\bGROUND\b|^GF\b|^G\b"), ("F", r"\bFIRST\b|^FF\b|^F\b"), ("U", r"\bUPPER\b|^UF\b|^U\b"), ("L", r"\bLOWER\b|^LF\b|^L\b"))
+_USUAL_SCALES = (20, 25, 50, 75, 100, 125, 150, 200)
+
+
+def _named_level(text: str) -> Optional[tuple[str, str, Optional[float]]]:
+    """("floor", "ceiling" or "plate"; the storey's letter; its level in mm when printed) for a line naming one level."""
+    plain = " ".join(re.sub(r"[-\u2010-\u2015\u2212:()@=]", " ", text.upper()).split())
+    value = None
+    found = list(_LEVEL_VALUE_RE.finditer(plain))
+    if len(found) == 1:
+        raw = found[0].group(1)
+        value = float(raw) * 1000.0 if "." in raw else float(raw.replace(",", ""))
+        plain = " ".join((plain[:found[0].start()] + " " + plain[found[0].end():]).split())
+    elif found:
+        return None
+    plain = re.sub(r"^(?:RL\b|(?:UNIT|TH|LOT) ?\w{1,2}\b|U\d{1,2}\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*|\s*\b(?:RL|AHD)$", "", plain).strip(" .")
+    plain = re.sub(r"^(?:RL\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*", "", plain)
+    if not plain or len(plain) > 34:
+        return None
+    kind = ("ceiling" if _CEILING_LEVEL_NAME_RE.search(plain) else "plate" if _PLATE_LEVEL_NAME_RE.search(plain)
+            else "floor" if _FLOOR_LEVEL_NAME_RE.search(plain) else None)
+    if kind is None or re.search(r"\b(?:GARAGE|DECK|PORCH|CARPORT|PATIO|ABOVE|BELOW|FROM|TO|MINIMUM|MIN|SLAB|PAD|RAISED|DROP|DROPPED|RAKED)\b", plain):
+        return None
+    return kind, next((letter for letter, pattern in _STOREY_NAMES if re.search(pattern, plain)), ""), value
+
+
+def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
+    """Floor-to-ceiling heights from named levels: by the two printed levels, or by the size drawn between two bare names.
+
+    The floor and the ceiling stand in one column, and their distance on paper must be the height at a usual drawing scale, or
+    be figured beside them: a level of another storey, another unit or another drawing does not fit.
+    """
+    matrix = page.rotation_matrix
+    levels: dict[str, list[tuple[float, float, str, Optional[float]]]] = {"floor": [], "ceiling": [], "plate": []}
+    sizes: list[tuple[float, float, int]] = []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            if not 2 <= len(text) <= 48:
+                continue
+            r = fitz.Rect(line["bbox"]) * matrix
+            at = ((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+            if _VERTICAL_HEIGHT_NUM_RE.fullmatch(text):
+                value = int(text.replace(",", ""))
+                if r.height > r.width and 2100 <= value <= 4500:
+                    sizes.append((*at, value))
+                continue
+            named = _named_level(text)
+            if named:
+                levels[named[0]].append((*at, named[1], named[2]))
+
+    def fits(height: float, paper: float, give: float) -> bool:
+        ratio = height / (paper * 25.4 / 72.0)
+        return min(abs(ratio / n - 1.0) for n in _USUAL_SCALES) <= give
+
+    found = []
+    for kind in ("ceiling", "plate"):
+        for tx, ty, _storey, top in levels[kind]:
+            below = [f for f in levels["floor"] if abs(f[0] - tx) <= 90.0 and 20.0 <= f[1] - ty <= 260.0]
+            for fx, fy, storey, level in sorted(below, key=lambda f: f[1])[:2]:
+                beside = {v for sx, sy, v in sizes if abs(sx - fx) <= 120.0 and abs((fy + ty) / 2 - sy) <= 0.15 * (fy - ty)}
+                if top is not None and level is not None:
+                    height = top - level
+                    if 2100 <= height <= 4500 and (int(round(height)) in beside or fits(height, fy - ty, 0.03)):
+                        found.append({"value_mm": int(round(height)), "kind": kind, "storey": storey, "level": str(level)})
+                        break
+                elif top is None and level is None:
+                    # a bare name stands beside its line, not on it, so the paper distance is only roughly the height
+                    own = {v for v in beside if fits(v, fy - ty, 0.2)}
+                    if len(own) == 1:
+                        found.append({"value_mm": own.pop(), "kind": kind, "storey": storey, "level": None})
+                        break
+    return found
 
 
 def read_labelled_height_spans(page: Any) -> list[dict[str, Any]]:
@@ -261,14 +342,26 @@ def height_for_storey(spans: Sequence[Mapping[str, Any]], plan_text: str) -> tup
     # the drawing's own title carries its scale; a title block may name another sheet's storey
     titles = {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat) if re.match(r"\s*(?:SCALE\s*)?1\s*:\s*\d", flat[m.end():], re.IGNORECASE)}
     titles = titles or {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat)}
+    if not titles:
+        # "Floor Plan - Upper", "Floor Plan Level 2": the storey may follow the name
+        titles = {" ".join(m.group(1).upper().split()) for m in _PLAN_OF_STOREY_RE.finditer(flat)}
     if len(titles) == 1:
         title = titles.pop()
         letter = title[0]
+        printed = sorted({float(s["level"]) for s in rows if s["level"] and re.fullmatch(r"\d+(?:\.\d+)?", str(s["level"]))})
+        if not any(s["storey"] == letter for s in rows) and len(printed) == 2:
+            # two floors that only their levels tell apart: the lower floor is the lower level
+            side = str(printed[title in ("UPPER", "FIRST", "LEVEL 2")])
+            rows = [dict(s, storey=letter) if str(float(s["level"] or 0)) == side else s for s in rows]
         levels = Counter(s["level"] for s in rows if s["storey"] == letter and s["level"]).most_common(1)
         own = [s for s in rows if s["storey"] == letter or (levels and s["level"] == levels[0][0])]
         value = settled(own)
         if value is not None:
             return value, kind, f"labelled_height_of_the_{title.lower()}_floor"
+    ranked = Counter(int(r["value_mm"]) for r in rows).most_common()
+    if not titles and ranked[0][1] >= 5 and ranked[0][1] >= 5 * ranked[1][1]:
+        # a plan of one floor: one height on nearly every drawing, and a stray reading
+        return float(ranked[0][0]), kind, "height_labelled_on_nearly_every_drawing"
     return None, None, "labelled_heights_differ_between_storeys=" + ",".join(str(v) for v in sorted({s["value_mm"] for s in rows}))
 
 
@@ -566,7 +659,7 @@ def extract_floor_and_ceiling_heights(
         with fitz.open(pdf_path) as doc:
             plan_text = page_text(doc[floor_plan_page_index], "text") or "" if floor_plan_page_index is not None else ""
             for idx in range(len(doc)):
-                got = read_labelled_height_spans(doc[idx])
+                got = read_labelled_height_spans(doc[idx]) or read_named_level_heights(doc[idx])
                 if got:
                     used_pages.add(idx)
                     spans += got

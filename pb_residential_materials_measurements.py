@@ -78,6 +78,14 @@ def zones_inside_their_parent(
 
 _UNLINED_ROOM_RE = re.compile(r"\b(?:VOID|OPEN\s+TO\s+SKY|UNLINED)\b", re.IGNORECASE)
 
+_VOID_RE = re.compile(r"\bVOID\b", re.IGNORECASE)
+
+
+def _only_names(pattern: re.Pattern, name: str) -> bool:
+    """Every name of the space says so: a garage with "VOID OVER" printed in one corner is still a garage."""
+    parts = [p for p in str(name).split(" / ") if p.strip()]
+    return bool(parts) and all(pattern.search(p) for p in parts)
+
 
 def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
     pts = region.get("polygon_pdf_pts")
@@ -554,10 +562,12 @@ def compute_independent_residential_measurements(
             floor_row["attached_subregion_areas_m2"] = list(reg.get("attached_subregion_areas_m2") or ())
         if rid in open_to_sky:
             floor_row["open_to_sky"] = True
+        elif _only_names(_VOID_RE, name):
+            floor_row["void_to_below"] = True          # the floor is the one below, counted there
         floor_rows.append(floor_row)
 
         # AG22: independent ceiling measurement
-        is_excluded = bool(_UNLINED_ROOM_RE.search(name)) or rid in open_to_sky
+        is_excluded = _only_names(_UNLINED_ROOM_RE, name) or rid in open_to_sky
         has_raked = any(poly.covers(pt) for pt in raked_pts)
         has_flat = any(poly.covers(pt) for pt in flat_pts)
         fig_ceil_profile = str(fig_info.get("ceiling_profile") or "").lower()
@@ -683,7 +693,7 @@ def compute_independent_residential_measurements(
     # Summarise flooring totals by finish material (zero double counting of enclosed robes/cupboards)
     floor_totals_by_finish: dict[str, float] = {}
     for row in floor_rows:
-        if row.get("included_in_parent_figured_region_id") or row.get("open_to_sky"):
+        if row.get("included_in_parent_figured_region_id") or row.get("open_to_sky") or row.get("void_to_below"):
             continue
         fin = row["flooring_finish"]
         floor_totals_by_finish[fin] = round(

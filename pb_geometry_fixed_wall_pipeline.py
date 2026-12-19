@@ -344,7 +344,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
     with fitz.open(source) as doc:
-        source_scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True)
+        source_scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True,allow_drawn_titles=True)
         decisions=tuple(source_scope.decisions)
         if sorted(d.page_index for d in decisions) != list(range(len(doc))):
             raise ValueError('ordered_geometry_document_page_scope_invalid')

@@ -347,6 +347,45 @@ SHORT_CUPBOARD_NAMES = {"RO": "ROBE", "ROBE": "ROBE", "BIR": "ROBE", "W/R": "ROB
                         "ST": "STORE", "CPD": "CUPBOARD", "CO": "COATS", "PA": "PANTRY", "PTY": "PANTRY", "PR": "PANTRY", "FR": "FRIDGE SPACE"}
 
 
+def without_rooms_inside_rooms(regions, *, keep=()) -> list[dict[str, Any]]:
+    """A box read as a room that lies wholly in another room is drawn on that room's floor: a bed, a table, a mat.
+
+    Its name belongs to the room around it, whose floor already counts it. Zones of an open plan with a printed size stay.
+    """
+    from shapely.geometry import Polygon
+
+    shapes = [Polygon(r["polygon_pdf_pts"]).buffer(0) if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon() for r in regions]
+    rows, gone = [dict(r) for r in regions], set()
+    for k in sorted(range(len(rows)), key=lambda k: shapes[k].area):
+        if shapes[k].is_empty or str(rows[k].get("region_id") or "") in keep:
+            continue
+        around = [j for j in range(len(rows)) if j != k and j not in gone and shapes[j].area > 1.2 * shapes[k].area
+                  and str(rows[j].get("region_id") or "") not in keep and shapes[j].intersection(shapes[k]).area >= 0.95 * shapes[k].area]
+        if not around:
+            continue
+        room = rows[min(around, key=lambda j: shapes[j].area)]
+        gone.add(k)
+        new = [t for t in rows[k].get("labels") or () if t not in (room.get("labels") or ())] if rows[k].get("role") == "named_region" else []
+        if new:
+            labels = [*(room.get("labels") or ()), *new]
+            room.update(labels=labels, display_name=" / ".join(labels[:4]), role="named_region")
+    return [r for k, r in enumerate(rows) if k not in gone]
+
+
+def room_names_without_a_room(regions, names) -> list[str]:
+    """Room names printed on the plan in no space that was read, less those that also stand in one (a legend repeats them)."""
+    from shapely.geometry import Point, Polygon
+
+    shapes = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    read, left = {str(t).upper() for r in regions for t in r.get("labels") or ()}, []
+    for text, x, y in names:
+        if any(s.contains(Point(x, y)) for s in shapes):
+            read.add(text)
+        else:
+            left.append(text)
+    return sorted({t for t in left if t not in read})
+
+
 def rooms_named_from_the_key(page, regions, key, ocr_engine, dpis=(200, 300)) -> list[dict[str, Any]]:
     """Rooms left without a name on a sheet that numbers its rooms: each is read again close up for its own number.
 
