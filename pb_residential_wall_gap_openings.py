@@ -783,6 +783,7 @@ def detect_drawn_plan_openings(
     region_of_interest: tuple[float, float, float, float] | None = None,
     include_open_passages: bool = True,
     tag_words: Sequence[Sequence[Any]] = (),
+    angled_walls: bool = True,
 ) -> dict[str, Any]:
     """Doors, windows, sliders and open passages from drawn ink, one per gap.
 
@@ -897,6 +898,21 @@ def detect_drawn_plan_openings(
             [s[1:5] for s in _axis_segments(drawings, arc_paths)], unread, mm_per_pt=mm_per_pt,
             taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
         ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+    abstained = list(doors.get("abstained_arcs") or ())
+    if angled_walls and mm_per_pt and mm_per_pt > 0:
+        from functools import partial
+
+        from pb_residential_angled_walls import angled_wall_openings
+
+        turned = angled_wall_openings(
+            drawings, mm_per_pt=mm_per_pt, weight=weight, words=words, tag_words=tag_words, region_of_interest=region_of_interest,
+            taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
+            read=partial(detect_drawn_plan_openings, angled_walls=False))
+        others += turned
+        hung = [o["bounds_pdf_pts"] for o in turned if o["opening_category"] == "door"]
+        near = 150.0 / mm_per_pt
+        abstained = [a for a in abstained if not any(
+            b[0] - near <= a["centre_pdf_pts"][0] <= b[2] + near and b[1] - near <= a["centre_pdf_pts"][1] <= b[3] + near for b in hung)]
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
@@ -917,8 +933,8 @@ def detect_drawn_plan_openings(
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
                               "swings_closed": closed, "swings_closed_at_default": first_closed},
-        "abstained_arcs": doors.get("abstained_arcs") or [],
-        "not_covered": ["angled_walls", "cavity_sliders_without_gap"],
+        "abstained_arcs": abstained,
+        "not_covered": ["cavity_sliders_without_gap"],
         "one_record_per_gap": True,
         "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
     }

@@ -59,7 +59,7 @@ def _opening_closures(openings):
     out = []
     for o in openings or ():
         b = o.get("bounds_pdf_pts")
-        if not (isinstance(b, (list, tuple)) and len(b) == 4):
+        if not (isinstance(b, (list, tuple)) and len(b) == 4) or o.get("axis") == "angled":
             continue
         x0, y0, x1, y1 = (float(v) for v in b)
         horizontal = o.get("axis") == "horizontal" if o.get("axis") else (x1 - x0) >= (y1 - y0)
