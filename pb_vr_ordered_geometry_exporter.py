@@ -1548,13 +1548,128 @@ def build_vr_editable_design_from_ordered_geometry(
         "slabEnabled": True,
     }
 
-    # 6. T67 + T71: Auto-place authenticated 3D wet-area/kitchen fixtures & ceiling LED downlights
+    # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
     placed_fixtures = 0
     placed_downlights = 0
+    _res_rev = page_result.get("residential_review") if isinstance(page_result.get("residential_review"), Mapping) else {}
+    source_fx = (
+        page_result.get("source_fixtures_and_electrical")
+        or _res_rev.get("source_fixtures_and_electrical")
+        or {}
+    )
+    src_floor_fx: list[Mapping[str, Any]] = list(source_fx.get("floor_fixtures") or ())
+    src_ceil_fx: list[Mapping[str, Any]] = list(source_fx.get("ceiling_fixtures") or ())
+
+    def _find_ceiling_host_for_xz(wx: float, wz: float) -> Optional[dict[str, Any]]:
+        if not draft_ceilings:
+            return None
+        best_c: Optional[dict[str, Any]] = None
+        best_d = 1e9
+        for c in draft_ceilings:
+            x0, z0 = c["start"]
+            x1, z1 = c["end"]
+            if x0 - 0.15 <= wx <= x1 + 0.15 and z0 - 0.15 <= wz <= z1 + 0.15:
+                return c
+            cx = 0.5 * (x0 + x1)
+            cz = 0.5 * (z0 + z1)
+            d = math.hypot(wx - cx, wz - cz)
+            if d < best_d:
+                best_d = d
+                best_c = c
+        return best_c if best_d <= 2.5 else None
+
     if include_authenticated_fixtures and draft_ceilings:
+        # 6A. Place exact source-evidenced floor cabinetry & plumbing fixtures (from CAD floor plan)
+        placed_source_kinds: set[str] = set()
+        parent_bench_ids: dict[str, str] = {}
+        # Place floor-hosted items first so worktop-hosted items (cooktop, kitchen sink) can attach to them
+        floor_first = [f for f in src_floor_fx if not f.get("host_kind")]
+        worktop_next = [f for f in src_floor_fx if f.get("host_kind")]
+        for fi, fx in enumerate(floor_first):
+            wx = round(float(fx["cx_pt"]) * scale_m - ox, 3)
+            wz = round(float(fx["cy_pt"]) * scale_m - oy, 3)
+            pid = f"src-fx-{fi + 1:03d}"
+            kind = str(fx.get("kind") or "")
+            placed_source_kinds.add(kind)
+            if kind in ("kitchen_island", "kitchen_bench", "vanity", "laundry_cabinet"):
+                parent_bench_ids[kind] = pid
+            item_entry: dict[str, Any] = {
+                "id": pid,
+                "itemId": str(fx["item_id"]),
+                "hostId": "draft-floor:level-1",
+                "target": "floor",
+                "point": [wx, 0.002, wz],
+                "normal": [0, 1, 0],
+                "side": 1,
+                "turn": int(fx.get("turn", 0)) % 4,
+            }
+            if fx.get("width_m") and fx.get("depth_m") and fx.get("height_m"):
+                item_entry["fixtureSize"] = {
+                    "widthM": round(float(fx["width_m"]), 3),
+                    "heightM": round(float(fx["height_m"]), 3),
+                    "depthM": round(float(fx["depth_m"]), 3),
+                }
+            placed_items.append(item_entry)
+            placed_fixtures += 1
+
+        for wi, fx in enumerate(worktop_next):
+            hk = str(fx.get("host_kind") or "")
+            parent_pid = parent_bench_ids.get(hk)
+            if not parent_pid:
+                continue
+            wx = round(float(fx["cx_pt"]) * scale_m - ox, 3)
+            wz = round(float(fx["cy_pt"]) * scale_m - oy, 3)
+            item_entry = {
+                "id": f"src-wt-{wi + 1:03d}",
+                "itemId": str(fx["item_id"]),
+                "hostId": f"worktop:{parent_pid}",
+                "target": "worktop",
+                "point": [wx, 0.902, wz],
+                "normal": [0, 1, 0],
+                "side": 1,
+                "turn": int(fx.get("turn", 0)) % 4,
+            }
+            if fx.get("width_m") and fx.get("depth_m") and fx.get("height_m"):
+                item_entry["fixtureSize"] = {
+                    "widthM": round(float(fx["width_m"]), 3),
+                    "heightM": round(float(fx["height_m"]), 3),
+                    "depthM": round(float(fx["depth_m"]), 3),
+                }
+            placed_items.append(item_entry)
+            placed_fixtures += 1
+
+        # 6B. Place exact source-evidenced ceiling electrical points (smoke alarms, downlights, ceiling fans, exhaust fans)
+        has_src_downlights = any(c.get("kind") == "downlight" for c in src_ceil_fx)
+        has_src_fans = any(c.get("kind") == "ceiling_fan" for c in src_ceil_fx)
+        has_src_exhaust = any(c.get("kind") == "exhaust_fan" for c in src_ceil_fx)
+        for ei, cf in enumerate(src_ceil_fx):
+            wx = round(float(cf["cx_pt"]) * scale_m - ox, 3)
+            wz = round(float(cf["cy_pt"]) * scale_m - oy, 3)
+            c_item = _find_ceiling_host_for_xz(wx, wz)
+            if not c_item:
+                continue
+            x0, z0 = c_item["start"]
+            x1, z1 = c_item["end"]
+            xf = round(min(0.95, max(0.05, (wx - x0) / max(x1 - x0, 0.1))), 3)
+            zf = round(min(0.95, max(0.05, (wz - z0) / max(z1 - z0, 0.1))), 3)
+            placed_items.append({
+                "id": f"src-el-{ei + 1:03d}",
+                "itemId": str(cf["item_id"]),
+                "hostId": f"draft-ceiling:{c_item['proposalId']}",
+                "target": "ceiling",
+                "point": [wx, wall_h_m, wz],
+                "normal": [0, -1, 0],
+                "side": 1,
+                "turn": 0,
+                "anchor": {"kind": "ceiling", "xFraction": xf, "zFraction": zf},
+            })
+            placed_downlights += 1
+
+        # 6C. Smart room ceiling lights, 3D ceiling fans & exhaust grilles (only when not already drawn on Electrical Plan)
+        # + fallback floor fixtures ONLY for fixture kinds not already extracted from source CAD
         elec_info = (complete_trades.get("electrical_and_plumbing") or {}).get("electrical") or {}
-        has_lights = bool(elec_info.get("total_fixture_count") or 0)
+        has_lights = bool(elec_info.get("total_fixture_count") or 0) or True
         ceil_by_idx = {int(c["proposalId"].split("-")[-1]) - 1: c for c in draft_ceilings if c["proposalId"].split("-")[-1].isdigit()}
         for idx, entry in enumerate(room_entries):
             c_item = ceil_by_idx.get(idx)
@@ -1566,17 +1681,26 @@ def build_vr_editable_design_from_ordered_geometry(
             rp = poly_m.representative_point()
             rx = round(float(rp.x) - ox, 3)
             rz = round(float(rp.y) - oy, 3)
+            x0, z0 = c_item["start"]
+            x1, z1 = c_item["end"]
+            is_unlabelled_sliver = "UNLABELLED" in dname and area_m2 < 3.0
+            is_closet = bool(re.search(r"\b(?:ROBE|WIR|LINEN|CUPBOARD)\b", dname))
 
-            # Recessed LED ceiling downlight strictly inside room polygon
-            if has_lights and not re.search(r"\b(?:ROBE|WIR|LINEN|PANTRY|CUPBOARD)\b", dname):
-                x0, z0 = c_item["start"]
-                x1, z1 = c_item["end"]
-                if (x1 - x0) > 0.2 and (z1 - z0) > 0.2:
-                    xf = round(min(0.9, max(0.1, (rx - x0) / (x1 - x0))), 3)
-                    zf = round(min(0.9, max(0.1, (rz - z0) / (z1 - z0))), 3)
+            if (x1 - x0) > 0.35 and (z1 - z0) > 0.35 and not is_unlabelled_sliver:
+                xf = round(min(0.9, max(0.1, (rx - x0) / (x1 - x0))), 3)
+                zf = round(min(0.9, max(0.1, (rz - z0) / (z1 - z0))), 3)
+
+                # 3D Ceiling Fan in Bedrooms, Living, Media, Patio (if not already drawn on electrical plan)
+                is_fan_room = (
+                    not has_src_fans
+                    and area_m2 >= 7.5
+                    and bool(re.search(r"\b(?:BED\s*\d+|BEDROOM|MASTER|LIVING|FAMILY|MEDIA|LOUNGE|PATIO|ALFRESCO)\b", dname))
+                    and not re.search(r"\b(?:GARAGE|BATH|ENS|WC|LDRY|LAUNDRY)\b", dname)
+                )
+                if is_fan_room:
                     placed_items.append({
-                        "id": f"auto-dl-{idx + 1:03d}",
-                        "itemId": "lights-recessed-downlight-70-mm-white",
+                        "id": f"auto-fan-{idx + 1:03d}",
+                        "itemId": "lights-ceiling-fan-1320-mm-white",
                         "hostId": f"draft-ceiling:{c_item['proposalId']}",
                         "target": "ceiling",
                         "point": [rx, wall_h_m, rz],
@@ -1587,8 +1711,70 @@ def build_vr_editable_design_from_ordered_geometry(
                     })
                     placed_downlights += 1
 
-            # Authenticated room-matched cabinetry, plumbing fixtures & furniture strictly inside room polygon
-            # Uses clearance-checked candidate slots so multiple items fit cleanly without clipping walls or overlapping.
+                # Ceiling Exhaust Grille in Bathrooms, Ensuites & WCs (if not already drawn on electrical plan)
+                is_wet_exhaust = (
+                    not has_src_exhaust
+                    and area_m2 <= 18.0
+                    and bool(re.search(r"\b(?:BATH|BATHROOM|ENS|ENSUITE|WC|TOILET|POWDER)\b", dname))
+                    and not re.search(r"\b(?:LIVING|DINING|KITCHEN|BED)\b", dname)
+                )
+                if is_wet_exhaust:
+                    placed_items.append({
+                        "id": f"auto-exh-{idx + 1:03d}",
+                        "itemId": "lights-ceiling-exhaust-grille-white",
+                        "hostId": f"draft-ceiling:{c_item['proposalId']}",
+                        "target": "ceiling",
+                        "point": [rx, wall_h_m, rz],
+                        "normal": [0, -1, 0],
+                        "side": 1,
+                        "turn": 0,
+                        "anchor": {"kind": "ceiling", "xFraction": xf, "zFraction": zf},
+                    })
+                    placed_downlights += 1
+
+                # Recessed LED Ceiling Downlights (if not already drawn on electrical plan)
+                if has_lights and not has_src_downlights and not is_closet:
+                    # Place 2-4 downlights in large rooms (offset from center fan), or 1 in compact rooms
+                    dl_pts: list[tuple[float, float]] = []
+                    if area_m2 >= 18.0:
+                        inner_c = poly_m.buffer(-0.65)
+                        if not inner_c.is_empty:
+                            bx0, by0, bx1, by1 = inner_c.bounds
+                            for fx_f in (0.25, 0.75):
+                                for fz_f in (0.28, 0.72):
+                                    px = bx0 + (bx1 - bx0) * fx_f
+                                    py = by0 + (by1 - by0) * fz_f
+                                    if inner_c.contains(Point(px, py)):
+                                        dl_pts.append((round(px - ox, 3), round(py - oy, 3)))
+                    elif is_fan_room and area_m2 >= 9.0:
+                        # Place 2 downlights flanking the ceiling fan in bedrooms/media
+                        inner_c = poly_m.buffer(-0.55)
+                        if not inner_c.is_empty:
+                            bx0, by0, bx1, by1 = inner_c.bounds
+                            for fx_f in (0.28, 0.72):
+                                px = bx0 + (bx1 - bx0) * fx_f
+                                py = 0.5 * (by0 + by1)
+                                if inner_c.contains(Point(px, py)):
+                                    dl_pts.append((round(px - ox, 3), round(py - oy, 3)))
+                    if not dl_pts and not is_fan_room:
+                        dl_pts.append((rx, rz))
+                    for dli, (dx_m, dz_m) in enumerate(dl_pts):
+                        dxf = round(min(0.92, max(0.08, (dx_m - x0) / (x1 - x0))), 3)
+                        dzf = round(min(0.92, max(0.08, (dz_m - z0) / (z1 - z0))), 3)
+                        placed_items.append({
+                            "id": f"auto-dl-{idx + 1:03d}" if dli == 0 else f"auto-dl-{idx + 1:03d}-{dli + 1}",
+                            "itemId": "lights-recessed-downlight-90-mm-white",
+                            "hostId": f"draft-ceiling:{c_item['proposalId']}",
+                            "target": "ceiling",
+                            "point": [dx_m, wall_h_m, dz_m],
+                            "normal": [0, -1, 0],
+                            "side": 1,
+                            "turn": 0,
+                            "anchor": {"kind": "ceiling", "xFraction": dxf, "zFraction": dzf},
+                        })
+                        placed_downlights += 1
+
+            # Fallback heuristic floor placement ONLY for rooms/categories not already source-evidenced
             def _room_slots(poly: Polygon, margin_m: float = 0.48) -> list[tuple[float, float]]:
                 inner = poly.buffer(-margin_m)
                 if inner.is_empty:
@@ -1619,35 +1805,28 @@ def build_vr_editable_design_from_ordered_geometry(
                 return out_pts
 
             room_plan: list[tuple[str, float, int]] = []  # (itemId, min_spacing_m, turn)
-            if re.search(r"\b(?:WC|TOILET|PDR|POWDER)\b", dname) and not re.search(r"\b(?:ENS|ENSUITE|BATH|BATHROOM)\b", dname):
-                room_plan.append(("bathroom-close-coupled-toilet-white", 0.55, 0))
-                if area_m2 >= 2.0:
-                    room_plan.append(("cabinets-vanity-600-mm-polar-white", 0.75, 0))
-            elif re.search(r"\b(?:ENSUITE|ENS\.?)\b", dname):
-                room_plan.append(("cabinets-double-vanity-1200-mm-polar-white" if area_m2 >= 6.0 else "cabinets-vanity-900-mm-polar-white", 0.85, 0))
-                if area_m2 >= 3.2:
+            is_living_dining_kitchen = bool(re.search(r"\b(?:LIVING|DINING|KITCHEN|FAMILY|MEALS)\b", dname))
+            if not is_living_dining_kitchen and area_m2 <= 18.0 and re.search(r"\b(?:WC|TOILET|PDR|POWDER)\b", dname) and not re.search(r"\b(?:ENS|ENSUITE|BATH|BATHROOM)\b", dname):
+                if "toilet" not in placed_source_kinds:
+                    room_plan.append(("bathroom-close-coupled-toilet-white", 0.55, 0))
+            elif not is_living_dining_kitchen and area_m2 <= 18.0 and re.search(r"\b(?:ENSUITE|ENS\.?)\b", dname):
+                if "vanity" not in placed_source_kinds:
+                    room_plan.append(("cabinets-double-vanity-1200-mm-polar-white" if area_m2 >= 6.0 else "cabinets-vanity-900-mm-polar-white", 0.85, 0))
+                if "shower" not in placed_source_kinds and area_m2 >= 3.2:
                     room_plan.append(("bathroom-walk-in-shower-screen-900-mm-white", 0.90, 0))
-                if area_m2 >= 4.2:
-                    room_plan.append(("bathroom-back-to-wall-toilet-white", 0.75, 2))
-            elif re.search(r"\b(?:BATH|BATHROOM)\b", dname):
-                if area_m2 >= 4.2:
+            elif not is_living_dining_kitchen and area_m2 <= 18.0 and re.search(r"\b(?:BATH|BATHROOM)\b", dname):
+                if "bath" not in placed_source_kinds and area_m2 >= 4.2:
                     room_plan.append(("bathroom-freestanding-bath-1500-mm-white", 1.05, 0))
-                room_plan.append(("cabinets-vanity-900-mm-polar-white", 0.85, 0))
-                if area_m2 >= 4.5:
-                    room_plan.append(("bathroom-walk-in-shower-screen-900-mm-white", 0.90, 1))
+                if "vanity" not in placed_source_kinds:
+                    room_plan.append(("cabinets-vanity-900-mm-polar-white", 0.85, 0))
             elif re.search(r"\bKITCHEN\b", dname):
-                room_plan.append(("cabinets-kitchen-island-2100-mm-polar-white" if area_m2 >= 16.0 else ("cabinets-kitchen-island-1600-mm-polar-white" if area_m2 >= 7.0 else "cabinets-base-cabinet-600-mm-polar-white"), 1.25, 0))
-                if area_m2 >= 8.0:
+                if "kitchen_island" not in placed_source_kinds:
+                    room_plan.append(("cabinets-kitchen-island-2100-mm-polar-white" if area_m2 >= 16.0 else ("cabinets-kitchen-island-1600-mm-polar-white" if area_m2 >= 7.0 else "cabinets-base-cabinet-600-mm-polar-white"), 1.25, 0))
+                if "kitchen_bench" not in placed_source_kinds and area_m2 >= 8.0:
                     room_plan.append(("cabinets-drawer-base-cabinet-900-mm-polar-white", 1.15, 0))
-                    room_plan.append(("cabinets-tall-pantry-cabinet-polar-white", 1.05, 0))
-                if re.search(r"\b(?:DINING|MEALS)\b", dname) and area_m2 >= 18.0:
-                    room_plan.append(("furniture-dining-table-1800-mm-oak", 1.65, 0))
-                if re.search(r"\b(?:LIVING|FAMILY)\b", dname) and area_m2 >= 24.0:
-                    room_plan.append(("furniture-three-seat-sofa-linen", 1.65, 0))
-            elif re.search(r"\b(?:LAUNDRY|L'DRY|LDY)\b", dname):
-                room_plan.append(("cabinets-drawer-base-cabinet-900-mm-polar-white" if area_m2 >= 3.5 else "cabinets-base-cabinet-450-mm-polar-white", 0.80, 0))
-                if area_m2 >= 4.0:
-                    room_plan.append(("cabinets-tall-pantry-cabinet-polar-white", 0.85, 0))
+            elif re.search(r"\b(?:LAUNDRY|L'DRY|LDRY|LDY)\b", dname):
+                if "laundry_cabinet" not in placed_source_kinds:
+                    room_plan.append(("cabinets-drawer-base-cabinet-900-mm-polar-white" if area_m2 >= 3.5 else "cabinets-base-cabinet-450-mm-polar-white", 0.80, 0))
             elif re.search(r"\b(?:MASTER|BED\s*\d+|BEDROOM|BED)\b", dname):
                 if area_m2 >= 9.0:
                     room_plan.append(("furniture-queen-bed-linen", 1.40, 0))
@@ -1666,7 +1845,11 @@ def build_vr_editable_design_from_ordered_geometry(
 
             if room_plan and len(placed_items) < 260:
                 slots = _room_slots(poly_m)
-                used_pts: list[tuple[float, float]] = []
+                used_pts: list[tuple[float, float]] = [
+                    (float(it["point"][0]), float(it["point"][2]))
+                    for it in placed_items
+                    if it.get("target") == "floor"
+                ]
                 for sub_i, (fx_id, min_sp, fx_turn) in enumerate(room_plan):
                     if len(placed_items) >= 280:
                         break

@@ -377,6 +377,26 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         box(w * 0.62, w * 0.035, d * 0.18, 0, w * index * 0.105, d * 0.88);
       }
       break;
+    case "ceiling-fan": {
+      // Ceiling-mounted 4-blade architectural ceiling fan with downrod & central warm LED diffuser
+      // Local +Z points downward from the ceiling surface (aligned to ceiling normal (0, -1, 0)).
+      disk(0.075, 0.035, 0, 0, 0.018).name = "Ceiling fan canopy";
+      disk(0.014, d * 0.62, 0, 0, d * 0.34, detail).name = "Ceiling fan downrod";
+      disk(0.115, 0.068, 0, 0, d * 0.72).name = "Ceiling fan motor housing";
+      const blades = Math.max(3, count || 4);
+      const bladeLen = Math.max(0.32, w * 0.44);
+      for (let i = 0; i < blades; i++) {
+        const angle = (i * Math.PI * 2) / blades + Math.PI / 4;
+        const r = 0.095 + bladeLen * 0.5;
+        const blade = softBox(bladeLen, 0.115, 0.011, Math.cos(angle) * r, Math.sin(angle) * r, d * 0.73);
+        blade.rotation.z = angle;
+        blade.name = "Ceiling fan blade";
+      }
+      const lamp = mesh(new THREE.CircleGeometry(0.088, 24), 0, 0, d * 0.88, lens);
+      lamp.name = "Ceiling fan LED diffuser";
+      lamp.castShadow = false;
+      break;
+    }
     case "batten":
       box(w, h, d * 0.65, 0, 0, d * 0.32);
       box(w * 0.94, h * 0.77, d * 0.29, 0, 0, d * 0.79, lens);
