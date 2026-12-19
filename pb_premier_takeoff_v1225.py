@@ -536,5 +536,5 @@ def apply(app: Any) -> None:
         return base_panel(app_obj, workspace)
     noai.no_ai_takeoff_panel = _panel
 
-    app.build_premier_brushworks_takeoff = lambda workspace_id: build_pb_schedule(app, int(workspace_id))
-    app.refresh_premier_brushworks_takeoff = lambda workspace_id: refresh_pb_takeoff(app, int(workspace_id))
+    app.build_painting_takeoff = lambda workspace_id: build_pb_schedule(app, int(workspace_id))
+    app.refresh_painting_takeoff = lambda workspace_id: refresh_pb_takeoff(app, int(workspace_id))
