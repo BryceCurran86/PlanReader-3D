@@ -45,7 +45,9 @@ def test_a_space_with_a_room_name_is_kept():
 def test_without_an_agreeing_printed_size_it_stays_unresolved():
     e = read(HOUSE, [word("9,300", 100, -80)])
     assert e["status"] == "ABSTAINED" and e["lighter_line_reading"] == "closed_but_no_printed_overall_agrees"
-    assert read(HOUSE, stroke=0.7)["status"] == "ABSTAINED"
+    # whatever weight the inside walls are, it is the printed sizes that prove the outer line
+    assert read(HOUSE, [word("9,300", 100, -80)], stroke=0.7)["status"] == "ABSTAINED"
+    assert read(HOUSE, stroke=0.7)["status"] == "CANDIDATE"
 
 
 def test_a_wall_line_already_traced_is_untouched():
