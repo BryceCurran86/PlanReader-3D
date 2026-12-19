@@ -440,6 +440,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         ocr_eave_widths_mm=ocr_eave_widths_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else (),
         footprint=storey_footprint(result.get("exterior_wall_envelope"), result.get("regions") or (), scale),
         storey=storey,
+        outer_wall_unread=wall_m_nt.get("exterior_perimeter_basis") == "outer_wall_line_not_traced",
     )
     rd=roof_exterior["roof_and_drainage"]
     from pb_ordered_elevation_gables import collect_elevation_gable_candidates
@@ -602,6 +603,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             "notes": (
                 f"floor={wp_takeoff.get('floor_membrane_m2')} m², shower_walls={wp_takeoff.get('shower_wall_membrane_m2')} m², "
                 f"upturn={wp_takeoff.get('wall_floor_upturn_150mm_lm')} lm, waterstops={wp_takeoff.get('doorway_waterstop_angles_lm')} lm"
+                + (f", not measured: {'; '.join(wp_takeoff['unresolved_wet_rooms'])}" if wp_takeoff.get("unresolved_wet_rooms") else "")
             ),
         },
         {

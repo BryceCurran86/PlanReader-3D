@@ -397,6 +397,7 @@ def compute_framing_takeoff(
     companion_framing_specs: Optional[Mapping[str, Any]] = None,
     exact_exterior_wall_run_lm: Optional[float] = None,
     exact_internal_wall_run_lm: Optional[float] = None,
+    outer_wall_unread: bool = False,
 ) -> dict[str, Any]:
     """Trade 9: Wall framing, wall plates, opening lintels & roof framing evidence."""
     if not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0:
@@ -436,6 +437,10 @@ def compute_framing_takeoff(
         int_run_m = round(float(exact_internal_wall_run_lm), 3)
         wall_run_m = round(ext_run_m + int_run_m, 3)
         wall_run_basis = "exact_envelope_and_shared_partition_geometry"
+    elif outer_wall_unread:
+        ext_run_m = int_run_m = None
+        wall_run_m = 0.0
+        wall_run_basis = "outer_wall_line_not_traced"
     else:
         ext_run_m = None
         int_run_m = None
@@ -517,10 +522,10 @@ def compute_framing_takeoff(
         "wall_run_basis": wall_run_basis,
         "exterior_wall_frame_run_lm": ext_run_m,
         "internal_wall_frame_run_lm": int_run_m,
-        "estimated_wall_frame_run_lm": wall_run_m,
-        "bottom_plate_lm": bottom_plate_lm,
-        "double_top_plate_lm": double_top_plate_lm,
-        "total_wall_plates_lm": total_wall_plates_lm,
+        "estimated_wall_frame_run_lm": wall_run_m if not outer_wall_unread else None,
+        "bottom_plate_lm": bottom_plate_lm if not outer_wall_unread else None,
+        "double_top_plate_lm": double_top_plate_lm if not outer_wall_unread else None,
+        "total_wall_plates_lm": total_wall_plates_lm if not outer_wall_unread else None,
         "lintel_count": len(lintels),
         "total_lintel_clear_span_lm": round(total_lintel_lm, 3),
         "total_lintel_order_length_lm": round(total_lintel_order_lm, 3),
@@ -609,6 +614,7 @@ def build_unified_nine_trade_takeoff(
         companion_framing_specs=companion_framing_specs,
         exact_exterior_wall_run_lm=wall_m.get("exterior_perimeter_m"),
         exact_internal_wall_run_lm=wall_m.get("internal_wall_frame_run_lm"),
+        outer_wall_unread=wall_m.get("exterior_perimeter_basis") == "outer_wall_line_not_traced",
     )
 
     door_area_m2 = round(sum(float(d.get("opening_area_m2") or 0.0) for d in doors), 3)
@@ -959,6 +965,12 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
         items.append({"category": "sliding_panels_without_a_name", "detail": f"{len(rows)} sets of sliding panels have nothing printed to say whether they are a door, robe or window ({', '.join(str(round(r['gap_width_mm'])) for r in rows)} mm wide); name them before using wall areas"})
     if drawn.get("abstained_arcs"):
         items.append({"category": "door_swings_without_a_doorway", "detail": f"{len(drawn['abstained_arcs'])} of {drawn.get('swing_arc_count')} drawn door swings could not be tied to one doorway"})
+    walls = ((evidence.get("unified_nine_trade_takeoff") or {}).get("measurements") or {}).get("wall_measurements") or {}
+    if walls.get("exterior_perimeter_basis") == "outer_wall_line_not_traced":
+        items.append({"category": "outer_wall_line_not_traced", "detail": "the outer wall line did not close, so outside walls, wall framing, slab edge, roof, eaves, fascia and gutters are not measured; trace it or enter the lengths"})
+    merged = ((evidence.get("complete_trades") or {}).get("waterproofing") or {}).get("unresolved_wet_rooms") or ()
+    if merged:
+        items.append({"category": "wet_room_joined_to_dry_rooms", "detail": f"{', '.join(merged)} traced as one space, so the wet part's waterproofing is not measured; split the room or enter it"})
     sp = evidence.get("space_accounting") or {}
     if sp.get("unresolved_region_count", 0) > 0:
         items.append({"category": "unresolved_enclosed_spaces", "detail": f"{sp['unresolved_region_count']} unlabelled/narrow regions retained for review"})

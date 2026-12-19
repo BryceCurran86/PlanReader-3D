@@ -410,6 +410,7 @@ def extract_and_measure_roof_exterior_envelope(
     ocr_eave_widths_mm: Sequence[int] = (),
     footprint: Any = None,
     storey: Mapping[str, Any] | None = None,
+    outer_wall_unread: bool = False,
 ) -> dict[str, Any]:
     """Trades 10 & 11: Roofs, gables (separate), eaves/soffit, fascia, gutters, downpipes & external finishes.
 
@@ -571,6 +572,9 @@ def extract_and_measure_roof_exterior_envelope(
     main_pitch = dominant_pitch_degrees
     if main_pitch is None and pitches_found:
         main_pitch = max(pitches_found.keys())
+    if outer_wall_unread:     # rooms joined across their walls are not the building's outline
+        building_env_m2 = building_perim_m = 0.0
+        roof_plan_area_m2 = eaves_soffit_area_m2 = fascia_lm = gutter_lm = None
     if above_not_traced:      # this storey's roof starts where the one above stops, and that line is not known
         roof_plan_area_m2 = eaves_soffit_area_m2 = fascia_lm = gutter_lm = None
     # An outline alone does not say there are eaves: a parapet or box-gutter roof has none.

@@ -444,6 +444,17 @@ def compute_detailed_cabinetry_measurements(
     }
 
 
+_DRY_ROOM_RE = re.compile(
+    r"\b(?:BED(?:ROOM)?\s*\d*|MASTER|LIVING|LOUNGE|DINING|FAMILY|MEALS|KITCHEN|KIT|WIR|W\.I\.R|WIP|PANTRY|ROBE|LINEN|STUDY|OFFICE|GARAGE|"
+    r"ENTRY|HALL(?:WAY)?|PASSAGE|RUMPUS|THEATRE|MEDIA|STORE)\b", re.IGNORECASE)
+
+
+def wet_room_holds_dry_rooms(region: Mapping[str, Any]) -> bool:
+    """A traced space printed with a dry room's name as well: how much of its floor is wet is not known."""
+    names = [p.strip() for p in re.split(r"\s*/\s*", str(region.get("display_name") or ""))]
+    return region.get("role") != "circulation_candidate" and len(names) > 1 and any(_DRY_ROOM_RE.search(n) for n in names)
+
+
 def compute_ncc_waterproofing_takeoff(
     regions: Sequence[Mapping[str, Any]],
     openings: Sequence[Mapping[str, Any]],
@@ -468,6 +479,7 @@ def compute_ncc_waterproofing_takeoff(
     waterstop_angle_lm = 0.0
     wet_room_ids: set[str] = set()
     wet_rooms_detail: list[dict[str, Any]] = []
+    joined_to_dry: list[str] = []
 
     for reg in regions:
         rid = str(reg.get("region_id") or "")
@@ -479,6 +491,9 @@ def compute_ncc_waterproofing_takeoff(
             continue
         poly = _polygon_from_region(reg)
         if poly is None:
+            continue
+        if wet_room_holds_dry_rooms(reg):
+            joined_to_dry.append(dn)
             continue
         wet_room_ids.add(rid)
         area_m2 = poly.area * area_factor
@@ -511,8 +526,10 @@ def compute_ncc_waterproofing_takeoff(
 
     total_membrane_m2 = round(floor_membrane_m2 + shower_wall_membrane_m2 + upturn_perimeter_lm * 0.15, 3)
     return {
-        "acknowledged": len(wet_rooms_detail) > 0,
-        "status": "MEASURED" if total_membrane_m2 > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+        "acknowledged": len(wet_rooms_detail) > 0 or bool(joined_to_dry),
+        "unresolved_wet_rooms": joined_to_dry,
+        "shower_wall_basis": "allowance_2_4_m_x_1_8_m_per_bathroom_not_measured",
+        "status": "ACKNOWLEDGED_PARTIAL" if joined_to_dry else "MEASURED" if total_membrane_m2 > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
         "standard": "NCC 2022 Part 10.2 / AS 3740",
         "wet_room_count": len(wet_rooms_detail),
         "floor_membrane_m2": round(floor_membrane_m2, 3),

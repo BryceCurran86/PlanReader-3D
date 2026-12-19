@@ -687,7 +687,10 @@ def compute_independent_residential_measurements(
         ):
             ext_perim_m = float(exterior_wall_envelope["perimeter_m"])
             ext_perim_basis = str(exterior_wall_envelope.get("basis") or "traced_exterior_wall_envelope")
-        int_wall_run_m = max(0.0, (sum_room_perims_m - ext_perim_m) / 2.0)
+        elif outer_wall_untraced(exterior_wall_envelope):
+            # the outer wall was looked for and not found closed: the outline of whichever rooms were read is not its length
+            ext_perim_m, ext_perim_basis = 0.0, "outer_wall_line_not_traced"
+        int_wall_run_m = max(0.0, (sum_room_perims_m - ext_perim_m) / 2.0) if ext_perim_basis != "outer_wall_line_not_traced" else 0.0
         total_wall_frame_run_m = ext_perim_m + int_wall_run_m
 
         if wall_h_m is not None and ext_perim_m > 0:
@@ -727,6 +730,7 @@ def compute_independent_residential_measurements(
         else:
             internal_dry_wall_m2 += net_val
 
+    walls_unread = outer_wall_untraced(exterior_wall_envelope)
     return {
         "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
         "status": "COMPUTED",
@@ -751,10 +755,10 @@ def compute_independent_residential_measurements(
             "internal_dry_plasterboard_net_m2": round(internal_dry_wall_m2, 4) if wall_h_m is not None else None,
             "internal_wet_area_net_m2": round(internal_wet_wall_m2, 4) if wall_h_m is not None else None,
             "internal_garage_net_m2": round(internal_garage_wall_m2, 4) if wall_h_m is not None else None,
-            "exterior_perimeter_m": round(ext_perim_m, 4),
+            "exterior_perimeter_m": round(ext_perim_m, 4) if not walls_unread else None,
             "exterior_perimeter_basis": ext_perim_basis if room_polys else None,
-            "internal_wall_frame_run_lm": round(int_wall_run_m, 3),
-            "total_wall_frame_run_lm": round(total_wall_frame_run_m, 3),
+            "internal_wall_frame_run_lm": round(int_wall_run_m, 3) if not walls_unread else None,
+            "total_wall_frame_run_lm": round(total_wall_frame_run_m, 3) if not walls_unread else None,
             "external_wall_gross_area_m2": ext_gross_m2,
             "external_wall_opening_deduction_m2": ext_deduct_m2,
             "external_wall_preserved_above_head_m2": ext_above_head_m2,
@@ -765,6 +769,11 @@ def compute_independent_residential_measurements(
             "spaces_without_internal_lining": unlined_walls,
         },
     }
+
+
+def outer_wall_untraced(envelope: Any) -> bool:
+    """Whether the outer wall line was looked for and did not close. Routes that never look for it are not affected."""
+    return isinstance(envelope, Mapping) and bool(envelope.get("status")) and envelope.get("status") != "CANDIDATE"
 
 
 MIN_FLOORING_EXTENSION_MM = 11.0

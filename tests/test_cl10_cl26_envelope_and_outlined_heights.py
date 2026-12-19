@@ -90,7 +90,7 @@ def test_outdoor_spaces_are_outside_external_walls_by_definition():
     doc.close()
 
 
-def test_measurement_prefers_traced_envelope_and_keeps_room_union_fallback():
+def test_measurement_prefers_traced_envelope_and_does_not_guess_when_it_stays_open():
     rooms = [{"region_id": "a", "display_name": "BED 1", "role": "named_region",
               "polygon_pdf_pts": [[0, 0], [100, 0], [100, 80], [0, 80]]}]
     base = compute_independent_residential_measurements(rooms, [], mm_per_pt=MM_PER_PT, wall_height_mm=2440.0)
@@ -103,7 +103,10 @@ def test_measurement_prefers_traced_envelope_and_keeps_room_union_fallback():
     assert m["wall_measurements"]["exterior_perimeter_basis"].startswith("outer_ring")
     abst = compute_independent_residential_measurements(rooms, [], mm_per_pt=MM_PER_PT, wall_height_mm=2440.0,
                                                         exterior_wall_envelope={"status": "ABSTAINED"})
-    assert abst["wall_measurements"]["exterior_perimeter_m"] == wm["exterior_perimeter_m"]
+    w = abst["wall_measurements"]
+    assert w["exterior_perimeter_basis"] == "outer_wall_line_not_traced"
+    assert w["exterior_perimeter_m"] is w["total_wall_frame_run_lm"] is w["external_wall_net_area_m2"] is None
+    assert w["total_net_wall_area_m2"] == wm["total_net_wall_area_m2"]        # the rooms' own walls still measure
 
 
 def test_plate_figure_counts_only_with_adjacent_plate_label():
