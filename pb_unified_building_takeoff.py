@@ -558,6 +558,9 @@ def build_unified_nine_trade_takeoff(
     source_sha256: str = "residential-source",
 ) -> dict[str, Any]:
     """Assemble the complete 9-trade building takeoff ledger from locked ordered geometry."""
+    from pb_residential_materials_measurements import DEFAULT_PLASTERBOARD_ALLOWANCE_MM, read_dimension_face_basis
+    face_basis = read_dimension_face_basis(page_words)
+    to_frame = face_basis["basis"] == "wall_frame"
     bound_openings = [
         measure_opening_with_jamb_rule(
             {
@@ -578,8 +581,9 @@ def build_unified_nine_trade_takeoff(
         wall_height_mm=wall_height_mm,
         page_words=page_words,
         dominant_pitch_degrees=dominant_pitch_degrees,
-        plasterboard_allowance_mm=0.0,
-        apply_plasterboard_allowance=False,
+        plasterboard_allowance_mm=DEFAULT_PLASTERBOARD_ALLOWANCE_MM if to_frame else 0.0,
+        apply_plasterboard_allowance=to_frame,
+        figured_sizes_run_to_frame=to_frame,
         apply_flooring_extension=True,
         flooring_extension_mm=MIN_FLOORING_EXTENSION_MM,
         apply_doorway_extensions=True,
@@ -729,6 +733,7 @@ def build_unified_nine_trade_takeoff(
         "total_trades": 9,
         "trade_ledger": ledger,
         "openings": bound_openings,
+        "dimension_face_basis": face_basis,
         "measurements": base_meas,
         "skirting": skirting,
         "architraves": architraves,
@@ -1008,7 +1013,7 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
         items.append({"category": "scale_not_verified_against_printed_overalls", "detail": f"{sc.get('status')}: " + ", ".join(f"{k} traced {v.get('traced_extent_mm')} vs printed {v.get('nearest_printed_mm')}" for k, v in (sc.get('axes') or {}).items() if not v.get('verified'))})
     da = evidence.get("dimension_authority") or {}
     if da.get("unmatched_dimension_hash_count", 0) > 0:
-        items.append({"category": "unmatched_dimension_hashes", "detail": f"{da['unmatched_dimension_hash_count']} dimension reference lines without a bound wall owner"})
+        items.append({"category": "unmatched_dimension_hashes", "detail": f"{da['unmatched_dimension_hash_count']} printed sizes do not run wall to wall or to an opening (posts, setbacks, fixtures or a wall not traced)"})
     no_height = [o for o in oa.get("openings") or () if o.get("takeoff_width_mm") and not o.get("opening_area_m2")]
     heights = {str(o.get("opening_id")) for o in (evidence.get("unified_nine_trade_takeoff") or {}).get("openings") or () if o.get("opening_area_m2")}
     no_height = [o for o in no_height if str(o.get("opening_id")) not in heights]

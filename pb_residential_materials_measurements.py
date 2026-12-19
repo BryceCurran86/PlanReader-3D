@@ -324,6 +324,33 @@ def identify_wall_finishes_across_sheets(
     }
 
 
+_DIMENSIONED_TO_FRAME_RE = re.compile(
+    r"\bDIMENSIONS?\s+(?:SHOWN\s+)?(?:ARE|IS|TO\s+BE)\s+(?:TAKEN\s+)?(?:(?:TO|FROM)\s+)?(?:THE\s+)?(?:OUTSIDE\s+OF\s+|FACE\s+OF\s+)?"
+    r"(?:(?:STRUCTURAL|TIMBER|WALL|STEEL)\s+)*(?:FRAM(?:E|ES|ING)|STUDS?(?:\s+WORK|\s+WALLS?)?)\b",
+    re.IGNORECASE,
+)
+_DIMENSIONED_TO_LINING_RE = re.compile(
+    r"\bDIMENSIONS?\s+(?:SHOWN\s+)?(?:ARE|IS|TO\s+BE)\s+(?:(?:TAKEN\s+)?(?:TO|FROM)\s+(?:THE\s+)?(?:OUTSIDE\s+OF\s+|FACE\s+OF\s+)?(?:THE\s+)?"
+    r"(?:PLASTERBOARD|LININGS?|FINISHED\s+(?:FACE|WALL|SURFACE)S?)|CLEAR\s+INTERNAL)\b",
+    re.IGNORECASE,
+)
+
+
+def read_dimension_face_basis(page_words: Sequence[tuple[Any, ...]]) -> dict[str, Any]:
+    """CL08: which face of the wall a plan says its sizes run to, read only from the plan's own note.
+
+    An overhang note ("all overhangs are dimensioned from outside of timber frame") is not about rooms.
+    """
+    ordered = page_words
+    if page_words and all(len(w) >= 8 for w in page_words):
+        ordered = sorted(page_words, key=lambda w: (w[5], w[6], w[7]))
+    text = " ".join(str(w[4]) for w in ordered if len(w) > 4)
+    frame, lining = _DIMENSIONED_TO_FRAME_RE.search(text), _DIMENSIONED_TO_LINING_RE.search(text)
+    if bool(frame) == bool(lining):
+        return {"basis": "conflicting_notes" if frame else "not_printed", "printed_note": None}
+    return {"basis": "wall_frame" if frame else "finished_lining", "printed_note": " ".join((frame or lining).group(0).split()).upper()}
+
+
 def compute_independent_residential_measurements(
     regions: Sequence[Mapping[str, Any]],
     openings: Sequence[Mapping[str, Any]],
@@ -334,6 +361,7 @@ def compute_independent_residential_measurements(
     dominant_pitch_degrees: Optional[float] = None,
     plasterboard_allowance_mm: float = DEFAULT_PLASTERBOARD_ALLOWANCE_MM,
     apply_plasterboard_allowance: bool = True,
+    figured_sizes_run_to_frame: bool = False,
     apply_flooring_extension: bool = False,
     flooring_extension_mm: float = 11.0,
     apply_doorway_extensions: bool = True,
@@ -479,7 +507,7 @@ def compute_independent_residential_measurements(
         figured_area_val = fig_info.get("figured_area_m2")
         pb_deduct_m2 = (
             perim_m * (plasterboard_allowance_mm / 1000.0)
-            if apply_plasterboard_allowance and plasterboard_allowance_mm > 0
+            if apply_plasterboard_allowance and plasterboard_allowance_mm > 0 and rid not in outdoor
             else 0.0
         )
         eff_ext_mm = 0.0
@@ -490,7 +518,7 @@ def compute_independent_residential_measurements(
         thresh_add_m2 = float(doorway_half_ext_m2.get(rid, 0.0))
         traced_finished_floor_m2 = max(0.0, raw_area_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
         if isinstance(figured_area_val, (int, float)) and math.isfinite(figured_area_val) and figured_area_val > 0:
-            finished_floor_m2 = float(figured_area_val)
+            finished_floor_m2 = max(0.0, float(figured_area_val) - (pb_deduct_m2 if figured_sizes_run_to_frame else 0.0))
             floor_basis = str(fig_info.get("basis") or "authenticated_figured_finished_dimensions")
         else:
             finished_floor_m2 = traced_finished_floor_m2

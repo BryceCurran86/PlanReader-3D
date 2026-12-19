@@ -38,7 +38,8 @@ _DIRECT_JOINERY_HEAD_RE = re.compile(
 _DIRECT_CEILING_HEIGHT_RE = re.compile(
     r"\b(\d{4})\s*(?:MM)?\s*(?:HIGH\s+)?(?:CEILING|PLATE)\s*HEIGHT"
     r"|\b(?:CEILING|PLATE)\s*HEIGHT\s*(?:TO\s+BE\s+|[:=]\s*)?(\d{4})\b"
-    r"|\bCEILING\s*@\s*(\d{4})\s*(?:MM)?\b",
+    r"|\bCEILING\s*@\s*(\d{4})\s*(?:MM)?\b"
+    r"|\bCEILING\s+(\d{4})\s*MM\s+HIGH\b",
     re.IGNORECASE,
 )
 _DIRECT_FRAME_PLATE_RE = re.compile(
@@ -186,6 +187,89 @@ def _extract_vertical_datum_span_heights(words: Sequence[tuple[Any, ...]]) -> tu
 _OCR_HEIGHT_NUM_RE = re.compile(r"^([2-4]),?(\d{3})$")
 _OCR_PLATE_LABEL_RE = re.compile(r"\bPLATES?\b", re.IGNORECASE)
 OUTLINED_PAGE_MAX_NATIVE_WORDS = 20
+
+_FLOOR_LABEL_RE = re.compile(r"^(?:([GLUF])?F[FS]?L|([GLUF])FSL|([GFLU1])\.?F\.? LEVEL)(?:\s+(\d{2,3}\.\d{2,3}|\d{4,6}))?$", re.IGNORECASE)
+_CEILING_LABEL_RE = re.compile(r"^(?:F?CL|CFL|[GFLU1]\.?F\.?C\.? LEVEL)(?:\s+[\d.]+)?$", re.IGNORECASE)
+_PLATE_LABEL_RE = re.compile(r"^[LU]?TP(?:\s+[\d.]+)?$", re.IGNORECASE)
+_PITCHING_HEIGHT_RE = re.compile(r"\bPITCHING\s+HEIGHT(?:\(S\)|S)?\s*[:=]?\s*(\d,?\d{3})\s*(?:MM)?\b", re.IGNORECASE)
+_JOINERY_LABEL_RE = re.compile(r"^[LU]?JL(?:\s+[\d.]+)?$", re.IGNORECASE)
+_STOREY_PLAN_RE = re.compile(r"\b(GROUND|LOWER|UPPER|FIRST)\s+FLOOR\s+PLAN\b", re.IGNORECASE)
+
+
+def read_labelled_height_spans(page: Any) -> list[dict[str, Any]]:
+    """Vertical sizes drawn between a floor-level label and the ceiling or plate label above it.
+
+    The figure stands half way between the two labels' lines and beside them, so the pairing comes from where things
+    are drawn. The floor label's own letter (GFL, LFL) and level say which storey the height belongs to.
+    """
+    matrix = page.rotation_matrix
+    floors, tops, sizes = [], [], []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            if not text or len(text) > 22:
+                continue
+            r = fitz.Rect(line["bbox"]) * matrix
+            at = ((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+            floor = _FLOOR_LABEL_RE.match(text)
+            if floor:
+                floors.append((*at, (floor.group(1) or floor.group(2) or floor.group(3) or "").upper(), floor.group(4)))
+            elif _CEILING_LABEL_RE.match(text):
+                tops.append((*at, "ceiling"))
+            elif _PLATE_LABEL_RE.match(text):
+                tops.append((*at, "plate"))
+            elif _JOINERY_LABEL_RE.match(text):
+                tops.append((*at, "joinery"))
+            elif _VERTICAL_HEIGHT_NUM_RE.fullmatch(text) and r.height > r.width:
+                value = int(text.replace(",", ""))
+                if 2300 <= value <= 4500:
+                    sizes.append((*at, value))
+    found = []
+    for sx, sy, value in sizes:
+        near = []
+        for fx, fy, storey, level in floors:
+            if abs(fx - sx) > 90.0 or fy <= sy:
+                continue
+            for tx, ty, kind in tops:
+                if abs(tx - sx) > 90.0 or abs(tx - fx) > 45.0 or ty >= sy or fy - ty < 20.0:
+                    continue
+                off = abs((fy + ty) / 2 - sy) / (fy - ty)
+                if off <= 0.15:
+                    # a plate and a joinery line can stand 10 pt apart: the right one makes the drawing a usual scale
+                    ratio = value / ((fy - ty) * 25.4 / 72.0)
+                    near.append((round(min(abs(ratio / n - 1.0) for n in (20, 25, 50, 75, 100, 125, 150, 200)), 2), fy - ty, off, storey, level, kind))
+        if near:
+            _misfit, _span, _off, storey, level, kind = min(near, key=lambda n: n[:3])
+            found.append({"value_mm": value, "kind": kind, "storey": storey, "level": level})
+    return found
+
+
+def height_for_storey(spans: Sequence[Mapping[str, Any]], plan_text: str) -> tuple[Optional[float], Optional[str], str]:
+    """(height, "ceiling" or "plate", note) for the storey a floor plan is titled; nothing when the sheets disagree."""
+    if not spans:
+        return None, None, ""
+    def settled(rows: Sequence[Mapping[str, Any]]) -> Optional[float]:
+        ranked = Counter(int(r["value_mm"]) for r in rows).most_common()
+        return float(ranked[0][0]) if ranked and (len(ranked) == 1 or ranked[0][1] >= 2 * ranked[1][1]) else None
+    kind = "ceiling" if any(s["kind"] == "ceiling" for s in spans) else "plate"
+    rows = [s for s in spans if s["kind"] == kind]
+    if not rows:
+        return None, None, ""
+    if len({s["value_mm"] for s in rows}) == 1:
+        return float(rows[0]["value_mm"]), kind, "every_labelled_height_agrees"
+    flat = " ".join(plan_text.split())
+    # the drawing's own title carries its scale; a title block may name another sheet's storey
+    titles = {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat) if re.match(r"\s*(?:SCALE\s*)?1\s*:\s*\d", flat[m.end():], re.IGNORECASE)}
+    titles = titles or {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat)}
+    if len(titles) == 1:
+        title = titles.pop()
+        letter = title[0]
+        levels = Counter(s["level"] for s in rows if s["storey"] == letter and s["level"]).most_common(1)
+        own = [s for s in rows if s["storey"] == letter or (levels and s["level"] == levels[0][0])]
+        value = settled(own)
+        if value is not None:
+            return value, kind, f"labelled_height_of_the_{title.lower()}_floor"
+    return None, None, "labelled_heights_differ_between_storeys=" + ",".join(str(v) for v in sorted({s["value_mm"] for s in rows}))
 
 
 def height_sheet_images(page: Any, *, dpi: int = 170, rotations: Sequence[int] = (0, 90)) -> list[Any]:
@@ -338,6 +422,7 @@ def extract_floor_and_ceiling_heights(
     *,
     evidence_page_indices: Optional[Sequence[int]] = None,
     ocr_engine: Any = None,
+    floor_plan_page_index: Optional[int] = None,
 ) -> FloorAndCeilingHeights:
     """AG14: recover authenticated floor levels, ceiling heights and plate heights.
 
@@ -377,7 +462,7 @@ def extract_floor_and_ceiling_heights(
                     direct_heads[val] += 1
                     page_hit = True
             for m in _DIRECT_CEILING_HEIGHT_RE.finditer(text):
-                raw = m.group(1) or m.group(2) or m.group(3)
+                raw = next((g for g in m.groups() if g), None)
                 if raw:
                     val = int(raw)
                     if 2100 <= val <= 4500:
@@ -415,7 +500,7 @@ def extract_floor_and_ceiling_heights(
                     page_hit = True
                 ocr_text = "\n".join(t for t, _, rot in tokens if rot == 0)
                 for m in _DIRECT_CEILING_HEIGHT_RE.finditer(ocr_text):
-                    raw = m.group(1) or m.group(2) or m.group(3)
+                    raw = next((g for g in m.groups() if g), None)
                     if raw and 2100 <= int(raw) <= 4500:
                         direct_ceilings[int(raw)] += 1
                         page_hit = True
@@ -475,11 +560,54 @@ def extract_floor_and_ceiling_heights(
         basis = "nominal_datum_difference_TP_minus_floor"
         notes.append("ceiling_height_derived_from_TP_minus_floor_nominal_not_universal")
 
+    spans: list[dict[str, Any]] = []
+    if ceil_h is None and plate_h is None:
+        # The sheets linked to the plan gave nothing: read the sizes drawn between level labels, then a ceiling plan's notes.
+        with fitz.open(pdf_path) as doc:
+            plan_text = page_text(doc[floor_plan_page_index], "text") or "" if floor_plan_page_index is not None else ""
+            for idx in range(len(doc)):
+                got = read_labelled_height_spans(doc[idx])
+                if got:
+                    used_pages.add(idx)
+                    spans += got
+            value, kind, note = height_for_storey(spans, plan_text)
+            if note:
+                notes.append(note)
+            if value is not None and kind == "ceiling":
+                ceil_h, basis = value, "size_drawn_between_floor_and_ceiling_levels"
+            elif value is not None:
+                ceil_h = plate_h = value
+                basis = "nominal_datum_difference_TP_minus_floor"
+                notes.append("ceiling_height_derived_from_TP_minus_floor_nominal_not_universal")
+            elif not spans:
+                printed: Counter[int] = Counter()
+                for idx in range(len(doc)):
+                    hits = [int(g) for m in _DIRECT_CEILING_HEIGHT_RE.finditer(page_text(doc[idx], "text") or "") for g in m.groups() if g]
+                    hits = [h for h in hits if 2100 <= h <= 4500]
+                    if hits:
+                        printed.update(hits)
+                        used_pages.add(idx)
+                if _consensus(printed) is not None:
+                    ceil_h, basis = _consensus(printed), "direct_printed_ceiling_height"
+                else:
+                    pitching = {int(m.group(1).replace(",", "")): idx for idx in range(len(doc))
+                                for m in _PITCHING_HEIGHT_RE.finditer(" ".join((page_text(doc[idx], "text") or "").split()))}
+                    if len(pitching) == 1 and 2100 <= next(iter(pitching)) <= 4500:
+                        (height, idx), = pitching.items()
+                        ceil_h = plate_h = float(height)
+                        used_pages.add(idx)
+                        basis = "nominal_datum_difference_TP_minus_floor"
+                        notes.append("printed_pitching_height_of_the_frame")
+
     joinery_h: Optional[float] = None
     if jl_lvl is not None and floor_lvl is not None and 1800 <= jl_lvl - floor_lvl <= 3000:
         joinery_h = round(jl_lvl - floor_lvl, 1)
     elif _consensus(direct_heads) is not None:
         joinery_h = _consensus(direct_heads)
+    elif ceil_h is not None:
+        heads = {s["value_mm"] for s in spans if s["kind"] == "joinery"}
+        if len(heads) == 1:
+            joinery_h = float(heads.pop())
 
     status = "AUTHENTICATED" if (ceil_h is not None or joinery_h is not None or plate_h is not None) else "ABSTAINED"
     return FloorAndCeilingHeights(

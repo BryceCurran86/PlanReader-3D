@@ -250,7 +250,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     # CL26: outlined-text CAD sets print heights as glyph outlines; read their
     # height sheets with OCR (label-paired figures only, never a default).
     height_ocr=_height_ocr_engine() if result.get("trace_method")=="outlined_vector_cad_review" else None
-    heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages,ocr_engine=height_ocr).to_dict()
+    heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages,ocr_engine=height_ocr,floor_plan_page_index=page_index).to_dict()
     def _audit_openings(found):
         return build_opening_completeness_audit(
             found,result.get("rejected_openings",()),
@@ -296,6 +296,21 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         scale_chain_check=check_scale_against_chains(figures,drawn,scale)
         # CL12: sub-dimensions added up against the overall printed over the same length.
         dimension_chain_sums=reconcile_sub_chains(figures,drawn,scale)
+        # CL11/CL15: what each printed size runs between; an end that meets no wall or opening is listed, not guessed.
+        from pb_residential_dimension_owners import own_printed_dimensions
+        outer_rings=[ring for ring in (
+            (result.get("exterior_wall_envelope") or {}).get("outer_ring_pdf_pts"),
+            (result.get("exterior") or {}).get("polygon_pdf_pts"),
+            ((result.get("baseline") or {}).get("approved_exterior") or {}).get("polygon_pdf_pts")) if ring]
+        dimension_ownership=own_printed_dimensions(
+            figures,drawn,mm_per_pt=scale,regions=consolidated_regions,outer_wall_rings=outer_rings,
+            wall_segments=result.get("structural_wall_segments_pdf_pts") or (),openings=result.get("openings") or ()) if scale else None
+    if dimension_ownership and dimension_ownership["printed_sizes"]:
+        dimension["unmatched_dimension_hashes"]=[
+            {"value_mm":s["value_mm"],"axis":s["axis"],"level_pt":s["level_pt"],"from_pt":s["from_pt"],"to_pt":s["to_pt"],
+             "unowned_ends":[k for k in ("from","to") if s[k] is None],"reason":"no_traced_wall_or_opening_at_this_end"}
+            for s in dimension_ownership["sizes"] if s["status"]!="OWNED"]
+        dimension["unmatched_dimension_hash_count"]=len(dimension["unmatched_dimension_hashes"])
     if features["keyed_bulkheads"]["bulkheads"]:
         features["feature_counts"]["bulkhead"]=max(
             features["feature_counts"].get("bulkhead",0),len(features["keyed_bulkheads"]["bulkheads"]))
@@ -753,6 +768,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         scale_set_by_dimensions=result.get("scale_set_by_dimensions"),
         storeys_not_stacked=bool((storey or {}).get("stacking_unproven")),drawn_opening_audit=result.get("drawn_opening_audit"),
         dimension_chain_sums=dimension_chain_sums,
+        dimension_ownership=dimension_ownership,
         fixture_subregion_consolidation=fixture_consolidation,
         resolved_regions=consolidated_regions,
         multi_sheet_alignment=multi_sheet_alignment,
