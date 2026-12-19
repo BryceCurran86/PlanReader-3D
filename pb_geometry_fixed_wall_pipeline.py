@@ -249,6 +249,31 @@ def complete_fixed_wall_stage(pdf_path, baseline, *, progress=lambda stage:None)
         return result
 
 
+def _one_plan_at_a_time(source,report,*,progress=lambda stage:None):
+    """CL02: where one sheet carries several floor plans, measure each on its own, at its own scale and as its own storey."""
+    from pb_sheet_drawing_isolation import find_floor_plans, on_original_pages, one_plan_per_page
+    from pb_sheet_orientation import with_original_digest
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN
+    from tempfile import TemporaryDirectory
+    pages=[p['page_index'] for p in report['page_selection'] if p['classification']==FLOOR_PLAN]
+    with fitz.open(source) as doc: plans={n:a for n in pages if (a:=find_floor_plans(doc[n]))}
+    if not plans: return report
+    progress(f'Set apart the floor plans on {len(plans)} sheet(s)')
+    payload=Path(source).read_bytes(); split,holds=one_plan_per_page(payload,plans)
+    with TemporaryDirectory(prefix='one-plan-per-page-') as folder:
+        copy=Path(folder)/'plans.pdf'; copy.write_bytes(split)
+        report=_run_upright_geometry(copy,progress=progress)
+    digest=sha256(split).hexdigest()
+    for page in report['pages']:
+        if page['page_index'] in holds:
+            n,k=holds[page['page_index']]
+            page['plan_on_sheet']=dict(plans[n][k],number=k+1,of=len(plans[n]))
+    report=with_original_digest(on_original_pages(report,holds),digest,sha256(payload).hexdigest())
+    report['floor_plans_set_apart']={'basis':'blank_paper_between_named_floor_plans','split_copy_sha256':digest,
+                                     'sheets':[{'page_index':n,'floor_plans':[dict(a) for a in plans[n]]} for n in sorted(plans)]}
+    return report
+
+
 def _run_with_the_plan_on_its_own(source,*,expected_source_sha256=None,progress=lambda stage:None):
     """CL02: where a plan shares its sheet with another drawing, trace it from a copy without that drawing."""
     from pb_sheet_drawing_isolation import find_other_drawings, isolated_pdf, isolation_record
@@ -256,14 +281,13 @@ def _run_with_the_plan_on_its_own(source,*,expected_source_sha256=None,progress=
     from tempfile import TemporaryDirectory
     report=_run_upright_geometry(source,expected_source_sha256=expected_source_sha256,progress=progress)
     blocked=[p['page_index'] for p in report['pages'] if p.get('reason')=='mixed_sheet_requires_isolation']
-    if not blocked: return report
     with fitz.open(source) as doc: areas={n:a for n in blocked if (a:=find_other_drawings(doc[n]))}
-    if not areas: return report
+    if not areas: return _one_plan_at_a_time(source,report,progress=progress)
     progress(f'Set apart the other drawings on {len(areas)} sheet(s)')
     payload=Path(source).read_bytes(); isolated=isolated_pdf(payload,areas)
     with TemporaryDirectory(prefix='plan-on-its-own-') as folder:
         copy=Path(folder)/'isolated.pdf'; copy.write_bytes(isolated)
-        report=_run_upright_geometry(copy,progress=progress)
+        report=_one_plan_at_a_time(copy,_run_upright_geometry(copy,progress=progress),progress=progress)
     record=isolation_record(isolated,areas)
     report=with_original_digest(report,record['isolated_copy_sha256'],sha256(payload).hexdigest())
     report['sheet_drawing_isolation']=record
