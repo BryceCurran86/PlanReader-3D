@@ -135,3 +135,12 @@ test("PV26-PV35: AU house templates auto-build slab, ceilings, roof, room schedu
   assert.ok(noon.elevationDeg > dusk.elevationDeg);
   assert.equal(dusk.colourHex, "#ffd59e");
 });
+
+test("a room's size is the clear size inside its walls, not to the middle of them", () => {
+  const wall = (id, start, end) => ({ proposalId: id, scopeKey: SCOPE, levelId: LEVEL, start, end, heightM: 2.4, openings: [] });
+  const walls = [wall("a", [0, 0], [4, 0]), wall("b", [4, 0], [4, 3]), wall("c", [4, 3], [0, 3]), wall("d", [0, 3], [0, 0])];
+  const ceiling = { proposalId: "c1", scopeKey: SCOPE, levelId: LEVEL, start: [0.05, 0.05], end: [3.95, 2.95], heightM: 2.4,
+    polygon: [[0.05, 0.05], [3.95, 0.05], [3.95, 2.95], [0.05, 2.95]] };
+  assert.equal(computeRoomSchedule(walls, [ceiling], LEVEL, SCOPE)[0].areaM2, 11.31);
+  assert.equal(computeRoomSchedule(walls, [], LEVEL, SCOPE)[0].areaM2, 12);
+});

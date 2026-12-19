@@ -6,6 +6,7 @@
 import type { CeilingDraft, PlacedWall, PlanPoint } from "./buildPlacement.ts";
 import { newPlacementId, planLength } from "./buildPlacement.ts";
 import type { WallAdditionOpening } from "./wallAdditionProtocol.ts";
+import { pointInPolygon2D } from "./wetAreaWaterproofing.ts";
 import { extractWallGraphTopology } from "./wallGraphTopology.ts";
 import { defaultWallAssembly, type WallProfileId } from "./wallProfiles.ts";
 
@@ -95,6 +96,22 @@ export type RoomScheduleRow = {
   centroid: PlanPoint;
 };
 
+/** The ceilings standing in a room's wall loop are its clear size; the loop itself runs down the middle of the walls. */
+function clearRoomAreaM2(face: readonly PlanPoint[], faceAreaM2: number, ceilings: readonly CeilingDraft[]): number {
+  let clear = 0;
+  for (const c of ceilings) {
+    const ring: readonly PlanPoint[] = c.polygon?.length ? c.polygon : [c.start, [c.end[0], c.start[1]], c.end, [c.start[0], c.end[1]]];
+    let twice = 0, inside = 0;
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length];
+      twice += p[0] * q[1] - q[0] * p[1];
+      if (pointInPolygon2D((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, face)) inside += 1;
+    });
+    if (inside * 2 > ring.length) clear += Math.abs(twice) / 2;
+  }
+  return clear >= faceAreaM2 * 0.5 && clear <= faceAreaM2 ? clear : faceAreaM2;
+}
+
 export function computeRoomSchedule(
   walls: readonly PlacedWall[],
   ceilings: readonly CeilingDraft[],
@@ -117,7 +134,7 @@ export function computeRoomSchedule(
     return {
       roomIndex: idx + 1,
       label: `Room ${idx + 1}`,
-      areaM2: Math.round(face.areaM2 * 100) / 100,
+      areaM2: Math.round(clearRoomAreaM2(face.polygon, face.areaM2, levelCeilings) * 100) / 100,
       perimeterM: Math.round(perim * 100) / 100,
       heightM: matched ? Math.round(matched.heightM * 1000) / 1000 : 2.59,
       finish: matched?.previewFloorFinish ?? "standard",
