@@ -276,3 +276,17 @@ def test_one_plan_drawn_for_several_levels_is_counted_once_for_each():
     row = {"key": "floor", "quantity": 100.0, "status": "Measured", "note": ""}
     total = building_totals([{"rows": [row]}, {"rows": [row], "levels_on_this_plan": [1, 2, 3]}])[0]
     assert total["Total (m\u00b2)"] == 400.0 and "counted 3 times" in total["Notes"]
+
+
+def test_no_old_company_name_hides_in_the_app_source():
+    import base64, re, zlib
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for path in (root / "pb_takeoff_v11.py", root / "pb_takeoff_v11_base.py", root / "pb_planreader_3d_app.py"):
+        text = path.read_text(encoding="utf-8")
+        for packed in re.findall(r'"([A-Za-z0-9+/=]{400,})"', text):
+            try:
+                text += zlib.decompress(base64.b64decode(packed)).decode("utf-8")
+            except Exception:
+                continue
+        assert "brushworks" not in text.lower(), path.name

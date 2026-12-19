@@ -5492,7 +5492,7 @@ def hero(workspace: dict[str, Any] | None = None) -> None:
         sub = f"{builder} · {address}" if (builder and address) else (builder or address)
     else:
         title = html.escape(APP_NAME)
-        sub = "Standalone commercial painting plan reader, subscription take-off workflow and interactive 3D building model."
+        sub = "Reads building plans and measures take-offs for every trade, with an interactive 3D building model."
     st.markdown(f"<div class='pb-hero'><h1>{title}</h1><p>{sub}</p></div>", unsafe_allow_html=True)
 
 
