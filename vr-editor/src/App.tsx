@@ -527,6 +527,9 @@ export function App() {
   const isStarter=!!manifest&&manifest===starterScene;
   const baseFootprint = useMemo(() => {
     if (!manifest) return null;
+    // An opened plan keeps its own outline: one drawn wall must not become the whole building.
+    const planned = isStarter ? null : footprintBounds(manifest, isDemo);
+    if (planned) return planned;
     if (buildState.walls.length > 0) {
       const sb = starterBounds(buildState.walls);
       if (sb) return sb;
@@ -541,7 +544,7 @@ export function App() {
       }
     }
     return footprintBounds(manifest, isDemo);
-  }, [manifest, isDemo, buildState.walls]);
+  }, [manifest, isDemo, isStarter, buildState.walls]);
   const site=siteStore&&siteStore.scene===manifest?siteStore:null;
   const siteBounds=site?.bounds??null;
   const fence=site?.fence??DEFAULT_FENCE;
@@ -986,7 +989,7 @@ export function App() {
   function toggleFootprint() {
     if (!manifest || !baseFootprint) return;
     if (resizeEnabled) {
-      if(buildState.walls.length>0&&projection){
+      if(isStarter&&projection){
         const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
         const next=commitLocalFootprint(manifest,buildState,before,projection);
         if(!next){setToolMessage("Cannot apply resize: a wall, opening or hosted item would be invalid.");return;}
