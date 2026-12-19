@@ -472,8 +472,13 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
 def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], *, schedule_page_index: int) -> dict[str, dict[str, Any]]:
     """Heights by printed tag, or where every entry of that kind and width has one height."""
     found = {}
+    sizes: dict[str, set] = {}
+    for r in rows:
+        sizes.setdefault(r["tag"], set()).add((r["width_mm"], r["height_mm"]))
+    rows = [r for r in rows if not r["tag"] or len(sizes[r["tag"]]) == 1]   # two sheets that disagree on a tag settle nothing
     for op in openings:
-        wide = op.get("geometric_width_mm") or op.get("width_mm") or op.get("takeoff_width_mm")
+        # a table lists the size the plan prints (often the leaf); the drawn gap is used where nothing is printed
+        wide = op.get("printed_width_mm") or op.get("takeoff_width_mm") or op.get("geometric_width_mm") or op.get("width_mm")
         if not isinstance(wide, (int, float)):
             continue
         window = op.get("opening_category") == "window"
@@ -589,14 +594,24 @@ class OpeningHeightReader:
         if self._schedules is None:
             import fitz
 
-            from pb_shared_native_vector_inventory import shared_native_drawings
+            from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
 
             self._schedules, self._tables = [], []
             with fitz.open(self.source) as doc:
                 for s in self.sheets:
-                    if not is_schedule_sheet(s):
-                        continue
                     i = int(s["page_index"])
+                    titled = is_schedule_sheet(s)
+                    if not titled:
+                        # an untitled sheet is a schedule only when it prints a table of tagged widths and heights
+                        if s.get("classification") == "floor_plan":
+                            continue
+                        words = shared_native_words(doc[i])
+                        if not {"WIDTH", "HEIGHT"} <= {str(w[4]).strip().upper() for w in words}:
+                            continue
+                        table = read_schedule_table([(str(w[4]), tuple(float(v) for v in w[:4])) for w in words])
+                        if sum(1 for e in table if e["tag"]) >= 3:
+                            self._tables.append((i, table))
+                        continue
                     tokens = self._tokens(doc, i)
                     table = read_schedule_table(tokens)
                     if len(table) >= 3:

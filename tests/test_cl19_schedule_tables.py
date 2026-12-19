@@ -56,3 +56,23 @@ def test_internal_door_note_covers_internal_doors_only():
     assert {k: v["height_mm"] for k, v in heights_from_door_note(ops, words, page_index=2).items()} == {"in": 2340.0}
     two = words + [(0, 0, 1, 1, w) for w in "INTERNAL DOORS 2040 HIGH".split()]
     assert heights_from_door_note(ops, two, page_index=2) == {}
+
+
+def test_two_sheets_that_disagree_on_a_tag_settle_nothing():
+    rows = read_schedule_table(ROWS) + [{"tag": "W2", "width_mm": 1400, "height_mm": 1500}]
+    assert heights_from_table([op("a", 1405, "W-02")], rows, schedule_page_index=9) == {}
+
+
+def test_untitled_sheet_with_a_tagged_table_is_read(tmp_path):
+    import fitz
+    from pb_residential_opening_heights import OpeningHeightReader
+    with fitz.open() as doc:
+        doc.new_page()
+        page = doc.new_page()
+        for text, b in ROWS:
+            page.insert_text((b[0], b[3]), text, fontsize=6)
+        doc.save(tmp_path / "s.pdf")
+    reader = OpeningHeightReader(str(tmp_path / "s.pdf"), [], {}, {"sheets": [
+        {"page_index": 0, "classification": "floor_plan"}, {"page_index": 1, "classification": "not_floor_plan", "title": None}]})
+    got = reader(0, [op("a", 1405, "W-02", wall_location="external"), op("b", 2100, "W-01")])
+    assert {k: (v["height_mm"], v["sill_height_mm"], v["height_page_index"]) for k, v in got.items()} == {"a": (1200, 1140, 1), "b": (1800, 540, 1)}
