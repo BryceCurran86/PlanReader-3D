@@ -115,3 +115,13 @@ def test_a_wall_is_carried_over_an_opening_drawn_at_its_end():
     assert E._carry_walls_across_end_openings(walls, [op], scale_m=0.001, ox=0.0, oy=0.0) == 1
     assert walls[0]["start"] == [0.1, 2.0] and walls[0]["end"] == [3.0, 2.0]
     assert E._carry_walls_across_end_openings(walls, [op], scale_m=0.001, ox=0.0, oy=0.0) == 0
+
+
+def test_an_outline_made_from_rooms_is_set_square():
+    from shapely.geometry import Polygon
+    from pb_vr_ordered_geometry_exporter import _squared_up
+
+    skew = _squared_up(Polygon([(0, 0), (10, 0.2), (10.1, 8), (0, 8)]))
+    assert all(a[0] == b[0] or a[1] == b[1] for a, b in zip(skew.exterior.coords, list(skew.exterior.coords)[1:]))
+    splay = Polygon([(0, 1), (1, 0), (6, 0), (6, 6), (0, 6)])
+    assert _squared_up(splay).symmetric_difference(splay).area < 1e-6

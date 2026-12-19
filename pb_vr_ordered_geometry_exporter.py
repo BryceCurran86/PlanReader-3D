@@ -38,6 +38,10 @@ _OUTDOOR_UNENCLOSED_RE = re.compile(
 )
 
 
+_BATHROOM_KINDS = ("shower", "toilet", "bath")
+_WET_ROOM_NAME_RE = re.compile(r"\b(?:BATH|ENS|W\.?C|TOILET|PDR|POWDER|SHOWER|SHW|L'?D?DRY|LAUNDRY|LDY|WET)", re.IGNORECASE)
+
+
 def _is_outdoor_unenclosed_room(display_name: str) -> bool:
     return bool(_OUTDOOR_UNENCLOSED_RE.search(str(display_name or "")))
 
@@ -325,6 +329,28 @@ def _ceilings_up_to_the_walls(polys: Sequence[Polygon], walls: Sequence[Mapping[
     return grown, cupboards
 
 
+def _off_square_deg(a: Sequence[float], b: Sequence[float]) -> float:
+    """How far an edge is off level or plumb, in degrees, 0 to 45."""
+    turn = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 90.0
+    return min(turn, 90.0 - turn)
+
+
+def _squared_up(poly: Polygon) -> Polygon:
+    """Outline edges a few degrees off level or plumb are tracing noise: each is set straight at its own middle."""
+    pts = [list(p) for p in list(poly.simplify(0.06).exterior.coords)[:-1]]
+    n = len(pts)
+    if n < 4:
+        return poly
+    new = [p[:] for p in pts]
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        if _off_square_deg(a, b) <= 5.0:
+            k = 0 if abs(b[0] - a[0]) < abs(b[1] - a[1]) else 1
+            new[i][k] = new[(i + 1) % n][k] = (a[k] + b[k]) / 2.0
+    out = Polygon(new)
+    return out if out.is_valid and abs(out.area - poly.area) <= 0.03 * poly.area else poly
+
+
 def _extract_rooms_and_origin(
     page_result: Mapping[str, Any],
 ) -> tuple[list[dict[str, Any]], Polygon | None, float, float, float]:
@@ -427,6 +453,7 @@ def _extract_rooms_and_origin(
     enclosed_polys_m = [
         e["poly_m"] for e in room_entries if not _outdoors(e)
     ] or room_polys_m
+    enclosed_polys_m = [p.simplify(0.03) for p in enclosed_polys_m]    # a corner traced as a dozen tiny edges grows spikes when widened
 
     env = None
     for bridge_m in (0.22, 0.45, 0.85, 1.40):
@@ -452,6 +479,7 @@ def _extract_rooms_and_origin(
         smoothed = env.buffer(0.68, join_style=2).buffer(-0.68, join_style=2)
         if not smoothed.is_empty and smoothed.geom_type == "Polygon":
             env = Polygon(smoothed.exterior.coords)
+        env = _squared_up(env)
     if traced is not None:                                  # the outer wall as traced on the plan, not a guess around the rooms
         env = traced
 
@@ -1801,9 +1829,15 @@ def build_vr_editable_design_from_ordered_geometry(
         floor_first = [f for f in src_floor_fx if not f.get("host_kind")]
         worktop_next = [f for f in src_floor_fx if f.get("host_kind")]
         floors = [env] if env is not None else [e["poly_m"] for e in room_entries]        # a bench or vanity is drawn out of its room's floor
+        dry_rooms = [e["poly_m"] for e in room_entries if e["role"] != "unclassified_enclosed_region" and not _WET_ROOM_NAME_RE.search(e["display_name"])]
         for fi, fx in enumerate(floor_first):
             wx = round(float(fx["cx_pt"]) * scale_m - ox, 3)
             wz = round(float(fx["cy_pt"]) * scale_m - oy, 3)
+            fb = fx.get("bounds_pt") or ()
+            if fx.get("kind") in _BATHROOM_KINDS and len(fb) == 4:
+                middle = Point((fb[0] + fb[2]) * scale_m / 2.0, (fb[1] + fb[3]) * scale_m / 2.0)
+                if any(p.contains(middle) for p in dry_rooms):
+                    continue                                # robe shelves drawn like a shower tray
             if min(p.distance(Point(wx + ox, wz + oy)) for p in floors) > 0.10:
                 fixtures_outside += 1                       # not standing in the house: never drawn out in the yard
                 continue
