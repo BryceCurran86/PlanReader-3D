@@ -258,3 +258,11 @@ def test_areas_are_held_when_nothing_on_the_plan_confirms_its_scale():
         {"region_id": "a", "display_name": "LIVING", "floor_polygon_area_m2": 120.0, "finished_installation_area_m2": 120.0}]}}
     row = next(r for r in build_takeoff_schedule(takeoff, scale_unconfirmed=True)["rows"] if r["key"] == "floor")
     assert row["status"] == "Needs review" and "confirms its scale" in row["note"]
+
+
+def test_ordinary_doors_confirm_a_scale_and_doors_at_the_wrong_paper_size_do_not():
+    from pb_residential_scale_chains import doors_confirm_scale
+    def doors(k):
+        return [{"detector": "drawn_swing_arc", "measured_leaf_width_mm": w * k} for w in (820, 820, 720, 870, 1200)]
+    assert doors_confirm_scale(doors(1.0)) and not doors_confirm_scale(doors(1.414)) and not doors_confirm_scale(doors(0.707))
+    assert doors_confirm_scale(doors(1.0)[:3]) and not doors_confirm_scale(doors(1.0)[:2])

@@ -1239,7 +1239,7 @@ def trace_outlined_vector_floor_plan(
                     continue
 
         # Written dimensions govern: a sheet saved at another paper size still prints the scale it was drawn at.
-        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, dimensions_confirm, scale_from_chains, scale_from_room_sizes
+        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, dimensions_confirm, doors_confirm_scale, scale_from_chains, scale_from_room_sizes
 
         figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
         figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
@@ -2086,7 +2086,8 @@ def trace_outlined_vector_floor_plan(
                 mm_per_pt, [(str(w[4]), tuple(float(v) for v in w[:4])) for w in printed_sizes], drw)
             else "printed_room_sizes" if by_rooms and abs(by_rooms["mm_per_pt"] / mm_per_pt - 1.0) <= 0.06
             else "printed_overall_size" if scale_cross_check.get("status") in ("VERIFIED", "PARTIAL")
-            else "printed_room_areas" if areas_confirm_scale(regions, printed_area_places, mm_per_pt) else None)
+            else "printed_room_areas" if areas_confirm_scale(regions, printed_area_places, mm_per_pt)
+            else "ordinary_door_widths" if doors_confirm_scale(drawn_openings.get("openings") or ()) else None)
         if scale_confirmed_by is None and not read_at_mm_per_pt:
             others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
             for other in others:

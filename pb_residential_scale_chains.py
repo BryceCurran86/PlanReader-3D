@@ -320,3 +320,17 @@ def areas_confirm_scale(regions: Iterable[Mapping[str, Any]], printed: Iterable[
     pairs = [(drawn[str(p.get("region_id"))], float(p["area_m2"])) for p in printed if str(p.get("region_id")) in drawn and p.get("area_m2")]
     right = [1 for a, b in pairs if abs(a / b - 1.0) <= 2 * ROOM_SIZE_TOLERANCE]
     return len(right) >= MIN_ROOMS_TO_SET_SCALE and 2 * len(right) >= len(pairs)
+
+
+def doors_confirm_scale(openings: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether the doors drawn on the plan are the width doors are made.
+
+    A sheet saved at the next paper size draws an 820 door 580 or 1160 wide, so four ordinary doors, or three at exactly the sizes
+    doors are made in, rule that out.
+    """
+    widths = sorted(float(o["measured_leaf_width_mm"]) for o in openings if o.get("detector") == "drawn_swing_arc" and o.get("measured_leaf_width_mm"))
+    made = [w for w in widths if any(abs(w - size) <= 8.0 for size in (620.0, 720.0, 770.0, 820.0, 870.0, 920.0))]
+    if len(made) >= 3 and 2 * len(made) > len(widths):
+        return True
+    ordinary = [w for w in widths if 680.0 <= w <= 940.0]
+    return len(ordinary) >= 4 and 2 * len(ordinary) > len(widths) and 700.0 <= widths[len(widths) // 2] <= 930.0
