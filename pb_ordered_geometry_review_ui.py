@@ -220,6 +220,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 if hasattr(st,"rerun"): st.rerun()
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
+            _levels=(((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") or {}).get("levels_on_this_plan") or ()
+            if len(_levels)>1: st.info(f"This plan is drawn for levels {', '.join(map(str,_levels))}. The rows below are for one level; the building totals count it {len(_levels)} times.")
             if page["status"] == "CANDIDATE":
                 st.caption(" → ".join(page["pipeline_receipt"]["completed_review_stages"]))
                 cleanup=page.get("source_cleanup") or page.get("baseline",{}).get("source_cleanup")

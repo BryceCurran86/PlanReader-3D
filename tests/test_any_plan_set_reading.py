@@ -266,3 +266,13 @@ def test_ordinary_doors_confirm_a_scale_and_doors_at_the_wrong_paper_size_do_not
         return [{"detector": "drawn_swing_arc", "measured_leaf_width_mm": w * k} for w in (820, 820, 720, 870, 1200)]
     assert doors_confirm_scale(doors(1.0)) and not doors_confirm_scale(doors(1.414)) and not doors_confirm_scale(doors(0.707))
     assert doors_confirm_scale(doors(1.0)[:3]) and not doors_confirm_scale(doors(1.0)[:2])
+
+
+def test_one_plan_drawn_for_several_levels_is_counted_once_for_each():
+    from pb_residential_takeoff_schedule import building_totals, levels_on_one_plan
+    assert levels_on_one_plan(["LEVEL 1, 2 & 3 PLAN", "Notes"]) == (1, 2, 3)
+    assert levels_on_one_plan(["Level 5-6 (Typical) GA Plan"]) == (5, 6)
+    assert levels_on_one_plan(["LEVEL 4 PLAN"]) == () and levels_on_one_plan(["LEVEL 1-2 PLAN", "LEVEL 3-4 PLAN"]) == ()
+    row = {"key": "floor", "quantity": 100.0, "status": "Measured", "note": ""}
+    total = building_totals([{"rows": [row]}, {"rows": [row], "levels_on_this_plan": [1, 2, 3]}])[0]
+    assert total["Total (m\u00b2)"] == 400.0 and "counted 3 times" in total["Notes"]

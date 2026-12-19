@@ -128,6 +128,25 @@ def printed_floor_area(text: str) -> float | None:
     return found.pop() if len(found) == 1 else None
 
 
+_LEVELS_PLAN_RE = re.compile(
+    r"(?:TYPICAL )?LEVELS? (\d{1,2}(?: ?(?:,|&|AND|TO|-|\u2013) ?(?:LEVEL )?\d{1,2})+)(?: \(?TYPICAL\)?)?(?: (?:GA|FLOOR|GENERAL ARRANGEMENT))? PLANS?", re.IGNORECASE)
+
+
+def levels_on_one_plan(lines: Sequence[str]) -> tuple[int, ...]:
+    """The levels one plan stands for when its title names several ("LEVEL 1, 2 & 3 PLAN", "Level 1-3 (Typical) GA Plan")."""
+    found = set()
+    for line in lines:
+        m = _LEVELS_PLAN_RE.fullmatch(" ".join(str(line).split()))
+        if not m:
+            continue
+        levels: list[int] = []
+        for joint, number in re.findall(r"(^|,|&|AND|TO|-|\u2013) ?(?:LEVEL )?(\d{1,2})", m.group(1).upper()):
+            n = int(number)
+            levels += range(levels[-1] + 1, n + 1) if joint in ("TO", "-", "\u2013") and levels and n > levels[-1] else [n]
+        found.add(tuple(dict.fromkeys(levels)))
+    return found.pop() if len(found) == 1 else ()
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
@@ -460,10 +479,14 @@ def building_totals(schedules: Sequence[Mapping[str, Any]], unread_pages: Sequen
     out = []
     for key, label in (("floor", "Floors"), ("ceiling", "Ceilings"), ("inner_wall", "Internal walls"), ("outer_wall", "External walls")):
         found = [next((r for r in s.get("rows") or () if r["key"] == key), None) for s in schedules]
-        values = [r["quantity"] if r else None for r in found]
+        levels = [max(1, len(s.get("levels_on_this_plan") or ())) for s in schedules]
+        values = [r["quantity"] * n if r and r["quantity"] is not None else None for r, n in zip(found, levels)]
         ready = bool(values) and all(v is not None for v in values)
         status = REVIEW if not ready else next((x for x in (REVIEW, ESTIMATE) if any(r["status"] == x for r in found)), MEASURED)
         note = "" if ready else "; ".join(dict.fromkeys(r["note"] for r in found if r and r["quantity"] is None)) or "Not measured on every storey"
+        repeated = [s["levels_on_this_plan"] for s in schedules if len(s.get("levels_on_this_plan") or ()) > 1]
+        if repeated and ready:
+            note = " ".join("One plan is drawn for levels " + ", ".join(map(str, x)) + f", so it is counted {len(x)} times." for x in repeated)
         if unread_pages:
             status = REVIEW
             pages = ", ".join(str(int(p) + 1) for p in unread_pages)
