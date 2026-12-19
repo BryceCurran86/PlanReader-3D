@@ -72,6 +72,44 @@ def _opening_closures(openings):
     return out
 
 
+SPIKE_MM = 260.0
+WALL_CELL_MM = 420.0
+
+
+def _without_attachments(cells, regions, room_names, mm_per_pt: float):
+    """Drop what is only drawn against the outside of the wall: a tank, a plant pad, a step.
+
+    Worked inwards from the edge. A space goes when it is wider than any wall, no traced room lies in it and no room name is
+    printed in it. The wall behind it is then the edge, and stays because it is as thin as a wall.
+    """
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    rooms = []
+    for r in regions or ():
+        pts = r.get("polygon_pdf_pts") or ()
+        if len(pts) >= 3:
+            rooms.append(Polygon(pts).buffer(0))
+    rooms_all = unary_union(rooms) if rooms else Polygon()
+    names = [Point(p) for p in room_names]
+    half = WALL_CELL_MM / 2.0 / mm_per_pt
+
+    def is_attachment(c) -> bool:
+        return (not c.buffer(-half, join_style=2).is_empty and c.intersection(rooms_all).area < 0.2 * c.area
+                and not any(c.contains(n) for n in names))
+
+    loose = [c for c in cells if is_attachment(c)]
+    kept = [c for c in cells if not is_attachment(c)]
+    while loose:
+        edge = unary_union([*kept, *loose])
+        rim = unary_union([g.exterior for g in getattr(edge, "geoms", [edge])]).buffer(0.2)
+        inner = [c for c in loose if c.exterior.intersection(rim).length <= 1.0]
+        if len(inner) == len(loose):
+            break
+        loose = inner
+    return kept + loose
+
+
 def trace_exterior_wall_envelope(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -80,6 +118,8 @@ def trace_exterior_wall_envelope(
     regions: Sequence[Mapping[str, Any]] = (),
     region_of_interest: tuple[float, float, float, float] | None = None,
     heavy_wall_stroke_pt: float = 0.7,
+    without_attachments: bool = False,
+    room_names: Sequence[tuple[float, float]] = (),
 ) -> dict[str, Any]:
     from shapely.geometry import Polygon
     from shapely.ops import polygonize, unary_union
@@ -95,7 +135,16 @@ def trace_exterior_wall_envelope(
     cells = [c for c in polygonize(unary_union(lines)) if c.area > 0]
     if not cells:
         return dict(base, status="ABSTAINED", reason="wall_faces_do_not_close")
+    if without_attachments:
+        cells = _without_attachments(cells, regions, room_names, mm_per_pt)
+        if not cells:
+            return dict(base, status="ABSTAINED", reason="wall_faces_do_not_close")
     merged = unary_union(cells)
+    if without_attachments:
+        spike = SPIKE_MM / 2.0 / mm_per_pt       # a downpipe or meter box against the wall; the wall itself is never this thin
+        merged = merged.buffer(-spike, join_style=2).buffer(spike, join_style=2)
+        if merged.is_empty:
+            return dict(base, status="ABSTAINED", reason="wall_faces_do_not_close")
     parts = sorted(getattr(merged, "geoms", [merged]), key=lambda g: -g.area)
     outer = Polygon(parts[0].exterior)
     s = mm_per_pt / 1000.0
@@ -140,6 +189,8 @@ def trace_exterior_wall_envelope(
 
 
 SCALE_AGREEMENT_FRACTION = 0.005
+_ROOM_NAME_RE = re.compile(r"^(?:BED|BATH|ENS|KITCHEN|LIVING|FAMILY|DINING|LOUNGE|GARAGE|LAUNDRY|L'?DRY|WIR|STORE|STUDY|PORCH|PATIO|"
+                           r"ALFRESCO|ENTRY|MASTER|THEATRE|MEALS|SUNROOM|RUMPUS)", re.IGNORECASE)
 _OVERALL_FIGURE_RE = re.compile(r"^\d{1,2},?\d{3}$")
 
 
@@ -199,7 +250,27 @@ def cross_check_scale_against_printed_overalls(
                 verified_axis_count=verified, axes=axes)
 
 
+def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float, wall_stroke_pt: float | None, **kw) -> dict[str, Any]:
+    """The outer wall again, at the line weight this sheet draws its walls in, when the usual heavier weight left it open.
+
+    Lighter lines also carry paving, boundaries and furniture, so the second reading stands only when the printed overall
+    sizes agree with its width or its depth.
+    """
+    if envelope.get("status") == "CANDIDATE" or not wall_stroke_pt or wall_stroke_pt >= 0.7:
+        return dict(envelope)
+    names = [((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or () if _ROOM_NAME_RE.search(str(w[4]))]
+    again = trace_exterior_wall_envelope(drawings, mm_per_pt=mm_per_pt, heavy_wall_stroke_pt=0.97 * wall_stroke_pt,
+                                         without_attachments=True, room_names=names, **kw)
+    if again.get("status") != "CANDIDATE":
+        return dict(envelope)
+    check = cross_check_scale_against_printed_overalls(again, words, mm_per_pt=mm_per_pt)
+    if check.get("status") not in ("VERIFIED", "PARTIAL"):
+        return dict(envelope, lighter_line_reading="closed_but_no_printed_overall_agrees")
+    return dict(again, wall_stroke_pt=round(wall_stroke_pt, 3))
+
+
 __all__ = [
+    "envelope_at_sheet_wall_weight",
     "OUTDOOR_SPACE_RE",
     "WALL_ENVELOPE_SCHEMA_VERSION",
     "cross_check_scale_against_printed_overalls",

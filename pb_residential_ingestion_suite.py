@@ -1941,6 +1941,7 @@ def trace_outlined_vector_floor_plan(
         # CL10: external wall line from drawn faces closed across those openings.
         from pb_residential_wall_envelope import (
             cross_check_scale_against_printed_overalls,
+            envelope_at_sheet_wall_weight,
             trace_exterior_wall_envelope,
         )
         exterior_wall_envelope = trace_exterior_wall_envelope(
@@ -1951,6 +1952,11 @@ def trace_outlined_vector_floor_plan(
             region_of_interest=(bx0, by0, bx1, by1),
         )
 
+        exterior_wall_envelope = envelope_at_sheet_wall_weight(
+            exterior_wall_envelope, drw, [*ocr_words, *(page_text(page, "words") or ())], mm_per_pt=mm_per_pt,
+            wall_stroke_pt=(drawn_openings.get("wall_line_reading") or {}).get("stroke_pt"),
+            openings=drawn_openings.get("openings") or (), regions=regions, region_of_interest=(bx0, by0, bx1, by1),
+        )
         scale_cross_check = cross_check_scale_against_printed_overalls(
             exterior_wall_envelope, ocr_words, mm_per_pt=mm_per_pt,
         )
