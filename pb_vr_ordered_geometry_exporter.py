@@ -419,7 +419,7 @@ def _extract_rooms_and_origin(
         cl = ceil_by_rid.get(rid) or {}
         dr = deep_raked.get(rid) or {}
         raw_finish = str(fl.get("flooring_finish") or "").strip().lower()
-        ceil_prof = str(dr.get("ceiling_profile") or cl.get("ceiling_profile") or "flat").lower()
+        ceil_prof = str(cl.get("ceiling_profile") or dr.get("ceiling_profile") or "flat").lower()
         room_entries.append({
             "region_id": rid,
             "display_name": dname,
@@ -427,7 +427,8 @@ def _extract_rooms_and_origin(
             "poly_m": poly_m,
             "floor_finish": _FLOOR_HINT_MAP.get(raw_finish),
             "ceiling_profile": ceil_prof,
-            "ceiling_pitch_deg": dr.get("pitch_degrees") or cl.get("pitch_degrees"),
+            "ceiling_pitch_deg": cl.get("pitch_degrees") or dr.get("pitch_degrees"),
+            "ceiling_falls": cl.get("falls_towards"),
             "skylight_count": int(dr.get("skylight_count") or 0),
             "bulkhead_count": int(dr.get("bulkhead_count") or 0),
         })
@@ -1737,8 +1738,13 @@ def build_vr_editable_design_from_ordered_geometry(
             axis = "z" if span_z >= span_x else "x"
             span = max(span_x, span_z)
             rise_m = round(min(4.5, max(0.20, span * 0.5 * math.tan(math.radians(float(pitch_deg))))), 3)
+            high = "max"
+            if way := entry.get("ceiling_falls"):                # the arrow on the plan says which way it falls
+                axis = "z" if way in ("top", "bottom") else "x"
+                rise_m = round(min(4.5, max(0.05, (span_z if axis == "z" else span_x) * math.tan(math.radians(float(pitch_deg))))), 3)
+                high = "max" if way in ("top", "left") else "min"
             if wall_h_m + rise_m <= 19.5:
-                ceil_item["profile"] = {"kind": "raked", "axis": axis, "riseM": rise_m, "highSide": "max"}
+                ceil_item["profile"] = {"kind": "raked", "axis": axis, "riseM": rise_m, "highSide": high}
                 raked_ceiling_count += 1
         draft_ceilings.append(ceil_item)
 

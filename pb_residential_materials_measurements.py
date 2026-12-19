@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 import fitz
-from shapely.geometry import Polygon, box
+from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
 from pb_residential_heights_ceilings import (
+    ceiling_falls,
     calculate_raked_ceiling_geometry,
     extract_line_and_wrapped_text_spans,
 )
@@ -50,7 +51,7 @@ _WALL_FINISH_HEIGHT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_RAKED_LABEL_RE = re.compile(r"\bRAKED\s+CEILING\b", re.IGNORECASE)
+_RAKED_LABEL_RE = re.compile(r"\b(?:RAK|SLOP)(?:ED|ING)\s+CEILING\b", re.IGNORECASE)
 _FLAT_LABEL_RE = re.compile(r"\bFLAT\s+CEILING\b", re.IGNORECASE)
 MIN_INSIDE_PARENT_SHARE = 0.5
 
@@ -406,6 +407,7 @@ def compute_independent_residential_measurements(
         elif _FLAT_LABEL_RE.search(txt):
             flat_pts.append(pt)
             matched_flat_lines.add(idx_s)
+    falls = [(Point(x, y), way) for x, y, way in ceiling_falls(page_words)]
     used_pair_raked: set[int] = set()
     used_pair_flat: set[int] = set()
     for pair_txt, pair_bb, i1, i2 in wrapped_pairs:
@@ -615,6 +617,9 @@ def compute_independent_residential_measurements(
                 "pitch_degrees": dominant_pitch_degrees,
                 "measured_independently_of_floor": True,
             }
+            ways = {way for pt, way in falls if poly.covers(pt)}
+            if len(ways) == 1:
+                ceil_entry["falls_towards"] = ways.pop()
             if reg.get("primary_region_area_m2") is not None:
                 ceil_entry["primary_region_raked_area_m2"] = round(
                     float(reg["primary_region_area_m2"]) / math.cos(math.radians(float(dominant_pitch_degrees))), 4

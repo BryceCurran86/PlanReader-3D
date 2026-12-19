@@ -67,7 +67,7 @@ _FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("dropped_ceiling", re.compile(r"\b(?:DROPPED|LOWERED|STEPPED)\s+CEILING\b", re.IGNORECASE)),
     ("recessed_ceiling", re.compile(r"\b(?:RECESSED|COFFERED)\s+CEILING\b", re.IGNORECASE)),
     ("skylight", re.compile(r"\bSKYLIGHT(?:\s+(?:OVER|SHAFT))?\b", re.IGNORECASE)),
-    ("raked_ceiling_zone", re.compile(r"\[?\bRAKED\s+CEILING\b\]?", re.IGNORECASE)),
+    ("raked_ceiling_zone", re.compile(r"\[?\b(?:RAK|SLOP)(?:ED|ING)\s+CEILING\b\]?", re.IGNORECASE)),
     ("flat_ceiling_zone", re.compile(r"\[?\bFLAT\s+CEILING\b\]?", re.IGNORECASE)),
     ("squareset_ceiling", re.compile(r"\bSQUARE[\s-]?SET\s+CEILING\b", re.IGNORECASE)),
 )
@@ -786,6 +786,30 @@ def extract_line_and_wrapped_text_spans(
     return single_spans, wrapped_pairs
 
 
+_CEILING_PITCH_RE = re.compile(r"\b(?:RAK|SLOP)(?:ED|ING)\b[A-Z ]{0,25}\bCEILING\b[^0-9]{0,6}(\d{1,2}(?:\.\d{1,2})?)\s*(?:°|º|DEG)", re.IGNORECASE)
+
+
+def ceiling_falls(words: Sequence[Sequence[Any]]) -> list[tuple[float, float, str]]:
+    """Which way each ceiling marked "SLOPING CEILING ... DN" falls: (x, y, "top" | "bottom" | "left" | "right"), where the note is printed.
+
+    DN is written at the low end of the arrow, in line with the note."""
+    def middle(w) -> tuple[float, float]:
+        return (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0
+
+    starts = [w for w in words or () if re.fullmatch(r"\[?(?:RAK|SLOP)(?:ED|ING)", str(w[4]), re.IGNORECASE)]
+    out = []
+    for dn in (w for w in words or () if str(w[4]).upper() == "DN"):
+        x, y = middle(dn)
+        letter = min(float(dn[2]) - float(dn[0]), float(dn[3]) - float(dn[1]))
+        for s in starts:
+            sx, sy = middle(s)
+            across, along = sorted((abs(x - sx), abs(y - sy)))
+            if across <= letter and letter * 3 < along <= letter * 16:
+                out.append(((x + sx) / 2.0, (y + sy) / 2.0,
+                            ("left" if x < sx else "right") if abs(x - sx) > abs(y - sy) else ("top" if y < sy else "bottom")))
+    return out
+
+
 def extract_ceiling_pitches_and_features(
     pdf_path: str | Path,
     *,
@@ -795,6 +819,7 @@ def extract_ceiling_pitches_and_features(
     pitches: list[dict[str, Any]] = []
     features: list[dict[str, Any]] = []
     explicit_sills: list[float] = []
+    ceiling_pitches: set[float] = set()
 
     with fitz.open(pdf_path) as doc:
         indices = list(page_indices) if page_indices is not None else list(range(len(doc)))
@@ -815,6 +840,7 @@ def extract_ceiling_pitches_and_features(
                             "source_text": line_text,
                             "bbox_pdf_pts": bbox,
                         })
+                ceiling_pitches.update(float(m.group(1)) for m in _CEILING_PITCH_RE.finditer(line_text) if 1.0 <= float(m.group(1)) <= 60.0)
                 for m in _EXPLICIT_SILL_RE.finditer(line_text):
                     raw = m.group(1) or m.group(2)
                     if raw:
@@ -860,6 +886,7 @@ def extract_ceiling_pitches_and_features(
     return {
         "schema_version": RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION,
         "dominant_pitch_degrees": dominant_pitch,
+        "printed_ceiling_pitch_degrees": next(iter(ceiling_pitches)) if len(ceiling_pitches) == 1 else None,
         "pitch_observations": pitches,
         "explicit_sill_heights_mm": sorted(set(explicit_sills)),
         "feature_counts": dict(sorted(feature_counts.items())),

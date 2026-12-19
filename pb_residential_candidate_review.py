@@ -404,6 +404,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         )
     resolved_raked_pitch = (
         figured_and_tiling.get("raked_pitch_witness_degrees")
+        or features.get("printed_ceiling_pitch_degrees")
         or features.get("dominant_pitch_degrees")
     )
     nine_trade_takeoff=build_unified_nine_trade_takeoff(

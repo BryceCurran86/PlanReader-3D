@@ -92,6 +92,27 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
 
 
+def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Sequence[Mapping[str, Any]],
+                             mm_per_pt: float | None) -> tuple[list[str], Optional[float]]:
+    """Rooms with a sloping ceiling, and the wall they have above its low side: known only when every slope and its direction are printed."""
+    import math
+
+    sloping = [r for r in ceilings if r.get("ceiling_profile") == "raked"]
+    shapes = {str(r.get("region_id")): r.get("polygon_pdf_pts") or () for r in regions or ()}
+    extra: Optional[float] = 0.0 if mm_per_pt else None
+    for row in sloping:
+        ring, way, pitch = shapes.get(str(row.get("region_id"))) or (), row.get("falls_towards"), _num(row.get("pitch_degrees"))
+        if extra is None or len(ring) < 3 or not way or not pitch:
+            extra = None
+            break
+        axis, sign = (1 if way in ("top", "bottom") else 0), (1 if way in ("top", "left") else -1)
+        low = min(sign * p[axis] for p in ring)
+        for a, b in zip(ring, [*ring[1:], ring[0]]):
+            above = (sign * a[axis] + sign * b[axis]) / 2.0 - low
+            extra += math.dist(a, b) * above * math.tan(math.radians(pitch)) * (float(mm_per_pt) / 1000.0) ** 2
+    return [str(r.get("display_name")) for r in sloping], extra
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
@@ -142,8 +163,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if w:
         net, gross, cut = (w.get(k) for k in ("total_net_wall_area_m2", "total_gross_wall_area_m2", "total_opening_deduction_m2"))
         why = "" if net is not None else "No wall height is printed on the plan, so wall areas are held"
+        high_rooms, extra = walls_above_the_low_side(ceilings, regions, m.get("mm_per_pt") or takeoff.get("mm_per_pt"))
+        basis = why or f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows"
+        if high_rooms and not why:
+            basis += (f". Measured to the standard ceiling height: the walls also run up under the sloping ceiling in {', '.join(high_rooms)}"
+                      + (f", about {extra:,.1f} m² more if the low side is at the standard height" if extra else ". Check the sections for that height"))
         add("inner_wall", "Internal walls", "Total internal wall area, openings taken out", net, "m²", ("Plastering",), always=True,
-            note=why or f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows")
+            note=basis, **({"status": ESTIMATE} if high_rooms and not why else {}))
         for key, item, field in (("dry", "Dry rooms", "internal_dry_plasterboard_net_m2"), ("wet", "Wet rooms", "internal_wet_area_net_m2"),
                                  ("garage", "Garage", "internal_garage_net_m2")):
             add(f"inner_wall.{key}", "Internal walls", item, w.get(field), "m²", (), kind="part", of="inner_wall")
