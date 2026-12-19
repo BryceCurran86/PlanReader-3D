@@ -291,6 +291,61 @@ def _traced_outer_wall_m(page_result: Mapping[str, Any], room_entries: Sequence[
     return Polygon(inside.exterior.coords)
 
 
+ROOF_OVER_CEILING_M = 0.2
+
+
+def _split_roof(ceilings: Sequence[Mapping[str, Any]], ext_ring: Sequence[Sequence[float]], pitches: Sequence[float], plate_m: float) -> Optional[dict[str, Any]]:
+    """Two single slopes meeting at a high wall: the roof of a plan that prints two pitches and arrows its sloping ceilings one way.
+
+    One slope follows the ceilings up from the low outside wall to where they top out; the other printed pitch falls away behind it.
+    The editor draws a single slope rising down or across the plan only, so ceilings falling the other way keep the plain roof."""
+    sloping = [x for x in ceilings if (x.get("profile") or {}).get("kind") == "raked" and x.get("polygon")]
+    sides = {(x["profile"]["axis"], x["profile"]["highSide"]) for x in sloping}
+    if len(sides) != 1 or len(ext_ring) < 3 or len(set(pitches)) != 2:
+        return None
+    axis, high_side = sides.pop()
+    if high_side != "max":
+        return None
+    k = 1 if axis == "z" else 0
+    lead = max(sloping, key=lambda x: x["profile"]["riseM"])
+    reach = [p[k] for p in lead["polygon"]]
+    slope = math.degrees(math.atan2(lead["profile"]["riseM"], max(reach) - min(reach)))
+    near = min(pitches, key=lambda p: abs(p - slope))
+    if abs(near - slope) > 1.0:
+        return None
+    far = next(p for p in pitches if p != near)
+    lo, hi = [min(p[i] for p in ext_ring) for i in (0, 1)], [max(p[i] for p in ext_ring) for i in (0, 1)]
+    high, across = max(reach), 1 - k
+    front, back = high - lo[k], hi[k] - high
+    if not 1.0 < back <= front or min(near, far) < 5.0 or max(near, far) > 60.0:
+        return None
+
+    def section(n: int, kind: str, start: float, run: float, pitch: float) -> dict[str, Any]:
+        at, size = [0.0, 0.0], [0.0, 0.0]
+        at[k], at[across], size[k], size[across] = start, lo[across], run, hi[across] - lo[across]
+        return {"id": f"roof@north~{n}", "levelId": "level-1", "kind": kind, "x": round(at[0], 3), "z": round(at[1], 3), "y": round(plate_m + ROOF_OVER_CEILING_M, 3),
+                "width": round(size[0], 3), "depth": round(size[1], 3), "pitch": round(pitch, 2), "ridge": "x" if k else "z"}
+
+    # the far slope is the back half of a gable whose front half lies hidden under the near slope
+    eave = plate_m + ROOF_OVER_CEILING_M
+
+    def upstand(a: Sequence[float], b: Sequence[float]) -> list[list[float]]:
+        """The wall between the top plate and the roof over one straight run, as triangles."""
+        under_near = (a[k] + b[k]) / 2.0 < high
+        (al, ah), (bl, bh) = (((p[0], plate_m, p[1]), (p[0], eave + ((p[k] - lo[k]) * math.tan(math.radians(near)) if under_near
+                                else (hi[k] - p[k]) * math.tan(math.radians(far))), p[1])) for p in (a, b))
+        return [[round(v, 3) for v in q] for q in (al, bl, bh, al, bh, ah)]
+
+    fills = []
+    for a, b in zip(ext_ring, [*ext_ring[1:], ext_ring[0]]):
+        t = (high - a[k]) / (b[k] - a[k]) if abs(b[k] - a[k]) > 1e-6 else -1.0
+        middle = [a[i] + t * (b[i] - a[i]) for i in (0, 1)]
+        for p, q in (((a, middle), (middle, b)) if 0.0 < t < 1.0 else ((a, b),)):
+            if math.dist(p, q) > 0.05:
+                fills.append({"id": f"gable@north~{len(fills) + 1}", "vertices": upstand(p, q)})
+    return {"sections": [section(1, "skillion", lo[k], front, near), section(2, "gable", high - back, 2 * back, far)], "gables": fills[:64]}
+
+
 def _ceilings_up_to_the_walls(polys: Sequence[Polygon], walls: Sequence[Mapping[str, Any]], ext_ring: Sequence[tuple[float, float]],
                               *, reach_m: float = 1.3, step_m: float = 0.1) -> tuple[list[Polygon], list[Polygon]]:
     """Each room's ceiling carried to the walls around it, then the ceilings of cupboards and robes no room covers.
@@ -1801,6 +1856,12 @@ def build_vr_editable_design_from_ordered_geometry(
         "slabEnabled": True,
     }
 
+    printed = {float(o["pitch_degrees"]) for o in (ev.get("ceiling_features") or {}).get("pitch_observations") or () if o.get("pitch_degrees")}
+    if roof_mode == "gable" and (split := _split_roof(draft_ceilings, ext_ring or (), sorted(printed), wall_h_m)):
+        shell["roofOptions"] = {"overhangM": 0.3, "fasciaM": 0.17, "gutterWidthM": 0.13, "gutterDepthM": 0.14, "materials": {}, **split}
+        shell["roof"] = "off"                                    # sections stand in for the editor's one roof over the whole outline
+        roof_authority = "two_printed_pitches_meeting_where_the_sloping_ceilings_top_out"
+
     # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
     placed_fixtures = 0
@@ -2066,7 +2127,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "fixturesOutsideHouse": fixtures_outside,
             "placedDownlights": placed_downlights,
             "slabThicknessMm": slab_mm,
-            "roofMode": shell["roof"],
+            "roofMode": "split" if shell.get("roofOptions") else shell["roof"],
             "roofPitchDeg": shell["pitchDeg"] if roof_mode != "off" else None,
             "doorsCoveredOver": 0,
         },
@@ -2163,8 +2224,9 @@ def recalculate_takeoff_from_vr_draft(
     int_net_m2 = max(0.0, (int_gross_m2 + ext_gross_m2) - (int_op_deduct_m2 + ext_op_deduct_m2))
     plates_lm = (ext_run_m + int_run_m) * 3.0
     skirting_lm = max(0.0, total_room_perim_m - doorway_skirting_deduct_lm)
-    pitch_deg = float(shell.get("pitchDeg") or 0.0) if shell.get("roof") == "gable" else 0.0
-    roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if (shell.get("roof") != "off" and 0.0 <= pitch_deg < 65.0) else 0.0
+    in_sections = bool((shell.get("roofOptions") or {}).get("sections"))
+    pitch_deg = float(shell.get("pitchDeg") or 0.0) if shell.get("roof") == "gable" or in_sections else 0.0
+    roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if ((shell.get("roof") != "off" or in_sections) and 0.0 <= pitch_deg < 65.0) else 0.0
 
     # Patch base_live_costing lines with geometry-driven quantities, preserving non-geometric trades
     live_qty_updates: dict[str, float] = {

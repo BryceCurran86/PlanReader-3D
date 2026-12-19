@@ -35,3 +35,19 @@ def test_walls_under_a_sloping_ceiling_are_not_called_fully_measured():
     assert names == ["MEDIA"] and abs(extra - 2 * 4 * 4 * math.tan(math.radians(15))) < 0.01
     assert walls_above_the_low_side([{**row, "falls_towards": None}], [ROOM], 20.0) == (["MEDIA"], None)
     assert walls_above_the_low_side([], [ROOM], 20.0)[0] == []
+
+
+def test_two_printed_pitches_make_a_split_roof_only_where_the_ceilings_say_so():
+    from pb_vr_ordered_geometry_exporter import _split_roof
+
+    ring = [(0, 0), (12, 0), (12, 10), (0, 10)]
+    rise = round(6 * math.tan(math.radians(15)), 3)
+    room = {"polygon": [[1, 0], [8, 0], [8, 6], [1, 6]], "profile": {"kind": "raked", "axis": "z", "riseM": rise, "highSide": "max"}}
+    got = _split_roof([room], ring, [10.0, 15.0], 2.4)
+    near, far = got["sections"]
+    assert (near["kind"], near["z"], near["depth"], near["pitch"]) == ("skillion", 0, 6, 15.0)
+    assert (far["kind"], far["z"], far["depth"], far["pitch"]) == ("gable", 2, 8, 10.0)          # its front half is hidden under the near slope
+    assert max(v[1] for g in got["gables"] for v in g["vertices"]) < 2.4 + 0.2 + rise + 0.01
+    assert _split_roof([room], ring, [15.0], 2.4) is None
+    assert _split_roof([], ring, [10.0, 15.0], 2.4) is None
+    assert _split_roof([{**room, "profile": {**room["profile"], "highSide": "min"}}], ring, [10.0, 15.0], 2.4) is None
