@@ -344,6 +344,8 @@ def _place_on_outer_wall(row: dict[str, Any], outer_wall: Any, regions, mm_per_p
         if not outside and OUTDOOR_SPACE_RE.search(name) and not _INDOOR_ROOM_RE.search(name) and len(reg.get("polygon_pdf_pts") or ()) >= 3:
             outside = room_is_at_opening(Polygon(reg["polygon_pdf_pts"]).buffer(0), opening, mm_per_pt)
     rooms = list(row.get("adjacent_room_ids") or ())
+    if str(row.get("opening_category") or "") == "robe_slider":        # a robe is inside even when it backs onto the outer wall
+        outside = False
     if outside:
         row["wall_location"] = "external"
         if row.get("facade_orientation") == "internal":

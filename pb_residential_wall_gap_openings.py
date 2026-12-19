@@ -44,7 +44,7 @@ _LEVEL_TOL_PT = 0.35
 _TAG_RE = re.compile(r"^(W|SD|SGD|D|FD|GD|CS|BF|ST)\s*-?\s*(\d{1,4}[A-Z]?)$", re.IGNORECASE)
 _WINDOW_TAGS = {"W"}
 _SLIDING_TAGS = {"SD", "SGD", "ST"}
-_CATEGORY_BY_TAG = {"CS": "cavity_slider", "BF": "bifold_door", "GD": "garage_door"}
+_CATEGORY_BY_TAG = {"CS": "cavity_slider", "BF": "bifold", "GD": "garage_door"}
 
 
 def _xy(p: Any) -> tuple[float, float]:
@@ -715,6 +715,13 @@ def _boxes_meet(a, b) -> bool:
 
 
 LEAF_MIN_MM, LEAF_MAX_MM = 550.0, 1300.0
+def _centre_inside(box, region, margin: float) -> bool:
+    if region is None:
+        return True
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return region[0] - margin <= cx <= region[2] + margin and region[1] - margin <= cy <= region[3] + margin
+
+
 LEAF_TO_OPENING_MM = 150.0
 
 
@@ -852,6 +859,25 @@ def detect_drawn_plan_openings(
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
         others.append(g)
+    # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
+    unnamed_panels: list[dict[str, Any]] = []
+    if mm_per_pt and mm_per_pt > 0:
+        from pb_residential_sliding_panels import sliding_panel_runs
+
+        panels = sliding_panel_runs([s[1:5] for s in _axis_segments(drawings, arc_paths)], mm_per_pt=mm_per_pt, words=[*words, *tag_words])
+        swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
+        for kind, rows in panels.items():
+            for row in rows:
+                box = row["bounds_pdf_pts"]
+                if not _centre_inside(box, region_of_interest, MAX_WALL_MM / mm_per_pt) or any(_boxes_meet(box, b) for b in swung):
+                    continue
+                same = [o for o in others if _boxes_meet(box, o["bounds_pdf_pts"])]
+                if kind == "unnamed":
+                    unnamed_panels += [] if same else [row]
+                elif not same:
+                    others.append(row)
+                elif len(same) == 1 and not same[0].get("tag_bound") and same[0]["opening_category"] in ("window", "sliding_door", "open_passage"):
+                    same[0].update({k: row[k] for k in ("opening_category", "panel_count", "named_by", "evidence_basis")})
     others += tagged_windows_in_drawn_walls(
         drawings, mm_per_pt=mm_per_pt, words=[*words, *tag_words], region_of_interest=region_of_interest,
         taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
@@ -863,6 +889,14 @@ def detect_drawn_plan_openings(
         words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)],
         tag_re=_DOOR_TAG_RE, category="door",
     )
+    if mm_per_pt and mm_per_pt > 0:
+        from pb_residential_garage_doors import garage_door_names, garage_doors_between_jambs, name_garage_doors
+
+        unread = name_garage_doors(others, garage_door_names([*words, *tag_words]), mm_per_pt=mm_per_pt)
+        others += [g for g in garage_doors_between_jambs(
+            [s[1:5] for s in _axis_segments(drawings, arc_paths)], unread, mm_per_pt=mm_per_pt,
+            taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
+        ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
@@ -879,6 +913,7 @@ def detect_drawn_plan_openings(
         "openings": openings,
         "counts_by_category": dict(sorted(Counter(o["opening_category"] for o in openings).items())),
         "printed_tags_exceed_openings": printed_tag_shortfall(tag_words if any(_WINDOW_TAG_RE.fullmatch(str(w[4]).strip().upper()) for w in tag_words) else words, openings, around),
+        "sliding_panels_without_a_name": unnamed_panels,
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
                               "swings_closed": closed, "swings_closed_at_default": first_closed},

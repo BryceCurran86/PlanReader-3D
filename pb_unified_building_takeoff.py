@@ -954,6 +954,9 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     drawn = evidence.get("drawn_opening_audit") or {}
     for row in drawn.get("printed_tags_exceed_openings") or ():
         items.append({"category": "tagged_openings_not_read", "detail": f"the plan prints {row['tags_printed']} {row['kind']} tags ({', '.join(row['tags'])}) but only {row['openings_read']} {row['kind']} openings were read; add the missing ones before using wall areas"})
+    if drawn.get("sliding_panels_without_a_name"):
+        rows = drawn["sliding_panels_without_a_name"]
+        items.append({"category": "sliding_panels_without_a_name", "detail": f"{len(rows)} sets of sliding panels have nothing printed to say whether they are a door, robe or window ({', '.join(str(round(r['gap_width_mm'])) for r in rows)} mm wide); name them before using wall areas"})
     if drawn.get("abstained_arcs"):
         items.append({"category": "door_swings_without_a_doorway", "detail": f"{len(drawn['abstained_arcs'])} of {drawn.get('swing_arc_count')} drawn door swings could not be tied to one doorway"})
     sp = evidence.get("space_accounting") or {}
