@@ -653,6 +653,7 @@ def detect_swing_doors(
             native_path_ids=sorted(set(arc_idx + leaf_idx)),
         ))
         doors[-1].wall_gap_index = g
+        doors[-1].open_ends = [[round(v, 3) for v in max((m[0].start, m[0].end), key=lambda e: math.dist(e, m[1]))] for m in members]
         doors[-1].assembly = (gap_mm, sidelight_mm)
     doors.sort(key=lambda d: (round(d.bounds_pdf_pts[1], 1), round(d.bounds_pdf_pts[0], 1)))
     for k, d in enumerate(doors, 1):
@@ -661,6 +662,7 @@ def detect_swing_doors(
     for d in doors:
         r = d.to_dict()
         r["wall_gap_index"] = d.wall_gap_index
+        r["open_leaf_end_pdf_pts"] = d.open_ends
         r["wall_thickness_mm"] = gaps[d.wall_gap_index].get("wall_thickness_mm")
         gap_mm, sidelight_mm = d.assembly
         r["width_basis"] = "jamb_to_jamb_drawn_gap" if sidelight_mm is None else "drawn_leaf_within_sidelight_assembly"

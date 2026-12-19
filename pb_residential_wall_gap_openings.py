@@ -890,6 +890,26 @@ def detect_drawn_plan_openings(
         words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)],
         tag_re=_DOOR_TAG_RE, category="door",
     )
+    from pb_residential_sliding_panels import mouths_of_recesses, openings_of_printed_width, sliders_of_printed_size
+
+    swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
+    printed_sliders = []
+    for s in [*sliders_of_printed_size(drawings, [*words, *tag_words], mm_per_pt=mm_per_pt),
+              *openings_of_printed_width(drawings, [*words, *tag_words], mm_per_pt=mm_per_pt)]:
+        box = s["bounds_pdf_pts"]
+        if not _centre_inside(box, region_of_interest, MAX_WALL_MM / mm_per_pt) or any(_boxes_meet(box, b) for b in swung):
+            continue
+        lies = lambda b: b[2] - b[0] >= b[3] - b[1]
+        same = [o for o in others if _boxes_meet(box, o["bounds_pdf_pts"]) and lies(box) == lies(o["bounds_pdf_pts"])]   # not one round the corner
+        if not same:
+            printed_sliders.append(s)
+        elif (s["gap_kind"] == "printed_size_frame" and len(same) == 1 and not same[0].get("tag_bound")
+              and same[0]["opening_category"] in ("window", "open_passage")):
+            same[0].update({k: s[k] for k in ("opening_category", "panel_count", "named_by", "evidence_basis", "label", "tag_bound",
+                                              "height_mm", "width_mm", "printed_width_mm")})
+    others += printed_sliders
+    mouths = set(mouths_of_recesses(others, mm_per_pt=mm_per_pt))
+    others = [o for i, o in enumerate(others) if i not in mouths]
     if mm_per_pt and mm_per_pt > 0:
         from pb_residential_garage_doors import garage_door_names, garage_doors_between_jambs, name_garage_doors
 

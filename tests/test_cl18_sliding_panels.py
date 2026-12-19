@@ -82,3 +82,56 @@ def test_framed_panels_that_step_sideways_without_lapping_are_one_stacker():
     (door,) = sliding_panel_runs(segs, mm_per_pt=mm, words=tag)["named"]
     assert door["opening_category"] == "stacker" and door["panel_count"] == 3 and abs(door["gap_width_mm"] - 4100) < 5
     assert not sliding_panel_runs(segs, mm_per_pt=mm)["named"]
+
+
+def test_two_sliders_that_meet_at_a_corner_are_read_from_their_printed_sizes():
+    from pb_residential_sliding_panels import sliders_of_printed_size
+    blue, black = (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)
+    path = lambda c, *lines: {"type": "s", "color": c, "width": 0.4, "items": [("l", a, b) for a, b in lines]}
+    mm = 1000.0 / 28.35                                                         # 1:100
+    across = [path(black, *(((0, y), (85, y)) for y in (0.0, 0.5, 3.0))), path(blue, *(((x, 1.5), (x + 28.5, 1.5)) for x in (0, 28, 56)))]
+    down = [path(black, *(((x, 3), (x, 62.5)) for x in (85.0, 85.5, 88.0))), path(blue, ((86.5, 3), (86.5, 33)), ((86.5, 32), (86.5, 62)))]
+    word = lambda t, x0, y0, x1, y1: (x0, y0, x1, y1, t)
+    words = [word("2430", 30, -12, 42, -6), word("SGD", 44, -12, 56, -6), word("2421", 74, 30, 80, 42), word("SGD", 74, 16, 80, 28)]
+    got = sliders_of_printed_size([*across, *down], words, mm_per_pt=mm)
+    assert [(s["label"], s["opening_category"], s["panel_count"]) for s in got] == [("2430 SGD", "stacker", 3), ("2421 SGD", "sliding_door", 2)]
+    assert [round(s["gap_width_mm"], -2) for s in got] == [3000.0, 2100.0]
+    # a frame of another length, or one with no panels in it, is not that door
+    assert sliders_of_printed_size(across, [word("2420", 30, -12, 42, -6), words[1]], mm_per_pt=mm) == []
+    assert sliders_of_printed_size(across[:1], words[:2], mm_per_pt=mm) == []
+
+
+def _path(*lines, color=(0.0, 0.0, 0.0)):
+    return {"type": "s", "color": color, "width": 0.3, "items": [("l", a, b) for a, b in lines]}
+
+
+def _word(t, x0, y0, x1, y1):
+    return (x0, y0, x1, y1, t)
+
+
+def test_openings_that_run_up_to_a_cross_wall_are_read_from_their_printed_width():
+    from pb_residential_sliding_panels import openings_of_printed_width
+    mm = 1000.0 / 28.35
+    dashes = [((x, y), (x + 5, y)) for y in (0.0, 1.4) for x in (0.0, 9.1, 18.2)]                     # 23.2 pt = 820 mm
+    words = [_word("820", 2, -10, 12, -4), _word("SQ", 14, -10, 20, -4), _word("SET", 22, -10, 32, -4)]
+    got = openings_of_printed_width([_path(*dashes)], words, mm_per_pt=mm)
+    assert [(g["opening_category"], round(g["gap_width_mm"], -1)) for g in got] == [("open_passage", 820)]
+    assert openings_of_printed_width([_path(*dashes)], [_word("1130", 2, -10, 12, -4), *words[1:]], mm_per_pt=mm) == []
+
+    pocket = [((24.7, y), (60, y)) for y in (99.0, 101.6)]
+    leaf = [((20.4, y), (45.06, y)) for y in (99.8, 100.8)]
+    cross = [((0, 80), (0, 120))]
+    words = [_word("870", 2, 90, 12, 96), _word("CSD", 14, 90, 26, 96)]
+    got = openings_of_printed_width([_path(*pocket, *leaf, *cross)], words, mm_per_pt=mm)
+    assert [(g["opening_category"], g["gap_width_mm"]) for g in got] == [("cavity_slider", 870.0)]
+    assert openings_of_printed_width([_path(*pocket, *leaf)], words, mm_per_pt=mm) == []                # nothing for it to close on
+
+
+def test_a_recess_between_two_facing_windows_is_outdoors_and_its_mouth_is_no_opening():
+    from pb_residential_sliding_panels import mouths_of_recesses
+    mouth = {"opening_category": "open_passage", "tag_bound": False, "bounds_pdf_pts": [812, 217, 857, 224]}
+    left = {"opening_category": "window", "bounds_pdf_pts": [809.6, 224, 812.3, 241]}
+    right = {"opening_category": "window", "bounds_pdf_pts": [857.3, 224, 860, 241]}
+    assert mouths_of_recesses([mouth, left, right], mm_per_pt=35.28) == [0]
+    assert mouths_of_recesses([mouth, left], mm_per_pt=35.28) == []
+    assert mouths_of_recesses([dict(mouth, tag_bound=True), left, right], mm_per_pt=35.28) == []
