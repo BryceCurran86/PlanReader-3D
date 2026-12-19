@@ -473,6 +473,8 @@ def compute_independent_residential_measurements(
     inside_parent = zones_inside_their_parent(regions, figured_room_matches)
     outdoor = {str(r.get("region_id") or "") for r in regions if OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))
                and not re.search(r"\b(?:LIVING|KITCHEN|MEALS|DINING|FAMILY|ENTRY)\b(?!\s+COURT)", str(r.get("display_name") or ""), re.IGNORECASE)}
+    open_to_sky = {str(r.get("region_id") or "") for r in regions if str(r.get("region_id") or "") in outdoor
+                   and re.search(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+SKY)\b", str(r.get("display_name") or ""), re.IGNORECASE)}
     unlined_walls: list[dict[str, Any]] = []
     floor_rows: list[dict[str, Any]] = []
     ceiling_rows: list[dict[str, Any]] = []
@@ -550,10 +552,12 @@ def compute_independent_residential_measurements(
         if reg.get("primary_region_area_m2") is not None:
             floor_row["primary_region_area_m2"] = reg["primary_region_area_m2"]
             floor_row["attached_subregion_areas_m2"] = list(reg.get("attached_subregion_areas_m2") or ())
+        if rid in open_to_sky:
+            floor_row["open_to_sky"] = True
         floor_rows.append(floor_row)
 
         # AG22: independent ceiling measurement
-        is_excluded = bool(_UNLINED_ROOM_RE.search(name))
+        is_excluded = bool(_UNLINED_ROOM_RE.search(name)) or rid in open_to_sky
         has_raked = any(poly.covers(pt) for pt in raked_pts)
         has_flat = any(poly.covers(pt) for pt in flat_pts)
         fig_ceil_profile = str(fig_info.get("ceiling_profile") or "").lower()
@@ -679,7 +683,7 @@ def compute_independent_residential_measurements(
     # Summarise flooring totals by finish material (zero double counting of enclosed robes/cupboards)
     floor_totals_by_finish: dict[str, float] = {}
     for row in floor_rows:
-        if row.get("included_in_parent_figured_region_id"):
+        if row.get("included_in_parent_figured_region_id") or row.get("open_to_sky"):
             continue
         fin = row["flooring_finish"]
         floor_totals_by_finish[fin] = round(

@@ -761,21 +761,26 @@ ceilings gets its split roof; ceilings falling down or to the right of the sheet
 ### Floor behind beds and benches, and closed roofs in VR (CL22, CL25, 19 December, later)
 
 Floor inside the outer wall that no room reached now goes to the room it is open to, or is listed as a cupboard when it has wall all round.
-The stair has its own row and is left out of the floor and ceiling totals. Replayed on ten plans: no plan counts a floor twice, and only
-Tarneit still has floor not read (2.15 m2, two vanities), so its totals show Needs review. QECAD and NatHERS outside walls are still held.
+The stair has its own row and is left out of the floor and ceiling totals. Replayed on ten plans: no plan counts a floor twice. Tarneit
+(2.09 m2, two vanities) and Canterbury (3.98 m2, one space with no name) still have floor not read, so their totals show Needs review. QECAD and NatHERS outside walls are still held.
 
 | Plan | Floors m2 | Ceilings m2 | Inside walls m2 | Outside walls m2 |
 |---|---|---|---|---|
 | 3Laurel | 249.94 | 246.10 | 642.95 | 184.53 |
 | Lot 16 | 181.45 | 180.44 | 433.84 Estimate | 135.08 Estimate |
-| Q5446 | 269.10 | 265.13 | 710.58 | 212.61 |
+| Q5446 | 269.81 | 265.73 | 716.80 | 212.61 |
 | Lot 1732 | 219.18 | 217.82 | 521.02 Estimate | 130.10 |
-| Acacia | 108.85 | 107.00 | 193.53 | 121.65 |
+| Acacia | 107.32 | 105.33 | 238.65 | 119.37 |
 | Derbyshire | 217.60 | 215.08 | 452.37 | 149.33 |
-| Canterbury | 182.00 | 179.87 | 516.65 | 144.19 |
+| Canterbury | 183.39 review | 181.26 review | 525.37 review | 144.19 |
 | QECAD | 251.21 | 246.03 | 756.92 | held |
 | NatHERS | 201.53 | 201.46 | 523.60 Estimate | held |
-| Tarneit | 192.11 review | 188.50 review | 566.22 review | 135.26 |
+| Tarneit | 194.39 review | 190.60 review | 587.19 review | 135.26 |
+
+**Corrected.** Acacia was marked Measured while its bathroom and laundry were in no total and its open courtyard was counted as floor and
+ceiling. Room numbers missed on the whole sheet are now read again close up and named from the key; a space left without a name holds the
+totals; a court open to the sky has its own row. Lot 16 and 3Laurel have no traced outer wall on this path, so the floor check cannot run
+there and their rows say so.
 
 **VR.** Gable ends are closed. Inside walls rise with a sloping ceiling. Every room shows a floor finish; where the plan prints none it is for
 looks only and the take-off still says so. A house of several storeys gets hipped roofs with the printed eaves, over the top floor and

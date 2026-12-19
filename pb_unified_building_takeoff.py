@@ -627,7 +627,7 @@ def build_unified_nine_trade_takeoff(
         sum(
             float(r.get("finished_installation_area_m2") or 0.0)
             for r in base_meas.get("floor_measurements") or ()
-            if not r.get("included_in_parent_figured_region_id")
+            if not r.get("included_in_parent_figured_region_id") and not r.get("open_to_sky")
         ),
         3,
     )

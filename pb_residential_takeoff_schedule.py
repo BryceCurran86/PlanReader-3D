@@ -133,6 +133,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
 
     # Floors. A cupboard measured inside its room is not listed again.
     floors = [r for r in m.get("floor_measurements") or () if not r.get("included_in_parent_figured_region_id")]
+    courts = [r for r in floors if r.get("open_to_sky")]
+    floors = [r for r in floors if not r.get("open_to_sky")]
     by_finish = {k: v for k, v in (m.get("floor_totals_by_finish_m2") or {}).items() if v}
     if floors:
         total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
@@ -143,6 +145,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             add(f"floor.{finish or 'unspecified'}", "Floors", "Finish not printed on the plan" if unknown else f"{_words(finish).capitalize()} floor",
                 area, "m²", (trade,), kind="part", of="floor", status=REVIEW if unknown else MEASURED)
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
+    add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
+        note="Left out of the floor and ceiling totals")
 
     # Ceilings, measured on their own and never copied from the floor.
     ceilings = list(m.get("ceiling_measurements") or ())
@@ -323,11 +327,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 
-    shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in floors], m.get("mm_per_pt"))
+    shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in [*floors, *courts]], m.get("mm_per_pt"))
     if regions:
         checks.append({"check": "No two rooms cover the same floor", "total": 0, "sum_of_parts": round(sum(s["shared_floor_m2"] for s in shared), 3),
                        "difference": round(sum(s["shared_floor_m2"] for s in shared), 3), "unit": "m²", "passed": not shared, "spaces": shared})
-    gaps = unread_floor(outer_wall, regions, m.get("mm_per_pt"), stairs)
+    gaps = unread_floor(outer_wall, [r for r in regions or () if r.get("role") != "unclassified_enclosed_region"], m.get("mm_per_pt"), stairs)     # no name, so in no total
     add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (), note="Left out of the floor and ceiling totals")
     if (outer_wall or {}).get("status") == "CANDIDATE" and regions:
         missing = round(sum(g["area_m2"] for g in gaps), 2)
@@ -339,6 +343,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             if gaps and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
                 r["status"] = REVIEW
                 r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so this total may be short. {r['note']}".strip()
+    elif regions:
+        for r in t.rows:
+            if r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
+                r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
     listed = {r["key"] for r in t.rows}
     for r in t.rows:
         if r["kind"] in ("part", "same") and r["of"] not in listed:

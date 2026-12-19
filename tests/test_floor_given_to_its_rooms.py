@@ -52,3 +52,46 @@ def test_a_stair_is_listed_and_not_called_unread_floor():
     assert sum(r["area_m2"] for r in out) < 44.1 and unread_floor(OUTER, out, MM, [stair]) == []
     rows = build_takeoff_schedule({"measurements": {"mm_per_pt": MM}}, regions=out, outer_wall=OUTER, stairs=[stair])["rows"]
     assert [(r["quantity"], r["trades"]) for r in rows if r["key"] == "stair_space"] == [(4.0, [])]
+
+
+def test_a_space_with_no_name_joins_the_room_it_is_open_to_or_holds_the_totals():
+    nameless = {**room(0, 250, 400, 300, "r2"), "role": "unclassified_enclosed_region", "labels": [], "display_name": "Unlabelled region"}
+    out = given([room(0, 0, 400, 250), nameless])
+    assert [r["region_id"] for r in out] == ["r1"] and abs(out[0]["area_m2"] - 48.0) < 0.1
+    walls = [line(0, 100, 400, 100), line(0, 106, 400, 106), line(0, 100, 0, 106), line(400, 100, 400, 106)]
+    big = {**nameless, "polygon_pdf_pts": [[0, 106], [400, 106], [400, 300], [0, 300]]}
+    out = given([room(0, 0, 400, 100), big], walls)
+    assert [r["role"] for r in out] == ["named_region", "unclassified_enclosed_region"]
+    checks = build_takeoff_schedule({"measurements": {"mm_per_pt": MM}}, regions=out, outer_wall=OUTER)["checks"]
+    assert [c["passed"] for c in checks if c["check"] == "Rooms fill the space inside the outer wall"] == [False]
+
+
+def test_a_room_number_missed_on_the_whole_sheet_is_read_close_up_and_named_from_the_key():
+    import fitz
+
+    from pb_residential_room_cells import rooms_named_from_the_key
+
+    page = fitz.open().new_page(width=400, height=300)
+    blank = lambda rid, x0, x1: {**room(x0, 0, x1, 100, rid), "role": "unclassified_enclosed_region", "labels": [], "display_name": "Unlabelled region"}
+    reads = {"a": ("9", 0.99), "b": ("5", 0.6)}
+    seen = []
+
+    def engine(image):
+        seen.append(image.shape)
+        text, sure = reads["a" if len(seen) == 1 else "b"]
+        h, w = image.shape[:2]
+        return SimpleNamespace(txts=[text], scores=[sure], boxes=[[[w / 2 - 2, h / 2 - 2], [w / 2 + 2, h / 2 - 2], [w / 2 + 2, h / 2 + 2], [w / 2 - 2, h / 2 + 2]]])
+
+    out = rooms_named_from_the_key(page, [blank("a", 0, 100), blank("b", 100, 200)], {"9": "BATHROOM", "5": "LAUNDRY"}, engine)
+    assert [(r["display_name"], r["role"]) for r in out] == [("BATHROOM", "named_region"), ("Unlabelled region", "unclassified_enclosed_region")]
+    assert rooms_named_from_the_key(page, [blank("a", 0, 100)], {}, engine)[0]["role"] == "unclassified_enclosed_region"
+
+
+def test_a_court_open_to_the_sky_is_no_indoor_floor_and_has_no_ceiling():
+    from pb_residential_materials_measurements import compute_independent_residential_measurements
+
+    named = lambda r, name: {**r, "display_name": name, "labels": [name]}
+    rooms = [named(room(0, 0, 400, 200), "LIVING"), named(room(0, 200, 400, 300, "r2"), "WINTER COURT")]
+    m = compute_independent_residential_measurements(rooms, openings=[], mm_per_pt=MM, wall_height_mm=2700)
+    rows = {r["key"]: r["quantity"] for r in build_takeoff_schedule({"measurements": m}, regions=rooms, outer_wall=OUTER)["rows"]}
+    assert rows["ceiling"] == 32.0 and 31.0 < rows["floor"] < 33.0 and rows["open_court"] == 16.0

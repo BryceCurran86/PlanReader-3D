@@ -347,12 +347,50 @@ SHORT_CUPBOARD_NAMES = {"RO": "ROBE", "ROBE": "ROBE", "BIR": "ROBE", "W/R": "ROB
                         "ST": "STORE", "CPD": "CUPBOARD", "CO": "COATS", "PA": "PANTRY", "PTY": "PANTRY", "PR": "PANTRY", "FR": "FRIDGE SPACE"}
 
 
+def rooms_named_from_the_key(page, regions, key, ocr_engine, dpis=(200, 300)) -> list[dict[str, Any]]:
+    """Rooms left without a name on a sheet that numbers its rooms: each is read again close up for its own number.
+
+    A number alone on the sheet is easily missed when the whole plan is read at once. It names the room only when it is read surely,
+    stands in the room, is in the sheet's key, and is the only such number there; a number that already names a room is not used twice."""
+    import fitz
+    import numpy as np
+    from shapely.geometry import Point, Polygon
+
+    out = [dict(r) for r in regions]
+    if not key or ocr_engine is None:
+        return out
+    used = {str(n).upper() for r in out for n in r.get("labels") or ()}
+    for r in out:
+        ring = r.get("polygon_pdf_pts") or ()
+        if r.get("role") == "named_region" or len(ring) < 3:
+            continue
+        shape = Polygon(ring).buffer(0)
+        clip = fitz.Rect(*shape.bounds)
+        for dpi in dpis:
+            pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
+            read = ocr_engine(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+            found = set()
+            for text, corners, sure in zip(getattr(read, "txts", None) or (), getattr(read, "boxes", None) if getattr(read, "boxes", None) is not None else (),
+                                           getattr(read, "scores", None) or ()):
+                x, y = (clip[i] + sum(float(p[i]) for p in corners) / len(corners) * 72.0 / dpi for i in (0, 1))
+                name = key.get(str(text).strip())
+                if name and float(sure) >= 0.9 and name.upper() not in used and shape.contains(Point(x, y)):
+                    found.add(name)
+            if len(found) == 1:
+                name = found.pop()
+                used.add(name.upper())
+                r.update(labels=[name], display_name=name, role="named_region", name_basis="number_read_close_up_and_named_in_the_room_key")
+                break
+    return out
+
+
 def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, solid_walls=(), stairs=(),
                              keep=()) -> list[dict[str, Any]]:
     """The regions, with the floor inside the outer wall that no room reached given to the room it lies open to.
 
     Walls are taken out and every wall line parts the floor. A piece with wall all round it is a cupboard of its own, named from what is
-    printed in it. Stairs are left alone, and so is any larger closed space with no name: that still shows as floor not read."""
+    printed in it. Stairs are left alone, and so is any larger closed space with no name: that still shows as floor not read.
+    A region nothing named is shared out the same way, and stays on the list only for what is left of it."""
     from shapely.geometry import Point, Polygon, box
     from shapely.ops import polygonize, unary_union
 
@@ -371,6 +409,8 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
     solid = unary_union([*walls, *solid_walls, *(box(*s["bbox_pdf_pts"]).buffer(SOLID_TOUCH_MM * mm, join_style=2) for s in stairs or ())])
     shapes = [Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) >= 3]).buffer(0)
               if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon() for r in regions]
+    nameless = {i: s for i, s in enumerate(shapes) if regions[i].get("role") != "named_region" and str(regions[i].get("region_id") or "") not in keep}
+    shapes = [Polygon() if i in nameless else s for i, s in enumerate(shapes)]
     line = drawn.buffer(10.0 * mm)
     thin = MIN_CUPBOARD_WIDTH_MM / 2.0 * mm
     out, gap = [dict(r) for r in regions], SKIN_MM * mm
@@ -417,7 +457,15 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
             out.append({"region_id": f"cupboard-region-{made}", "labels": printed or ["CUPBOARD"], "display_name": name, "role": "named_region",
                         "area_m2": round(piece.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in piece.exterior.coords[:-1]],
                         "interior_hole_rings_pdf_pts": [], "holes_pdf_pts": [], "finish_hints": [], "room_basis": "closed_space_left_inside_the_outer_wall"})
-    return out
+    gone = set()
+    for i, shape in nameless.items():
+        rest = shape.difference(unary_union([*shapes, solid])).buffer(-thin, join_style=2).buffer(thin, join_style=2)
+        rest = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area)
+        if rest.is_empty or rest.area * m2 < MIN_CUPBOARD_M2:
+            gone.add(i)
+        elif rest.area < 0.9 * shape.area:
+            out[i].update(area_m2=round(rest.area * m2, 3), polygon_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in rest.exterior.coords[:-1]])
+    return [r for i, r in enumerate(out) if i not in gone]
 
 
 HALL_DOORWAYS = 3
