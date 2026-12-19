@@ -225,3 +225,36 @@ def test_a_room_name_on_a_dimension_line_outside_a_proved_outer_wall_is_not_a_ro
     def room(name, x):
         return {"display_name": name, "polygon_pdf_pts": [[x, 10], [x + 40, 10], [x + 40, 50], [x, 50]]}
     assert [r["display_name"] for r in rooms_inside_or_outdoor([room("BATH", 20), room("HALL", 220), room("DECK", 220)], wall)] == ["BATH", "DECK"]
+
+
+def _dimension_line(x0, x1, y):
+    """A dimension line between two ticks, with the witness lines at its ends."""
+    P = fitz.Point
+    return [{"type": "s", "width": 0.2, "color": (0, 0, 0), "items": [("l", P(*a), P(*b))]}
+            for a, b in (((x0, y), (x1, y)), ((x0, y - 4), (x0, y + 4)), ((x1, y - 4), (x1, y + 4)))]
+
+
+def test_the_scale_is_the_one_the_printed_sizes_come_out_right_at():
+    from pb_residential_scale_chains import areas_confirm_scale, dimensions_confirm, scale_from_room_sizes
+    at_100 = 25.4 / 72.0 * 100
+    sizes, drawings, words = (9400, 7600, 4200, 3100, 1800), [], []
+    for k, mm in enumerate(sizes):
+        y, long = 40.0 + 30 * k, mm / at_100
+        drawings += _dimension_line(50.0, 50.0 + long, y)
+        words.append((str(mm), (50 + long / 2 - 8, y - 8, 50 + long / 2 + 8, y - 1)))
+    assert dimensions_confirm(at_100, words, drawings) and not dimensions_confirm(2 * at_100, words, drawings)
+    rooms, named = [], []
+    for k, (a, b) in enumerate(((4.1, 4.2), (3.2, 1.9), (2.4, 2.0))):
+        x, w, h = 100.0 + 200 * k, a * 1000 / at_100, b * 1000 / at_100
+        rooms.append({"region_id": str(k), "polygon_pdf_pts": [(x, 100), (x + w, 100), (x + w, 100 + h), (x, 100 + h)]})
+        named.append((x + w / 2 - 12, 100 + h / 2 - 3, x + w / 2 + 12, 100 + h / 2 + 3, f"{a} x {b}"))
+    assert abs(scale_from_room_sizes(named, rooms)["mm_per_pt"] / at_100 - 1) < 0.01
+    assert areas_confirm_scale(rooms, [{"region_id": str(k), "area_m2": a} for k, a in enumerate((17.2, 6.1, 4.8))], at_100)
+    assert not areas_confirm_scale(rooms, [{"region_id": str(k), "area_m2": a} for k, a in enumerate((17.2, 6.1, 4.8))], 2 * at_100)
+
+
+def test_areas_are_held_when_nothing_on_the_plan_confirms_its_scale():
+    takeoff = {"measurements": {"mm_per_pt": 70.0, "floor_measurements": [
+        {"region_id": "a", "display_name": "LIVING", "floor_polygon_area_m2": 120.0, "finished_installation_area_m2": 120.0}]}}
+    row = next(r for r in build_takeoff_schedule(takeoff, scale_unconfirmed=True)["rows"] if r["key"] == "floor")
+    assert row["status"] == "Needs review" and "confirms its scale" in row["note"]

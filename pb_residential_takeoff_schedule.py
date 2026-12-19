@@ -131,7 +131,7 @@ def printed_floor_area(text: str) -> float | None:
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
-                           printed_floor_area_m2: float | None = None) -> dict[str, Any]:
+                           printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -393,6 +393,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                                  f"so check what is counted. {r['note']}").strip()
                 elif r["key"] == "floor":
                     r["note"] = f"Agrees with the floor area printed on the plan, {printed_floor_area_m2:,.2f} m² to the outside of the walls. {r['note']}".strip()
+        scale_unconfirmed = scale_unconfirmed and not agrees
+    if scale_unconfirmed:
+        for r in t.rows:
+            if r["quantity"] is not None and r["unit"] != "No.":
+                r["status"] = REVIEW
+                if r["kind"] == "total":
+                    r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:

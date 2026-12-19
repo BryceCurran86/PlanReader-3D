@@ -1157,6 +1157,7 @@ def trace_outlined_vector_floor_plan(
     *,
     ocr_engine: Any = None,
     dpi_ocr: int = 180,
+    read_at_mm_per_pt: Optional[float] = None,
 ) -> dict[str, Any]:
     """General ISO-128 CAD wall + drawn-frame + ROI-OCR floor plan review tracer.
 
@@ -1238,14 +1239,24 @@ def trace_outlined_vector_floor_plan(
                     continue
 
         # Written dimensions govern: a sheet saved at another paper size still prints the scale it was drawn at.
-        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, scale_from_chains
+        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, dimensions_confirm, scale_from_chains, scale_from_room_sizes
 
         figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
         figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
         by_dimensions = scale_from_chains(figures, shared_native_drawings(page))
+        printed_ratios = sorted({int(m.group(1)) for m in _SCALE_RATIO_RE.finditer(native_text) if 20 <= int(m.group(1)) <= 500})
+        if not by_dimensions and len(printed_ratios) > 1:
+            # a sheet that prints several scales: the plan is drawn at the one its own dimensions come out right at
+            agreed = [n for n in printed_ratios if dimensions_confirm((25.4 / 72.0) * n, figures, shared_native_drawings(page))]
+            scale_ratio = agreed[0] if len(agreed) == 1 else scale_ratio
         printed_scale_ratio = scale_ratio
         scale_correction: Optional[dict[str, Any]] = None
-        if by_dimensions and (scale_ratio is None or abs(
+        if read_at_mm_per_pt and not by_dimensions:
+            # second reading: the sizes printed on the plan did not come out at the first scale
+            mm_per_pt = float(read_at_mm_per_pt)
+            scale_ratio = int(round(mm_per_pt / (25.4 / 72.0)))
+            scale_correction = {"mm_per_pt": round(mm_per_pt, 6), "printed_scale_ratio": printed_scale_ratio, "basis": "sizes_printed_on_the_plan"}
+        elif by_dimensions and (scale_ratio is None or abs(
                 by_dimensions["mm_per_pt"] / ((25.4 / 72.0) * scale_ratio) - 1.0) > _SCALE_TOLERANCE):
             mm_per_pt = float(by_dimensions["mm_per_pt"])
             scale_ratio = int(round(mm_per_pt / (25.4 / 72.0)))
@@ -2066,6 +2077,23 @@ def trace_outlined_vector_floor_plan(
         if ceiling_heights_mm:
             ceiling_height_mm = float(sorted(ceiling_heights_mm)[len(ceiling_heights_mm) // 2])
 
+        # The scale printed in a title block can be another drawing's, or the sheet saved at another size: something on the plan must agree.
+        printed_sizes = native_words if len(native_words) >= 20 else [w[:5] for w in ocr_words]
+        printed_scales = [(25.4 / 72.0) * n for n in printed_ratios]
+        by_rooms = scale_from_room_sizes(printed_sizes, regions, printed_scales)
+        scale_confirmed_by = (
+            "printed_dimensions" if by_dimensions or dimensions_confirm(
+                mm_per_pt, [(str(w[4]), tuple(float(v) for v in w[:4])) for w in printed_sizes], drw)
+            else "printed_room_sizes" if by_rooms and abs(by_rooms["mm_per_pt"] / mm_per_pt - 1.0) <= 0.06
+            else "printed_overall_size" if scale_cross_check.get("status") in ("VERIFIED", "PARTIAL")
+            else "printed_room_areas" if areas_confirm_scale(regions, printed_area_places, mm_per_pt) else None)
+        if scale_confirmed_by is None and not read_at_mm_per_pt:
+            others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
+            for other in others:
+                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, read_at_mm_per_pt=other)
+                if again.get("scale_confirmed_by"):
+                    return again
+
         return {
             "page_index": page_index,
             "source_sha256": digest,
@@ -2097,6 +2125,7 @@ def trace_outlined_vector_floor_plan(
             "scale_cross_check": scale_cross_check,
             "stair_wells": stair_wells,
             "unbound_labels": [],
+            "scale_confirmed_by": scale_confirmed_by,
             "room_names_without_a_room": room_names_without_a_room(
                 regions, names_printed, _OUTLINED_ROOM_RE, mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope),
             "summary_areas_m2": {

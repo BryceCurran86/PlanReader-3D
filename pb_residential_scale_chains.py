@@ -224,3 +224,99 @@ def reconcile_sub_chains(tokens: Iterable[tuple[str, tuple[float, float, float, 
     return {"tolerance_mm": CHAIN_TOLERANCE_MM, "closed_count": len(closed), "open_count": len(broken), "gap_count": len(gaps),
             "closed": closed[:MAX_LISTED], "open": broken[:MAX_LISTED], "gaps": gaps[:MAX_LISTED],
             "status": "UNAVAILABLE" if not closed and not broken else "DISAGREES" if broken else "RECONCILED"}
+
+
+MIN_SIZES_TO_CONFIRM = 4
+LONG_SIZE_MM = 3000.0
+MIN_ROOMS_TO_SET_SCALE = 3
+ROOM_SIZE_TOLERANCE = 0.06
+_ROOM_SIZE_RE = re.compile(r"(\d{1,2}\.\d{1,2}|\d{4,5})\s*(?:m|mm)?\s*[xX\u00d7]\s*(\d{1,2}\.\d{1,2}|\d{4,5})\s*(?:m|mm)?(?![\d.])")
+
+
+def dimensions_confirm(mm_per_pt: float, tokens: Iterable[tuple[str, tuple[float, float, float, float]]], drawings: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether the sizes printed on the plan's own dimension lines come out right at this scale.
+
+    Four different sizes, two of them long, and twice as many as agree on any other scale. Window sizes printed beside a
+    dimension line agree on nothing, so they neither help nor count against it.
+    """
+    intervals = [i for i in _distinct(dimension_intervals(tokens, drawings)) if i["drawn_pt"] > 0]
+
+    def sizes_right(scale: float) -> set[float]:
+        return {i["value_mm"] for i in intervals if abs(i["drawn_pt"] * scale - i["value_mm"]) <= max(TOLERANCE * i["value_mm"], 5.0)}
+
+    right = sizes_right(mm_per_pt)
+    if len(right) < MIN_SIZES_TO_CONFIRM or sum(v >= LONG_SIZE_MM for v in right) < 2:
+        return False
+    rival = max((len(sizes_right(i["mm_per_pt"])) for i in intervals if abs(i["mm_per_pt"] / mm_per_pt - 1.0) > 0.03), default=0)
+    return len(right) >= 2 * rival
+
+
+def scale_from_room_sizes(words: Iterable[Any], regions: Iterable[Mapping[str, Any]], printed_mm_per_pt: Iterable[float] = ()) -> dict[str, Any] | None:
+    """The scale at which rooms measure the size printed in them ("BED 1 4.1 x 4.2"), when three or more agree.
+
+    Two rooms are enough where they come out at a scale that is also printed on the sheet (``printed_mm_per_pt``).
+    """
+    words = [(*(float(v) for v in w[:4]), str(w[4])) for w in words]
+    long = [w for w in words if len(w[4]) >= 4]
+    if 2 * sum(w[3] - w[1] > w[2] - w[0] for w in long) > len(long):        # a sheet filed on its side
+        words = [(w[1], w[0], w[3], w[2], w[4]) for w in words]
+        regions = [dict(r, polygon_pdf_pts=[(q[1], q[0]) for q in r.get("polygon_pdf_pts") or ()]) for r in regions]
+    rows: dict[int, list[tuple[float, float, float, str]]] = {}
+    for w in words:
+        x0, y0, x1, y1 = w[:4]
+        rows.setdefault(round((y0 + y1) / 6.0), []).append((x0, x1, (y0 + y1) / 2, str(w[4])))
+    sizes = []
+    for row in rows.values():
+        row.sort()
+        text, at = "", []
+        for x0, x1, y, t in row:
+            if at and x0 - at[-1][1] > 12.0:
+                text, at = text + " | ", at + [(x0, x0, y)] * 3
+            text, at = text + t + " ", at + [(x0, x1, y)] * (len(t) + 1)
+        for m in _ROOM_SIZE_RE.finditer(text):
+            a, b = (float(v) * (1000.0 if "." in v else 1.0) for v in m.groups())
+            if 800.0 <= min(a, b) and max(a, b) <= 15000.0:
+                spot = (a, b, (at[m.start()][0] + at[m.end() - 1][1]) / 2, at[m.start()][2])
+                if not any({a, b} == {q[0], q[1]} and abs(q[2] - spot[2]) + abs(q[3] - spot[3]) <= 16.0 for q in sizes):     # read twice
+                    sizes.append(spot)
+    found: list[float] = []
+    for r in regions:
+        pts = r.get("polygon_pdf_pts") or ()
+        if len(pts) < 4:
+            continue
+        xs, ys = [float(q[0]) for q in pts], [float(q[1]) for q in pts]
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, [*pts[1:], pts[0]]))) / 2
+        inside = [s for s in sizes if x0 <= s[2] <= x1 and y0 <= s[3] <= y1]
+        if not inside or area < 0.75 * (x1 - x0) * (y1 - y0):
+            continue                    # only a plain four-sided room has one width and one length
+        fits = []
+        for a, b, _x, _y in inside:
+            one, two = min(((p / (x1 - x0), q / (y1 - y0)) for p, q in ((a, b), (b, a))), key=lambda w: abs(w[0] / w[1] - 1.0))
+            if abs(one / two - 1.0) <= 2 * ROOM_SIZE_TOLERANCE:
+                fits.append((one + two) / 2)
+        if len(fits) == 1:
+            found.append(fits[0])
+    for printed in sorted(set(printed_mm_per_pt)):
+        agree = [v for v in found if abs(v / printed - 1.0) <= ROOM_SIZE_TOLERANCE]
+        if len(agree) >= 2 and 3 * len(agree) >= 2 * len(found):
+            return {"mm_per_pt": float(printed), "rooms_agreeing": len(agree), "rooms_with_a_size": len(found)}
+    if len(found) < MIN_ROOMS_TO_SET_SCALE:
+        return None
+    middle = sorted(found)[len(found) // 2]
+    agree = [v for v in found if abs(v / middle - 1.0) <= ROOM_SIZE_TOLERANCE]
+    if len(agree) < MIN_ROOMS_TO_SET_SCALE or 3 * len(agree) < 2 * len(found):
+        return None
+    return {"mm_per_pt": sum(agree) / len(agree), "rooms_agreeing": len(agree), "rooms_with_a_size": len(found)}
+
+
+def areas_confirm_scale(regions: Iterable[Mapping[str, Any]], printed: Iterable[Mapping[str, Any]], mm_per_pt: float) -> bool:
+    """Whether three or more rooms measure the area printed in them, and most of those with one do."""
+    drawn = {}
+    for r in regions:
+        pts = r.get("polygon_pdf_pts") or ()
+        if len(pts) >= 3:
+            drawn[str(r.get("region_id"))] = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, [*pts[1:], pts[0]]))) / 2 * (mm_per_pt / 1000.0) ** 2
+    pairs = [(drawn[str(p.get("region_id"))], float(p["area_m2"])) for p in printed if str(p.get("region_id")) in drawn and p.get("area_m2")]
+    right = [1 for a, b in pairs if abs(a / b - 1.0) <= 2 * ROOM_SIZE_TOLERANCE]
+    return len(right) >= MIN_ROOMS_TO_SET_SCALE and 2 * len(right) >= len(pairs)

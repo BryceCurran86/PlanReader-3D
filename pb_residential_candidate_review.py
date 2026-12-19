@@ -669,7 +669,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
     from pb_residential_takeoff_schedule import build_takeoff_schedule, printed_floor_area
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
-        printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)))
+        printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
+        scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"])
     nine_trade_takeoff["canonical_provisional_rows"]=emit_canonical_takeoff_rows(
         nine_trade_takeoff, source_page=f"PDF page {page_index+1}",
     )
