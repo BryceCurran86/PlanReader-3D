@@ -47,6 +47,9 @@ def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min
             elif it[0] == "re":
                 r = it[1]
                 sides = [(r.tl, r.tr), (r.bl, r.br), (r.tl, r.bl), (r.tr, r.br)]
+            elif it[0] == "qu":                                    # a closed four-corner outline, also when turned or mirrored
+                q = it[1]
+                sides = [(q.ul, q.ur), (q.ll, q.lr), (q.ul, q.ll), (q.ur, q.lr)]
             else:
                 continue
             for a, b in sides:
@@ -182,6 +185,7 @@ def heights_from_elevations(storeys: Sequence[Mapping[str, Any]], sheets: Sequen
             if any(p["key"] not in found and min(mid) < (p["a"] + p["z"]) / 2.0 < max(mid) for p in ops):
                 continue
         placed: dict[tuple[int, str], Box] = {}
+        crowded: list[tuple[dict[str, Any], list[Box]]] = []
         for p in ops:
             stack: list[Box] = []
             for g in sorted(found.get(p["key"], ()), key=lambda g: -(g[2] - g[0]) * (g[3] - g[1])):
@@ -191,6 +195,18 @@ def heights_from_elevations(storeys: Sequence[Mapping[str, Any]], sheets: Sequen
             if stack and len(stack) == len(here):
                 stack.sort(key=lambda g: -g[1])                   # lowest on the sheet first
                 placed[p["key"]] = stack[here.index(p["level"])]
+            elif len(stack) > len(here):
+                crowded.append((p, stack))
+        # a section or another view on the sheet can draw a window at the same place: keep to the row the storey stands in
+        rows: dict[int, list[Box]] = {}
+        for p in ops:
+            if p["key"] in placed:
+                rows.setdefault(p["level"], []).append(placed[p["key"]])
+        for p, stack in crowded:
+            row = rows.get(p["level"]) or ()
+            inside = [g for g in stack if row and all(min(g[3], k[3]) > max(g[1], k[1]) for k in row)]
+            if len(inside) == 1:
+                placed[p["key"]] = inside[0]
         levels = {p["key"]: p["level"] for p in ops}
         mids: dict[int, list[float]] = {}
         for key, g in placed.items():

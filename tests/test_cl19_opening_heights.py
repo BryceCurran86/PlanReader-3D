@@ -129,3 +129,15 @@ def test_frames_are_closed_rectangles():
     page.draw_line((200, 50), (200, 120))
     page.draw_line((200, 120), (260, 120))
     assert drawn_frames(page.get_drawings(), MM) == [(50.0, 50.0, 100.0, 120.0)]
+
+
+def test_outline_stored_as_four_corners_is_a_frame():
+    q = fitz.Quad((303.8, 583.3), (303.8, 572.0), (252.7, 583.3), (252.7, 572.0))      # turned, as some CAD writes it
+    assert drawn_frames([{"type": "s", "items": [("qu", q)]}], 35.28) == [(252.7, 572.0, 303.8, 583.3)]
+
+
+def test_section_on_the_same_sheet_does_not_confuse_the_row():
+    above = frame(700, 790, -300, 2000)                                    # a section window at the same place across
+    assert heights(heights_from_elevations([storey(0, SOUTH)], [sheet(DRAWN + [above])])) == {"a": 1000.0, "b": 1400.0, "c": 600.0}
+    everywhere = [frame(f[0], f[2], -300, 2000) for f in DRAWN]            # both views fit every window: neither is chosen
+    assert heights_from_elevations([storey(0, SOUTH)], [sheet(DRAWN + everywhere)]) == {}

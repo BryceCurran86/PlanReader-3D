@@ -639,14 +639,13 @@ read as internal. Lot16 and 3Laurel quantities do not change.
 
 | Plan | Outside openings with a height before | Now | Check |
 |---|---|---|---|
-| Q5446 ground | 0 of 13 | 12 of 13 | 4 of the 4 size codes read agree (nominal hundreds) |
+| Q5446 ground | 0 of 13 | 13 of 13 | 5 of the 5 size codes read agree (nominal hundreds) |
 | Q5446 first floor | 0 of 11 | 11 of 11 | 7 of the 7 size codes read agree |
 | Acacia | 0 of 15 | 15 of 15 | printed schedule sizes, two from the south elevation agree with the schedule within 3 mm |
 | 3Laurel (check only) | printed | unchanged | 11 windows measured on the elevations are all within 3 mm of the printed height |
 
 Wall areas now lose those openings: Q5446 outside wall 249.2 to 213.6 m², Acacia 210.2 to 156.1 m².
-Still open: Q5446 W09 (its frame shares lines with the sill course) and Acacia's 7 internal doors, for which no height is
-printed; both are on the checklist. Elevations drawn at another scale than the plan, and sets whose storeys cannot be stacked,
+Still open: Acacia's 7 internal doors, for which no height is printed; they are on the checklist. Elevations drawn at another scale than the plan, and sets whose storeys cannot be stacked,
 are not matched. 3Laurel and Lot16 have no traced outer ring on this route, so their unprinted hinged door heights stay open.
 
 ### Under 45 seconds a plan (CL40, 19 December)
