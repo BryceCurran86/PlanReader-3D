@@ -414,6 +414,81 @@ def _split_roof(ceilings: Sequence[Mapping[str, Any]], ext_ring: Sequence[Sequen
     return {"sections": [section(1, "skillion", lo[k], front, near), section(2, "gable", high - back, 2 * back, far)], "gables": fills[:64]}
 
 
+ROOF_TRIM = {"overhangM": 0.3, "fasciaM": 0.17, "gutterWidthM": 0.13, "gutterDepthM": 0.14, "materials": {}}
+
+
+def _gable_walls(ring: Sequence[Sequence[float]], plate_m: float, pitch_deg: float) -> list[dict[str, Any]]:
+    """The wall between the top plate and one pitched roof, all round the house. The roof is the one the editor draws: its ridge runs
+    with the longest outside wall, halfway across. The editor leaves every gable open unless the model lists the wall that closes it."""
+    edges = list(zip(ring, [*ring[1:], ring[0]]))
+    a, b = max(edges, key=lambda e: math.dist(*e))
+    angle, slope = math.atan2(b[1] - a[1], b[0] - a[0]), math.tan(math.radians(pitch_deg))
+    across = lambda p: -p[0] * math.sin(angle) + p[1] * math.cos(angle)
+    lo, hi = min(map(across, ring)), max(map(across, ring))
+    ridge = (lo + hi) / 2.0
+    top = lambda p: plate_m + max(0.0, min(across(p) - lo, hi - across(p))) * slope
+    fills: list[dict[str, Any]] = []
+    for a, b in edges:
+        u, v = across(a), across(b)
+        run = [a, b]
+        if (u - ridge) * (v - ridge) < 0:
+            t = (ridge - u) / (v - u)
+            run.insert(1, [a[i] + (b[i] - a[i]) * t for i in (0, 1)])
+        vertices: list[list[float]] = []
+        for p, q in zip(run, run[1:]):
+            low_p, low_q, high_p, high_q = (p[0], plate_m, p[1]), (q[0], plate_m, q[1]), (p[0], top(p), p[1]), (q[0], top(q), q[1])
+            for rises, triangle in ((high_p, (low_p, high_p, high_q)), (high_q, (low_p, high_q, low_q))):
+                if rises[1] > plate_m + 0.01 and math.dist(p, q) > 0.05:
+                    vertices += [[round(n, 4) for n in corner] for corner in triangle]
+        if vertices:
+            fills.append({"id": f"gable@north~{len(fills) + 1}", "vertices": vertices})
+    return fills[:64]
+
+
+def _rectangles_over(shape: Any, least_m2: float = 2.0) -> list[tuple[float, float, float, float]]:
+    """The widest rectangles that fit an outline, overlapping where a wing runs into the house, until next to nothing is left uncovered."""
+    out: list[tuple[float, float, float, float]] = []
+    for part in (g for g in getattr(shape, "geoms", [shape]) if g.geom_type == "Polygon" and g.area >= least_m2):
+        xs, zs = (sorted({round(p[i], 2) for p in part.exterior.coords}) for i in (0, 1))
+        fits = [r for a, x0 in enumerate(xs) for x1 in xs[a + 1:] for b, z0 in enumerate(zs) for z1 in zs[b + 1:]
+                if x1 - x0 >= 1.0 and z1 - z0 >= 1.0 and part.intersection(r := box(x0, z0, x1, z1)).area >= 0.96 * r.area]
+        left, first = part, True
+        while fits and left.area >= least_m2 and len(out) < 12:
+            best = max(fits, key=(lambda r: (min(r.bounds[2] - r.bounds[0], r.bounds[3] - r.bounds[1]), r.area)) if first else
+                       (lambda r: (left.intersection(r).area, r.area)))
+            if left.intersection(best).area < least_m2 / 2.0:
+                break
+            out.append(best.bounds)
+            left, first = left.difference(best), False
+    return out
+
+
+def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pitch_deg: float, eave_m: float) -> Optional[dict[str, Any]]:
+    """Hipped roofs over a house of several storeys: one over the top floor, and one over whatever of a lower floor has nothing above it.
+
+    The editor's plain roof setting puts a whole roof on every floor, inside the rooms above. A hip closes on all sides, so no gable wall
+    is made up; the shape itself is a stand-in until the roof is read from the elevations."""
+    rings: list[Any] = []
+    plates: list[float] = []
+    for level in levels:
+        outside = [w for w in walls if w["levelId"] == level and (w.get("assembly") or {}).get("sourceRole") == "exterior"]
+        ring = Polygon([w["start"] for w in outside]) if len(outside) >= 3 else Polygon()
+        if ring.is_empty or not ring.is_valid:
+            return None
+        rings.append(ring)
+        plates.append(max(float(w["heightM"]) for w in outside))
+    drop = eave_m * math.tan(math.radians(pitch_deg))                     # the roof crosses the wall at the plate and runs on down to the eave
+    sections = []
+    for n, level in enumerate(levels):
+        bare = rings[n] if n + 1 == len(levels) else rings[n].difference(rings[n + 1].buffer(0.15, join_style=2))
+        for x0, z0, x1, z1 in _rectangles_over(bare.buffer(0)):
+            width, depth = x1 - x0 + 2 * eave_m, z1 - z0 + 2 * eave_m
+            sections.append({"id": f"roof@north~{len(sections) + 1}", "levelId": level, "kind": "hip", "x": round(x0 - eave_m, 3), "z": round(z0 - eave_m, 3),
+                             "y": round(plates[n] - drop + 0.05, 3), "width": round(width, 3), "depth": round(depth, 3), "pitch": round(pitch_deg, 2),
+                             "ridge": "x" if width >= depth else "z"})
+    return {**ROOF_TRIM, "sections": sections[:32]} if any(s["levelId"] == levels[-1] for s in sections) else None
+
+
 def _ceilings_up_to_the_walls(polys: Sequence[Polygon], walls: Sequence[Mapping[str, Any]], ext_ring: Sequence[tuple[float, float]],
                               *, reach_m: float = 1.3, step_m: float = 0.1) -> tuple[list[Polygon], list[Polygon]]:
     """Each room's ceiling carried to the walls around it, then the ceilings of cupboards and robes no room covers.
@@ -1929,7 +2004,7 @@ def build_vr_editable_design_from_ordered_geometry(
 
     printed = {float(o["pitch_degrees"]) for o in (ev.get("ceiling_features") or {}).get("pitch_observations") or () if o.get("pitch_degrees")}
     if roof_mode == "gable" and (split := _split_roof(draft_ceilings, ext_ring or (), sorted(printed), wall_h_m)):
-        shell["roofOptions"] = {"overhangM": 0.3, "fasciaM": 0.17, "gutterWidthM": 0.13, "gutterDepthM": 0.14, "materials": {}, **split}
+        shell["roofOptions"] = {**ROOF_TRIM, **split}
         # the sloping ceilings hang under one roof plane, so a room set back from the low outside wall starts higher
         near = split["sections"][0]
         k, climb = (1 if near["ridge"] == "x" else 0), math.tan(math.radians(near["pitch"]))
@@ -1939,7 +2014,14 @@ def build_vr_editable_design_from_ordered_geometry(
         shell["roof"] = "off"                                    # sections stand in for the editor's one roof over the whole outline
         roof_authority = "two_printed_pitches_meeting_where_the_sloping_ceilings_top_out"
 
-    draft_walls = _walls_up_to_raked_ceilings(draft_walls, draft_ceilings)
+    raised = _walls_up_to_raked_ceilings(draft_walls, draft_ceilings)
+    if shell["roof"] == "gable" and ext_ring:
+        # the editor sits its one roof on the highest outside wall, so those stay at the plate and the gable walls close the rest
+        outside = {w["proposalId"] for w in draft_walls if (w.get("assembly") or {}).get("sourceRole") == "exterior"}
+        raised = [w for w in draft_walls if w["proposalId"] in outside] + _walls_up_to_raked_ceilings(
+            [w for w in draft_walls if w["proposalId"] not in outside], draft_ceilings)
+        shell["roofOptions"] = {**ROOF_TRIM, "gables": _gable_walls(ext_ring, wall_h_m, float(roof_pitch))}
+    draft_walls = raised
 
     # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
@@ -2211,7 +2293,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "fixturesOutsideHouse": fixtures_outside,
             "placedDownlights": placed_downlights,
             "slabThicknessMm": slab_mm,
-            "roofMode": "split" if shell.get("roofOptions") else shell["roof"],
+            "roofMode": "split" if (shell.get("roofOptions") or {}).get("sections") else shell["roof"],
             "roofPitchDeg": shell["pitchDeg"] if roof_mode != "off" else None,
             "doorsCoveredOver": 0,
         },
@@ -2451,6 +2533,14 @@ def build_multistorey_vr_design_from_ordered_geometry(
     base_design["geometry"]["walls"] = all_walls
     base_design["geometry"]["ceilings"] = all_ceilings
     base_design["geometry"]["designStoreys"] = design_storeys
+    shell = base_design["shell"]
+    if shell["roof"] == "gable":
+        shell.pop("roofOptions", None)                          # those gables belong to a house of one storey
+        drainage = (((candidates[-1].get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("roof_and_exterior") or {}).get("roof_and_drainage") or {}
+        eave_m = min(1.2, max(0.0, float(drainage.get("eave_overhang_mm") or 0.0) / 1000.0))
+        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(shell["pitchDeg"]), eave_m):
+            shell.update(roof="off", roofOptions=roofs)
+            base_design["orderedGeometrySummary"].update(roofMode="hip_sections", roofShapeAuthority="stand_in_not_read_from_elevations")
     base_design["orderedGeometrySummary"]["storeyCount"] = 1 + len(design_storeys)
     base_design["orderedGeometrySummary"]["storeysLinedUpBy"] = "shared_drawn_stair" if stair else "not_lined_up_no_shared_stair"
     return base_design

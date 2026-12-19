@@ -757,3 +757,27 @@ roof area in the take-off.
 
 **VR.** An upper storey stands over the ground floor where the stair drawn on both puts it. A plan with two printed pitches and arrowed
 ceilings gets its split roof; ceilings falling down or to the right of the sheet still get the plain roof.
+
+### Floor behind beds and benches, and closed roofs in VR (CL22, CL25, 19 December, later)
+
+Floor inside the outer wall that no room reached now goes to the room it is open to, or is listed as a cupboard when it has wall all round.
+The stair has its own row and is left out of the floor and ceiling totals. Replayed on ten plans: no plan counts a floor twice, and only
+Tarneit still has floor not read (2.15 m2, two vanities), so its totals show Needs review. QECAD and NatHERS outside walls are still held.
+
+| Plan | Floors m2 | Ceilings m2 | Inside walls m2 | Outside walls m2 |
+|---|---|---|---|---|
+| 3Laurel | 249.94 | 246.10 | 642.95 | 184.53 |
+| Lot 16 | 181.45 | 180.44 | 433.84 Estimate | 135.08 Estimate |
+| Q5446 | 269.10 | 265.13 | 710.58 | 212.61 |
+| Lot 1732 | 219.18 | 217.82 | 521.02 Estimate | 130.10 |
+| Acacia | 108.85 | 107.00 | 193.53 | 121.65 |
+| Derbyshire | 217.60 | 215.08 | 452.37 | 149.33 |
+| Canterbury | 182.00 | 179.87 | 516.65 | 144.19 |
+| QECAD | 251.21 | 246.03 | 756.92 | held |
+| NatHERS | 201.53 | 201.46 | 523.60 Estimate | held |
+| Tarneit | 192.11 review | 188.50 review | 566.22 review | 135.26 |
+
+**VR.** Gable ends are closed. Inside walls rise with a sloping ceiling. Every room shows a floor finish; where the plan prints none it is for
+looks only and the take-off still says so. A house of several storeys gets hipped roofs with the printed eaves, over the top floor and
+over any lower floor with nothing above it. **The roof shape is a stand-in:** hip or gable is not yet read from the elevations, so 3Laurel
+shows a gable at the back where its plan draws a hip, and Lot 16 shows one roof where its plan draws several.
