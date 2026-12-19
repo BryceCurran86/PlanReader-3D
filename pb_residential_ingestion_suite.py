@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import fitz
 from shapely.geometry import Point, Polygon
+from pb_residential_room_cells import NOTE_ABOUT_A_ROOM_RE
 from pb_shared_native_vector_inventory import page_text
 
 INGESTION_SUITE_SCHEMA_VERSION = "1.0.0"
@@ -1315,7 +1316,7 @@ def trace_outlined_vector_floor_plan(
             if tk["roi"] != "plan_core":
                 continue
             m_fin = _FLOOR_FINISH_HINT_RE.search(txt)
-            if m_fin and len(txt) <= 28:
+            if m_fin and len(txt) <= 28 and not NOTE_ABOUT_A_ROOM_RE.search(txt):
                 finish_tokens.append({"finish": m_fin.group(1).upper(), "cx": tk["cx"], "cy": tk["cy"]})
             if len(txt) > 30:
                 continue
@@ -1324,7 +1325,7 @@ def trace_outlined_vector_floor_plan(
             elif _OUTLINED_ROOM_RE.search(txt) and not re.search(
                 r"NOTE:|CONFORM|REFER|BEAMS|PIER|LINTEL|STACK|PROVI|WATER|CONDUIT|DIMENSION|SPACE BETWEEN|PAINTED",
                 txt, re.IGNORECASE,
-            ):
+            ) and not NOTE_ABOUT_A_ROOM_RE.search(txt):
                 room_anchors.append({"name": txt.upper(), "cx": tk["cx"], "cy": tk["cy"], "source": "direct_ocr"})
 
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
@@ -1980,13 +1981,18 @@ def trace_outlined_vector_floor_plan(
             openings=drawn_openings.get("openings") or (), regions=regions, region_of_interest=(bx0, by0, bx1, by1),
         )
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
-        from pb_residential_room_cells import named_rooms_left_inside
+        from pb_residential_room_cells import halls_by_their_doorways, named_rooms_left_inside
         late_rooms = named_rooms_left_inside(
             exterior_wall_envelope, regions, names_printed, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
             wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE))
         if late_rooms:
             regions = [*regions, *late_rooms]
             labelled_net_m2 += sum(r["area_m2"] for r in late_rooms)
+
+        regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt)
+        hall_m2 = sum(r["area_m2"] for r in regions if r.get("name_basis") == "three_or_more_doorways_open_into_it")
+        labelled_net_m2 += hall_m2
+        unlabelled_roof_or_void_m2 -= hall_m2
 
         scale_cross_check = cross_check_scale_against_printed_overalls(
             exterior_wall_envelope, ocr_words, mm_per_pt=mm_per_pt,

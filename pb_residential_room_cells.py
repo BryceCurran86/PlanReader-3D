@@ -23,6 +23,9 @@ SAME_SPACE = 0.9
 MAX_ROOM_M2 = 150.0
 
 
+NOTE_ABOUT_A_ROOM_RE = re.compile(r"\b(?:WALLS?|TO|ABOVE|HIGH|FOR|CEILINGS?)\b", re.IGNORECASE)      # "BATH WALL TILES TO 1200 HIGH" names no room
+
+
 def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float]]:
     """Room names as printed, a number kept with its word: "BED 01"."""
     out = []
@@ -30,7 +33,8 @@ def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[st
         if text.upper() == "PRIVATE":                  # "PRIVATE / OPEN / SPACE", a word to a line on apartment plans
             out.append(("PRIVATE OPEN SPACE", x, y))
             continue
-        if len(text) > 30 or not pattern.search(text) or any(c in text for c in ":=") or _NOT_A_ROOM_RE.match(text):
+        if len(text) > 30 or not pattern.search(text) or any(c in text for c in ":=") or _NOT_A_ROOM_RE.match(text) \
+                or NOTE_ABOUT_A_ROOM_RE.search(text):
             continue
         out.append((text.upper().strip(" ,."), x, y))
     return out
@@ -234,4 +238,27 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
             extra += 1
             out.append(made(clear, found, f"wall-cell-region-{extra}", "enclosed_by_wall_faces_closed_across_openings"))
             used.append(c)
+    return out
+
+
+HALL_DOORWAYS = 3
+MIN_HALL_M2 = 1.5
+
+
+def halls_by_their_doorways(regions, openings, outer_ring, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """A space with no name on the plan, inside the outer wall and with three or more doorways into it, is the hall between those rooms."""
+    from shapely.geometry import Polygon, box
+
+    outer = Polygon(outer_ring).buffer(0) if outer_ring and len(outer_ring) >= 4 else None
+    doorways = [box(*o["bounds_pdf_pts"]) for o in openings or () if o.get("bounds_pdf_pts")
+                and o.get("opening_category") in ("door", "hinged_door", "cavity_slider", "open_passage", "sliding_door")]
+    out = []
+    for r in regions:
+        row = dict(r)
+        if row.get("role") == "unclassified_enclosed_region" and outer is not None and len(row.get("polygon_pdf_pts") or ()) >= 3:
+            shape = Polygon(row["polygon_pdf_pts"]).buffer(0)
+            if (shape.area * (mm_per_pt / 1000.0) ** 2 >= MIN_HALL_M2 and shape.intersection(outer).area >= 0.95 * shape.area
+                    and sum(d.distance(shape) * mm_per_pt <= 150.0 for d in doorways) >= HALL_DOORWAYS):
+                row.update(labels=["HALL"], display_name="HALL (no name on plan)", role="named_region", name_basis="three_or_more_doorways_open_into_it")
+        out.append(row)
     return out
