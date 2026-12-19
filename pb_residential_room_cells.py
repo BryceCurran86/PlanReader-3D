@@ -69,6 +69,7 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
 def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *, mm_per_pt: float, keep=(), finishes=()) -> list[dict[str, Any]]:
     """The regions, with merged ones parted, missing named rooms added and unnamed ones named. ``keep`` ids are never parted."""
     from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
 
     m2 = (mm_per_pt / 1000.0) ** 2
     points = [(text, Point(x, y)) for text, x, y in names]
@@ -117,7 +118,9 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
     extra = 0
     for c, found in sorted(named_cells, key=lambda p: -p[0].area):
         if found and all(c.intersection(u).area <= 0.1 * c.area for u in used):
+            clear = c.difference(unary_union([u for u in used if not u.is_empty]).buffer(0.01, join_style=2))      # floor already counted is not counted again
+            clear = max(getattr(clear, "geoms", [clear]), key=lambda g: g.area)
             extra += 1
-            out.append(made(c, found, f"wall-cell-region-{extra}", "enclosed_by_wall_faces_closed_across_openings"))
+            out.append(made(clear, found, f"wall-cell-region-{extra}", "enclosed_by_wall_faces_closed_across_openings"))
             used.append(c)
     return out

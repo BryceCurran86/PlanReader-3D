@@ -70,3 +70,12 @@ def test_the_finish_under_a_room_name_goes_with_that_room():
     assert [f[0] for f in finishes] == ["CARPET", "TILES", "TILES"]
     got = rooms_from_wall_cells([region(0, 202.6, "BED 1 / LIVING")], cells(), NAMES, mm_per_pt=MM, finishes=finishes)
     assert {r["display_name"]: r["finish_hints"] for r in got} == {"BED 1": ["CARPET"], "LIVING": ["TILES"]}
+
+
+def test_an_added_room_leaves_out_floor_already_counted():
+    from shapely.geometry import Polygon
+
+    got = rooms_from_wall_cells([region(0, 106, "BED 1")], cells(), NAMES, mm_per_pt=MM)
+    assert [r["display_name"] for r in got] == ["BED 1", "LIVING"]
+    a, b = (Polygon(r["polygon_pdf_pts"]) for r in got)
+    assert a.intersection(b).area == 0 and b.area > 9500
