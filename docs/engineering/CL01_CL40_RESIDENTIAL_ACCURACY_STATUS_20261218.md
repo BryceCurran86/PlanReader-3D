@@ -661,4 +661,6 @@ most 160 MB of images wait. The full Q5446 and Acacia reports are identical befo
 | Acacia | 37 s | 34 s |
 | Lot16 / 3Laurel | 35 / 44 s | 35 / 45 s |
 
-Measured on one six-processor PC; a smaller host reads one image at a time and is slower.
+Measured on one six-processor laptop on mains power. On battery it runs at well under half speed (3Laurel 113 s with the old and
+the new code, Q5446 174 s old and 152 s new), so the 45 s figure holds on mains power only. A smaller host reads one image at a
+time and is slower.
