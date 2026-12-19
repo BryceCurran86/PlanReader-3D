@@ -59,6 +59,13 @@ def publish_workspace_to_local_vr(
     slug = "".join(ch for ch in str(workspace_slug).lower().strip() if ch.isalnum() or ch in ("-", "_")) or "workspace"
     ws_dir = Path(workspaces_root) / slug
     ws_dir.mkdir(parents=True, exist_ok=True)
+    if not (design_draft.get("geometry") or {}).get("walls") and (ws_dir / "editable_design_copy.json").exists():
+        try:
+            saved = json.loads((ws_dir / "editable_design_copy.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        if (saved.get("geometry") or {}).get("walls"):
+            raise ValueError("The new model has no walls (the wall height may still need confirming), so the saved building was kept.")
     m_copy = json.loads(json.dumps(manifest))
     d_copy = json.loads(json.dumps(design_draft))
     m_copy.setdefault("scope", {})["workspaceId"] = slug

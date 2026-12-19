@@ -125,3 +125,16 @@ def test_an_outline_made_from_rooms_is_set_square():
     assert all(a[0] == b[0] or a[1] == b[1] for a, b in zip(skew.exterior.coords, list(skew.exterior.coords)[1:]))
     splay = Polygon([(0, 1), (1, 0), (6, 0), (6, 6), (0, 6)])
     assert _squared_up(splay).symmetric_difference(splay).area < 1e-6
+
+
+def test_an_empty_model_never_replaces_a_saved_building(tmp_path):
+    import json
+    import pytest
+    from pb_vr_local_suite_server import publish_workspace_to_local_vr
+
+    scope = {k: "x" for k in ("projectId", "documentId", "revisionId", "snapshotId", "sourceSha256")} | {"modelRevision": 1}
+    full = {"source": {}, "geometry": {"walls": [{"proposalId": "w"}], "ceilings": []}}
+    publish_workspace_to_local_vr("house", manifest={"scope": scope, "objects": []}, design_draft=full, workspaces_root=tmp_path)
+    with pytest.raises(ValueError):
+        publish_workspace_to_local_vr("house", manifest={"scope": scope, "objects": []}, design_draft={"geometry": {"walls": []}}, workspaces_root=tmp_path)
+    assert json.loads((tmp_path / "house" / "editable_design_copy.json").read_text(encoding="utf-8"))["geometry"]["walls"]
