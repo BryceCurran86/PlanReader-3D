@@ -23,33 +23,46 @@ Tests: 1086 passed, 3 skipped (one environment-only test deselected: it scans lo
 
 ## Item status
 
+Refreshed 19 December. "Done" means coded, wired, tested and seen working on an original PDF. Every other row says what is missing.
+
 | Item | Status | Evidence / gap |
 |---|---|---|
-| CL01 router + deskew | Partly done here | Native route that abstains now falls back to the CAD review (Acacia). Deskew: earlier code, not rechecked |
-| CL02 multi-viewport | Plan set apart from named drawings on its sheet; one floor plan per sheet | See "Drawings sharing a sheet" |
-| CL03 scale vs dimension chains | Done here | See "Scale against dimension chains": four of five plan sheets VERIFIED; Acacia prints no sizes and is listed for confirmation |
-| CL04 rotation/skew | Earlier code, not rechecked | |
-| CL05 title block | Done here | Lot16 rev E construction; 3Laurel R3 construction; Acacia preliminary, sheet 2/10; Q5446 sales/development, ground/first |
-| CL06–CL09 wall mask, thickness, faces, nibs | Earlier code, not rechecked | Acacia wall mask misses walls (thin double lines, frames across door openings) |
-| CL10 closed exterior perimeter | Done here (outlined route) | Q5446 ground 57.425 m / 159.8 m², first 50.825 m L-shape / 121.75 m² |
-| CL11–CL12 dimension binding, sub-chains | Sums done here; binding partly | See "Sub-dimensions against overalls": 35 runs add up, none disagree |
-| CL13–CL14 multi-storey, elevations | Earlier code, not rechecked | |
-| CL15 hash accountability | Earlier code, not rechecked | |
-| CL16 drawn doors/windows | Done here (outlined route) | Q5446 21 + 19; Acacia dashed swings stitched (8 arcs, 2 bound, 6 abstain: frame line drawn across the opening). Not wired into the native route (3Laurel filled walls) |
-| CL17 jamb = boundary, nominal widths | Partly done here | Jamb-to-jamb gap; printed width bound only within 60 mm |
-| CL18 sliders/stackers/bifolds | Partly done here | Tag-based CS/SD/SGD/ST/BF/GD; sidelight rule |
-| CL19 schedules to elevations | Earlier code, not rechecked | |
-| CL20 open passages | Done here (outlined route) | Jamb caps both ends, no wall alongside |
-| CL21 space accounting | Done here | Printed names without a region listed; blocks sign-off (Acacia). Count now includes labels already bound to regions: Q5446 15 + 5, Lot16 16, 3Laurel 26 (all bound; producers report no unbound labels), Acacia 14 (13 without a region) |
-| CL22–CL24 complex rooms, closets, voids | Earlier code, not rechecked | |
-| CL25 Acacia + apartment | Mostly done | Acacia: every walled interior space traces (see below); laundry/bathroom labels missing (OCR). Apartment: NSW Manor Homes 4-unit plan now traces bedrooms 02, baths 01, laundries, services, lobby, stair; bed 01, bath 02 and living areas still leak |
-| CL26 heights, fail closed | Done here (outlined route) | OCR plate height only when its nearest label says PLATE(S) |
-| CL27–CL28 raked ceilings, bulkheads | Earlier code, not rechecked | 3Laurel reports 2 bulkheads, pitch 25°; Lot16 raked zones |
-| CL29–CL30 roofs, eaves | Partly done here | Outlined-text elevations now read by OCR one printed line at a time: Q5446 concrete roof tiles @ 22.5° (was none). Eave width still fail-closed on Q5446 (the 450 figure is a separate token beside "EAVE -") |
-| CL31–CL37 finishes, framing, cabinetry, waterproofing, electrical | Earlier code, not rechecked | Lot16 and 3Laurel MEASURED rows; Q5446/Acacia electrical and plumbing ABSTAINED (no such sheets) |
-| CL38 keys and cent parity | Done here | 0 duplicate rate/opening keys on four plans; line totals now equal printed qty x rate to the cent (was 2-5 c off); subtotal and GST exact |
-| CL39 publication blockers | Done here | Non-construction issue, unverified scale, unaccounted printed spaces added to the checklist |
-| CL40 tests, CI, <45 s/plan | Partly done | Tests added and passing locally; CI not run (not pushed). Lot16 and Acacia under 45 s; 3Laurel 54 s; Q5446 131–152 s, of which ~85 s is page-title OCR of ten sheets |
+| CL01 router, deskew | Done | Falls back to the CAD review where the native route abstains; tilted sheets straightened |
+| CL02 several drawings on a sheet | Partly | Works on a made-up two-plan sheet; no real sheet of that kind found. At half size most rooms stay untraced |
+| CL03 scale against dimensions | Done | Acacia prints no sizes and is listed for confirmation |
+| CL04 turned and tilted sheets | Done | Turned 90/180/270 and tilted copies of the originals |
+| CL05 title block | Done | |
+| CL06 furniture, lettering | Partly | Room lettering no longer read as wall; Lot16 reports fixture removal incomplete |
+| CL07 wall thickness | Done | Includes angled walls |
+| CL08 plasterboard or stud face | Not proven | No plan here prints which face it measures to often enough to check |
+| CL09 short walls and nibs | Partly | Lot16 5, 3Laurel 49; none reported on Q5446 or Acacia |
+| CL10 outer wall | Partly | Q5446, Derbyshire, NatHERS, Tarneit trace; Canterbury and QECAD stay unresolved and say so |
+| CL11 dimensions to walls | Partly | Lot16 67 and 3Laurel 98 dimension hashes have no wall owner |
+| CL12 dimension runs | Done | |
+| CL13 storey alignment | Done | Q5446 |
+| CL14, CL19 elevations, schedules | Partly | Heights read where printed; the rest are listed for entry |
+| CL15 100 % hash accountability | Not met | See CL11 |
+| CL16 openings | Partly | Tarneit and Canterbury still list tags or openings not read |
+| CL17 jambs and architraves | Done | |
+| CL18 sliders, stackers, garage doors | Partly | No corner glass on any plan here to check against |
+| CL20 open passages | Done | |
+| CL21 every space listed | Done | Named, or listed as unresolved |
+| CL22 open-plan rooms | Partly | Open-plan spaces stay one measured region; merged rooms now part at walls and doorways |
+| CL23 zones, no duplicates | Done | |
+| CL24 stairs | Done | Q5446 opening 5.86 m2 and the 1.03 m2 space under the stair |
+| CL25 Acacia, apartments | Partly | Acacia laundry and bathroom names not read; apartment living areas, BED 01 and BATH 02 still open |
+| CL26 heights fail closed | Done | |
+| CL27 raked ceilings, gables | Partly | Lot16; pitch is not tied to a room on the others |
+| CL28 bulkheads, skylights | Done | Unsized skylights are removed or held for entry |
+| CL29, CL30 roofs, eaves | Partly | Nothing is measured where the outer wall or eave width is not read |
+| CL31 finishes | Partly | Floor finish printed under a room name goes with that room; wall finish is not tied to a wall face |
+| CL32, CL33, CL34 floor extension, tiling, trims | Not proven | Present in the ledger; not checked against a marked-up original |
+| CL35 framing | Partly | Wall runs only where the outer wall is traced; truss spacing only where printed |
+| CL36 cabinetry | Partly | Measured on Lot16 and 3Laurel; abstains on Acacia |
+| CL37 waterproofing, electrical | Partly | A wet room joined to a dry one is not measured. Shower walls are a stated allowance, not a measurement |
+| CL38 keys and cents | Done | |
+| CL39 publication blocked while unresolved | Done | |
+| CL40 tests, CI, 45 s | Partly | See the run-time sections; Q5446 and Tarneit take longer than 45 s on this laptop |
 
 ## Why Q5446 is not under 45 s
 
@@ -681,3 +694,13 @@ Lot16, 3Laurel, Q5446 and Acacia replays: quantities, rooms, openings and totals
   Rooms on the half-size plan mostly do not trace, because wall line rules are in paper points; some room names are lost on the
   larger sheet. Sheets whose titles are drawn as outlines are not split.
 - Corner glass: none of the extra plans has any, so nothing new was proved.
+
+### Outer walls and rooms on other offices' plans (CL10, CL21, CL22, CL25, CL30, CL31, CL35, CL37, 19 December)
+
+- An outer wall that was looked for and did not close no longer borrows the outline of the rooms. Outside wall, framing, slab
+  edge, roof, eaves, fascia and gutter are left out and listed for review. Before, QECAD showed 258 m and Canterbury 175 m.
+- Where the usual line weight leaves the wall open, it is read again at the sheet's own weight, leaving off tanks, pads and
+  downpipes. It stands only when a printed overall agrees within 0.5 %. NatHERS: 18,921 x 15,860 mm against 18,920 x 15,860
+  printed. Tarneit: width 11,227 against 11,230; its traced depth, 21,402, matches no printed overall.
+- Wall faces closed across the openings part merged spaces and add or name rooms: Tarneit 4 spaces to 14, QECAD 18 spaces
+  named, the NatHERS garage added. Q5446 and Acacia rooms are unchanged.
