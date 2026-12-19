@@ -334,6 +334,31 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 mod_route='outlined_vector_cad'
             routes[d.page_index]=mod_route
     shared_ocr=None
+    registration=None
+    def _read_sheets_ahead(page_index):
+        """Start the OCR this page, the next plan and their height sheets will ask for, so it runs while walls are traced."""
+        nonlocal registration
+        from pb_parallel_ocr_reads import ParallelReader
+        if not isinstance(shared_ocr,ParallelReader): return
+        try:
+            from pb_residential_heights_ceilings import OUTLINED_PAGE_MAX_NATIVE_WORDS,height_sheet_images,ocr_page_already_read
+            from pb_residential_ingestion_suite import plan_sheet_images
+            from pb_residential_opening_heights import SCHEDULE_MIN_NATIVE_WORDS,is_schedule_sheet
+            with fitz.open(source) as doc:
+                later=[d.page_index for d in decisions if d.page_index>page_index and routes.get(d.page_index)=='outlined_vector_cad']
+                for i in [page_index,*later[:1]]:
+                    shared_ocr.begin([part[2] for part in plan_sheet_images(doc[i])])
+                if registration is None:
+                    registration=register_candidate_evidence(source,digest,source_scope)
+                sheets={l['target_page_index'] for l in registration.get('cross_sheet_links',())
+                        if l.get('floor_plan_page_index')==page_index and l.get('target_role') in ('elevation','section','schedule')}
+                schedules={int(s['page_index']) for s in registration.get('sheets',()) if is_schedule_sheet(s)}
+                for i in sorted(sheets|schedules):
+                    few=SCHEDULE_MIN_NATIVE_WORDS if i in schedules else OUTLINED_PAGE_MAX_NATIVE_WORDS
+                    if len(shared_native_words(doc[i]))<few and not ocr_page_already_read(source,doc[i],shared_ocr):
+                        shared_ocr.begin(height_sheet_images(doc[i]))
+        except (ValueError,RuntimeError,OSError,AttributeError,TypeError,KeyError):
+            pass  # reading ahead only saves time; every read still happens where it is needed
     def _outlined_review(page_index,stages):
         nonlocal shared_ocr
         from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
@@ -343,6 +368,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 shared_ocr=shared_reader()
             except Exception:
                 shared_ocr=None
+        _read_sheets_ahead(page_index)
         traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr)
         if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
             raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
@@ -369,7 +395,6 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         return result,dimension_stage
     reports=[]
     awaiting_evidence=[]
-    registration=None
     registration_error=None
     for d in decisions:
         if d.classification!=FLOOR_PLAN: continue
@@ -484,6 +509,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             reports[slot]=dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
                                quantity_authorized=False,commercial_publishable=False,
                                pipeline_receipt=stages.receipt(accepted=False,reason=reason))
+    if hasattr(shared_ocr,'forget_ahead'): shared_ocr.forget_ahead()
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     selected=[r['page_index'] for r in reports]
     out_report=dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,

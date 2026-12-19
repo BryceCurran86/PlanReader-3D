@@ -1030,6 +1030,24 @@ def _labels_standing_in_the_house(anchors: Sequence[Mapping[str, Any]], room: st
     return out
 
 
+def plan_sheet_images(page: Any, dpi: int = 180) -> list[tuple[str, Any, Any]]:
+    """The four parts of a plan sheet that are read with OCR: name, clip and pixels."""
+    import numpy as np  # type: ignore
+
+    w_pt, h_pt = float(page.rect.width), float(page.rect.height)
+    rois = [
+        ("title_right", fitz.Rect(w_pt * 0.78, 0.0, w_pt, h_pt)),
+        ("title_bottom", fitz.Rect(0.0, h_pt * 0.80, w_pt, h_pt)),
+        ("left_key", fitz.Rect(0.0, h_pt * 0.05, w_pt * 0.22, h_pt * 0.80)),
+        ("plan_core", fitz.Rect(w_pt * 0.14, h_pt * 0.05, w_pt * 0.86, h_pt * 0.82)),
+    ]
+    out = []
+    for name, clip in rois:
+        pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
+        out.append((name, clip, np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)))
+    return out
+
+
 def trace_outlined_vector_floor_plan(
     pdf_path: str | Path,
     page_index: int,
@@ -1080,19 +1098,10 @@ def trace_outlined_vector_floor_plan(
         all_tokens: list[dict[str, Any]] = []
         if ocr_engine is not None:
             scale_f = 72.0 / float(dpi_ocr)
-            rois = [
-                ("title_right", fitz.Rect(w_pt * 0.78, 0.0, w_pt, h_pt)),
-                ("title_bottom", fitz.Rect(0.0, h_pt * 0.80, w_pt, h_pt)),
-                ("left_key", fitz.Rect(0.0, h_pt * 0.05, w_pt * 0.22, h_pt * 0.80)),
-                ("plan_core", fitz.Rect(w_pt * 0.14, h_pt * 0.05, w_pt * 0.86, h_pt * 0.82)),
-            ]
             from pb_parallel_ocr_reads import read_all
 
-            images = []
-            for rname, clip in rois:
-                pix = page.get_pixmap(dpi=dpi_ocr, clip=clip, alpha=False)
-                images.append(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
-            for (rname, clip), res in zip(rois, read_all(ocr_engine, images)):
+            parts = plan_sheet_images(page, dpi_ocr)
+            for (rname, clip, _img), res in zip(parts, read_all(ocr_engine, [p[2] for p in parts])):
                 try:
                     raw_txts = getattr(res, "txts", None)
                     raw_boxes = getattr(res, "boxes", None)

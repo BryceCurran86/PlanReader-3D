@@ -648,3 +648,17 @@ Wall areas now lose those openings: Q5446 outside wall 249.2 to 213.6 m², Acaci
 Still open: Q5446 W09 (its frame shares lines with the sill course) and Acacia's 7 internal doors, for which no height is
 printed; both are on the checklist. Elevations drawn at another scale than the plan, and sets whose storeys cannot be stacked,
 are not matched. 3Laurel and Lot16 have no traced outer ring on this route, so their unprinted hinged door heights stay open.
+
+### Under 45 seconds a plan (CL40, 19 December)
+
+On outlined plans the OCR engines stood idle while walls were traced. The next plan and the height and schedule sheets are now
+read during that time. A reading is looked up by its exact pixels, so the engines, resolution and images are unchanged, and at
+most 160 MB of images wait. The full Q5446 and Acacia reports are identical before and after, field by field.
+
+| | Before | Now |
+|---|---|---|
+| Q5446, two floors | 95 to 97 s | 87 to 88 s (about 44 s a floor) |
+| Acacia | 37 s | 34 s |
+| Lot16 / 3Laurel | 35 / 44 s | 35 / 45 s |
+
+Measured on one six-processor PC; a smaller host reads one image at a time and is slower.

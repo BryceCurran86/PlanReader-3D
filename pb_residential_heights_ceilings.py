@@ -188,15 +188,20 @@ _OCR_PLATE_LABEL_RE = re.compile(r"\bPLATES?\b", re.IGNORECASE)
 OUTLINED_PAGE_MAX_NATIVE_WORDS = 20
 
 
-def _ocr_page_tokens(page: Any, ocr_engine: Any, *, dpi: int = 170, rotations: Sequence[int] = (0, 90)) -> list[tuple[str, tuple[float, float, float, float], int]]:
-    """OCR a page in each rotation; boxes stay in that rotation's pixel frame."""
+def height_sheet_images(page: Any, *, dpi: int = 170, rotations: Sequence[int] = (0, 90)) -> list[Any]:
     import numpy as np  # type: ignore
 
-    out: list[tuple[str, tuple[float, float, float, float], int]] = []
     images = []
     for rot in rotations:
         pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0).prerotate(rot), alpha=False)
         images.append(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+    return images
+
+
+def _ocr_page_tokens(page: Any, ocr_engine: Any, *, dpi: int = 170, rotations: Sequence[int] = (0, 90)) -> list[tuple[str, tuple[float, float, float, float], int]]:
+    """OCR a page in each rotation; boxes stay in that rotation's pixel frame."""
+    out: list[tuple[str, tuple[float, float, float, float], int]] = []
+    images = height_sheet_images(page, dpi=dpi, rotations=rotations)
     if isinstance(ocr_engine, ParallelReader):
         results = ocr_engine.read_all(images)
     else:

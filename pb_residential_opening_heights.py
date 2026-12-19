@@ -26,6 +26,8 @@ DRIFT_MM = 200.0              # an opening an already matched wall draws slightl
 CODE_AGREES_MM = 80.0         # a frame against the hundreds printed in its size code
 PRINTED_AGREES = 0.012        # a drawn size against the figure printed beside it
 
+SCHEDULE_MIN_NATIVE_WORDS = 200   # fewer than this and the sheet is read with OCR
+
 _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
 _TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD)[- ]?(\d{1,2}[A-Z]?)$")
 
@@ -341,6 +343,11 @@ def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mappi
     return out
 
 
+def is_schedule_sheet(sheet: Mapping[str, Any]) -> bool:
+    return (sheet.get("classification") != "floor_plan"
+            and re.search(r"\b(WINDOWS?|DOORS?|GLAZING|OPENINGS?)\b", str(sheet.get("title") or "").upper()) is not None)
+
+
 class OpeningHeightReader:
     """Reads the height sheets once for the whole set, and only when some opening has no printed height."""
 
@@ -360,7 +367,7 @@ class OpeningHeightReader:
         from pb_shared_native_vector_inventory import shared_native_words
 
         words = shared_native_words(doc[index])
-        if len(words) >= 200:
+        if len(words) >= SCHEDULE_MIN_NATIVE_WORDS:
             return [(str(w[4]), tuple(float(v) for v in w[:4])) for w in words]
         engine = _height_ocr_engine()
         if engine is None or (only_if_read and not ocr_page_already_read(Path(self.source), doc[index], engine)):
@@ -418,7 +425,7 @@ class OpeningHeightReader:
             self._schedules = []
             with fitz.open(self.source) as doc:
                 for s in self.sheets:
-                    if s.get("classification") == "floor_plan" or not re.search(r"\b(WINDOWS?|DOORS?|GLAZING|OPENINGS?)\b", str(s.get("title") or "").upper()):
+                    if not is_schedule_sheet(s):
                         continue
                     i = int(s["page_index"])
                     rows, unread = read_schedule(shared_native_drawings(doc[i]), self._tokens(doc, i))

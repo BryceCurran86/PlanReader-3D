@@ -5,6 +5,7 @@ or re-tuned. On a host without enough processors or free memory, ``shared_reader
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import queue
 import threading
@@ -17,6 +18,7 @@ THREADS_PER_READER = 2
 # Three readers peaked 1.6 GB above start-up on A3 title strips and a whole sheet; keep half a gigabyte spare.
 BYTES_PER_READER = 700 * 1024**2
 SPARE_BYTES = 512 * 1024**2
+MAX_AHEAD_BYTES = 160 * 1024**2      # page images waiting to be read ahead of need
 ORT_PARAMS = {
     "EngineConfig.onnxruntime.intra_op_num_threads": THREADS_PER_READER,
     "EngineConfig.onnxruntime.inter_op_num_threads": 1,
@@ -81,8 +83,40 @@ class ParallelReader:
         self._idle: "queue.Queue[Any]" = queue.Queue()
         for engine in self._engines:
             self._idle.put(engine)
+        self._ahead: dict[bytes, Any] = {}
+        self._ahead_bytes = 0
+        self._ahead_workers: ThreadPoolExecutor | None = None
+
+    @staticmethod
+    def _key(image: Any) -> bytes:
+        return hashlib.sha256(repr((image.shape, str(image.dtype))).encode() + image.tobytes()).digest()
+
+    def begin(self, images: Sequence[Any]) -> None:
+        """Start reading images that will be asked for later; the later call with the same pixels gets this reading."""
+        for image in images:
+            key = self._key(image)
+            if key in self._ahead or self._ahead_bytes + image.nbytes > MAX_AHEAD_BYTES:
+                continue
+            if self._ahead_workers is None:
+                self._ahead_workers = ThreadPoolExecutor(max_workers=len(self._engines))
+            self._ahead_bytes += image.nbytes
+            self._ahead[key] = (self._ahead_workers.submit(self._read_now, image), image.nbytes)
+
+    def forget_ahead(self) -> None:
+        """Drop readings nobody asked for."""
+        for future, _size in self._ahead.values():
+            future.cancel()
+        self._ahead.clear()
+        self._ahead_bytes = 0
 
     def __call__(self, image: Any) -> Any:
+        begun = self._ahead.pop(self._key(image), None) if self._ahead else None
+        if begun is not None:
+            self._ahead_bytes -= begun[1]
+            return begun[0].result()
+        return self._read_now(image)
+
+    def _read_now(self, image: Any) -> Any:
         engine = self._idle.get()
         try:
             return engine(image)
