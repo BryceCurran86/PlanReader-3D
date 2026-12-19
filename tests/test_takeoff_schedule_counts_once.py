@@ -106,3 +106,9 @@ def test_a_named_room_nothing_read_is_added_from_the_space_left_inside():
     assert [(r["display_name"], r["area_m2"]) for r in got] == [("LOUNGE", pytest.approx(12.25, abs=0.01))]
     assert named_rooms_left_inside(ring, read, [], lines, (), mm_per_pt=35.0, wall_stroke_pt=0.7) == []
     assert named_rooms_left_inside(ring, read, [("ALFRESCO", 150.0, 50.0)], lines, (), mm_per_pt=35.0, wall_stroke_pt=0.7) == []
+
+
+def test_a_part_stands_alone_when_its_total_could_not_be_measured():
+    def outdoor_only(t):
+        t["complete_trades"]["slab_and_siteworks"] = {"alfresco_and_porch_concrete_slab_m2": 9.0, "alfresco_porch_slab_area_m2": 9.0}
+    assert schedule_problems(build(outdoor_only)["rows"]) == []

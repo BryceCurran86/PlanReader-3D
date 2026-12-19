@@ -310,6 +310,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             if gaps and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
                 r["status"] = REVIEW
                 r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so this total may be short. {r['note']}".strip()
+    listed = {r["key"] for r in t.rows}
+    for r in t.rows:
+        if r["kind"] in ("part", "same") and r["of"] not in listed:
+            # the total it belongs to could not be measured, so it stands alone
+            r["kind"], r["of"] = "total", ""
     rows = sorted(t.rows, key=lambda r: SECTIONS.index(r["section"]))
     checks = [c for c in checks if c]
     problems = schedule_problems(rows)
