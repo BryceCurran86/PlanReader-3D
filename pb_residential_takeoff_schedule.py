@@ -11,6 +11,7 @@ and the result of each check is returned with the rows. Nothing is measured here
 """
 from __future__ import annotations
 
+import re
 import csv
 import io
 from typing import Any, Mapping, Optional, Sequence
@@ -117,9 +118,20 @@ def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Seq
     return [str(r.get("display_name")) for r in sloping], extra
 
 
+_PRINTED_FLOOR_AREA_RE = re.compile(r"(TOTAL |MAX\w* |MIN\w* )?FLOOR AREA\b[A-Z ()]{0,24}[=:\-\u2013]?\s*(\d{2,4}(?:\.\d{1,2})?)\s*M\s?[2\u00b2]", re.IGNORECASE)
+PRINTED_AREA_TOLERANCE = 0.03
+
+
+def printed_floor_area(text: str) -> float | None:
+    """The floor area the sheet prints for its own plan, when it prints exactly one."""
+    found = {float(m.group(2)) for m in _PRINTED_FLOOR_AREA_RE.finditer(" ".join(str(text or "").split())) if not m.group(1)}
+    return found.pop() if len(found) == 1 else None
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
-                           unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None) -> dict[str, Any]:
+                           unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
+                           printed_floor_area_m2: float | None = None) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -369,6 +381,18 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
             r["status"] = REVIEW
             r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
+    outline_m2 = _num((outer_wall or {}).get("footprint_area_m2")) if (outer_wall or {}).get("status") == "CANDIDATE" else None
+    # far apart, the printed figure is the area of something else (the whole building, or the lot)
+    if printed_floor_area_m2 and outline_m2 and abs(outline_m2 / printed_floor_area_m2 - 1.0) <= 0.35:
+        agrees = abs(outline_m2 / printed_floor_area_m2 - 1.0) <= PRINTED_AREA_TOLERANCE
+        for r in t.rows:
+            if r["key"] in ("floor", "ceiling", "outer_wall", "outer_run") and r["quantity"] is not None:
+                if not agrees:
+                    r["status"] = REVIEW
+                    r["note"] = (f"The plan prints a floor area of {printed_floor_area_m2:,.2f} m² and the outside wall traced holds {outline_m2:,.2f} m², "
+                                 f"so check what is counted. {r['note']}").strip()
+                elif r["key"] == "floor":
+                    r["note"] = f"Agrees with the floor area printed on the plan, {printed_floor_area_m2:,.2f} m² to the outside of the walls. {r['note']}".strip()
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:

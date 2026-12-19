@@ -203,3 +203,17 @@ def test_a_plan_titled_by_its_storey_alone_needs_its_scale_under_it():
     assert _leading_floor_plan_title([title, scale, beside]) == "GROUND FLOOR"
     assert _leading_floor_plan_title([title, beside]) is None
     assert _leading_floor_plan_title([(9.0, "Upstairs Floor Plan", (0, 0, 90, 9))]) == "Upstairs Floor Plan"
+
+
+def test_the_floor_area_printed_on_the_plan_confirms_or_holds_the_traced_floor():
+    from pb_residential_takeoff_schedule import printed_floor_area
+    assert printed_floor_area("24 March 03 Floor Area = 128.00m\u00b2 All windows") == 128.0
+    assert printed_floor_area("Lower FLOOR AREA 121.28m2 Upper FLOOR AREA 191.34m2") is None
+    assert printed_floor_area("TOTAL FLOOR AREA 312.62m2") is None
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [
+        {"region_id": "a", "display_name": "LIVING", "floor_polygon_area_m2": 120.0, "finished_installation_area_m2": 120.0}]}}
+    def floor(outline, printed):
+        wall = {"status": "CANDIDATE", "footprint_area_m2": outline, "outer_ring_pdf_pts": []}
+        return next(r for r in build_takeoff_schedule(takeoff, outer_wall=wall, printed_floor_area_m2=printed)["rows"] if r["key"] == "floor")
+    assert floor(142.17, 128.0)["status"] == "Needs review" and floor(128.1, 128.0)["status"] == "Measured"
+    assert floor(142.17, 600.0)["status"] == "Measured"
