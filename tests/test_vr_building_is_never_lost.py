@@ -138,3 +138,21 @@ def test_an_empty_model_never_replaces_a_saved_building(tmp_path):
     with pytest.raises(ValueError):
         publish_workspace_to_local_vr("house", manifest={"scope": scope, "objects": []}, design_draft={"geometry": {"walls": []}}, workspaces_root=tmp_path)
     assert json.loads((tmp_path / "house" / "editable_design_copy.json").read_text(encoding="utf-8"))["geometry"]["walls"]
+
+
+def test_an_upper_storey_stands_where_the_shared_stair_puts_it():
+    from pb_vr_ordered_geometry_exporter import build_multistorey_vr_design_from_ordered_geometry, build_vr_scene_manifest_from_ordered_geometry
+
+    def page(index, x0, stair_x):
+        ring = [[x0, 100], [400, 100], [400, 400], [x0, 400]]
+        return {"status": "CANDIDATE", "page_index": index, "mm_per_pt": 35.277778, "source_sha256": "a" * 64,
+                "regions": [{"region_id": "r1", "role": "named_region", "display_name": "LIVING", "labels": ["LIVING"], "area_m2": 50.0, "polygon_pdf_pts": ring}],
+                "stair_wells": [{"width_mm": 2000.0, "going_mm": 250.0, "bbox_pdf_pts": [stair_x, 200, stair_x + 57, 300]}],
+                "residential_review": {"dimension_authority": {"mm_per_pt": 35.277778}}}
+
+    ground, upper = page(0, 100, 300), page(1, 200, 300)                                  # the upper floor covers only the right-hand part
+    m = build_vr_scene_manifest_from_ordered_geometry(ground, for_editable_overlay=True)
+    g = build_multistorey_vr_design_from_ordered_geometry({"pages": [ground, upper]}, m, user_confirmed_wall_height_mm=2400)
+    left = {lvl: min(min(w["start"][0], w["end"][0]) for w in g["geometry"]["walls"] if w["levelId"] == lvl) for lvl in {w["levelId"] for w in g["geometry"]["walls"]}}
+    ground_left = left.pop("level-1")
+    assert len(left) == 1 and abs(next(iter(left.values())) - ground_left - 3.528) < 0.05

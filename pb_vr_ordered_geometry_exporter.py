@@ -2252,6 +2252,15 @@ def build_multistorey_vr_design_from_ordered_geometry(
     design_storeys: list[dict[str, Any]] = []
     prev_level_id = "level-1"
 
+    # Each storey is drawn from its own corner; the stair drawn on every level says where one stands over the other.
+    from pb_residential_stair_wells import shared_stair_corners_m
+
+    stair = shared_stair_corners_m(candidates)
+    origins = [_extract_rooms_and_origin(p)[3:5] for p in candidates] if stair else []
+
+    def _over_the_first(point: Sequence[float], k: int) -> list[float]:
+        return [round(point[a] + (origins[k][a] - stair[k][a]) - (origins[0][a] - stair[0][a]), 3) for a in (0, 1)] if stair else list(point)
+
     for lvl_idx, page_res in enumerate(candidates[1:], start=2):
         # Match vr-editor designStoreys.ts regex /^design-level-[a-f0-9]{32}$/
         lvl_hash = _hl.md5(f"{manifest['scope']['sourceSha256']}:storey:{lvl_idx}".encode("utf-8")).hexdigest()
@@ -2272,6 +2281,7 @@ def build_multistorey_vr_design_from_ordered_geometry(
                 base_pid = str(w["proposalId"]).removeprefix("design-")
                 w2["proposalId"] = f"design-s{lvl_idx}-{base_pid}"
                 w2["levelId"] = lvl_id
+                w2["start"], w2["end"] = (_over_the_first(w[end], lvl_idx - 1) for end in ("start", "end"))
                 all_walls.append(w2)
         for c in sub["geometry"]["ceilings"]:
             if len(all_ceilings) < 495:
@@ -2279,6 +2289,9 @@ def build_multistorey_vr_design_from_ordered_geometry(
                 base_cid = str(c["proposalId"]).removeprefix("design-")
                 c2["proposalId"] = f"design-s{lvl_idx}-{base_cid}"
                 c2["levelId"] = lvl_id
+                c2["start"], c2["end"] = (_over_the_first(c[end], lvl_idx - 1) for end in ("start", "end"))
+                if c.get("polygon"):
+                    c2["polygon"] = [_over_the_first(q, lvl_idx - 1) for q in c["polygon"]]
                 all_ceilings.append(c2)
         prev_level_id = lvl_id
 
@@ -2286,5 +2299,6 @@ def build_multistorey_vr_design_from_ordered_geometry(
     base_design["geometry"]["ceilings"] = all_ceilings
     base_design["geometry"]["designStoreys"] = design_storeys
     base_design["orderedGeometrySummary"]["storeyCount"] = 1 + len(design_storeys)
+    base_design["orderedGeometrySummary"]["storeysLinedUpBy"] = "shared_drawn_stair" if stair else "not_lined_up_no_shared_stair"
     return base_design
 
