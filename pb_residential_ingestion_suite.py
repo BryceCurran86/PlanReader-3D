@@ -746,7 +746,7 @@ _OUTLINED_ROOM_RE = re.compile(
 _ROOM_ABBREVIATIONS = {"POR": "PORCH", "ALF": "ALFRESCO", "VER": "VERANDAH"}
 _CEILING_FCL_RE = re.compile(r"\b(?:FCL|CEILING(?:\s*HEIGHT)?)\s*[:=]?\s*(2[2-9]\d{2}|3[0-6]\d{2})\b", re.IGNORECASE)
 _DOOR_H_NOTE_RE = re.compile(r"\bDOOR\s+HEIGHTS?[^0-9]{0,20}(2040|2100|2340|2400)\b", re.IGNORECASE)
-_FLOOR_FINISH_HINT_RE = re.compile(r"\b(BURN'\s*CONC|CONCRETE|TIMBER|TILE|TILED|CARPET|VINYL|HYBRID|EPOXY)\b", re.IGNORECASE)
+_FLOOR_FINISH_HINT_RE = re.compile(r"\b(BURN'\s*CONC|CONCRETE|TIMBER|TILES|TILED|TILE|CARPET|VINYL|HYBRID|EPOXY)\b", re.IGNORECASE)
 
 
 def _is_neutral_dark_ink(color: Any, max_lum: float = 0.22) -> bool:
@@ -1939,7 +1939,7 @@ def trace_outlined_vector_floor_plan(
         )
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
-        from pb_residential_room_cells import printed_room_names, rooms_from_wall_cells, wall_cells
+        from pb_residential_room_cells import printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
@@ -1949,7 +1949,7 @@ def trace_outlined_vector_floor_plan(
             regions,
             wall_cells(drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1),
                        wall_stroke_pt=float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or 0.7)),
-            names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches),
+            names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
         if settled != regions:
             regions = settled

@@ -18,16 +18,38 @@ MAX_ROOM_M2 = 150.0
 
 def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float]]:
     """Room names as printed, a number kept with its word: "BED 01"."""
-    lines: dict[tuple, list] = {}
-    for k, w in enumerate(words or ()):
-        lines.setdefault((w[5], w[6]) if len(w) >= 8 and w[7] is not None else (k,), []).append(w)
     out = []
-    for ws in lines.values():
-        text = " ".join(str(w[4]).strip() for w in ws).strip()
+    for text, x, y, _height in _lines(words):
         if len(text) > 30 or not pattern.search(text) or any(c in text for c in ":=") or text.upper().startswith(("TO ", "FROM ", "REFER", "SEE ")):
             continue
-        out.append((text.upper().strip(" ,."), (min(float(w[0]) for w in ws) + max(float(w[2]) for w in ws)) / 2,
-                    (min(float(w[1]) for w in ws) + max(float(w[3]) for w in ws)) / 2))
+        out.append((text.upper().strip(" ,."), x, y))
+    return out
+
+
+FINISH_REACH = 3.0
+
+
+def printed_finishes(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float, float]]:
+    """A finish printed on a line of its own, as it is under a room name: "CARPET", "TILES". Notes that mention one are left out."""
+    out = []
+    for text, x, y, height in _lines(words):
+        m = pattern.search(text)
+        if m and len(text) <= len(m.group(0)) + 2:
+            f = m.group(1).upper()
+            out.append((" ".join(f.split()) if f not in ("TILE", "TILED") else "TILES", x, y, height))
+    return out
+
+
+def _lines(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, float, float]]:
+    """Printed lines as (text, centre x, centre y, letter height). A block's lines are parted where its words stand apart."""
+    groups: dict[tuple, list] = {}
+    for k, w in enumerate(words or ()):
+        groups.setdefault((w[5], w[6]) if len(w) >= 8 and w[7] is not None else (k,), []).append(w)
+    out = []
+    for ws in groups.values():
+        box = (min(float(w[0]) for w in ws), min(float(w[1]) for w in ws), max(float(w[2]) for w in ws), max(float(w[3]) for w in ws))
+        out.append((" ".join(str(w[4]).strip() for w in ws).strip(), (box[0] + box[2]) / 2, (box[1] + box[3]) / 2,
+                    min(box[2] - box[0], box[3] - box[1])))
     return out
 
 
@@ -44,7 +66,7 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
             if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty]
 
 
-def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *, mm_per_pt: float, keep=()) -> list[dict[str, Any]]:
+def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *, mm_per_pt: float, keep=(), finishes=()) -> list[dict[str, Any]]:
     """The regions, with merged ones parted, missing named rooms added and unnamed ones named. ``keep`` ids are never parted."""
     from shapely.geometry import Point, Polygon
 
@@ -54,18 +76,22 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
     def inside(shape) -> list[str]:
         return list(dict.fromkeys(text for text, p in points if shape.contains(p)))
 
+    def finishes_in(shape) -> list[str]:
+        near = [(f, Point(x, y), h) for f, x, y, h in finishes if shape.contains(Point(x, y))]
+        return list(dict.fromkeys(f for f, at, h in near if any(shape.contains(p) and p.distance(at) <= FINISH_REACH * h for _t, p in points)))
+
     shapes = []
     for r in regions:
         pts = r.get("polygon_pdf_pts") or ()
         shapes.append(Polygon(pts).buffer(0) if len(pts) >= 3 else Polygon())
     named_cells = [(c, inside(c)) for c in cells]
 
-    def made(cell, found, region_id, basis, hints=()) -> dict[str, Any]:
+    def made(cell, found, region_id, basis) -> dict[str, Any]:
         return {"region_id": region_id, "labels": found, "display_name": " / ".join(found[:4]) if found else "Unlabelled region — review",
                 "role": "named_region" if found else "unclassified_enclosed_region", "area_m2": round(cell.area * m2, 3),
                 "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in cell.exterior.coords[:-1]],
                 "interior_hole_rings_pdf_pts": [[[round(x, 3), round(y, 3)] for x, y in ring.coords[:-1]] for ring in cell.interiors],
-                "holes_pdf_pts": [], "finish_hints": list(hints), "room_basis": basis}
+                "holes_pdf_pts": [], "finish_hints": finishes_in(cell), "room_basis": basis}
 
     out: list[dict[str, Any]] = []
     used: list[Any] = []
@@ -84,6 +110,7 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
         row = dict(r)
         if row.get("role") != "named_region" and (found := inside(shape)):
             row.update(labels=found, display_name=" / ".join(found[:4]), role="named_region", name_basis="pdf_text_inside_the_space")
+            row["finish_hints"] = list(row.get("finish_hints") or ()) or finishes_in(shape)
         out.append(row)
         used.append(shape)
     used += [s for r, s in zip(regions, shapes) if str(r.get("region_id") or "") in keep]

@@ -58,3 +58,15 @@ def test_a_named_room_nothing_traced_is_added_and_an_unnamed_one_is_named():
 def test_numbers_stay_with_their_room_and_notes_are_not_names():
     words = [(0, 0, 20, 8, "BED", 1, 0, 0), (22, 0, 30, 8, "01", 1, 0, 1), (0, 20, 10, 28, "TO", 2, 0, 0), (12, 20, 40, 28, "GARAGE", 2, 0, 1)]
     assert [n[0] for n in printed_room_names(words, _OUTLINED_ROOM_RE)] == ["BED 01"]
+
+
+def test_the_finish_under_a_room_name_goes_with_that_room():
+    from pb_residential_ingestion_suite import _FLOOR_FINISH_HINT_RE
+    from pb_residential_room_cells import printed_finishes
+
+    words = [(40, 56, 60, 64, "CARPET", 1, 0, 0), (140, 56, 160, 64, "TILES", 2, 0, 0),
+             (20, 90, 30, 94, "TILES", 3, 0, 0), (20, 10, 30, 14, "TIMBER", 4, 0, 0), (32, 10, 50, 14, "FRAME", 4, 0, 1), (52, 10, 70, 14, "WALL", 4, 0, 2)]
+    finishes = printed_finishes(words, _FLOOR_FINISH_HINT_RE)
+    assert [f[0] for f in finishes] == ["CARPET", "TILES", "TILES"]
+    got = rooms_from_wall_cells([region(0, 202.6, "BED 1 / LIVING")], cells(), NAMES, mm_per_pt=MM, finishes=finishes)
+    assert {r["display_name"]: r["finish_hints"] for r in got} == {"BED 1": ["CARPET"], "LIVING": ["TILES"]}
