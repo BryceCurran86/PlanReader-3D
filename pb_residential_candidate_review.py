@@ -285,6 +285,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     if heights.get("ceiling_height_basis")=="nominal_datum_difference_TP_minus_floor":
         heights["nominal_plate_based_ceiling_mm"]=heights.get("ceiling_height_mm")
         heights["ceiling_height_mm"]=None
+    from pb_residential_heights_ceilings import entered_wall_height
+    typed_height=None
+    if not (heights.get("ceiling_height_mm") or heights.get("plate_height_mm") or result.get("authenticated_ceiling_height_mm")):
+        typed_height=entered_wall_height(page_index)
+        if typed_height:
+            heights["ceiling_height_mm"],heights["ceiling_height_basis"]=typed_height,"entered_by_the_estimator"
     heights["source_extraction_status"]=heights.get("status")
     heights["status"]="REVIEW_CANDIDATE" if heights.get("source_extraction_status")=="AUTHENTICATED" else "ABSTAINED"
     heights["physical_height_assignment_authenticated"]=False
@@ -662,7 +668,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     )
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
     from pb_residential_takeoff_schedule import build_takeoff_schedule
-    nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or ())
+    nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height)
     nine_trade_takeoff["canonical_provisional_rows"]=emit_canonical_takeoff_rows(
         nine_trade_takeoff, source_page=f"PDF page {page_index+1}",
     )

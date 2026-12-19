@@ -94,6 +94,22 @@ def _validated_candidate_report(report, source):
     return report
 
 
+def entered_wall_heights(session, source):
+    """The wall heights the estimator typed in for this document, by page index."""
+    return dict(session.get(f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
+
+
+def pages_without_a_wall_height(report):
+    """Pages whose walls are held only because no height is printed, in page order."""
+    out = []
+    for page in report["pages"]:
+        review = page.get("residential_review") or {}
+        walls = ((review.get("unified_nine_trade_takeoff") or {}).get("measurements") or {}).get("wall_measurements")
+        if page["status"] == "CANDIDATE" and walls is not None and walls.get("total_net_wall_area_m2") is None:
+            out.append(page["page_index"])
+    return out
+
+
 def ordered_review_report(session, source, *, launch=False, refresh=False, progress=lambda _: None):
     """Lookup first, compute only on explicit launch; refresh is intentional.
 
@@ -104,7 +120,8 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     if sha256(source.path.read_bytes()).hexdigest() != source.digest:
         raise ValueError("Original PDF changed since review selection.")
     cache = _session_cache(session)
-    key = source.cache_key("ordered-document-review")
+    typed = entered_wall_heights(session, source)
+    key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in sorted(typed.items())))
     if refresh:
         if not launch:
             raise ValueError("Refresh requires an explicit ordered review launch.")
@@ -115,10 +132,12 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
             return _validated_candidate_report(json.loads(saved), source)
     if not launch:
         return None
-    result = _validated_candidate_report(
-        run_ordered_geometry(source.path, expected_source_sha256=source.digest, progress=progress),
-        source,
-    )
+    from pb_residential_heights_ceilings import wall_heights_entered
+    with wall_heights_entered(typed):
+        result = _validated_candidate_report(
+            run_ordered_geometry(source.path, expected_source_sha256=source.digest, progress=progress),
+            source,
+        )
     payload = json.dumps(result, allow_nan=False, separators=(",", ":")).encode()
     cache.put(key, payload)
     # Return the same JSON representation as subsequent session reads.
@@ -186,6 +205,19 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         if _schedules:
             st.write("**Building totals**")
             st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
+        _typed=entered_wall_heights(st.session_state,source)
+        _asked=sorted({*pages_without_a_wall_height(report),*_typed})
+        if _asked and hasattr(st,"number_input"):
+            st.info("No wall height is printed for "+", ".join(f"PDF page {i+1}" for i in _asked)+". Enter it in millimetres to get the wall areas, "
+                    "or leave it at 0 and the walls stay held for review.")
+            _new={i:float(st.number_input(f"Wall height, PDF page {i+1} (mm)",min_value=0.0,max_value=6000.0,value=float(_typed.get(i,0.0)),step=10.0,
+                                          key=f"ordered_wall_height_{workspace_id}_{document_id}_{i}")) for i in _asked}
+            _new={i:h for i,h in _new.items() if h>=2000.0}
+            if _new!=_typed and st.button("Use these wall heights",key=f"ordered_wall_heights_use_{workspace_id}_{document_id}"):
+                st.session_state[f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
+                with st.spinner("Measuring the walls..."):
+                    report=ordered_review_report(st.session_state,source,launch=True)
+                if hasattr(st,"rerun"): st.rerun()
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             if page["status"] == "CANDIDATE":

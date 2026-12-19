@@ -778,6 +778,8 @@ def compute_independent_residential_measurements(
             internal_dry_wall_m2 += net_val
 
     walls_unread = outer_wall_untraced(exterior_wall_envelope)
+    round_the_rooms = outside_wall_round_the_rooms(
+        room_polys.values(), [(op, b) for _oid, op, b in door_boxes], scale_m_per_pt, wall_h_m) if walls_unread else {}
     return {
         "schema_version": RESIDENTIAL_MATERIALS_SCHEMA_VERSION,
         "status": "COMPUTED",
@@ -811,11 +813,35 @@ def compute_independent_residential_measurements(
             "external_wall_preserved_above_head_m2": ext_above_head_m2,
             "external_wall_net_area_m2": ext_net_m2,
             "external_deducted_opening_ids": ext_opening_ids,
+            **round_the_rooms,
             "duplicate_deductions_prevented": True,
             "rooms": wall_room_rows,
             "spaces_without_internal_lining": unlined_walls,
         },
     }
+
+
+OUTSIDE_WALL_BRIDGE_MM = 210.0
+
+
+def outside_wall_round_the_rooms(rooms: Any, openings: Any, scale_m_per_pt: float, wall_h_m: Optional[float]) -> dict[str, Any]:
+    """Outside wall taken round the rooms that were read, for the estimator to check where the drawn outer wall did not close.
+
+    It follows the inside face of the outside wall, so it reads a little short, and it is only ever offered for review.
+    """
+    reach = OUTSIDE_WALL_BRIDGE_MM / 1000.0 / scale_m_per_pt
+    whole = unary_union([r.buffer(reach, join_style=2) for r in rooms]).buffer(-reach, join_style=2)
+    parts = [Polygon(g.exterior) for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and not g.is_empty]
+    if not parts:
+        return {}
+    outline = unary_union(parts)
+    run = sum(g.length for g in parts) * scale_m_per_pt
+    edge = outline.boundary.buffer(reach)
+    cut = sum(float(op["opening_area_m2"]) for op, b in openings
+              if isinstance(op.get("opening_area_m2"), (int, float)) and b.intersects(edge) and not b.within(outline.buffer(-reach / 2.0)))
+    return {"review_outside_wall_run_m": round(run, 3),
+            "review_outside_wall_net_area_m2": round(max(0.0, run * wall_h_m - cut), 3) if wall_h_m is not None else None,
+            "review_outside_wall_opening_deduction_m2": round(cut, 3) if wall_h_m is not None else None}
 
 
 def outer_wall_untraced(envelope: Any) -> bool:

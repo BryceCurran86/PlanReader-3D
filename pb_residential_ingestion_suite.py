@@ -884,7 +884,7 @@ def _extract_merged_cad_wall_centerlines(
     return out
 
 
-def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float) -> list[Any]:
+def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float, *, max_lum: float = SOLID_WALL_FILL_MAX_LUM) -> list[Any]:
     """Unstroked neutral-grey filled wall shapes (solid poche) with wall-like thickness.
 
     Thickness is 2 * area / perimeter, which equals the wall thickness for long
@@ -896,7 +896,7 @@ def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt
     pieces: list[Any] = []
     lo_mm, hi_mm = SOLID_WALL_FILL_THICKNESS_MM
     for d in drawings:
-        if d.get("type") != "f" or not _is_neutral_dark_ink(d.get("fill"), SOLID_WALL_FILL_MAX_LUM):
+        if d.get("type") != "f" or not _is_neutral_dark_ink(d.get("fill"), max_lum):
             continue
         pts: list[tuple[float, float]] = []
         for item in d.get("items") or ():
@@ -1964,6 +1964,7 @@ def trace_outlined_vector_floor_plan(
             OUTDOOR_SPACE_RE,
             cross_check_scale_against_printed_overalls,
             envelope_at_sheet_wall_weight,
+            envelope_of_solid_walls,
             indoor_name_points,
             trace_exterior_wall_envelope,
         )
@@ -1984,11 +1985,13 @@ def trace_outlined_vector_floor_plan(
                 room_names=indoor_name_points(printed_words),
                 rooms_closed_across_gaps=across_gaps,
             )
-            return envelope_at_sheet_wall_weight(
+            traced = envelope_at_sheet_wall_weight(
                 traced, drw, printed_words, mm_per_pt=mm_per_pt, wall_stroke_pt=sheet_stroke_pt,
                 openings=drawn_openings.get("openings") or (), regions=rooms, region_of_interest=(bx0, by0, bx1, by1),
                 rooms_closed_across_gaps=across_gaps,
             )
+            return envelope_of_solid_walls(traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=0.8), drawn_openings.get("openings") or (), rooms,
+                                           mm_per_pt=mm_per_pt)
 
         exterior_wall_envelope = _outer_wall_of(regions)
         # CL25: a room whose wall has a gap nothing explains, or a skew wall, is closed by carrying its wall lines on.

@@ -6,6 +6,9 @@ from registered residential elevations, sections, roof plans and floor plans.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from collections import Counter
 from dataclasses import dataclass
 import math
@@ -226,6 +229,34 @@ def _named_level(text: str) -> Optional[tuple[str, str, Optional[float]]]:
     if kind is None or re.search(r"\b(?:GARAGE|DECK|PORCH|CARPORT|PATIO|ABOVE|BELOW|FROM|TO|MINIMUM|MIN|SLAB|PAD|RAISED|DROP|DROPPED|RAKED)\b", plain):
         return None
     return kind, next((letter for letter, pattern in _STOREY_NAMES if re.search(pattern, plain)), ""), value
+
+
+_ENTERED_WALL_HEIGHTS: ContextVar[Mapping[int, float]] = ContextVar("entered_wall_heights", default={})
+
+
+@contextmanager
+def wall_heights_entered(by_page: Optional[Mapping[int, float]]):
+    """Wall heights typed in by the estimator, by PDF page index, used only where the plans print none."""
+    clean = {int(k): float(v) for k, v in (by_page or {}).items() if 2000.0 <= float(v) <= 6000.0}
+    token = _ENTERED_WALL_HEIGHTS.set(clean)
+    try:
+        yield clean
+    finally:
+        _ENTERED_WALL_HEIGHTS.reset(token)
+
+
+def entered_wall_height(page_index: int) -> Optional[float]:
+    return _ENTERED_WALL_HEIGHTS.get().get(int(page_index))
+
+
+_HEIGHT_ON_PLAN_RE = re.compile(r"(?<![A-Z0-9/.])(?:CH|C\.H\.?|FCL|CL)\s*[-:=\u2013]?\s*(\d,?\d{3})(?:\s*MM)?(?![\d.])", re.IGNORECASE)
+
+
+def ceiling_height_printed_on_the_plan(page: Any) -> Optional[int]:
+    """The ceiling height printed in the rooms of this plan ("CH 2400"), when every room that has one has the same."""
+    found = {int(m.group(1).replace(",", "")) for m in _HEIGHT_ON_PLAN_RE.finditer(" ".join((page_text(page, "text") or "").split()))}
+    found = {h for h in found if 2100 <= h <= 4500}
+    return found.pop() if len(found) == 1 else None
 
 
 def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
@@ -672,6 +703,9 @@ def extract_floor_and_ceiling_heights(
                 ceil_h = plate_h = value
                 basis = "nominal_datum_difference_TP_minus_floor"
                 notes.append("ceiling_height_derived_from_TP_minus_floor_nominal_not_universal")
+            elif floor_plan_page_index is not None and (on_plan := ceiling_height_printed_on_the_plan(doc[floor_plan_page_index])):
+                ceil_h, basis = float(on_plan), "ceiling_height_printed_in_the_rooms_of_this_plan"
+                used_pages.add(floor_plan_page_index)
             elif not spans:
                 printed: Counter[int] = Counter()
                 for idx in range(len(doc)):

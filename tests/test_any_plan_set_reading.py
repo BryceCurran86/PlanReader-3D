@@ -105,6 +105,8 @@ def test_a_room_name_in_no_room_holds_the_totals():
     assert floor()["status"] == "Measured"
     held = floor(unread_rooms=["BED 1"])
     assert held["status"] == "Needs review" and "BED 1" in held["note"]
+    rows = {r["key"]: r for r in build_takeoff_schedule(takeoff, regions=[ROOM], unread_rooms=["PATIO"])["rows"]}
+    assert rows["floor"]["status"] == "Measured" and rows["outdoor_unread"]["quantity"] is None and "PATIO" in rows["outdoor_unread"]["item"]
 
 
 def test_a_floor_plan_that_gave_nothing_keeps_the_building_total_open():
@@ -146,3 +148,49 @@ def test_the_outer_wall_at_another_line_weight_needs_the_printed_sizes_both_ways
     assert cross_check_scale_against_printed_overalls(ring, chain + side, mm_per_pt=35.0)["status"] == "VERIFIED"
     moved = [word(250, 80, "3500"), word(390, 80, "7000")]                                          # the same sizes over other parts
     assert cross_check_scale_against_printed_overalls(ring, moved + side, mm_per_pt=35.0)["status"] == "PARTIAL"
+
+
+def test_the_ceiling_height_printed_in_the_rooms_is_used_when_they_all_agree():
+    from pb_residential_heights_ceilings import ceiling_height_printed_on_the_plan
+    page = fitz.open().new_page()
+    page.insert_text((60, 60), "LIVING CH: 2,400 mm")
+    page.insert_text((60, 90), "BED 1 CH - 2400")
+    page.insert_text((60, 120), "RAKED CEILING")
+    assert ceiling_height_printed_on_the_plan(page) == 2400
+    page.insert_text((60, 150), "ENTRY [CL 2700]")
+    assert ceiling_height_printed_on_the_plan(page) is None
+
+
+def test_a_typed_wall_height_applies_only_while_entered_and_is_named_on_the_row():
+    from pb_residential_heights_ceilings import entered_wall_height, wall_heights_entered
+    with wall_heights_entered({3: 2550, 4: 10}):
+        assert entered_wall_height(3) == 2550 and entered_wall_height(4) is None
+    assert entered_wall_height(3) is None
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "wall_measurements": {"total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 10.0,
+                                                                        "total_net_wall_area_m2": 70.0}}}
+    row = next(r for r in build_takeoff_schedule(takeoff, entered_wall_height_mm=2550.0)["rows"] if r["key"] == "inner_wall")
+    assert "you entered, 2,550 mm" in row["note"]
+
+
+def test_filled_walls_that_close_give_the_outer_wall_and_a_missing_wall_holds_it():
+    from shapely.geometry import box
+    from pb_residential_wall_envelope import envelope_of_solid_walls
+    # 1 pt = 50 mm: a 10 m x 8 m house, 250 mm filled walls, one window filling a gap
+    walls = [box(0, 0, 200, 5), box(0, 155, 200, 160), box(0, 0, 5, 160), box(195, 0, 200, 60), box(195, 100, 200, 160)]
+    window = [{"bounds_pdf_pts": [195, 60, 200, 100]}]
+    rooms = [{"role": "named_region", "display_name": "LIVING", "polygon_pdf_pts": [[5, 5], [195, 5], [195, 155], [5, 155]]}]
+    held = {"status": "ABSTAINED", "reason": "wall_faces_do_not_close"}
+    got = envelope_of_solid_walls(held, walls, window, rooms, mm_per_pt=50.0)
+    assert got["status"] == "CANDIDATE" and abs(got["perimeter_m"] - 36.0) < 0.05 and abs(got["footprint_area_m2"] - 80.0) < 0.1
+    assert envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0)["status"] == "ABSTAINED"
+
+
+def test_an_outer_wall_that_does_not_close_is_offered_round_the_rooms_for_review():
+    from shapely.geometry import box
+    from pb_residential_materials_measurements import outside_wall_round_the_rooms
+    got = outside_wall_round_the_rooms([box(0, 0, 98, 100), box(102, 0, 200, 100)], [({"opening_area_m2": 2.0}, box(40, -3, 60, 0)),
+                                                                                     ({"opening_area_m2": 1.6}, box(98, 40, 102, 56))], 0.05, 2.5)
+    assert got["review_outside_wall_run_m"] == 30.0 and got["review_outside_wall_net_area_m2"] == 73.0
+    takeoff = {"measurements": {"mm_per_pt": 50.0, "wall_measurements": {"exterior_perimeter_basis": "outer_wall_line_not_traced", **got}}}
+    row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "outer_wall")
+    assert row["quantity"] == 73.0 and row["status"] == "Needs review" and "did not close" in row["note"]

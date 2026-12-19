@@ -119,7 +119,7 @@ def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Seq
 
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
-                           unread_rooms: Sequence[str] = ()) -> dict[str, Any]:
+                           unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -204,13 +204,15 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                                                    "external_wall_opening_deduction_m2", "exterior_perimeter_m"))
         untraced = w.get("exterior_perimeter_basis") == "outer_wall_line_not_traced"
         outline = w.get("exterior_perimeter_basis") == "room_union_envelope"
-        add("outer_run", "External walls", "Outside wall length", None if untraced else run, "m", (), always=True,
-            status=ESTIMATE if outline else MEASURED,
-            note="The outer wall line did not close, so outside walls are held" if untraced else
+        check_run, check_net = (w.get(k) if untraced else None for k in ("review_outside_wall_run_m", "review_outside_wall_net_area_m2"))
+        to_check = "The drawn outer wall line did not close. Taken round the rooms that were read, so check it before use"
+        add("outer_run", "External walls", "Outside wall length", check_run if untraced else run, "m", (), always=True,
+            status=REVIEW if untraced else ESTIMATE if outline else MEASURED,
+            note=to_check if untraced else
                  "From the outline round the rooms" if outline else "From the drawn outer wall")
-        add("outer_wall", "External walls", "Total external wall area, openings taken out", net, "m²", ("Cladding", "Painting"), always=True,
-            status=ESTIMATE if outline else MEASURED,
-            note=f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. Finish: "
+        add("outer_wall", "External walls", "Total external wall area, openings taken out", check_net if untraced else net, "m²", ("Cladding", "Painting"), always=True,
+            status=REVIEW if untraced else ESTIMATE if outline else MEASURED,
+            note=f"{to_check}. {_num(w.get('review_outside_wall_opening_deduction_m2')) or 0.0:,.2f} m² of doors and windows taken out" if check_net is not None else f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. Finish: "
                  f"{_words(outside.get('primary_cladding_system')) or 'not printed'}" if net is not None else
                  "Held until the outside wall length and the wall height are both known")
         if net is not None:
@@ -354,6 +356,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
                 r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+    outdoor = [n for n in unread_rooms if OUTDOOR_SPACE_RE.search(n)]
+    unread_rooms = [n for n in unread_rooms if n not in outdoor]
+    if outdoor:
+        add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
+            note="Named on the plan, with no closed edge to measure to. Not in the floor total")
     for r in t.rows:
         if unread_rooms and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
             r["status"] = REVIEW
@@ -361,6 +369,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
             r["status"] = REVIEW
             r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
+    if entered_wall_height_mm:
+        for r in t.rows:
+            if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
+                r["note"] = f"Uses the wall height you entered, {entered_wall_height_mm:,.0f} mm. {r['note']}".strip()
     listed = {r["key"] for r in t.rows}
     for r in t.rows:
         if r["kind"] in ("part", "same") and r["of"] not in listed:

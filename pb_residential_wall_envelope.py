@@ -439,6 +439,48 @@ def outer_wall_proved_by_printed_size(drawings, words, *, mm_per_pt: float, open
     return dict(ring, printed_overall_check=check) if check.get("status") in ("VERIFIED", "PARTIAL") else None
 
 
+ROOMS_IN_SOLID_WALLS = 0.98
+
+
+def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_pt: float) -> dict[str, Any]:
+    """The outer wall where walls are drawn as filled shapes: the filled walls and the openings in them, when they close by themselves.
+
+    It stands only when every indoor room lies inside the closed line, so a wall that was not read leaves the sheet held.
+    """
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+
+    solid_walls = [w for w in solid_walls or () if not w.is_empty]
+    if envelope.get("status") == "CANDIDATE" or not solid_walls or not mm_per_pt:
+        return dict(envelope)
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
+             and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
+    if not rooms:
+        return dict(envelope)
+    touch, s = DOOR_REACH_MM / mm_per_pt, mm_per_pt / 1000.0
+    indoors = unary_union(rooms)
+    near = indoors.buffer(WALL_CELL_MM / mm_per_pt, join_style=2)
+    walls = unary_union([w for w in [*solid_walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or ()
+                                                      if len(o.get("bounds_pdf_pts") or ()) == 4)] if w.intersects(near)])
+    closed = walls.buffer(touch, join_style=2).buffer(-touch, join_style=2)
+    whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
+    blade = WALL_CELL_MM / mm_per_pt                        # a fence or blade wall that runs on past the house encloses nothing
+    whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
+    parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.intersects(indoors)
+                    and g.area * s * s >= MIN_SECOND_OUTLINE_M2), key=lambda g: -g.area)
+    share = indoors.intersection(unary_union(parts)).area / indoors.area if parts and indoors.area else 0.0
+    if share < ROOMS_IN_SOLID_WALLS:
+        return dict(envelope, solid_wall_reading="filled_walls_do_not_close_round_every_room", solid_wall_room_coverage=round(share, 3))
+    x0, y0, x1, y1 = parts[0].bounds
+    rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
+    return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
+                basis="outline_of_filled_walls_and_their_openings", status="CANDIDATE", reason=None,
+                perimeter_m=round(sum(g.exterior.length for g in parts) * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
+                bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], outer_ring_pdf_pts=rings[0],
+                **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
+                indoor_room_coverage=round(share, 4), closed_opening_count=len(openings or ()))
+
+
 def _gaps_closed(lines, reach_mm: float, mm_per_pt: float):
     """The wall lines, with each line carried across the gaps in it: a window or garage door that was not read leaves one."""
     from shapely.geometry import LineString
@@ -542,6 +584,7 @@ def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float
 
 
 __all__ = [
+    "envelope_of_solid_walls",
     "outline_shape",
     "envelope_at_sheet_wall_weight",
     "indoor_name_points",
