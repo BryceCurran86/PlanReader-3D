@@ -1,4 +1,6 @@
 """CL14/CL19: opening heights from printed schedule tables and door notes."""
+import pytest
+
 from pb_residential_opening_heights import heights_from_door_note, heights_from_table, read_schedule_table
 
 
@@ -63,14 +65,16 @@ def test_two_sheets_that_disagree_on_a_tag_settle_nothing():
     assert heights_from_table([op("a", 1405, "W-02")], rows, schedule_page_index=9) == {}
 
 
-def test_untitled_sheet_with_a_tagged_table_is_read(tmp_path):
+@pytest.mark.parametrize("turn", [0, 90, 270])
+def test_untitled_sheet_with_a_tagged_table_is_read(tmp_path, turn):
     import fitz
     from pb_residential_opening_heights import OpeningHeightReader
     with fitz.open() as doc:
         doc.new_page()
         page = doc.new_page()
+        page.set_rotation(turn)
         for text, b in ROWS:
-            page.insert_text((b[0], b[3]), text, fontsize=6)
+            page.insert_text(fitz.Point(b[0], b[3]) * page.derotation_matrix, text, fontsize=6, rotate=turn)
         doc.save(tmp_path / "s.pdf")
     reader = OpeningHeightReader(str(tmp_path / "s.pdf"), [], {}, {"sheets": [
         {"page_index": 0, "classification": "floor_plan"}, {"page_index": 1, "classification": "not_floor_plan", "title": None}]})

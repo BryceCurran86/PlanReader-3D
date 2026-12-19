@@ -29,7 +29,7 @@ PRINTED_AGREES = 0.012        # a drawn size against the figure printed beside i
 SCHEDULE_MIN_NATIVE_WORDS = 200   # fewer than this and the sheet is read with OCR
 
 _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
-_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD)[- ]?(\d{1,2}[A-Z]?)$")
+_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD)[- ]?(\d{1,2}[A-Z]?)$")
 
 
 def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min_mm: float = 330.0,
@@ -365,6 +365,15 @@ def _tag_key(text: Any) -> str:
     return m.group(1) + m.group(2) if m else ""
 
 
+def _upright(page, tokens: Sequence[Token]) -> list[Token]:
+    """Words of a sheet stored on its side, placed as the reader sees them."""
+    if not page.rotation:
+        return list(tokens)
+    import fitz
+
+    return [(t, tuple(fitz.Rect(b) * page.rotation_matrix)) for t, b in tokens]
+
+
 def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
     """Rows of a printed window or door table: one entry to a line under WIDTH and HEIGHT, or one to a column beside them.
 
@@ -608,12 +617,12 @@ class OpeningHeightReader:
                         words = shared_native_words(doc[i])
                         if not {"WIDTH", "HEIGHT"} <= {str(w[4]).strip().upper() for w in words}:
                             continue
-                        table = read_schedule_table([(str(w[4]), tuple(float(v) for v in w[:4])) for w in words])
+                        table = read_schedule_table(_upright(doc[i], [(str(w[4]), tuple(float(v) for v in w[:4])) for w in words]))
                         if sum(1 for e in table if e["tag"]) >= 3:
                             self._tables.append((i, table))
                         continue
                     tokens = self._tokens(doc, i)
-                    table = read_schedule_table(tokens)
+                    table = read_schedule_table(_upright(doc[i], tokens) if len(shared_native_words(doc[i])) >= SCHEDULE_MIN_NATIVE_WORDS else tokens)
                     if len(table) >= 3:
                         self._tables.append((i, table))
                     rows, unread = read_schedule(shared_native_drawings(doc[i]), tokens)
