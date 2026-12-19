@@ -54,7 +54,7 @@ def _face_lines(drawings, roi, heavy_wall_stroke_pt):
     return lines
 
 
-def _opening_closures(openings):
+def _opening_closures(openings, reach_pt: float = _EXTEND_PT):
     from shapely.geometry import LineString
 
     out = []
@@ -65,11 +65,11 @@ def _opening_closures(openings):
         x0, y0, x1, y1 = (float(v) for v in b)
         horizontal = o.get("axis") == "horizontal" if o.get("axis") else (x1 - x0) >= (y1 - y0)
         if horizontal:
-            out += [LineString([(x0 - _EXTEND_PT, y0), (x1 + _EXTEND_PT, y0)]),
-                    LineString([(x0 - _EXTEND_PT, y1), (x1 + _EXTEND_PT, y1)])]
+            out += [LineString([(x0 - reach_pt, y0), (x1 + reach_pt, y0)]),
+                    LineString([(x0 - reach_pt, y1), (x1 + reach_pt, y1)])]
         else:
-            out += [LineString([(x0, y0 - _EXTEND_PT), (x0, y1 + _EXTEND_PT)]),
-                    LineString([(x1, y0 - _EXTEND_PT), (x1, y1 + _EXTEND_PT)])]
+            out += [LineString([(x0, y0 - reach_pt), (x0, y1 + reach_pt)]),
+                    LineString([(x1, y0 - reach_pt), (x1, y1 + reach_pt)])]
     return out
 
 

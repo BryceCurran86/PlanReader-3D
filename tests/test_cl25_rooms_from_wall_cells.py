@@ -39,12 +39,15 @@ def test_a_merged_space_is_parted_at_the_doorway():
 
 def test_an_unread_doorway_parts_nothing():
     merged = [region(0, 202.6, "BED 1 / LIVING")]
-    assert rooms_from_wall_cells(merged, cells(openings=[]), NAMES, mm_per_pt=MM) == merged
+    got = rooms_from_wall_cells(merged, cells(openings=[]), NAMES, mm_per_pt=MM)
+    assert [r["display_name"] for r in got] == ["BED 1 / LIVING"] and abs(got[0]["area_m2"] - 24.6) < 0.3
 
 
-def test_a_space_traced_on_its_own_keeps_its_shape_and_a_kept_one_is_never_parted():
+def test_a_space_traced_on_its_own_runs_to_its_walls_and_a_kept_one_is_never_parted():
     one = [region(0, 98, "BED 1"), region(104, 202, "LIVING", "outlined-region-2")]
-    assert rooms_from_wall_cells(one, cells(), NAMES, mm_per_pt=MM) == one
+    got = rooms_from_wall_cells(one, cells(), NAMES, mm_per_pt=MM)
+    assert [(r["region_id"], r["display_name"], round(r["area_m2"], 2)) for r in got] == [
+        ("outlined-region-1", "BED 1", 12.25), ("outlined-region-2", "LIVING", 12.25)]
     merged = [region(0, 202.6, "BED 1 / LIVING")]
     assert rooms_from_wall_cells(merged, cells(), NAMES, mm_per_pt=MM, keep={"outlined-region-1"}) == merged
 
@@ -52,7 +55,37 @@ def test_a_space_traced_on_its_own_keeps_its_shape_and_a_kept_one_is_never_parte
 def test_a_named_room_nothing_traced_is_added_and_an_unnamed_one_is_named():
     got = rooms_from_wall_cells([region(0, 98)], cells(), NAMES, mm_per_pt=MM)
     assert [(r["display_name"], r["region_id"]) for r in got] == [("BED 1", "outlined-region-1"), ("LIVING", "wall-cell-region-1")]
-    assert got[0]["polygon_pdf_pts"] == region(0, 98)["polygon_pdf_pts"]
+    assert round(got[0]["area_m2"], 2) == 12.25
+
+
+def test_a_bathroom_read_in_pieces_is_one_room():
+    parts = [dict(region(0, 98), polygon_pdf_pts=[[1, 1], [98, 1], [98, 30], [1, 30]], area_m2=3.4),
+             dict(region(0, 98, "BATH", "outlined-region-2"), polygon_pdf_pts=[[1, 33], [80, 33], [80, 98], [1, 98]], area_m2=6.3)]
+    got = rooms_from_wall_cells(parts, cells(), [("BATH", 50.0, 50.0)], mm_per_pt=MM)
+    assert [(r["region_id"], r["display_name"], round(r["area_m2"], 2)) for r in got] == [("outlined-region-2", "BATH", 12.25)]
+
+
+def test_an_open_plan_keeps_its_rooms_and_the_bites_out_of_them_are_filled():
+    from shapely.geometry import Polygon
+
+    bitten = [[1, 1], [40, 1], [40, 60], [46, 60], [46, 1], [99, 1], [99, 99], [1, 99]]      # a 210 mm slot where an arrow is drawn
+    two = [dict(region(0, 98, "LIVING"), polygon_pdf_pts=bitten), region(103, 201, "ENTRY", "outlined-region-2")]
+    got = rooms_from_wall_cells(two, cells(openings=[]), [("LIVING", 20.0, 50.0), ("ENTRY", 150.0, 50.0)], mm_per_pt=MM)
+    a, b = (Polygon(r["polygon_pdf_pts"]) for r in got)
+    assert [r["display_name"] for r in got] == ["LIVING", "ENTRY"]
+    assert a.area > 9900 and a.intersection(b).area < 1.0
+
+
+def test_a_robe_narrower_than_a_room_counts_when_its_name_is_printed_in_it():
+    robe = [box(0, 0, 60, 18)]
+    assert wall_cells(robe, [], mm_per_pt=MM, wall_stroke_pt=0.4) == []
+    assert len(wall_cells(robe, [], mm_per_pt=MM, wall_stroke_pt=0.4, names=[("ROBE", 30.0, 9.0)])) == 1
+    assert wall_cells(robe, [], mm_per_pt=MM, wall_stroke_pt=0.4, names=[("BED 1", 30.0, 9.0)]) == []
+
+
+def test_a_door_that_stops_just_short_of_the_wall_end_still_closes_the_room():
+    short = [{"bounds_pdf_pts": [100, 31.0, 102.6, 52.4], "axis": "vertical"}]
+    assert len(cells(openings=short)) == 2
 
 
 def test_numbers_stay_with_their_room_and_notes_are_not_names():
@@ -128,3 +161,26 @@ def test_a_name_printed_in_the_space_beats_one_printed_next_door():
     assert [r["display_name"] for r in got] == ["BED 1", "LIVING"]
     borrowed = rooms_from_wall_cells([region(0, 98, "LIVING"), region(104, 202, "LIVING", "outlined-region-2")], [], NAMES[1:], mm_per_pt=MM)
     assert [r["role"] for r in borrowed] == ["unclassified_enclosed_region", "named_region"]
+
+
+def test_an_outline_drawn_on_the_floor_does_not_split_the_room():
+    garage = [box(0, 0, 170, 170), box(20, 20, 90, 150)]              # a roller door's track drawn on the garage floor
+    spaces = wall_cells(garage, [], mm_per_pt=MM, wall_stroke_pt=0.4)
+    parts = [dict(region(0, 98), polygon_pdf_pts=[[95, 1], [169, 1], [169, 169], [95, 169]]),
+             dict(region(0, 98, "GARAGE", "outlined-region-2"), polygon_pdf_pts=[[21, 21], [89, 21], [89, 149], [21, 149]])]
+    got = rooms_from_wall_cells(parts, spaces, [("GARAGE", 60.0, 60.0)], mm_per_pt=MM)
+    assert [(r["display_name"], round(r["area_m2"], 1), r["interior_hole_rings_pdf_pts"]) for r in got] == [("GARAGE", 35.4, [])]
+
+
+def test_an_entry_read_apart_from_the_living_room_stays_its_own_room():
+    two = [region(0, 98), region(103, 201, None, "outlined-region-2")]
+    got = rooms_from_wall_cells(two, cells(openings=[]), [("LIVING", 20.0, 50.0), ("ENTRY", 150.0, 50.0)], mm_per_pt=MM)
+    assert sorted(r["display_name"] for r in got) == ["ENTRY", "LIVING"]
+
+
+def test_a_hall_is_kept_when_a_wider_reading_lies_over_it():
+    from shapely.geometry import box as shape
+    from pb_residential_room_cells import _without_outlines_on_the_floor
+
+    hall, over = shape(0, 0, 100, 20), shape(0, 0, 100, 80)
+    assert len(_without_outlines_on_the_floor([hall, over], lambda s: [])) == 2

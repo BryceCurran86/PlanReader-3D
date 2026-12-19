@@ -13,6 +13,9 @@ from typing import Any, Mapping, Sequence
 _NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)", re.IGNORECASE)
 MIN_ROOM_WIDTH_MM = 800.0
 MIN_ROOM_M2 = 0.8
+CUPBOARD_RE = re.compile(r"^(?:W?ROBES?|LINEN|LIN|CUPBOARD|CPD|STORE|PANTRY|BROOM|BR)\b", re.IGNORECASE)
+MIN_CUPBOARD_WIDTH_MM = 350.0
+MIN_CUPBOARD_M2 = 0.3
 INSIDE = 0.85
 MOSTLY = 0.70
 COVERED = 0.70
@@ -20,6 +23,10 @@ WALL_STRIP_MM = 200.0
 SOLID_TOUCH_MM = 45.0
 MIN_OUTDOOR_M2 = 2.0
 SAME_SPACE = 0.9
+WHOLE_ROOM_READ = 0.5
+BITE_MM = 650.0
+DRAWN_ON_FLOOR = 0.6
+SKIN_MM = 150.0
 MAX_ROOM_M2 = 150.0
 
 
@@ -48,7 +55,7 @@ def printed_finishes(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str,
     out = []
     for text, x, y, height in _lines(words):
         m = pattern.search(text)
-        if m and len(text) <= len(m.group(0)) + 2:
+        if m and len(re.sub(r"\b(?:PLANKS?|BOARDS?|FLOOR(?:ING)?)\b", "", text, flags=re.IGNORECASE).strip()) <= len(m.group(0)) + 2:
             f = m.group(1).upper()
             out.append((" ".join(f.split()) if f not in ("TILE", "TILED") else "TILES", x, y, height))
     return out
@@ -81,20 +88,27 @@ def _between_solid_walls(solid_walls, openings, mm_per_pt: float):
     return [Polygon(ring) for g in getattr(solid, "geoms", [solid]) if g.geom_type == "Polygon" for ring in g.interiors]
 
 
-def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None, solid_walls=()):
-    """Spaces closed by wall face lines, or by the edges of walls drawn as solid shapes, and by the openings between them."""
+def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None, solid_walls=(), names=()):
+    """Spaces closed by wall face lines, or by the edges of walls drawn as solid shapes, and by the openings between them.
+
+    A space narrower than a room counts when ``names`` prints a cupboard's name in it."""
+    from shapely.geometry import Point
     from shapely.ops import polygonize, unary_union
 
     from pb_residential_wall_envelope import _face_lines, _opening_closures
 
-    lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings)
+    lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings, SOLID_TOUCH_MM / mm_per_pt)
     spaces = list(polygonize(unary_union(lines))) if len(lines) >= 4 else []
     # a wall drawn filled and outlined gives the same space twice; a space is kept once
     spaces += [c for c in _between_solid_walls(solid_walls, openings, mm_per_pt)
                if not any(c.intersection(s).area >= SAME_SPACE * max(c.area, s.area) for s in spaces)]
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
+    cupboards = [Point(x, y) for text, x, y in names if CUPBOARD_RE.match(text)]
+    narrow = MIN_CUPBOARD_WIDTH_MM / 2.0 / mm_per_pt
     return [c for c in spaces
-            if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty]
+            if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty
+            or MIN_CUPBOARD_M2 <= c.area * m2 <= MAX_ROOM_M2 and any(c.contains(p) for p in cupboards)
+            and not c.buffer(-narrow, join_style=2).is_empty]
 
 
 def named_rooms_left_inside(outer_wall, regions, names, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, finishes=()) -> list[dict[str, Any]]:
@@ -133,6 +147,35 @@ def named_rooms_left_inside(outer_wall, regions, names, drawings, openings, *, m
     return out
 
 
+def _without_outlines_on_the_floor(cells, inside) -> list[Any]:
+    """A shape that fills a hole in the space around it exactly, with no wall between them, is drawn on that floor: the two are one space.
+    So is one that meets it along most of its edge, unless each has a room name of its own."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    cells, joined = list(cells), set()
+    out = []
+    for k, c in enumerate(cells):
+        rings = []
+        for ring in c.interiors:
+            hole = Polygon(ring)
+            fill = [j for j, d in enumerate(cells) if j != k and d.intersection(hole).area >= 0.97 * max(d.area, hole.area)]
+            joined.update(fill)
+            if not fill:
+                rings.append(ring)
+        out.append(Polygon(c.exterior, rings) if len(rings) < len(c.interiors) else c)
+    out = [c for k, c in enumerate(out) if k not in joined]
+    for d in sorted(out, key=lambda c: c.area):
+        for k, c in enumerate(out):
+            if c is d or c.area < d.area or c.distance(d) > 0 or c.intersection(d).area > 0.01 * d.area or (inside(d) and inside(c) and inside(d) != inside(c)):
+                continue
+            if c.boundary.intersection(d.boundary).length >= DRAWN_ON_FLOOR * d.length and (one := unary_union([c, d])).geom_type == "Polygon":
+                out[k] = one
+                out = [x for x in out if x is not d]
+                break
+    return out
+
+
 def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *, mm_per_pt: float, keep=(), finishes=()) -> list[dict[str, Any]]:
     """The regions, with merged ones parted, missing named rooms added and unnamed ones named. ``keep`` ids are never parted."""
     from shapely.geometry import Point, Polygon
@@ -158,6 +201,7 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
     for r in regions:
         pts = r.get("polygon_pdf_pts") or ()
         shapes.append(Polygon(pts).buffer(0) if len(pts) >= 3 else Polygon())
+    cells = _without_outlines_on_the_floor(cells, inside)
     named_cells = [(c, inside(c)) for c in cells]
 
     def made(cell, found, region_id, basis) -> dict[str, Any]:
@@ -179,9 +223,65 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
                 break
         return left
 
+    # One room traced in pieces, or with a bite out of it at a bench, an arrow or a door swing: its walls give the whole of it.
+    def name_of(r, shape) -> list[str]:
+        """The name it carries when that is printed in it, else the one that is."""
+        printed, labels = inside(shape), list(r.get("labels") or ()) if r.get("role") == "named_region" else []
+        return labels if any(same_name(t, p) for t in labels for p in printed) or not printed else printed
+
+    read_as = [name_of(r, s) for r, s in zip(regions, shapes)]
+    whole: dict[int, tuple[Any, list[str]]] = {}
+    pieces: set[int] = set()
+    for c, found in sorted(named_cells, key=lambda p: p[0].area):
+        own = [k for k, s in enumerate(shapes) if k not in pieces and k not in whole and not s.is_empty and c.intersection(s).area >= INSIDE * s.area]
+        zones = [k for k in own if str(regions[k].get("region_id") or "") in keep
+                 and any(j != k and str(regions[j].get("region_id") or "") not in keep and shapes[j].intersection(shapes[k]).area >= MOSTLY * shapes[k].area for j in own)]
+        own = [k for k in own if k not in zones]              # a size printed for a part of an open plan is a zone of that room
+        others = [s for k, s in enumerate(shapes) if k not in own and k not in zones and not s.is_empty]
+        named = [k for k in own if read_as[k]]
+        if (not own or any(str(regions[k].get("region_id") or "") in keep for k in own)
+                or any(c.intersection(s).area > 0.03 * c.area for s in others)
+                or any(c.intersection(w).area > 0.03 * c.area for w, _f in whole.values())
+                or any(d is not c and f and d.area < 0.9 * c.area and d.intersection(c).area >= INSIDE * d.area for d, f in named_cells)
+                or sum(c.intersection(shapes[k]).area for k in own) < WHOLE_ROOM_READ * c.area):
+            continue
+        if len({tuple(read_as[k]) for k in named}) > 1:
+            # an open plan read as two or more rooms: each keeps its own floor, and the bites out of it are filled to the walls
+            taken = [shapes[k] for k in own]
+            for k in named:
+                rest = unary_union([s for j, s in zip(own, taken) if j != k]).buffer(0.01)
+                full = shapes[k].buffer(BITE_MM / 2.0 / mm_per_pt, join_style=2).buffer(-BITE_MM / 2.0 / mm_per_pt, join_style=2)
+                full = full.buffer(SKIN_MM / mm_per_pt, join_style=2).intersection(c).difference(rest)
+                full = max(getattr(full, "geoms", [full]), key=lambda g: g.area)
+                taken[own.index(k)] = full
+                whole[k] = (full, inside(full))
+            continue
+        named.sort(key=lambda k: -shapes[k].area)
+        if not found and (len(own) > 1 or named):
+            continue
+        if named and not any(same_name(t, f) for t in read_as[named[0]] for f in found):
+            continue
+        first = (named or sorted(own, key=lambda k: -shapes[k].area))[0]
+        whole[first] = (c, found)
+        pieces |= {k for k in own if k != first}
+
     out: list[dict[str, Any]] = []
-    used: list[Any] = []
+    used: list[Any] = [c for c, _f in whole.values()]
     for k, (r, shape) in enumerate(zip(regions, shapes)):
+        if k in pieces:
+            continue
+        if k in whole:
+            c, found = whole[k]
+            row = dict(r)
+            made_row = made(c, found, str(r.get("region_id") or ""), "whole_space_between_its_wall_faces")
+            made_row["finish_hints"] = made_row["finish_hints"] or list(r.get("finish_hints") or ())
+            if read_as[k] and read_as[k] != list(r.get("labels") or ()):
+                made_row.update(labels=read_as[k], display_name=" / ".join(read_as[k][:4]), role="named_region", name_basis="pdf_text_inside_the_space")
+            elif row.get("role") == "named_region" or not found:
+                made_row.pop("role")
+                made_row.pop("labels"), made_row.pop("display_name")
+            out.append({**row, **made_row})
+            continue
         rid = str(r.get("region_id") or "")
         if rid in keep or shape.is_empty:
             out.append(dict(r))

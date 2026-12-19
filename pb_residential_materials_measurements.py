@@ -92,7 +92,7 @@ def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
 
 
 _NON_FLOOR_FINISH_BY_TYPE: dict[str, re.Pattern[str]] = {
-    "tiles": re.compile(r"\b(?:TILED?\s+WALL|WALL\s+TILES?|SPLASHBACK)\b", re.IGNORECASE),
+    "tiles": re.compile(r"\b(?:TILED?\s+(?:WALL|SHELF|NICHE|HOB|SPLASH)|WALL\s+TILES?|SPLASHBACK|TO\s+CEILING\s+TILES?|TILES?\s+TO\s+CEILING)\b", re.IGNORECASE),
     "vinyl": re.compile(r"\bVINYL\s+THICKNESS\b", re.IGNORECASE),
     "timber": re.compile(
         r"\bTIMBER\s+(?:POST|BEAM|FRAME|FRAMING|STUD|STUDS|BATTEN|SHELF|SHELVES|STAIR|DECK|TRUSS|LINTEL|PERGOLA|SCREEN|CLADDING|PARTY|WALL)\b",
