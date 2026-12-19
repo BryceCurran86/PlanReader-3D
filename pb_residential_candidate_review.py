@@ -708,6 +708,37 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     done("raw_region_area_candidates_calculated")
     if sha256(source.read_bytes()).hexdigest()!=digest:
         raise ValueError("residential_source_changed_during_candidate_review")
+    # Source-evidenced cabinetry, plumbing fixture & electrical ceiling coordinates (PDF pts)
+    source_fixtures_and_electrical: dict[str, Any] = {}
+    try:
+        from pb_residential_source_fixtures import extract_source_fixtures_and_electrical
+        _elec_idx = None
+        for _row in ((registration or {}).get("sheets") or ()):
+            _role = str(_row.get("sheet_role") or _row.get("drawing_type") or "").lower()
+            _pi = int(_row.get("page_index", -1))
+            if "electrical" in _role and _pi >= 0 and _pi != int(page_index):
+                _elec_idx = _pi
+                break
+        if _elec_idx is None:
+            for _ep in (el_info.get("source_pages") or []):
+                try:
+                    _pi = int(_ep)
+                    if _pi >= 0 and _pi != int(page_index):
+                        _elec_idx = _pi
+                        break
+                except Exception:
+                    pass
+        _pt_to_m = float(result.get("mm_per_pt") or (25.4 / 72.0 * 100.0)) / 1000.0
+        source_fixtures_and_electrical = extract_source_fixtures_and_electrical(
+            str(source),
+            floor_page_index=int(page_index),
+            pt_to_m=_pt_to_m,
+            resolved_regions=consolidated_regions or (result.get("regions") or []),
+            structural_wall_segments_pdf_pts=result.get("structural_wall_segments_pdf_pts") or [],
+            electrical_page_index=_elec_idx,
+        )
+    except Exception:
+        source_fixtures_and_electrical = {}
     payload=dict(
         status="CANDIDATE_ONLY",source_sha256=digest,page_index=page_index,
         source_format=sheet,dimension_authority=dimension,
@@ -729,6 +760,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         roof_and_exterior=roof_exterior,
         complete_trades=complete_trades,
         deep_trades=deep_trades,
+        source_fixtures_and_electrical=source_fixtures_and_electrical,
         tabular_schedules=tabular_schedules,
         live_trade_costing=live_trade_costing,
         completed_review_evidence_stages=stages,
@@ -736,5 +768,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         quantity_authorized=False,commercial_publishable=False,
     )
     payload["discrepancy_review_checklist"]=build_discrepancy_review_checklist(payload)
+    if source_fixtures_and_electrical and isinstance(result, dict):
+        result["source_fixtures_and_electrical"] = source_fixtures_and_electrical
     payload["vr_scene_handoff"]=build_vr_scene_handoff_from_ordered_geometry(result, evidence=payload)
     return payload
