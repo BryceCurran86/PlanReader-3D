@@ -1961,6 +1961,7 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_wall_envelope import (
             cross_check_scale_against_printed_overalls,
             envelope_at_sheet_wall_weight,
+            indoor_name_points,
             trace_exterior_wall_envelope,
         )
         exterior_wall_envelope = trace_exterior_wall_envelope(
@@ -1969,6 +1970,8 @@ def trace_outlined_vector_floor_plan(
             openings=drawn_openings.get("openings") or (),
             regions=regions,
             region_of_interest=(bx0, by0, bx1, by1),
+            without_attachments=True,
+            room_names=indoor_name_points([*ocr_words, *(page_text(page, "words") or ())]),
         )
 
         exterior_wall_envelope = envelope_at_sheet_wall_weight(

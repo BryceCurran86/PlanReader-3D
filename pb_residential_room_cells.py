@@ -19,6 +19,7 @@ COVERED = 0.70
 WALL_STRIP_MM = 200.0
 SOLID_TOUCH_MM = 45.0
 MIN_OUTDOOR_M2 = 2.0
+SAME_SPACE = 0.9
 MAX_ROOM_M2 = 150.0
 
 
@@ -84,7 +85,9 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
 
     lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings)
     spaces = list(polygonize(unary_union(lines))) if len(lines) >= 4 else []
-    spaces += _between_solid_walls(solid_walls, openings, mm_per_pt)
+    # a wall drawn filled and outlined gives the same space twice; a space is kept once
+    spaces += [c for c in _between_solid_walls(solid_walls, openings, mm_per_pt)
+               if not any(c.intersection(s).area >= SAME_SPACE * max(c.area, s.area) for s in spaces)]
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
     return [c for c in spaces
             if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty]
@@ -106,6 +109,10 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
     def finishes_in(shape) -> list[str]:
         near = [(f, Point(x, y), h) for f, x, y, h in finishes if shape.contains(Point(x, y))]
         return list(dict.fromkeys(f for f, at, h in near if any(shape.contains(p) and p.distance(at) <= FINISH_REACH * h for _t, p in points)))
+
+    def same_name(one, other) -> bool:
+        a, b = (re.sub(r"[^A-Z0-9]", "", str(t).upper()) for t in (one, other))
+        return bool(a and b) and (a in b or b in a)
 
     shapes = []
     for r in regions:
@@ -141,6 +148,11 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
             continue
         parts = [(c, found) for c, found in named_cells if c.intersection(shape).area >= INSIDE * c.area
                  and all(c.intersection(o).area <= 0.1 * c.area for j, o in enumerate(shapes) if j != k)]
+        apart: list[tuple[Any, list[str]]] = []
+        for c, found in sorted(parts, key=lambda p: -p[0].area):      # floor goes to one part only
+            if all(c.intersection(o).area <= 0.1 * c.area for o, _f in apart):
+                apart.append((c, found))
+        parts = apart
         if sum(bool(found) for _c, found in parts) >= 2 and sum(c.area for c, _f in parts) >= COVERED * shape.area:
             for n, (c, found) in enumerate(sorted(parts, key=lambda p: -p[0].area), 1):
                 c = clear_of(c, [o for j, o in enumerate(shapes) if j != k])
@@ -163,6 +175,14 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
                 used += [c, rest]
                 continue
         row = dict(r)
+        if row.get("role") == "named_region" and row.get("labels") and not any(same_name(t, p) for t in row["labels"] for p in inside(shape)):
+            # the name it carries is not printed in it: take the one that is, and never one printed in another space
+            if found := inside(shape):
+                row.update(labels=found, display_name=" / ".join(found[:4]), name_basis="pdf_text_inside_the_space")
+            elif all((at := [p for text, p in points if same_name(t, text)])
+                     and all(any(o.contains(p) for j, o in enumerate(shapes) if j != k) for p in at) for t in row["labels"]):
+                row.update(labels=[], display_name="Unlabelled region — review", role="unclassified_enclosed_region",
+                           name_basis="its_name_is_printed_in_another_space")
         if row.get("role") != "named_region" and (found := inside(shape)):
             row.update(labels=found, display_name=" / ".join(found[:4]), role="named_region", name_basis="pdf_text_inside_the_space")
             row["finish_hints"] = list(row.get("finish_hints") or ()) or finishes_in(shape)

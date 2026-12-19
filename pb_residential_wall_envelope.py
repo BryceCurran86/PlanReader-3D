@@ -18,6 +18,7 @@ Checks (fail closed, never snapped or guessed):
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -74,9 +75,73 @@ def _opening_closures(openings):
 
 SPIKE_MM = 260.0
 WALL_CELL_MM = 420.0
+BUMP_DEPTH_MM = 450.0
+BUMP_WIDTH_MM = 5000.0
+MIN_WALL_MM = 70.0
+PARTY_WALL_GAP_MM = 150.0
+DOOR_REACH_MM = 120.0
 
 
-def _without_attachments(cells, regions, room_names, mm_per_pt: float):
+def _indoor_space(regions, openings, mm_per_pt: float):
+    """The floor of every traced space that is indoors.
+
+    A porch, patio or alfresco stands outside the outer wall. A space with no name may be a tank or a plant pad, so it counts as
+    indoors only when a door or passage opens into it.
+    """
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+
+    near = DOOR_REACH_MM / mm_per_pt
+    ways = [box(*(float(v) for v in o["bounds_pdf_pts"])).buffer(near, join_style=2) for o in openings or ()
+            if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("opening_category") not in (None, "window")]
+    out = []
+    for r in regions or ():
+        pts, name = r.get("polygon_pdf_pts") or (), str(r.get("display_name") or "")
+        if len(pts) < 3 or OUTDOOR_SPACE_RE.search(name):
+            continue
+        p = Polygon(pts).buffer(0)
+        if r.get("role") in (None, "named_region") or any(w.intersects(p) for w in ways):
+            out.append(p)
+    return unary_union(out)
+
+
+def _without_bumps(ring, rooms, mm_per_pt: float):
+    """The outer line without what stands proud of the wall and has no room in it: a window sill, a meter box, a brick nib.
+
+    A bump is one step out, a run and one step back. It goes when it is no deeper than BUMP_DEPTH_MM and the wall left behind it
+    is still at least the thickness of a frame outside every room.
+    """
+    from shapely.geometry import Polygon
+
+    deep, wide = BUMP_DEPTH_MM / mm_per_pt, BUMP_WIDTH_MM / mm_per_pt
+    walled = rooms.buffer(MIN_WALL_MM / mm_per_pt, join_style=2)
+    poly = Polygon(ring.exterior).simplify(0.05)
+    changed = True
+    while changed:
+        changed = False
+        pts = list(poly.exterior.coords)[:-1]
+        n = len(pts)
+        if n <= 4:
+            break
+        for i in range(n):
+            a, b, c, d = (pts[(i + k) % n] for k in range(4))
+            out, run, back = ((q[0] - p[0], q[1] - p[1]) for p, q in ((a, b), (b, c), (c, d)))
+            u, v, w = math.hypot(*out), math.hypot(*back), math.hypot(*run)
+            if not (min(u, v) <= deep and w <= wide and out[0] * back[0] + out[1] * back[1] < -0.99 * u * v):
+                continue
+            step = min(u, v)
+            inner = [(b[0] - out[0] / u * step, b[1] - out[1] / u * step), (c[0] + back[0] / v * step, c[1] + back[1] / v * step)]
+            gone = Polygon([b, c, inner[1], inner[0]])
+            if gone.area <= 0 or gone.intersection(poly).area < 0.99 * gone.area or gone.intersection(walled).area > 0.02 * gone.area:
+                continue
+            less = Polygon([inner[0] if p is b else inner[1] if p is c else p for p in pts]).buffer(0).simplify(0.05)
+            if less.geom_type == "Polygon" and less.area < poly.area:
+                poly, changed = less, True
+                break
+    return poly
+
+
+def _without_attachments(cells, rooms_all, room_names, mm_per_pt: float):
     """Drop what is only drawn against the outside of the wall: a tank, a plant pad, a step.
 
     Worked inwards from the edge. A space goes when it is wider than any wall, no traced room lies in it and no room name is
@@ -85,18 +150,16 @@ def _without_attachments(cells, regions, room_names, mm_per_pt: float):
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
 
-    rooms = []
-    for r in regions or ():
-        pts = r.get("polygon_pdf_pts") or ()
-        if len(pts) >= 3:
-            rooms.append(Polygon(pts).buffer(0))
-    rooms_all = unary_union(rooms) if rooms else Polygon()
     names = [Point(p) for p in room_names]
     half = WALL_CELL_MM / 2.0 / mm_per_pt
 
+    def wide(c) -> bool:
+        return not c.buffer(-half, join_style=2).is_empty
+
     def is_attachment(c) -> bool:
-        return (not c.buffer(-half, join_style=2).is_empty and c.intersection(rooms_all).area < 0.2 * c.area
-                and not any(c.contains(n) for n in names))
+        # the space itself, or what its outer edge goes round: a pad drawn round a tank is as wide as the pad, not its rim
+        return any(wide(s) and s.intersection(rooms_all).area < 0.2 * s.area and not any(s.contains(n) for n in names)
+                   for s in ((c, Polygon(c.exterior)) if c.interiors else (c,)))
 
     loose = [c for c in cells if is_attachment(c)]
     kept = [c for c in cells if not is_attachment(c)]
@@ -107,7 +170,13 @@ def _without_attachments(cells, regions, room_names, mm_per_pt: float):
         if len(inner) == len(loose):
             break
         loose = inner
-    return kept + loose
+    # walls stand against a space; a beam or low wall that runs on past the last one closes nothing in
+    spaces = [c for c in kept + loose if wide(c)]
+    if not spaces:
+        return kept + loose
+    reach = unary_union(spaces).buffer(BUMP_DEPTH_MM / mm_per_pt, join_style=2)
+    walls = [c.intersection(reach) for c in kept + loose if not wide(c)]
+    return spaces + [w for w in walls if w.area > 0]
 
 
 def trace_exterior_wall_envelope(
@@ -136,7 +205,8 @@ def trace_exterior_wall_envelope(
     if not cells:
         return dict(base, status="ABSTAINED", reason="wall_faces_do_not_close")
     if without_attachments:
-        cells = _without_attachments(cells, regions, room_names, mm_per_pt)
+        rooms_all = _indoor_space(regions, openings, mm_per_pt)
+        cells = _without_attachments(cells, rooms_all, room_names, mm_per_pt)
         if not cells:
             return dict(base, status="ABSTAINED", reason="wall_faces_do_not_close")
     merged = unary_union(cells)
@@ -145,8 +215,13 @@ def trace_exterior_wall_envelope(
         merged = merged.buffer(-spike, join_style=2).buffer(spike, join_style=2)
         if merged.is_empty:
             return dict(base, status="ABSTAINED", reason="wall_faces_do_not_close")
+        # two homes drawn either side of a party wall are one building
+        gap = PARTY_WALL_GAP_MM / 2.0 / mm_per_pt
+        merged = merged.buffer(gap, join_style=2).buffer(-gap, join_style=2)
     parts = sorted(getattr(merged, "geoms", [merged]), key=lambda g: -g.area)
     outer = Polygon(parts[0].exterior)
+    if without_attachments:
+        outer = _without_bumps(outer, rooms_all, mm_per_pt)
     s = mm_per_pt / 1000.0
 
     indoor = []
@@ -250,6 +325,22 @@ def cross_check_scale_against_printed_overalls(
                 verified_axis_count=verified, axes=axes)
 
 
+def indoor_name_points(words) -> list[tuple[float, float]]:
+    """Where indoor room names are printed. A space with one of these in it is never taken for something outside the house."""
+    return [((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or ()
+            if _ROOM_NAME_RE.search(str(w[4])) and not OUTDOOR_SPACE_RE.search(str(w[4]))]
+
+
+def outer_wall_proved_by_printed_size(drawings, words, *, mm_per_pt: float, openings, regions) -> dict[str, Any] | None:
+    """The outer wall for a route that does not trace it itself, or None. It stands only when a printed overall size agrees."""
+    if not mm_per_pt:
+        return None
+    ring = trace_exterior_wall_envelope(drawings, mm_per_pt=mm_per_pt, openings=openings, regions=regions, heavy_wall_stroke_pt=0.68,
+                                        without_attachments=True, room_names=indoor_name_points(words))
+    check = cross_check_scale_against_printed_overalls(ring, words, mm_per_pt=mm_per_pt)
+    return dict(ring, printed_overall_check=check) if check.get("status") in ("VERIFIED", "PARTIAL") else None
+
+
 def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float, wall_stroke_pt: float | None, **kw) -> dict[str, Any]:
     """The outer wall again, at the line weight this sheet draws its walls in, when the usual heavier weight left it open.
 
@@ -258,9 +349,8 @@ def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float
     """
     if envelope.get("status") == "CANDIDATE" or not wall_stroke_pt or wall_stroke_pt >= 0.7:
         return dict(envelope)
-    names = [((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or () if _ROOM_NAME_RE.search(str(w[4]))]
     again = trace_exterior_wall_envelope(drawings, mm_per_pt=mm_per_pt, heavy_wall_stroke_pt=0.97 * wall_stroke_pt,
-                                         without_attachments=True, room_names=names, **kw)
+                                         without_attachments=True, room_names=indoor_name_points(words), **kw)
     if again.get("status") != "CANDIDATE":
         return dict(envelope)
     check = cross_check_scale_against_printed_overalls(again, words, mm_per_pt=mm_per_pt)
@@ -271,6 +361,8 @@ def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float
 
 __all__ = [
     "envelope_at_sheet_wall_weight",
+    "indoor_name_points",
+    "outer_wall_proved_by_printed_size",
     "OUTDOOR_SPACE_RE",
     "WALL_ENVELOPE_SCHEMA_VERSION",
     "cross_check_scale_against_printed_overalls",

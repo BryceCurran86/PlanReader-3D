@@ -243,6 +243,15 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         mm_per_pt=scale,
         printed_space_names=printed_space_names,
     )
+    # CL10: a route that does not trace the outer wall gets it here, when a printed overall size agrees with it.
+    outer_wall=result.get("exterior_wall_envelope")
+    if outer_wall is None and scale is not None:
+        from pb_residential_wall_envelope import outer_wall_proved_by_printed_size
+        from pb_shared_native_vector_inventory import shared_native_drawings
+        with fitz.open(source) as doc:
+            outer_wall=outer_wall_proved_by_printed_size(
+                shared_native_drawings(doc[page_index]),words,mm_per_pt=scale,
+                openings=result.get("openings",()),regions=consolidated_regions)
     multi_sheet_alignment=authenticate_multi_sheet_alignment(
         registration,
         floor_plan_page_index=page_index,
@@ -256,7 +265,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             found,result.get("rejected_openings",()),
             mm_per_pt=scale,default_head_height_mm=None,wall_height_mm=None,
             page_words=words,regions=consolidated_regions,
-            exterior_wall_envelope=result.get("exterior_wall_envelope"),
+            exterior_wall_envelope=outer_wall,
         )
     openings=_audit_openings(result.get("openings",()))
     # CL14/CL19: a height the plan does not print is read from the elevation or schedule that shows the opening.
@@ -299,7 +308,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         # CL11/CL15: what each printed size runs between; an end that meets no wall or opening is listed, not guessed.
         from pb_residential_dimension_owners import own_printed_dimensions
         outer_rings=[ring for ring in (
-            (result.get("exterior_wall_envelope") or {}).get("outer_ring_pdf_pts"),
+            (outer_wall or {}).get("outer_ring_pdf_pts"),
             (result.get("exterior") or {}).get("polygon_pdf_pts"),
             ((result.get("baseline") or {}).get("approved_exterior") or {}).get("polygon_pdf_pts")) if ring]
         dimension_ownership=own_printed_dimensions(
@@ -412,7 +421,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         internal_elevation_cabinetry=internal_elev_cabinetry,
         companion_framing_specs=framing_sheet_specs,
         figured_room_matches=figured_and_tiling.get("figured_room_matches"),
-        exterior_wall_envelope=result.get("exterior_wall_envelope"),
+        exterior_wall_envelope=outer_wall,
         source_sha256=digest,
     )
     # AG09 + AG15: distinguish main-house vs secondary/granny-flat wings & independent ceiling planes
@@ -453,7 +462,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         external_wall_gross_area_m2=wall_m_nt.get("external_wall_gross_area_m2"),
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
         ocr_eave_widths_mm=ocr_eave_widths_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else (),
-        footprint=storey_footprint(result.get("exterior_wall_envelope"), result.get("regions") or (), scale),
+        footprint=storey_footprint(outer_wall, result.get("regions") or (), scale),
         storey=storey,
         outer_wall_unread=wall_m_nt.get("exterior_perimeter_basis") == "outer_wall_line_not_traced",
     )

@@ -109,3 +109,22 @@ def test_the_unit_title_is_not_a_room_and_private_open_space_is():
     words = [(0, 0, 30, 8, "2", 1, 0, 0), (32, 0, 60, 8, "BED", 1, 0, 1), (62, 0, 90, 8, "UNIT", 1, 0, 2),
              (0, 20, 40, 28, "PRIVATE", 2, 0, 0), (0, 30, 40, 38, "OPEN", 2, 1, 0), (0, 40, 40, 48, "SPACE", 2, 2, 0)]
     assert [n[0] for n in printed_room_names(words, _OUTLINED_ROOM_RE)] == ["PRIVATE OPEN SPACE"]
+
+
+def test_walls_drawn_filled_and_outlined_do_not_give_a_room_twice():
+    from shapely.geometry import box as solid
+
+    t = 3.0
+    walls = [solid(-t, -t, 205.6, 0), solid(-t, 100, 205.6, 100 + t), solid(-t, -t, 0, 100 + t), solid(202.6, -t, 205.6, 100 + t), solid(100, 0, 102.6, 30),
+             solid(100, 53.4, 102.6, 100)]
+    both = wall_cells(WALLS, DOOR, mm_per_pt=MM, wall_stroke_pt=0.4, solid_walls=walls)
+    assert len(both) == 2
+    got = rooms_from_wall_cells([region(0, 202.6, "BED 1 / LIVING")], both + both, NAMES, mm_per_pt=MM)
+    assert sorted(r["display_name"] for r in got) == ["BED 1", "LIVING"]
+
+
+def test_a_name_printed_in_the_space_beats_one_printed_next_door():
+    got = rooms_from_wall_cells([region(0, 98, "ALFRESCO"), region(104, 202, "LIVING", "outlined-region-2")], [], NAMES, mm_per_pt=MM)
+    assert [r["display_name"] for r in got] == ["BED 1", "LIVING"]
+    borrowed = rooms_from_wall_cells([region(0, 98, "LIVING"), region(104, 202, "LIVING", "outlined-region-2")], [], NAMES[1:], mm_per_pt=MM)
+    assert [r["role"] for r in borrowed] == ["unclassified_enclosed_region", "named_region"]
