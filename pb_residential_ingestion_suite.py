@@ -781,6 +781,108 @@ SOLID_WALL_FILL_MIN_LENGTH_MM = 300.0
 SOLID_WALL_PIECE_MIN_CONTACT_MM = 40.0
 
 
+def _extract_merged_cad_wall_centerlines(
+    bars: Sequence[Any],
+    mm_per_pt: float,
+) -> list[dict[str, Any]]:
+    """Extract clean, merged, connected architectural wall centerlines directly from CAD wall bars.
+
+    Drops isolated floating cabinetry/islands/scale bars (outside the main connected
+    structural wall graph) and merges collinear touching/overlapping bars into crisp
+    continuous wall runs in PDF point coordinates.
+    """
+    if not bars or mm_per_pt <= 0:
+        return []
+    from shapely.geometry import LineString
+
+    segs: list[tuple[str, float, float, float, float]] = []
+    for p in bars:
+        if p is None or p.is_empty:
+            continue
+        x0, y0, x1, y1 = p.bounds
+        w, h = float(x1 - x0), float(y1 - y0)
+        bw_mm = min(w, h) * mm_per_pt
+        bl_mm = max(w, h) * mm_per_pt
+        if bl_mm < 150.0 or bw_mm < 45.0 or bw_mm > 340.0:
+            continue
+        if w >= h:
+            segs.append(("H", 0.5 * (y0 + y1), x0, x1, h * mm_per_pt))
+        else:
+            segs.append(("V", 0.5 * (x0 + x1), y0, y1, w * mm_per_pt))
+    if not segs:
+        return []
+
+    lines = [
+        LineString([(lo, c), (hi, c)]) if ax == "H" else LineString([(c, lo), (c, hi)])
+        for ax, c, lo, hi, _ in segs
+    ]
+    touch_tol = 350.0 / mm_per_pt
+    n = len(lines)
+    adj: list[set[int]] = [set() for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            if lines[i].distance(lines[j]) <= touch_tol:
+                adj[i].add(j)
+                adj[j].add(i)
+
+    visited: set[int] = set()
+    best_comp: set[int] = set()
+    for i in range(n):
+        if i in visited:
+            continue
+        comp: set[int] = set()
+        stack = [i]
+        while stack:
+            u = stack.pop()
+            if u in comp:
+                continue
+            comp.add(u)
+            stack.extend(adj[u] - comp)
+        visited |= comp
+        if len(comp) > len(best_comp):
+            best_comp = comp
+
+    perp_tol_pt = 120.0 / mm_per_pt
+    gap_tol_pt = 90.0 / mm_per_pt
+    out: list[dict[str, Any]] = []
+    for ax in ("H", "V"):
+        group = sorted(
+            [(c, lo, hi, th) for idx, (a, c, lo, hi, th) in enumerate(segs) if idx in best_comp and a == ax],
+            key=lambda x: x[0],
+        )
+        clusters: list[dict[str, Any]] = []
+        for item in group:
+            placed = False
+            for cl in clusters:
+                if abs(item[0] - cl["c"]) <= perp_tol_pt:
+                    cl["items"].append(item)
+                    tot_l = sum(x[2] - x[1] for x in cl["items"])
+                    cl["c"] = sum(x[0] * (x[2] - x[1]) for x in cl["items"]) / max(1e-6, tot_l)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append({"c": item[0], "items": [item]})
+        for cl in clusters:
+            c = float(cl["c"])
+            ivs = sorted((lo, hi, th) for _, lo, hi, th in cl["items"])
+            cur_lo, cur_hi, max_th = ivs[0]
+            for lo, hi, th in ivs[1:]:
+                if lo <= cur_hi + gap_tol_pt:
+                    cur_hi = max(cur_hi, hi)
+                    max_th = max(max_th, th)
+                else:
+                    if (cur_hi - cur_lo) * mm_per_pt >= 250.0:
+                        s_pt = [round(cur_lo, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_lo, 2)]
+                        e_pt = [round(cur_hi, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_hi, 2)]
+                        out.append({"start": s_pt, "end": e_pt, "thickness_mm": round(max_th, 1)})
+                    cur_lo, cur_hi, max_th = lo, hi, th
+            if (cur_hi - cur_lo) * mm_per_pt >= 250.0:
+                s_pt = [round(cur_lo, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_lo, 2)]
+                e_pt = [round(cur_hi, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_hi, 2)]
+                out.append({"start": s_pt, "end": e_pt, "thickness_mm": round(max_th, 1)})
+    return out
+
+
 def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float) -> list[Any]:
     """Unstroked neutral-grey filled wall shapes (solid poche) with wall-like thickness.
 
@@ -1896,6 +1998,7 @@ def trace_outlined_vector_floor_plan(
             "scale_set_by_dimensions": scale_correction,
             "wall_inventory_sha256": wall_sha,
             "wall_bar_count": len(bars),
+            "structural_wall_segments_pdf_pts": _extract_merged_cad_wall_centerlines(bars, mm_per_pt),
             "key_legend_map": key_map,
             "ocr_room_anchor_count": len(room_anchors),
             "authenticated_ceiling_height_mm": ceiling_height_mm,
