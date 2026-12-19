@@ -732,3 +732,28 @@ entry with an illegible height, or a tag given two sizes, rules itself out. An i
 104.8 m2 to 34.4 m2. Shower waterproofing uses the same walls.
 
 **Times** were taken with nothing else running, before the schedule tables were added. Runs since then shared the machine with tests.
+
+### Whole rooms, sloping ceilings and the VR storeys (CL18, CL22, CL25, 19 December, latest)
+
+A room is now the whole space between its wall faces, including robes and linen cupboards. A ceiling printed RAKED, RAKING, SLOPED or
+SLOPING is measured on the slope at the pitch printed on the ceiling, else the plan's main pitch. An arrow ending in DN gives the fall.
+
+| Plan | Floors m2 | Ceilings m2 | Inside walls m2 | Floor inside the outer wall not read |
+|---|---|---|---|---|
+| Lot 1732 | 218.83 | 217.45 | 523.44 (estimate) | 0 |
+| Lot16 | 181.45 | 180.44 | 433.84 (estimate) | 0 |
+| 3Laurel | 249.94 | 246.10 | 642.95 | 0 |
+| QECAD | 251.21 | 246.03 | 756.92 | not checked, outer wall not traced |
+| Q5446 (two storeys) | 266.47 | 262.65 | 703.33 | 6.81 |
+| Derbyshire | 211.88 | 209.39 | 447.93 | 5.77 |
+| Acacia | 97.59 | 95.78 | 189.64 | 14.54 |
+| Tarneit | 177.35 | 173.51 | 619.40 | 14.03 |
+
+Plans with floor not read show Needs review. These totals agree with themselves; only the 96 scored items are compared with a reference.
+
+**Not done.** Walls under a sloping ceiling are measured to the standard height, so that total is marked Estimate and names the rooms.
+NatHERS slopes only part of its open room, and all of it is taken as sloping. A printed second roof pitch is not yet used for the
+roof area in the take-off.
+
+**VR.** An upper storey stands over the ground floor where the stair drawn on both puts it. A plan with two printed pitches and arrowed
+ceilings gets its split roof; ceilings falling down or to the right of the sheet still get the plain roof.
