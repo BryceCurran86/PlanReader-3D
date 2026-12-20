@@ -708,6 +708,73 @@ def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float,
     return len(merged) if met >= 38 else 0
 
 
+SIZE_TO_TAG_PT = 25.0
+GAP_OVER_PRINTED_MM = (-15.0, 90.0)     # a door's gap takes in its frame
+
+
+def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()) -> list[dict[str, Any]]:
+    """Openings in walls drawn as solid fill: two wall ends facing each other, as far apart as the width printed with the tag beside them."""
+    from shapely.geometry import box as shapely_box
+
+    from pb_residential_opening_heights import _stacked_sizes
+
+    if not mm_per_pt or mm_per_pt <= 0 or not solid_walls:
+        return []
+    mm = mm_per_pt
+    tags = [(str(w[4]).strip().upper(), tuple(float(v) for v in w[:4])) for w in words or ()]
+    tags = [(t, b) for t, b in tags if _WINDOW_TAG_RE.fullmatch(t) or _DOOR_TAG_RE.fullmatch(t)]
+    if not tags:
+        return []
+
+    def apart(a, b) -> float:
+        return math.hypot(max(a[0] - b[2], b[0] - a[2], 0.0), max(a[1] - b[3], b[1] - a[3], 0.0))
+
+    ends: tuple[list, list] = ([], [])                             # (place along the wall, band across it) of each wall end
+    for wall in solid_walls:
+        pts = list(wall.simplify(0.02).exterior.coords)
+        for (x0, y0), (x1, y1) in pairwise(pts):
+            if MIN_WALL_MM <= math.hypot(x1 - x0, y1 - y0) * mm <= MAX_WALL_MM:
+                if abs(x1 - x0) <= _AXIS_TOL_PT:
+                    ends[0].append((x0, min(y0, y1), max(y0, y1)))
+                elif abs(y1 - y0) <= _AXIS_TOL_PT:
+                    ends[1].append((y0, min(x0, x1), max(x0, x1)))
+    out: list[dict[str, Any]] = []
+    for sizes, box in _stacked_sizes(words):
+        near = sorted((apart(box, b), t, b) for t, b in tags)
+        if near[0][0] > SIZE_TO_TAG_PT or (len(near) > 1 and near[1][1] != near[0][1] and near[1][0] < near[0][0] + 3.0):
+            continue
+        _d, tag, at = near[0]
+        found = []
+        for axis in (0, 1):
+            along, off = (at[axis] + at[axis + 2]) / 2, (at[1 - axis] + at[3 - axis]) / 2
+            for p, a0, a1 in ends[axis]:
+                for q, b0, b1 in ends[axis]:
+                    if not (p < along < q and GAP_OVER_PRINTED_MM[0] <= (q - p) * mm - sizes[0] <= GAP_OVER_PRINTED_MM[1]):
+                        continue
+                    if abs(a0 - b0) * mm > 30.0 or abs(a1 - b1) * mm > 30.0:
+                        continue
+                    away = max(a0 - off, off - a1, 0.0)
+                    gap = (p, a0, q, a1) if axis == 0 else (a0, p, a1, q)
+                    inside = (gap[0] + 1.0, gap[1] + 0.5, gap[2] - 1.0, gap[3] - 0.5) if axis == 0 else (gap[0] + 0.5, gap[1] + 1.0, gap[2] - 0.5, gap[3] - 1.0)
+                    if away * mm <= TAG_BESIDE_WALL_MM and not any(w.intersects(shapely_box(*inside)) for w in solid_walls):
+                        found.append((away, axis, gap))
+        if len({f[2] for f in found}) != 1:
+            continue
+        _away, axis, gap = found[0]
+        if any(_boxes_meet(gap, b) for b in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+            continue
+        window = _WINDOW_TAG_RE.fullmatch(tag) is not None
+        out.append({
+            "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in gap],
+            "gap_width_mm": round((gap[2 + axis] - gap[axis]) * mm, 1), "wall_thickness_mm": round((gap[3 - axis] - gap[1 - axis]) * mm, 1),
+            "glazing_line_count": 0, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed" if window else "printed_width",
+            "label": tag, "tag_bound": True, "width_mm": sizes[0], "printed_width_mm": sizes[0],
+            "opening_category": "window" if window else "sliding_door" if sizes[0] > 1300.0 else "door",
+            "evidence_basis": "gap_in_solid_wall_as_wide_as_the_size_printed_with_its_tag",
+        })
+    return out
+
+
 def _tag_already_served(word, boxes, reach: float) -> bool:
     """True when an opening already read stands right beside this printed tag."""
     x, y = (float(word[0]) + float(word[2])) / 2, (float(word[1]) + float(word[3])) / 2
@@ -791,6 +858,7 @@ def detect_drawn_plan_openings(
     include_open_passages: bool = True,
     tag_words: Sequence[Sequence[Any]] = (),
     angled_walls: bool = True,
+    solid_walls: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Doors, windows, sliders and open passages from drawn ink, one per gap.
 
@@ -897,6 +965,9 @@ def detect_drawn_plan_openings(
         words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)],
         tag_re=_DOOR_TAG_RE, category="door",
     )
+    others += tagged_gaps_in_solid_walls(
+        [w for w in solid_walls if _centre_inside(w.bounds, region_of_interest, max(w.bounds[2] - w.bounds[0], w.bounds[3] - w.bounds[1]))],
+        mm_per_pt=mm_per_pt, words=tag_words, taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
     from pb_residential_sliding_panels import mouths_of_recesses, openings_of_printed_width, sliders_of_printed_size
 
     swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]

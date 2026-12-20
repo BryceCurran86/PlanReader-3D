@@ -35,6 +35,8 @@ _BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})
 NO_MARK = "#"
 _SIZE_PAIR_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[-X\u00d7\u2013]\s*(\d,?\d{3}|\d{3})$")
 SIZE_BESIDE_OPENING_PT = 30.0
+STACKED_SIZE_BESIDE_PT = 45.0     # past the opening's tag, which is printed first
+STACKED_LINE_GAP_PT = 4.0
 LOWEST_DOOR_MM = 1900.0
 DOOR_LEAF_MM = (520, 620, 720, 770, 820, 870, 920, 1020)
 FRAME_ROUND_LEAF_MM = (30.0, 80.0)
@@ -597,6 +599,30 @@ def is_a_framed_leaf(op: Mapping[str, Any]) -> bool:
             and round(leaf) in DOOR_LEAF_MM and FRAME_ROUND_LEAF_MM[0] <= gap - leaf <= FRAME_ROUND_LEAF_MM[1])
 
 
+def _stacked_sizes(words: Sequence[Sequence[Any]]) -> list[tuple[list[float], tuple[float, float, float, float]]]:
+    """Two figures printed one under the other as one size ("820" over "2,040"), upright or turned, in the order they read."""
+    figures = [(tuple(float(v) for v in w[:4]), value, len(str(w[4]).strip())) for w in words or ()
+               if re.fullmatch(r"\d,?\d{3}|\d{3}", str(w[4]).strip()) and (value := _number(str(w[4]).strip())) and 300.0 <= value <= 9000.0]
+    found: dict[int, list[tuple[int, int]]] = {}
+    for i, (a, _va, na) in enumerate(figures):
+        for j, (b, _vb, nb) in enumerate(figures):
+            if i == j:
+                continue
+            long = a if na >= nb else b
+            for across in (0, 1):                                  # turned text stacks across the sheet, upright text down it
+                along = 1 - across
+                turned = (long[3] - long[1]) > (long[2] - long[0])
+                if max(na, nb) > 3 and turned != (across == 0):
+                    continue
+                centres = abs((a[along] + a[along + 2]) - (b[along] + b[along + 2])) / 2.0
+                if -1.5 <= b[across] - a[across + 2] <= STACKED_LINE_GAP_PT and centres <= 4.0:
+                    found.setdefault(i, []).append((i, j))
+                    found.setdefault(j, []).append((i, j))
+    pairs = {p for held in found.values() for p in held if len(found[p[0]]) == len(found[p[1]]) == 1}
+    return [([figures[i][1], figures[j][1]], (min(figures[i][0][0], figures[j][0][0]), min(figures[i][0][1], figures[j][0][1]),
+                                              max(figures[i][0][2], figures[j][0][2]), max(figures[i][0][3], figures[j][0][3]))) for i, j in sorted(pairs)]
+
+
 def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
     """The height in a size printed beside an opening ("1,800-900"), where one of its figures is the opening's own width.
 
@@ -606,7 +632,8 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
     for w in words or ():
         both = _SIZE_PAIR_RE.match(str(w[4]).strip().upper())
         if both:
-            pairs.append(([_number(v) for v in both.groups()], w))
+            pairs.append(([_number(v) for v in both.groups()], w, SIZE_BESIDE_OPENING_PT))
+    pairs += [(sizes, box, STACKED_SIZE_BESIDE_PT) for sizes, box in _stacked_sizes(words)]
     ways: list[dict[str, dict[str, Any]]] = []
     for across in (0, 1):                                          # width first, or height first
         found: dict[str, dict[str, Any]] = {}
@@ -616,9 +643,9 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
             if len(b) != 4 or not widths:
                 continue
             near = []
-            for sizes, w in pairs:
+            for sizes, w, reach in pairs:
                 away = math.hypot(max(b[0] - float(w[2]), float(w[0]) - b[2], 0.0), max(b[1] - float(w[3]), float(w[1]) - b[3], 0.0))
-                if None in sizes or away > SIZE_BESIDE_OPENING_PT or not any(abs(sizes[across] - v) <= WIDTH_AGREES_MM for v in widths):
+                if None in sizes or away > reach or not any(abs(sizes[across] - v) <= WIDTH_AGREES_MM for v in widths):
                     continue
                 if (LOWEST_DOOR_MM if op.get("opening_category") in _SWINGING else 300.0) <= sizes[1 - across] <= 3600.0:
                     near.append((away, sizes[1 - across]))

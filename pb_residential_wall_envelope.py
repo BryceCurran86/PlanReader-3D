@@ -440,6 +440,7 @@ def outer_wall_proved_by_printed_size(drawings, words, *, mm_per_pt: float, open
 
 
 ROOMS_IN_SOLID_WALLS = 0.98
+WALL_BEHIND_FURNITURE_MM = 1500.0
 
 
 def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_pt: float) -> dict[str, Any]:
@@ -459,16 +460,20 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
         return dict(envelope)
     touch, s = DOOR_REACH_MM / mm_per_pt, mm_per_pt / 1000.0
     indoors = unary_union(rooms)
-    near = indoors.buffer(WALL_CELL_MM / mm_per_pt, join_style=2)
-    walls = unary_union([w for w in [*solid_walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or ()
-                                                      if len(o.get("bounds_pdf_pts") or ()) == 4)] if w.intersects(near)])
-    closed = walls.buffer(touch, join_style=2).buffer(-touch, join_style=2)
-    whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
+    pieces = [*solid_walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4)]
     blade = WALL_CELL_MM / mm_per_pt                        # a fence or blade wall that runs on past the house encloses nothing
-    whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
-    parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.intersects(indoors)
-                    and g.area * s * s >= MIN_SECOND_OUTLINE_M2), key=lambda g: -g.area)
-    share = indoors.intersection(unary_union(parts)).area / indoors.area if parts and indoors.area else 0.0
+    # furniture drawn against a wall can hold the floor read a sofa's depth off it, so the wall is looked for further out when it must be
+    for reach_mm in (WALL_CELL_MM, WALL_BEHIND_FURNITURE_MM):
+        near = indoors.buffer(reach_mm / mm_per_pt, join_style=2)
+        walls = unary_union([w for w in pieces if w.intersects(near)])
+        closed = walls.buffer(touch, join_style=2).buffer(-touch, join_style=2)
+        whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
+        whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
+        parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.intersects(indoors)
+                        and g.area * s * s >= MIN_SECOND_OUTLINE_M2), key=lambda g: -g.area)
+        share = indoors.intersection(unary_union(parts)).area / indoors.area if parts and indoors.area else 0.0
+        if share >= ROOMS_IN_SOLID_WALLS:
+            break
     if share < ROOMS_IN_SOLID_WALLS:
         return dict(envelope, solid_wall_reading="filled_walls_do_not_close_round_every_room", solid_wall_room_coverage=round(share, 3))
     x0, y0, x1, y1 = parts[0].bounds

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 import fitz
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point, Polygon, box
 from pb_residential_room_cells import NOTE_ABOUT_A_ROOM_RE
 from pb_shared_native_vector_inventory import page_text
 
@@ -884,13 +884,15 @@ def _extract_merged_cad_wall_centerlines(
     return out
 
 
-def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float, *, max_lum: float = SOLID_WALL_FILL_MAX_LUM) -> list[Any]:
+def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float, *, max_lum: float = SOLID_WALL_FILL_MAX_LUM,
+                              openings: Any = ()) -> list[Any]:
     """Unstroked neutral-grey filled wall shapes (solid poche) with wall-like thickness.
 
     Thickness is 2 * area / perimeter, which equals the wall thickness for long
     straight, L and T shaped wall fills. Furniture and fixtures are outlined,
     not solid filled, so they do not reach this test. A wall end or door jamb drawn
-    as its own small block counts when it sits flush against a wall already found.
+    as its own small block counts when it sits flush against a wall already found, or against the end of an opening:
+    the pier between two windows may be drawn as small blocks only.
     """
     out: list[Any] = []
     pieces: list[Any] = []
@@ -928,6 +930,12 @@ def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt
         elif longest_mm < SOLID_WALL_FILL_MIN_LENGTH_MM:
             pieces.append(poly)
     contact_pt = SOLID_WALL_PIECE_MIN_CONTACT_MM / mm_per_pt
+    if out and pieces and openings:
+        frames = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings if len(o.get("bounds_pdf_pts") or ()) == 4]
+        piers = [q for q in pieces if any(q.distance(f) <= 0.3 and q.intersection(f.buffer(0.4, join_style=2)).area > 0
+                                          and q.boundary.intersection(f.buffer(0.4, join_style=2)).length >= contact_pt for f in frames)]
+        out.extend(piers)
+        pieces = [q for q in pieces if q not in piers]
     grew = bool(out)
     while grew and pieces:
         flush = [q for q in pieces if any(q.distance(w) <= 0.1 and q.boundary.intersection(w.buffer(0.1)).length >= contact_pt
@@ -2001,7 +2009,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_wall_gap_openings import detect_drawn_plan_openings
         def _openings_in(ink):
             return detect_drawn_plan_openings(
-                ink, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or ())
+                ink, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (),
+                solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone))
 
         drawn_openings = _openings_in(drw)
         if wall_tone > SOLID_WALL_FILL_MAX_LUM:
@@ -2067,7 +2076,8 @@ def trace_outlined_vector_floor_plan(
                 openings=drawn_openings.get("openings") or (), regions=rooms, region_of_interest=(bx0, by0, bx1, by1),
                 rooms_closed_across_gaps=across_gaps,
             )
-            return envelope_of_solid_walls(traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=0.8), drawn_openings.get("openings") or (), rooms,
+            return envelope_of_solid_walls(traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=0.8,
+                                                                             openings=drawn_openings.get("openings") or ()), drawn_openings.get("openings") or (), rooms,
                                            mm_per_pt=mm_per_pt)
 
         exterior_wall_envelope = _outer_wall_of(regions)

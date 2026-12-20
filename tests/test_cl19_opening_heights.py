@@ -193,3 +193,18 @@ def test_a_size_printed_beside_an_opening_gives_its_height():
     gap = {"opening_category": "open_passage", "printed_width_mm": 870.0, "geometric_width_mm": 928.0}
     assert is_a_framed_leaf(gap)
     assert not is_a_framed_leaf(dict(gap, geometric_width_mm=870.0)) and not is_a_framed_leaf(dict(gap, printed_width_mm=1200.0, geometric_width_mm=1250.0))
+
+
+def test_a_size_printed_in_two_lines_beside_its_tag_is_one_size():
+    from pb_residential_opening_heights import _stacked_sizes, heights_printed_beside
+
+    upright = lambda x, y, a, b: [(x, y, x + 12, y + 7, a), (x, y + 8, x + 12, y + 15, b)]
+    turned = lambda x, y, a, b: [(x, y, x + 7, y + 12, a), (x + 8, y, x + 15, y + 12, b)]
+    words = [*upright(110, 136, "1,810", "1,200"), *turned(310, 136, "1,810", "900"), *upright(510, 136, "2,410", "1,200")]
+    assert [s for s, _b in _stacked_sizes(words)] == [[1810.0, 1200.0], [1810.0, 900.0], [2410.0, 1200.0]]
+    assert _stacked_sizes([(100, 100, 112, 107, "1,810"), (130, 100, 142, 107, "1,200")]) == []              # a string of sizes along a wall
+    assert _stacked_sizes([(100, 100 + 8 * i, 112, 107 + 8 * i, v) for i, v in enumerate(("1,810", "1,200", "2,040"))]) == []
+    ops = [{"opening_id": i, "geometric_width_mm": w, "opening_category": "window", "bounds_pdf_pts": [x, 100, x + 50, 106]}
+           for i, w, x in (("a", 1810.0, 95), ("b", 1810.0, 295), ("c", 2410.0, 495))]
+    got = heights_printed_beside(ops, words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"a": 1200.0, "b": 900.0, "c": 1200.0}
