@@ -175,6 +175,7 @@ def detect_wall_gap_openings(
     for (ax, lvl), rows in levels.items():
         cross_levels[ax][lvl] = rows
     thin_levels = _levels(thin)
+    thin_at = {ax: sorted(level for a, level in thin_levels if a == ax) for ax in (0, 1)}
     lo_band, hi_band = MIN_WALL_MM / mm_per_pt, MAX_WALL_MM / mm_per_pt
     jamb_min = MIN_JAMB_MM / mm_per_pt
     join = 0.6
@@ -275,7 +276,8 @@ def detect_wall_gap_openings(
             crossing = cross_levels.get(1 - axis, {})
             # A window there has both sill lines on the wall's faces, a cavity slider a leaf between them: look no further
             # without one. A pocket's mouth is a slot, so its wall end is only drawn either side of the leaf.
-            sills = all(any(axm == axis and abs(tl - at) <= 0.4 for axm, tl in thin_levels) for at in (l1, l2))
+            sills = all(any(abs(tl - at) <= 0.4 for tl in thin_at[axis][bisect_left(thin_at[axis], at - 0.41):bisect_right(thin_at[axis], at + 0.41)])
+                        for at in (l1, l2))
             pocket = any(ax == axis and l1 < (u1 + u2) / 2 < l2 for ax, u1, u2, _a, _b in leaves)
             for g_lo, g_hi in _gaps_up_to_crossing_lines(both if sills or pocket else [], (l1, l2), crossing, mm_per_pt, 0.5 if pocket else 0.8):
                 box = (g_lo, l1, g_hi, l2) if axis == 0 else (l1, g_lo, l2, g_hi)
@@ -393,8 +395,10 @@ def _gaps_beside_cross_walls(band, hinges, faces, levels, crossing, mm_per_pt: f
     def covers(rows) -> bool:
         return sum(max(0.0, min(b, l2) - max(a, l1)) for a, b, _ in rows) >= 0.8 * sep
 
-    walls = sorted(at for at, rows in crossing.items() if covers(rows))
     lo_mm, hi_mm, thin, thick = 450.0, 2700.0, MIN_WALL_MM / mm_per_pt, MAX_WALL_MM / mm_per_pt
+    hung = [end for lo, hi in band for end, way in ((hi, 1.0), (lo, -1.0)) if any(-2.0 <= (h - end) * way <= hi_mm / mm_per_pt for h in hinges)]
+    reach = hi_mm / mm_per_pt + thick + 0.1                 # no wall further from a hung end than this is looked at below
+    walls = sorted(at for at, rows in crossing.items() if any(abs(at - end) <= reach for end in hung) and covers(rows))
     out = []
     for lo, hi in band:
         for end, way in ((hi, 1.0), (lo, -1.0)):

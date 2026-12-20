@@ -7,6 +7,7 @@ returned apart, for the estimator to settle.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import re
 from typing import Any, Mapping, Sequence
 
@@ -56,6 +57,7 @@ def _panels(segs, mm: float):
         sides = [(level, [s for s in _join(spans, 0.2) if (s[1] - s[0]) * mm >= PANEL_LONG_MM[0]]) for level, spans in levels]
         sides = [s for s in sides if s[1]]
         caps = sorted((level, lo, hi) for ax, level, lo, hi in segs if ax != axis)
+        cap_levels = [c[0] for c in caps]
         for i, (l1, s1) in enumerate(sides):
             for l2, s2 in sides[i + 1:]:
                 if (l2 - l1) * mm > PANEL_THICK_MM[1]:
@@ -67,7 +69,8 @@ def _panels(segs, mm: float):
                         lo, hi = max(a0, b0), min(a1, b1)
                         if (hi - lo) * mm < PANEL_LONG_MM[0]:
                             continue
-                        ends = sorted({round(k, 2) for k, c0, c1 in caps if lo - tol <= k <= hi + tol and c0 <= l1 + tol and c1 >= l2 - tol})
+                        ends = sorted({round(k, 2) for k, c0, c1 in caps[bisect_left(cap_levels, lo - tol):bisect_right(cap_levels, hi + tol)]
+                                       if c0 <= l1 + tol and c1 >= l2 - tol})
                         # the next panel's own end line can cross this one, so a panel may run over a line or two
                         pairs = [(p, q) for n, p in enumerate(ends) for q in ends[n + 1:n + 4]] if len(ends) <= 12 else zip(ends, ends[1:])
                         for p, q in pairs:

@@ -379,7 +379,8 @@ def _segment_table(segs):
     last = _last_table[0]
     if last is None or last[0] is not segs or last[1] != len(segs):
         last = (segs, len(segs), np.array([(i, a[0], a[1], b[0], b[1]) for i, a, b in segs], dtype=float).reshape(-1, 5))
-        _last_table[0] = last
+        if len(segs) >= 500:                                # the few lines round one door are not asked about again
+            _last_table[0] = last
     return last[2]
 
 
