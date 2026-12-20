@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import {photoTexture} from "./architecturalAssets.ts";
 /** Non-measurable presentation only: never registered as a pick or navigation host. */
-export function createOutdoorEnvironment(scene:THREE.Scene){
+export function createOutdoorEnvironment(scene:THREE.Object3D){
  const size=256,bytes=new Uint8Array(size*size*4);
  let seed=1709;
  const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};

@@ -70,7 +70,7 @@ export function fenceTexture(style:FenceStyle){
  const t=new THREE.DataTexture(data,size,size);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.LinearFilter;t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t;
 }
 /** Presentation only, one surface per boundary edge, no collision or construction quantities. */
-export function createSiteFence(scene:THREE.Scene){
+export function createSiteFence(scene:THREE.Object3D){
  const group=new THREE.Group();group.name="Visual property fence";scene.add(group);let key="";
  const material=new THREE.MeshStandardMaterial({roughness:.92,side:THREE.DoubleSide});const gateMaterial=new THREE.MeshStandardMaterial({color:0x45413b,roughness:.8,side:THREE.DoubleSide});let texture:THREE.DataTexture|null=null;
  function clear(){for(const m of [...group.children]){group.remove(m);if(m instanceof THREE.Mesh)m.geometry.dispose();}}

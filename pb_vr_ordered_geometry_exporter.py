@@ -2337,6 +2337,26 @@ def build_vr_editable_design_from_ordered_geometry(
         shell["roofOptions"].update(posts=posts, beams=beams)
         slabs += outdoor_slabs
 
+    # 5b. Rooms whose printed floor level is below the rest of the house: their floor and the walls round them go down to it
+    from pb_residential_floor_levels import room_floor_drops, walls_down_to_their_floors
+
+    regions_read = ev.get("resolved_regions") or (ev.get("fixture_subregion_consolidation") or {}).get("consolidated_regions") or page_result.get("regions") or ()
+    drops = room_floor_drops(regions_read, page_result.get("openings") or (), page_result.get("ocr_words") or (), mm_per_pt=scale_m * 1000.0)
+    low_floors: list[tuple[Polygon, float]] = []
+    if drops and len(draft_walls) < 480:
+        from shapely.affinity import translate as _moved
+
+        standing = [(_moved(e["poly_m"], -ox, -oy), drops.get(e["region_id"], 0.0)) for e in room_entries if not _outdoors(e)]
+        low_floors = [(p, d) for p, d in standing if d]
+        draft_walls = walls_down_to_their_floors(draft_walls, standing)
+        for item in draft_ceilings:
+            shape = Polygon(item["polygon"]).buffer(0)
+            over = max(standing, key=lambda s: s[0].intersection(shape).area, default=None)
+            if over and over[1] and over[0].intersection(shape).area >= 0.5 * shape.area:
+                item["floorDropM"] = over[1]
+        for slab in slabs:                                      # a patio at house level stands on the lower ground round it
+            slab["thicknessMm"] = int(min(600, slab["thicknessMm"] + 1000 * max((d for _p, d in low_floors), default=0.0)))
+
     # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
     placed_fixtures = 0
@@ -2395,6 +2415,8 @@ def build_vr_editable_design_from_ordered_geometry(
                 "side": 1,
                 "turn": int(fx.get("turn", 0)) % 4,
             }
+            if down := next((d for p, d in low_floors if p.contains(Point(wx, wz))), 0.0):
+                item_entry["point"][1] = round(0.002 - down, 3)
             pieces = _sized_for_editor(item_entry, fx)
             placed_items += pieces
             placed_fixtures += 1
@@ -2607,6 +2629,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "fixturesOutsideHouse": fixtures_outside,
             "placedDownlights": placed_downlights,
             "slabThicknessMm": slab_mm,
+            "lowerFloors": len(low_floors),
             "roofMode": "split" if (shell.get("roofOptions") or {}).get("sections") else shell["roof"],
             "roofPitchDeg": shell["pitchDeg"] if roof_mode != "off" else None,
             "doorsCoveredOver": 0,

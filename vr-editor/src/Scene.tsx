@@ -11,6 +11,7 @@ import {sourceRoomFinishBatches,doorwayFinishes,previewSlabTop,renderSourceRoomF
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
 import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
+import {lowestFloorDrop,wallsFromMainFloor} from "./steppedFloors";
 import {localBuildingShell} from "./connectedDraftShell";
 import {installSkylights} from "./skylightGeometry";
 import {featureBounds,ceilingProfileOffset,placeCeilingFeature,editCeilingFeatureFinish} from "./ceilingFeatures";
@@ -496,8 +497,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const details=createMaterialDetailLibrary(!softwareDesktop);
     const initialPreset = VISUAL_PRESETS[visualSettings.current.mood];
     scene.background = new THREE.Color(initialPreset.background);
-    const environment=createOutdoorEnvironment(scene);
-    const siteFence=createSiteFence(scene);
+    const ground=new THREE.Group();ground.name="Ground";scene.add(ground);
+    const environment=createOutdoorEnvironment(ground);
+    const siteFence=createSiteFence(ground);
     const slabsView=createIndependentSlabs(scene);
     const ambient = new THREE.HemisphereLight(
       initialPreset.ambientSky, initialPreset.ambientGround, initialPreset.ambientIntensity,
@@ -1868,7 +1870,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
       for(const child of [...junctionLayer.children]){junctionLayer.remove(child);if(child instanceof THREE.Mesh){child.geometry.dispose();(Array.isArray(child.material)?child.material:[child.material]).forEach(m=>m.dispose());}}
-      for(const id of new Set(active.map(w=>w.levelId))){const junctions=junctionBackingMesh(active.filter(w=>w.levelId===id));if(junctions){junctions.position.y=offset(id);junctionLayer.add(junctions);}}
+      for(const id of new Set(active.map(w=>w.levelId))){const here=active.filter(w=>w.levelId===id),drops=[...new Set(here.map(w=>w.floorDropM??0))];for(const drop of drops){const junctions=junctionBackingMesh(drop?here.filter(w=>w.floorDropM===drop).map(w=>({...w,heightM:drop,endHeightM:undefined,openings:[]})):wallsFromMainFloor(here));if(junctions){junctions.position.y=offset(id)-drop;junctionLayer.add(junctions);}}}
       itemView.clear();
       draftItemHosts = [];
       const joins=new Map([...new Set(active.map(w=>w.levelId))].flatMap(id=>[...wallCornerJoins(active.filter(w=>w.levelId===id)).entries()]));
@@ -1891,8 +1893,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const id=doorKey(wall.proposalId,opening.openingId);
           if(openDoors.has(id))nextOpenDoors.add(id);
         }
-        group.position.y=offset(wall.levelId);
-        const runs=corniceContactRuns(wall,ceilings.filter(c=>c.levelId===wall.levelId)),corniceKey=JSON.stringify(runs);
+        group.position.y=offset(wall.levelId)-(wall.floorDropM??0);
+        const runs=corniceContactRuns(wall,ceilings.filter(c=>c.levelId===wall.levelId).map(c=>wall.floorDropM?{...c,heightM:c.heightM+wall.floorDropM}:c)),corniceKey=JSON.stringify(runs);
         if(group.userData.corniceKey!==corniceKey){
           const old=group.children.find(c=>c.userData.nominalCornice);
           if(old instanceof THREE.Mesh){group.remove(old);old.geometry.dispose();(Array.isArray(old.material)?old.material:[old.material]).forEach(m=>m.dispose());}
@@ -3684,6 +3686,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
       if(activeQuality!=="performance"&&activeMood==="daylight"&&buildState.walls.length)ensureArchitecturalHDR();
       const photographicSky=outdoor&&activeMood==="daylight"&&outdoorHdr!==null;
+      ground.position.y=-lowestFloorDrop(build.current.buildState.ceilings);presentationFloor.position.y=ground.position.y-.01;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance",VISUAL_PRESETS[activeMood].sunPosition);
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);

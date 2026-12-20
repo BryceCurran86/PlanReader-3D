@@ -1,3 +1,4 @@
+import {lowestFloorDrop} from "./steppedFloors.ts";
 import {rawSectionGeometry,intersectRoofSections} from "./roofSectionUnion.ts";
 import {localOutline} from "./localOutline.ts";
 import {validSkylights} from "./skylightGeometry.ts";
@@ -283,7 +284,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
    const upper:V=[centre[0],head[1]-.12-bend,centre[2]];
    if(upper[1]>.25){
     // Shared mitered rings make the elbows continuous rather than two intersecting tubes.
-    const path:V[]=[head,[head[0],head[1]-.12,head[2]],upper,[centre[0],.15,centre[2]]];
+    const path:V[]=[head,[head[0],head[1]-.12,head[2]],upper,[centre[0],.15-lowestFloorDrop(shell.explicitCeilings??[]),centre[2]]];
     const direction=(p:V,q:V):V=>{const d:V=[q[0]-p[0],q[1]-p[1],q[2]-p[2]],n=Math.hypot(...d);return d.map(x=>x/n) as V;};
     const tangent:V=[-nz,0,nx];
     const rings=path.map((p,i)=>{
@@ -399,7 +400,7 @@ function irregularRoofTrim(shell:DraftShell,options:RoofOptions,skin:V[]):Part[]
   const base=a.map((v,j)=>v+(b[j]-v)*t) as V,wall=wallA.map((v,j)=>v+(wallB[j]-v)*t) as V;
   const thickness=Math.max(.1,...(shell.bearingWalls??[]).filter(w=>Math.abs((w.start[0]-wall[0])*nx+(w.start[1]-wall[2])*nz)<.03&&Math.abs((w.end[0]-wall[0])*nx+(w.end[1]-wall[2])*nz)<.03).map(w=>(w.assembly?.thicknessMm??100)/1000));
   const standoff=thickness/2+radius+.015,head:V=[base[0]+nx*(width+.015)/2,base[1]-depth,base[2]+nz*(width+.015)/2];
-  const foot:V=[wall[0]+nx*standoff,.15,wall[2]+nz*standoff],upper:V=[foot[0],head[1]-.12-Math.max(.18,Math.hypot(head[0]-foot[0],head[2]-foot[2])),foot[2]];
+  const foot:V=[wall[0]+nx*standoff,.15-lowestFloorDrop(shell.explicitCeilings??[]),wall[2]+nz*standoff],upper:V=[foot[0],head[1]-.12-Math.max(.18,Math.hypot(head[0]-foot[0],head[2]-foot[2])),foot[2]];
   if(upper[1]<=.3||radius<=0)continue;
   const path:V[]=[head,[head[0],head[1]-.12,head[2]],upper,foot],tangent:V=[-nz,0,nx];
   const direction=(a:V,b:V)=>{const v=b.map((x,j)=>x-a[j]) as V,n=Math.hypot(...v);return v.map(x=>x/n) as V;};

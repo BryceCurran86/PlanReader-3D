@@ -2,7 +2,8 @@ import * as THREE from "three";
 import {attachFloorContactLight,type FloorLightmap} from "./floorContactLightmap.ts";
 import type {CeilingDraft,WallVisual} from "./buildPlacement.ts";
 import {regionTriangles} from "./floorFinishRegions.ts";
-import {roomFloorVertices,clipImportedFinishAtWalls,roomFloorContains} from "./roomFloorRegions.ts";
+import {clipImportedFinishAtWalls,roomFloorContains} from "./roomFloorRegions.ts";
+import {roomFloorAtItsHeight} from "./steppedFloors.ts";
 import {wallAssembly} from "./wallProfiles.ts";
 import {openingFits} from "./buildPlacement.ts";
 import {physicalUV,type MaterialDetailLibrary} from "./materialDetail.ts";
@@ -27,9 +28,9 @@ export function sourceRoomFinishBatches(rooms:readonly CeilingDraft[],top:readon
  if(!top.length)return batches;
  for(const c of rooms){
   if(c.scopeKey!==scope||c.levelId!==level||excluded.has(c.proposalId)||!c.polygon||!isRoomFinishHint(c.previewFloorFinish))continue;
-  const v=clipImportedFinishAtWalls(roomFloorVertices(top,c),c,walls);if(!v.length)continue;
+  const v=clipImportedFinishAtWalls(roomFloorAtItsHeight(top,c),c,walls);if(!v.length)continue;
   const list=batches.get(c.previewFloorFinish)??[];
-  list.push(...v.map(p=>[p[0],.007,p[2]] as Vertex));batches.set(c.previewFloorFinish,list);
+  list.push(...v.map(p=>[p[0],.007-(c.floorDropM??0),p[2]] as Vertex));batches.set(c.previewFloorFinish,list);
  }
  const under=doorwayFinishes(rooms,level,scope,excluded,walls);
  for(const d of under)if(batches.has(d.finish))batches.get(d.finish)!.push(...d.vertices);else batches.set(d.finish,[...d.vertices]);
@@ -49,7 +50,7 @@ export function doorwayFinishes(rooms:readonly CeilingDraft[],level:string,scope
    const room=(side:number)=>{for(const reach of [.08,.2,.4]){const p=at(mid,side*(half+reach)),c=here.find(c=>roomFloorContains(c,p[0],p[1]));if(c)return c.previewFloorFinish as RoomFinishHint;}return null;};
    const left=room(-1),right=room(1);if(!left&&!right)continue;
    const strip=(from:number,to:number,finish:RoomFinishHint,meets:RoomFinishHint|null)=>{
-    const [a,b,c,d]=[at(o.offsetM,from),at(o.offsetM+o.widthM,from),at(o.offsetM+o.widthM,to),at(o.offsetM,to)].map(p=>[p[0],.007,p[1]] as Vertex);
+    const [a,b,c,d]=[at(o.offsetM,from),at(o.offsetM+o.widthM,from),at(o.offsetM+o.widthM,to),at(o.offsetM,to)].map(p=>[p[0],.007-(w.floorDropM??0),p[1]] as Vertex);
     out.push({finish,vertices:[a,c,b,a,d,c],meets,middle:[at(o.offsetM,0),at(o.offsetM+o.widthM,0)]});
    };
    const lap=.09;

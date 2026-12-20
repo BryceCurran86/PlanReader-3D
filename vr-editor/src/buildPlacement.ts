@@ -32,11 +32,11 @@ export const STARTING_SIZES: BuildSizes = { wallHeightM: 2.4, widthM: 0.9, heigh
 export const MAX_DRAFT_WALLS = 500;
 export const MAX_POLYGON_VERTICES = 128;
 
-export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly };
-export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
+export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number };
+export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
+  start: PlanPoint; end: PlanPoint; heightM: number; floorDropM?:number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
 };
 type DraftGeometry = { floorFinishRegions?:import("./floorFinishRegions.ts").FloorFinishRegion[]; walls: PlacedWall[]; ceilings: CeilingDraft[]; designStoreys?:import("./designStoreys.ts").DesignStorey[] };
 type StartPoint = { levelId: string; point: PlanPoint };

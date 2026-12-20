@@ -24,6 +24,7 @@ import { getCatalogueItem } from "./itemCatalogue.ts";
 import { scopeKey } from "./reviewDraft.ts";
 import type { SceneManifest } from "./types.ts";
 import {isWallAssembly} from "./wallProfiles.ts";
+import {validFloorDrop} from "./steppedFloors.ts";
 import {readSlabs} from "./independentSlabs.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
 import {validSiteBounds,validFence,importSiteBoundary} from "./siteFence.ts";
@@ -47,7 +48,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     !Array.isArray(value.openings) || value.openings.length>100) throw Error("Invalid draft wall");
   const wall=value as unknown as PlacedWall;
   if(wall.assembly!==undefined&&!isWallAssembly(wall.assembly))throw Error("Invalid wall assembly");
-  if(!validEditedWall(wall))throw Error("Invalid draft wall geometry");
+  if(!validEditedWall(wall)||wall.floorDropM!==undefined&&(!validFloorDrop(wall.floorDropM)||wall.heightM-wall.floorDropM<.1))throw Error("Invalid draft wall geometry");
   const ids=new Set<string>();
   for(const opening of wall.openings){
     if(!record(opening)||!string(opening.openingId)||ids.has(opening.openingId)||
@@ -66,7 +67,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
   }
   if(anyOpeningsClash(wall.openings))throw Error("Overlapping draft openings");
   return {scopeKey:key,proposalId:wall.proposalId,levelId:wall.levelId,
-    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),
+    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),...(wall.floorDropM?{floorDropM:wall.floorDropM}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
@@ -83,8 +84,9 @@ function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):Ceilin
   if(ceiling.polygon!==undefined&&(!Array.isArray(ceiling.polygon)||ceiling.polygon.length>MAX_POLYGON_VERTICES||ceiling.polygon.some(p=>!vector(p,2))||outlineArea(ceiling.polygon)===null))throw Error("Invalid ceiling polygon");
   if(ceiling.previewFloorFinish!==undefined&&!isRoomFinishHint(ceiling.previewFloorFinish))throw Error("Invalid room finish preview");
   if(!validCeilingFeatures(ceiling))throw Error("Invalid ceiling features");
+  if(ceiling.floorDropM!==undefined&&!validFloorDrop(ceiling.floorDropM))throw Error("Invalid floor step");
   return {scopeKey:key,proposalId:ceiling.proposalId,levelId:ceiling.levelId,
-    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.previewFloorFinish?{previewFloorFinish:ceiling.previewFloorFinish}:{}),...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
+    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.floorDropM?{floorDropM:ceiling.floorDropM}:{}),...(ceiling.previewFloorFinish?{previewFloorFinish:ceiling.previewFloorFinish}:{}),...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
 }
 function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   if(!record(raw)||!Array.isArray(raw.walls)||!Array.isArray(raw.ceilings)||
