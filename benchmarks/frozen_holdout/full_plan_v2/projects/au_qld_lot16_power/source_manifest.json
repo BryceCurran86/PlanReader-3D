@@ -23,8 +23,8 @@
     {
       "name": "reference_takeoff.json",
       "role": "independent_verified_reference_takeoff",
-      "sha256": "d1742cd70112821046aaedc583ca20ed5d4410f5bbe75dd5ff892c1458114fe1",
-      "size_bytes": 21652,
+      "sha256": "a776dc680f9d57c5b2e4630a77928bf0513df4085deec03d2d217573f3377950",
+      "size_bytes": 21653,
       "page_count": null
     }
   ],
@@ -498,7 +498,7 @@
       "description": "Ensuite raked ceiling plane following 12 degree roof pitch area",
       "trade_category": "ceilings",
       "unit": "m2",
-      "expected_quantity": 5.613672,
+      "expected_quantity": 7.341428,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -538,7 +538,7 @@
       "description": "Ensuite tiled floor surface area",
       "trade_category": "tiling",
       "unit": "m2",
-      "expected_quantity": 5.491,
+      "expected_quantity": 7.181,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [

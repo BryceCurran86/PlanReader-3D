@@ -108,8 +108,8 @@ def test_3laurel_primary_ceiling_planes_close_to_declared_plan_area():
     check = next(row for row in draft["closure_checks"] if row["check_id"] == "3laurel:closure:primary_ceiling_planes")
     by_ref = {row["object_ref"]: row for row in draft["verified_physical_candidates"]}
     calculated = sum(float(by_ref[ref]["expected_quantity"]) for ref in check["component_object_refs"])
-    assert calculated == pytest.approx(297.50, abs=1e-9)
-    assert calculated == pytest.approx(float(check["declared_reference_plan_area_m2"]), abs=1e-9)
+    assert calculated == pytest.approx(284.419, abs=1e-9)       # living ceilings at inside-face area (owner, 2026-12-12)
+    assert calculated == pytest.approx(float(check["declared_reference_plan_area_m2"]) + float(check["difference_m2"]), abs=1e-9)
 
 
 def test_3laurel_gross_shower_tile_faces_preserve_closed_vs_niche_blocked_state():
@@ -996,8 +996,10 @@ def test_lot16_ensuite_and_wir_raked_ceiling_planes_are_source_closed():
     ens = by_ref["lot16:surface:ceiling:ensuite_raked_12deg"]
     wir = by_ref["lot16:surface:ceiling:wir_raked_12deg"]
 
-    assert ens["expected_quantity"] == pytest.approx(5.613672, abs=1e-6)
-    assert ens["attributes"]["plan_projection_area_m2"] == pytest.approx(5.491)
+    # owner ruling 2026-12-13: the ensuite is the whole L (2890 x 1900 plus the 1000 x 1690 shower bay)
+    assert ens["expected_quantity"] == pytest.approx(7.341428, abs=1e-6)
+    assert ens["attributes"]["plan_projection_area_m2"] == pytest.approx(7.181)
+    assert ens["attributes"]["plan_parts_m"] == [[2.89, 1.9], [1.0, 1.69]]
     assert ens["attributes"]["pitch_degrees"] == 12
     assert ens["attributes"]["source_closed_plane"] is True
 
@@ -1015,8 +1017,8 @@ def test_lot16_ensuite_and_wir_raked_ceiling_planes_are_source_closed():
         "lot16:surface:ceiling:ensuite_raked_12deg",
         "lot16:surface:ceiling:wir_raked_12deg",
     ]
-    assert check["plan_projection_sum_m2"] == pytest.approx(8.4394)
-    assert check["raked_surface_sum_m2"] == pytest.approx(8.627941, abs=1e-6)
+    assert check["plan_projection_sum_m2"] == pytest.approx(10.1294)
+    assert check["raked_surface_sum_m2"] == pytest.approx(10.355697, abs=1e-6)
     assert check["pitch_degrees"] == 12
     assert check["source_closed"] is True
 
@@ -1060,7 +1062,8 @@ def test_lot16_ensuite_and_wir_floor_surfaces_are_source_closed():
     ens = by_ref["lot16:surface:floor:ensuite"]
     wir = by_ref["lot16:surface:floor:wir"]
 
-    assert ens["expected_quantity"] == pytest.approx(5.491)
+    assert ens["expected_quantity"] == pytest.approx(7.181)          # owner ruling 2026-12-13: the whole L
+    assert ens["attributes"]["parts_m"] == [[2.89, 1.9], [1.0, 1.69]]
     assert ens["attributes"]["finish"] == "tiles"
     assert ens["attributes"]["width_m"] == pytest.approx(2.89)
     assert ens["attributes"]["length_m"] == pytest.approx(1.9)
@@ -1075,7 +1078,7 @@ def test_lot16_ensuite_and_wir_floor_surfaces_are_source_closed():
         for row in draft["closure_checks"]
         if row["check_id"] == "lot16:closure:ensuite_wir_floor_surfaces"
     )
-    assert check["component_sum_m2"] == pytest.approx(8.4394)
+    assert check["component_sum_m2"] == pytest.approx(10.1294)
     assert check["source_closed"] is True
     assert "do not double-count" in check["overlap_note"]
 
