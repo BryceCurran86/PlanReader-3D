@@ -1,6 +1,7 @@
 /** Walls between the top of the built walls and a roof traced from the roof plan: round the outside, and between a low roof and the one over it.
  * Worked out from the walls as they stand, so they follow when a wall is moved or its height changes. */
 import type {GableDraft,RoofSection} from "./roofPresentation.ts";
+import {intersectRoofSections} from "./roofSectionUnion.ts";
 import {wallHeightAt,type PlacedWall} from "./buildPlacement.ts";
 import {isExteriorBoundaryWall} from "./wallProfiles.ts";
 type P=[number,number];type V=[number,number,number];
@@ -18,6 +19,28 @@ export function insideRing(ring:readonly P[],p:P,reach=0):boolean{
   if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])inside=!inside;
  }
  return inside;
+}
+/** The traced roof with each eave out past its wall, wherever that wall now is. The slope stays; a roof made longer at the low side is lifted to stay on the wall. */
+export function roofOverWalls(sections:readonly RoofSection[],walls:readonly PlacedWall[]):RoofSection[]{
+ return sections.map(s=>{
+  if(!s.outline||!s.follows?.length)return s;
+  const before=outline(s),ring=before.map(p=>[...p] as P),n=ring.length;let moved=false;
+  const turn=before.reduce((a,p,i)=>{const q=before[(i+1)%n];return a+p[0]*q[1]-q[0]*p[1];},0)>0?1:-1;
+  for(const [i,id,past] of s.follows){
+   const w=walls.find(w=>w.proposalId===id),a=before[i],b=before[(i+1)%n],run=Math.hypot(b[0]-a[0],b[1]-a[1]);if(!w||run<.02)continue;
+   const ux=(b[0]-a[0])/run,uz=(b[1]-a[1])/run,nx=uz*turn,nz=-ux*turn,l=Math.hypot(w.end[0]-w.start[0],w.end[1]-w.start[1]);
+   if(l<.05||Math.abs((w.end[0]-w.start[0])*uz-(w.end[1]-w.start[1])*ux)/l>.05)continue;
+   const d=past-((a[0]-w.start[0])*nx+(a[1]-w.start[1])*nz);if(Math.abs(d)<.002)continue;
+   for(const k of [i,(i+1)%n])ring[k]=[ring[k][0]+nx*d,ring[k][1]+nz*d];
+   moved=true;
+  }
+  if(!moved)return s;
+  const xs=ring.map(p=>p[0]),zs=ring.map(p=>p[1]),x=Math.min(...xs),z=Math.min(...zs),width=Math.max(...xs)-x,depth=Math.max(...zs)-z;
+  if(width<.2||depth<.2)return s;
+  const low:P=[s.high==="min"?x+width:x,s.high==="min"?z+depth:z],y=s.kind==="flat"?s.y:Math.max(s.y,sectionHeightAt(s,...low));
+  const next={...s,x,z,width,depth,y,outline:ring.map(p=>[p[0]-x,p[1]-z] as P)};
+  return intersectRoofSections([next])?next:s;
+ });
 }
 const outline=(s:RoofSection):P[]=>(s.outline??[[0,0],[s.width,0],[s.width,s.depth],[0,s.depth]]).map(([x,z])=>[x+s.x,z+s.z]);
 export function roofClosingWalls(walls:readonly PlacedWall[],sections:readonly RoofSection[],floor:readonly V[]):GableDraft[]{
@@ -47,9 +70,7 @@ export function roofClosingWalls(walls:readonly PlacedWall[],sections:readonly R
  };
  for(const w of walls){
   if(!isExteriorBoundaryWall(w))continue;
-  const length=Math.hypot(w.end[0]-w.start[0],w.end[1]-w.start[1]);
   run(w.start,w.end,p=>{const r=over(p);return r?{bottom:wallHeightAt(w,Math.hypot(p[0]-w.start[0],p[1]-w.start[1])),top:sectionHeightAt(r.s,...p)-.02,key:r}:null;});
-  if(!length)continue;
  }
  for(const low of roofs.filter(r=>r.layer===0))for(let i=0;i<low.ring.length;i++){
   const a=low.ring[i],b=low.ring[(i+1)%low.ring.length],l=Math.hypot(b[0]-a[0],b[1]-a[1]);if(l<.02)continue;

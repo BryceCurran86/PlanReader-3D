@@ -1,4 +1,4 @@
-import {roofClosingWalls} from "./roofClosingWalls.ts";
+import {roofClosingWalls,roofOverWalls} from "./roofClosingWalls.ts";
 import {intersectRoofSections} from "./roofSectionUnion.ts";
 import type {RoofUnion} from "./roofSectionUnion.ts";
 import {installSkylights} from "./skylightGeometry.ts";
@@ -111,7 +111,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
  const surfaces:ShellSurface[]=[];
  if(slab)surfaces.push({kind:"floor",vertices:floor});
  if(settings.roof!=="off")surfaces.push({kind:"ceiling",vertices:ceiling},{kind:"roof",vertices:roof});
- const roofSections=(settings.roofOptions?.sections??[]).filter(s=>s.levelId===walls[0].levelId);
+ const roofSections=roofOverWalls((settings.roofOptions?.sections??[]).filter(s=>s.levelId===walls[0].levelId),walls);
  // Independent sections are an alternative to the generated full-footprint roof.
  if(settings.roof!=="off"&&roofSections.length)return null;
  const gableDrafts=(settings.roofOptions?.gables??[]).filter(g=>!g.connection||roofSections.some(s=>s.id===g.connection!.sectionId));

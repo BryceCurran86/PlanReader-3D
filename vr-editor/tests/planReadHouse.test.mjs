@@ -6,7 +6,7 @@ import {openingsClash,solidStrips} from "../src/openingOverlap.ts";
 import {intersectRoofSections} from "../src/roofSectionUnion.ts";
 import {doorwayFinishes} from "../src/sourceRoomAppearance.ts";
 import {validRoofOptions,DEFAULT_ROOF_OPTIONS} from "../src/roofPresentation.ts";
-import {sectionHeightAt} from "../src/roofClosingWalls.ts";
+import {sectionHeightAt,roofOverWalls} from "../src/roofClosingWalls.ts";
 // A 10 x 8 m house read off a plan: a 15 degree roof over the front, a 10 degree one lapping under it behind a high wall at z = 4.
 const wall=(id,start,end,role="exterior",extra={})=>({proposalId:"design-"+id,scopeKey:"s",levelId:"ground",start,end,heightM:2.4,openings:[],
  assembly:{profile:role==="exterior"?"external-timber":"internal-timber",thicknessMm:role==="exterior"?140:116,exteriorSide:"right",sourceRole:role},...extra});
@@ -65,4 +65,11 @@ test("fittings stay in a house whose outer walls do not quite close, and one the
  const moved=gap.map(w=>w.proposalId==="design-mid"?{...w,start:[.07,5.8],end:[9.93,5.8]}:w),after=relocateFloorFixtures(draft,moved,"ground",gap);
  assert.ok(after);assert.equal(seen(after,moved),2);
  assert.deepEqual(after.items[0].point,draft.items[0].point);assert.notDeepEqual(after.items[1].point,draft.items[1].point);
+});
+test("an eave goes out with the wall it hangs past, at the same slope, and the roof stays up on the wall",()=>{
+ const [high,low]=sections,tied={...low,follows:[[2,"design-so",.6]]};assert.ok(validRoofOptions({...settings.roofOptions,sections:[high,tied]}));
+ assert.equal(roofOverWalls([tied],walls)[0],tied);
+ const out=walls.map(w=>w.proposalId==="design-so"?{...w,start:[10,9],end:[0,9]}:w),next=roofOverWalls([high,tied],out);
+ assert.equal(next[0],high);assert.ok(Math.abs(next[1].depth-5.6)<1e-9);assert.equal(next[1].pitch,10);
+ assert.ok(sectionHeightAt(next[1],5,9)>=2.6-1e-9);
 });

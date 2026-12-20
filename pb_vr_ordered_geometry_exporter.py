@@ -486,6 +486,36 @@ class _PlannedRoof:
         return out
 
 
+def _eaves_over_walls(sections: list[dict[str, Any]], walls: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Note the outer wall each roof edge hangs past, and by how much, so that edge goes with the wall when it is moved in the editor."""
+    outer = [w for w in walls if (w.get("assembly") or {}).get("sourceRole") == "exterior" and math.dist(w["start"], w["end"]) > 0.3]
+    for s in sections:
+        ring = [(x + s["x"], z + s["z"]) for x, z in s["outline"]]
+        turn = 1.0 if sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1])) > 0 else -1.0
+        follows: list[list[Any]] = []
+        for i, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1])):
+            run = math.dist(a, b)
+            if run < 0.05:
+                continue
+            ux, uz = (b[0] - a[0]) / run, (b[1] - a[1]) / run
+            nx, nz = uz * turn, -ux * turn                            # outwards
+            best: Optional[tuple[float, str]] = None
+            for w in outer:
+                p, q = w["start"], w["end"]
+                if abs((q[0] - p[0]) * uz - (q[1] - p[1]) * ux) / math.dist(p, q) > 0.02:
+                    continue
+                past = (a[0] - p[0]) * nx + (a[1] - p[1]) * nz
+                along = sorted((v[0] - a[0]) * ux + (v[1] - a[1]) * uz for v in (p, q))
+                shared = min(run, along[1]) - max(0.0, along[0])
+                if -0.2 < past < 1.2 and shared > 0.3 * min(run, along[1] - along[0]) and (best is None or past < best[0]):
+                    best = (past, w["proposalId"])
+            if best:
+                follows.append([i, best[1], round(best[0], 4)])
+        if follows:
+            s["follows"] = follows
+    return sections
+
+
 def _planned_roof(reading: Optional[Mapping[str, Any]], ext_ring: Sequence[Sequence[float]], plate_m: float, ox: float, oy: float) -> Optional[_PlannedRoof]:
     slopes = (reading or {}).get("slopes") or ()
     if not reading or not reading.get("laid_over_floor_plan") or len(ext_ring) < 3 or not 1 <= len(slopes) <= 32:
@@ -2182,7 +2212,7 @@ def build_vr_editable_design_from_ordered_geometry(
     high_windows = ((ev.get("unified_nine_trade_takeoff") or {}).get("high_windows")) or ()
     high_windows_placed = _put_in_high_windows(draft_walls, high_windows, scale_m=scale_m, ox=ox, oy=oy)
     if planned:
-        shell["roofOptions"] = {**ROOF_TRIM, "sections": planned.sections()}         # the editor closes the walls up to it
+        shell["roofOptions"] = {**ROOF_TRIM, "sections": _eaves_over_walls(planned.sections(), draft_walls)}         # the editor closes the walls up to it
         posts, outdoor_slabs, beams = _outdoor_floors_and_posts(reading.get("covered_outside") or (), planned, draft_walls, ox=ox, oy=oy, slab_mm=slab_mm)
         shell["roofOptions"].update(posts=posts, beams=beams)
         slabs += outdoor_slabs

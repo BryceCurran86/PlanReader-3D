@@ -12,7 +12,9 @@ export type VerandahOptions={postPositions?:Record<string,number>;side:"north"|"
 export type GableDraft={id:string;vertices:V[];connection?:{sectionId:string;end:"start"|"end"}};
 export type RoofSection={id:string;levelId:string;kind:"flat"|"gable"|"skillion"|"hip";x:number;z:number;y:number;width:number;depth:number;pitch:number;ridge:"x"|"z";
  /** A single slope may rise to its near side instead of its far one, cover only part of its rectangle, and pass over a roof of another layer. */
- high?:"max"|"min";outline?:[number,number][];layer?:number};
+ high?:"max"|"min";outline?:[number,number][];layer?:number;
+ /** Outline edge, the wall it hangs past and how far: that edge goes where the wall goes. */
+ follows?:[number,string,number][]};
 export type RoofPost={id:string;levelId:string;x:number;z:number;widthM:number;heightM:number};
 export type RoofBeam={id:string;levelId:string;from:[number,number,number];to:[number,number,number];widthM:number;depthM:number};
 export type RoofOptions={posts?:RoofPost[];beams?:RoofBeam[];gables?:GableDraft[];sections?:RoofSection[];skylights?:SkylightSpec[];verandah?:VerandahOptions;componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
@@ -632,6 +634,7 @@ export function validRoofSections(raw:unknown):boolean{
   ids.add(s.id);
   if(![s.x,s.z,s.y,s.width,s.depth,s.pitch].every(Number.isFinite)||Math.abs(s.x)>10000||Math.abs(s.z)>10000||s.y<0||s.y>100||s.width<.2||s.width>200||s.depth<.2||s.depth>200||s.pitch<0||s.pitch>60||(s.kind!=="flat"&&s.pitch<(s.outline?.5:5)))return false;
   if(s.high!==undefined&&!["max","min"].includes(s.high)||s.layer!==undefined&&(!Number.isInteger(s.layer)||s.layer<0||s.layer>8))return false;
+  if(s.follows!==undefined&&(!s.outline||!Array.isArray(s.follows)||s.follows.length>80||!s.follows.every((f:unknown)=>Array.isArray(f)&&f.length===3&&Number.isInteger(f[0])&&f[0]>=0&&f[0]<s.outline!.length&&typeof f[1]==="string"&&f[1].length<200&&Number.isFinite(f[2])&&Math.abs(f[2])<=5)))return false;
   if(s.outline!==undefined&&(!Array.isArray(s.outline)||s.outline.length<3||s.outline.length>80||!s.outline.every((p:unknown)=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))))return false;
  }
  return [...new Set(raw.map(s=>s.levelId))].every(level=>!!intersectRoofSections(raw.filter(s=>s.levelId===level)));
