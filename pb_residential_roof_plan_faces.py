@@ -15,9 +15,10 @@ from shapely.ops import polygonize, unary_union
 
 PITCH_RE = re.compile(r"^(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:°|DEG(?:REES?)?\.?)$", re.I)
 AREA_RE = re.compile(r"^(\d{2,4}(?:[.,]\d{1,2})?)\s*M(?:²|2|\u00b2)?$", re.I)
+SLOPE_AREA_RE = re.compile(r"^(\d{1,4}[.,]\d{1,2})\s*M(?:²|2)$", re.I)    # printed beside the pitch in one slope
 HATCH_GAP_PT, HATCH_RUN = 6.0, 10           # this many evenly spaced parallel lines, this close together, are roof sheeting
 MIN_FACE_M2, SAME_LINE_PT = 2.0, 0.6
-MAX_PITCH_DEG, AREA_AGREES = 45.0, 0.015
+MAX_PITCH_DEG, AREA_AGREES, SLOPES_AGREE = 45.0, 0.015, 0.05
 MIN_EAVE_M, MAX_EAVE_M = 0.2, 1.3
 ROOF_PLAN_RE = re.compile(r"\bROOF\s+(?:LEVEL\s+|DRAINAGE\s+|FRAMING\s+|&\s+\w+\s+)?(?:PLAN|LAYOUT)\b|\bROOF\s+AREA\b", re.I)
 WALL_PAST_ROOF_M = 0.35                    # an outside wall that runs up past the edge of a roof
@@ -262,14 +263,18 @@ def roof_plan_readings(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any,
     pitches = [(p, v) for p, v in pitches if 0.0 < v <= MAX_PITCH_DEG]
     if not pitches:
         return
-    printed = [float(AREA_RE.match(t).group(1).replace(",", ".")) for _, t in words if AREA_RE.match(t)]
+    areas = [(p, float(AREA_RE.match(t).group(1).replace(",", "."))) for p, t in words if AREA_RE.match(t)]
+    printed = [v for _, v in areas]
+    by_face = [(p, float(m[1].replace(",", "."))) for p, t in words if (m := SLOPE_AREA_RE.match(t))]
     lines = {} if lines is None else lines                      # kept between two tries of the same sheet at different scales
     strokes = lines[_segments] if _segments in lines else lines.setdefault(_segments, _segments(page))
     for lines_of in (_segments, _picture_segments):
         segments = lines[lines_of] if lines_of in lines else lines.setdefault(lines_of, lines_of(page))
         for outline in (_picture_outline,) if lines_of is _picture_segments else (_without_sheeting, _without_sheeting_by_run):
             if 0 < len(segments) <= 400_000 and (found := _slopes(segments, outline, strokes[:, :4], pitches, printed, mm_per_pt / 1000.0, page.rect.width * page.rect.height)):
-                yield {**found, "mm_per_pt": mm_per_pt, "drawn_as": "lines" if lines_of is _segments else "picture"}
+                inside = [[v for p, v in by_face if f["shape"].contains(p)] for f in found["faces"]]
+                by_slope = round(sum(v[0] for v in inside), 2) if len(inside) > 1 and all(len(v) == 1 for v in inside) else None
+                yield {**found, "printed_by_slope_m2": by_slope, "mm_per_pt": mm_per_pt, "drawn_as": "lines" if lines_of is _segments else "picture"}
         if not page.get_images():
             break
 
@@ -429,8 +434,11 @@ def _covers(roof: Any, house: Any, quarter: int) -> bool:
     """Whether the roof is the right size for the house, with or without a quarter turn."""
     size = [roof.bounds[2] - roof.bounds[0], roof.bounds[3] - roof.bounds[1]]
     size = size[::-1] if quarter else size
+    body = house.buffer(-WALL_PAST_ROOF_M, join_style=2).buffer(WALL_PAST_ROOF_M, join_style=2)       # without wing walls, screens and steps
+    house = max(getattr(body, "geoms", [body]), key=lambda g: g.area) if not body.is_empty else house
     extra = [size[i] - (house.bounds[i + 2] - house.bounds[i]) for i in (0, 1)]
-    return -0.1 <= min(extra) and max(extra) <= 2 * MAX_EAVE_M + 6.0 and 1.0 <= roof.area / max(house.area, 1.0) <= 2.0
+    flush = max(extra) <= WALL_PAST_ROOF_M                     # a roof that ends at its walls can be a wall's thickness smaller than the house
+    return -0.1 <= min(extra) and max(extra) <= 2 * MAX_EAVE_M + 6.0 and (0.95 if flush else 1.0) <= roof.area / max(house.area, 1.0) <= 2.0
 
 
 def _edges(shape: Any) -> list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
@@ -506,12 +514,15 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
 
     k = float(mm_per_pt) / 1000.0
     house = scaled(footprint, k, k, origin=(0, 0)).simplify(0.05)
+    tried = 0
     for index in sorted(pages, key=lambda n: ((n - skip_page) % max(1, len(doc)))):          # the next roof plan after this floor plan
         if index == skip_page:
             continue
         text = doc[index].get_text()
         if not ROOF_PLAN_RE.search(text):
             continue
+        if tried >= 2:                                         # the roof plan that follows this floor prints its pitches: the next one is another house's
+            break
         lines: dict[Any, Any] = {}
         unplaced: Optional[dict[str, Any]] = None
         ratios = [float(mm_per_pt)]
@@ -542,7 +553,11 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
                 move = _shift_under_walls(house, roof, broken)
             if turned[0]:
                 move = None                                    # which of the two ways round it stands is not proven
+            if not move and tried:                   # a later roof plan in the set may be another house's
+                continue
             out = _measured(faces, roof, house, broken, move, found, index, mm)
+            if (said := found["printed_by_slope_m2"]) and min(abs(said - out["sloped_m2"]), abs(said - out["roof_plan_m2"])) > SLOPES_AGREE * said:
+                continue                                       # not the slopes the sheet puts areas to
             if move and 0 <= skip_page < len(doc):
                 here = translate(roof, *move)
                 out["covered_outside"] = _covered_outside(doc[skip_page], here, house, k, out["eave_widths_mm"])
@@ -554,6 +569,48 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
             unplaced = unplaced or out                         # another reading of the sheet may lie over the house
         if unplaced:
             return unplaced
+        tried = max(tried, sum(1 for w in doc[index].get_text("words") if PITCH_RE.match(w[4].strip())))
+    return None
+
+
+ROOF_SURFACE_RE = re.compile(r"^ROOF\s+SURFACE\s+AREA\b", re.I)
+ROOF_FLAT_RE = re.compile(r"^(?:FLAT\s+ROOF\s+AREA|(?:PLAN\s+)?AREA\s+OF\s+ROOF)\b(?!\s+CATCHMENT)(?!.*\bINCL)", re.I)       # never the one with the gutter in it
+FIGURE_RE = re.compile(r"^(\d{2,4}(?:[.,]\d{1,3})?)\s*(?:M(?:²|2|\ufffd)?)?$", re.I)
+
+
+def _table_figure(page: Any, label: Any) -> Optional[float]:
+    """The figure on the same table line as a label: the nearest one before it, or straight after it."""
+    words = [w for w in page.get_text("words")]
+    turn = page.rotation_matrix
+    import fitz
+    at = [(fitz.Rect(w[:4]) * turn, w[4]) for w in words]
+    for n, (box, _) in enumerate(at):
+        line = [(b, t) for b, t in at[n:n + 14] if abs((b.y0 + b.y1) / 2 - (box.y0 + box.y1) / 2) < 2.0]
+        said = " ".join(t for _, t in line)
+        if not label.match(said):
+            continue
+        size, middle = box.y1 - box.y0, (box.y0 + box.y1) / 2
+        row = sorted((box.x0 - b.x1, float(m[1].replace(",", ".")), t) for b, t in at if (m := FIGURE_RE.match(t)) and abs((b.y0 + b.y1) / 2 - middle) < 0.6 * size and 0 < box.x0 - b.x1 < 12 * size)
+        if row:
+            return row[0][1]
+        if m := re.search(r":\s*(\d{2,4}(?:[.,]\d{1,3})?)\s*M", said, re.I):
+            return float(m[1].replace(",", "."))
+    return None
+
+
+def printed_roof_area(doc: Any, *, house_m2: float, pages: Sequence[int], skip_page: int, pitch_deg: Optional[float]) -> Optional[dict[str, Any]]:
+    """The roof area the first roof sheet after this floor states in its table: the surface on the slope, or the flat area and the pitch."""
+    for index in sorted(pages, key=lambda n: (n - skip_page) % max(1, len(doc))):
+        if index == skip_page or not re.search(r"ROOF", doc[index].get_text(), re.I):
+            continue
+        surface, flat = _table_figure(doc[index], ROOF_SURFACE_RE), _table_figure(doc[index], ROOF_FLAT_RE)
+        if not surface and not flat:
+            continue
+        plan = flat
+        slope = surface if surface else round(plan / math.cos(math.radians(pitch_deg)), 2) if pitch_deg and 0 < pitch_deg < 65 else None
+        if slope is None or not 0.97 * house_m2 <= (plan or slope) <= 2.0 * house_m2 or plan and not plan <= slope <= 1.6 * plan:
+            return None
+        return {"page_index": index, "sloped_m2": slope, "roof_plan_m2": plan, "printed": "surface" if surface else "flat"}
     return None
 
 
@@ -628,7 +685,7 @@ def _measured(faces: Sequence[dict[str, Any]], roof: Any, house: Any, broken: Se
     lapped = _lower_slopes_under_upper(faces, roof, house, eaves) if move else 0.0
     whole = roof.area / sum(f["shape"].area for f in faces)                   # the width of a ridge cap between two slopes belongs to them
     sloped = whole * sum(f["shape"].area / math.cos(math.radians(f["pitch_deg"])) for f in faces) + lapped
-    printed = next((v for v in found["printed_all"] if min(abs(v - sloped), abs(v - roof.area)) <= AREA_AGREES * v), None)
+    printed = next((v for v in found["printed_all"] if min(abs(v - sloped), abs(v - roof.area)) <= AREA_AGREES * v), None) or found.get("printed_by_slope_m2")
     under = _wall_line_outline(house, broken) if move else None
     ridge, valley = _ridges_and_valleys(faces) if gutters is not None else (None, None)
     return {

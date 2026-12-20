@@ -675,9 +675,19 @@ def extract_and_measure_roof_exterior_envelope(
     if not drawn_roof and roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
         sloped_roof_area_m2 = round(roof_plan_area_m2 / math.cos(math.radians(float(main_pitch))), 3)
 
+    roof_table: Optional[dict[str, Any]] = None
+    if not drawn_roof and sloped_roof_area_m2 and one_storey and not outer_wall_unread and footprint is not None and mm_per_pt:
+        from pb_residential_roof_plan_faces import printed_roof_area
+
+        with fitz.open(pdf_path) as doc:
+            roof_table = printed_roof_area(doc, house_m2=footprint.area * (float(mm_per_pt) / 1000.0) ** 2, pages=range(len(doc)), skip_page=floor_plan_page_index,
+                                           pitch_deg=main_pitch if isinstance(main_pitch, (int, float)) else None)
+        if roof_table:                         # the whole roof, with the patio and porch under it
+            sloped_roof_area_m2, roof_plan_area_m2 = roof_table["sloped_m2"], roof_table["roof_plan_m2"] or roof_plan_area_m2
+
     # Separate outdoor covered roof (Alfresco / Patio / Porch) using secondary pitch if printed
     outdoor_plan_m2 = round(sum(outdoor_covered_areas.values()), 2)
-    if outdoor_plan_m2 > 0 and not drawn_roof:                # the roof plan already shows the roof over them
+    if outdoor_plan_m2 > 0 and not drawn_roof and not roof_table:                # the roof plan already shows the roof over them
         patio_pitch = secondary_pitches[0] if secondary_pitches else (main_pitch or 0.0)
         secondary_patio_roof_area_m2 = round(
             outdoor_plan_m2 / math.cos(math.radians(float(patio_pitch))), 3
@@ -799,6 +809,7 @@ def extract_and_measure_roof_exterior_envelope(
                 "no_roof_evidence_on_sheets" if not roof_read else "eaves_line" if eave_overhang_mm else "wall_line_eave_not_read"
             ),
             "roof_plan_reading": drawn_roof,
+            "roof_area_table": roof_table,
             "roof_outline_basis": (
                 "roof_plan" if drawn_roof else
                 "storey_above_not_traced" if above_not_traced else

@@ -397,7 +397,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 note=_words(roof.get("roof_material")))
             add("roof.patio", "Roof", "Patio, porch and alfresco roof", patio, "m²", ("Roofing",), kind="part", of="roof", status=roof_status)
         else:
-            add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=roof_status,
+            table = roof.get("roof_area_table") or {}
+            if table:
+                said = "Printed on the roof plan" if table["printed"] == "surface" else f"The roof plan prints {table['roof_plan_m2']:g} m² flat"
+            add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=MEASURED if table else roof_status,
                 note=". ".join(t for t in (_words(roof.get("roof_material")), said) if t))
     cap = detail.get("roof_capping") or {}
     for key, item, value, who in (("ridge", "Ridge and hip capping", cap.get("total_ridge_and_hip_lm") if drawn.get("ridge_and_hip_lm") is None else drawn["ridge_and_hip_lm"], ("Roofing",)),

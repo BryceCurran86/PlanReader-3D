@@ -79,3 +79,31 @@ def test_the_fall_several_close_reads_agree_on(reads, fall):
     from pb_residential_heights_ceilings import fall_read_from
 
     assert fall_read_from(reads) == fall
+
+
+def _table(rows, title="ROOF DRAINAGE PLAN"):
+    doc = fitz.open()
+    doc.new_page(width=842, height=595), doc.new_page(width=842, height=595)
+    doc[1].insert_text((600, 560), title, fontsize=8)
+    for n, (figure, label) in enumerate(rows):
+        doc[1].insert_text((40, 300 + 20 * n), figure, fontsize=7), doc[1].insert_text((90, 300 + 20 * n), label, fontsize=7)
+    return doc
+
+
+@pytest.mark.parametrize("rows,sloped,how", [
+    ([("294.59", "Flat Roof Area (excluding gutter and slope factor) (m2)"), ("320.03", "Roof Surface Area (includes slope factor) (m2)")], 320.03, "surface"),
+    ([("309.71", "Area of Roof (including 115mm Quad gutter) (m2)"), ("294.59", "Area of Roof (excluding 115mm Quad gutter) (m2)")], 320.03, "flat"),
+    ([("", "FLAT ROOF AREA: 294.59m2")], 320.03, "flat"),
+])
+def test_the_roof_area_a_table_prints(rows, sloped, how):
+    from pb_residential_roof_plan_faces import printed_roof_area
+
+    got = printed_roof_area(_table(rows), house_m2=254.0, pages=[0, 1], skip_page=0, pitch_deg=23.0)
+    assert got["printed"] == how and got["sloped_m2"] == pytest.approx(sloped, abs=0.02)
+    assert printed_roof_area(_table(rows), house_m2=120.0, pages=[0, 1], skip_page=0, pitch_deg=23.0) is None      # another house's
+
+
+def test_a_roof_area_with_the_gutter_in_it_is_not_taken():
+    from pb_residential_roof_plan_faces import printed_roof_area
+
+    assert printed_roof_area(_table([("309.71", "Area of Roof (including 115mm Quad gutter) (m2)")]), house_m2=254.0, pages=[0, 1], skip_page=0, pitch_deg=23.0) is None
