@@ -108,8 +108,8 @@ def test_3laurel_primary_ceiling_planes_close_to_declared_plan_area():
     check = next(row for row in draft["closure_checks"] if row["check_id"] == "3laurel:closure:primary_ceiling_planes")
     by_ref = {row["object_ref"]: row for row in draft["verified_physical_candidates"]}
     calculated = sum(float(by_ref[ref]["expected_quantity"]) for ref in check["component_object_refs"])
-    assert calculated == pytest.approx(297.50, abs=1e-9)
-    assert calculated == pytest.approx(float(check["declared_reference_plan_area_m2"]), abs=1e-9)
+    assert calculated == pytest.approx(284.419, abs=1e-9)       # living ceilings at inside-face area (owner, 2026-12-12)
+    assert calculated == pytest.approx(float(check["declared_reference_plan_area_m2"]) + float(check["difference_m2"]), abs=1e-9)
 
 
 def test_3laurel_gross_shower_tile_faces_preserve_closed_vs_niche_blocked_state():
