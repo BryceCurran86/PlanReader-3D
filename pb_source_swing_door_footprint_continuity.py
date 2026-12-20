@@ -213,10 +213,13 @@ def detect_exterior_swing_door_footprint_bridges(
     matches: dict[int, list[ExteriorSwingDoorFootprintBridge]] = {}
     for arc_id, layer, arc in arcs:
         candidates: list[ExteriorSwingDoorFootprintBridge] = []
-        for i, l1, a in walls:
+        # the wall either side ends within 1.5 of the thickest wall (16) of the swing, and never more than 2.5 past it
+        befores = [w for w in walls if any(-3.0 <= arc[k] - w[2][k + 2] <= 24.5 for k in (0, 1))]
+        afters = [w for w in walls if any(-3.0 <= w[2][k] - arc[k + 2] <= 24.5 for k in (0, 1))] if befores else []
+        for i, l1, a in befores:
             if has_wall_layers and l1 != layer and not bool(wall_pattern.search(l1)):
                 continue
-            for j, l2, b in walls:
+            for j, l2, b in afters:
                 if i == j or (has_wall_layers and l2 != l1):
                     continue
                 for axis in ("h", "v"):
