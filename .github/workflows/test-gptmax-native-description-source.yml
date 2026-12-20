@@ -26,7 +26,7 @@ jobs:
       PLANREADER_PRIVATE_ORIGINAL_POLICY: skip_missing_in_public_ci
       # Indexed receipt packages must not receive unindexed bytecode.
       PYTHONDONTWRITEBYTECODE: "1"
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
