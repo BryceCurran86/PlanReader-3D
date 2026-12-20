@@ -415,6 +415,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     r["status"] = REVIEW
     if beyond := house_outside_the_wall(outer_wall, regions, openings, m.get("mm_per_pt")):
         for r in t.rows:
+            # a named room out there is in the totals that add the rooms up; only what the outer wall gives is short
+            if r["section"] in ("Floors", "Ceilings", "Internal walls", "Skirting, architraves and cornice", "Wet areas") and not beyond[-1].endswith(("door", "doors")):
+                continue
             if r["kind"] == "total" and r["unit"] != "No." and r["quantity"] is not None:
                 r["status"] = REVIEW
                 r["note"] = f"The outside wall traced leaves out part of the building ({', '.join(beyond[:4])}), so this total may be short. {r['note']}".strip()
@@ -518,9 +521,11 @@ def building_totals(schedules: Sequence[Mapping[str, Any]], unread_pages: Sequen
         ready = bool(values) and all(v is not None for v in values)
         status = REVIEW if not ready else next((x for x in (REVIEW, ESTIMATE) if any(r["status"] == x for r in found)), MEASURED)
         note = "" if ready else "; ".join(dict.fromkeys(r["note"] for r in found if r and r["quantity"] is None)) or "Not measured on every storey"
+        if ready and status != MEASURED:
+            note = " ".join(dict.fromkeys(r["note"].split(". ")[0].rstrip(".") + "." for r in found if r["status"] == status and r["note"]))
         repeated = [s["levels_on_this_plan"] for s in schedules if len(s.get("levels_on_this_plan") or ()) > 1]
         if repeated and ready:
-            note = " ".join("One plan is drawn for levels " + ", ".join(map(str, x)) + f", so it is counted {len(x)} times." for x in repeated)
+            note = (note + " ").lstrip() + " ".join("One plan is drawn for levels " + ", ".join(map(str, x)) + f", so it is counted {len(x)} times." for x in repeated)
         if unread_pages:
             status = REVIEW
             pages = ", ".join(str(int(p) + 1) for p in unread_pages)
