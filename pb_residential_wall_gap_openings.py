@@ -775,6 +775,113 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
     return out
 
 
+def _lines_of_any_ink(drawings, exclude: set[int]) -> list[tuple[int, float, float, float]]:
+    """(axis, level, lo, hi) of every straight line and box edge that shows on the paper: frames and glass are often drawn grey."""
+    out = []
+    for idx, d in enumerate(drawings):
+        color = d.get("color")
+        if idx in exclude or color is None or not len(color) or min(float(c) for c in color) > 0.9:
+            continue
+        for item in d.get("items") or ():
+            if item[0] == "l":
+                pts = [_xy(item[1]), _xy(item[2])]
+            elif item[0] == "re":
+                r = item[1]
+                pts = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1), (r.x0, r.y0)]
+            elif item[0] == "qu":
+                q = item[1]
+                pts = [_xy(v) for v in (q.ul, q.ur, q.lr, q.ll, q.ul)]
+            else:
+                continue
+            for (x0, y0), (x1, y1) in pairwise(pts):
+                if abs(y1 - y0) <= _AXIS_TOL_PT and abs(x1 - x0) > 0.3:
+                    out.append((0, (y0 + y1) / 2, min(x0, x1), max(x0, x1)))
+                elif abs(x1 - x0) <= _AXIS_TOL_PT and abs(y1 - y0) > 0.3:
+                    out.append((1, (x0 + x1) / 2, min(y0, y1), max(y0, y1)))
+    return out
+
+
+def gaps_between_solid_walls(solid_walls, drawings, arcs, *, mm_per_pt: float, exclude_paths=(), taken=()) -> list[dict[str, Any]]:
+    """Gaps between walls drawn as solid shapes: a wall's end, and the wall it faces across the gap.
+
+    Only a gap something is drawn in counts: a swing hung at one end that closes to the other, or glass lines running through it.
+    An empty gap is left alone."""
+    from shapely.geometry import box as shapely_box
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    if not mm_per_pt or mm_per_pt <= 0 or len(solid_walls) < 4:
+        return []
+    pt = 1.0 / mm_per_pt
+    solid = unary_union([w.buffer(0.05, join_style=2) for w in solid_walls])
+    parts = [g for g in getattr(solid, "geoms", [solid]) if g.geom_type == "Polygon"]
+    tree = STRtree(parts)
+    lines = _lines_of_any_ink(drawings, set(exclude_paths))
+    found: dict[tuple, dict[str, Any]] = {}
+    for part in parts:
+        for ring in (part.exterior, *part.interiors):
+            pts = list(ring.simplify(0.1).coords)
+            for (x0, y0), (x1, y1) in pairwise(pts):
+                if not MIN_WALL_MM <= math.hypot(x1 - x0, y1 - y0) * mm_per_pt <= MAX_WALL_MM:
+                    continue
+                axis = 0 if abs(x1 - x0) <= _AXIS_TOL_PT else 1 if abs(y1 - y0) <= _AXIS_TOL_PT else None
+                if axis is None:
+                    continue
+                at = x0 if axis == 0 else y0
+                m, n = sorted((y0, y1) if axis == 0 else (x0, x1))
+                probe = (at + 0.2, (m + n) / 2) if axis == 0 else ((m + n) / 2, at + 0.2)
+                way = -1 if part.covers(shapely_box(probe[0] - 0.05, probe[1] - 0.05, probe[0] + 0.05, probe[1] + 0.05)) else 1
+                reach = MAX_GAP_MM * pt
+
+                def strip(a, b):
+                    a, b = min(a, b), max(a, b)
+                    return shapely_box(a, m + 0.4, b, n - 0.4) if axis == 0 else shapely_box(m + 0.4, a, n - 0.4, b)
+
+                ray = strip(at + way * 0.2, at + way * reach)
+                hits = [parts[i].intersection(ray) for i in tree.query(ray)]
+                edges = [h.bounds[axis] if way > 0 else h.bounds[axis + 2] for h in hits if not h.is_empty]
+                if not edges:
+                    continue
+                far = min(edges) if way > 0 else max(edges)
+                width = abs(far - at)
+                if width * mm_per_pt < MIN_GAP_MM:
+                    continue
+                face = strip(far + way * 0.1, far + way * 0.6)
+                if solid.intersection(face).area < 0.9 * face.area:
+                    continue                                    # it meets only a corner of the wall it faces
+                p, q = sorted((at, far))
+                gap = (p, m, q, n) if axis == 0 else (m, p, n, q)
+                if any(_overlap(gap, t) for t in taken):
+                    continue
+                kind = None
+                for arc in arcs:
+                    c, off = arc.centre[axis], arc.centre[1 - axis]
+                    if (m - 150.0 * pt <= off <= n + 150.0 * pt and min(abs(c - p), abs(c - q)) <= 75.0 * pt
+                            and abs(arc.radius_pt - (q - p)) <= 160.0 * pt):
+                        kind = "between_drawn_jambs"
+                levels: dict[float, list] = {}
+                if kind is None:
+                    for ax, level, lo, hi in lines:
+                        if ax == axis and m - 0.1 <= level <= n + 0.1 and min(hi, q) > max(lo, p) and lo >= p - 1.0 and hi <= q + 1.0:
+                            levels.setdefault(round(level, 1), []).append((max(lo, p), min(hi, q)))
+                    long = {k: sum(b - a for a, b in _merge(v, 0.3)) for k, v in levels.items()}
+                    drawn = sum(b - a for a, b in _merge([x for v in levels.values() for x in v], 1.0))
+                    if drawn >= 0.9 * (q - p) and sum(v >= 0.35 * (q - p) for v in long.values()) >= 2:
+                        kind = "glazed"
+                if kind is None:
+                    continue
+                found[tuple(round(v) for v in gap)] = {
+                    "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in gap],
+                    "gap_width_mm": round((q - p) * mm_per_pt, 1), "wall_thickness_mm": round((n - m) * mm_per_pt, 1),
+                    "glazing_line_count": len(levels), "inner_line_intervals_pdf_pts": [], "gap_kind": kind,
+                }
+    out: list[dict[str, Any]] = []
+    for row in sorted(found.values(), key=lambda r: r["gap_width_mm"]):
+        if not any(_overlap(row["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in out):
+            out.append(row)
+    return out
+
+
 def _tag_already_served(word, boxes, reach: float) -> bool:
     """True when an opening already read stands right beside this printed tag."""
     x, y = (float(word[0]) + float(word[2])) / 2, (float(word[1]) + float(word[3])) / 2
@@ -920,6 +1027,17 @@ def detect_drawn_plan_openings(
             taken=[g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] != "beside_cross_wall"])
         if extra:
             gap_rows = gap_rows + extra
+            doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
+                                       region_of_interest=region_of_interest, id_prefix="door")
+    if solid_walls and mm_per_pt and mm_per_pt > 0:
+        loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
+        extra = [g for g in gaps_between_solid_walls(
+            solid_walls, drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)],
+            mm_per_pt=mm_per_pt, exclude_paths=arc_paths | leaf_paths,
+            taken=[g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] not in ("open", *SWING_ONLY_GAPS)])
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        if extra:
+            gap_rows = [g for g in gap_rows if not any(_overlap(g["bounds_pdf_pts"], e["bounds_pdf_pts"]) for e in extra)] + extra
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
     claimed = {d["wall_gap_index"] for d in doors.get("openings") or ()}

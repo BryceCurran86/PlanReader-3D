@@ -381,6 +381,76 @@ def read_labelled_height_spans(page: Any) -> list[dict[str, Any]]:
     return found
 
 
+_SCALE_PRINTED_RE = re.compile(r"(?<![\d:])1\s*:\s*(\d{2,3})(?![\d:])")
+_FLOOR_STRUCTURE_MM = (150.0, 450.0)
+_LINE_REACH_PT = 14.0
+
+
+def read_heights_drawn_to_scale(page: Any) -> list[dict[str, Any]]:
+    """Ceiling heights on sections and elevations that print no height beside the names of their levels.
+
+    Two ways, both taken from what is drawn: a floor and a ceiling named on their own level lines, measured at the sheet's one
+    printed scale; or a size standing on a floor's level line whose top stops a floor's thickness short of the next floor level.
+    """
+    matrix = page.rotation_matrix
+    floors, tops, sizes = [], [], []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            if not 2 <= len(text) <= 48:
+                continue
+            r = fitz.Rect(line["bbox"]) * matrix
+            if _VERTICAL_HEIGHT_NUM_RE.fullmatch(text):
+                value = int(text.replace(",", ""))
+                if r.height > r.width and 2100 <= value <= 3600:
+                    sizes.append((r, value))
+                continue
+            named = _named_level(text)
+            if named and named[0] == "floor":
+                floors.append((r, named[1], named[2]))
+            elif named and named[0] == "ceiling":
+                tops.append((r, named[1], named[2]))
+    found: list[dict[str, Any]] = []
+    levelled = [f for f in floors if f[2] is not None]
+    for low in levelled:
+        above = [(low[0].y1 - f[0].y1, f[2] - low[2]) for f in levelled if abs(f[0].x0 - low[0].x0) <= 45.0 and 2300.0 <= f[2] - low[2] <= 4200.0
+                 and f[0].y1 < low[0].y1]
+        for paper, rise in above[:1] if len({round(a[1]) for a in above}) == 1 else ():
+            pt_per_mm = paper / rise
+            if min(abs(rise / (paper * 25.4 / 72.0) / n - 1.0) for n in _USUAL_SCALES) > 0.03:
+                continue
+            for r, value in sizes:
+                foot = (r.y0 + r.y1) / 2 + value * pt_per_mm / 2
+                if (abs(r.x0 - low[0].x0) <= 120.0 and low[0].y0 <= foot <= low[0].y1 + low[0].height
+                        and _FLOOR_STRUCTURE_MM[0] <= rise - value <= _FLOOR_STRUCTURE_MM[1]):
+                    found.append({"value_mm": value, "kind": "ceiling", "storey": low[1], "level": str(low[2])})
+    scales = {int(m.group(1)) for m in _SCALE_PRINTED_RE.finditer(page_text(page, "text") or "")} & set(_USUAL_SCALES)
+    bare = [(t, min((f for f in floors if f[2] is None and abs(f[0].x0 - t[0].x0) <= 30.0 and 20.0 <= f[0].y1 - t[0].y1 <= 260.0),
+                    key=lambda f: f[0].y1, default=None)) for t in tops if t[2] is None]
+    bare = [(t, f) for t, f in bare if f is not None]
+    if not bare or len(scales) != 1:
+        return found
+    mm_per_pt = 25.4 / 72.0 * scales.pop()
+    lines = []
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            if item[0] == "l":
+                a, b = item[1] * matrix, item[2] * matrix
+                if abs(a.y - b.y) <= 0.2 and abs(a.x - b.x) >= 1.0:
+                    lines.append((a.y, min(a.x, b.x), max(a.x, b.x)))
+
+    def offsets(r: Any) -> list[float]:
+        return [y - r.y1 for y, x0, x1 in lines if r.y0 - _LINE_REACH_PT <= y <= r.y1 + _LINE_REACH_PT and x0 <= r.x1 + 60.0 and x1 >= r.x0 - 60.0]
+
+    for t, f in bare:
+        # both names must stand the same way on a line of their own, or the paper between the names is not the height
+        here, there = offsets(t[0]), offsets(f[0])
+        height = (f[0].y1 - t[0].y1) * mm_per_pt
+        if 2100.0 <= height <= 3600.0 and abs(height - 10.0 * round(height / 10.0)) <= 1.5 and any(abs(a - b) <= 0.3 for a in here for b in there):
+            found.append({"value_mm": int(10 * round(height / 10.0)), "kind": "ceiling", "storey": f[1], "level": None})
+    return found
+
+
 def height_for_storey(spans: Sequence[Mapping[str, Any]], plan_text: str) -> tuple[Optional[float], Optional[str], str]:
     """(height, "ceiling" or "plate", note) for the storey a floor plan is titled; nothing when the sheets disagree."""
     if not spans:
@@ -750,6 +820,17 @@ def extract_floor_and_ceiling_heights(
                         used_pages.add(idx)
                         basis = "nominal_datum_difference_TP_minus_floor"
                         notes.append("printed_pitching_height_of_the_frame")
+                    elif not pitching and not (floor_plan_page_index is not None and _HEIGHT_ON_PLAN_RE.search(" ".join(plan_text.split()))):
+                        drawn: list[dict[str, Any]] = []
+                        for idx in range(len(doc)):
+                            if got := read_heights_drawn_to_scale(doc[idx]):
+                                used_pages.add(idx)
+                                drawn += got
+                        value, _kind, note = height_for_storey(drawn, plan_text)
+                        if note:
+                            notes.append(note)
+                        if value is not None:
+                            ceil_h, basis = value, "floor_and_ceiling_lines_measured_on_the_drawing"
 
     joinery_h: Optional[float] = None
     if jl_lvl is not None and floor_lvl is not None and 1800 <= jl_lvl - floor_lvl <= 3000:

@@ -738,10 +738,10 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
-    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUNROOM|LAUNDRY|L['\u2019]?DRY|"
+    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|"
     r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
-    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUDROOM|GUEST|PORTICO|COURT)\b",
+    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM)\b",
     re.IGNORECASE,
 )
 _ROOM_ABBREVIATIONS = {"POR": "PORCH", "ALF": "ALFRESCO", "VER": "VERANDAH"}
@@ -894,11 +894,17 @@ def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt
     as its own small block counts when it sits flush against a wall already found, or against the end of an opening:
     the pier between two windows may be drawn as small blocks only.
     """
+    out = _solid_fills(drawings, mm_per_pt, w_pt, h_pt, max_lum, ("f",), openings)
+    # some offices fill their walls and draw round them in one stroke: taken only where no plain fill draws a wall
+    return out or _solid_fills(drawings, mm_per_pt, w_pt, h_pt, SOLID_WALL_FILL_MAX_LUM, ("fs",), openings)
+
+
+def _solid_fills(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float, max_lum: float, kinds: tuple[str, ...], openings: Any) -> list[Any]:
     out: list[Any] = []
     pieces: list[Any] = []
     lo_mm, hi_mm = SOLID_WALL_FILL_THICKNESS_MM
     for d in drawings:
-        if d.get("type") != "f" or not _is_neutral_dark_ink(d.get("fill"), max_lum):
+        if d.get("type") not in kinds or not _is_neutral_dark_ink(d.get("fill"), max_lum):
             continue
         pts: list[tuple[float, float]] = []
         for item in d.get("items") or ():
