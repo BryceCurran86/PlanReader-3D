@@ -733,7 +733,37 @@ def _rectangles_over(shape: Any, least_m2: float = 2.0) -> list[tuple[float, flo
     return out
 
 
-def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pitch_deg: float, eave_m: float) -> Optional[dict[str, Any]]:
+class _HipsOver:
+    """The stand-in hips of one floor, asked the way a traced roof is: which one is over a point, and how high."""
+
+    def __init__(self, sections: Sequence[Mapping[str, Any]]) -> None:
+        self.sections = list(sections)
+
+    def over(self, at: Sequence[float]) -> Optional[Mapping[str, Any]]:
+        under = [s for s in self.sections if s["x"] <= at[0] <= s["x"] + s["width"] and s["z"] <= at[1] <= s["z"] + s["depth"]]
+        return max(under, key=lambda s: self.height(s, at), default=None)
+
+    def height(self, s: Mapping[str, Any], at: Sequence[float]) -> float:
+        in_from_edge = min(at[0] - s["x"], s["x"] + s["width"] - at[0], at[1] - s["z"], s["z"] + s["depth"] - at[1])
+        return s["y"] + in_from_edge * math.tan(math.radians(s["pitch"]))
+
+
+def _patios_on_the_plan(page_result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The named patios, porches and alfrescos of one floor plan, outlined in metres on the sheet. A deck or courtyard has no roof."""
+    _rooms, _ring, scale_m, _ox, _oy = _extract_rooms_and_origin(page_result)
+    out = []
+    for region in page_result.get("regions") or ():
+        name, points = str(region.get("display_name") or "").upper(), region.get("polygon_pdf_pts") or ()
+        if len(points) >= 3 and re.search(r"\b(?:ALFRESCO|PATIO|PORCH|POR'|VERANDAH?|PORTICO)", name):
+            shape = Polygon([(x * scale_m, y * scale_m) for x, y in points]).buffer(0)
+            square = box(*shape.bounds) if shape.area >= 0.75 * box(*shape.bounds).area else shape       # a step or door swing traced out of its edge
+            if square.geom_type == "Polygon":
+                out.append({"name": name, "floor": None, "outline_m": list(square.exterior.coords)[:-1]})
+    return out
+
+
+def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pitch_deg: float, eave_m: float,
+                  patios: Sequence[Polygon] = ()) -> Optional[dict[str, Any]]:
     """Hipped roofs over a house of several storeys: one over the top floor, and one over whatever of a lower floor has nothing above it.
 
     The editor's plain roof setting puts a whole roof on every floor, inside the rooms above. A hip closes on all sides, so no gable wall
@@ -750,7 +780,8 @@ def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pit
     drop = eave_m * math.tan(math.radians(pitch_deg))                     # the roof crosses the wall at the plate and runs on down to the eave
     sections = []
     for n, level in enumerate(levels):
-        bare = rings[n] if n + 1 == len(levels) else rings[n].difference(rings[n + 1].buffer(0.15, join_style=2))
+        whole = unary_union([rings[n], *(patios if n == 0 else ())]).buffer(0.3, join_style=2).buffer(-0.3, join_style=2) if patios and n == 0 else rings[n]
+        bare = whole if n + 1 == len(levels) else whole.difference(rings[n + 1].buffer(0.15, join_style=2))
         for x0, z0, x1, z1 in _rectangles_over(bare.buffer(0)):
             width, depth = x1 - x0 + 2 * eave_m, z1 - z0 + 2 * eave_m
             sections.append({"id": f"roof@north~{len(sections) + 1}", "levelId": level, "kind": "hip", "x": round(x0 - eave_m, 3), "z": round(z0 - eave_m, 3),
@@ -2821,7 +2852,14 @@ def build_multistorey_vr_design_from_ordered_geometry(
         shell.pop("roofOptions", None)                          # those gables belong to a house of one storey
         drainage = (((candidates[-1].get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("roof_and_exterior") or {}).get("roof_and_drainage") or {}
         eave_m = min(1.2, max(0.0, float(drainage.get("eave_overhang_mm") or 0.0) / 1000.0))
-        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(shell["pitchDeg"]), eave_m):
+        ox, oy = _extract_rooms_and_origin(candidates[0])[3:5]
+        patios = _patios_on_the_plan(candidates[0])
+        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(shell["pitchDeg"]), eave_m,
+                                  [Polygon([(x - ox, y - oy) for x, y in c["outline_m"]]).buffer(0) for c in patios]):
+            ground = [w for w in all_walls if w["levelId"] == "level-1"]
+            hips = _HipsOver([x for x in roofs["sections"] if x["levelId"] == "level-1"])
+            posts, _floors, beams = _outdoor_floors_and_posts(patios, hips, ground, ox=ox, oy=oy, slab_mm=100)
+            roofs.update({k: v for k, v in (("posts", posts), ("beams", beams)) if v})
             shell.update(roof="off", roofOptions=roofs)
             base_design["orderedGeometrySummary"].update(roofMode="hip_sections", roofShapeAuthority="stand_in_not_read_from_elevations")
     base_design["orderedGeometrySummary"]["storeyCount"] = 1 + len(design_storeys)

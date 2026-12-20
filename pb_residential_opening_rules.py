@@ -437,6 +437,9 @@ def bind_opening_wall_hosts(
         elif len(adj_ids) == 1:
             row["host_wall_id"] = f"wall-host:{adj_ids[0]}|EXTERIOR"
             row["wall_location"] = "external"
+            wide = float(row.get("width_mm") or row.get("measured_opening_width_mm") or 0.0)
+            if row.get("opening_category") == "open_passage" and "GARAGE" in adj_names[0].upper() and 2100.0 <= wide <= 6500.0:
+                row.update(opening_category="garage_door", named_by="GARAGE")      # the way in for the car, whatever kind of door is fitted
             row["adjacent_room_ids"] = adj_ids
             row["adjacent_room_names"] = adj_names
             row["host_wall_bound"] = True

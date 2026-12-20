@@ -45,7 +45,7 @@ export function roofOverWalls(sections:readonly RoofSection[],walls:readonly Pla
 const outline=(s:RoofSection):P[]=>(s.outline??[[0,0],[s.width,0],[s.width,s.depth],[0,s.depth]]).map(([x,z])=>[x+s.x,z+s.z]);
 export function roofClosingWalls(walls:readonly PlacedWall[],sections:readonly RoofSection[],floor:readonly V[]):GableDraft[]{
  const roofs=sections.map(s=>({s,ring:outline(s),layer:s.layer??0})).sort((a,b)=>b.layer-a.layer),out:GableDraft[]=[];
- const over=(p:P)=>roofs.find(r=>insideRing(r.ring,p))??roofs.find(r=>insideRing(r.ring,p,.12));
+ const over=(p:P)=>roofs.find(r=>insideRing(r.ring,p))??roofs.find(r=>insideRing(r.ring,p,.3));
  const indoors=(p:P)=>{for(let i=0;i+2<floor.length;i+=3)if(insideRing([floor[i],floor[i+1],floor[i+2]].map(v=>[v[0],v[2]] as P),p))return true;return false;};
  const run=(from:P,to:P,level:(p:P)=>{bottom:number;top:number;key:unknown}|null)=>{
   const length=Math.hypot(to[0]-from[0],to[1]-from[1]);if(length<.02)return;
