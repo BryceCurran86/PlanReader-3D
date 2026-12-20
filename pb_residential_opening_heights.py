@@ -37,6 +37,7 @@ _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
 _OVERTURNED_TAG_RE = re.compile(r"^([01689]{1,2})M$")
 _BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})$")
 _CODE_BESIDE_RE = re.compile(r"^(?:[A-Z]{1,4}-?(\d{2})(\d{2})[A-Z]{0,2}|(\d{2})-(\d{2})[A-Z]{2,3})$")
+SIZE_CODE = "size_code_beside_the_opening"
 NO_MARK = "#"
 _SIZE_PAIR_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[-X\u00d7\u2013]\s*(\d,?\d{3}|\d{3})$")
 SIZE_BESIDE_OPENING_PT = 30.0
@@ -75,8 +76,11 @@ def _joined_end_to_end(lines) -> set[tuple[float, float, float]]:
 
 
 def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min_mm: float = 330.0,
-                 max_w_mm: float = 6500.0, max_h_mm: float = 3200.0, turn: Any = None) -> list[Box]:
-    """Upright rectangles the size of a window or door, closed by four drawn lines. ``turn`` stands a sheet stored on its side upright."""
+                 max_w_mm: float = 6500.0, max_h_mm: float = 3200.0, turn: Any = None, in_pieces: bool = True) -> list[Box]:
+    """Upright rectangles the size of a window or door, closed by four drawn lines. ``turn`` stands a sheet stored on its side upright.
+
+    ``in_pieces`` also takes a window whose outline is cut up by cladding or drawn one pane at a time, as elevations draw them.
+    """
     tol = 0.4
     flat: set[tuple[float, float, float]] = set()
     tall: set[tuple[float, float, float]] = set()
@@ -108,7 +112,7 @@ def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min
                     if h * mm_per_pt >= min_mm:
                         tall.add((round(min(a.y, b.y), 1), round(max(a.y, b.y), 1), round(a.x, 1)))
     # cladding drawn up to a window cuts its outline into pieces: the pieces in line, end to end, are the one side
-    for lines, parts, most in ((flat, pieces[0], max_w_mm), (tall, pieces[1], max_h_mm)):
+    for lines, parts, most in ((flat, pieces[0], max_w_mm), (tall, pieces[1], max_h_mm)) if in_pieces else ():
         lines.update(r for r in _joined_end_to_end(parts) if min_mm <= (r[1] - r[0]) * mm_per_pt <= most)
     by_x: dict[int, list[tuple[float, float, float]]] = {}
     for t in tall:
@@ -128,6 +132,8 @@ def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min
                 if (abs(a0 - x0) < tol and abs(a1 - x1) < tol and min_mm <= (y1 - y0) * mm_per_pt <= max_h_mm
                         and upright(x0, y0, y1) and upright(x1, y0, y1)):
                     out.add((x0, y0, x1, y1))
+    if not in_pieces:
+        return sorted(out)
     # sashes side by side, or a light over another, with nothing drawn round them all are one window
     for across, limit in ((0, max_w_mm), (1, max_h_mm)):
         rows: dict[tuple[float, float], list[Box]] = {}
@@ -456,7 +462,7 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
     if len({t for t, _b in tags}) < 3:
         return {}, []
     numbers = [(n, b) for t, b in tokens if (n := _number(t)) is not None]
-    frames = drawn_frames(drawings, 1.0, min_mm=18.0, max_w_mm=400.0, max_h_mm=400.0)
+    frames = drawn_frames(drawings, 1.0, min_mm=18.0, max_w_mm=400.0, max_h_mm=400.0, in_pieces=False)
     frames = [f for f in frames if not any(g != f and g[0] - 0.5 <= f[0] and g[1] - 0.5 <= f[1] and g[2] + 0.5 >= f[2]
                                            and g[3] + 0.5 >= f[3] for g in frames)]
     # the sheet's own scale: the overall width printed centrally above each frame
@@ -840,9 +846,10 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
                 if None in sizes or away > reach or not any(abs(sizes[across] - v) <= give for v in widths):
                     continue
                 if (LOWEST_DOOR_MM if op.get("opening_category") in _SWINGING else 300.0) <= sizes[1 - across] <= 3600.0:
-                    near.append((away, sizes[1 - across]))
-            if near and all(high == min(near)[1] or away > 1.5 * min(near)[0] + 5.0 for away, high in near):
-                found[str(op.get("opening_id"))] = {"height_mm": min(near)[1], "height_source": "size_printed_beside_the_opening", "height_page_index": page_index}
+                    near.append((away, sizes[1 - across], give))
+            if near and all(high == min(near)[1] or away > 1.5 * min(near)[0] + 5.0 for away, high, _give in near):
+                found[str(op.get("opening_id"))] = {"height_mm": min(near)[1], "height_source": SIZE_CODE if min(near)[2] == CODE_WIDTH_AGREES_MM else "size_printed_beside_the_opening",
+                                                        "height_page_index": page_index}
         ways.append(found)
     best, other = sorted(ways, key=len, reverse=True)
     return best if len(best) >= 3 and len(best) > len(other) else {}
@@ -1062,6 +1069,8 @@ class OpeningHeightReader:
             return {}
         self.schedules()
         tabled: dict[str, dict[str, Any]] = heights_printed_beside([o for o in openings if str(o.get("opening_id")) in bare], words, page_index=page_index)
+        # a code is the size to the nearest hundred: the opening's own entry on a schedule is closer
+        codes = {oid: tabled.pop(oid) for oid in list(tabled) if tabled[oid]["height_source"] == SIZE_CODE}
         # doors and windows may be listed on separate sheets: one set of entries, each keeping its own sheet
         # A schedule printed on a plan is that plan's. One titled for a home ("Unit 1 - Window Schedule") is for that home's plans only.
         plans = {int(s["page_index"]) for s in self.sheets if s.get("classification") == "floor_plan"}
@@ -1084,6 +1093,14 @@ class OpeningHeightReader:
                                                               words=words, unread=unread).items():
                 if row["height_source"] == "schedule_tag":
                     tabled.setdefault(oid, row)
+        for (_page, oid), row in ((k, v) for sheet, rows, unread in drawn for k, v in heights_from_schedule(
+                [o for o in openings if str(o.get("opening_id")) in codes], rows, page_index=page_index, schedule_page_index=sheet,
+                words=words, unread=unread).items()):
+            if row["height_source"] == "schedule_tag":
+                tabled.setdefault(oid, row)
+        for oid, row in codes.items():
+            if not str(tabled.get(oid, {}).get("height_source") or "").endswith("_tag"):
+                tabled[oid] = row
         outer_bare = {str(o.get("opening_id")) for o in outer} & bare - set(tabled)
         if not outer_bare:
             return self._named(openings, {oid: row for oid, row in tabled.items() if oid in bare})

@@ -228,6 +228,67 @@ def _without_outlines_on_the_floor(cells, inside) -> list[Any]:
     return out
 
 
+GLASS_CUT_PAST_MM = 150.0
+PIER_MM = 3000.0              # the longest wall between two windows taken to carry on from one to the other
+SMALLEST_PART_M2 = 1.5
+
+
+def outdoors_parted_at_the_glass(regions: Sequence[Mapping[str, Any]], openings, names, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """A deck or a courtyard read as one space with the rooms behind it, parted at the windows and sliding doors between them.
+
+    Glass is never inside a room, so a space that runs through some is more than one. It is parted only where the names then
+    fall apart: an outdoor one alone on one side, a room on the other.
+    """
+    from shapely.geometry import Point, Polygon, box
+    from shapely.ops import unary_union
+
+    from pb_residential_wall_envelope import _all_outdoors
+
+    past = GLASS_CUT_PAST_MM / mm_per_pt
+    glass = []
+    for o in openings or ():
+        b = o.get("bounds_pdf_pts")
+        if b and len(b) == 4 and o.get("axis") != "angled" and str(o.get("opening_category") or "") in ("window", "sliding_door", "stacker"):
+            x0, y0, x1, y1 = (float(v) for v in b)
+            glass.append(box(x0 - past, y0, x1 + past, y1) if x1 - x0 >= y1 - y0 else box(x0, y0 - past, x1, y1 + past))
+    # the wall between two windows in one line is wall, hatched or not
+    for i, g in enumerate(list(glass)):
+        for h in glass[:i]:
+            a, b = g.bounds, h.bounds
+            for k in (0, 1):
+                if (a[k + 2] - a[k] > a[3 - k] - a[1 - k] and b[k + 2] - b[k] > b[3 - k] - b[1 - k]
+                        and min(a[3 - k], b[3 - k]) > max(a[1 - k], b[1 - k]) and 0 < max(a[k], b[k]) - min(a[k + 2], b[k + 2]) <= PIER_MM / mm_per_pt):
+                    ends = sorted((a[k], a[k + 2], b[k], b[k + 2]))[1:3]
+                    side = (max(a[1 - k], b[1 - k]), min(a[3 - k], b[3 - k]))
+                    glass.append(box(ends[0], side[0], ends[1], side[1]) if k == 0 else box(side[0], ends[0], side[1], ends[1]))
+    m2 = (mm_per_pt / 1000.0) ** 2
+    out: list[dict[str, Any]] = []
+    for r in regions:
+        pts, labels = r.get("polygon_pdf_pts") or (), list(r.get("labels") or ())
+        shape = Polygon(pts).buffer(0) if len(pts) >= 3 else Polygon()
+        out_there = [t for t in labels if _all_outdoors(str(t))]
+        through = [g for g in glass if shape.intersects(g)]
+        if not through or not out_there or len(out_there) == len(labels):
+            out.append(dict(r))
+            continue
+        left = shape.difference(unary_union(through))
+        parts = [g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and g.area * m2 >= SMALLEST_PART_M2]
+        named = [(g, list(dict.fromkeys(t for t, x, y in names if g.contains(Point(x, y))))) for g in parts]
+        outside = [g for g, found in named if found and all(_all_outdoors(str(t)) for t in found)]
+        if not outside or not any(found and g not in outside for g, found in named):
+            out.append(dict(r))
+            continue
+        for n, (g, found) in enumerate(named, start=1):
+            row = dict(r, region_id=str(r.get("region_id") or "") if n == 1 else f"{r.get('region_id')}-{n}", labels=found,
+                       display_name=" / ".join(found[:4]) if found else "Unlabelled region \u2014 review",
+                       role="named_region" if found else "unclassified_enclosed_region", area_m2=round(g.area * m2, 3),
+                       polygon_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords[:-1]],
+                       interior_hole_rings_pdf_pts=[[[round(x, 3), round(y, 3)] for x, y in ring.coords[:-1]] for ring in g.interiors],
+                       finish_hints=[] if g in outside else list(r.get("finish_hints") or ()), room_basis="parted_at_the_glass_between_them")
+            out.append(row)
+    return out
+
+
 def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *, mm_per_pt: float, keep=(), finishes=()) -> list[dict[str, Any]]:
     """The regions, with merged ones parted, missing named rooms added and unnamed ones named. ``keep`` ids are never parted."""
     from shapely.geometry import Point, Polygon

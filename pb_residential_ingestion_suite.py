@@ -2028,7 +2028,7 @@ def trace_outlined_vector_floor_plan(
                 drawn_openings = in_black
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
-        from pb_residential_room_cells import names_on_dimension_lines, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
+        from pb_residential_room_cells import names_on_dimension_lines, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
@@ -2046,6 +2046,7 @@ def trace_outlined_vector_floor_plan(
                        solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), names=names_printed),
             names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
+        settled = outdoors_parted_at_the_glass(settled, drawn_openings.get("openings") or (), names_printed, mm_per_pt=mm_per_pt)
         if settled != regions:
             regions = settled
             labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
@@ -2123,6 +2124,9 @@ def trace_outlined_vector_floor_plan(
             regions = [*regions, *late_rooms]
             labelled_net_m2 += sum(r["area_m2"] for r in late_rooms)
 
+        # a room's own number, read close up, names it before its doorways do
+        from pb_residential_room_cells import rooms_named_from_the_key
+        regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine)
         regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope)
         hall_m2 = sum(r["area_m2"] for r in regions if r.get("name_basis") == "three_or_more_doorways_open_into_it")
         labelled_net_m2 += hall_m2
@@ -2137,8 +2141,7 @@ def trace_outlined_vector_floor_plan(
         stair_wells = find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions)
 
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
-        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, rooms_named_from_the_key, without_dimension_line_rooms, without_rooms_inside_rooms
-        regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine)
+        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_dimension_line_rooms, without_rooms_inside_rooms
         regions = without_dimension_line_rooms(regions, on_dimension_lines, names_printed, exterior_wall_envelope)
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
         regions = floor_given_to_its_rooms(

@@ -100,7 +100,7 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
 def house_outside_the_wall(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]],
                            mm_per_pt: float | None) -> list[str]:
     """Why the traced outer wall holds only part of the building: named rooms, or swinging doors, that stand outside it."""
-    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, _all_outdoors, outline_shape
 
     outline = outline_shape(outer_wall)
     if outline is None or not mm_per_pt or (outer_wall or {}).get("status") != "CANDIDATE":
@@ -110,7 +110,7 @@ def house_outside_the_wall(outer_wall: Mapping[str, Any] | None, regions: Sequen
     found = []
     for r in regions or ():
         name = str(r.get("display_name") or "")
-        if r.get("role") == "unclassified_enclosed_region" or not r.get("labels") or OUTDOOR_SPACE_RE.search(name) or len(r.get("polygon_pdf_pts") or ()) < 3:
+        if r.get("role") == "unclassified_enclosed_region" or not r.get("labels") or OUTDOOR_SPACE_RE.search(name) or _all_outdoors(name) or len(r.get("polygon_pdf_pts") or ()) < 3:
             continue
         shape = Polygon(r["polygon_pdf_pts"]).buffer(0)
         if shape.difference(outline.buffer(3)).area > 0.5 * shape.area:
