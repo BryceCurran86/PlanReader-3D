@@ -315,3 +315,17 @@ def test_two_floor_plans_of_one_building_hold_the_roof_and_slab_and_separate_hom
     assert may(["FLOOR PLAN", "FLOOR PLAN"])     # nothing says which, so it is held
     assert not may(["UNIT 1 - FLOOR PLAN", "UNIT 2 - FLOOR PLAN"])
     assert not may(["Ground Floor Plan (Units 1-4)", "Ground Floor Plan (Units 5-7)"])
+
+
+def test_a_set_with_nothing_to_measure_says_why(tmp_path):
+    import fitz
+    from pb_ordered_geometry_review_ui import no_floor_plan_message
+
+    doc = fitz.open()
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20)); pix.clear_with(200)
+    doc.new_page().insert_image(fitz.Rect(0, 0, 500, 500), pixmap=pix)
+    doc.save(tmp_path / "scan.pdf")
+    assert "scanned pictures" in no_floor_plan_message(tmp_path / "scan.pdf")
+    words = fitz.open(); words.new_page().insert_text((50, 50), "a report of more than ten words that has no floor plan in it")
+    words.save(tmp_path / "words.pdf")
+    assert "no floor plan was found" in no_floor_plan_message(tmp_path / "words.pdf")

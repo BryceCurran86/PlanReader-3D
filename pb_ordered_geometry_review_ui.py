@@ -168,6 +168,18 @@ def ordered_review_overlay(session, source, report, page_index, *, colour_coded=
     return cache.get_or_compute(key, render)
 
 
+def no_floor_plan_message(path):
+    """Why nothing was measured, and what to do: a set of scanned pictures reads differently from a set with no floor plan."""
+    with fitz.open(path) as doc:
+        scanned = [i + 1 for i in range(len(doc)) if len(doc[i].get_text("words")) < 10 and doc[i].get_images()]
+        total = len(doc)
+    if scanned and len(scanned) * 2 >= total:
+        return (f"Nothing was measured. {len(scanned)} of the {total} pages are scanned pictures, not drawings the app can measure. "
+                "Ask the designer for the original PDF, exported from their drawing program, and upload that.")
+    return ("Nothing was measured, because no floor plan was found in this file. "
+            "Check that it includes the floor plan sheets, each with its title and scale, and upload the full set.")
+
+
 def render_ordered_geometry_review(st, *, path, workspace_id, document_id, registered_sha,
                                    selected_page_index, on_load_to_workspace=None):
     """Ordered review does not enter the old guided/quantity/VR UI path."""
@@ -190,6 +202,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         st.dataframe([{"PDF page": row["page_index"]+1, "Classification": row["classification"],
                        "Source route": row["source_route"] or "Evidence only"}
                       for row in report["page_selection"]], use_container_width=True)
+        if not report["pages"]:
+            st.warning(no_floor_plan_message(source.path))
         ms = report.get("multistorey_rollup") or {}
         if ms.get("is_multistorey"):
             st.info(
