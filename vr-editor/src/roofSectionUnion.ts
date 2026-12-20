@@ -43,6 +43,8 @@ function subtract(poly:P[],q:Face,p:Face):P[][]{
  const diff=(v:P)=>height(q.plane,v)-height(p.plane,v);
  const same=Math.abs(q.plane.a-p.plane.a)<E&&Math.abs(q.plane.b-p.plane.b)<E&&Math.abs(q.plane.c-p.plane.c)<E;
  if(same&&p.id<q.id)return [poly];
+ const apart=(a:P[],b:P[])=>a.some((v,i)=>{const w=a[(i+1)%a.length],t=1e-5*Math.hypot(w[0]-v[0],w[1]-v[1]);return b.every(o=>cross(v,w,o)<=t);});
+ if(apart(q.poly,poly)||apart(poly,q.poly))return [poly];
  let inside=poly;const out:P[][]=[];
  const cuts=q.poly.map((a,i)=>(v:P)=>cross(a,q.poly[(i+1)%q.poly.length],v));
  if(!same)cuts.push(diff);
@@ -115,7 +117,13 @@ function joinOneLayer(sections:readonly RoofSection[]):RoofUnion|null{
   const samePlan=(a:V,b:V)=>Math.hypot(a[0]-b[0],a[2]-b[2])<E;
   const qv=samePlan(p.a,q.a)?[q.a,q.b] as [V,V]:[q.b,q.a] as [V,V];
   const da=p.a[1]-qv[0][1],db=p.b[1]-qv[1][1];
-  if(Math.max(Math.abs(da),Math.abs(db))<E||da*db< -E*E)continue;
+  if(Math.max(Math.abs(da),Math.abs(db))<E)continue;
+  if(Math.max(Math.abs(da),Math.abs(db))<.04){ // slopes traced off a plan meet to within a few centimetres
+   const side=(v:typeof p)=>{const dx=v.b[0]-v.a[0],dz=v.b[2]-v.a[2],l=Math.hypot(dx,dz);return (-dz*v.f.plane.a+dx*v.f.plane.b)/l;},u=side(p),v=side(q);
+   joins.push({kind:u>E&&v>E?"valley":u< -E&&v< -E?"ridge":"seam",a:p.a,b:p.b,owner:p.f.id});
+   stepped.add(edgeKey(p.a,p.b));stepped.add(edgeKey(q.a,q.b));continue;
+  }
+  if(da*db< -E*E)continue;
   const high=da+db>0;
   joins.push({kind:"step",a:high?p.a:qv[0],b:high?p.b:qv[1],lower:high?qv:[p.a,p.b],owner:high?p.f.id:q.f.id});
   stepped.add(edgeKey(p.a,p.b));stepped.add(edgeKey(q.a,q.b));

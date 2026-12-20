@@ -427,6 +427,53 @@ def _wall_top(wall: Mapping[str, Any], at: Sequence[float]) -> float:
     return float(wall["heightM"]) + t * (float(wall.get("endHeightM") or wall["heightM"]) - float(wall["heightM"]))
 
 
+def _slopes_without_slivers(shapes: Sequence[Polygon]) -> list[Polygon]:
+    """The same slopes with every strip under 200 mm wide (a fascia line, a gutter line) given to the slope it lies along."""
+    bodies, strips = [], []
+    for s in shapes:
+        wide = s.buffer(-0.1, join_style=2).buffer(0.1, join_style=2).intersection(s)
+        body = max(getattr(wide, "geoms", [wide]), key=lambda g: g.area)
+        if body.geom_type != "Polygon" or body.area < 0.6 * s.area:
+            body = s
+        bodies.append(body)
+        left = s.difference(body)
+        strips += [g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and g.area > 1e-4]
+    for strip in sorted(strips, key=lambda g: -g.area):
+        touch = [(b.boundary.intersection(strip.buffer(0.005)).length, i) for i, b in enumerate(bodies)]
+        if max(touch)[0] > 0.02:
+            i = max(touch)[1]
+            joined = bodies[i].union(strip).buffer(0.004, join_style=2).buffer(-0.004, join_style=2)
+            if joined.geom_type == "Polygon":
+                bodies[i] = Polygon(joined.exterior)
+    return bodies
+
+
+def _slopes_meeting_exactly(shapes: Sequence[Polygon]) -> list[Polygon]:
+    """The same slopes with corners that should be one corner made one, to the millimetre, and kept on every edge that runs through them."""
+    corners: list[tuple[float, float]] = []
+
+    def corner(p: Sequence[float]) -> tuple[float, float]:
+        near = min(corners, key=lambda q: math.dist(p, q), default=None)
+        if near is None or math.dist(p, near) > 0.07:
+            near = (round(p[0], 3), round(p[1], 3))
+            corners.append(near)
+        return near
+
+    rings = [[corner(p) for p in s.exterior.coords[:-1]] for s in shapes]
+    out = []
+    for shape, ring in zip(shapes, rings):
+        full: list[tuple[float, float]] = []
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            if a == b:
+                continue
+            line = LineString([a, b])
+            on = sorted((line.project(Point(q)), q) for q in corners if q not in (a, b) and line.distance(Point(q)) < 0.04)
+            full += [a, *(q for d, q in on if 0.02 < d < line.length - 0.02)]
+        new = Polygon(full) if len(full) >= 3 else shape
+        out.append(new if new.is_valid and abs(new.area - shape.area) < 0.03 * shape.area + 0.05 else shape)
+    return out
+
+
 class _PlannedRoof:
     """The slopes read off the roof plan, stood on the outside walls: each rises from the plate over the wall it falls to."""
 
@@ -452,6 +499,48 @@ class _PlannedRoof:
                 shape = max((g for g in getattr(grown, "geoms", [grown]) if g.geom_type == "Polygon"), key=lambda g: g.area)
             self.slopes.append({"shape": Polygon(shape.exterior.coords).simplify(0.02), "up": up, "climb": climb, "pitch": float(f["pitch_deg"]), "foot": foot,
                                 "layer": 0 if lap or not lapped else 1})
+
+        self._level_hips()
+
+    def _level_hips(self) -> None:
+        """Two slopes are at one height all along the hip or valley between them, so on a hipped roof one slope fixes the
+        next, steps between a raised part and a lower one included. The whole then sits where no slope is below the top of its own wall."""
+        slopes = self.slopes
+        if len(slopes) < 3:
+            return
+        meets = []
+        shapes = _slopes_meeting_exactly(_slopes_without_slivers([x["shape"] for x in slopes]))
+        for i, a in enumerate(shapes):
+            for j in range(i):
+                shared = a.boundary.intersection(shapes[j].boundary)
+                for g in getattr(shared, "geoms", [shared]):
+                    if g.geom_type == "LineString" and not g.is_empty:
+                        (x0, y0), (x1, y1) = g.coords[0], g.coords[-1]
+                        if min(abs(x1 - x0), abs(y1 - y0)) > 0.2:
+                            meets.append((g.length, i, j, ((x0 + x1) / 2.0, (y0 + y1) / 2.0)))
+        if not meets:
+            return
+        for x, shape in zip(slopes, shapes):
+            x["shape"] = shape
+        climbed = lambda i, p: (p[0] * slopes[i]["up"][0] + p[1] * slopes[i]["up"][1]) * slopes[i]["climb"]
+        group, down = {i: i for i in range(len(slopes))}, dict.fromkeys(range(len(slopes)), 0.0)     # how far each plane is let down
+        for _length, i, j, p in sorted(meets, reverse=True):
+            if group[i] != group[j]:
+                lower, old = (climbed(j, p) - down[j]) - (climbed(i, p) - down[i]), group[j]
+                for n in [n for n in group if group[n] == old]:
+                    group[n], down[n] = group[i], down[n] + lower
+        outside = unary_union([s.buffer(0.02, join_style=2) for s in shapes]).buffer(-0.02, join_style=2).boundary.buffer(0.1)
+        for g in set(group.values()):
+            members, over = [n for n in group if group[n] == g], []
+            for i in members:
+                (ux, uy), ring = slopes[i]["up"], shapes[i].exterior.coords
+                low = min(q[0] * ux + q[1] * uy for q in ring)
+                foot = [LineString([a, b]) for a, b in zip(ring, ring[1:]) if abs(a[0] * ux + a[1] * uy - low) < 0.03 and abs(b[0] * ux + b[1] * uy - low) < 0.03]
+                if sum(f.intersection(outside).length for f in foot) > 1.0 and 0.0 <= slopes[i]["foot"] - low <= 1.2:      # a gutter, out past its own wall
+                    over.append(slopes[i]["foot"] * slopes[i]["climb"] - down[i])
+            if over:
+                for i in members:
+                    slopes[i]["foot"] = (down[i] + min(over)) / slopes[i]["climb"]
 
     def height(self, slope: Mapping[str, Any], at: Sequence[float]) -> float:
         return self.plate + ROOF_OVER_CEILING_M + (at[0] * slope["up"][0] + at[1] * slope["up"][1] - slope["foot"]) * slope["climb"]
@@ -1878,7 +1967,7 @@ def build_vr_editable_design_from_ordered_geometry(
     """
     ev = page_result.get("residential_review") or {}
     he = ev.get("heights_evidence") or {}
-    src_wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm")
+    src_wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm") or page_result.get("authenticated_ceiling_height_mm")     # or printed in the rooms
     if isinstance(src_wall_h_mm, (int, float)) and src_wall_h_mm > 0:
         wall_h_mm = float(src_wall_h_mm)
         height_authority = "authenticated_source_height"

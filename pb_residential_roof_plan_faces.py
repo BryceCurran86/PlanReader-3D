@@ -29,7 +29,8 @@ def _segments(page: Any) -> np.ndarray:
     m = page.rotation_matrix
     out = []
     for d in page.get_drawings():
-        if d["type"] == "f" and not d.get("fill"):
+        ink = d.get("color") if d["type"] != "f" else d.get("fill")
+        if not ink or min(ink) > 0.95:                                       # white does not show
             continue
         pen = pens.setdefault((str(d.get("color") or d.get("fill")), round(d.get("width") or 0.0, 2)), len(pens))
         for it in d["items"]:
@@ -84,6 +85,33 @@ def _without_sheeting(segments: np.ndarray) -> dict[tuple[int, int], list[tuple[
         lines = _straight(segments[segments[:, 4] == pen][:, :4])
         for w_p in lines.keys() - _hatch_places(lines):
             kept[w_p] += lines[w_p]
+    return kept
+
+
+def _without_sheeting_by_run(segments: np.ndarray) -> dict[tuple[int, int], list[tuple[float, float]]]:
+    """The same, judged run by run: on a hipped roof the sheeting lines get shorter one by one and change way from slope to slope. A run
+    with five more beside it, evenly spaced and alongside most of it, is sheeting."""
+    kept: dict[tuple[int, int], list[tuple[float, float]]] = defaultdict(list)
+    for pen in np.unique(segments[:, 4]) if len(segments) else ():
+        lines = _straight(segments[segments[:, 4] == pen][:, :4])
+        runs = {w_p: _joined(s, 45.0) for w_p, s in lines.items()}             # carried across a label printed over the sheeting
+        for way in (0, 1):
+            places = np.array(sorted(p for w, p in lines if w == way and max(b - a for a, b in runs[(w, p)]) > 4.0))
+            near = {g: int(np.isin(places + g, places).sum()) for g in range(8, int(HATCH_GAP_PT * 10) + 1)}
+            near = {g: sum(near.get(g + d, 0) for d in (-1, 0, 1)) for g in near}
+            step = next((g for g in sorted(near) if near[g] >= 0.8 * max(near.values())), 0) if len(places) else 0
+            gaps = np.diff(places)
+            gaps = gaps[np.abs(gaps - step) <= 1]
+            even = float(gaps.mean()) if len(gaps) else 0.0
+            for p in (q for w, q in lines if w == way):
+                for a, b in runs[(way, p)]:
+                    beside = 0
+                    for n in (*range(-6, 0), *range(1, 7)) if near.get(step, 0) >= HATCH_RUN else ():
+                        at, slide = p + n * even, abs(n) * step / 10.0 * 1.1 + 1.0       # beside a hip each run starts a step further on
+                        beside += any(d - c >= 0.4 * (b - a) and (min(b, d) - max(a, c) >= 0.5 * (b - a) or (c >= a - slide and d <= b + slide))
+                                      for q in range(int(round(at)) - 1, int(round(at)) + 2) for c, d in runs.get((way, q), ()))
+                    if beside < 5:
+                        kept[(way, p)] += [s for s in lines[(way, p)] if a - 0.01 <= s[0] and s[1] <= b + 0.01]
     return kept
 
 
@@ -219,8 +247,9 @@ def read_roof_plan(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any, Any
     strokes = lines[_segments] if _segments in lines else lines.setdefault(_segments, _segments(page))
     for lines_of in (_segments, _picture_segments):
         segments = lines[lines_of] if lines_of in lines else lines.setdefault(lines_of, lines_of(page))
-        if 0 < len(segments) <= 400_000 and (found := _slopes(segments, lines_of is _picture_segments, strokes[:, :4], pitches, printed, mm_per_pt / 1000.0, page.rect.width * page.rect.height)):
-            return {**found, "mm_per_pt": mm_per_pt, "drawn_as": "lines" if lines_of is _segments else "picture"}
+        for outline in (_picture_outline,) if lines_of is _picture_segments else (_without_sheeting, _without_sheeting_by_run):
+            if 0 < len(segments) <= 400_000 and (found := _slopes(segments, outline, strokes[:, :4], pitches, printed, mm_per_pt / 1000.0, page.rect.width * page.rect.height)):
+                return {**found, "mm_per_pt": mm_per_pt, "drawn_as": "lines" if lines_of is _segments else "picture"}
         if not page.get_images():
             break
     return None
@@ -251,19 +280,84 @@ def _cells_of_one_slope(cells: Sequence[Polygon], pitches: Sequence[tuple[Point,
         cells = [c for n, c in enumerate(cells) if n not in (i, j)] + ([Polygon(one.exterior)] if one.geom_type == "Polygon" else [])
 
 
-def _slopes(segments: np.ndarray, picture: bool, strokes: np.ndarray, pitches: Sequence[tuple[Point, float]], printed: Sequence[float], k: float, sheet: float) -> Optional[dict[str, Any]]:
+def _cells_joined_along_sheeting(cells: Sequence[Polygon], pitches: Sequence[tuple[Point, float]], segments: np.ndarray, small: float) -> list[Polygon]:
+    """Join what a leftover sheeting line or a dimension line has cut apart. Such a line runs the way the sheeting does on both its
+    sides; a ridge, hip, valley or gutter never does. Two pieces that each hold a printed pitch stay apart."""
+    from shapely.strtree import STRtree
+
+    runs = [(way, LineString([(a, p / 10.0), (b, p / 10.0)] if way == 0 else [(p / 10.0, a), (p / 10.0, b)])) for (way, p), spans in _straight(segments).items() for a, b in _joined(spans, 0.5)]
+    tree = STRtree([g for _, g in runs])
+
+    def sheeting(c: Polygon) -> Optional[int]:
+        for near in (c.buffer(-0.5), c.buffer(0.3)):                          # what is drawn inside it, or a thin slice between two sheeting lines
+            far = [0.0, 0.0]
+            for i in tree.query(near) if not near.is_empty else ():
+                far[runs[i][0]] += near.intersection(runs[i][1]).length
+            if far[0] > 2.0 * far[1] or far[1] > 2.0 * far[0]:
+                return 0 if far[0] > far[1] else 1
+        return None
+
+    parts = {n: (c, sheeting(c), sum(c.contains(p) for p, _ in pitches)) for n, c in enumerate(cells)}
+    nxt, again = len(parts), True
+    while again:
+        again = False
+        for i in list(parts):
+            if i not in parts:
+                continue
+            c, way, said = parts[i]
+            for j in list(parts):
+                o, o_way, o_said = parts[j]
+                if j == i or way is None or o_way != way or said and o_said or not c.intersects(o):
+                    continue
+                shared = [g for g in getattr(c.boundary.intersection(o.boundary), "geoms", [c.boundary.intersection(o.boundary)]) if g.geom_type == "LineString" and not g.is_empty]
+                along = sum(g.length for g in shared if abs(g.coords[0][1 - way] - g.coords[-1][1 - way]) < 0.2)
+                if along < 2.0 or along < 0.95 * sum(g.length for g in shared):
+                    continue
+                one = unary_union([c, o])
+                if one.geom_type != "Polygon":
+                    continue
+                del parts[i], parts[j]
+                parts[nxt], nxt, again = (Polygon(one.exterior), way, said + o_said), nxt + 1, True
+                break
+    for i in sorted(parts, key=lambda n: parts[n][0].area):                      # a scrap left where dimension lines cross goes with the slope beside it
+        c, way, said = parts[i]
+        if said or way is None or c.area >= small:
+            continue
+        beside = [(c.boundary.intersection(o.boundary).length, j) for j, (o, o_way, _) in parts.items() if j != i and o_way == way and c.intersects(o)]
+        if beside and max(beside)[0] > 2.0:
+            j = max(beside)[1]
+            one = unary_union([c, parts[j][0]])
+            if one.geom_type == "Polygon":
+                parts[j] = (Polygon(one.exterior), way, parts[j][2])
+                del parts[i]
+    return [c for c, _, _ in parts.values()]
+
+
+def _slopes(segments: np.ndarray, outline: Any, strokes: np.ndarray, pitches: Sequence[tuple[Point, float]], printed: Sequence[float], k: float, sheet: float) -> Optional[dict[str, Any]]:
     """The closed shapes holding the printed pitches. ``k`` is metres to a point."""
-    lines = _picture_outline(segments) if picture else _without_sheeting(segments)
+    lines, picture = outline(segments), outline is _picture_outline
     segments = segments[:, :4]
     dashed = _dashed_lines(lines)
     long_pt = 0.9 / k
     solid = [LineString([(a - 0.4, p / 10.0), (b + 0.4, p / 10.0)] if way == 0 else [(p / 10.0, a - 0.4), (p / 10.0, b + 0.4)])
              for (way, p), spans in lines.items() for a, b in _joined(spans, 0.5) if b - a >= long_pt]
     skew = segments[(np.abs(segments[:, 2] - segments[:, 0]) >= 0.15) & (np.abs(segments[:, 3] - segments[:, 1]) >= 0.15)]
-    skew = skew[np.hypot(skew[:, 2] - skew[:, 0], skew[:, 3] - skew[:, 1]) >= long_pt]
+    size = np.hypot(skew[:, 2] - skew[:, 0], skew[:, 3] - skew[:, 1])
+    short, skew = skew[(size < long_pt) & (size >= 0.3 / k)], skew[size >= long_pt]
+    tips = np.array([q for line in solid for q in line.coords] or [(-9.0, -9.0)])
+    while len(short) and 0 < len(skew) <= 400:                              # a hip or valley drawn in two lengths, or a short one between two others
+        ends = np.vstack([skew.reshape(-1, 2), tips])
+        met = [[bool((np.hypot(*(ends - q).T) < 0.6).any()) for q in (s[:2], s[2:])] for s in short]
+        ways = np.arctan2(skew[:, 3] - skew[:, 1], skew[:, 2] - skew[:, 0]) % math.pi
+        runs_on = [any(min(math.dist(s[i:i + 2], t[j:j + 2]) for i in (0, 2) for j in (0, 2)) < 0.6 and abs((math.atan2(s[3] - s[1], s[2] - s[0]) - w + 0.02) % math.pi) < 0.04
+                       for t, w in zip(skew, ways)) for s in short]
+        take = np.array([all(m) or on for m, on in zip(met, runs_on)])
+        if not take.any():
+            break
+        short, skew = short[~take], np.vstack([skew, short[take]])
     if len(skew) <= 400:
         for x0, y0, x1, y1 in skew:
-            u = 3.0 / math.hypot(x1 - x0, y1 - y0)                          # a hip or valley stops at the fascia, just short of the gutter line
+            u = (6.0 if outline is _without_sheeting_by_run else 3.0) / math.hypot(x1 - x0, y1 - y0)                          # a hip or valley stops at the fascia, just short of the gutter line
             solid.append(LineString([(x0 - u * (x1 - x0), y0 - u * (y1 - y0)), (x1 + u * (x1 - x0), y1 + u * (y1 - y0))]))
     drawn = unary_union(solid) if 0 < len(solid) <= 6000 else None
     for (way, p), spans in lines.items() if drawn is not None else ():      # a short step in an outline joins two long lines
@@ -275,14 +369,19 @@ def _slopes(segments: np.ndarray, picture: bool, strokes: np.ndarray, pitches: S
                     solid.append(LineString(two))
     if not solid or len(solid) > 6000:
         return None
-    cells = [Polygon(c.exterior) for c in polygonize(unary_union(solid)) if MIN_FACE_M2 <= Polygon(c.exterior).area * k * k and Polygon(c.exterior).area < 0.4 * sheet]
+    pieces = [Polygon(c.exterior) for c in polygonize(unary_union(solid))]
+    if outline is _without_sheeting_by_run and len(pieces) <= 1500:
+        pieces = _cells_joined_along_sheeting([c for c in pieces if c.area < 0.4 * sheet], pitches, segments, MIN_FACE_M2 / (k * k))
+    cells = [c for c in pieces if MIN_FACE_M2 <= Polygon(c.exterior).area * k * k and Polygon(c.exterior).area < 0.4 * sheet]
     if picture:
         cells = _cells_of_one_slope(cells, pitches, lines)
     faces: list[dict[str, Any]] = []
     for point, pitch in pitches:
         holding = [c for c in cells if c.contains(point)]
         if not holding:
-            return None
+            if any(c.distance(point) * k < 3.0 for c in cells if any(c.contains(p) for p, _ in pitches)):
+                return None
+            continue                                                         # a note well away from the roof
         shape = min(holding, key=lambda c: c.area)
         if same := next((f for f in faces if f["shape"].symmetric_difference(shape).area < 0.02 * shape.area), None):
             if abs(same["pitch_deg"] - pitch) > 0.01:
@@ -290,6 +389,8 @@ def _slopes(segments: np.ndarray, picture: bool, strokes: np.ndarray, pitches: S
             same["fall"] = same["fall"] or _falls(shape, strokes, point)
             continue
         faces.append({"shape": shape, "pitch_deg": pitch, "fall": _falls(shape, strokes, point)})
+    if not faces:
+        return None
     if any(a["shape"].intersection(b["shape"]).area > 0.02 * min(a["shape"].area, b["shape"].area) for i, a in enumerate(faces) for b in faces[:i]):
         return None
     sloped = sum(f["shape"].area * k * k / math.cos(math.radians(f["pitch_deg"])) for f in faces)
@@ -356,11 +457,18 @@ def _shift_onto(house: Any, roof: Any, dashed: Sequence[tuple[int, float, float,
     return move[0], move[1]
 
 
+def _quarter_turn(faces: Sequence[Mapping[str, Any]], roof: Any, broken: Sequence[tuple[int, float, float, float]]) -> tuple[list[dict[str, Any]], Any, list]:
+    from shapely.affinity import rotate
+
+    return ([dict(f, shape=rotate(f["shape"], 90, origin=(0, 0)), fall=_TURNED.get(f["fall"])) for f in faces], rotate(roof, 90, origin=(0, 0)),
+            [(1, -at, a, b) if w == 0 else (0, at, -b, -a) for w, at, a, b in broken])
+
+
 def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequence[int], skip_page: int = -1) -> Optional[dict[str, Any]]:
     """The roof plan that belongs to this floor, measured, and laid over it when its wall line says where.
 
     ``footprint`` is the floor's outside wall line in the floor plan's points. All lengths come back in metres on the floor plan's axes."""
-    from shapely.affinity import rotate as turn, scale as scaled, translate
+    from shapely.affinity import scale as scaled, translate
 
     k = float(mm_per_pt) / 1000.0
     house = scaled(footprint, k, k, origin=(0, 0)).simplify(0.05)
@@ -384,12 +492,13 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
             if roof.geom_type != "Polygon":
                 continue
             broken = [(w, at * s, a * s, b * s) for w, at, a, b in found["dashed"]]
+            for _ in range((4 - doc[skip_page].rotation // 90) % 4 if 0 <= skip_page < len(doc) else 0):      # the floor plan's own points, before its sheet was turned
+                faces, roof, broken = _quarter_turn(faces, roof, broken)
             turned = [q for q in (0, 90, 270) if _covers(roof, house, q)]          # the roof plan may stand the other way round on its sheet
             if not turned:
                 continue
             if turned[0]:
-                faces = [dict(f, shape=turn(f["shape"], 90, origin=(0, 0)), fall=_TURNED.get(f["fall"])) for f in faces]
-                roof, broken = turn(roof, 90, origin=(0, 0)), [(1, -at, a, b) if w == 0 else (0, at, -b, -a) for w, at, a, b in broken]
+                faces, roof, broken = _quarter_turn(faces, roof, broken)
             for f in faces:
                 f["fall"] = f["fall"] or _fall_from_shape(f["shape"], roof)
             move = _shift_onto(house, roof, broken)
@@ -424,6 +533,31 @@ def _covered_outside(page: Any, roof: Any, house: Any, k: float, eaves: Sequence
     return out
 
 
+def _ridges_and_valleys(faces: Sequence[Mapping[str, Any]]) -> tuple[float, float]:
+    """Metres of ridge and hip, and of valley, along the slope. Where two slopes meet, water runs away from a ridge or hip on both sides
+    and towards a valley on both; anything else is a roof running into a wall or a step."""
+    capping = valley = 0.0
+    for f in faces:
+        dx, dy = _WAY[f["fall"]]
+        for a, b, (nx, ny) in _edges(f["shape"]):
+            n = math.dist(a, b)
+            for i in range(steps := max(1, round(n / 0.25))):
+                t = (i + 0.5) / steps
+                past = Point(a[0] + t * (b[0] - a[0]) + 0.12 * nx, a[1] + t * (b[1] - a[1]) + 0.12 * ny)
+                other = next((g for g in faces if g is not f and g["shape"].distance(past) < 0.12), None)
+                if other is None:
+                    continue
+                ox, oy = _WAY[other["fall"]]
+                mine, theirs = nx * dx + ny * dy, -(nx * ox + ny * oy)
+                rise = abs((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) / n * math.tan(math.radians(f["pitch_deg"]))
+                part = n / steps * math.hypot(1.0, rise) / 2.0                 # the slope on the other side counts the other half
+                if mine < -0.1 and theirs < -0.1:
+                    capping += part
+                elif mine > 0.1 and theirs > 0.1:
+                    valley += part
+    return round(capping, 2), round(valley, 2)
+
+
 def _measured(faces: Sequence[dict[str, Any]], roof: Any, house: Any, broken: Sequence[tuple[int, float, float, float]], move: Optional[tuple[float, float]],
               found: Mapping[str, Any], page: int, mm: float) -> dict[str, Any]:
     from shapely.affinity import translate
@@ -452,10 +586,12 @@ def _measured(faces: Sequence[dict[str, Any]], roof: Any, house: Any, broken: Se
     sloped = whole * sum(f["shape"].area / math.cos(math.radians(f["pitch_deg"])) for f in faces) + lapped
     printed = next((v for v in found["printed_all"] if min(abs(v - sloped), abs(v - roof.area)) <= AREA_AGREES * v), None)
     under = _wall_line_area(house, broken) if move else None
+    ridge, valley = _ridges_and_valleys(faces) if gutters is not None else (None, None)
     return {
         "page_index": page, "mm_per_pt": round(mm, 4), "drawn_as": found["drawn_as"], "roof_plan_m2": round(roof.area, 2), "sloped_m2": round(sloped, 2),
         "lapped_under_upper_roof_m2": round(lapped, 2), "printed_roof_area_m2": printed, "laid_over_floor_plan": move is not None,
         "gutter_lm": round(gutters, 2) if gutters is not None else None, "verge_lm": round(verges, 2) if gutters is not None else None,
+        "ridge_and_hip_lm": ridge, "valley_lm": valley,
         "edge_lm": round(roof.exterior.length, 2), "eave_widths_mm": eaves, "soffit_m2": round(max(0.0, roof.area - under), 2) if under else None,
         "slopes": [{"pitch_deg": f["pitch_deg"], "falls_to": f["fall"], "plan_m2": round(f["shape"].area, 2),
                     "outline_m": [[round(x, 3), round(y, 3)] for x, y in f["shape"].exterior.coords[:-1]],
@@ -487,7 +623,8 @@ def _wall_line_area(house: Any, broken: Sequence[tuple[int, float, float, float]
 
 def _lower_slopes_under_upper(faces: Sequence[dict[str, Any]], roof: Any, house: Any, eaves: Sequence[int]) -> float:
     """Where two slopes rise to one line from opposite sides, the higher one runs past its wall and the lower one carries on beneath it."""
-    if not eaves:
+    hipped = any(min(abs(a[0] - b[0]), abs(a[1] - b[1])) > 0.5 for f in faces for a, b, _ in _edges(f["shape"]))      # its slopes meet at ridges, hips and valleys
+    if not eaves or hipped:
         return 0.0
     more = 0.0
     for a in faces:

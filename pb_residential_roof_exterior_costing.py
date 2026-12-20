@@ -517,6 +517,9 @@ def extract_and_measure_roof_exterior_envelope(
         all_pages = list(range(len(doc)))
         one_storey = not ((storey or {}).get("storey_above") or (storey or {}).get("storey_below"))
         under_roof = footprint if footprint is not None and not outer_wall_unread else _joined_rooms(regions)
+        if getattr(under_roof, "geom_type", "") == "MultiPolygon":      # a patio that stands clear of the house
+            house = max(under_roof.geoms, key=lambda g: g.area)
+            under_roof = house if house.area >= 0.85 * under_roof.area else under_roof
         if mm_per_pt and one_storey and getattr(under_roof, "geom_type", "") == "Polygon":
             from pb_residential_roof_plan_faces import roof_over_house
 
@@ -649,6 +652,12 @@ def extract_and_measure_roof_exterior_envelope(
             eave_overhang_mm, eave_basis = drawn_roof["eave_widths_mm"][0], "roof_edge_to_wall_line_on_the_roof_plan"
         fascia_lm, gutter_lm = drawn_roof["edge_lm"], drawn_roof["gutter_lm"] if drawn_roof["gutter_lm"] is not None else gutter_lm
     main_pitch = dominant_pitch_degrees
+    if main_pitch is None and (drawn_roof or {}).get("slopes"):      # the pitch printed on most of the roof plan
+        by_area: Counter[float] = Counter()
+        for slope in drawn_roof["slopes"]:
+            if slope.get("pitch_deg"):
+                by_area[float(slope["pitch_deg"])] += slope["plan_m2"]
+        main_pitch = by_area.most_common(1)[0][0] if by_area else None
     if main_pitch is None and pitches_found:
         main_pitch = max(pitches_found.keys())
     if outer_wall_unread:     # rooms joined across their walls are not the building's outline

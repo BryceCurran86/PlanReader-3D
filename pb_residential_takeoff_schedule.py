@@ -190,6 +190,23 @@ def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_
     return out
 
 
+def _covered_floor_under_roof(names: Sequence[str], roof: Mapping[str, Any], regions: Sequence[Mapping[str, Any]], mm_per_pt: Any) -> float:
+    """The floor under the roof plan's own patios and porches of these names that no traced space already covers, or 0 unless all are found."""
+    from shapely.geometry import Polygon
+
+    if not mm_per_pt:
+        return 0.0
+    k = float(mm_per_pt) / 1000.0
+    traced = [Polygon([(x * k, y * k) for x, y in r["polygon_pdf_pts"]]).buffer(0) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    total, left = 0.0, [n.upper() for n in names]
+    for c in (roof.get("roof_plan_reading") or {}).get("covered_outside") or ():
+        shape = Polygon(c["outline_m"]).buffer(0)
+        if c.get("name") in left and all(shape.intersection(t).area < 0.3 * shape.area for t in traced):
+            left.remove(c["name"])
+            total += shape.area
+    return 0.0 if left else round(total, 2)
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
@@ -383,9 +400,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=roof_status,
                 note=". ".join(t for t in (_words(roof.get("roof_material")), said) if t))
     cap = detail.get("roof_capping") or {}
-    for key, item, value, who in (("ridge", "Ridge and hip capping", cap.get("total_ridge_and_hip_lm"), ("Roofing",)),
+    for key, item, value, who in (("ridge", "Ridge and hip capping", cap.get("total_ridge_and_hip_lm") if drawn.get("ridge_and_hip_lm") is None else drawn["ridge_and_hip_lm"], ("Roofing",)),
+                                  ("valley", "Valley gutters", drawn.get("valley_lm"), ("Roofing",)),
                                   ("fascia", "Fascia", roof.get("fascia_lm"), ("Roofing", "Painting")), ("gutter", "Gutters", roof.get("gutter_lm"), ("Roofing",))):
-        add(key, "Roof", item, value, "lm", who, status=ESTIMATE if key == "ridge" else roof_status)
+        add(key, "Roof", item, value, "lm", who, status=ESTIMATE if key == "ridge" and drawn.get("ridge_and_hip_lm") is None else roof_status)
     add("soffit", "Roof", "Eaves lining", roof.get("eaves_soffit_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status)
     add("soffit_bead", "Roof", "Eaves beading", roof.get("external_soffit_beading_lm"), "lm", ("Carpentry", "Painting"), status=roof_status)
     add("downpipes", "Roof", "Downpipes", roof.get("downpipe_count"), "No.", ("Roofing",), note=f"{roof.get('total_downpipe_drop_lm')} lm of drop"
@@ -463,6 +481,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if outdoor and all(n.upper() in zones for n in outdoor):
         add("outdoor_floor", "Floors", "Outdoor floor: " + ", ".join(outdoor[:6]), sum(zones[n.upper()] for n in outdoor), "m²", (), always=True,
             note="The area printed on the plan. Not in the floor total")
+    elif outdoor and (under_roof := _covered_floor_under_roof(outdoor, roof, regions, m.get("mm_per_pt"))):
+        add("outdoor_floor", "Floors", "Outdoor floor: " + ", ".join(outdoor[:6]), under_roof, "m²", (), status=ESTIMATE, always=True,
+            note="No closed edge is drawn round it, so this is the roof over it less the eaves. Not in the floor total")
     elif outdoor:
         add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
