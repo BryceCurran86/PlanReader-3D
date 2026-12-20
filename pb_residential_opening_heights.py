@@ -35,6 +35,7 @@ _BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})
 NO_MARK = "#"
 _SIZE_PAIR_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[-X\u00d7\u2013]\s*(\d,?\d{3}|\d{3})$")
 SIZE_BESIDE_OPENING_PT = 30.0
+LOWEST_DOOR_MM = 1900.0
 DOOR_LEAF_MM = (520, 620, 720, 770, 820, 870, 920, 1020)
 FRAME_ROUND_LEAF_MM = (30.0, 80.0)
 TAG_BESIDE_OPENING_PT = 45.0
@@ -597,29 +598,35 @@ def is_a_framed_leaf(op: Mapping[str, Any]) -> bool:
 
 
 def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
-    """The height in a size printed beside an opening ("1,800-900"), where one of its figures is the opening's own width."""
+    """The height in a size printed beside an opening ("1,800-900"), where one of its figures is the opening's own width.
+
+    A bench or a shower has a size printed in it too. So the sheet must size at least three openings this way, all in the same order.
+    """
     pairs = []
     for w in words or ():
         both = _SIZE_PAIR_RE.match(str(w[4]).strip().upper())
         if both:
             pairs.append(([_number(v) for v in both.groups()], w))
-    found = {}
-    for op in openings:
-        b = [float(v) for v in op.get("bounds_pdf_pts") or ()]
-        widths = [op.get(k) for k in ("printed_width_mm", "geometric_width_mm", "width_mm") if isinstance(op.get(k), (int, float))]
-        if len(b) != 4 or not widths:
-            continue
-        near = []
-        for (first, second), w in pairs:
-            away = math.hypot(max(b[0] - float(w[2]), float(w[0]) - b[2], 0.0), max(b[1] - float(w[3]), float(w[1]) - b[3], 0.0))
-            if first is None or second is None or away > SIZE_BESIDE_OPENING_PT:
+    ways: list[dict[str, dict[str, Any]]] = []
+    for across in (0, 1):                                          # width first, or height first
+        found: dict[str, dict[str, Any]] = {}
+        for op in openings:
+            b = [float(v) for v in op.get("bounds_pdf_pts") or ()]
+            widths = [op.get(k) for k in ("printed_width_mm", "geometric_width_mm", "width_mm") if isinstance(op.get(k), (int, float))]
+            if len(b) != 4 or not widths:
                 continue
-            high = second if any(abs(first - v) <= WIDTH_AGREES_MM for v in widths) else first if any(abs(second - v) <= WIDTH_AGREES_MM for v in widths) else None
-            if high is not None and 300 <= high <= 3600:
-                near.append((away, high))
-        if near and all(high == min(near)[1] or away > 1.5 * min(near)[0] + 5.0 for away, high in near):
-            found[str(op.get("opening_id"))] = {"height_mm": min(near)[1], "height_source": "size_printed_beside_the_opening", "height_page_index": page_index}
-    return found
+            near = []
+            for sizes, w in pairs:
+                away = math.hypot(max(b[0] - float(w[2]), float(w[0]) - b[2], 0.0), max(b[1] - float(w[3]), float(w[1]) - b[3], 0.0))
+                if None in sizes or away > SIZE_BESIDE_OPENING_PT or not any(abs(sizes[across] - v) <= WIDTH_AGREES_MM for v in widths):
+                    continue
+                if (LOWEST_DOOR_MM if op.get("opening_category") in _SWINGING else 300.0) <= sizes[1 - across] <= 3600.0:
+                    near.append((away, sizes[1 - across]))
+            if near and all(high == min(near)[1] or away > 1.5 * min(near)[0] + 5.0 for away, high in near):
+                found[str(op.get("opening_id"))] = {"height_mm": min(near)[1], "height_source": "size_printed_beside_the_opening", "height_page_index": page_index}
+        ways.append(found)
+    best, other = sorted(ways, key=len, reverse=True)
+    return best if len(best) >= 3 and len(best) > len(other) else {}
 
 
 def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], *, schedule_page_index: int,
@@ -852,5 +859,7 @@ class OpeningHeightReader:
     def _named(openings: Sequence[Mapping[str, Any]], got: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """An opening read as a bare gap that carries the tag of a scheduled door is that door."""
         gaps = {str(o.get("opening_id")) for o in openings if o.get("opening_category") == "open_passage"}
+        doors = {str(o.get("opening_id")) for o in openings if o.get("opening_category") in _SWINGING}
+        got = {oid: row for oid, row in got.items() if oid not in doors or row["height_mm"] >= LOWEST_DOOR_MM}     # no door is that low
         return {oid: dict(row, opening_category="door") if oid in gaps and re.match(r"(?:D|ID|FD)-?\d", str(row.get("schedule_tag") or "")) else row
                 for oid, row in got.items()}

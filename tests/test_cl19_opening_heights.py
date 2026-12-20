@@ -183,10 +183,13 @@ def test_a_gap_with_the_tag_of_a_scheduled_door_is_that_door(tmp_path):
 def test_a_size_printed_beside_an_opening_gives_its_height():
     from pb_residential_opening_heights import heights_printed_beside, is_a_framed_leaf
 
-    at = lambda oid, width, x: {"opening_id": oid, "geometric_width_mm": width, "bounds_pdf_pts": [x, 100, x + 50, 106]}
-    words = [(100, 112, 140, 120, "1,800-900"), (300, 112, 340, 120, "1,800-900"), (500, 112, 540, 120, "600-1500")]
-    got = heights_printed_beside([at("a", 1800.0, 95), at("b", 2400.0, 295), at("c", 1505.0, 495)], words, page_index=0)
-    assert {k: v["height_mm"] for k, v in got.items()} == {"a": 900.0, "c": 600.0}                    # the second figure is not b's width
+    at = lambda oid, width, x, kind="window": {"opening_id": oid, "geometric_width_mm": width, "opening_category": kind, "bounds_pdf_pts": [x, 100, x + 50, 106]}
+    words = [(100, 112, 140, 120, "1,800-900"), (300, 112, 340, 120, "1,800-900"), (500, 112, 540, 120, "1500-600"), (700, 112, 740, 120, "900-2100"),
+             (900, 112, 940, 120, "870-1200")]
+    ops = [at("a", 1800.0, 95), at("b", 2400.0, 295), at("c", 1505.0, 495), at("d", 900.0, 695, "door"), at("e", 870.0, 895, "door")]
+    got = heights_printed_beside(ops, words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"a": 900.0, "c": 600.0, "d": 2100.0}       # not b's width, and no door is 1200 high
+    assert heights_printed_beside(ops[:2], words, page_index=0) == {}                               # one match may be a bench
     gap = {"opening_category": "open_passage", "printed_width_mm": 870.0, "geometric_width_mm": 928.0}
     assert is_a_framed_leaf(gap)
     assert not is_a_framed_leaf(dict(gap, geometric_width_mm=870.0)) and not is_a_framed_leaf(dict(gap, printed_width_mm=1200.0, geometric_width_mm=1250.0))
