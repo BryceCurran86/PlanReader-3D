@@ -231,6 +231,7 @@ def _named_level(text: str) -> Optional[tuple[str, str, Optional[float]]]:
     return kind, next((letter for letter, pattern in _STOREY_NAMES if re.search(pattern, plain)), ""), value
 
 
+ANY_PAGE = -1        # the key of a height meant for every page whose plans print none
 _ENTERED_WALL_HEIGHTS: ContextVar[Mapping[int, float]] = ContextVar("entered_wall_heights", default={})
 
 
@@ -246,7 +247,8 @@ def wall_heights_entered(by_page: Optional[Mapping[int, float]]):
 
 
 def entered_wall_height(page_index: int) -> Optional[float]:
-    return _ENTERED_WALL_HEIGHTS.get().get(int(page_index))
+    typed = _ENTERED_WALL_HEIGHTS.get()
+    return typed.get(int(page_index), typed.get(ANY_PAGE))
 
 
 # What the estimator is asked for when the plans print no height, in the words used on screen.

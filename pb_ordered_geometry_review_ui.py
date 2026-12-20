@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 import json
+import os
 
 import fitz
 
@@ -94,6 +95,43 @@ def _validated_candidate_report(report, source):
     return report
 
 
+def _usual_heights_path():
+    return Path(os.environ.get("PLANREADER_DATA_DIR", Path.cwd() / "planreader_data")) / "usual_heights.json"
+
+
+def usual_heights():
+    """The heights the estimator saved for every plan that prints none: "wall" and each kind of opening. Nothing until they save one."""
+    try:
+        saved = json.loads(_usual_heights_path().read_text(encoding="utf-8"))
+        return {str(k): float(v) for k, v in saved.items() if float(v) >= 300.0}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_usual_heights(heights):
+    path = _usual_heights_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({str(k): float(v) for k, v in heights.items() if float(v) >= 300.0}), encoding="utf-8")
+
+
+def render_usual_heights(st, key):
+    """One box, saved once: used on every plan whose drawings print no height, and marked so on the take-off."""
+    from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS
+
+    if not hasattr(st, "number_input") or not hasattr(st, "expander"):
+        return
+    saved = usual_heights()
+    with st.expander("Your usual heights, for plans that print none" + ("" if saved else " (not set yet)")):
+        st.caption("Set these once. They are used only where a plan prints no height, and the take-off says so. Leave 0 to be asked each time.")
+        names = {"wall": "Walls", **{k: v.capitalize() for k, v in OPENING_HEIGHT_KINDS.items()}}
+        new = {k: float(st.number_input(f"{name} (mm)", min_value=0.0, max_value=6000.0, value=float(saved.get(k, 0.0)), step=10.0,
+                                        key=f"usual_height_{k}_{key}")) for k, name in names.items()}
+        new = {k: h for k, h in new.items() if h >= (2000.0 if k == "wall" else 300.0)}
+        if new != saved and st.button("Save my usual heights", key=f"usual_heights_save_{key}"):
+            save_usual_heights(new)
+            st.success("Saved. Run the review, or refresh it, to use them.")
+
+
 def entered_wall_heights(session, source):
     """The wall heights the estimator typed in for this document, by page index."""
     return dict(session.get(f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
@@ -138,8 +176,10 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     if sha256(source.path.read_bytes()).hexdigest() != source.digest:
         raise ValueError("Original PDF changed since review selection.")
     cache = _session_cache(session)
-    typed = entered_wall_heights(session, source)
-    typed_openings = entered_opening_heights(session, source)
+    from pb_residential_heights_ceilings import ANY_PAGE
+    usual = usual_heights()
+    typed = {**({ANY_PAGE: usual.pop("wall")} if "wall" in usual else {}), **entered_wall_heights(session, source)}
+    typed_openings = {**usual, **entered_opening_heights(session, source)}
     key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())]))
     if refresh:
         if not launch:
@@ -206,6 +246,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
     try:
         source = registered_review_source(path, workspace_id=workspace_id, document_id=document_id,
                                           registered_sha=registered_sha)
+        render_usual_heights(st, f"{workspace_id}_{document_id}")
         report = ordered_review_report(st.session_state, source)
         if st.button("Run ordered geometry" if report is None else "Refresh ordered geometry",
                      key=f"ordered_review_run_{workspace_id}_{document_id}"):
