@@ -7,7 +7,7 @@ wind classifications, characteristic uplift capacities (kN), and fastener specs 
 
 from dataclasses import dataclass, field
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple  # Optional used for uplift/gauge
 
 SNAP_TOLERANCE_PT: float = 2.5
 MAX_SAFETY_CAP_PRIMITIVES: int = 20_000
@@ -19,8 +19,8 @@ class TrussTieDownCallout:
     bracket_type: str
     wind_rating: str
     fastener_description: str
-    characteristic_uplift_kn: float
-    strap_gauge_mm: float
+    characteristic_uplift_kn: Optional[float]
+    strap_gauge_mm: Optional[float]
     position: Tuple[float, float] = (0.0, 0.0)
     status: str = "CANDIDATE"
     commercial_projection_allowed: bool = False
@@ -55,48 +55,41 @@ def parse_truss_tie_down_callout(text: str) -> Optional[Dict[str, Any]]:
     if not any(trig in upper for trig in triggers):
         return None
 
-    # Bracket type
-    if "CYCLONE" in upper or "STRAP" in upper:
+    # Bracket type — unknown when the text only says "tie-down" without a product.
+    if "CYCLONE" in upper or ("STRAP" in upper and "TIE" in upper):
         bracket = "CYCLONE_TIE_DOWN_STRAP"
-        gauge = 1.0
-        uplift = 8.5
     elif "TRIPLE GRIP" in upper or "TRIP-L-GRIP" in upper:
         bracket = "TRIPLE_GRIP_FRAMING_ANCHOR"
-        gauge = 1.2
-        uplift = 4.2
     elif "MULTI-GRIP" in upper or "MULTIGRIP" in upper:
         bracket = "MULTI_GRIP_UNIVERSAL_BRACKET"
-        gauge = 1.0
-        uplift = 3.8
     elif "BOOT" in upper:
         bracket = "TRUSS_BOOT_INTERNAL_BRACKET"
-        gauge = 1.6
-        uplift = 12.0
     elif "FRAMING ANCHOR" in upper:
-        bracket = "TRIPLE_GRIP_FRAMING_ANCHOR"
-        gauge = 1.2
-        uplift = 4.5
+        bracket = "FRAMING_ANCHOR"
     else:
-        bracket = "TRIPLE_GRIP_FRAMING_ANCHOR"
-        gauge = 1.2
-        uplift = 4.2
+        bracket = "UNSPECIFIED_TIE_DOWN"
 
-    # Characteristic uplift capacity kN
+    # Characteristic uplift capacity kN — only when printed. Never invent catalogue kN.
+    uplift: Optional[float] = None
     up_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:KN|KILONEWTON)", upper)
     if up_match:
-        uplift = float(up_match.group(1))
+        try:
+            uplift = float(up_match.group(1))
+        except (TypeError, ValueError, OverflowError):
+            uplift = None
+        if uplift is not None and (uplift != uplift or uplift <= 0.0):
+            uplift = None
 
-    # Wind rating
-    if any(k in upper for k in ["C2", "C3", "C4", "CYCLONIC"]):
-        wind = "WIND_CLASS_C2_C3_CYCLONIC"
-    elif any(k in upper for k in ["N4", "C1"]):
-        wind = "WIND_CLASS_N4_C1"
-    elif any(k in upper for k in ["N1", "N2", "N3"]):
-        wind = "WIND_CLASS_N2_N3"
-    else:
-        wind = "WIND_CLASS_N2_N3"
+    # Wind rating — only when an explicit AS 4055 class / cyclonic wording is present.
+    wind = "UNKNOWN"
+    if re.search(r"\bC[1-4]\b", upper) or "CYCLONIC" in upper:
+        wind = "WIND_CLASS_CYCLONIC_EXPLICIT"
+    elif re.search(r"\bN[1-6]\b", upper):
+        # Preserve the explicit token band without inventing a sibling class.
+        n_match = re.search(r"\b(N[1-6])\b", upper)
+        wind = f"WIND_CLASS_{n_match.group(1)}" if n_match else "UNKNOWN"
 
-    # Fastener description
+    # Fastener description — unknown unless the callout states fasteners.
     if "SCREW" in upper:
         fastener = "TEK_SCREWS_10_16_TYPE_17"
     elif "6 NAILS" in upper:
@@ -104,13 +97,16 @@ def parse_truss_tie_down_callout(text: str) -> Optional[Dict[str, Any]]:
     elif "4 NAILS" in upper:
         fastener = "4_NAILS_30X2_8MM_PER_LEG"
     else:
-        fastener = "4_NAILS_30X2_8MM_PER_LEG"
+        fastener = "UNKNOWN"
 
-    # Gauge override
+    gauge: Optional[float] = None
     gauge_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:MM)?\s*(?:GAUGE|BMT)", upper)
     if gauge_match:
-        val = float(gauge_match.group(1))
-        if 0.5 <= val <= 3.0:
+        try:
+            val = float(gauge_match.group(1))
+        except (TypeError, ValueError, OverflowError):
+            val = None
+        if val is not None and 0.5 <= val <= 3.0:
             gauge = val
 
     return {

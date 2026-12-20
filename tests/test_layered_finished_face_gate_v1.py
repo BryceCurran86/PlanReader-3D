@@ -330,6 +330,9 @@ def test_a_resolved_face_identity_issues_the_inset_finished_polygon_not_the_fram
     assert claim.room_area_quantity_evidence[0].value is not None
     assert claim.room_area_quantity_evidence[0].value < 8.64
     assert quantities[0].status in {"firm", "corroborated"}
+    # Four 10 mm lined faces, except the drawn 24 pt doorway (576 mm at
+    # the independently figured 24 mm/pt). The threshold is not plasterboard.
+    assert quantities[0].value == pytest.approx(3.58 * 2.38 + 0.576 * 0.01, abs=1e-6)
 
 
 def test_the_scaled_polygon_route_is_withheld_for_an_unresolved_face_too(tmp_path):
@@ -449,3 +452,40 @@ def test_the_bridge_withholds_a_gated_face_by_itself_without_any_caller_list():
     # caller-requested removals still apply on top of the scope's own veto and never undo it
     assert build_source_room_area_bridge(**gated_inputs, withheld_room_refs=(face_id,)).quantities == ()
     assert build_source_room_area_bridge(**gated_inputs, withheld_room_refs=("no-such-room",)).quantities == ()
+
+
+def test_finished_face_id_alone_cannot_unlock_gross_scaled_room():
+    inputs = _ring_bridge_inputs(layered_room_pdf(), gate=True)
+    record, = inputs["room_face_authority"].resolve_scope(inputs["selector"]).records
+    result = build_source_room_area_bridge(
+        **inputs, established_finished_face_ids=(record.face_id,))
+    assert result.quantities == ()
+    assert len(result.entities) == 1
+
+
+def test_explicit_withholding_cannot_be_reversed_by_finished_face_id(tmp_path):
+    path = tmp_path / "two-rooms.pdf"
+    _two_room_plan(path)
+    inputs = _bridge_inputs(path)
+    full = build_source_room_area_bridge(**inputs)
+    face_id = full.room_index.rooms()[0].room_ref
+    result = build_source_room_area_bridge(
+        **inputs, withheld_room_refs=(face_id,), established_finished_face_ids=(face_id,))
+    assert len(result.quantities) == 1
+    assert result.quantities[0].input_entity_ids != (face_id,)
+
+
+def test_resolved_lining_without_independent_finished_metric_never_issues_gross_floor(tmp_path, monkeypatch):
+    original = SameViewRoomAreaProducer.publish
+    def no_finished_metric(self, **kwargs):
+        result = original(self, **kwargs)
+        if kwargs.get("finished_face_polygons_by_source_record_id"):
+            from dataclasses import replace
+            return replace(result, records=())
+        return result
+    monkeypatch.setattr(SameViewRoomAreaProducer, "publish", no_finished_metric)
+    claim = _claim(tmp_path, gate=True, statement_pages=(0,), note=FRAME_141, scale_bar=True)
+    receipt, = claim.layered_finished_face_receipts
+    assert receipt.verdict == VERDICT_RESOLVED
+    assert claim.room_area_quantity_evidence == ()
+    assert publish_live_floor_area_quantities(claim) == ()

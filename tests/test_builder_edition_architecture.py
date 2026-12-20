@@ -113,11 +113,11 @@ class TestBuilderEditionArchitecture(unittest.TestCase):
 
         rows = [
             # Concrete: 100 m² @ $95/m² = $9,500
-            {"element": "Concrete slab on ground", "substrate": "25 MPa", "section": "Substructure", "quantity": 100.0, "unit": "m²", "rate_per_unit": 95.0, "quantity_status": "Measured"},
+            {"element": "Concrete slab on ground", "substrate": "25 MPa", "section": "Substructure", "quantity": 100.0, "unit": "m²", "rate_per_unit": 95.0, "quantity_status": "Measured", "inclusion_status": "INCLUSION"},
             # Steel: 2.0 t @ $4,500/t = $9,000
-            {"element": "Structural steel beam 310UB40.4", "substrate": "Grade 300", "section": "Structure", "quantity": 2.0, "unit": "item", "rate_per_unit": 4500.0, "quantity_status": "Measured"},
+            {"element": "Structural steel beam 310UB40.4", "substrate": "Grade 300", "section": "Structure", "quantity": 2.0, "unit": "item", "rate_per_unit": 4500.0, "quantity_status": "Measured", "inclusion_status": "INCLUSION"},
             # Brickwork: 120 m² @ $110/m² = $13,200
-            {"element": "Face brickwork skin", "substrate": "Clay bricks", "section": "External", "quantity": 120.0, "unit": "m²", "rate_per_unit": 110.0, "quantity_status": "Measured"},
+            {"element": "Face brickwork skin", "substrate": "Clay bricks", "section": "External", "quantity": 120.0, "unit": "m²", "rate_per_unit": 110.0, "quantity_status": "Measured", "inclusion_status": "INCLUSION"},
         ]
 
         estimate = engine.aggregate_and_price_workspace(rows, self.ws_id, "JOB-2026-BUILDER", "Commercial Residence")
@@ -142,8 +142,8 @@ class TestBuilderEditionArchitecture(unittest.TestCase):
         """Verify BoQ CSV generation with hierarchical structure and summary footer."""
         engine = builder.BuilderEditionEngine()
         rows = [
-            {"element": "Concrete slab on ground", "substrate": "25 MPa", "section": "Substructure", "quantity": 50.0, "unit": "m²", "rate_per_unit": 100.0, "quantity_status": "Measured"},
-            {"element": "Face brickwork skin", "substrate": "Clay bricks", "section": "External", "quantity": 80.0, "unit": "m²", "rate_per_unit": 120.0, "quantity_status": "Measured"},
+            {"element": "Concrete slab on ground", "substrate": "25 MPa", "section": "Substructure", "quantity": 50.0, "unit": "m²", "rate_per_unit": 100.0, "quantity_status": "Measured", "inclusion_status": "INCLUSION"},
+            {"element": "Face brickwork skin", "substrate": "Clay bricks", "section": "External", "quantity": 80.0, "unit": "m²", "rate_per_unit": 120.0, "quantity_status": "Measured", "inclusion_status": "INCLUSION"},
         ]
         estimate = engine.aggregate_and_price_workspace(rows, self.ws_id)
         csv_text = engine.export_bill_of_quantities_csv(estimate)

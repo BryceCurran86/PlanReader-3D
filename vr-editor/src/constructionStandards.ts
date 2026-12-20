@@ -11,8 +11,8 @@ export const CONSTRUCTION_REFERENCES = [
   },
   {
     area: "Wall, roof and ceiling framing", scope: "NCC Volume Two H1D6 and Housing Provisions Section 6",
-    documents: "AS 1684 series for timber framing. AS 1720.1 for structural timber design. NASH Standard for residential and low-rise steel framing.",
-    evidence: "Framing design, load paths, wind classification, bracing and tie-down details.", url: housing,
+    documents: "AS 1684.2 (non-cyclonic) / AS 1684.3 (cyclonic) timber framing, bracing and tie-down. AS 4440 for nailplated roof trusses and SpeedBrace. AS 4055 for residential wind class. AS 1720.1 structural timber. NASH for steel framing.",
+    evidence: "AS 4055 wind class, AS 1684 bracing-unit schedule (kN/m), continuous uplift path (truss connector → plates/studs → cyclone rods/anchors → slab), AS 4440 SpeedBrace layout, fabricator truss marks. VR bracing/tie-down graphics are illustrative only.", url: housing,
   },
   {
     area: "Door and frame openings", scope: "NCC Volume Two H1 and H2, and applicable access provisions",

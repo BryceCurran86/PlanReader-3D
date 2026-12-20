@@ -705,6 +705,34 @@ def source_floor_plan_topology_scope(
         doc.close()
 
 
+def resolve_production_topology_page_indices(
+    doc: Any,
+    page_indices: Iterable[int],
+    *,
+    allow_corroborated_ocr_titles: bool = True,
+) -> Optional[tuple[int, ...]]:
+    """Live production topology pages for the open document.
+
+    Returns the same restriction contract as closed-project handoff and the
+    customer net-wall bridge: ``None`` means unrestricted (caller keeps its
+    positive Floor Plan gate); a tuple means source-backed topology scope,
+    including corroborated OCR titles for outlined-vector drawing sets.
+
+    Default ``allow_corroborated_ocr_titles=True`` is intentional for general
+    production Analyse/extraction. Diagnostic callers that must stay
+    default-off should call ``classify_source_floor_plan_pages`` directly.
+    Never invents geometry; never grants measurement/commercial authority.
+    """
+    if type(allow_corroborated_ocr_titles) is not bool:
+        raise TypeError("allow_corroborated_ocr_titles must be a bool")
+    scope = classify_source_floor_plan_pages(
+        doc,
+        page_indices,
+        allow_corroborated_ocr_titles=allow_corroborated_ocr_titles,
+    )
+    return scope.topology_page_indices()
+
+
 __all__ = [
     "FLOOR_PLAN",
     "FLOOR_PLAN_PAGE_BOUND_TITLE",
@@ -723,5 +751,6 @@ __all__ = [
     "UNPROVEN_FLOOR_PLAN_PAGE",
     "UNREADABLE_FLOOR_PLAN_PAGE",
     "classify_source_floor_plan_pages",
+    "resolve_production_topology_page_indices",
     "source_floor_plan_topology_scope",
 ]

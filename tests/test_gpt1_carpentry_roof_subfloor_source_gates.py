@@ -11,10 +11,20 @@ from pb_carpentry_trade_authority import (
 )
 
 
-def test_genuine_complete_roof_axes_retain_count_as_provisional_design_estimate():
+def test_roof_axes_without_source_spacing_abstain_truss_and_batten_counts():
+    """Length×span alone must not invent 900 mm centres or 1.25 lm/m² battens."""
     spec = CarpentryElementSpec(
         element_type="roof_frame",element_id="synthetic-roof",
         description="roof",length_m=15.0,width_m=8.0,
+    )
+    assert calculate_roof_framing_items(spec) == []
+
+
+def test_genuine_source_spacing_retains_count_as_provisional_design_estimate():
+    spec = CarpentryElementSpec(
+        element_type="roof_frame",element_id="synthetic-roof",
+        description="roof",length_m=15.0,width_m=8.0,
+        truss_spacing_mm=900,batten_spacing_mm=900,
     )
     rows = calculate_roof_framing_items(spec)
     assert len(rows) == 2
@@ -38,11 +48,7 @@ def test_evidenced_roof_area_without_truss_span_is_not_licence_for_truss_count()
         element_type="roof_frame",element_id="synthetic-roof",
         description="roof",length_m=15.0,area_m2=120.0,
     )
-    rows = calculate_roof_framing_items(spec)
-    assert len(rows) == 1
-    assert rows[0].element.startswith("Timber roof battens")
-    assert rows[0].inclusion_status == "PROVISIONAL"
-    assert rows[0].quantity == 150.0
+    assert calculate_roof_framing_items(spec) == []
 
 
 @pytest.mark.parametrize("bad", [True,"15",float("inf"),float("nan"),10**400])
@@ -54,10 +60,21 @@ def test_untyped_or_unbounded_roof_axes_cannot_mint_trusses(bad):
     assert calculate_roof_framing_items(spec) == []
 
 
+def test_subfloor_area_without_joist_spacing_abstains_joist_lm():
+    spec = CarpentryElementSpec(
+        element_type="subfloor",element_id="synthetic-floor",
+        description="floor",area_m2=80.0,length_m=10.0,width_m=8.0,
+    )
+    rows = calculate_subfloor_framing_items(spec)
+    assert [x.quantity for x in rows] == [80.0]
+    assert all(x.quantity_status == "Provisional" for x in rows)
+
+
 def test_subfloor_area_and_joists_remain_visible_but_not_fake_verified():
     spec = CarpentryElementSpec(
         element_type="subfloor",element_id="synthetic-floor",
-        description="floor",area_m2=80.0,
+        description="floor",area_m2=80.0,length_m=10.0,width_m=8.0,
+        joist_spacing_mm=450,
     )
     rows = calculate_subfloor_framing_items(spec)
     assert [x.quantity for x in rows] == [80.0,192.0]
@@ -86,6 +103,7 @@ def test_matching_subfloor_metric_area_and_native_dimensions_remain_estimate():
     spec = CarpentryElementSpec(
         element_type="subfloor",element_id="synthetic-floor",
         description="floor",area_m2=80.0,length_m=10.0,width_m=8.0,
+        joist_spacing_mm=450,
     )
     rows = calculate_subfloor_framing_items(spec)
     assert [x.quantity for x in rows] == [80.0,192.0]

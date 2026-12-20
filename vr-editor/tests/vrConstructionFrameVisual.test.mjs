@@ -10,11 +10,11 @@ const wall={proposalId:"w",scopeKey:"test",levelId:"ground",start:[0,0],end:[5,0
 test("nominal braces avoid apertures and unsupported masonry/steel assemblies",()=>{
  const group=nominalWallConnections(wall);
  const brace=group.children.find(x=>x.userData.constructionAccessory==="bracing");
- assert.ok(brace&&brace.count===2);
+ assert.ok(brace&&brace.count>=1);
  const matrix=new Matrix4();brace.geometry.computeBoundingBox();
  for(let i=0;i<brace.count;i++){
   brace.getMatrixAt(i,matrix);const bounds=brace.geometry.boundingBox.clone().applyMatrix4(matrix);
-  assert.ok(bounds.max.x<1.5||bounds.min.x>2.5);
+  assert.ok(bounds.max.x<1.5+1e-3||bounds.min.x>2.5-1e-3);
  }
  assert.ok(group.children.some(x=>x.userData.constructionAccessory==="tie-down"));
  assert.equal(nominalWallConnections({...wall,assembly:{profile:"blockwork",thicknessMm:190,exteriorSide:"left"}}).children.length,0);

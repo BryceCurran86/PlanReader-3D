@@ -214,3 +214,12 @@ def test_floor_export_consumes_the_same_authenticated_scope_it_enumerates(monkey
     monkeypatch.setattr(module, "seal_live_floor_sections", export)
     _, rows, _ = module.project_live_section_customer_output(claim=claim, workspace_id=1, project_id="test")
     assert rows and len(calls) == 1
+
+
+def test_additional_mark_reserves_disjoint_existing_customer_row(monkeypatch):
+    claim=setup(monkeypatch)
+    run,rows,_=module.project_live_section_customer_output(claim=claim,workspace_id=1,project_id="test")
+    old=dict(rows[0],quantity_id="other",source_bbox=[1000,1000,1100,1100],
+             canonical_entity_ids=[],commercial_projection_provenance={"quantity":{"metadata":{
+                 "additional_finish_mark_pairs":[["occ-a","obs-other"]]}}})
+    assert module.admit_nonoverlapping_section_rows(run,rows,(old,))==()

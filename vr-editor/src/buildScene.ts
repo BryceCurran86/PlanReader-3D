@@ -51,7 +51,8 @@ function openingOutline(wall: WallVisual, opening: WallAdditionOpening) {
     atOffset(wall, b, top), atOffset(wall, b, bottom)];
 }
 
-/** Visual-only nominal timber members, not an engineered or priced assembly. */
+/** Exact draft-wall timber members from openings (plates/studs/jambs/lintels/noggings).
+ * Visual layout only — not engineered sizing, wind design or priced takeoff. */
 export function illustrativeTimberFrame(wall: WallVisual) {
   const group = new THREE.Group();
   group.userData.illustrativeFraming = true;
@@ -66,21 +67,33 @@ export function illustrativeTimberFrame(wall: WallVisual) {
   const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
   let members:ReturnType<typeof nominalFrameLayout>;
   try{members=nominalFrameLayout(length,wall.heightM,holes);}catch{return group;}
-  // One instanced draw call per wall, rather than a geometry and material per stud.
-  if(members.length){
-    const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:profile.core==="steel"?0x9aa8ad:0xc99c65,roughness:.88}),members.length);
-    const transform=new THREE.Object3D();
-    members.forEach((m,i)=>{
+  // Role-coloured instances so framing stage reads as real AU stick framing.
+  const roleColor:Record<string,number>=profile.core==="steel"?{
+    "bottom-plate":0x8a969b,"top-plate":0x8a969b,stud:0x9aa8ad,king:0x7f8c91,trimmer:0x7f8c91,
+    lintel:0x6e7a7f,sill:0x8a969b,cripple:0x9aa8ad,nogging:0x93a0a5,"end-backing":0x9aa8ad,
+  }:{
+    "bottom-plate":0xa67c52,"top-plate":0xa67c52,stud:0xd2a56c,king:0xc09058,trimmer:0xc09058,
+    lintel:0x8b6914,sill:0xb88955,cripple:0xd2a56c,nogging:0xc9a06a,"end-backing":0xd2a56c,
+  };
+  const byRole=new Map<string,typeof members>();
+  for(const m of members){const list=byRole.get(m.role)??[];list.push(m);byRole.set(m.role,list);}
+  const transform=new THREE.Object3D();
+  for(const [role,chunk] of byRole){
+    if(!chunk.length)continue;
+    const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:roleColor[role]??0xc99c65,roughness:.86}),chunk.length);
+    chunk.forEach((m,i)=>{
       transform.position.copy(atOffset(wall,(m.x0+m.x1)/2,(m.y0+m.y1)/2));
       transform.rotation.y=angle;
-      transform.scale.set(m.x1-m.x0,m.y1-m.y0,depth);
+      transform.scale.set(Math.max(1e-4,m.x1-m.x0),Math.max(1e-4,m.y1-m.y0),depth);
       transform.updateMatrix();
       mesh.setMatrixAt(i,transform.matrix);
     });
-    mesh.userData.nominalFrameRoles=members.map(m=>m.role);
+    mesh.userData.nominalFrameRoles=chunk.map(m=>m.role);
+    mesh.userData.frameRole=role;
     mesh.instanceMatrix.needsUpdate=true;
     mesh.computeBoundingBox();mesh.computeBoundingSphere();
     mesh.userData.illustrativeFraming=true;
+    mesh.castShadow=true;mesh.receiveShadow=true;
     group.add(mesh);
   }
   return group;

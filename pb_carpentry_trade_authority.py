@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple  # noqa: F401 — Optional used by spec
 
 import pb_takeoff_row_contract as takeoff_contract
 
@@ -35,8 +35,16 @@ class CarpentryElementSpec:
     area_m2: float = 0.0
     perimeter_lm: float = 0.0
     timber_grade: str = "MGP10 Kiln-Dried Pine"
-    stud_spacing_mm: int = 450
+    stud_spacing_mm: int = 0  # require source spacing; never invent 450/600 mm
     overhang_width_m: float = 0.60  # Eave overhang width
+    # Roof truss count requires source spacing or an explicit layout count.
+    # Never invent 900 mm centres (AS 4440 / fabricator layout owns spacing).
+    truss_spacing_mm: Optional[int] = None
+    joist_spacing_mm: Optional[int] = None
+    batten_spacing_mm: Optional[int] = None
+    explicit_truss_count: Optional[int] = None
+    explicit_member_count: Optional[int] = None  # bracing panels, rods, etc.
+    wind_class: str = ""  # AS 4055 token when source-owned; empty = unknown
     openings: List[Dict[str, float]] = field(default_factory=list)
     source_page: str = ""
     source_reference: str = ""
@@ -110,8 +118,6 @@ def calculate_wall_framing_items(spec: CarpentryElementSpec) -> List[CarpentryTa
         not positive(length) or not positive(height)
         or not math.isfinite(length * height)
         or height <= 0.135
-        or type(spec.stud_spacing_mm) is not int
-        or spec.stud_spacing_mm <= 0
         or not isinstance(spec.openings, (list, tuple))
     ):
         return items
@@ -125,9 +131,14 @@ def calculate_wall_framing_items(spec: CarpentryElementSpec) -> List[CarpentryTa
             return items
 
     gross_area = round(length * height, 2)
-    spacing_m = spec.stud_spacing_mm / 1000.0
-    if not math.isfinite(length / spacing_m):
-        return items
+    spacing_owned = (
+        type(spec.stud_spacing_mm) is int and spec.stud_spacing_mm > 0
+    )
+    spacing_label = (
+        f"studs @ {spec.stud_spacing_mm}mm centres"
+        if spacing_owned
+        else "stud spacing unconfirmed"
+    )
 
     # 1. Total Wall Frame Area (m²)
     items.append(CarpentryTakeoffItem(
@@ -135,7 +146,7 @@ def calculate_wall_framing_items(spec: CarpentryElementSpec) -> List[CarpentryTa
         element=f"Timber wall framing (90x45 {spec.timber_grade})",
         location=f"Wall frame · {spec.element_id}",
         substrate=f"90x45mm {spec.timber_grade} framing",
-        finish_system=f"Prefabricated/stick-built frame with studs @ {spec.stud_spacing_mm}mm centres",
+        finish_system=f"Prefabricated/stick-built frame with {spacing_label}",
         quantity=gross_area,
         unit="m²",
         quantity_status="Provisional",
@@ -165,6 +176,13 @@ def calculate_wall_framing_items(spec: CarpentryElementSpec) -> List[CarpentryTa
         notes=f"Provisional 3-plate assumption: 3 × {length:.2f} lm = {plates_lm:.2f} lm; actual plate layers need framing schedule.",
         row_role="",
     ))
+
+    # Studs / noggings require source-owned centres (never invent 450/600 mm).
+    if not spacing_owned:
+        return items
+    spacing_m = spec.stud_spacing_mm / 1000.0
+    if not math.isfinite(length / spacing_m):
+        return items
 
     # 3. Studs: (length / spacing + 1) + 2 extra per opening/corner
     base_studs = int(math.ceil(length / spacing_m)) + 1
@@ -262,24 +280,41 @@ def calculate_subfloor_framing_items(spec: CarpentryElementSpec) -> List[Carpent
         row_role="floor_area",
     ))
 
-    # 2. Floor Joists: approx 2.5 lm of joist per m² of floor area (@ 450mm crs)
-    joists_lm = round(area * 2.4, 2)
-    items.append(CarpentryTakeoffItem(
-        section=spec.section or "Structure",
-        element="Timber floor joists (190x45 / 240x45 MGP10)",
-        location=f"Joists · {spec.element_id}",
-        substrate="Deep timber joists / I-joists",
-        finish_system="Spaced @ 450mm centres, blocked at ends and over bearers",
-        quantity=joists_lm,
-        unit="lm",
-        quantity_status="Provisional",
-        source_page=spec.source_page,
-        source_reference=f"{CARPENTRY_SOURCE_PREFIX} · {spec.element_id}",
-        inclusion_status="PROVISIONAL",
-        confidence="Provisional",
-        notes=f"Provisional 2.4 lm/m² joist estimate: {joists_lm:.2f} lm across {area:.2f} m²; structural layout and sizing unverified.",
-        row_role="",
-    ))
+    # 2. Floor Joists — require source centres; never invent 450 mm / 2.4 lm/m².
+    if (
+        type(spec.joist_spacing_mm) is int
+        and spec.joist_spacing_mm > 0
+        and source_length is not None
+        and source_width is not None
+        and source_length > 0.0
+        and source_width > 0.0
+    ):
+        spacing_m = spec.joist_spacing_mm / 1000.0
+        # Joists span the shorter axis; run count along the longer.
+        span_m = min(source_length, source_width)
+        run_m = max(source_length, source_width)
+        if math.isfinite(run_m / spacing_m):
+            joist_count = int(math.ceil(run_m / spacing_m)) + 1
+            joists_lm = round(joist_count * span_m, 2)
+            items.append(CarpentryTakeoffItem(
+                section=spec.section or "Structure",
+                element="Timber floor joists (190x45 / 240x45 MGP10)",
+                location=f"Joists · {spec.element_id}",
+                substrate="Deep timber joists / I-joists",
+                finish_system=f"Spaced @ {spec.joist_spacing_mm}mm centres, blocked at ends and over bearers",
+                quantity=joists_lm,
+                unit="lm",
+                quantity_status="Provisional",
+                source_page=spec.source_page,
+                source_reference=f"{CARPENTRY_SOURCE_PREFIX} · {spec.element_id}",
+                inclusion_status="PROVISIONAL",
+                confidence="Provisional",
+                notes=(
+                    f"Provisional {joist_count} joists × {span_m:.2f}m span from source "
+                    f"{spec.joist_spacing_mm} mm crs; sizing/grade unverified."
+                ),
+                row_role="",
+            ))
 
     return items
 
@@ -326,21 +361,39 @@ def calculate_roof_framing_items(spec: CarpentryElementSpec) -> List[CarpentryTa
     if area is None or not math.isfinite(area) or area <= 0.0:
         return items
 
-    if length is None or span is None:
+    # Prefabricated truss count: require explicit layout count OR source spacing.
+    # An assumed 900 mm centres formula is not AS 4440 / fabricator evidence.
+    truss_count: Optional[int] = None
+    spacing_note = ""
+    if (
+        type(spec.explicit_truss_count) is int
+        and spec.explicit_truss_count > 0
+    ):
+        truss_count = int(spec.explicit_truss_count)
+        spacing_note = "explicit truss layout count"
+    elif (
+        type(spec.truss_spacing_mm) is int
+        and spec.truss_spacing_mm > 0
+        and length is not None
+        and span is not None
+    ):
+        spacing_m = spec.truss_spacing_mm / 1000.0
+        if math.isfinite(length / spacing_m):
+            truss_count = int(math.ceil(length / spacing_m)) + 1
+            spacing_note = f"source spacing {spec.truss_spacing_mm} mm crs"
+    elif length is None or span is None:
         # Without both dimensions the count of complete trusses is not
         # measured, and the roof area alone must not mint a nominal span.
         truss_count = None
-    else:
-        truss_count = int(math.ceil(length / 0.900)) + 1
 
-    # 1. Prefabricated Trusses (No.)
-    if truss_count is not None:
+    # 1. Prefabricated Trusses (No.) — abstain when spacing/count not source-owned.
+    if truss_count is not None and span is not None:
         items.append(CarpentryTakeoffItem(
         section="Roof",
         element=f"Prefabricated timber roof trusses ({span:.1f}m span)",
         location=f"Roof trusses · {spec.element_id}",
         substrate="Engineered gang-nail timber trusses",
-        finish_system="Erected, braced with speed-bracing and tied down with triple-grips",
+        finish_system="Erected, braced per AS 4440 and tied down per AS 1684 schedule",
         quantity=float(truss_count),
         unit="No.",
         quantity_status="Provisional",
@@ -348,29 +401,45 @@ def calculate_roof_framing_items(spec: CarpentryElementSpec) -> List[CarpentryTa
         source_reference=f"{CARPENTRY_SOURCE_PREFIX} · {spec.element_id}",
         inclusion_status="PROVISIONAL",
         confidence="Provisional",
-        notes=f"Provisional {truss_count} No. trusses estimated @ 900mm crs over {length:.2f}m source run; original truss setting-out and material unverified.",
+        notes=(
+            f"Provisional {truss_count} No. trusses from {spacing_note}"
+            f" over {length:.2f}m run; material/type needs fabricator layout."
+            if length is not None
+            else f"Provisional {truss_count} No. trusses from {spacing_note}."
+        ),
         row_role="",
     ))
 
-    # 2. Roof Battens: approx 1.25 lm per m², not actual measured
-    # original batten lengths. Preserve it as a provisional design estimate.
-    battens_lm = round(area * 1.25, 2)
-    items.append(CarpentryTakeoffItem(
-        section="Roof",
-        element="Timber roof battens (70x35mm MGP10)",
-        location=f"Roof battens · {spec.element_id}",
-        substrate="70x35mm treated timber battens",
-        finish_system="Fixed across truss top chords to receive roof sheeting",
-        quantity=battens_lm,
-        unit="lm",
-        quantity_status="Provisional",
-        source_page=spec.source_page,
-        source_reference=f"{CARPENTRY_SOURCE_PREFIX} · {spec.element_id}",
-        inclusion_status="PROVISIONAL",
-        confidence="Provisional",
-        notes=f"Provisional batten rate-based estimate: {battens_lm:.2f} lm over {area:.2f} m²; actual battens/spacing/material not source-confirmed.",
-        row_role="",
-    ))
+    # 2. Roof Battens — require source spacing + run/span; never invent 1.25 lm/m².
+    if (
+        type(spec.batten_spacing_mm) is int
+        and spec.batten_spacing_mm > 0
+        and length is not None
+        and span is not None
+    ):
+        spacing_m = spec.batten_spacing_mm / 1000.0
+        if math.isfinite(span / spacing_m):
+            batten_count = int(math.ceil(span / spacing_m)) + 1
+            battens_lm = round(batten_count * length, 2)
+            items.append(CarpentryTakeoffItem(
+                section="Roof",
+                element="Timber roof battens (70x35mm MGP10)",
+                location=f"Roof battens · {spec.element_id}",
+                substrate="70x35mm treated timber battens",
+                finish_system=f"Fixed @ {spec.batten_spacing_mm}mm crs across truss top chords",
+                quantity=battens_lm,
+                unit="lm",
+                quantity_status="Provisional",
+                source_page=spec.source_page,
+                source_reference=f"{CARPENTRY_SOURCE_PREFIX} · {spec.element_id}",
+                inclusion_status="PROVISIONAL",
+                confidence="Provisional",
+                notes=(
+                    f"Provisional {batten_count} battens × {length:.2f}m from source "
+                    f"{spec.batten_spacing_mm} mm crs; material unverified."
+                ),
+                row_role="",
+            ))
 
     return items
 
@@ -504,6 +573,85 @@ def calculate_eaves_and_cladding_items(spec: CarpentryElementSpec) -> List[Carpe
     return items
 
 
+def calculate_as1684_bracing_items(spec: CarpentryElementSpec) -> List[CarpentryTakeoffItem]:
+    """AS 1684 wall bracing units from source length/system. Capacity not invented."""
+    items: List[CarpentryTakeoffItem] = []
+    if spec.element_type != "wall_bracing":
+        return items
+    length = spec.length_m
+    if type(length) not in (int, float):
+        return items
+    try:
+        length_m = float(length)
+    except (TypeError, ValueError, OverflowError):
+        return items
+    if not math.isfinite(length_m) or length_m <= 0.0:
+        return items
+    system = (spec.description or "").strip() or "UNSPECIFIED_BRACING_SYSTEM"
+    wind = (spec.wind_class or "").strip() or "UNKNOWN"
+    items.append(CarpentryTakeoffItem(
+        section="Structure",
+        element=f"AS 1684 wall bracing unit ({system})",
+        location=f"Bracing · {spec.element_id}",
+        substrate=system,
+        finish_system=f"AS 1684 bracing panel; wind class {wind}",
+        quantity=round(length_m, 2),
+        unit="lm",
+        quantity_status="Provisional",
+        source_page=spec.source_page,
+        source_reference=f"{CARPENTRY_SOURCE_PREFIX} · {spec.element_id}",
+        inclusion_status="PROVISIONAL",
+        confidence="Provisional",
+        notes=(
+            f"Provisional bracing length {length_m:.2f} lm from source panel geometry; "
+            "kN/m capacity requires schedule witness and is not assumed."
+        ),
+        row_role="wall_bracing",
+    ))
+    return items
+
+
+def calculate_as1684_tie_down_rod_items(spec: CarpentryElementSpec) -> List[CarpentryTakeoffItem]:
+    """Cyclone rods / hold-down rods when an explicit count is source-owned."""
+    items: List[CarpentryTakeoffItem] = []
+    if spec.element_type != "cyclone_rod":
+        return items
+    if type(spec.explicit_member_count) is not int or spec.explicit_member_count <= 0:
+        return items
+    height = spec.height_m
+    if type(height) not in (int, float):
+        return items
+    try:
+        height_m = float(height)
+    except (TypeError, ValueError, OverflowError):
+        return items
+    if not math.isfinite(height_m) or height_m <= 0.0:
+        return items
+    count = int(spec.explicit_member_count)
+    diameter = (spec.notes or "").strip() or "diameter per schedule"
+    wind = (spec.wind_class or "").strip() or "UNKNOWN"
+    items.append(CarpentryTakeoffItem(
+        section="Structure",
+        element=f"AS 1684 cyclone / hold-down rods ({diameter})",
+        location=f"Tie-down · {spec.element_id}",
+        substrate="Threaded rod with AS 1684 washers",
+        finish_system=f"Continuous uplift path; wind class {wind}",
+        quantity=float(count),
+        unit="No.",
+        quantity_status="Provisional",
+        source_page=spec.source_page,
+        source_reference=f"{CARPENTRY_SOURCE_PREFIX} · {spec.element_id}",
+        inclusion_status="PROVISIONAL",
+        confidence="Provisional",
+        notes=(
+            f"Provisional {count} No. rods @ {height_m:.2f} m storey height from source "
+            "tie-down schedule; chain continuity must be verified (roof→slab)."
+        ),
+        row_role="tie_down",
+    ))
+    return items
+
+
 def generate_workspace_carpentry_takeoff(
     specs: Sequence[CarpentryElementSpec],
     workspace_id: int,
@@ -522,6 +670,10 @@ def generate_workspace_carpentry_takeoff(
             items = calculate_roof_framing_items(spec)
         elif spec.element_type in ("cladding", "eaves"):
             items = calculate_eaves_and_cladding_items(spec)
+        elif spec.element_type == "wall_bracing":
+            items = calculate_as1684_bracing_items(spec)
+        elif spec.element_type == "cyclone_rod":
+            items = calculate_as1684_tie_down_rod_items(spec)
 
         for item in items:
             all_rows.append(item.to_core_row(workspace_id, now_stamp))

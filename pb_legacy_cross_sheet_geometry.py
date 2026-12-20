@@ -1783,9 +1783,12 @@ def authenticate_maryborough_pwd_cross_sheet_correspondence(
             side_name="y0",
             support_face_coord=sides["y0"]["support_sheet"]["coordinate"],
             target_face_coord=sides["y0"]["target_sheet"]["coordinate"],
-            covered_interval_iou=sides["y0"]["covered_interval_iou"] or 0.98,
+            covered_interval_iou=y0_iou,
             status=EvidenceResolutionStatus.CORROBORATED,
             doorway_transition=d13_evidence,
+            doorway_wall_coverage=_doorway_wall_coverage(
+                box_sup, sides["y0"], d13_evidence, (top["dx"], top["dy"]),
+            ),
         ),
         CrossSheetWallEquivalenceRecord(
             support_page_id=support_page_id,

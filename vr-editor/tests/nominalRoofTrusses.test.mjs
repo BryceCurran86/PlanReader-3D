@@ -9,11 +9,14 @@ const walls=points.map((start,i)=>({proposalId:"w"+i,scopeKey:"s",levelId:"groun
 const settings={roof:"gable",pitchDeg:25,slabMm:100,ridgeDeg:0};
 test("rectangular gable trusses have complete chord/web sets with full-height bearing rods",()=>{
  const shell=connectedDraftShell(walls,settings),t=nominalRoofTrusses(shell);
- assert.ok(t.stations>10);assert.equal(t.members.length,t.stations*9);
+ assert.ok(t.stations>=8);assert.equal(t.members.length,t.stations*9);
  assert.equal(t.rods.length,t.stations*2);assert.equal(t.plates.length,t.rods.length*2);
+ assert.ok(t.speedBrace.length>4);assert.ok(t.nailPlates.length>t.stations);
+ assert.equal(t.spacingAuthority,"illustrative_900mm_not_schedule");
  for(const rod of t.rods){assert.ok(rod.a[1]<0&&rod.b[1]>2.7);assert.equal(rod.a[0],rod.b[0]);assert.equal(rod.a[2],rod.b[2]);assert.ok(Math.abs(rod.a[2])<1e-6||Math.abs(rod.a[2]-6)<1e-6);}
  const group=nominalShellFraming(shell);
  assert.ok(group.children.some(c=>c.userData.constructionAccessory==="tie-down"&&c.geometry.type==="CylinderGeometry"));
+ assert.ok(group.children.some(c=>c.userData.constructionAccessory==="bracing"));
  assert.equal(group.userData.trussPreview.certified,false);
 });
 test("openings block rods, and an absent slab cannot receive a rod anchor",()=>{
@@ -34,7 +37,7 @@ test("raised ceiling and concave roof do not invent standard truss support",()=>
 test("vaulted ceiling below the roof has clearance-checked scissor chord envelope",()=>{
  const ceiling={proposalId:"c",scopeKey:"s",levelId:"ground",start:[0,0],end:[8,6],heightM:2.65,profile:{kind:"vaulted",axis:"z",riseM:.55}};
  const shell=localBuildingShell(walls,[ceiling],settings),t=nominalRoofTrusses(shell);
- assert.ok(t.stations>10);assert.equal(t.scissorStations,t.stations);assert.equal(t.blocked,0);
+ assert.ok(t.stations>=8);assert.equal(t.scissorStations,t.stations);assert.equal(t.blocked,0);
  assert.equal(t.members.length,t.stations*9);
  for(let i=0;i<t.members.length;i+=9){
   const left=t.members[i+4],right=t.members[i+5];

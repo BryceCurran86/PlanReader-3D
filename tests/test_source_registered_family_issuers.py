@@ -374,12 +374,13 @@ def test_shared_runner_never_compares_the_project_id_to_choose_registered_issuer
             )
 
 
-def test_maryborough_retention_registry_is_office_only():
+def test_maryborough_retention_registry_preserves_office_and_recovers_pwd():
     from pb_maryborough_customer_authority import MARYBOROUGH_SOURCE_SHA256
     slots = preflight_registered_source_family_issuers(MARYBOROUGH_SOURCE_SHA256)
-    assert [(s.slot, s.expected_count) for s in slots] == [("floor_finish_area", 1), ("ceiling_area", 1)]
-    assert [s.issuers[0].function for s in slots] == [
+    assert [(s.slot, s.expected_count) for s in slots] == [("floor_finish_area", 2), ("ceiling_area", 1)]
+    assert [i.function for s in slots for i in s.issuers] == [
         "issue_all_original_maryborough_customer_quantities",
+        "issue_original_maryborough_pwd_customer_quantities",
         "issue_original_maryborough_ceiling_customer_quantities",
     ]
 
@@ -396,8 +397,11 @@ def test_original_maryborough_registered_handoff_retains_office(tmp_path):
             source_sha256=MARYBOROUGH_SOURCE_SHA256, project_id=MARYBOROUGH_PROJECT_ID)
         assert result is not None
         quantities, sealed, rows = result
-        assert len(quantities) == len(rows) == 1
-        assert quantities[0].value == 9.05352
-        assert rows[0]["location"] == "OFFICE"
-        assert rows[0]["quantity_status"] == "To review"
+        expected = {"OFFICE": 9.05352}
+        if slot.slot == "floor_finish_area":
+            expected["PWD"] = 7.854
+        assert len(quantities) == len(rows) == len(expected)
+        assert {r["location"]: r["quantity"] for r in rows} == expected
+        assert len({r["quantity_id"] for r in rows}) == len(expected)
+        assert all(r["quantity_status"] == "To review" for r in rows)
         verify_sealed_customer_output(sealed, rows)

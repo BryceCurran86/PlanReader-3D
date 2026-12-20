@@ -124,11 +124,11 @@ def layered_room_pdf(*, vertical_pairs: str = "both", door: bool = True, wall_la
     return doc.tobytes()
 
 
-def _chain(data: bytes, *, rings: bool):
+def _chain(data: bytes, *, rings: bool, decoded_pages=("1",)):
     source = SourceVisibilityProducer(producer_method="layered-ring-wiring-test", producer_version="1")
     published = source.ingest_native_pdf_bytes(
         document_id="layered-ring-wiring-doc", source_bytes=data,
-        source_locator="memory://layered-ring-wiring.pdf", page_ids=("1",),
+        source_locator="memory://layered-ring-wiring.pdf", page_ids=decoded_pages,
     )
     wall_opening = compose_live_wall_opening_authority(
         source_visibility_producer=source, revision_id=published.revision.revision_id,
@@ -918,3 +918,213 @@ def test_automatic_scope_reconciliation_retains_existing_faces_and_rejects_overl
     merged=reconcile_automatic_ring_scope(baseline,selector,candidate)
     assert merged.scope.records==(*original.records,shifted)
     assert not merged.scope.face_universe_complete
+
+
+def test_reference_stage_recovers_real_owned_area_from_offset_rails():
+    from hashlib import sha256
+    from copy import deepcopy
+    from pb_dimension_referenced_room_stage import stage_for_page
+    with fitz.open(stream=layered_room_pdf(vertical_pairs="full_only",offset_rails=True),filetype="pdf") as doc:
+        page=doc[0]
+        page.draw_line((100,40),(250,40),color=(0,0,0),width=1)
+        page.draw_line((100,32),(100,48),color=(0,0,0),width=1)
+        page.draw_line((250,32),(250,48),color=(0,0,0),width=1)
+        page.insert_text((164,37),"3600",fontsize=9)
+        data=doc.tobytes()
+    source, _, _, rooms = _chain(data,rings=True)
+    producer=SameViewRoomAreaProducer.from_source(source=source,rooms=rooms)
+    assert producer.publish().records == ()
+    # Use real original PDF extraction; the face strips here are the four
+    # known physical room faces from the source test fixture.
+    with fitz.open(stream=data,filetype="pdf") as doc:
+        stage=stage_for_page(doc[0],page_index=0,strips={
+            "a": [(100,80),(100,180)], "b": [(250,80),(250,180)],
+            "c": [(100,80),(250,80)], "d": [(100,180),(250,180)],
+        },rings=(),floor_plan_page=True,companion_plans=()).to_dict()
+    assert stage["status"] == "CANDIDATE"
+    def recover(block, digest=sha256(data).hexdigest()):
+        trace=SimpleNamespace(source_sha256=digest,page_index=0,summary={"dimension_reference_stage":block})
+        return producer.publish(canonical_source_traces=(trace,))
+    actual=recover(stage)
+    assert actual.status is EvidenceResolutionStatus.CORROBORATED
+    assert actual.records[0].area_evidence.normalized_value == pytest.approx(8.64)
+    # Existing independently published areas are byte-identical.
+    existing=producer.publish(layered_ring_box_selection_shadow=True)
+    trace=SimpleNamespace(source_sha256=sha256(data).hexdigest(),page_index=0,summary={"dimension_reference_stage":stage})
+    assert producer.publish(layered_ring_box_selection_shadow=True,canonical_source_traces=(trace,)) == existing
+    assert recover(stage,"0"*64).records == ()
+    bad=deepcopy(stage)
+    bad["reference_lines"][0]["status"]="PROJECTED_UNAUTHENTICATED"
+    assert recover(bad).records == ()
+    bad=deepcopy(stage)
+    for figure in bad["figures"]:
+        figure["companion_page_index"]=1
+    assert recover(bad).records == ()
+    bad=deepcopy(stage)
+    for figure in bad["figures"]:
+        figure["value_mm"] += 1
+    assert recover(bad).records == ()
+
+
+def test_registered_companion_recovers_owned_room_area_from_original_pdf(tmp_path):
+    from hashlib import sha256
+    from copy import deepcopy
+    from pb_dimension_referenced_room_stage import (
+        stage_for_page, page_role_decision, companion_plan_evidence,
+    )
+    from pb_live_physical_net_wall_integration import _retain_reference_room_areas
+    with fitz.open(stream=layered_room_pdf(vertical_pairs="full_only",offset_rails=True),filetype="pdf") as doc:
+        page=doc[0]
+        for i in range(15):
+            page.draw_line((305+i*3,50+i),(305+i*3,125+i*2),width=.4)
+        for y in (40,220,260):
+            page.draw_line((100,y),(250,y),width=1)
+            page.draw_line((100,y-6),(100,y+6),width=1)
+            page.draw_line((250,y-6),(250,y+6),width=1)
+            page.insert_text((164,y-3),"3600",fontsize=9)
+        for x in (40,60):
+            page.draw_line((x,80),(x,180),width=1)
+            page.draw_line((x-6,80),(x+6,80),width=1)
+            page.draw_line((x-6,180),(x+6,180),width=1)
+            page.insert_text((x-3,147),"2400",fontsize=9,rotate=90)
+        one=doc.tobytes()
+    with fitz.open(stream=one,filetype="pdf") as doc, fitz.open(stream=one,filetype="pdf") as original:
+        page=doc.new_page(width=1190,height=842)
+        page.show_pdf_page(fitz.Rect(400,200,800,500),original,0)
+        page.draw_rect(fitz.Rect(780,706,1160,812),width=.5)
+        for j,label in enumerate(("DRAWING TITLE","DRAWING NO","SCALE","DRAWN BY","DATE")):
+            page.insert_text((800+j*60,720),label,fontsize=7)
+        page.insert_text((800,733),"FLOOR FINISHES & PARTITIONS",fontsize=10)
+        data=doc.tobytes()
+    source,_,_,rooms=_chain(data,rings=True,decoded_pages=("1","2"))
+    producer=SameViewRoomAreaProducer.from_source(source=source,rooms=rooms)
+    assert producer.publish().records == ()
+    with fitz.open(stream=data,filetype="pdf") as doc:
+        companion=companion_plan_evidence(doc[1],1,page_role_decision(doc[1],1))
+        assert companion is not None
+        stage=stage_for_page(doc[0],page_index=0,strips={
+            "a":[(100,80),(100,180)],"b":[(250,80),(250,180)],
+            "c":[(100,80),(250,80)],"d":[(100,180),(250,180)],
+        },rings=(),floor_plan_page=True,companion_plans=(companion,)).to_dict()
+    assert stage["companion_registrations"][0]["status"] == "REGISTERED", repr(stage["companion_registrations"])
+    # Only the registered companion figures are offered to the consumer in this test.
+    stage["figures"]=[f for f in stage["figures"] if f["companion_page_index"]==1]
+    def recover(block):
+        trace=SimpleNamespace(source_sha256=sha256(data).hexdigest(),page_index=0,summary={"dimension_reference_stage":block})
+        return producer.publish(canonical_source_traces=(trace,))
+    result=recover(stage)
+    assert len(result.records)==1, result.unresolved_first_failure_codes
+    record=result.records[0]
+    assert record.area_evidence.normalized_value==pytest.approx(8.64)
+    assert record.source_dimension_page_id=="2"
+    assert record.area_evidence.metadata["source_dimension_box_pdf_pts"]==pytest.approx([500,280,650,380],abs=.5)
+    assert record.area_evidence.metadata["registered_dimension_target_box_pdf_pts"]==pytest.approx([100,80,250,180])
+    # Reprove the actual sealed PDF producer's source-to-target transform.
+    # This fixture has no authenticated viewport, so the final production
+    # section metric consumer must still withhold rather than invent a view.
+    from pb_section_figured_metric_connection import (
+        resolve_figured_section_metric_receipt, _registered_companion_target_bounds,
+    )
+    from pb_geometry_takeoff_model import MeasurementAuthorityType
+    room = next(r for r in rooms.rooms if r.physical_room_id == record.physical_room_id)
+    atom = record.area_evidence
+    floor = SimpleNamespace(metric_area_quantity_id="test-parent", polygon_pdf_pts=room.polygon_pdf_pts,
+        source_room_face_record_id=room.source_room_face_record_id, snapshot_id=room.snapshot_id,
+        document_id=room.document_id, page_id=room.page_id, viewport_id=room.viewport_id,
+        revision_id=room.revision_id, source_sha256=room.source_sha256)
+    quantity = SimpleNamespace(quantity_id="test-parent", authority=MeasurementAuthorityType.DOCUMENTED_DIMENSION.value,
+        abstained=False, blocking_reasons=(), evidence_ids=(atom.evidence_id,), value=atom.normalized_value)
+    assert _registered_companion_target_bounds(record, floor=floor, same_view=record) == [100,80,250,180]
+    assert floor.viewport_id is None and atom.viewport_id is None
+    assert resolve_figured_section_metric_receipt(
+        floor=floor, room=room, quantity=quantity, runtime_results=(result,)) is None
+    bad=deepcopy(stage)
+    bad["companion_registrations"][0]["translation_pt"][0]+=24
+    assert recover(bad).records==()
+    bad=deepcopy(stage)
+    bad["companion_registrations"][0]["linework"]["corroborated"]=False
+    assert recover(bad).records==()
+    assert _retain_reference_room_areas(result, SimpleNamespace(records=(record,))).records==()
+
+
+def test_ring_with_interior_exclusion_cannot_become_simple_room_face():
+    from dataclasses import replace
+    data = layered_room_pdf(vertical_pairs="full_only")
+    sha = hashlib.sha256(data).hexdigest()
+    result = build_from_pdf_bytes(data, source_sha256=sha, page_index=0)
+    candidate = next(r for r in result.rings if r.status is EvidenceResolutionStatus.CANDIDATE)
+    kwargs = dict(document_id="d", revision_id="r", source_sha256=sha, snapshot_id="s",
+                  page_id="1", decision_scope_id="wall-source:page-1")
+    assert layered_ring_room_face_scope(replace(result, rings=(candidate,)), **kwargs).records
+    hole = ((130., 100.), (140., 100.), (140., 110.), (130., 110.))
+    for changed in (replace(candidate, hole_count=1, interior_hole_rings_pdf_pts=(hole,)),
+                    replace(candidate, hole_count=1),
+                    replace(candidate, interior_hole_rings_pdf_pts=(hole,))):
+        scope = layered_ring_room_face_scope(replace(result, rings=(changed,)), **kwargs)
+        assert scope is None or not scope.records
+
+
+def test_outline_recovery_requires_existing_metric_and_finished_face_gates():
+    with pytest.raises(ValueError, match="figured-box and finished-face gates"):
+        layered_ring_scope_overrides(object(), revision_id="r", page_ids=("1",),
+                                     wall_outline_continuity=True)
+    with pytest.raises(ValueError, match="explicit boolean"):
+        layered_ring_scope_overrides(object(), revision_id="r", page_ids=("1",),
+                                     wall_outline_continuity=1)
+
+
+def test_outline_pdf_wrapper_preserves_explicit_source_option(monkeypatch):
+    import pb_layered_wall_doorway_room_ring_shadow as module
+    data = layered_room_pdf()
+    sha = hashlib.sha256(data).hexdigest()
+    calls = []
+    sentinel = object()
+    def capture(drawings, **kwargs):
+        calls.append(kwargs)
+        return sentinel
+    monkeypatch.setattr(module, "build_layered_wall_doorway_room_rings", capture)
+    assert module.build_from_pdf_bytes(data, source_sha256=sha, page_index=0) is sentinel
+    assert "wall_outline_continuity" not in calls[-1]
+    assert module.build_from_pdf_bytes(data, source_sha256=sha, page_index=0,
+        dark_painted_wall_source=True, wall_outline_continuity=True) is sentinel
+    assert calls[-1]["wall_outline_continuity"] is True
+
+def test_partial_ordinary_recovery_retries_outline_against_retained_scope(monkeypatch):
+    from dataclasses import replace
+    from pb_source_room_face_authority import SourceRoomFaceAuthority
+    import pb_layered_wall_doorway_room_face_scope_shadow as scope_module
+    source, published, wall_opening, _ = _chain(layered_room_pdf(), rings=False)
+    original_resolve = SourceRoomFaceAuthority.resolve_scope
+    original_produce = scope_module.layered_ring_scope_overrides
+    original_reconcile = scope_module.reconcile_automatic_ring_scope
+    ordinary = original_produce(source, revision_id=published.revision.revision_id,
+                               page_ids=("1",), finished_face_gate=True)
+    assert ordinary
+    key, issued = next(iter(ordinary.items()))
+    assert not issued.scope.face_universe_complete
+    calls = []
+    def missing(self, selector):
+        result = original_resolve(self, selector)
+        if LAYERED_RING_SCOPE_REASON not in result.reason_codes:
+            return replace(result, records=(), scope_complete=False,
+                           status=EvidenceResolutionStatus.ABSTAINED)
+        return result
+    def produce(*args, **kwargs):
+        calls.append(bool(kwargs.get("wall_outline_continuity")))
+        # The same source scope on the retry is competing, not additive.
+        return ordinary
+    baselines = []
+    def reconcile(authority, selector, new):
+        baselines.append(tuple(r.record_id for r in authority.resolve_scope(selector).records))
+        return original_reconcile(authority, selector, new)
+    monkeypatch.setattr(SourceRoomFaceAuthority, "resolve_scope", missing)
+    monkeypatch.setattr(scope_module, "layered_ring_scope_overrides", produce)
+    monkeypatch.setattr(scope_module, "reconcile_automatic_ring_scope", reconcile)
+    result = compose_live_canonical_rooms(
+        source_visibility_producer=source, wall_opening_composition=wall_opening,
+        automatic_doorway_room_recovery=True)
+    assert calls == [False, True]
+    assert baselines == [(), tuple(r.record_id for r in issued.scope.records)]
+    assert result.rooms
+    assert {r.source_room_face_record_id for r in result.rooms} == {
+        r.record_id for r in issued.scope.records}

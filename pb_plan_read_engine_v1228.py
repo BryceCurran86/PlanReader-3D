@@ -719,7 +719,7 @@ def enhance_document_pages(app: Any, document_id: int, *, visual_budget: int = 4
                     )
                 except Exception:
                     analysis = title_authority.PageAnalysis(page_no=page_no, width=0.0, height=0.0, source="none")
-                pending.append((page, meta, analysis, visual_title))
+                pending.append((page, meta, analysis, visual_title, page_type))
             app.set_workspace_setting(workspace_id, _page_read_key(int(page["id"])), json.dumps({
                 "version": VERSION,
                 "native_signature": input_signatures.get(int(page["id"]), ""),
@@ -733,8 +733,13 @@ def enhance_document_pages(app: Any, document_id: int, *, visual_budget: int = 4
     # Drawing titles come from the page-title authority, resolved across the
     # document's sheets. It fails closed; only then may a high-confidence
     # visual read fill the title, and it stays marked as provisional.
-    for (page, meta, _analysis, visual_title), result in zip(pending, title_authority.resolve_document([item[2] for item in pending])):
+    for (page, meta, _analysis, visual_title, page_type), result in zip(pending, title_authority.resolve_document([item[2] for item in pending])):
         meta.update(result.meta())
+        resolved_type, confidence, evidence = registration.resolved_title_role_fallback(
+            page_type, meta["confidence"], meta["evidence"], result)
+        if resolved_type != page_type:
+            app.lexecute("UPDATE pages SET page_type=? WHERE id=?", (resolved_type, int(page["id"])))
+            meta.update(confidence=confidence, evidence=evidence)
         page_no = int(page.get("page_no") or 0)
         final_label = registration._authoritative_page_label(page.get("page_label"), page_no, result.sheet_number)
         if final_label != _norm(page.get("page_label")):

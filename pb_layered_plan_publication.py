@@ -55,6 +55,8 @@ class LayeredPlanPublication:
     not_published: tuple[dict, ...] = ()
     measurement: Optional[object] = None
     family_runs: tuple[tuple[str, object], ...] = ()  # the same quantities, sealed per handoff family run
+    # Original producer recovery census, never a second source of quantities.
+    commercial_recovery_reviews: tuple[dict, ...] = ()
 
     def totals(self) -> dict:
         out: dict[str, dict] = {}
@@ -355,7 +357,8 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         label = ident("opening_label", page_no, (*o.box, o.width_mm, o.height_mm or 0))
         kind = o.kind or "opening"
         base = dict(page=page_no, where=o.box, section="Openings", location=f"{o.label_text} ({o.wall_role} wall)",
-                    figured=(label,), opening_kind=o.kind, basis="printed opening size, found at one drawn gap")
+                    figured=(label,), opening_kind=o.kind, basis=("printed opening size and paired interrupted wall-head faces"
+                    if o.kind == "passage" else "printed opening size, found at one drawn gap"))
         name = kind.capitalize()
         issue("opening_count", entity, 1.0, "ea", element=f"{name} count", semantic=f"{kind}_count:{entity}", **base)
         issue("opening_width", entity, o.width_mm / 1000.0, "m", element=f"{name} width", semantic=f"{kind}_width:{entity}", **base)
@@ -458,7 +461,11 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
     # one row per measured surface (with the switch on): a room's floor area is issued on its own only when no floor
     # finish row already carries the same measurement of the same room
     for r in plan.rooms if building_ceiling_totals else ():
-        if r.box not in floor_in_finish:
+        # The detail and combined-room branches have already issued the
+        # finished surface for their exact plan-room membership in covered.
+        # The original frame remains in plan.rooms for geometry and wall/
+        # ceiling calculations; do not sell a second floor measurement.
+        if r.box not in floor_in_finish and r.box not in covered:
             issue("floor_area", ident("room", page_no, r.box), r.area_m2, "m2", element="Floor area (frame)",
                   section="Floors", semantic=f"floor_area:{ident('room', page_no, r.box)}", page=page_no, where=r.box,
                   location=r.where, basis=FRAME_BASIS)

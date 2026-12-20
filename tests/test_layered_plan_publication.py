@@ -180,14 +180,24 @@ def test_a_normal_run_publishes_the_confirmed_plan(tmp_path, monkeypatch):
     from pb_source_closed_run_export import sealed_source_closed_run_from_dict
 
     confirmed(monkeypatch)
-    summary = handoff_run(tmp_path, monkeypatch, plan(labels=[*LABELS, *ROOMS]), None)
-    assert summary["layered_plan_publication"]["adopted"] and summary["status"] == "sealed" and summary["customer_rows_verified"]
-    rows = json.loads(Path(summary["customer_rows_file"]).read_text(encoding="utf8"))
-    sealed = sealed_source_closed_run_from_dict(json.loads(Path(summary["combined_run_file"]).read_text(encoding="utf8")))
-    assert verify_sealed_customer_output(sealed, rows).customer_row_count == len(rows) == summary["verified_customer_row_count"]
-    assert {r["quantity_family"] for r in rows} >= {"floor_area", "ceiling_lining", "opening_count", "opening_width"}
-    # this sheet has no door height note, so its net walls are listed as missing, not filled in
-    assert summary["unemitted_families"] == ["wall_net_area"] and not summary["benchmark_score_granted"]
+    for totals in (False, True):        # True is the default since 13 December 2026
+        out = tmp_path / str(totals)
+        out.mkdir()
+        summary = handoff_run(out, monkeypatch, plan(labels=[*LABELS, *ROOMS]), None,
+                              layered_building_ceiling_totals=totals)
+        assert summary["layered_plan_publication"]["adopted"] and summary["status"] == "sealed" and summary["customer_rows_verified"]
+        rows = json.loads(Path(summary["customer_rows_file"]).read_text(encoding="utf8"))
+        sealed = sealed_source_closed_run_from_dict(json.loads(Path(summary["combined_run_file"]).read_text(encoding="utf8")))
+        assert verify_sealed_customer_output(sealed, rows).customer_row_count == len(rows) == summary["verified_customer_row_count"]
+        families = {r["quantity_family"] for r in rows}
+        assert families >= {"ceiling_lining", "opening_count", "opening_width"}
+        # switch off: a floor area row per room; on: the room's floor is carried by its finish or ceiling row (B122)
+        assert ("floor_area" in families) is (not totals) or "floor_finish_area" in families
+        # this sheet has no door height note, so its net walls are listed as missing, not filled in; with the switch on
+        # the floor area family itself is empty because each room's floor is carried by its finish or ceiling row
+        assert summary["unemitted_families"] == (["floor_area", "wall_net_area"] if totals and "floor_area" not in families
+                                                 else ["wall_net_area"])
+        assert not summary["benchmark_score_granted"]
 
 
 @pytest.mark.parametrize("case", ["switched_off", "not_confirmed", "not_layered"])

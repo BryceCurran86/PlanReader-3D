@@ -50,3 +50,41 @@ def test_invalid_dimension(monkeypatch):
 
 def test_duplicate_receipt(monkeypatch):
     assert check(monkeypatch,lambda c,r,q,a:setattr(q,"evidence_ids",("e","e"))) is None
+
+
+def test_connected_rcp_viewport_requires_exact_original_page_and_view(monkeypatch):
+    import fitz
+    import pb_cross_view_ceiling_finish_authority as authority
+    import pb_viewport_segmentation as segmentation
+    from pb_section_material_session import resolve_section_rcp_viewport
+
+    with fitz.open() as document:
+        document.new_page()
+        payload = document.tobytes()
+    source = NS(published_snapshot_for_revision=lambda revision:
+                NS(coverage=NS(decoded_pages=("1",))))
+    monkeypatch.setattr(authority, "_rcp_viewports", lambda *a, **k: {})
+    monkeypatch.setattr(authority, "_source_bytes", lambda *a: payload)
+    view = NS(view_id="v", page_number=1, view_type="reflected_ceiling_plan",
+              status="resolved", bounding_box=(0, 0, 10, 10))
+    found = [view]
+    def segment(page, **kwargs):
+        assert kwargs == dict(page_number=1, source_connected_table_cell_shadow=True,
+                              source_native_multipath_semantic_frame_shadow=True,
+                              source_connected_text_cell_plan_frame_shadow=True)
+        return tuple(found)
+    monkeypatch.setattr(segmentation, "segment_page_viewports", segment)
+    monkeypatch.setattr(segmentation, "is_segment_page_viewports_product", lambda v: v in found)
+    monkeypatch.setattr(segmentation, "validate_non_overlapping_viewports", lambda vs: True)
+    def resolve(page="1", viewport="v"):
+        return resolve_section_rcp_viewport(source, revision_id="r", page_id=page, viewport_id=viewport)
+    assert resolve() == ((0., 0., 10., 10.), True)
+    assert resolve("2") == (None, False)
+    assert resolve(viewport="other") == (None, False)
+    found.append(view)
+    assert resolve() == (None, False)
+    found[:] = [NS(**{**vars(view), "view_type": "floor_plan"})]
+    assert resolve() == (None, False)
+    # Ordinary authority must win, without calling the fallback.
+    monkeypatch.setattr(authority, "_rcp_viewports", lambda *a, **k: {("1", "v"): (1, 1, 5, 5)})
+    assert resolve() == ((1, 1, 5, 5), False)

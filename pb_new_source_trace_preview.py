@@ -199,11 +199,13 @@ def _canonical_source_trace_model(
             # those producer-owned refs so every consumer can independently
             # reprove the closure id instead of trusting a transported id.
             "native_word_refs": [
-                str(value) for value in closure.native_word_refs
+                str(value) for value in getattr(closure, "native_word_refs", ()) or ()
             ],
             "wall_path_indices": [
                 int(value) for value in closure.wall_path_indices
             ],
+            **({"frame_host_paths": list(closure.frame_host_paths)}
+               if getattr(closure, "frame_host_paths", ()) else {}),
             "physical_opening_authenticated": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
@@ -585,6 +587,8 @@ def source_native_trace_preview(
         raster_boundary_evidence = {}
         raster_inside_face_reason = "not_raster_source_page"
         fixture_restore_evidence = None
+        cur_b01_review_census = None
+        com06_08_evidence = None
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -611,6 +615,9 @@ def source_native_trace_preview(
         # on whatever layer they were drawn: never exterior-wall boundary.
         frame_words = page.get_text("words")
         from pb_source_named_post_path_scope import mark_source_named_post_paths
+        source_role_drawings, _ = mark_source_named_post_paths(
+            drawings, drawings, frame_words,
+        )
         strict_wall_drawings, _ = mark_source_named_post_paths(
             drawings, strict_wall_drawings, frame_words,
         )
@@ -641,9 +648,34 @@ def source_native_trace_preview(
         wall_drawings, drafting_paths_blanked = blank_anonymous_drafting_paths(
             drawings, wall_drawings, drafting_groups,
         )
-        from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
+        from pb_source_grouped_trace_filter import (
+            blank_grouped_nonstructural_paths,
+            grouped_nonstructural_review_census,
+        )
+        # CUR-B01: blank only source-authenticated nonstructural paths.
+        # Uncorroborated hatch/color hints stay out of the live wall mask.
+        # GPT owns physical room closure — this step never invents rings.
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
-            drawings, strict_wall_drawings, wall_drawings, frame_words)
+            drawings, strict_wall_drawings, wall_drawings, frame_words,
+        )
+        try:
+            cur_b01_review_census = grouped_nonstructural_review_census(
+                drawings,
+                fixture_path_ids=fixture_paths_blanked,
+                page_index=page_index,
+                source_sha256=sha,
+            )
+        except Exception:
+            cur_b01_review_census = {
+                "lane": "cursor_cur_b01_nonstructural_review_census",
+                "status": "ABSTAINED",
+                "reason": "nonstructural_review_census_unavailable",
+                "applies_to_live_wall_mask": False,
+                "review_hints_apply_to_live_wall_mask": False,
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
         # Exact diagonal-box wall-mounted symbols are source annotation ink,
         # not a second wall face.  The existing generic recognizer requires a
         # complete, uncontested motif backed by one wall face and preserves
@@ -740,7 +772,10 @@ def source_native_trace_preview(
                 ),
                 source_ink_already_scoped=True,
                 source_words=source_words,
-                window_source_drawings=drawings,
+                # Keep every original native path and its ink for opening
+                # evidence, while transporting source-proved semantic roles
+                # to the exterior role audit as well as the cleaned wall set.
+                window_source_drawings=source_role_drawings,
                 source_page_index=page_index,
                 viewport_pdf_pts=viewport_pdf_pts,
                 admit_wall_joint_paint=admit_wall_joint_paint,
@@ -863,6 +898,7 @@ def source_native_trace_preview(
                 strict_wall_drawings if neutral_dark_added else None
             ),
             wall_end_stroke_closures=False,
+            wall_outline_continuity=source_modality.route == "native_vector",
             viewport_pdf_pts=panes,
             # copies: the applied notes written into the block below must not change the tracer's inputs between traces
             source_owned_doorway_chords=() if doorway_chords is None else tuple(dict(c) for c in doorway_chords["chords"]),
@@ -878,6 +914,105 @@ def source_native_trace_preview(
             **tracer_kwargs,
             barrier_view=recorder,
         )
+        # Recover historical face/jamb source evidence only when a dense
+        # native plan has no canonical enclosed-room candidate. Never
+        # substitute speculative bands for the canonical barrier model.
+        historical_wall_recovery = None
+        if (source_modality.route == "native_vector" and len(drawings) > 20000
+                and not any(r.status.value == "candidate" for r in result.rings)):
+            from pb_source_historical_wall_recovery_review import recover_historical_wall_candidate_review
+            try:
+                historical_wall_recovery = recover_historical_wall_candidate_review(
+                    source_bytes, strict_wall_drawings, source_sha256=sha,
+                    page_index=page_index)
+            except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
+                historical_wall_recovery = {
+                    "status": "ABSTAINED", "reason": "historical_source_recovery_unavailable",
+                    "applies_to_canonical_barriers": False,
+                    "physical_wall_authenticated": False,
+                    "measurement_authorized": False, "commercial_publishable": False,
+                }
+        # Try only independently paired jamb returns, never the entire
+        # speculative merged-face inventory. The same canonical builder
+        # consumes them before gap/room construction.
+        if (historical_wall_recovery is not None
+                and historical_wall_recovery.get("status") == "CANDIDATE"
+                and (historical_wall_recovery.get("independent_paired_jamb_candidate_count", 0)
+                     or historical_wall_recovery.get("double_outline_junction_candidate_count", 0)
+                     or historical_wall_recovery.get("source_painted_body_candidate_count", 0))):
+            from pb_source_historical_wall_recovery_review import accepts_paired_jamb_retry
+            retry_viewport = tuple(historical_wall_recovery["viewport_pdf_pts"])
+            # Preserve the independently accepted narrow recovery even if a
+            # larger painted-body hypothesis competes with a retained opening.
+            # Each stage compares against the most recent accepted topology.
+            source_words_for_retry = page.get_text("words")
+            retry_stages = [("paired_jamb_retry", False)]
+            if historical_wall_recovery.get("source_painted_body_candidate_count", 0):
+                retry_stages.append(("painted_body_retry", True))
+            for retry_name, include_paint in retry_stages:
+                retry_recorder = BarrierRecorder()
+                retry_options = dict(tracer_kwargs, source_paired_jamb_returns=True,
+                                     source_painted_body_recovery=include_paint,
+                                     source_paired_jamb_viewport=retry_viewport)
+                retried = build_layered_wall_doorway_room_rings(
+                    wall_drawings, source_native_cs_jamb_closure=False,
+                    source_native_internal_swing_closure=False,
+                    **retry_options, barrier_view=retry_recorder)
+                accepted = accepts_paired_jamb_retry(
+                    result, retried, recorder, retry_recorder,
+                    viewport=retry_viewport, source_words=source_words_for_retry)
+                historical_wall_recovery[retry_name] = {
+                    "accepted": accepted,
+                    "wall_strip_count": retried.wall_strip_count,
+                    "unresolved_gap_count": retried.unresolved_gap_count,
+                    "room_candidate_count": sum(r.status.value == "candidate" for r in retried.rings),
+                }
+                if accepted:
+                    result, recorder, tracer_kwargs = retried, retry_recorder, retry_options
+                    historical_wall_recovery["applies_to_canonical_barriers"] = True
+            # Next collector historically omitted the dark-painted face/jamb
+            # pathway. When jamb/painted retries still leave zero labelled
+            # rooms, transfer only labelled dark-painted candidates that keep
+            # every prior closure. Never bridge unresolved gaps or mint FIRM.
+            if not any(r.status.value == "candidate" for r in result.rings):
+                from pb_layered_wall_doorway_room_ring_shadow import (
+                    build_layered_wall_doorway_room_rings as build_dark_painted_rings,
+                )
+                from pb_source_historical_wall_recovery_review import (
+                    labelled_dark_painted_room_recovery,
+                )
+                dark = None
+                try:
+                    dark = build_dark_painted_rings(
+                        wall_drawings,
+                        source_sha256=sha,
+                        page_index=page_index,
+                        dark_painted_wall_source=True,
+                        door_jamb_returns=True,
+                    )
+                    recovered, why = labelled_dark_painted_room_recovery(
+                        result,
+                        dark,
+                        viewport=retry_viewport,
+                        source_words=source_words_for_retry,
+                    )
+                except (ValueError, TypeError, RuntimeError, OSError, AttributeError, IndexError):
+                    recovered, why = None, "dark_painted_room_recovery_unavailable"
+                historical_wall_recovery["dark_painted_room_recovery"] = {
+                    "accepted": recovered is not None,
+                    "reason": why,
+                    "wall_strip_count": getattr(dark, "wall_strip_count", None),
+                    "raw_ring_count": len(getattr(dark, "rings", ()) or ()),
+                    "labelled_room_candidate_count": (
+                        len(recovered.rings) if recovered is not None else 0
+                    ),
+                }
+                if recovered is not None:
+                    result = recovered
+                    historical_wall_recovery["applies_to_canonical_barriers"] = True
+                    historical_wall_recovery["canonical_room_source"] = (
+                        "labelled_dark_painted_face_jamb_pathway"
+                    )
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
         doorway_chord_shadow = None
@@ -1187,6 +1322,87 @@ def source_native_trace_preview(
         zoom = min(1.2, 1800 / max(float(rect.width), float(rect.height)))
         png = canvas.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
         preview.close()
+        # Cursor MB05/MB06/MB07: exclusion classification + net-area candidate +
+        # open-plan section grouping. Additive summary only — never FIRM.
+        mb05_mb07_evidence = None
+        try:
+            from pb_cursor_mb_exclusion_net_openplan_shadow import (
+                cursor_mb05_mb06_mb07_packet,
+            )
+
+            # Section labels must be typed open-plan evidence, not every page
+            # word. Preview leaves this empty unless a caller/sidecar supplies
+            # marked section rows; MB07 then ABSTAINS honestly without a parent.
+            section_label_rows: list[dict] = []
+            wall_seg_boxes = []
+            for strip in getattr(recorder, "strips", ()) or ():
+                box = getattr(strip, "bbox_pdf_pts", None) or getattr(strip, "bbox", None)
+                if box is not None and len(box) >= 4:
+                    wall_seg_boxes.append(tuple(float(v) for v in box[:4]))
+            mb05_mb07_evidence = cursor_mb05_mb06_mb07_packet(
+                rings=result.rings,
+                fixture_restore_evidence=(
+                    fixture_restore_evidence
+                    if isinstance(fixture_restore_evidence, dict)
+                    else None
+                ),
+                section_labels=section_label_rows,
+                wall_segment_bboxes=wall_seg_boxes,
+                page_index=page_index,
+                source_sha256=sha,
+            )
+        except Exception:
+            mb05_mb07_evidence = {
+                "lane": "cursor_mb05_mb06_mb07",
+                "status": "ABSTAINED",
+                "reason": "mb05_mb06_mb07_evidence_unavailable",
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "mutates_canonical_walls_openings_rooms": False,
+            }
+        # Cursor COM06/07/08: feature ceiling, flooring allowance, missing
+        # measurement recovery — commercial review envelopes only.
+        com06_08_evidence = None
+        try:
+            from pb_cursor_com06_08_commercial_integration_shadow import (
+                build_com06_08_commercial_integration_packet,
+            )
+            # Actual chain/drawn opening publishers own COM08 recovery
+            # records. Never run a second raster/door extractor here.
+            com06_08_evidence = build_com06_08_commercial_integration_packet(
+                source_sha256=sha,
+                page_index=page_index,
+                revision_id=f"preview:{sha[:12]}:p{page_index}",
+            )
+        except Exception:
+            com06_08_evidence = {
+                "lane": "cursor_com06_08_commercial_integration",
+                "status": "ABSTAINED",
+                "reason": "com06_08_commercial_integration_unavailable",
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "takeoff_eligible": False,
+            }
+        # Use the final canonical Next trace (which already ran outline
+        # continuity and monotonic recovery), never adopt a legacy retry.
+        grouped_room_closure = None
+        try:
+            from pb_cursor_grouped_physical_room_closure_shadow import (
+                review_existing_canonical_grouped_rooms,
+            )
+            grouped_room_closure = review_existing_canonical_grouped_rooms(
+                wall_drawings, result=result, page=page,
+                page_role=dimension_page_role, source_route=source_modality.route,
+                source_sha256=sha, page_index=page_index,
+            )
+        except (ValueError, TypeError, RuntimeError, AttributeError, OSError, KeyError, IndexError) as exc:
+            grouped_room_closure = {
+                "status": "ABSTAINED",
+                "reason": f"canonical_grouped_room_review_unavailable:{type(exc).__name__}",
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
         summary = {
             "source_sha256": sha,
             "page_index": page_index,
@@ -1426,6 +1642,8 @@ def source_native_trace_preview(
             "source_path_candidate_counts": native_wall_counts,
             "candidate_enclosed_regions": len(result.rings),
             "temporary_opening_closures": len(result.closures),
+            **({"historical_wall_recovery_review": historical_wall_recovery}
+               if historical_wall_recovery is not None else {}),
             "canonical_source_trace_model": _canonical_source_trace_model(
                 source_sha256=sha,
                 page_index=page_index,
@@ -1437,10 +1655,22 @@ def source_native_trace_preview(
             "exterior_physical_wall_authenticated": False,
             "quantity_authorized": False,
             "commercial_publishable": False,
-            # Cursor FX01/FX02: before chord/review additives so those keys stay last.
+            # Cursor FX01/FX02 + MB05/MB06/MB07: before chord/review additives
+            # so those keys stay last.
             **({
                 "cursor_fixture_restore_evidence": fixture_restore_evidence,
             } if fixture_restore_evidence is not None else {}),
+            **({
+                "cursor_mb05_mb06_mb07_evidence": mb05_mb07_evidence,
+            } if mb05_mb07_evidence is not None else {}),
+            **({
+                "cursor_cur_b01_nonstructural_review_census": cur_b01_review_census,
+            } if cur_b01_review_census is not None else {}),
+            **({
+                "cursor_com06_08_commercial_integration": com06_08_evidence,
+            } if com06_08_evidence is not None else {}),
+            **({"cursor_grouped_physical_room_closure": grouped_room_closure}
+               if grouped_room_closure is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",

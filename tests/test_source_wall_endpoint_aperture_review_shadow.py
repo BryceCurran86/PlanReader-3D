@@ -345,7 +345,22 @@ def test_original_3laurel_p3_raw_terminals_are_not_missing_outer_walls():
     assert any(lbl.startswith("ASD") for lbl in labels)
     assert any(lbl.startswith("ASSD") for lbl in labels)
     assert walk is not None
-    assert walk.reason == "unbounded_outside_wall_walk_requires_independent_source_seal"
+    # Terminal classification is not proof of exterior completeness. The
+    # newer outside-band ownership gate must retain every unproved residual.
+    if walk.other_source_wall_band_count:
+        assert walk.status == "ABSTAINED"
+        assert walk.reason == "source_other_structural_walls_outside_candidate"
+        assert walk.clockwise_pdf_pts == ()
+        assert walk.outer_wall_native_path_ids == ()
+        assert walk.source_outside_role_audit_applied is True
+        assert walk.unresolved_outside_native_path_id_sample
+        assert len(walk.diagnostic_unsealed_ring_pdf_pts) >= 5
+        assert walk.source_outside_band_count_before_role_audit > (
+            walk.other_source_wall_band_count
+        )
+    else:
+        assert walk.status == "CANDIDATE"
+        assert walk.reason == "unbounded_outside_wall_walk_requires_independent_source_seal"
     assert walk.unclosed_dwelling_sides == ()
     assert walk.enclosed_dwelling_zone_count == 2
     assert any(b.label_text.lower() == "assd" for b in attempt.sliding_door_footprint_bridges)
@@ -376,7 +391,6 @@ def test_original_3laurel_p3_raw_terminals_are_not_missing_outer_walls():
             "ambiguous_competing_source_roles",
         }
     assert walk is not None
-    assert walk.status == "CANDIDATE"
     assert not walk.building_footprint_authenticated
     assert walk.measurement_authorized is False
     party = set(walk.internal_party_wall_native_path_ids or ())

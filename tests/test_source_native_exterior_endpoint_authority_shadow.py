@@ -23,6 +23,7 @@ from pb_source_native_exterior_endpoint_authority_shadow import (
     ROLE_EXCLUSION,
     ROLE_EXTERIOR_OUTER_FACE,
     ROLE_INTERNAL_WALL,
+    ROLE_UNKNOWN,
     authenticate_external_wall_junction,
     classify_source_native_path_role,
     receipt_from_near_miss,
@@ -323,13 +324,21 @@ def test_native_roles_reject_exclusion_and_diagonal_without_raster_hull():
     ) == ROLE_INTERNAL_WALL
 
 
-def test_untyped_compact_geometry_remains_legacy_quarantined_until_censused():
-    post_drawing = {
+def test_compact_explicit_external_wall_fragment_keeps_source_role():
+    wall_fragment = {
         "layer": "Enclosure_WallExternal",
         "rect": (400.0, 400.0, 404.0, 404.0),
         "fill": (0.0, 0.0, 0.0),
     }
-    assert classify_source_native_path_role(post_drawing) == ROLE_EXCLUSION
+    assert classify_source_native_path_role(wall_fragment) == ROLE_EXTERIOR_OUTER_FACE
+
+
+def test_compact_geometry_without_source_role_remains_unknown():
+    assert classify_source_native_path_role({
+        "layer": "0",
+        "rect": (400.0, 400.0, 404.0, 404.0),
+        "fill": (0.0, 0.0, 0.0),
+    }) == ROLE_UNKNOWN
 
 
 def test_typed_post_role_excludes_without_geometry_fallback():

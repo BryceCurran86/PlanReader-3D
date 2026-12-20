@@ -292,3 +292,35 @@ def test_dimension_reference_stage_runs_only_on_source_classified_floor_plans(tm
     trace = trace_canonical_source_page(path, 0, include_preview_png=False)
     assert bool(calls) is expected
     assert ("dimension_reference_stage" in trace.summary) is expected
+
+
+def test_canonical_room_preserves_native_interior_wall_island(tmp_path):
+    from shapely.geometry import Polygon
+    from pb_next_wall_ring_preview import build_layered_wall_doorway_room_rings
+    from pb_migration_contracts import EvidenceResolutionStatus
+
+    path = tmp_path / "wall-island.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=500, height=400)
+        for rect in (
+            (100, 100, 400, 106), (100, 244, 400, 250),
+            (100, 106, 106, 244), (394, 106, 400, 244),
+            (200, 140, 206, 210),
+        ):
+            page.draw_rect(fitz.Rect(*rect), color=None, fill=(0, 0, 0))
+        doc.save(path)
+    data = path.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    with fitz.open(path) as doc:
+        result = build_layered_wall_doorway_room_rings(
+            doc[0].get_drawings(), source_sha256=sha, page_index=0, stroke_pair_wall_faces=True,
+        )
+    room, = [r for r in result.rings if r.status is EvidenceResolutionStatus.CANDIDATE]
+    assert room.hole_count == len(room.interior_hole_rings_pdf_pts) == 1
+    assert Polygon(room.polygon_pdf_pts, room.interior_hole_rings_pdf_pts).area == pytest.approx(room.area_pt2)
+    trace = trace_canonical_source_page(path, 0, include_preview_png=False)
+    canonical, = [r for r in trace.model["rooms"] if r["status"] == "candidate"]
+    assert len(canonical["interior_hole_rings_pdf_pts"]) == 1
+    polygon = Polygon(canonical["polygon_pdf_pts"], canonical["interior_hole_rings_pdf_pts"])
+    assert polygon.area == pytest.approx(canonical["area_pt2"])
+    assert not canonical["measurement_authorized"] and not canonical["commercial_publishable"]

@@ -2603,6 +2603,7 @@ class SourceMaterialSemanticProducer:
         drawing_viewports: list[
             tuple[int, SegmentedViewport, tuple[_TrustedTextWord, ...]]
         ] = []
+        incomplete_rcp_views = set()
         schedule_universe_complete = True
         schedule_universe_reasons: list[str] = []
         incomplete_definition_codes: set[str] = set()
@@ -2889,6 +2890,16 @@ class SourceMaterialSemanticProducer:
                             )
                             raw_definitions.setdefault(code, []).append(raw)
                     else:
+                        if (not text_complete
+                                and str(page_number) in self._source_connected_rcp_plan_page_ids
+                                and viewport.view_type == "reflected_ceiling_plan"):
+                            # Retain complete source lines as review evidence only.
+                            # Incomplete RCP scope still cannot authorize a finish.
+                            key = (str(page_number), viewport.view_id)
+                            incomplete_rcp_views.add(key)
+                            self._plan_viewports[key] = viewport
+                            drawing_viewports.append((page_number, viewport, scoped_words))
+                            continue
                         if not text_complete:
                             scope_selector = SourceMaterialOccurrenceSelector(
                                 **lineage,
@@ -3089,6 +3100,7 @@ class SourceMaterialSemanticProducer:
             for page_number, viewport, page_words in drawing_viewports:
                 plan_key = (str(page_number), viewport.view_id)
                 plan_shadow = plan_key in self._plan_ownership_ids
+                partial_rcp = plan_key in incomplete_rcp_views
                 scope_selector = SourceMaterialOccurrenceSelector(
                     **lineage,
                     page_id=str(page_number),
@@ -3119,9 +3131,17 @@ class SourceMaterialSemanticProducer:
                         page_words, viewport,
                         original_paint_owned_ids=original_paint_owned,
                     )
+                elif partial_rcp:
+                    lines, _, text_reasons, unresolved_text_ids = _complete_source_plan_lines(
+                        page_words, viewport,
+                    )
+                    # This path starts with an incomplete producer scope; the
+                    # surviving native lines do not establish its completeness.
+                    text_complete = False
+                    text_reasons = (*text_reasons, SOURCE_MATERIAL_SCOPE_INCOMPLETE)
                 else:
                     lines, text_complete, text_reasons = _trusted_lines_for_viewport(page_words, viewport)
-                if not text_complete and not plan_shadow:
+                if not text_complete and not (plan_shadow or partial_rcp):
                     self._occurrence_results[scope_selector.key] = _scope_blocked(
                         EvidenceResolutionStatus.ABSTAINED,
                         SOURCE_MATERIAL_VIEWPORT_UNAUTHENTICATED,
@@ -3137,7 +3157,7 @@ class SourceMaterialSemanticProducer:
                         _source_owned_material_codes_in_line(raw_text, blocked_lookup)
                         for raw_text, _bbox, _ids in lines
                     ):
-                        if not plan_shadow:
+                        if not (plan_shadow or partial_rcp):
                             self._occurrence_results[scope_selector.key] = _scope_blocked(
                                 EvidenceResolutionStatus.ABSTAINED,
                                 SOURCE_MATERIAL_SCOPE_UNAVAILABLE,
@@ -3223,7 +3243,7 @@ class SourceMaterialSemanticProducer:
                     SourceMaterialOccurrenceScopeResult(
                         status=(EvidenceResolutionStatus.CORROBORATED if text_complete else EvidenceResolutionStatus.ABSTAINED),
                         reason_codes=(
-                            (SOURCE_MATERIAL_SCOPE_RESOLVED,) if not plan_shadow
+                            (SOURCE_MATERIAL_SCOPE_RESOLVED,) if not (plan_shadow or partial_rcp)
                             else tuple(dict.fromkeys((
                                 SOURCE_MATERIAL_BOUNDED_PLAN_SCOPE,
                                 SOURCE_MATERIAL_SCOPE_RESOLVED if text_complete else SOURCE_MATERIAL_SCOPE_INCOMPLETE,

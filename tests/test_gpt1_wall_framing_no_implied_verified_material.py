@@ -23,7 +23,10 @@ def test_nonphysical_wall_run_is_not_source_measured(bad):
 
 @pytest.mark.parametrize("bad",[True,False,450.5,"450",0,-450,None])
 def test_stud_spacing_cannot_be_inferred_or_coerced_from_untyped_spec(bad):
-    assert calculate_wall_framing_items(_s(stud_spacing_mm=bad))==[]
+    rows = calculate_wall_framing_items(_s(stud_spacing_mm=bad))
+    # Area/plates may remain provisional; stud No. / noggings never invent spacing.
+    assert all(r.unit != "No." for r in rows)
+    assert not any("noggings" in r.element.lower() for r in rows)
 
 @pytest.mark.parametrize("openings",[[{}],[{"width":1.8}],[{"height":1.2}],
      [{"width":1.8,"height":3.0}],[{"width":True,"height":1.2}],

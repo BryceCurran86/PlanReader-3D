@@ -91,12 +91,18 @@ def source_sheet_frame_nonwall_path_ids(
     original path geometry. Proof is negative wall-role evidence, never
     geometry or authentication of the building.
     """
-    if not drawings or not source_words or len(drawings) > 20_000:
+    if not drawings or not source_words:
         return frozenset()
-    lines = [
-        row for idx, raw in enumerate(drawings)
-        if (row := _native_unlayered_rule(idx, raw)) is not None
-    ]
+    # Bound the exact rule universe, not unrelated equipment, hatch and
+    # text paths on a densely drawn sheet. Preserve original ordinal IDs
+    # and never truncate competing native rule evidence.
+    lines = []
+    for idx, raw in enumerate(drawings):
+        row = _native_unlayered_rule(idx, raw)
+        if row is not None:
+            lines.append(row)
+            if len(lines) > 20_000:
+                return frozenset()
     if len(lines) < 4:
         return frozenset()
     xs = [q for _, _, x0, _, x1, _ in lines for q in (x0, x1)]

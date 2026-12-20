@@ -1,9 +1,9 @@
 """Source-owned figured rectangle metric-plane bridge for finish sections.
 
 A cross-sheet numeric area alone is not a coordinate transform. Accept only
-a registered original dimension record on the same page and exactly matching
-native parent rectangle. General polygons and cross-sheet transforms require
-additional independent evidence.
+a registered original dimension record on the same page, or the sealed
+producer's independently registered companion rectangle mapped back to the
+exact native floor face. No arbitrary cross-sheet area or ceiling transfer.
 """
 from __future__ import annotations
 
@@ -30,6 +30,53 @@ def _same_view_record(runtime_results, evidence_id):
         and record.physical_room_id not in result.unresolved_physical_room_ids
     ]
     return records[0] if len(records) == 1 else None
+
+
+def _registered_companion_target_bounds(record, *, floor, same_view):
+    """Use only the live producer's re-proved companion registration.
+
+    A transported review dictionary or an ordinary cross-view area record
+    cannot establish the metric coordinate plane. Recheck both coordinate
+    frames and the exact target page before using the producer's target box.
+    """
+    if record is not same_view or same_view is None:
+        return None
+    atom = record.area_evidence
+    meta = atom.metadata
+    reg = meta.get("registered_dimension_transform")
+    source = meta.get("source_dimension_box_pdf_pts")
+    target = meta.get("registered_dimension_target_box_pdf_pts")
+    def valid_bounds(b):
+        return (isinstance(b, (list, tuple)) and len(b) == 4
+                and all(type(v) in (int, float) and math.isfinite(v) for v in b)
+                and b[0] < b[2] and b[1] < b[3])
+    if (getattr(atom, "method", None) != "authenticated_cross_view_figured_dimensions"
+            or meta.get("source_dimension_page_id") != record.source_dimension_page_id
+            or meta.get("source_label_page_id") != floor.page_id
+            or meta.get("registered_dimension_target_page_id") != floor.page_id
+            or not valid_bounds(source) or not valid_bounds(target)
+            or not isinstance(reg, dict) or reg.get("status") != "REGISTERED"
+            or not isinstance(reg.get("linework"), dict)
+            or reg["linework"].get("corroborated") is not True):
+        return None
+    index = reg.get("companion_page_index")
+    k, ratio, shift = reg.get("quarter_turns"), reg.get("scale_ratio"), reg.get("translation_pt")
+    if (type(index) is not int or index < 0 or str(index + 1) != record.source_dimension_page_id
+            or type(k) is not int or k not in (0, 1, 2, 3)
+            or type(ratio) not in (int, float) or not math.isfinite(ratio) or ratio <= 0
+            or not isinstance(shift, (list, tuple)) or len(shift) != 2
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in shift)):
+        return None
+    from pb_dimension_referenced_room_stage import _rotate
+    corners = [_rotate((x, y), k) for x in (source[0], source[2])
+               for y in (source[1], source[3])]
+    xs = [x * ratio + shift[0] for x, _ in corners]
+    ys = [y * ratio + shift[1] for _, y in corners]
+    mapped = (min(xs), min(ys), max(xs), max(ys))
+    if not all(math.isclose(a, b, rel_tol=0, abs_tol=1e-6)
+               for a, b in zip(mapped, target)):
+        return None
+    return target
 
 
 def resolve_figured_section_metric_receipt(*, floor, room, quantity, runtime_results=()):
@@ -69,13 +116,15 @@ def resolve_figured_section_metric_receipt(*, floor, room, quantity, runtime_res
                 or atom.viewport_id != expected_viewport
                 or record.physical_room_id != room.physical_room_id
                 or record.source_room_face_record_id != floor.source_room_face_record_id
-                or record.source_dimension_page_id != floor.page_id
                 or meta.get("source_dimension_snapshot_id") != floor.snapshot_id
                 or meta.get("room_snapshot_id") != floor.snapshot_id
                 or meta.get("room_revision_id") != floor.revision_id
                 or meta.get("source_sha256") != floor.source_sha256):
             continue
-        bounds = meta.get("source_dimension_box_pdf_pts")
+        if record.source_dimension_page_id == floor.page_id:
+            bounds = meta.get("source_dimension_box_pdf_pts")
+        else:
+            bounds = _registered_companion_target_bounds(record, floor=floor, same_view=same_view)
         w,h = meta.get("horizontal_value_mm"),meta.get("vertical_value_mm")
         if (not isinstance(bounds,(tuple,list)) or len(bounds)!=4
                 or any(type(v) not in (float,int) or not math.isfinite(v) for v in bounds)

@@ -1302,7 +1302,7 @@ def _generate_project_handoff_locked(
     opening_reconciliation: str = "off",
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
-    layered_building_ceiling_totals: bool = False,
+    layered_building_ceiling_totals: bool = True,
     chain_room_areas: bool = True,
     source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
@@ -3020,7 +3020,7 @@ def generate_project_handoff(
     opening_reconciliation: str = "off",
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
-    layered_building_ceiling_totals: bool = False,
+    layered_building_ceiling_totals: bool = True,
     chain_room_areas: bool = True,
     source_grid_local_lattice_shadow: bool = False,
 ) -> dict[str, Any]:
@@ -3099,7 +3099,7 @@ def generate_project_handoff(
                    if opening_reconciliation != "off" else {}),
                 **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
                 **({} if layered_plan_publication else {"layered_plan_publication": False}),
-                **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
+                layered_building_ceiling_totals=layered_building_ceiling_totals,
                 chain_room_areas=chain_room_areas,
                 **({"source_grid_local_lattice_shadow": True} if source_grid_local_lattice_shadow else {}),
             )
@@ -3176,11 +3176,14 @@ def _parser() -> argparse.ArgumentParser:
         help="Default off. Shadow only: judge each floor-tile lattice by its own overlapping lines when deciding which "
              "drafting-grid lines may join cells of a split room name.")
     parser.add_argument(
-        "--layered-building-ceiling-totals", action="store_true",
-        help="Default off. In that customer list, the flat ceilings of the rooms of one closed building outline become one "
-             "row for that building (a room named GARAGE keeps its own row). Every room keeps its own row when any room "
-             "is not inside exactly one building outline. Every ceiling row then also carries the owner's 40 mm "
-             "allowance past each wall face (perimeter x 40 mm), with the measured area beside it.")
+        "--layered-building-ceiling-totals", action=argparse.BooleanOptionalAction, default=True,
+        help="Default on (owner approved 13 Dec 2026, after GPT MAX verification; --no-layered-building-ceiling-totals "
+             "turns it off). In that customer list, the flat ceilings of the rooms of one closed building outline become "
+             "one row for that building (a room named GARAGE keeps its own row); every room keeps its own row when any "
+             "room is not inside exactly one building outline. Every ceiling row carries the owner's 10 mm allowance past "
+             "each wall face (perimeter x 10 mm), with the measured area beside it. Rooms sized by printed dimension "
+             "chains get ceiling and floor rows, and openings drawn as plan symbols at a printed size that no issued "
+             "opening covers get opening area rows.")
     parser.add_argument(
         "--chain-room-areas", action=argparse.BooleanOptionalAction, default=True,
         help="Default on (owner approved 12 Dec 2026; --no-chain-room-areas turns it off). Rooms the run has not published, measured on the floor finish sheet's outside dimension "
@@ -3224,7 +3227,7 @@ def main() -> int:
                if args.opening_reconciliation != "off" else {}),
             **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
             **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
-            **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
+            layered_building_ceiling_totals=args.layered_building_ceiling_totals,
             chain_room_areas=args.chain_room_areas,
             **({"source_grid_local_lattice_shadow": True} if args.source_grid_local_lattice_shadow else {}),
         )

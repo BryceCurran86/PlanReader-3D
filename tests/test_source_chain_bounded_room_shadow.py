@@ -301,6 +301,18 @@ def test_a_room_with_no_finish_takes_the_finish_of_the_room_its_doorway_opens_in
     assert "the room it opens off prints VINYL" in row.metadata["measurement_basis"]
 
 
+@pytest.mark.parametrize("shift", [(120.0, 120.0), (200.0, 160.0)])
+@pytest.mark.parametrize("non_door_label", ["NICHE", "0906"])
+def test_non_door_opening_label_is_not_a_doorway_to_an_adjacent_finish(shift, non_door_label):
+    with fitz.open(stream=sheet(shift=shift, neighbour=("VINYL",)), filetype="pdf") as doc:
+        page = doc[0]
+        room = C.resolve_chain_bounded_rooms(page)[0]
+        x0, y0, x1, y1 = room.rect_pdf_pts
+        page.insert_text((x0 + (x1-x0)/2, y0 + 8), non_door_label, fontsize=6)
+        words = page.get_text("words")
+        assert C.doorway_neighbour_finish_words(page, words, room) == (("R", ("VINYL",)),)
+
+
 def test_the_room_s_own_printed_finish_wins_even_with_no_customer_row():
     row, result = _floor(sheet(neighbour=("VINYL",), finishes=("EPOXY",)))
     assert row.family == "floor_area"
@@ -344,3 +356,299 @@ def test_live_chain_ceiling_fallback_scopes_rows_and_preserves_existing(tmp_path
     assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_scope": legend_scope}) == rows
     mixed_scope = replace(scope, decisions=(replace(floor, view_types=("floor_plan", "elevation"), is_mixed_sheet=True), detail))
     assert project_scoped_chain_ceiling_rows(path, **{**kw, "source_scope": mixed_scope}) == ()
+
+
+def test_pattern_finish_requires_independent_labelled_grids_and_never_inherits_conflicting_vinyl():
+    from pb_chain_room_ceiling_publication import _floor_choice
+    def sample(labels):
+        with fitz.open(stream=sheet(neighbour=("VINYL",)),filetype="pdf") as doc:
+            page=doc[0]
+            room=C.resolve_chain_bounded_rooms(page)[0]
+            def grid(bounds,pitch):
+                a,b,c,d=bounds
+                for x in range(1,int((c-a)/pitch)):
+                    page.draw_line((a+x*pitch,b),(a+x*pitch,d),color=(.65,.65,.65),width=.35)
+                for y in range(1,int((d-b)/pitch)):
+                    page.draw_line((a,b+y*pitch),(c,b+y*pitch),color=(.65,.65,.65),width=.35)
+            a,b,c,d=room.rect_pdf_pts
+            grid((a+2,b+2,c-2,d-2),12)
+            for (x,y),label in zip(((360,100),(360,290),(510,390)),labels):
+                grid((x-44,y-44,x+44,y+44),12)
+                page.insert_text((x-8,y+2),label,fontsize=6)
+            words=page.get_text("words")
+            return C.room_pattern_finish(page,words,room)
+    actual=sample(("TILES","TILES"))
+    assert actual and actual[0]=="TILES",actual
+    assert len(actual[2])==2
+    assert _floor_choice(((),(("R",("VINYL",)),),actual))[0][0]=="TILES"
+    for labels in (("TILES",),("TILES","VINYL"),("TILES","TILES","VINYL")):
+        ambiguous=sample(labels)
+        assert ambiguous and ambiguous[0]=="",(labels,ambiguous)
+        assert _floor_choice(((),(("R",("VINYL",)),),ambiguous))[0] is None
+    # Existing explicitly printed finish still takes precedence.
+    assert _floor_choice((("VINYL",),(),actual))[0][0]=="VINYL"
+
+
+def test_original_lot16_ensuite_pattern_seals_once_without_changing_wir():
+    import os,hashlib
+    from pathlib import Path
+    path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF", "documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
+    if not path.is_file():
+        if "PLANREADER_LOT16_ORIGINAL_PDF" in os.environ:
+            pytest.fail("explicit original source missing")
+        pytest.skip("original private PDF unavailable; not a source acceptance pass")
+    payload=path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest()=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
+    r=publish_chain_room_ceilings(payload,project_id="lot16-finish-source",workspace_id=1,
+                                  room_page_indices=(2,),pitch_page_indices=(6,))
+    ens=[q for q in r.quantities if q.metadata.get("location")=="ENS" and q.family in ("floor_area","floor_finish_area")]
+    assert len(ens)==1 and ens[0].family=="floor_finish_area" and ens[0].metadata["finish_code"]=="TILES"
+    assert ens[0].value==pytest.approx(7.181)
+    proof=ens[0].metadata["source_floor_pattern_evidence"]
+    assert len(proof["room_grids"])==2 and len(proof["labelled_grids"])>=2
+    assert ens[0].metadata["source_floor_pattern_evidence_id"] in ens[0].evidence_ids
+    assert [(q.value,q.metadata["finish_code"]) for q in r.quantities if q.family=="floor_finish_area" and q.metadata.get("location")=="WIR"]==[(2.948,"VINYL")]
+    assert len([q for q in r.customer_rows if q["quantity_id"]==ens[0].quantity_id])==1
+    from pb_chain_room_ceiling_publication import admit_disjoint_chain_floor_rows
+    admitted = admit_disjoint_chain_floor_rows(r.customer_rows, ())
+    assert [(x["quantity"], x["location"]) for x in admitted if x["location"] in ("ENS", "WIR")] == [(7.181,"ENS"),(2.948,"WIR")]
+    assert len([x for x in admitted if x["location"]=="WIR"]) == 1
+
+
+@pytest.mark.parametrize("finish", ["TILES", "CARPET"])
+def test_application_consumes_one_verified_chain_run_for_floor_and_ceiling(tmp_path, monkeypatch, finish):
+    from types import SimpleNamespace
+    from pb_migration_contracts import EvidenceResolutionStatus as Status
+    from pb_source_floor_plan_page_scope import SourceFloorPlanPageScope, SourceFloorPlanPageDecision, FLOOR_PLAN
+    import pb_auto_geometry_v1219 as auto
+    import pb_chain_room_ceiling_publication as chain
+    import pb_live_physical_net_wall_integration as live
+    import pb_live_floor_area_customer_projection as floor_customer
+    import pb_live_floor_area_quantity_publication as floor_quantities
+    import pb_live_floor_finish_customer_projection as finish_customer
+    import pb_live_ceiling_customer_projection as ceiling_customer
+    import pb_live_ceiling_lining_integration as legacy
+    import pb_source_floor_plan_page_scope as scopes
+    path=tmp_path/'plan.pdf';path.write_bytes(sheet(finishes=(finish,)))
+    scope=SourceFloorPlanPageScope((SourceFloorPlanPageDecision(0,FLOOR_PLAN,"bound",sheet_role="floor_plan"),),(0,),(0,),())
+    claim=SimpleNamespace(status=Status.ABSTAINED,quantity_id=None,quantity_m2=None,source_pages=(),confidence=0.,reason_codes=("unresolved",))
+    monkeypatch.setattr(scopes,"source_floor_plan_topology_scope",lambda *a,**k:scope)
+    monkeypatch.setattr(live,"collect_live_physical_net_wall_claim",lambda *a,**k:claim)
+    monkeypatch.setattr(floor_customer,"project_live_floor_area_customer_rows",lambda *a,**k:())
+    monkeypatch.setattr(floor_quantities,"publish_live_floor_area_quantities",lambda *a,**k:())
+    monkeypatch.setattr(floor_quantities,"publish_live_canonical_room_area_quantities",lambda *a,**k:())
+    monkeypatch.setattr(finish_customer,"project_live_floor_finish_customer_rows",lambda *a,**k:())
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",lambda *a,**k:())
+    monkeypatch.setattr(legacy,"collect_live_ceiling_lining_claims",lambda *a,**k:legacy.LiveCeilingLiningResult(Status.ABSTAINED,(),()))
+    calls=[];original=chain.project_scoped_chain_surface_rows
+    def counted(*a,**k):
+        calls.append(1);return original(*a,**k)
+    monkeypatch.setattr(chain,"project_scoped_chain_surface_rows",counted)
+    app=SimpleNamespace(lquery=lambda *_:[dict(id=1,path=str(path))])
+    pages=[dict(id=1,document_id=1,page_no=1,page_label="p1",page_type="Other",extracted_text="",selected=1)]
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    coverage=app._ag09_family_coverage_by_workspace[1]
+    floors=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    areas=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_room_area_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==1,coverage
+    assert calls==[1]
+    if finish=="TILES":
+        assert len(floors)==1 and not areas,coverage
+        assert floors[0]["finish_system"]=="Tiles"
+        assert "chain_room_floor_finish_area_" in floors[0]["source_reference"]
+        floor=floors[0]
+    else:
+        assert len(areas)==1 and not floors,coverage
+        assert "chain_room_floor_area_" in areas[0]["source_reference"]
+        floor=areas[0]
+    assert floor["quantity"]==pytest.approx(5.491)
+    assert floor["quantity_status"]=="To review" and floor["row_role"]=="floor_area"
+    assert ceilings[0]["quantity"]==pytest.approx(5.587) and ceilings[0]["row_role"]=="ceiling_area"
+    assert ceilings[0]["inclusion_status"]=="PROVISIONAL"
+    auto._validate_auto_rows((*app._live_room_area_takeoff_rows_by_workspace[1],
+                              *app._live_floor_finish_takeoff_rows_by_workspace[1],
+                              *app._live_ceiling_takeoff_rows_by_workspace[1]),1)
+    assert not coverage["family_gaps"].get("floor_finish") and not coverage["family_gaps"].get("ceiling")
+    # Native floor evidence takes precedence: no duplicate chain floor output.
+    native_floor={"origin":"AI","quantity_status":"To review","row_role":"floor_area",
+        "quantity_family":"floor_area","section":"Floors","element":"Native floor area",
+        "location":"Existing room","substrate":"Floor","quantity_id":"retained-native-floor",
+        "source_reference":"native-floor-source","source_page":"1","quantity":5.4,"unit":"m2"}
+    monkeypatch.setattr(floor_customer,"project_live_floor_area_customer_rows",lambda *a,**k:(native_floor,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    assert not app._live_floor_finish_takeoff_rows_by_workspace[1]
+    assert len(app._live_room_area_takeoff_rows_by_workspace[1])==1
+    assert len(app._live_ceiling_takeoff_rows_by_workspace[1])==1
+    assert calls==[1,1]
+    # Valid same-page disjoint native coverage must not suppress another
+    # independently sealed chain floor. Keep the old row exactly.
+    import hashlib
+    native_scoped = {**native_floor, "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                     "source_bbox": (1, 1, 2, 2)}
+    monkeypatch.setattr(floor_customer,"project_live_floor_area_customer_rows",lambda *a,**k:(native_scoped,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    restored_areas=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_room_area_takeoff_rows_by_workspace[1]]
+    restored_finishes=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert restored_areas[0]["quantity"]==5.4
+    assert len(restored_areas)+len(restored_finishes)==2
+    assert (restored_finishes if finish=="TILES" else restored_areas[1:])[0]["quantity"]==pytest.approx(5.491)
+    assert calls==[1,1,1]
+    # A retained native finish also wins, and the ordinary row builder retains
+    # its original finish system and inclusion status instead of raising TypeError.
+    monkeypatch.setattr(floor_customer,"project_live_floor_area_customer_rows",lambda *a,**k:())
+    native_finish={**native_floor,"quantity_family":"floor_finish_area","quantity_id":"retained-native-finish",
+                   "finish_system":"Vinyl","inclusion_status":"INCLUSION"}
+    monkeypatch.setattr(finish_customer,"project_live_floor_finish_customer_rows",lambda *a,**k:(native_finish,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    retained=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert len(retained)==1 and retained[0]["finish_system"]=="Vinyl" and retained[0]["quantity"]==5.4
+    assert len(app._live_ceiling_takeoff_rows_by_workspace[1])==1
+    assert not app._live_room_area_takeoff_rows_by_workspace[1]
+    assert calls==[1,1,1,1]
+    assert "original_installation_claim_unavailable" in app._ag09_family_coverage_by_workspace[1]["floor_installation_costing_gaps"]
+    # Exercise the actual Analyse row insertion seam with a producer result.
+    # Geometry and independent source coverage are tested in the dedicated
+    # native-PDF tests, not manufactured by this caller.
+    import pb_live_floor_installation_costing as install
+    def priced(**kw):
+        assert kw["verified_native_rows"]==(native_finish,)
+        return ({"quantity":5.612,"location":"Existing room","finish_system":"Vinyl",
+                 "source_page":"1","receipt_id":"installation-test-receipt",
+                 "proof":{"clear_quantity_id":"retained-native-finish"}},),()
+    monkeypatch.setattr(install,"project_live_floor_installation_work",priced)
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    final=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert len(final)==2
+    assert final[0]["quantity"]==5.4 and final[0]["row_role"]=="floor_area"
+    assert final[1]["quantity"]==5.612 and final[1]["row_role"]==""
+    assert final[1]["quantity_status"]=="To review" and final[1]["rate_per_unit"]==0
+    assert final[1]["inclusion_status"]=="PROVISIONAL"
+    auto._validate_auto_rows(app._live_floor_finish_takeoff_rows_by_workspace[1],1)
+
+    def duplicate(**kw):
+        work, gaps = priced(**kw)
+        return work + work, gaps
+    monkeypatch.setattr(install, "project_live_floor_installation_work", duplicate)
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    retained=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_floor_finish_takeoff_rows_by_workspace[1]]
+    assert len(retained)==1 and retained[0]["row_role"]=="floor_area"
+    coverage=app._ag09_family_coverage_by_workspace[1]
+    assert not coverage.get("floor_installation_costing_reviews")
+    assert "floor_installation_costing_projection_failed:ValueError" in coverage["floor_installation_costing_gaps"]
+
+    native_ceiling={**native_scoped, "quantity_family":"ceiling_lining",
+        "quantity_id":"retained-native-ceiling", "row_role":"ceiling_area",
+        "element":"Native ceiling lining", "substrate":"Ceiling", "quantity":3.2}
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",lambda *a,**k:(native_ceiling,))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==2
+    assert sorted(r["quantity"] for r in ceilings)==pytest.approx([3.2,5.587])
+    monkeypatch.setattr(ceiling_customer,"project_live_ceiling_customer_rows",
+                        lambda *a,**k:(dict(native_ceiling,source_page="2"),))
+    auto._try_physical_net_wall_rows(app,1,pages,[])
+    ceilings=[dict(zip(auto.TAKEOFF_ROW_FIELDS,r)) for r in app._live_ceiling_takeoff_rows_by_workspace[1]]
+    assert len(ceilings)==1 and ceilings[0]["quantity"]==3.2
+
+
+def test_flat_and_raked_ceiling_seals_keep_original_profile_and_section_witnesses():
+    import hashlib
+    from pb_migration_contracts import stable_contract_id
+    with fitz.open(stream=sheet(tag="[RAKED CEILING]"), filetype="pdf") as doc:
+        section = doc.new_page(width=600,height=500)
+        section.insert_text((200,120),"Raked ceiling over",fontsize=10)
+        section.insert_text((210,80),"12.00°",fontsize=10)
+        section.insert_text((420,80),"5.00°",fontsize=10)
+        payload = doc.tobytes()
+    result = publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                         room_page_indices=(0,),pitch_page_indices=(1,))
+    q, = [q for q in result.quantities if q.family=="ceiling_lining"]
+    assert q.metadata["roof_pitch_degrees"]==12
+    proof, = q.metadata["source_section_pitch_evidence"]
+    assert proof["source_page"]=="2"
+    assert proof["source_sha256"]==hashlib.sha256(payload).hexdigest()
+    assert proof["pitch_word"][4]=="12.00°"
+    pid, = q.metadata["source_section_pitch_evidence_ids"]
+    assert pid==stable_contract_id("chain_ceiling_section_pitch",proof,digest_chars=32)
+    assert pid in q.evidence_ids
+    profile=q.metadata["source_ceiling_profile_evidence"]
+    assert profile["source_page"]=="1" and profile["tag"]=="[RAKED CEILING]"
+    assert q.metadata["source_ceiling_profile_evidence_id"] in q.evidence_ids
+    assert not [q for q in publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                 room_page_indices=(0,),pitch_page_indices=()).quantities if q.family=="ceiling_lining"]
+    flat=publish_chain_room_ceilings(sheet(),project_id="p",workspace_id=1)
+    q, = [q for q in flat.quantities if q.family=="ceiling_lining"]
+    assert q.metadata["source_ceiling_profile_evidence"]["tag"]=="[FLAT CEILING]"
+    assert q.metadata["source_section_pitch_evidence"]==()
+    assert q.metadata["source_ceiling_profile_evidence_id"] in q.evidence_ids
+
+
+def test_nonphysical_pitch_is_not_a_ceiling_measurement():
+    note=((10,40,30,48,"Raked",1,0,0),(31,40,60,48,"ceiling",1,0,1))
+    for word in ("0°","90°","99°"):
+        assert C.raked_pitch_witnesses(((1,(*note,(15,20,32,28,word,2,0,0))),))==()
+
+
+def test_original_lot16_flat_and_raked_seals_have_independent_source_witnesses():
+    import os,hashlib
+    from pathlib import Path
+    path=Path(os.environ.get("PLANREADER_LOT16_ORIGINAL_PDF","documents/sources/1. Construction Plans - Lot 16 Power (REV E).pdf"))
+    if not path.is_file():
+        if "PLANREADER_LOT16_ORIGINAL_PDF" in os.environ:
+            pytest.fail("explicit original source missing")
+        pytest.skip("original private source unavailable")
+    payload=path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest()=="10109b4b6e85e6e27af81f6399ce4b92abfdba80f87dc69dd5887bd6f3a65844"
+    result=publish_chain_room_ceilings(payload,project_id="p",workspace_id=1,
+                                        room_page_indices=(2,),pitch_page_indices=(6,))
+    rows=[q for q in result.quantities if q.family=="ceiling_lining"]
+    assert {q.metadata["ceiling_profile"] for q in rows}=={"flat","raked"}
+    for q in rows:
+        p=q.metadata["source_ceiling_profile_evidence"]
+        assert p["source_page"]=="3" and p["source_sha256"]==hashlib.sha256(payload).hexdigest()
+        assert q.metadata["source_ceiling_profile_evidence_id"] in q.evidence_ids
+        if q.metadata["ceiling_profile"]=="raked":
+            assert q.metadata["roof_pitch_degrees"]==12
+            assert all(w["source_page"]=="7" and w["degrees"]==12 for w in q.metadata["source_section_pitch_evidence"])
+            assert q.metadata["source_section_pitch_evidence_ids"]
+        else:
+            assert q.metadata["source_section_pitch_evidence"]==()
+    ens,=[q for q in rows if q.metadata["location"]=="ENS"]
+    assert ens.value==pytest.approx(7.471)
+
+def test_chain_partial_floor_overlap_unknown_scope_and_unrepresented_evidence_veto():
+    from types import SimpleNamespace
+    from pb_chain_room_ceiling_publication import admit_disjoint_chain_floor_rows
+    old = dict(quantity_id="old", quantity_family="floor_area", source_sha256="a"*64,
+               source_page="1", source_bbox=(0,0,10,10), canonical_entity_ids=("old-room",))
+    candidate = dict(old, quantity_id="new", quantity_family="floor_finish_area",
+                     source_bbox=(10,0,20,10), canonical_entity_ids=("new-room",))
+    assert admit_disjoint_chain_floor_rows((candidate,), (old,)) == (candidate,)
+    for bad in (dict(old,source_bbox=None), dict(old,source_page="2"),
+                dict(old,source_sha256="b"*64), dict(old,source_bbox=(9,0,11,10)),
+                dict(old,canonical_entity_ids=("new-room",))):
+        assert not admit_disjoint_chain_floor_rows((candidate,), (bad,))
+    q = SimpleNamespace(abstained=False, blocking_reasons=(), quantity_id="unrepresented",
+                        input_entity_ids=("unknown",))
+    assert not admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,))
+    q.input_entity_ids=("old-room",)
+    assert admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,)) == (candidate,)
+    q.blocking_reasons=("conflict",)
+    assert not admit_disjoint_chain_floor_rows((candidate,), (old,), source_evidence=(q,))
+
+
+def test_invalid_legacy_floor_quarantine_is_source_scoped_and_preserves_valid_rows():
+    import json
+    from pb_chain_room_ceiling_publication import quarantine_invalid_legacy_floor_rows
+    fields=("row_role","quantity_status","source_reference","location","source_page","quantity","notes")
+    qid="chain_room_floor_finish_area_example"
+    invalid=("floor_area","Review","PB RoomFace v2","WIR","3",0.7,"")
+    valid=("floor_area","Review","PB RoomFace v2","WIR","3",2.9,"")
+    sealed=("floor_area","To review",qid,"WIR","3",2.948,json.dumps({"quantity":{"quantity_id":qid,"abstained":False},"source_trace":{"source_sha256":"a"*64,"source_page":"3"}}))
+    coverage={"source_reports":[{"document_ids":[1],"page_indices":[2],"source_sha256":"a"*64}]}
+    rows, _ = quarantine_invalid_legacy_floor_rows([invalid,valid],[],[sealed],[(invalid,1)],coverage,fields)
+    assert rows==[valid] and coverage["invalid_legacy_floor_quarantine"][0]["rejected_quantity"]==0.7
+    for records in ([],[(invalid,2)]):
+        assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[sealed],records,coverage,fields)[0]==[invalid,valid]
+    assert quarantine_invalid_legacy_floor_rows([invalid,valid],[],[],[(invalid,1)],coverage,fields)[0]==[invalid,valid]

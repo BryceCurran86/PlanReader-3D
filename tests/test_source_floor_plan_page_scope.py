@@ -33,6 +33,7 @@ from pb_source_floor_plan_page_scope import (
     NOT_FLOOR_PLAN_PAGE_SCHEDULE_VIEWPORT,
     UNPROVEN,
     classify_source_floor_plan_pages,
+    resolve_production_topology_page_indices,
     source_floor_plan_topology_scope,
 )
 from pb_source_visibility_authority import SourceVisibilityProducer
@@ -596,6 +597,45 @@ def test_mixed_floor_plan_sheet_reports_mixed_role_and_stays_in_topology() -> No
         assert scope.decisions[0].is_mixed_sheet is True
         assert scope.decisions[0].sheet_role == "mixed_floor_plan"
         assert scope.decisions[1].sheet_role == "elevation"
+    finally:
+        doc.close()
+
+
+def test_resolve_production_topology_defaults_to_ocr_opt_in_for_outlined_sets() -> None:
+    """EG05: general production uses the Q5446-proven OCR title pathway."""
+    doc = _doc(None, None, None)
+    fake_resolved = [
+        SimpleNamespace(page_no=1, title="GROUND FLOOR PLAN", source="label", confidence=90),
+        SimpleNamespace(page_no=2, title="ROOF PLAN", source="label", confidence=88),
+        SimpleNamespace(page_no=3, title="ELEVATIONS", source="sheet_heading", confidence=92),
+    ]
+    try:
+        with (
+            patch.object(
+                scope_module.title_authority,
+                "analyse_page",
+                side_effect=lambda _p, n: SimpleNamespace(page_no=n),
+            ),
+            patch.object(
+                scope_module.title_authority,
+                "resolve_document",
+                return_value=fake_resolved,
+            ),
+        ):
+            topology = resolve_production_topology_page_indices(doc, range(3))
+        assert topology == (0, 2)
+        with pytest.raises(TypeError, match="allow_corroborated_ocr_titles must be a bool"):
+            resolve_production_topology_page_indices(
+                doc, range(3), allow_corroborated_ocr_titles="yes"  # type: ignore[arg-type]
+            )
+    finally:
+        doc.close()
+
+
+def test_resolve_production_topology_returns_none_when_unrestricted() -> None:
+    doc = _doc(None, None)
+    try:
+        assert resolve_production_topology_page_indices(doc, range(2)) is None
     finally:
         doc.close()
 

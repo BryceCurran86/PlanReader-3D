@@ -249,6 +249,65 @@ def _door_swings_across(gap_box, width_pt: float, thickness: float, swings) -> b
     return False
 
 
+def _paired_passage_head(gap_box, drawings) -> bool:
+    """Two matching broken wall-face lines spanning the host gap, not a leaf.
+
+    Require native internal-wall ink, matched dash endpoints on both faces,
+    clear gaps, and no continuous interior longitudinal stroke. A lone dashed
+    annotation, floor hatch, or solid door/window track cannot qualify.
+    """
+    axis = 0 if gap_box[2] - gap_box[0] >= gap_box[3] - gap_box[1] else 1
+    cross = 1 - axis
+    lo, hi = gap_box[axis], gap_box[axis + 2]
+    low, high = gap_box[cross], gap_box[cross + 2]
+    span, depth = hi - lo, high - low
+    if span <= 0 or depth <= 0:
+        return False
+    tol = min(_JOIN_PT, depth * 0.12)
+    groups = {}
+    for row in drawings:
+        if source_wall_layer_role(row.get("layer")) != "internal" or row.get("type") != "s":
+            continue
+        for item in row["items"]:
+            if item[0] != "l":
+                continue
+            a, b = tuple(item[1]), tuple(item[2])
+            if abs(a[cross] - b[cross]) > tol:
+                continue
+            face = (a[cross] + b[cross]) / 2
+            if not low - tol <= face <= high + tol:
+                continue
+            start, end = sorted((a[axis], b[axis]))
+            if start < lo - tol * 3 or end > hi + tol * 3:
+                # A continuous track across the gap is competing evidence.
+                if start < lo + tol and end > hi - tol:
+                    return False
+                continue
+            start, end = max(lo, start), min(hi, end)
+            if end - start <= tol:
+                continue
+            if end - start >= span * 0.85:
+                return False
+            groups.setdefault(round(face, 2), set()).add((round(start, 2), round(end, 2)))
+    candidates = []
+    for face, segments in sorted(groups.items()):
+        runs = sorted(segments)
+        if len(runs) < 4 or runs[0][0] - lo > tol or hi - runs[-1][1] > tol:
+            continue
+        if any(b[0] - a[1] <= tol for a, b in zip(runs, runs[1:])):
+            continue
+        coverage = sum(b - a for a, b in runs) / span
+        if 0.25 <= coverage <= 0.75:
+            candidates.append((face, runs))
+    for i, (a, left) in enumerate(candidates):
+        for b, right in candidates[i + 1:]:
+            if b - a < depth * 0.6 or len(left) != len(right):
+                continue
+            if all(abs(x - y) <= tol for l, r in zip(left, right) for x, y in zip(l, r)):
+                return True
+    return False
+
+
 def _merged(shapes):
     from shapely.ops import unary_union
 
@@ -694,10 +753,12 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
             places = [next(iter(votes))] if len(votes) == 1 else []
         if not places:
             continue
-        if kind is None and len(figures) == 1 and _door_swings_across(gaps[j][0], figures[0] / mm, thickness, swings):
+        if kind is None and _door_swings_across(gaps[j][0], figures[places[0]] / mm, thickness, swings):
             kind = "door"
         strip = box(*gaps[j][0]).buffer(2 * _JOIN_PT, join_style=2)
         touching = {role for role, shape in role_shapes.items() if shape.intersects(strip)}
+        if kind is None and len(figures) == 2 and touching == {"internal"} and _paired_passage_head(gaps[j][0], drawings):
+            kind = "passage"
         openings.append(PlanOpening(
             text, kind, gaps[j][0], round(gaps[j][1] * mm, 1), figures[places[0]],
             figures[1 - places[0]] if len(figures) == 2 else (door_head_mm if kind == "door" else None),

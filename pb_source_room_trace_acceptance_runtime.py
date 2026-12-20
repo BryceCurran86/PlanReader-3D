@@ -1133,7 +1133,33 @@ def classify_architectural_symbol_holes(holes, drawings, words, legend_lines, *,
             receipt = classify_mask(mid,m)
             if receipt and receipt["classification"] == "nonstructural_fixture":
                 output.append(receipt)
-        return tuple(output)
+        # One native label occurrence cannot own both a compact symbol and
+        # a larger enclosing white paint mask. The larger mask can contain
+        # walls, openings and unrelated strokes. Resolve only a unique
+        # innermost candidate; tied or non-nested competitors stay review-only.
+        by_label = defaultdict(list)
+        mask_by_id = dict(masks)
+        for receipt in output:
+            by_label[(receipt["legend_code"], receipt["native_label_bbox"])].append(receipt)
+        selected = set()
+        for group in by_label.values():
+            if len(group) == 1:
+                selected.add(group[0]["source_path_ids"][0])
+                continue
+            local = [
+                receipt for receipt in group
+                if all(
+                    other is receipt or (
+                        mask_by_id[other["source_path_ids"][0]].contains(
+                            mask_by_id[receipt["source_path_ids"][0]])
+                        and not mask_by_id[other["source_path_ids"][0]].equals(
+                            mask_by_id[receipt["source_path_ids"][0]])
+                    ) for other in group
+                )
+            ]
+            if len(local) == 1:
+                selected.add(local[0]["source_path_ids"][0])
+        return tuple(r for r in output if r["source_path_ids"][0] in selected)
     output=[];cache={}
     for hole in holes:
         shape=Polygon(hole); candidates=[]
@@ -1834,6 +1860,17 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         holes = getattr(parent, "interior_hole_rings_pdf_pts", ())
         result["parent_polygon_pdf_pts"] = parent.polygon_pdf_pts
         result["interior_holes_pdf_pts"] = holes
+        # Only the original-byte review path can use the selected native
+        # parent to reconcile Cursor's exclusion and grouping candidates.
+        if own_ring and source_bytes is not None:
+            from pb_source_grouped_room_net_review import review_selected_grouped_room_net
+            result["grouped_net_source_review"] = review_selected_grouped_room_net(
+                parent=parent, ownership=matches[0], drawings=drawings, words=words,
+                legend_lines=page.get_text().splitlines(), source_sha256=source_sha256,
+                page_index=int(page_id)-1, family=family, page=page)
+            from pb_cursor_commercial_parent_room_receipt_shadow import build_commercial_parent_room_receipt_shadow
+            result["commercial_parent_room_receipt_shadow"] = build_commercial_parent_room_receipt_shadow(
+                result["grouped_net_source_review"])
         # A section disjoint from structural exclusions is still valid.
         # Reject any simple section polygon covering a hole; the section
         # receipt cannot yet encode interior rings.

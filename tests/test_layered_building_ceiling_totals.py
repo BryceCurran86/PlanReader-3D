@@ -165,7 +165,7 @@ def test_the_handoff_passes_the_switch_only_when_asked(tmp_path, monkeypatch):
     assert seen == [dict(project_id="p", workspace_id=1), dict(project_id="p", workspace_id=1, building_ceiling_totals=True)]
 
 
-def test_the_all_roles_runner_forwards_the_switch_only_when_asked(tmp_path, monkeypatch):
+def test_the_all_roles_runner_forwards_both_effective_modes(tmp_path, monkeypatch):
     from test_gpt3_owner_all_source_role_handoff import _fake_sources, module
 
     project, root, _docs = _fake_sources(tmp_path, monkeypatch)
@@ -173,9 +173,16 @@ def test_the_all_roles_runner_forwards_the_switch_only_when_asked(tmp_path, monk
         calls = []
         monkeypatch.setattr(module, "run_logged", lambda command, *a, calls=calls, **k: (calls.append(command), (1, "failed", {}))[1])
         result = module.produce_all_source_roles(project_id=project, source_dir=root, output_dir=tmp_path / f"replay{on}",
-                                                 **({"layered_building_ceiling_totals": True} if on else {}))
+                                                 layered_building_ceiling_totals=on)
         assert len(calls) == 2 and all(("--layered-building-ceiling-totals" in c) is on for c in calls)
+        assert all(("--no-layered-building-ceiling-totals" in c) is (not on) for c in calls)
+        assert result["layered_building_ceiling_totals"] is on
         assert result.get("requested_source_controls", {}).get("layered_building_ceiling_totals", False) is on
+    calls=[]
+    monkeypatch.setattr(module,"run_logged",lambda command,*a,**k:(calls.append(command),(1,"failed",{}))[1])
+    result=module.produce_all_source_roles(project_id=project,source_dir=root,output_dir=tmp_path/"default")
+    assert result["layered_building_ceiling_totals"] is True
+    assert all("--layered-building-ceiling-totals" in cmd for cmd in calls)
     with pytest.raises(ValueError, match="layered_building_ceiling_totals"):
         module.produce_all_source_roles(project_id=module.PROJECTS[0], source_dir=tmp_path,
                                         output_dir=tmp_path / "not-created", layered_building_ceiling_totals=1)
@@ -191,7 +198,7 @@ def test_the_benchmark_runner_forwards_the_switch_only_when_asked(tmp_path, monk
     monkeypatch.setattr(handoff, "produce_all_source_roles", lambda **kwargs: (seen.append(kwargs), {"status": "COMPLETE"})[1])
     runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20,
                             **({"layered_building_ceiling_totals": True} if enabled else {}))
-    assert ("layered_building_ceiling_totals" in seen[0]) is enabled
+    assert "layered_building_ceiling_totals" in seen[0]
     assert seen[0].get("layered_building_ceiling_totals", False) is enabled
     maps = tmp_path / "maps"
     maps.mkdir()
@@ -293,3 +300,53 @@ def test_the_porch_ceiling_moves_with_the_drawing_and_replays_with_the_same_id(m
     here, moved = porch_sheet(), porch_sheet(shift=(160, 130))
     assert rows(here) == rows(moved) == [("Porch", 3.0)]
     assert ids(here) == ids(here)
+
+
+def test_the_handoff_switch_is_on_by_default_and_the_no_form_turns_it_off():
+    """Owner, 13 December 2026: default on once GPT MAX has verified; ``--no-layered-building-ceiling-totals`` is off."""
+    import inspect
+
+    from tools import run_source_closed_project_handoff as handoff
+
+    base = ["--pdf", "x.pdf", "--project-id", "p", "--output-dir", "out"]
+    assert handoff._parser().parse_args(base).layered_building_ceiling_totals is True
+    assert handoff._parser().parse_args(base + ["--no-layered-building-ceiling-totals"]).layered_building_ceiling_totals is False
+    for fn in (handoff.generate_project_handoff, handoff._generate_project_handoff_locked):
+        assert inspect.signature(fn).parameters["layered_building_ceiling_totals"].default is True
+
+
+def test_detail_finish_replaces_only_its_paired_room_frame_floor(monkeypatch):
+    from types import SimpleNamespace
+    import pb_layered_plan_publication as publication
+    pdf = sheet()
+    measured = M.measure_layered_plan(pdf, 1, door_head_mm=2100.0)
+    target, = [r for r in measured.rooms if r.floor_finish == "TILES"]
+    mm = measured.scale.mm_per_point
+    w = (target.box[2] - target.box[0])*mm - 20
+    h = (target.box[3] - target.box[1])*mm - 20
+    detail = SimpleNamespace(status="RESOLVED", floor_finish="TILES", width_mm=w,
+                             depth_mm=h, area_m2=w*h/1e6, room_rect_pdf_pts=(100,100,200,200))
+    monkeypatch.setattr(publication, "_detail_readings", lambda *a: ([(2,detail)], [], [], []))
+    # Source trace page must be part of the PDF. The actual room measurement
+    # still comes from the unchanged first page; the focused test supplies
+    # the independently resolved detail-reader output.
+    import fitz
+    with fitz.open(stream=pdf,filetype="pdf") as doc:
+        doc.new_page()
+        pdf=doc.tobytes()
+    legacy = publish(pdf, building_ceiling_totals=False)
+    corrected = publish(pdf, building_ceiling_totals=True)
+    assert any(q.family=="floor_finish_area" and q.metadata["location"]==target.where
+               and q.metadata["source_page"]=="2" for q in corrected.quantities)
+    assert not any(q.family=="floor_area" and q.metadata["location"]==target.where
+                   for q in corrected.quantities)
+    assert any(q.family=="floor_area" and q.metadata["location"]=="STORE" for q in corrected.quantities)
+    assert any(q.family=="floor_area" and q.metadata["location"]==target.where for q in legacy.quantities)
+    assert {q.quantity_id for q in legacy.quantities if q.family=="floor_finish_area"} == {
+        q.quantity_id for q in corrected.quantities if q.family=="floor_finish_area"}
+    # Ambiguous detail ownership cannot suppress either frame on its own.
+    monkeypatch.setattr(publication, "_detail_readings", lambda *a: ([(2,detail),(2,detail)], [], [], []))
+    ambiguous=publish(pdf, building_ceiling_totals=True)
+    assert not any(q.family=="floor_finish_area" and q.metadata["source_page"]=="2" for q in ambiguous.quantities)
+    assert any(q.family=="floor_finish_area" and q.metadata["location"]==target.where
+               for q in ambiguous.quantities)

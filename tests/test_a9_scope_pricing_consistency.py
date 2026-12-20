@@ -418,3 +418,54 @@ def test_unresolved_scope_blocks_final_publish_and_preflight(tmp_path, monkeypat
             except OSError:
                 pass
 
+
+
+def test_floor_installation_quote_and_builder_exclude_clear_reference(scope_pricing_workspace):
+    from pb_builder_edition_architecture import BuilderEditionEngine
+    wid = scope_pricing_workspace
+    base = dict(workspace_id=wid, section="Flooring", location="Ground Floor",
+                substrate="Floor", finish_system="Tiles", unit="m\u00b2",
+                source_page="A101", quantity_status="Measured",
+                inclusion_status="INCLUSION", rate_per_unit=50.0,
+                confidence="Reviewed", row_role="")
+    rows = [
+        dict(base, element="Floor finish tiles", quantity=20.0,
+             row_role="floor_area", source_reference="Clear face reference"),
+        dict(base, element="Floor finish installation", quantity=20.5,
+             source_reference="Approved installation receipt"),
+        dict(base, element="Unapproved installation", quantity=30.0,
+             quantity_status="To review", inclusion_status="PROVISIONAL",
+             source_reference="Unapproved installation receipt"),
+        dict(base, element="Excluded installation", quantity=30.0,
+             inclusion_status="EXCLUSION", source_reference="Excluded receipt"),
+    ]
+    with app.local_connect() as conn:
+        conn.execute("DELETE FROM takeoff_rows WHERE workspace_id=?", (wid,))
+        for row in rows:
+            cols = list(row)
+            conn.execute(
+                f"INSERT INTO takeoff_rows({','.join(cols)}) VALUES({','.join('?' for _ in cols)})",
+                [row[c] for c in cols],
+            )
+    raw = app.ldf("SELECT * FROM takeoff_rows WHERE workspace_id=? ORDER BY id", (wid,))
+    assert app.takeoff_work_rows(raw)["element"].tolist() == ["Floor finish installation"]
+    estimate = BuilderEditionEngine().aggregate_and_price_workspace(raw.to_dict("records"), wid)
+    assert estimate.direct_cost_subtotal == 1025.0
+    assert [i.element for pkg in estimate.packages.values() for i in pkg.items] == ["Floor finish installation"]
+    assert app.quote_summary_frame(wid)["value_ex_gst"].sum() == pytest.approx(1025.0)
+    workbook = openpyxl.load_workbook(io.BytesIO(app.quote_workbook_bytes(wid)), data_only=True)
+    totals = {r[0]: r[1] for r in workbook["Totals"].iter_rows(values_only=True)}
+    assert totals["Value ex GST"] == pytest.approx(1025.0)
+    csv = app._jobhub_takeoff_lines_csv({"id": wid, "job_no": "FLOOR-QUOTE"}, raw)
+    assert "Floor finish installation" in csv
+    assert "Floor finish tiles" not in csv
+    assert "Unapproved installation" not in csv
+    assert "Excluded installation" not in csv
+    with app.local_connect() as conn:
+        conn.execute("UPDATE takeoff_rows SET inclusion_status='PROVISIONAL' WHERE workspace_id=? AND element='Floor finish installation'", (wid,))
+    raw = app.ldf("SELECT * FROM takeoff_rows WHERE workspace_id=? ORDER BY id", (wid,))
+    assert app.takeoff_work_rows(raw).empty
+    assert BuilderEditionEngine().aggregate_and_price_workspace(raw.to_dict("records"), wid).direct_cost_subtotal == 0
+    workbook = openpyxl.load_workbook(io.BytesIO(app.quote_workbook_bytes(wid)), data_only=True)
+    totals = {r[0]: r[1] for r in workbook["Totals"].iter_rows(values_only=True)}
+    assert totals["Value ex GST"] == 0

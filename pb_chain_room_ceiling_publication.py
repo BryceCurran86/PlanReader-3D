@@ -40,8 +40,8 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         CommercialMeasurementAuthority, CommercialTakeoffSourceTrace, quantities_to_takeoff_output_rows,
     )
     from pb_source_chain_bounded_room_shadow import (
-        STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_degrees, resolve_chain_bounded_rooms,
-        room_finish_words,
+        STATUS_RESOLVED, doorway_neighbour_finish_words, raked_pitch_witnesses, resolve_chain_bounded_rooms,
+        room_finish_words, room_pattern_finish, resolve_independent_printed_floor_rooms,
     )
     from pb_source_closed_run_export import seal_source_closed_run
 
@@ -58,17 +58,49 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 raise ValueError("invalid chain room source page scope")
             return tuple(sorted(set(indices)))
 
-        pitch = raked_pitch_degrees([doc[i].get_text("words") for i in scope(pitch_page_indices)])
+        pitch_witnesses = raked_pitch_witnesses(
+            (i, doc[i].get_text("words")) for i in scope(pitch_page_indices))
+        pitch = pitch_witnesses[0].degrees if pitch_witnesses else None
         found = []
+        feature_compositions = {}
+        from pb_live_ceiling_feature_source_review import compose_documented_flat_chain_features
         for i in scope(room_page_indices):
             page = doc[i]
             words = page.get_text("words")
-            for room in resolve_chain_bounded_rooms(page, words=words):
+            tagged=resolve_chain_bounded_rooms(page, words=words)
+            independent=resolve_independent_printed_floor_rooms(page,words=words,existing_rooms=tagged)
+            for room in (*tagged,*independent):
                 floor = None
                 if room.status == STATUS_RESOLVED:
                     own = room_finish_words(words, room)
-                    floor = (own, () if own else doorway_neighbour_finish_words(page, words, room))
+                    pattern = None if own else room_pattern_finish(page, words, room)
+                    floor = (own, () if own or pattern else doorway_neighbour_finish_words(page, words, room), pattern)
+                    if room.tag in ("[FLAT CEILING]","[RAKED CEILING]"):
+                        metric_id=stable_contract_id("chain_feature_host_metric",{
+                            "source":digest,"page":i+1,"figures":room.figure_boxes,
+                            "tag":room.tag_box},digest_chars=32)
+                        composition=compose_documented_flat_chain_features(
+                            page=page,words=words,room=room,source_sha256=digest,
+                            page_no=i+1,metric_id=metric_id,pitch_degrees=pitch)
+                        if composition is not None:
+                            feature_compositions[(i+1,room.tag_box)]=composition
                 found.append((i + 1, room, floor))
+    # Reuse the exact chain room resolution already performed above. The
+    # candidate census identifies recoverable objects; publication still
+    # requires the independent producer's existing geometry and seal.
+    from pb_cursor_missing_measurement_recovery_shadow import recover_missing_measurements_for_commercial
+    reviews = []
+    for page_no in sorted({n for n,_,_ in found}):
+        chain_rows = tuple({
+            "physical_room_id": stable_contract_id("chain_room", {
+                "source":digest,"page":page_no,
+                "box":[round(v,2) for v in room.rect_pdf_pts]},digest_chars=32),
+            "location":" / ".join(room.names) or room.tag,
+            "printed_width_mm":room.width_mm,"printed_depth_mm":room.depth_mm,
+            "plan_area_m2":float(room.area_m2),
+        } for n,room,_ in found if n==page_no and room.status==STATUS_RESOLVED)
+        reviews.append(recover_missing_measurements_for_commercial(
+            source_sha256=digest,page_index=page_no-1,chain_room_rows=chain_rows))
     for page_no, room, floor in found:
         raked = room.tag.startswith("[RAKED")
         if room.status != STATUS_RESOLVED:
@@ -76,11 +108,18 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
             continue
         _floor_finish(room, page_no, floor, digest=digest, document_id=document_id, revision_id=revision_id,
                       project_id=project_id, workspace_id=workspace_id, out=(quantities, traces, authorities, missing))
+        if room.tag=="[FLOOR ONLY]":
+            # This source establishes floor area and material, not the
+            # ceiling's independently measured profile or coverage.
+            continue
         if raked and pitch is None:
             missing.append({"item": f"{room.tag} on page {page_no}", "reason": "no single roof pitch over a raked ceiling note"})
             continue
         plan_m2 = room.area_m2
         measured = (plan_m2 / Decimal(str(cos(radians(pitch))))) if raked else plan_m2
+        feature_composition=feature_compositions.get((page_no,room.tag_box))
+        if feature_composition is not None:
+            measured=Decimal(str(feature_composition[0]))
         perimeter_m = 2.0 * (room.width_mm + room.depth_mm) / 1000.0
         allowance = perimeter_m * OWNER_CEILING_ALLOWANCE_MM / 1000.0
         value = round(float(measured) + allowance, 3)
@@ -89,16 +128,35 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
         figures = tuple(stable_contract_id("chain_room_figure", {"source": digest, "page": page_no,
                                                                  "box": [round(v, 2) for v in b]}, digest_chars=32)
                         for b in room.figure_boxes)
+        recovery_proof,recovery_id=_hatch_recovery_proof(room,digest,page_no)
+        if recovery_id:
+            figures=(*figures,recovery_id)
+        if feature_composition is not None:
+            figures=(*figures,feature_composition[2])
         kind = "raked" if raked else "flat"
+        profile_proof = {"source_sha256": digest, "source_page": str(page_no),
+                         "tag": room.tag, "tag_box": tuple(room.tag_box),
+                         "room_boundary_reason": room.reason,
+                         "room_parts": room.parts or (room.rect_pdf_pts,),
+                         "figure_boxes": room.figure_boxes}
+        profile_id = stable_contract_id("chain_ceiling_profile_witness", profile_proof, digest_chars=32)
+        pitch_proof = tuple({"source_sha256": digest, "source_page": str(w.page_index + 1),
+                             "degrees": w.degrees, "note_words": w.note_words,
+                             "pitch_word": w.pitch_word} for w in pitch_witnesses) if raked else ()
+        pitch_ids = tuple(stable_contract_id("chain_ceiling_section_pitch", proof, digest_chars=32)
+                          for proof in pitch_proof)
+        ceiling_evidence = (*figures, profile_id, *pitch_ids)
         semantic = f"ceiling_lining:{entity}:{kind}"
         qid = stable_contract_id("chain_room_ceiling_lining", {"entity": entity, "semantic": semantic, "value": value},
                                  digest_chars=32)
         location = " / ".join(room.names) or f"{room.tag} room"
         basis = CHAIN_BASIS + (f"; raked at the {pitch:g} degree roof pitch printed over the section's raked ceiling note"
                                if raked else "") + ALLOWANCE_BASIS
+        if feature_composition is not None:
+            basis += "; independently drawn interior feature horizontal coverage replaces host coverage; exposed fascia added once"
         quantities.append(QuantityEvidence(
             quantity_id=qid, family="ceiling_lining", semantic_key=semantic, value=value, unit="m2",
-            input_entity_ids=(entity,), evidence_ids=figures, authority="figured_dimension", status="corroborated",
+            input_entity_ids=(entity,), evidence_ids=ceiling_evidence, authority="figured_dimension", status="corroborated",
             confidence=1.0, abstained=False, metadata={
                 "document_id": document_id, "revision_id": revision_id, "project_id": project_id, "source_sha256": digest,
                 "workspace_id": workspace_id, "source_page": str(page_no), "commercial_projection_allowed": True,
@@ -106,16 +164,26 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
                 "location": location, "measurement_basis": basis, "ceiling_profile": kind,
                 "printed_width_mm": room.width_mm, "printed_depth_mm": room.depth_mm, "plan_area_m2": float(plan_m2),
                 "roof_pitch_degrees": pitch if raked else None, "measured_area_m2": round(float(measured), 3),
+                "source_ceiling_profile_evidence": profile_proof,
+                "source_ceiling_profile_evidence_id": profile_id,
+                "source_section_pitch_evidence": pitch_proof,
+                "source_section_pitch_evidence_ids": pitch_ids,
                 "owner_allowance_mm": OWNER_CEILING_ALLOWANCE_MM, "allowance_m2": round(allowance, 3),
-                "perimeter_m": round(perimeter_m, 3)}))
+                "perimeter_m": round(perimeter_m, 3),
+                **({"source_finish_hatch_recovery":recovery_proof,
+                    "source_finish_hatch_recovery_id":recovery_id} if recovery_id else {}),
+                **({"source_flat_feature_lining":feature_composition[1],
+                    "source_flat_feature_lining_id":feature_composition[2]}
+                   if feature_composition is not None else {})}))
         traces[qid] = CommercialTakeoffSourceTrace(
             workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
             source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
-            current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=figures,
+            current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=ceiling_evidence,
             source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
         authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
     if not quantities:
-        return LayeredPlanPublication("abstained", "no_chain_bounded_room", not_published=tuple(missing))
+        return LayeredPlanPublication("abstained", "no_chain_bounded_room", not_published=tuple(missing),
+                                      commercial_recovery_reviews=tuple(reviews))
     runs = tuple((run_name, seal_source_closed_run(tuple(q for q in quantities if q.family == family),
                                                    project_id=project_id, traces_by_quantity_id=traces))
                  for family, run_name in (("ceiling_lining", "ceiling_area"), ("floor_finish_area", "floor_finish_area"),
@@ -128,16 +196,34 @@ def publish_chain_room_ceilings(pdf_bytes: bytes, *, project_id: str, workspace_
     if set(checked.verified_quantity_ids) != {q.quantity_id for q in quantities} or len(rows) != len(quantities):
         raise RuntimeError("sealed quantities and customer rows do not match one to one")
     return LayeredPlanPublication("published", "chain_bounded_room_ceilings", tuple(quantities), sealed, rows,
-                                  tuple(missing), None, runs)
+                                  tuple(missing), None, runs, tuple(reviews))
+
+
+def _hatch_recovery_proof(room,digest,page_no):
+    if not room.source_area_annotation_boxes:
+        return None,None
+    proof={"source_sha256":digest,"source_page":str(page_no),
+           "room_tag_box":room.tag_box,"room_bbox":room.rect_pdf_pts,
+           "figure_boxes":room.figure_boxes,"printed_area_boxes":room.source_area_annotation_boxes,
+           "figured_area_m2":float(room.area_m2),"room_names":room.names,
+           "reason":room.reason}
+    return proof,stable_contract_id("chain_room_source_hatch_recovery",proof,digest_chars=32)
 
 
 def _floor_choice(floor) -> tuple:
     """``(finish code or None, basis or reason)`` from the room's own labels and its doorway neighbours' labels."""
-    own, neighbours = floor
+    own, neighbours = floor[:2]
+    pattern = floor[2] if len(floor)>2 else None
     if own:
         if len(own) == 1 and own[0] in _PLAN_FINISH:
             return _PLAN_FINISH[own[0]], f"finish {own[0]} printed inside the room"
         return None, (f"{' and '.join(own)} printed in the room" + (" (no customer finish row)" if len(own) == 1 else ""))
+    if pattern is not None:
+        word, _, _ = pattern
+        if word in _PLAN_FINISH:
+            return _PLAN_FINISH[word], f"finish {word} corroborated by repeated native room grid and two independently labelled same-sheet grids"
+        return None, (f"source grid matches {word} (no customer finish row)" if word else
+                      "room has a drawn floor grid but its material or full coverage is unproven; doorway inheritance refused")
     seen = {word for side, words in neighbours if side != "leaked" for word in words}
     if any(side == "leaked" for side, _words in neighbours):
         return None, "no finish printed in the room, and a doorway opens into a space that could not be closed off"
@@ -179,22 +265,45 @@ def _floor_finish(room, page_no, floor, *, digest, document_id, revision_id, pro
     else:
         family, semantic = "floor_area", f"floor_area:{entity}"
         meta = {"section": "Floors", "element": "Floor area (printed sizes)", "measurement_basis": CHAIN_BASIS}
+    recovery_proof,recovery_id=_hatch_recovery_proof(room,digest,page_no)
+    if recovery_id:
+        meta.update(source_finish_hatch_recovery=recovery_proof,
+                    source_finish_hatch_recovery_id=recovery_id)
+    evidence = (*figures,recovery_id) if recovery_id else figures
+    # The actual source-owned orthogonal parts, not the enclosing rectangle,
+    # establish overlap ownership for nonrectangular floors.
+    if room.parts:
+        shape_proof = {"source_sha256": digest, "source_page": str(page_no),
+                       "parts": room.parts, "source_bbox": room.rect_pdf_pts}
+        shape_id = stable_contract_id("chain_floor_shape", shape_proof, digest_chars=32)
+        meta.update(source_floor_shape=shape_proof, source_floor_shape_id=shape_id)
+        evidence = (*evidence, shape_id)
+    pattern = floor[2] if len(floor)>2 and not floor[0] else None
+    if code is not None and pattern is not None:
+        from dataclasses import asdict
+        word, witnesses, references = pattern
+        proof = {"source_sha256":digest,"source_page":str(page_no),"finish_word":word,
+                 "room_grids":[asdict(w) for w in witnesses],
+                 "labelled_grids":[{"label_box":b,"grid":asdict(w)} for _,b,w in references]}
+        proof_id = stable_contract_id("chain_room_floor_pattern",proof,digest_chars=32)
+        meta.update({"source_floor_pattern_evidence":proof,"source_floor_pattern_evidence_id":proof_id})
+        evidence = (*evidence,proof_id)
     qid = stable_contract_id(f"chain_room_{family}", {"entity": entity, "semantic": semantic, "value": value},
                              digest_chars=32)
     quantities.append(QuantityEvidence(
         quantity_id=qid, family=family, semantic_key=semantic, value=value, unit="m2",
-        input_entity_ids=(entity,), evidence_ids=figures, authority="figured_dimension", status="corroborated",
+        input_entity_ids=(entity,), evidence_ids=evidence, authority="figured_dimension", status="corroborated",
         confidence=1.0, abstained=False, metadata={**common, **meta}))
     traces[qid] = CommercialTakeoffSourceTrace(
         workspace_id=workspace_id, project_id=project_id, document_id=document_id, source_sha256=digest,
         source_page=str(page_no), viewport_id=f"page-{page_no}", revision_id=revision_id,
-        current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=figures,
+        current_revision_id=revision_id, canonical_entity_ids=(entity,), evidence_ids=evidence,
         source_bbox=tuple(float(v) for v in room.rect_pdf_pts))
     authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=figures)
 
 
-def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,
-                                       selected_page_indices, existing_rows, project_id, workspace_id):
+def project_scoped_chain_surface_rows(source_path, *, source_sha256, source_scope,
+                                       selected_page_indices, project_id, workspace_id, review_sink=None):
     """Append-only application fallback; never replace an existing ceiling.
 
     Only one positively classified floor plan with no competing drawing view is measured.
@@ -206,7 +315,7 @@ def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scop
     from pb_source_floor_plan_page_scope import FLOOR_PLAN, NOT_FLOOR_PLAN, SourceFloorPlanPageScope
     from pb_customer_output_verification import verify_sealed_customer_output
 
-    if existing_rows or not isinstance(source_scope, SourceFloorPlanPageScope):
+    if not isinstance(source_scope, SourceFloorPlanPageScope):
         return ()
     selected = tuple(selected_page_indices)
     if selected != source_scope.selected_page_indices:
@@ -229,20 +338,196 @@ def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scop
         return ()
     result = publish_chain_room_ceilings(payload, project_id=project_id, workspace_id=workspace_id,
                                         room_page_indices=floors, pitch_page_indices=sections)
+    if review_sink is not None:
+        review_sink.extend(result.commercial_recovery_reviews)
     if result.status != "published" or result.sealed_run is None:
         return ()
     checked = verify_sealed_customer_output(result.sealed_run, result.customer_rows)
-    # The publication also issues the rooms' floor rows; this fallback hands back the ceiling rows only.
-    ceilings = tuple(row for row in result.customer_rows if row.get("quantity_family") == "ceiling_lining")
+    families = {"ceiling_lining", "floor_area", "floor_finish_area"}
     if (set(result.sealed_run.source_sha256s) != {source_sha256}
             or set(checked.verified_quantity_ids) != {q.quantity_id for q in result.quantities}
             or checked.customer_row_count != len(result.quantities)
-            or len(ceilings) != sum(q.family == "ceiling_lining" for q in result.quantities)
+            or any(q.family not in families for q in result.quantities)
             or any(row.get("quantity_status") != "To review"
                    or str(row.get("source_page")) != str(floors[0] + 1)
                    for row in result.customer_rows)):
         raise RuntimeError("chain ceiling application review scope mismatch")
-    return ceilings
+    return tuple(result.customer_rows)
 
 
-__all__ = ["CHAIN_BASIS", "publish_chain_room_ceilings", "project_scoped_chain_ceiling_rows"]
+def admit_disjoint_chain_floor_rows(recovered, existing, *, source_evidence=()):
+    return _admit_disjoint_chain_rows(
+        recovered, existing, source_evidence=source_evidence,
+        families={"floor_area", "floor_finish_area"})
+
+
+def admit_disjoint_chain_ceiling_rows(recovered, existing, *, source_evidence=()):
+    """Only independently sealed ceiling rows on the same disjoint source plane."""
+    return _admit_disjoint_chain_rows(
+        recovered, existing, source_evidence=source_evidence,
+        families={"ceiling_lining"})
+
+
+def _admit_disjoint_chain_rows(recovered, existing, *, source_evidence, families):
+    """Admit independently sealed chain surfaces only outside existing ownership.
+
+    The caller supplies already verified projection rows from one source run.
+    Bounds are an overlap veto, never a new measurement or material authority.
+    Unprojected numeric native evidence and unknown source scope fail closed.
+    """
+    import math
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    existing = tuple(existing)
+    represented = set()
+    for row in existing:
+        represented.add(row.get("quantity_id"))
+        represented.update(row.get("canonical_entity_ids") or ())
+        meta = row.get("commercial_projection_provenance", {}).get("quantity", {}).get("metadata", {})
+        represented.add(meta.get("upstream_room_area_quantity_id"))
+        represented.add(meta.get("canonical_room_id"))
+        represented.add(meta.get("canonical_floor_id"))
+        represented.add(meta.get("canonical_ceiling_id"))
+        represented.add(meta.get("parent_surface_id"))
+    represented.discard(None)
+    for q in source_evidence:
+        if q.abstained:
+            continue
+        if q.blocking_reasons:
+            return ()
+        if q.quantity_id not in represented and not set(q.input_entity_ids) & represented:
+            return ()
+
+    def bounds(row):
+        raw = row.get("source_bbox")
+        if not isinstance(raw, (tuple, list)) or len(raw) != 4:
+            return None
+        try:
+            a, b, c, d = (float(v) for v in raw)
+        except (TypeError, ValueError):
+            return None
+        if not all(math.isfinite(v) for v in (a,b,c,d)) or a >= c or b >= d:
+            return None
+        envelope = box(a,b,c,d)
+        meta = row.get("commercial_projection_provenance", {}).get("quantity", {}).get("metadata", {})
+        proof = meta.get("source_floor_shape")
+        if proof is None:
+            return envelope
+        try:
+            if (proof["source_sha256"] != row["source_sha256"]
+                    or str(proof["source_page"]) != str(row["source_page"])
+                    or tuple(proof["source_bbox"]) != tuple(raw)
+                    or meta["source_floor_shape_id"] != stable_contract_id("chain_floor_shape", proof, digest_chars=32)
+                    or meta["source_floor_shape_id"] not in row.get("evidence_ids", ())):
+                return None
+            parts = []
+            for part in proof["parts"]:
+                x0,y0,x1,y1 = map(float, part)
+                if not all(math.isfinite(v) for v in (x0,y0,x1,y1)) or x0 >= x1 or y0 >= y1:
+                    return None
+                piece = box(x0,y0,x1,y1)
+                if not envelope.covers(piece):
+                    return None
+                parts.append(piece)
+            shape = unary_union(parts)
+            if (len(parts) < 2 or shape.is_empty or not shape.is_valid
+                    or shape.geom_type != "Polygon" or shape.bounds != envelope.bounds
+                    or abs(shape.area - sum(p.area for p in parts)) > 1e-6):
+                return None
+            return shape
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+
+    accepted = []
+    for row in recovered:
+        if row.get("quantity_family") not in families:
+            continue
+        candidate_box = bounds(row)
+        if candidate_box is None or not row.get("source_sha256") or not row.get("source_page"):
+            continue
+        conflict = False
+        for old in (*existing, *accepted):
+            old_box = bounds(old)
+            if (old.get("quantity_id") == row.get("quantity_id")
+                    or set(old.get("canonical_entity_ids") or ()) & set(row.get("canonical_entity_ids") or ())
+                    or old.get("source_sha256") != row.get("source_sha256")
+                    or str(old.get("source_page")) != str(row.get("source_page"))
+                    or old_box is None
+                    or old_box.intersection(candidate_box).area > 0):
+                conflict = True
+                break
+        if not conflict:
+            accepted.append(row)
+    return tuple(accepted)
+
+
+def quarantine_invalid_legacy_floor_rows(unit_rows, units, sealed_rows, invalid_rows, coverage, fields):
+    """Quarantine invalid legacy polygons, not a name-based room merge.
+
+    Only a current invalid Review candidate from the legacy extractor is
+    eligible. A matching sealed floor in the same source/page is the trigger,
+    not a claim that two differently situated labels are one physical room.
+    Retain diagnostic evidence and all valid or manually entered rows.
+    """
+    import json
+    def named(row):
+        return dict(zip(fields, row))
+    def key(row):
+        return (str(row.get("location") or "").strip().casefold(),
+                str(row.get("source_page") or ""))
+    sealed = []
+    for row in sealed_rows:
+        r = named(row)
+        if r.get("row_role") != "floor_area" or r.get("quantity_status") != "To review":
+            continue
+        try:
+            prov = json.loads(r.get("notes") or "")
+            q = prov["quantity"]
+            trace = prov["source_trace"]
+            qid = q["quantity_id"]
+            if (not qid.startswith(("chain_room_floor_area_", "chain_room_floor_finish_area_"))
+                    or qid not in r["source_reference"] or q["abstained"]
+                    or str(trace["source_page"]) != str(r["source_page"])):
+                continue
+            sealed.append((key(r), trace["source_sha256"], qid))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    rejected = []
+    for raw, doc_id in invalid_rows:
+        r = named(raw)
+        if (r.get("row_role") != "floor_area" or r.get("quantity_status") != "Review"
+                or "PB RoomFace v2" not in str(r.get("source_reference") or "")
+                or not key(r)[0] or unit_rows.count(raw) != 1):
+            continue
+        sources = {report.get("source_sha256") for report in coverage.get("source_reports", ())
+                   if doc_id in report.get("document_ids", ())
+                   and int(key(r)[1] or 0)-1 in report.get("page_indices", ())}
+        matches = [qid for k, sha, qid in sealed if k == key(r) and sha in sources]
+        if len(sources) != 1 or len(matches) != 1:
+            continue
+        rejected.append(raw)
+        coverage.setdefault("invalid_legacy_floor_quarantine", []).append({
+            "location": r["location"], "source_page": r["source_page"],
+            "document_id": doc_id, "rejected_quantity": r["quantity"],
+            "sealed_quantity_id": matches[0], "reason": "invalid_legacy_polygon_not_a_measurement"})
+    def rejected_summary(summary):
+        return summary.get("room_face") and any(
+            summary.get("source") == named(row).get("source_reference")
+            and summary.get("label") == named(row).get("location")
+            and round(float(summary.get("area_m2") or 0),2) == named(row).get("quantity")
+            for row in rejected)
+    return ([row for row in unit_rows if row not in rejected],
+            [summary for summary in units if not rejected_summary(summary)])
+
+
+def project_scoped_chain_ceiling_rows(source_path, *, source_sha256, source_scope,
+                                       selected_page_indices, existing_rows, project_id, workspace_id):
+    if existing_rows:
+        return ()
+    return tuple(row for row in project_scoped_chain_surface_rows(source_path,
+        source_sha256=source_sha256, source_scope=source_scope, selected_page_indices=selected_page_indices,
+        project_id=project_id, workspace_id=workspace_id) if row.get("quantity_family")=="ceiling_lining")
+
+
+__all__ = ["CHAIN_BASIS", "publish_chain_room_ceilings", "project_scoped_chain_ceiling_rows", "project_scoped_chain_surface_rows"]

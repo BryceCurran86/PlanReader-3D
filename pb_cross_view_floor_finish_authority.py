@@ -1611,9 +1611,16 @@ class CrossViewFloorFinishProducer:
             if not candidates and not same_sheet:
                 native_floor = _same_sheet_floor_polygon(floor)
                 if native_floor is not None:
-                    candidates = candidates_on_page(
-                        floor.page_id, box, native_floor=native_floor, viewport_id=floor.viewport_id,
-                    )
+                    # Companion coordinates cannot be interpreted on the floor plan.
+                    metadata = area_record.area_evidence.metadata
+                    target_box = box
+                    if metadata.get("registered_dimension_target_page_id") is not None:
+                        target_box = (_bbox(metadata.get("registered_dimension_target_box_pdf_pts"))
+                                      if metadata.get("registered_dimension_target_page_id") == floor.page_id else None)
+                    if target_box is not None:
+                        candidates = candidates_on_page(
+                            floor.page_id, target_box, native_floor=native_floor, viewport_id=floor.viewport_id,
+                        )
 
             all_parent_candidates = tuple(candidates)
             candidates = _continuous_parent_finish_candidates(

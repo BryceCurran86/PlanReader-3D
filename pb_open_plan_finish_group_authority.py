@@ -14,7 +14,7 @@ import math
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
-from pb_commercial_section_quantity import SectionFinishBinding
+from pb_commercial_section_quantity import SectionFinishBinding, section_binding_marks
 from pb_authenticated_section_metric import allocate_authenticated_section_metrics
 from pb_geometry_takeoff_model import AuthorityStatus
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
@@ -81,10 +81,11 @@ def resolve_open_plan_finish_groups(*, parent, parent_ring, bindings,
                        for v in (b.occurrence_id,b.observation_id,b.definition_id,
                                  b.finish_code,b.semantic_finish))):
             raise ValueError("unresolved original section binding")
-        if b.occurrence_id in marks or b.observation_id in observations:
-            raise ValueError("reused original finish mark")
-        marks.add(b.occurrence_id)
-        observations.add(b.observation_id)
+        for mark, observation in section_binding_marks(b):
+            if mark in marks or observation in observations:
+                raise ValueError("reused original finish mark")
+            marks.add(mark)
+            observations.add(observation)
         grouped.setdefault((b.definition_id,b.finish_code,b.semantic_finish),[]).append(b)
     areas,remainder=allocate_authenticated_section_metrics(
         parent_ring=parent_ring,parent_area_m2=parent.value,
@@ -103,10 +104,11 @@ def resolve_open_plan_finish_groups(*, parent, parent_ring, bindings,
         out.append(OpenPlanFinishGroup(
             parent.quantity_id,family,definition,code,semantic,
             tuple(b.metric.section_id for b in members),
-            tuple(b.occurrence_id for b in members),
+            tuple(mark for b in members for mark, _ in section_binding_marks(b)),
             tuple(dict.fromkeys((*parent.evidence_ids,definition,
                 *(eid for b in members for eid in
-                  (*b.metric.boundary_receipt_ids,b.observation_id))))),
+                  (*b.metric.boundary_receipt_ids,b.observation_id,
+                   *(obs for _, obs in b.additional_mark_pairs)))))),
             math.fsum(by_id[b.metric.section_id] for b in members),complete))
     return tuple(out),remainder
 

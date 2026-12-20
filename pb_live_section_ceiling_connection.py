@@ -13,7 +13,7 @@ from types import MappingProxyType
 
 from shapely.geometry import Polygon, box
 
-from pb_cross_view_ceiling_finish_authority import _rcp_viewports
+from pb_section_material_session import resolve_section_rcp_viewport
 from pb_cross_view_room_area_authority import get_authenticated_room_area_record
 from pb_geometry_takeoff_model import AuthorityStatus, MeasurementAuthorityType
 from pb_live_physical_net_wall_integration import LivePhysicalNetWallClaim
@@ -89,7 +89,8 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
     return found[0] if len(found)==1 else None
 
 
-def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None,material_session=None):
+def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None,material_session=None,
+                               feature_review_sink=None):
     """Produce separate section rows without altering existing whole ceilings."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("live physical claim required")
@@ -114,8 +115,9 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
         raise SourceClosedRunConflictError("ceiling parent ownership unavailable")
     if getattr(rooms[0], "interior_hole_rings_pdf_pts", ()):
         raise SourceClosedRunConflictError("section parent exclusions require metric proof")
-    native_rcp=_rcp_viewports(source,revision_id=ceiling.revision_id).get(
-        (str(ceiling.source_page),ceiling.viewport_id))
+    native_rcp, connected_rcp = resolve_section_rcp_viewport(
+        source, revision_id=ceiling.revision_id, page_id=str(ceiling.source_page),
+        viewport_id=ceiling.viewport_id)
     if native_rcp is None or not box(*native_rcp).covers(Polygon(ceiling.polygon_pdf_pts)):
         raise SourceClosedRunConflictError("independent RCP viewport unavailable")
     metric=resolve_ceiling_metric_receipt(ceiling,rooms[0],quantities[0],
@@ -123,6 +125,14 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
     if metric is None:
         raise SourceClosedRunConflictError("independent ceiling metric plane unavailable")
     upstream=quantities[0]
+    if feature_review_sink is not None:
+        from pb_live_ceiling_feature_source_review import review_original_rcp_features
+        from pb_section_figured_metric_connection import _same_view_record
+        record = get_authenticated_room_area_record(ceiling.snapshot_id,metric)
+        if record is None:
+            record = _same_view_record(claim.section_metric_runtime,metric)
+        feature_review_sink.append(review_original_rcp_features(
+            source=source, ceiling=ceiling, metric_record=record, metric_id=metric))
     parent=replace(upstream,quantity_id=stable_contract_id("section_ceiling_parent",{
         "ceiling":ceiling_id,"area":upstream.quantity_id,"metric":metric}),
         family="ceiling_area",semantic_key="ceiling_area:"+ceiling_id,
@@ -149,8 +159,11 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
     if type(material_session) is not SectionMaterialSession:
         raise TypeError("original section material session required")
     producer = None
+    if ownership is None or connected_rcp:
+        producer = material_session.producer_for(
+            source, ceiling.revision_id, ceiling.snapshot_id,
+            **({"rcp_page_id": str(ceiling.source_page)} if connected_rcp else {}))
     if ownership is None:
-        producer = material_session.producer_for(source, ceiling.revision_id, ceiling.snapshot_id)
         from pb_live_section_discovery import discover_native_section_ownership
         ownership=discover_native_section_ownership(
             source=source,revision_id=ceiling.revision_id,snapshot_id=ceiling.snapshot_id,

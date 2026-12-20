@@ -18,7 +18,7 @@ def test_parse_complete_triple_grip():
     res = parse_truss_tie_down_callout(text)
     assert res is not None
     assert res["bracket_type"] == "TRIPLE_GRIP_FRAMING_ANCHOR"
-    assert res["wind_rating"] == "WIND_CLASS_N2_N3"
+    assert res["wind_rating"] == "WIND_CLASS_N3"
     assert res["fastener_description"] == "4_NAILS_30X2_8MM_PER_LEG"
     assert res["characteristic_uplift_kn"] == 4.2
     assert res["strap_gauge_mm"] == 1.2
@@ -29,7 +29,7 @@ def test_parse_cyclone_strap():
     res = parse_truss_tie_down_callout(text)
     assert res is not None
     assert res["bracket_type"] == "CYCLONE_TIE_DOWN_STRAP"
-    assert res["wind_rating"] == "WIND_CLASS_C2_C3_CYCLONIC"
+    assert res["wind_rating"] == "WIND_CLASS_CYCLONIC_EXPLICIT"
     assert res["characteristic_uplift_kn"] == 8.5
 
 
@@ -39,7 +39,7 @@ def test_parse_multigrip_screws():
     assert res is not None
     assert res["bracket_type"] == "MULTI_GRIP_UNIVERSAL_BRACKET"
     assert res["fastener_description"] == "TEK_SCREWS_10_16_TYPE_17"
-    assert res["wind_rating"] == "WIND_CLASS_N4_C1"
+    assert res["wind_rating"] == "WIND_CLASS_N4"
     assert res["characteristic_uplift_kn"] == 5.0
 
 
@@ -56,8 +56,12 @@ def test_parse_defaults():
     text = "TRUSS TIE DOWN"
     res = parse_truss_tie_down_callout(text)
     assert res is not None
-    assert res["bracket_type"] == "TRIPLE_GRIP_FRAMING_ANCHOR"
-    assert res["wind_rating"] == "WIND_CLASS_N2_N3"
+    # Bare "tie-down" does not invent product, wind class, uplift, fasteners or gauge.
+    assert res["bracket_type"] == "UNSPECIFIED_TIE_DOWN"
+    assert res["wind_rating"] == "UNKNOWN"
+    assert res["characteristic_uplift_kn"] is None
+    assert res["strap_gauge_mm"] is None
+    assert res["fastener_description"] == "UNKNOWN"
 
 
 def test_parse_non_truss():
@@ -115,7 +119,9 @@ def test_framing_anchor_trigger():
     text = "FRAMING ANCHOR BRACKET ON WALL TOP PLATE"
     res = parse_truss_tie_down_callout(text)
     assert res is not None
-    assert res["bracket_type"] == "TRIPLE_GRIP_FRAMING_ANCHOR"
+    assert res["bracket_type"] == "FRAMING_ANCHOR"
+    assert res["characteristic_uplift_kn"] is None
+    assert res["wind_rating"] == "UNKNOWN"
 
 
 def test_6_nails_option():
@@ -129,7 +135,8 @@ def test_cyclonic_c3():
     text = "CYCLONE STRAP WIND CLASS C3"
     res = parse_truss_tie_down_callout(text)
     assert res is not None
-    assert res["wind_rating"] == "WIND_CLASS_C2_C3_CYCLONIC"
+    assert res["wind_rating"] == "WIND_CLASS_CYCLONIC_EXPLICIT"
+    assert res["characteristic_uplift_kn"] is None
 
 
 def test_zero_tolerance_snap():
@@ -171,11 +178,11 @@ def test_wind_class_n4():
     text = "TIE-DOWN WIND CLASS N4"
     res = parse_truss_tie_down_callout(text)
     assert res is not None
-    assert res["wind_rating"] == "WIND_CLASS_N4_C1"
+    assert res["wind_rating"] == "WIND_CLASS_N4"
 
 
 def test_wind_class_c1():
     text = "CYCLONE STRAP WIND CLASS C1"
     res = parse_truss_tie_down_callout(text)
     assert res is not None
-    assert res["wind_rating"] == "WIND_CLASS_N4_C1"
+    assert res["wind_rating"] == "WIND_CLASS_CYCLONIC_EXPLICIT"
