@@ -575,7 +575,9 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
 
 _WINDOW_TAG_RE = re.compile(r"W\s*-?\s*\d{1,3}[A-Z]?")
 _DOOR_TAG_RE = re.compile(r"D\s*-?\s*\d{1,3}[A-Z]?")
+_SLIDER_TAG_RE = re.compile(r"SG?D\s*-?\s*\d{1,3}[A-Z]?")
 FRAME_TO_JAMB_MM = 130.0
+WALL_AT_FRAME_MM = 60.0
 MIN_WINDOW_MM, MAX_WINDOW_MM = 300.0, 4500.0
 
 
@@ -616,6 +618,9 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
             jambs = [(k, lo, hi) for k, spans in across.items()
                      for lo, hi in {*map(tuple, _merge(spans, 0.2)), *spans}     # a jamb may run on into a cross wall
                      if MIN_WALL_MM <= (hi - lo) * mm_per_pt <= MAX_WALL_MM + 100.0]
+            crossing = []
+            if category == "sliding_door":     # one runs from wall to wall more often than a window does
+                crossing = [(k, lo, hi) for k, spans in across.items() for lo, hi in _merge(spans, 0.2) if (hi - lo) * mm_per_pt > MAX_WALL_MM + 100.0]
             for p, p0, p1 in jambs:
                 if p > along:
                     continue
@@ -624,7 +629,7 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
                     near = 0.0 if b0 <= off <= b1 else min(abs(off - b0), abs(off - b1))
                     if q < along or near > TAG_AROUND_PLAN_MM * pt or (pick and near * mm_per_pt > 100.0 * (pick[0] + 1)):
                         continue
-                    count = _frame_between_jambs(lines, jambs, p, q, b0, b1, mm_per_pt)
+                    count = _frame_between_jambs(lines, jambs, p, q, b0, b1, mm_per_pt, crossing)
                     key = (round(near * mm_per_pt / 100.0), -round(q - p, 1), -(b1 - b0))
                     if count and (pick is None or key < pick[:3]):
                         pick = (*key, axis, p, q, b0, b1, count, lines, jambs)
@@ -673,8 +678,11 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
     return out
 
 
-def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float, mm_per_pt: float) -> int:
-    """Number of frame lines between the jambs at p and q across the wall band b0..b1, or 0 when this is no window."""
+def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float, mm_per_pt: float, crossing=()) -> int:
+    """Number of frame lines between the jambs at p and q across the wall band b0..b1, or 0 when this is no window.
+
+    ``crossing`` are the long lines across it: at one of its ends the frame may stop against such a wall instead of in its own.
+    """
     pt = 1.0 / mm_per_pt
     if not MIN_WINDOW_MM <= (q - p) * mm_per_pt <= MAX_WINDOW_MM or (b1 - b0) * mm_per_pt < MIN_WALL_MM - 5.0:
         return 0
@@ -689,7 +697,11 @@ def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float,
         if b0 - 0.3 <= level <= b1 + 0.3 and hi > p + 0.3 and lo < q - 0.3:
             key = next((k for k in inside if abs(k - level) <= 6.0 * pt), level)
             inside.setdefault(key, []).append((lo, hi))
-    if any(not side or (max(side) - min(side)) * mm_per_pt < MIN_WALL_MM - 5.0 for side in past):
+    ends = [bool(side) and (max(side) - min(side)) * mm_per_pt >= MIN_WALL_MM - 5.0 for side in past]
+    for k, at in enumerate((p, q)):
+        if not ends[k] and ends[1 - k]:
+            ends[k] = any(abs(x - at) <= WALL_AT_FRAME_MM * pt and lo <= b0 + 0.3 * (b1 - b0) and hi >= b1 - 0.3 * (b1 - b0) for x, lo, hi in crossing)
+    if not all(ends):
         return 0
     reach = FRAME_TO_JAMB_MM * pt
     merged = {level: _merge(spans, 60.0 * pt) for level, spans in inside.items()}
@@ -1212,6 +1224,12 @@ def detect_drawn_plan_openings(
     others += tagged_windows_in_drawn_walls(
         drawings, mm_per_pt=mm_per_pt, words=[*words, *tag_words], region_of_interest=region_of_interest,
         taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
+    )
+    read_so_far = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]]
+    others += tagged_windows_in_drawn_walls(
+        drawings, mm_per_pt=mm_per_pt, region_of_interest=region_of_interest, taken=read_so_far,
+        words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)],
+        tag_re=_SLIDER_TAG_RE, category="sliding_door",
     )
     # The same drawing with a door tag and no swing is a sliding or folding door; which of them is not claimed here.
     read_so_far = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]]

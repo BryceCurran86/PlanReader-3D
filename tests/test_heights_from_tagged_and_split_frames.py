@@ -101,3 +101,23 @@ def test_a_courtyard_is_parted_from_the_rooms_at_its_sliding_doors():
     assert [r["labels"] for r in got] == [["LIVING"], ["CENTRAL COURTYARD"]] or [r["labels"] for r in got] == [["CENTRAL COURTYARD"], ["LIVING"]]
     both_rooms = dict(space, labels=["LIVING", "DINING"])
     assert outdoors_parted_at_the_glass([both_rooms], doors, names, mm_per_pt=MM) == [both_rooms]
+
+
+def test_a_tagged_sliding_door_may_run_hard_against_a_cross_wall():
+    from pb_residential_wall_gap_openings import _SLIDER_TAG_RE, tagged_windows_in_drawn_walls
+
+    def wall(p0, p1, weight=0.24):
+        return {"type": "s", "color": (0, 0, 0), "width": weight, "items": [("l", fitz.Point(p0), fitz.Point(p1))]}
+
+    frame = [wall((100, 186), (197, 186)), wall((100, 190), (197, 190)), wall((100, 186), (100, 190)), wall((197, 186), (197, 190)),
+             wall((102, 188.5), (149, 188.5)), wall((102, 187.4), (149, 187.4)), wall((151, 189.5), (195, 189.5)), wall((151, 188.5), (195, 188.5))]
+    beyond = [wall((197, 186), (260, 186)), wall((197, 190), (260, 190))]
+    cross = [wall((99, 186), (99, 290), 0.8), wall((96, 186), (96, 290), 0.8)]
+    tag = [(140, 193, 152, 200, "SD1")]
+
+    def read(drawn):
+        return tagged_windows_in_drawn_walls(drawn, mm_per_pt=MM, words=tag, tag_re=_SLIDER_TAG_RE, category="sliding_door")
+
+    got = read(frame + beyond + cross)
+    assert len(got) == 1 and got[0]["opening_category"] == "sliding_door" and abs(got[0]["gap_width_mm"] - 97 * MM) < 60
+    assert read(frame + beyond) == []          # nothing to stop it at that end: no wall, no door
