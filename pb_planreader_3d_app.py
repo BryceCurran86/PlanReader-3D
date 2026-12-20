@@ -7568,7 +7568,7 @@ def model_3d_page(workspace:dict[str,Any], session_api_key: str = "", ai_provide
 
 def quantity_schedule_page(workspace:dict[str,Any]) -> None:
     hero(workspace)
-    measured=ldf("SELECT section,element,location,quantity,unit,rate_per_unit,notes FROM takeoff_rows WHERE workspace_id=? AND source_reference LIKE 'Ordered Geometry Engine%' "
+    measured=ldf("SELECT element,quantity,unit,notes,location,section,rate_per_unit FROM takeoff_rows WHERE workspace_id=? AND source_reference LIKE 'Ordered Geometry Engine%' "
                  "AND row_role='candidate_review' ORDER BY id",(int(workspace["id"]),))
     if not measured.empty:
         measured["notes"]=measured["notes"].fillna("").str.split("rate_key=").str[0].str.strip()
