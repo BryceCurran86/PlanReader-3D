@@ -408,6 +408,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                                   ("fascia", "Fascia", roof.get("fascia_lm"), ("Roofing", "Painting")), ("gutter", "Gutters", roof.get("gutter_lm"), ("Roofing",))):
         add(key, "Roof", item, value, "lm", who, status=ESTIMATE if key == "ridge" and drawn.get("ridge_and_hip_lm") is None else roof_status)
     add("soffit", "Roof", "Eaves lining", roof.get("eaves_soffit_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status)
+    add("soffit_outdoor", "Roof", "Patio, porch and carport lining", drawn.get("covered_lining_m2"), "m²", ("Cladding", "Painting"), status=roof_status,
+        note="Under the roof outside the walls, not part of the eaves lining")
     add("soffit_bead", "Roof", "Eaves beading", roof.get("external_soffit_beading_lm"), "lm", ("Carpentry", "Painting"), status=roof_status)
     add("downpipes", "Roof", "Downpipes", roof.get("downpipe_count"), "No.", ("Roofing",), note=f"{roof.get('total_downpipe_drop_lm')} lm of drop"
         if roof.get("total_downpipe_drop_lm") else "")

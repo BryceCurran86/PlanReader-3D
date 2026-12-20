@@ -563,6 +563,7 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
                 out["covered_outside"] = _covered_outside(doc[skip_page], here, house, k, out["eave_widths_mm"])
                 if out["covered_outside"]:          # a carport with no wall line round it on the roof plan is not eaves
                     under = _wall_line_outline(house, [(w, at + move[0 if w else 1], a + move[1 if w else 0], b + move[1 if w else 0]) for w, at, a, b in broken])
+                    out["covered_lining_m2"] = round(here.intersection(unary_union([Polygon(c["outline_m"]) for c in out["covered_outside"]])).area, 2)
                     out["soffit_m2"] = round(here.difference(unary_union([under, *(Polygon(c["outline_m"]) for c in out["covered_outside"])])).area, 2)
             if move:
                 return out
