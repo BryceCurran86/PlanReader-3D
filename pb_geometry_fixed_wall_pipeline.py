@@ -495,8 +495,14 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     # Evidence waits until every storey is traced: a lower roof stops where the storey above stands on it.
     storeys={}
     try:
-        from pb_residential_storey_footprints import stacked_storeys
+        from pb_residential_storey_footprints import may_be_storeys_of_one_building, stacked_storeys
         storeys=stacked_storeys(reports)
+        unproven=[i for i,s in storeys.items() if s.get('stacking_unproven')]
+        if unproven:
+            from pb_source_floor_plan_page_scope import drawn_floor_plan_title
+            titles={d.page_index:d.title for d in decisions}
+            if may_be_storeys_of_one_building([titles.get(i) or drawn_floor_plan_title(doc[i]) for i in unproven]):
+                for i in unproven: storeys[i]['may_count_twice']=True
     except (ValueError,KeyError,TypeError,IndexError,AttributeError):
         storeys={}
     opening_heights=None

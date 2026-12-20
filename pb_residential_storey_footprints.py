@@ -19,6 +19,20 @@ OUTLINE_TOLERANCE_MM = 300.0
 _OPEN_TO_SKY_RE = re.compile(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+SKY|DRIVEWAY)\b", re.IGNORECASE)
 
 
+_STOREY_RE = re.compile(r"\b(LOWER GROUND|UPPER GROUND|BASEMENT(?: LEVEL)?(?: \d+)?|MEZZANINE|LOFT|ATTIC|GROUND|LOWER|UPPER|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|"
+                        r"(?:LEVEL|STOREY) \d+)\b", re.IGNORECASE)
+_HOME_RE = re.compile(r"\b(?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE|APARTMENT) ?[A-Z0-9]+\b", re.IGNORECASE)
+
+
+def may_be_storeys_of_one_building(titles: Sequence[Optional[str]]) -> bool:
+    """False only when the plan titles show no plan stands on another: every one names the same storey, or each names its own home."""
+    storeys = [tuple(sorted({m.upper() for m in _STOREY_RE.findall(str(t or ""))})) for t in titles]
+    homes = [tuple(sorted({m.upper() for m in _HOME_RE.findall(str(t or ""))})) for t in titles]
+    if all(storeys) and len(set(storeys)) == 1:
+        return False
+    return not (not any(storeys) and all(homes) and len(set(homes)) == len(homes))
+
+
 def _polygon(points) -> Optional[Polygon]:
     if not points or len(points) < 3:
         return None

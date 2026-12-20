@@ -174,7 +174,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
                            printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
-                           openings: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                           openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -456,6 +456,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 if r["kind"] == "total":
                     r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
+    if storeys_may_overlap:
+        for r in t.rows:
+            if r["section"] in ("Roof", "Slab") and r["quantity"] is not None:
+                r["status"] = REVIEW
+                if r["kind"] == "total":
+                    r["note"] = ("This set has more than one floor plan and no stair shows how they stand on each other, so the roof and slab "
+                                 f"may be counted on more than one floor. {r['note']}").strip()
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:

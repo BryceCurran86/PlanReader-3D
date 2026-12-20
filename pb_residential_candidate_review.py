@@ -169,6 +169,10 @@ def _bind_native_room_labels_to_unclassified_regions(
     return out
 
 
+# priced lines measured on the building's outline, which two floor plans of one building share
+_ROOF_OR_SLAB_RATE_RE = re.compile(r"slab_|roof_|eaves_|external_soffit|fascia|gutters|downpipes|insulation_roof")
+
+
 def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None, storey=None, opening_heights=None):
     """Read-only sidecar for a completed, identity-bound candidate page.
 
@@ -671,7 +675,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
-        openings=result.get("openings") or ())
+        openings=result.get("openings") or (),
+        storeys_may_overlap=bool((storey or {}).get("may_count_twice")))
+    if (storey or {}).get("may_count_twice"):
+        for line in live_trade_costing.get("lines") or ():
+            if _ROOF_OR_SLAB_RATE_RE.match(str(line.get("rate_key") or "")):
+                line["check_first"]="May be counted on more than one floor. Check before use."
     with fitz.open(source) as plan_doc:
         levels=levels_on_one_plan((page_text(plan_doc[page_index],"text") or "").splitlines())
     if levels: nine_trade_takeoff["schedule"]["levels_on_this_plan"]=list(levels)

@@ -305,3 +305,13 @@ def test_an_outer_wall_that_leaves_out_part_of_the_building_is_found():
         return {"detector": "drawn_swing_arc", "closed_line_pdf_pts": [[x, 10], [x, 33]]}
     assert house_outside_the_wall(wall, [room("BED 1", 20), room("PORCH", 220)], [door(60), door(200)], 35.278) == []
     assert house_outside_the_wall(wall, [room("LAUNDRY", 220)], [door(300), door(330)], 35.278) == ["LAUNDRY", "2 doors"]
+
+
+def test_two_floor_plans_of_one_building_hold_the_roof_and_slab_and_separate_homes_do_not():
+    from pb_residential_storey_footprints import may_be_storeys_of_one_building as may
+
+    assert may(["PROPOSED LOWER GROUND FLOOR PLAN", "PROPOSED GROUND FLOOR / SITE PLAN"])
+    assert may(["Floor Plan Level 1", "Floor Plan Level 2"])
+    assert may(["FLOOR PLAN", "FLOOR PLAN"])     # nothing says which, so it is held
+    assert not may(["UNIT 1 - FLOOR PLAN", "UNIT 2 - FLOOR PLAN"])
+    assert not may(["Ground Floor Plan (Units 1-4)", "Ground Floor Plan (Units 5-7)"])

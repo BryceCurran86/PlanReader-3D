@@ -7568,12 +7568,13 @@ def model_3d_page(workspace:dict[str,Any], session_api_key: str = "", ai_provide
 
 def quantity_schedule_page(workspace:dict[str,Any]) -> None:
     hero(workspace)
-    measured=ldf("SELECT section,element,location,quantity,unit,rate_per_unit FROM takeoff_rows WHERE workspace_id=? AND source_reference LIKE 'Ordered Geometry Engine%' "
+    measured=ldf("SELECT section,element,location,quantity,unit,rate_per_unit,notes FROM takeoff_rows WHERE workspace_id=? AND source_reference LIKE 'Ordered Geometry Engine%' "
                  "AND row_role='candidate_review' ORDER BY id",(int(workspace["id"]),))
     if not measured.empty:
+        measured["notes"]=measured["notes"].fillna("").str.split("rate_key=").str[0].str.strip()
         st.subheader("Measured take-off, for review")
         st.caption("Measured from the plans. These rows are not priced into a quote until you approve them.")
-        st.dataframe(measured.rename(columns={"section":"Section","element":"Item","location":"Plan page","quantity":"Quantity","unit":"Unit","rate_per_unit":"Rate ($)"}),
+        st.dataframe(measured.rename(columns={"section":"Section","element":"Item","location":"Plan page","quantity":"Quantity","unit":"Unit","rate_per_unit":"Rate ($)","notes":"Check"}),
                      use_container_width=True,hide_index=True,height=560)
     takeoff=dataframe_for_takeoff(int(workspace["id"]))
     if takeoff.empty:

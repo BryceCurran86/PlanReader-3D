@@ -69,7 +69,7 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
                     productivity_m2_per_hour=0.0,
                     rate_per_unit=round(rate, 2),
                     confidence="Provisional",
-                    notes=f"rate_key={key} | review_only",
+                    notes=" ".join(filter(None, (str(line.get("check_first") or ""), f"rate_key={key} | review_only"))),
                     row_role="candidate_review",
                     commercial_authority_status="review_only",
                     commercial_authority_source="",
