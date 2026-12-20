@@ -851,6 +851,58 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
     return out
 
 
+def windows_cut_into_solid_walls(drawings, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
+    """Windows drawn as a white strip over part of the depth of a solid dark wall, with their frame lines along it.
+
+    The dark fill runs on behind the window, so there is no gap in it to find. The strip must lie in the wall, the wall must
+    run on past both its ends, and at least two lines must run the length of the strip, with a line across it at an end.
+    """
+    if not mm_per_pt or mm_per_pt <= 0:
+        return []
+    mm = mm_per_pt
+    walls, strips = [], []
+    for i, d in enumerate(drawings):
+        box, fill = d.get("rect"), d.get("fill")
+        if fill is not None and box is not None:
+            x0, y0, x1, y1 = (float(v) for v in tuple(box)[:4])
+            for axis, (lo, hi, b0, b1) in enumerate(((x0, x1, y0, y1), (y0, y1, x0, x1))):
+                deep, run = (b1 - b0) * mm, (hi - lo) * mm
+                if run < 2.0 * deep or len(d.get("items") or ()) > 5:
+                    continue
+                if _is_dark(fill) and MIN_WALL_MM - 5.0 <= deep <= MAX_WALL_MM:
+                    walls.append((i, axis, lo, hi, b0, b1))
+                elif min(fill) >= 0.98 and 40.0 <= deep <= MAX_WALL_MM and MIN_WINDOW_MM <= run <= MAX_WINDOW_MM:
+                    strips.append((i, axis, lo, hi, b0, b1))
+    if not walls or not strips:
+        return []
+    lines = _axis_segments(drawings, set())
+    edge, out = 25.0 / mm, []
+    for i, axis, lo, hi, b0, b1 in strips:
+        for w, w_axis, w_lo, w_hi, c0, c1 in walls:
+            if w > i or w_axis != axis or w_lo > lo - 45.0 / mm or w_hi < hi + 45.0 / mm or min(b1, c1) - max(b0, c0) < 0.6 * (b1 - b0):
+                continue
+            if b1 - b0 > 0.9 * (c1 - c0) or min(b0 - c0, c1 - b1) > edge:      # all of the wall, or a strip down its middle
+                continue
+            along = {round(level, 1) for _t, ax, level, p, q, _i in lines if ax == axis and b0 - 0.3 <= level <= b1 + 0.3
+                     and p >= lo - 0.3 and q <= hi + 0.3 and q - p >= 0.9 * (hi - lo)}
+            capped = any(ax != axis and min(abs(level - lo), abs(level - hi)) <= 0.3 and p <= b0 + 0.3 and q >= b1 - 0.3
+                         for _t, ax, level, p, q, _i in lines)
+            # a window has its frame drawn inside the strip; a niche in a shower wall is the strip's outline alone
+            framed = any(ax == axis and b0 - 0.3 <= level <= b1 + 0.3 and lo + 15.0 / mm <= p and q <= hi - 15.0 / mm and q - p >= 0.85 * (hi - lo)
+                         for _t, ax, level, p, q, _i in lines)
+            box = (lo, c0, hi, c1) if axis == 0 else (c0, lo, c1, hi)
+            if len(along) < 2 or not capped or not framed or any(_boxes_meet(box, t) for t in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+                continue
+            out.append({
+                "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((c1 - c0) * mm, 1),
+                "glazing_line_count": len(along), "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed",
+                "evidence_basis": "white_strip_with_frame_lines_cut_into_a_solid_wall",
+            })
+            break
+    return out
+
+
 def _lines_of_any_ink(drawings, exclude: set[int]) -> list[tuple[int, float, float, float]]:
     """(axis, level, lo, hi) of every straight line and box edge that shows on the paper: frames and glass are often drawn grey."""
     out = []
@@ -1120,6 +1172,10 @@ def detect_drawn_plan_openings(
         gap_rows = gap_rows + [g for g in frames_between_heavy_walls(
             drawings, mm_per_pt=mm_per_pt, wall_stroke_pt=weight, exclude_paths=arc_paths | leaf_paths,
             taken=[*(g["bounds_pdf_pts"] for g in gap_rows), *(o["bounds_pdf_pts"] for o in doors.get("openings") or ())])
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        gap_rows = gap_rows + [g for g in windows_cut_into_solid_walls(
+            drawings, mm_per_pt=mm_per_pt,
+            taken=[*(g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] not in ("open", *SWING_ONLY_GAPS)), *(o["bounds_pdf_pts"] for o in doors.get("openings") or ())])
             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
     claimed = {d["wall_gap_index"] for d in doors.get("openings") or ()}
     remaining = [g for k, g in enumerate(gap_rows) if k not in claimed and g["gap_kind"] not in SWING_ONLY_GAPS]
