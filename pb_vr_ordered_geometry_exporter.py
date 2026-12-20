@@ -925,6 +925,7 @@ def _extract_rooms_and_origin(
             "role": role_s,
             "poly_m": poly_m,
             "floor_finish": _FLOOR_HINT_MAP.get(raw_finish),
+            "open_to_sky": bool(fl.get("open_to_sky")),
             "ceiling_profile": ceil_prof,
             "ceiling_pitch_deg": cl.get("pitch_degrees") or dr.get("pitch_degrees"),
             "ceiling_falls": cl.get("falls_towards"),
@@ -2198,7 +2199,7 @@ def build_vr_editable_design_from_ordered_geometry(
     lined, cupboards = _ceilings_up_to_the_walls([translate(p, -ox, -oy) for p in lined], draft_walls, ext_ring or ())
     lined = [translate(p, ox, oy) for p in (*lined, *cupboards)]
     for idx, entry in enumerate([*room_entries, *({"display_name": "Cupboard"} for _ in cupboards)]):
-        if _outdoors(entry):
+        if _outdoors(entry) or entry.get("open_to_sky"):
             continue
         entry = dict(entry, poly_m=lined[idx])
         ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.05, min_edge_m=0.07)

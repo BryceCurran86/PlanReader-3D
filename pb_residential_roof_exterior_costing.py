@@ -465,6 +465,7 @@ def extract_and_measure_roof_exterior_envelope(
     external_wall_gross_area_m2: Optional[float] = None,
     exterior_perimeter_m: Optional[float] = None,
     ocr_page_text: Mapping[int, str] | None = None,
+    read_picture: Any = None,
     region_ids_without_cornice: Iterable[str] = (),
     ocr_eave_widths_mm: Sequence[int] = (),
     footprint: Any = None,
@@ -523,7 +524,7 @@ def extract_and_measure_roof_exterior_envelope(
         if mm_per_pt and one_storey and getattr(under_roof, "geom_type", "") == "Polygon":
             from pb_residential_roof_plan_faces import roof_over_house
 
-            drawn_roof = roof_over_house(doc, under_roof, mm_per_pt=float(mm_per_pt), pages=all_pages, skip_page=floor_plan_page_index)
+            drawn_roof = roof_over_house(doc, under_roof, mm_per_pt=float(mm_per_pt), pages=all_pages, skip_page=floor_plan_page_index, read_picture=read_picture)
         if not elev_sec_pages:
             elev_sec_pages = [i for i in all_pages if i != floor_plan_page_index]
 

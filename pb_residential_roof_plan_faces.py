@@ -13,13 +13,14 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
-PITCH_RE = re.compile(r"^(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:°|DEG(?:REES)?\.?)$", re.I)
+PITCH_RE = re.compile(r"^(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:°|DEG(?:REES?)?\.?)$", re.I)
 AREA_RE = re.compile(r"^(\d{2,4}(?:[.,]\d{1,2})?)\s*M(?:²|2|\u00b2)?$", re.I)
 HATCH_GAP_PT, HATCH_RUN = 6.0, 10           # this many evenly spaced parallel lines, this close together, are roof sheeting
 MIN_FACE_M2, SAME_LINE_PT = 2.0, 0.6
 MAX_PITCH_DEG, AREA_AGREES = 45.0, 0.015
 MIN_EAVE_M, MAX_EAVE_M = 0.2, 1.3
 ROOF_PLAN_RE = re.compile(r"\bROOF\s+(?:LEVEL\s+|DRAINAGE\s+|FRAMING\s+|&\s+\w+\s+)?(?:PLAN|LAYOUT)\b|\bROOF\s+AREA\b", re.I)
+WALL_PAST_ROOF_M = 0.35                    # an outside wall that runs up past the edge of a roof
 RIDGE_GAP_M = 0.16                         # a ridge or valley cap drawn as two lines
 
 
@@ -201,7 +202,7 @@ def _dashed_lines(lines: Mapping[tuple[int, int], Sequence[tuple[float, float]]]
     """Broken lines: several short strokes end to end with regular gaps."""
     out = []
     for (way, place), spans in lines.items():
-        short = sorted({(round(a, 1), round(b, 1)) for a, b in spans if 2.0 < b - a < 16.0})
+        short = sorted({(round(a, 1), round(b, 1)) for a, b in _joined(spans, 0.3) if 2.0 < b - a < 16.0})      # a stroke can be drawn in touching bits
         run: list[tuple[float, float]] = []
         for s in [*short, (1e9, 1e9)]:
             if run and not 0.5 < s[0] - run[-1][1] < 9.0:
@@ -231,13 +232,27 @@ def _falls(face: Polygon, segments: np.ndarray, label: Point) -> Optional[str]:
     return best[1] if best else None
 
 
-def read_roof_plan(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any, Any]] = None) -> Optional[dict[str, Any]]:
-    """The slopes drawn on one roof plan, or nothing when the sheet does not prove them."""
-    words = [(Point(*( ((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) * 1)), w[4].strip()) for w in page.get_text("words")]
+def _lettered_in_outline(page: Any) -> bool:
+    """Whether the drawing itself holds next to no text, its lettering drawn as shapes. A title block along the bottom or the right is left out."""
+    r = page.rect
+    inside = [w for w in page.get_text("words") if (p := (w[0] * page.rotation_matrix.a + w[1] * page.rotation_matrix.c + page.rotation_matrix.e,
+                                                         w[0] * page.rotation_matrix.b + w[1] * page.rotation_matrix.d + page.rotation_matrix.f))[0] < 0.75 * r.width and p[1] < 0.75 * r.height]
+    return len(inside) < 20
+
+
+def read_roof_plan(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any, Any]] = None, read_picture: Any = None) -> Optional[dict[str, Any]]:
+    """The slopes drawn on one roof plan, or nothing when the sheet does not prove them. ``read_picture`` gives the words of a sheet whose
+    lettering is drawn as shapes, as (words, middle) in the turned sheet's points."""
+    drawn = page.get_text("words")
+    words = [(Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2), w[4].strip()) for w in drawn]
+    words += [(Point((a[0] + b[2]) / 2, (a[1] + b[3]) / 2), f"{a[4].strip()} {b[4].strip()}") for a, b in zip(drawn, drawn[1:])      # "5 DEGREE" in two words
+              if a[5:7] == b[5:7] and a[4].strip()[:1].isdigit() and re.match(r"DEG|°", b[4].strip(), re.I)]
     m = page.rotation_matrix
     if page.rotation:
         import fitz
         words = [(Point(*(fitz.Point(p.x, p.y) * m)), t) for p, t in words]
+    if read_picture is not None and not any(PITCH_RE.match(t) for _, t in words) and _lettered_in_outline(page):
+        words += [(Point(*at), t.strip()) for t, at in read_picture(page)]
     pitches = [(p, float(PITCH_RE.match(t).group(1).replace(",", "."))) for p, t in words if PITCH_RE.match(t)]
     pitches = [(p, v) for p, v in pitches if 0.0 < v <= MAX_PITCH_DEG]
     if not pitches:
@@ -441,20 +456,35 @@ def _fall_from_shape(shape: Polygon, roof: Any) -> Optional[str]:
     return best[0][0] if best and (len(best) == 1 or best[0][1] > 1.2 * best[1][1]) else None
 
 
-def _shift_onto(house: Any, roof: Any, dashed: Sequence[tuple[int, float, float, float]]) -> Optional[tuple[float, float]]:
+def _shift_onto(house: Any, roof: Any, dashed: Sequence[tuple[int, float, float, float]], slack: float = 0.05) -> Optional[tuple[float, float]]:
     """How far the roof plan has to move for the broken wall line on it to lie on the floor plan's outside walls."""
     move = []
     for way in (1, 0):                                       # lines down the sheet fix it sideways, lines across fix it up and down
         walls = [(a[0] if way else a[1], math.dist(a, b)) for a, b, n in _edges(house) if abs(n[0] if way else n[1]) > 0.99]
         votes: list[tuple[float, float]] = [(wall - at, min(size, b - a)) for w, at, a, b in dashed if w == way for wall, size in walls if min(size, b - a) > 1.0]
         lo, hi = ((house.bounds[2] - roof.bounds[2], house.bounds[0] - roof.bounds[0]) if way else (house.bounds[3] - roof.bounds[3], house.bounds[1] - roof.bounds[1]))
-        votes = [v for v in votes if min(lo, hi) - 0.05 <= v[0] <= max(lo, hi) + 0.05]
+        votes = [v for v in votes if min(lo, hi) - slack <= v[0] <= max(lo, hi) + slack]
         if not votes:
             return None
         best = max(votes, key=lambda v: sum(w for d, w in votes if abs(d - v[0]) < 0.08))[0]
         near = [(d, w) for d, w in votes if abs(d - best) < 0.08]
         move.append(sum(d * w for d, w in near) / sum(w for _, w in near))
     return move[0], move[1]
+
+
+def _shift_under_walls(house: Any, roof: Any, dashed: Sequence[tuple[int, float, float, float]]) -> Optional[tuple[float, float]]:
+    """The same where the roof stops against the inside of a wall that runs up past it. Four fifths of the wall line then has to be accounted for:
+    under the roof along the broken line, or along the roof's edge."""
+    from shapely.affinity import translate
+
+    move = _shift_onto(house, roof, dashed, WALL_PAST_ROOF_M)
+    if not move:
+        return None
+    lines = unary_union([LineString([(at, a), (at, b)] if w else [(a, at), (b, at)]) for w, at, a, b in dashed]).buffer(0.08)
+    here, wall = translate(roof, *move), house.exterior
+    along = wall.intersection(unary_union([translate(lines, *move), here.boundary.buffer(WALL_PAST_ROOF_M)])).length
+    under = house.buffer(-WALL_PAST_ROOF_M, join_style=2).difference(here).area
+    return move if under <= 0.015 * house.area and along >= 0.8 * wall.length else None
 
 
 def _quarter_turn(faces: Sequence[Mapping[str, Any]], roof: Any, broken: Sequence[tuple[int, float, float, float]]) -> tuple[list[dict[str, Any]], Any, list]:
@@ -464,7 +494,7 @@ def _quarter_turn(faces: Sequence[Mapping[str, Any]], roof: Any, broken: Sequenc
             [(1, -at, a, b) if w == 0 else (0, at, -b, -a) for w, at, a, b in broken])
 
 
-def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequence[int], skip_page: int = -1) -> Optional[dict[str, Any]]:
+def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequence[int], skip_page: int = -1, read_picture: Any = None) -> Optional[dict[str, Any]]:
     """The roof plan that belongs to this floor, measured, and laid over it when its wall line says where.
 
     ``footprint`` is the floor's outside wall line in the floor plan's points. All lengths come back in metres on the floor plan's axes."""
@@ -483,7 +513,7 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
         for r in re.findall(r"1\s*:\s*(50|75|100|125|150|200|250)\b", text):
             ratios += [v for v in (int(r) * 25.4 / 72,) if all(abs(v - q) > 0.02 * q for q in ratios)]
         for mm in ratios:
-            found = read_roof_plan(doc[index], mm_per_pt=mm, lines=lines)
+            found = read_roof_plan(doc[index], mm_per_pt=mm, lines=lines, read_picture=read_picture)
             if not found:
                 continue
             s = mm / 1000.0
@@ -504,11 +534,17 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
             move = _shift_onto(house, roof, broken)
             if move and house.difference(translate(roof, *move)).area > 0.015 * house.area:
                 move = None
+            if not move:
+                move = _shift_under_walls(house, roof, broken)
             if turned[0]:
                 move = None                                    # which of the two ways round it stands is not proven
             out = _measured(faces, roof, house, broken, move, found, index, mm)
             if move and 0 <= skip_page < len(doc):
-                out["covered_outside"] = _covered_outside(doc[skip_page], translate(roof, *move), house, k, out["eave_widths_mm"])
+                here = translate(roof, *move)
+                out["covered_outside"] = _covered_outside(doc[skip_page], here, house, k, out["eave_widths_mm"])
+                if out["covered_outside"]:          # a carport with no wall line round it on the roof plan is not eaves
+                    under = _wall_line_outline(house, [(w, at + move[0 if w else 1], a + move[1 if w else 0], b + move[1 if w else 0]) for w, at, a, b in broken])
+                    out["soffit_m2"] = round(here.difference(unary_union([under, *(Polygon(c["outline_m"]) for c in out["covered_outside"])])).area, 2)
             return out
     return None
 
@@ -585,14 +621,14 @@ def _measured(faces: Sequence[dict[str, Any]], roof: Any, house: Any, broken: Se
     whole = roof.area / sum(f["shape"].area for f in faces)                   # the width of a ridge cap between two slopes belongs to them
     sloped = whole * sum(f["shape"].area / math.cos(math.radians(f["pitch_deg"])) for f in faces) + lapped
     printed = next((v for v in found["printed_all"] if min(abs(v - sloped), abs(v - roof.area)) <= AREA_AGREES * v), None)
-    under = _wall_line_area(house, broken) if move else None
+    under = _wall_line_outline(house, broken) if move else None
     ridge, valley = _ridges_and_valleys(faces) if gutters is not None else (None, None)
     return {
         "page_index": page, "mm_per_pt": round(mm, 4), "drawn_as": found["drawn_as"], "roof_plan_m2": round(roof.area, 2), "sloped_m2": round(sloped, 2),
         "lapped_under_upper_roof_m2": round(lapped, 2), "printed_roof_area_m2": printed, "laid_over_floor_plan": move is not None,
         "gutter_lm": round(gutters, 2) if gutters is not None else None, "verge_lm": round(verges, 2) if gutters is not None else None,
         "ridge_and_hip_lm": ridge, "valley_lm": valley,
-        "edge_lm": round(roof.exterior.length, 2), "eave_widths_mm": eaves, "soffit_m2": round(max(0.0, roof.area - under), 2) if under else None,
+        "edge_lm": round(roof.exterior.length, 2), "eave_widths_mm": eaves, "soffit_m2": round(roof.difference(under).area, 2) if under is not None else None,
         "slopes": [{"pitch_deg": f["pitch_deg"], "falls_to": f["fall"], "plan_m2": round(f["shape"].area, 2),
                     "outline_m": [[round(x, 3), round(y, 3)] for x, y in f["shape"].exterior.coords[:-1]],
                     "laps_under_m": f.get("laps_under_m")} for f in faces],
@@ -613,12 +649,13 @@ def _eave_widths(roof: Any, broken: Sequence[tuple[int, float, float, float]]) -
     return [k for k, _ in sorted(seen.items(), key=lambda q: -q[1])]
 
 
-def _wall_line_area(house: Any, broken: Sequence[tuple[int, float, float, float]]) -> Optional[float]:
-    """The floor under the roof inside the broken wall line: the house with its covered patio and porch."""
+def _wall_line_outline(house: Any, broken: Sequence[tuple[int, float, float, float]]) -> Any:
+    """The floor under the roof inside the broken wall line: the house with its covered patio and porch, and without a court open to the sky."""
     lines = [LineString([(at, a - 0.25), (at, b + 0.25)] if w else [(a - 0.25, at), (b + 0.25, at)]) for w, at, a, b in broken]
     cells = [Polygon(c.exterior) for c in polygonize(unary_union([*lines, house.boundary]))]
     joined = unary_union([house, *(c for c in cells if c.area > 0.5 and c.buffer(0.1).intersects(house))])
-    return float(joined.area) if joined.geom_type == "Polygon" else float(house.area)
+    joined = joined if joined.geom_type == "Polygon" else house
+    return joined.difference(unary_union([Polygon(i) for i in house.interiors])) if len(house.interiors) else joined
 
 
 def _lower_slopes_under_upper(faces: Sequence[dict[str, Any]], roof: Any, house: Any, eaves: Sequence[int]) -> float:

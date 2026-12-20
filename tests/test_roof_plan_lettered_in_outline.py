@@ -1,0 +1,63 @@
+"""A roof plan whose lettering is drawn as shapes, with its wall line in touching dash bits and a wall running up past the roof."""
+import fitz
+import pytest
+from shapely.geometry import Polygon, box
+
+from pb_residential_roof_plan_faces import _dashed_lines, _wall_line_outline, read_roof_plan, roof_over_house
+
+MM = 100 * 25.4 / 72                                              # 1:100
+K = MM / 1000.0
+
+
+def _dashes(page, a, b):
+    n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) // 7)
+    u = ((b[0] - a[0]) / (7.0 * n), (b[1] - a[1]) / (7.0 * n))
+    for i in range(n):
+        at = [(a[0] + u[0] * (7 * i + t), a[1] + u[1] * (7 * i + t)) for t in (0, 2.2, 4.4)]
+        page.draw_line(at[0], at[1], width=0.3)
+        page.draw_line(at[1], at[2], width=0.3)
+
+
+def _set(pitch_text=None):
+    doc = fitz.open()
+    floor, page = doc.new_page(width=842, height=595), doc.new_page(width=842, height=595)
+    for x0, y0, x1, y1 in ((200, 100, 500, 300),):                # the roof stops at the inside of the bottom wall
+        for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+            page.draw_line(a, b, width=0.7)
+    _dashes(page, (225, 125), (475, 125)), _dashes(page, (225, 125), (225, 300)), _dashes(page, (475, 125), (475, 300))
+    page.draw_line((350, 250), (350, 200)), page.draw_line((350, 200), (346, 206)), page.draw_line((350, 200), (354, 206))
+    page.insert_text((300, 560), "Roof Plan", fontsize=8)
+    if pitch_text:
+        page.insert_text((362, 225), pitch_text, fontsize=7)
+    return doc
+
+
+HOUSE = box(225, 125, 475, 307)                                   # on the floor plan's sheet, in the same place
+
+
+def test_dash_bits_that_touch_are_one_dash():
+    lines = {(0, 100): [(x + d, x + d + 2.2) for x in range(0, 70, 7) for d in (0, 2.2)]}
+    assert _dashed_lines(lines) == [(0, 10.0, 0.0, 67.4)]
+
+
+def test_a_pitch_printed_as_two_words():
+    assert read_roof_plan(_set("5 DEGREE FALL")[1], mm_per_pt=MM)["faces"][0]["pitch_deg"] == 5.0
+
+
+def test_the_pitch_is_read_from_the_picture_only_when_the_drawing_has_no_text():
+    doc, asked = _set(), []
+    words = lambda page: asked.append(page.number) or [("5 DEGREE", (370.0, 225.0))]
+    assert read_roof_plan(doc[1], mm_per_pt=MM) is None
+    assert read_roof_plan(doc[1], mm_per_pt=MM, read_picture=words)["faces"][0]["fall"] == "top" and asked == [1]
+    assert read_roof_plan(_set("5 DEGREE")[1], mm_per_pt=MM, read_picture=words) and asked == [1]
+
+
+def test_the_roof_is_laid_over_a_house_whose_wall_runs_up_past_it():
+    got = roof_over_house(_set("5 DEGREE"), HOUSE, mm_per_pt=MM, pages=[0, 1], skip_page=0)
+    assert got["laid_over_floor_plan"] and got["roof_plan_m2"] == pytest.approx(300 * 200 * K * K, rel=0.01)
+    assert got["soffit_m2"] == pytest.approx((300 * 200 - 250 * 175) * K * K, rel=0.03)
+
+
+def test_a_court_in_the_middle_of_the_house_is_not_under_its_wall_line():
+    house = Polygon(box(0, 0, 10, 10).exterior.coords, [list(box(3, 3, 7, 7).exterior.coords)])
+    assert _wall_line_outline(house, []).area == pytest.approx(84.0)

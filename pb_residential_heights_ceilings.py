@@ -557,6 +557,17 @@ def _cached_ocr_page_tokens(source: Path, page: Any, ocr_engine: Any) -> list[tu
     return tokens
 
 
+def ocr_words_on_the_sheet(source: str | Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float]]]:
+    """The words the height reader's OCR finds on a sheet, each with its middle in the sheet's own (turned) points."""
+    out = []
+    for text, (x0, y0, x1, y1), rot in _cached_ocr_page_tokens(Path(source), page, ocr_engine) if ocr_engine is not None else ():
+        way = fitz.Matrix(170 / 72.0, 170 / 72.0).prerotate(rot)
+        corner = (page.rect * way).irect
+        p = fitz.Point((x0 + x1) / 2 + corner.x0, (y0 + y1) / 2 + corner.y0) * ~way
+        out.append((text, (p.x, p.y)))
+    return out
+
+
 def ocr_text_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int], ocr_engine: Any) -> dict[int, str]:
     """OCR text (one token per line, both rotations) of sheets with no native text.
 
