@@ -10,10 +10,14 @@ export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
 export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition"|"ridgeWidthM"|"bargeHeightM"|"facePitchDeg";
 export type VerandahOptions={postPositions?:Record<string,number>;side:"north"|"south"|"east"|"west";depthM:number;postWidthM:number;beamHeightM:number;beamWidthM:number};
 export type GableDraft={id:string;vertices:V[];connection?:{sectionId:string;end:"start"|"end"}};
-export type RoofSection={id:string;levelId:string;kind:"flat"|"gable"|"skillion"|"hip";x:number;z:number;y:number;width:number;depth:number;pitch:number;ridge:"x"|"z"};
-export type RoofOptions={gables?:GableDraft[];sections?:RoofSection[];skylights?:SkylightSpec[];verandah?:VerandahOptions;componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
+export type RoofSection={id:string;levelId:string;kind:"flat"|"gable"|"skillion"|"hip";x:number;z:number;y:number;width:number;depth:number;pitch:number;ridge:"x"|"z";
+ /** A single slope may rise to its near side instead of its far one, cover only part of its rectangle, and pass over a roof of another layer. */
+ high?:"max"|"min";outline?:[number,number][];layer?:number};
+export type RoofPost={id:string;levelId:string;x:number;z:number;widthM:number;heightM:number};
+export type RoofBeam={id:string;levelId:string;from:[number,number,number];to:[number,number,number];widthM:number;depthM:number};
+export type RoofOptions={posts?:RoofPost[];beams?:RoofBeam[];gables?:GableDraft[];sections?:RoofSection[];skylights?:SkylightSpec[];verandah?:VerandahOptions;componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
-export function validRoofOptions(o:RoofOptions){return validGableDrafts(o.gables)&&validRoofSections(o.sections)&&validRoofConnections(o)&&(o.skylights===undefined||validSkylights(o.skylights))&&validVerandah(o.verandah)&&validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard|flashing|verandah-post|verandah-beam|verandah-roof|verandah-base|verandah-cap)@(west|east|north|south)(?:~\d{1,2})?$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
+export function validRoofOptions(o:RoofOptions){return validRoofPosts(o.posts)&&validRoofBeams(o.beams)&&validGableDrafts(o.gables)&&validRoofSections(o.sections)&&validRoofConnections(o)&&(o.skylights===undefined||validSkylights(o.skylights))&&validVerandah(o.verandah)&&validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard|flashing|verandah-post|verandah-beam|verandah-roof|verandah-base|verandah-cap)@(west|east|north|south)(?:~\d{1,2})?$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
 export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
@@ -611,6 +615,13 @@ export function gableFinishQuantities(gables:readonly GableDraft[],options:RoofO
  return totals;
 }
 
+export function validRoofBeams(raw:unknown):boolean{
+ const point=(p:unknown)=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite);
+ return raw===undefined||Array.isArray(raw)&&raw.length<=64&&raw.every(b=>b&&typeof b.id==="string"&&typeof b.levelId==="string"&&point(b.from)&&point(b.to)&&[b.widthM,b.depthM].every(n=>Number.isFinite(n)&&n>=.03&&n<=.8));
+}
+export function validRoofPosts(raw:unknown):boolean{
+ return raw===undefined||Array.isArray(raw)&&raw.length<=64&&raw.every(p=>p&&typeof p.id==="string"&&typeof p.levelId==="string"&&[p.x,p.z,p.widthM,p.heightM].every(Number.isFinite)&&p.widthM>=.04&&p.widthM<=.8&&p.heightM>=.3&&p.heightM<=12);
+}
 /** Independent local roof sections. The visible envelope resolves overlap without double-counting. */
 export function validRoofSections(raw:unknown):boolean{
  if(raw===undefined)return true;
@@ -619,7 +630,9 @@ export function validRoofSections(raw:unknown):boolean{
  for(const s of raw){
   if(!s||typeof s.id!=="string"||!/^roof@north~\d{1,2}$/.test(s.id)||ids.has(s.id)||typeof s.levelId!=="string"||!s.levelId||!["flat","gable","skillion","hip"].includes(s.kind)||!["x","z"].includes(s.ridge))return false;
   ids.add(s.id);
-  if(![s.x,s.z,s.y,s.width,s.depth,s.pitch].every(Number.isFinite)||Math.abs(s.x)>10000||Math.abs(s.z)>10000||s.y<0||s.y>100||s.width<.2||s.width>200||s.depth<.2||s.depth>200||s.pitch<0||s.pitch>60||(s.kind!=="flat"&&s.pitch<5))return false;
+  if(![s.x,s.z,s.y,s.width,s.depth,s.pitch].every(Number.isFinite)||Math.abs(s.x)>10000||Math.abs(s.z)>10000||s.y<0||s.y>100||s.width<.2||s.width>200||s.depth<.2||s.depth>200||s.pitch<0||s.pitch>60||(s.kind!=="flat"&&s.pitch<(s.outline?.5:5)))return false;
+  if(s.high!==undefined&&!["max","min"].includes(s.high)||s.layer!==undefined&&(!Number.isInteger(s.layer)||s.layer<0||s.layer>8))return false;
+  if(s.outline!==undefined&&(!Array.isArray(s.outline)||s.outline.length<3||s.outline.length>80||!s.outline.every((p:unknown)=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))))return false;
  }
  return [...new Set(raw.map(s=>s.levelId))].every(level=>!!intersectRoofSections(raw.filter(s=>s.levelId===level)));
 }

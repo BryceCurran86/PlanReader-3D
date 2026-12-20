@@ -1,3 +1,4 @@
+import {openingsClash} from "./openingOverlap.ts";
 import { planLength, validWallLength } from "./buildPlacement.ts";
 import type { CeilingDraft, PlanPoint, WallVisual } from "./buildPlacement.ts";
 import type { ItemHit, PlacedItem, Vector } from "./itemPlacement.ts";
@@ -174,12 +175,10 @@ export function previewFootprint(
     const wall = projectWall(draft, projection);
     const length = planLength(wall.start, wall.end);
     const openings = [...(wall.openings ?? [])].sort((a, b) => a.offsetM - b.offsetM);
-    let right = 0;
     if (!validWallLength(length)) return { projection: null, error: "A draft wall would be outside the editor's length range." };
     for (const opening of openings) {
-      if (opening.offsetM < right - 1e-6 || opening.offsetM + opening.widthM > length + 1e-6)
+      if (openings.some(other => other !== opening && openingsClash(other, opening)) || opening.offsetM + opening.widthM > length + 1e-6)
         return { projection: null, error: "This size would overlap draft openings or make a door or window too wide for its wall." };
-      right = opening.offsetM + opening.widthM;
     }
   }
   return { projection };

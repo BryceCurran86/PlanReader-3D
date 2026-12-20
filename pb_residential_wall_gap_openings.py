@@ -776,7 +776,11 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
 
 
 FRAME_DEPTH_MM = (40.0, 200.0)     # a stair's treads are further apart
+GLAZED_FRAME_DEPTH_MM = 270.0      # with the glass drawn between them, as deep as the wall
 FRAME_THIN_SHARE = 0.6
+WALL_DEPTH_MM = 400.0
+GLASS_SHARE = 0.7
+GLASS_IN_MM = 30.0                  # a line closer to the wall's face is a screen on it
 
 
 def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: float, exclude_paths=(), taken=()) -> list[dict[str, Any]]:
@@ -801,6 +805,7 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
         runs = sorted((level, a, b) for level, spans in thin[axis].items() for a, b in _merge(spans, 0.3)
                       if MIN_GAP_MM * 1.5 <= (b - a) * mm_per_pt <= MAX_GAP_MM)
         starts = [r[0] for r in runs]
+        thin_levels = sorted(thin[axis])
         reach = FRAME_TO_JAMB_MM * pt
 
         def jamb(end: float, way: int, m: float, n: float):
@@ -810,17 +815,27 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
 
         found = []
         for k, (m, a, b) in enumerate(runs):
-            for n, c, d in runs[bisect_left(starts, m + FRAME_DEPTH_MM[0] * pt):bisect_right(starts, m + FRAME_DEPTH_MM[1] * pt)]:
+            for n, c, d in runs[bisect_left(starts, m + FRAME_DEPTH_MM[0] * pt):bisect_right(starts, m + GLAZED_FRAME_DEPTH_MM * pt)]:
                 if abs(a - c) > 0.6 or abs(b - d) > 0.6:
                     continue
                 p, q = jamb(min(a, c), -1, m, n), jamb(max(b, d), 1, m, n)
                 if p is None or q is None or q <= p:
+                    continue
+                glass = _merge([span for lv in thin_levels[bisect_left(thin_levels, m + GLASS_IN_MM * pt):bisect_right(thin_levels, n - GLASS_IN_MM * pt)] for span in thin[axis][lv]], 0.3)
+                glass = sum(min(h, q) - max(g, p) for g, h in glass if min(h, q) > max(g, p)) >= GLASS_SHARE * (q - p)
+                if not glass and (n - m) > FRAME_DEPTH_MM[1] * pt:
                     continue
                 beside = along[bisect_left(levels, m - 25.0 * pt):bisect_right(levels, n + 25.0 * pt)]
                 if any(min(h, q) - max(g, p) > 0.2 * (q - p) for _l, g, h in beside):
                     continue
                 on = [any(g <= at + 0.5 and h >= at - 0.5 and h - g >= 60.0 * pt and (g < p - 40.0 * pt if way < 0 else h > q + 40.0 * pt) for _l, g, h in beside)
                       for at, way in ((p, -1), (q, 1))]
+                # a wall whose other face also stops here is thicker than these two lines: they are a screen or one side of a window
+                wide = along[bisect_left(levels, n - WALL_DEPTH_MM * pt):bisect_right(levels, m + WALL_DEPTH_MM * pt)]
+                if not glass and any((lv < m - 25.0 * pt or lv > n + 25.0 * pt) and min(abs(h - p), abs(g - q)) <= 0.5 and h - g >= 60.0 * pt and
+                       any(min(abs(c[0] - p), abs(c[0] - q)) <= 0.5 and abs(min(m, lv) - c[1]) <= 0.5 and abs(max(n, lv) - c[2]) <= 0.5 for c in across)
+                       for lv, g, h in wide):
+                    continue
                 if any(on):
                     found.append((n - m, (p, m, q, n) if axis == 0 else (m, p, n, q)))
         for _depth, box in sorted(found, reverse=True):

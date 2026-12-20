@@ -495,6 +495,11 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     cj=roof_exterior["ceiling_wall_junctions"]
     ef=roof_exterior["external_finishes"]
     nine_trade_takeoff["roof_and_exterior"]=roof_exterior
+    from pb_residential_high_windows import HIGH_RE, read_high_windows
+    if any(HIGH_RE.search(str(w[4])) for w in words) and scale:
+        with fitz.open(source) as doc:
+            sheets = [page_text(doc[i], "words") for i in range(len(doc)) if i != page_index]
+        nine_trade_takeoff["high_windows"] = read_high_windows(words, included, mm_per_pt=float(scale), other_sheets=sheets)
     nine_trade_takeoff["trade_ledger"].extend([
         {
             "trade": "10_roof_gables_fascia_gutters",

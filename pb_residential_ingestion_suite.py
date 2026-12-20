@@ -1376,6 +1376,8 @@ def trace_outlined_vector_floor_plan(
                             key_map[tk["text"].strip()] = tk2["text"].strip().strip('"').upper()
                             break
 
+        from pb_residential_room_cells import key_numbers_by_row
+        key_map = key_numbers_by_row(key_map, key_tokens)
         use_key_legend = len(key_map) >= 3
         if not use_key_legend:
             key_map = {}
@@ -2032,6 +2034,9 @@ def trace_outlined_vector_floor_plan(
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
         if len(native_words) < 20:
             names_printed += printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
+        if use_key_legend and len({ra["name"] for ra in room_anchors if ra["source"] == "key_legend"}) >= 3:
+            # a sheet that numbers its rooms: each number on the plan is that room's printed name
+            names_printed += [(ra["name"], ra["cx"], ra["cy"]) for ra in room_anchors if ra["source"] == "key_legend"]
         on_dimension_lines = names_on_dimension_lines(names_printed, native_words)
         names_printed = [n for n in names_printed if n not in on_dimension_lines]
         settled = rooms_from_wall_cells(
@@ -2055,6 +2060,7 @@ def trace_outlined_vector_floor_plan(
             envelope_of_solid_walls,
             indoor_name_points,
             trace_exterior_wall_envelope,
+            envelope_round_rooms_and_walls,
         )
         printed_words = [*ocr_words, *(page_text(page, "words") or ())]
         regions = roofs_seen_below(regions, native_words if len(native_words) >= 20 else [w[:5] for w in ocr_words], mm_per_pt=mm_per_pt)
@@ -2082,9 +2088,16 @@ def trace_outlined_vector_floor_plan(
                 openings=drawn_openings.get("openings") or (), regions=rooms, region_of_interest=(bx0, by0, bx1, by1),
                 rooms_closed_across_gaps=across_gaps,
             )
-            return envelope_of_solid_walls(traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=0.8,
+            traced = envelope_of_solid_walls(traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=0.8,
                                                                              openings=drawn_openings.get("openings") or ()), drawn_openings.get("openings") or (), rooms,
                                            mm_per_pt=mm_per_pt)
+            if traced.get("status") != "CANDIDATE":
+                # fins and glass set back from the wall's face leave its lines open: the walls themselves, joined by their openings, still close
+                stroke = float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or sheet_stroke_pt or 0.7)
+                traced = envelope_round_rooms_and_walls(
+                    traced, drw, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), drawn_openings.get("openings") or (), rooms,
+                    mm_per_pt=mm_per_pt, wall_strokes_pt=(0.7, stroke, 0.5, 0.35, 0.25), region_of_interest=(bx0, by0, bx1, by1))
+            return traced
 
         exterior_wall_envelope = _outer_wall_of(regions)
         # CL25: a room whose wall has a gap nothing explains, or a skew wall, is closed by carrying its wall lines on.

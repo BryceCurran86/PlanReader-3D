@@ -24,6 +24,7 @@ body { margin: 0; }
 .header-state { color: #9ce0d5; font-size: 12px; }
 .eyebrow { color: #71c9c0; font-weight: 750; letter-spacing: .13em; font-size: 10px; }
 .workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(310px, 390px); }
+.workspace-layout:has(> .inspector[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .viewer-panel { min-width: 0; background: #101920; }
 .viewport { position: relative; height: clamp(460px, 74dvh, 920px); }
 .scene-canvas { position: absolute; inset: 0; }

@@ -1,3 +1,4 @@
+import {anyOpeningsClash} from "./openingOverlap.ts";
 import {isRoomFinishHint} from "./sourceRoomAppearance.ts";
 import {validFloorFinishRegions} from "./floorFinishRegions.ts";
 import type {FloorFinishRegion} from "./floorFinishRegions.ts";
@@ -63,11 +64,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     if(opening.openingKind!=="door"&&(opening.doorHingeEnd!==undefined||opening.doorSwingSide!==undefined||opening.doorSwingUnverified!==undefined||opening.doorLeafWidthM!==undefined))throw Error("Door-only evidence");
     ids.add(opening.openingId);
   }
-  for(let i=0;i<wall.openings.length;i++)for(let j=i+1;j<wall.openings.length;j++){
-    const a=wall.openings[i],b=wall.openings[j];
-    if(Math.min(a.offsetM+a.widthM,b.offsetM+b.widthM)-
-      Math.max(a.offsetM,b.offsetM)>0.000001)throw Error("Overlapping draft openings");
-  }
+  if(anyOpeningsClash(wall.openings))throw Error("Overlapping draft openings");
   return {scopeKey:key,proposalId:wall.proposalId,levelId:wall.levelId,
     start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),

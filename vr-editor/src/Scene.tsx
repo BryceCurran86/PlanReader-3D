@@ -6,7 +6,8 @@ import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
 import {xrQualityWindow,xrQualityLimit,adaptiveRenderQuality,type XrQualityState} from "./visualRealism";
 import {bakeFloorDaylight} from "./floorDaylightBake";
 import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
-import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
+import {closingWallMesh} from "./closingWallVisual";
+import {sourceRoomFinishBatches,doorwayFinishes,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
 import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
@@ -1589,6 +1590,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }else{roomContactLight?.texture.dispose();roomDaylight?.dispose();roomContactLight=null;roomDaylight=null;roomBakeKey=[];}
       const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded,state.walls),details,roomContactLight);
       if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.16:0;}
+      // a slim metal strip covers the join where two different floors meet under a door
+      const joins=doorwayFinishes(state.ceilings,level,sceneScope,excluded,state.walls).filter((d,i,all)=>d.meets&&all[i-1]?.middle[0][0]!==d.middle[0][0]);
+      for(const {middle:[a,b]} of joins){
+        const length=Math.hypot(b[0]-a[0],b[1]-a[1]),strip=new THREE.Mesh(new THREE.BoxGeometry(length,.004,.028),new THREE.MeshStandardMaterial({color:0xa9adb0,metalness:.75,roughness:.35}));
+        strip.position.set((a[0]+b[0])/2,.009,(a[1]+b[1])/2);strip.rotation.y=-Math.atan2(b[1]-a[1],b[0]-a[0]);strip.name="Floor join strip";strip.userData.surfaceKind="floor";strip.userData.previewOnly=true;strip.receiveShadow=true;layer.add(strip);
+      }
       renderer.domElement.dataset.bakedDaylight=roomDaylight?"ready":"none";
       renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
       renderer.domElement.dataset.draftWalls=String(state.walls.length);
@@ -1663,6 +1670,24 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
           registerShellComponent(mesh,next!.levelId+":"+section.id,"Independent roof "+section.id);
         }
+        for(const section of next?.roofSections?.some(s=>s.outline)?next?.roofUnion?.meshes??[]:[]){
+          // The lined underside shows over eaves, patios and porches. Indoors it is hidden by the ceilings.
+          const down=section.vertices.map(v=>[v[0],v[1]-roofOptions.fasciaM,v[2]] as [number,number,number]);
+          const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(down.flat(),3));g.computeVertexNormals();
+          const maps=details.get("plaster"),paint=roofOptions.materials.soffit;
+          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:paint?.color??0xf4f2ec,roughness:.88,side:THREE.DoubleSide,normalMap:maps.normalMap??null,roughnessMap:maps.roughnessMap??null}));
+          m.name="Sloping soffit lining";m.userData.surfaceKind="roof";m.receiveShadow=true;m.castShadow=false;shellGroup.add(m);
+        }
+        for(const post of (roofOptions.posts??[]).filter(p=>p.levelId===next?.levelId)){
+          const m=new THREE.Mesh(new THREE.BoxGeometry(post.widthM,post.heightM,post.widthM),colorbondMetalTrimMaterial(roofOptions.materials["verandah-post"]?.color??0x3a4046));
+          m.position.set(post.x,post.heightM/2,post.z);m.name="Patio post";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);
+        }
+        for(const beam of (roofOptions.beams??[]).filter(b=>b.levelId===next?.levelId)){
+          const a=new THREE.Vector3(...beam.from),b=new THREE.Vector3(...beam.to),along=b.clone().sub(a),length=along.length();if(length<.05)continue;
+          const m=new THREE.Mesh(new THREE.BoxGeometry(beam.widthM,beam.depthM,length),colorbondMetalTrimMaterial(roofOptions.materials["verandah-beam"]?.color??0x3a4046));
+          const z=along.normalize(),x=new THREE.Vector3(z.z,0,-z.x).normalize();m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,new THREE.Vector3().crossVectors(z,x),z));
+          m.position.copy(a).lerp(b,.5);m.name="Patio beam";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);
+        }
         for(const join of next?.roofUnion?.joins??[]){
           const vertices=roofJoinTrim(join,roofOptions.fasciaM);if(!vertices.length)continue;
           const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
@@ -1672,9 +1697,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const junctionGutters=roofGutterMeshes(next?.roofUnion?.joins??[],roofOptions.gutterWidthM,roofOptions.gutterDepthM);
         if(junctionGutters.length){const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(junctionGutters.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,colorbondMetalTrimMaterial(roofOptions.materials.gutter?.color??0x383e43));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);}
         for(const component of next?.gableDrafts??[]){
-          const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
-          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));
-          m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Independent gable "+component.id.split("@")[1]);
+          const m=closingWallMesh(component,walls.filter(w=>w.levelId===next!.levelId),wallTextures,roofComponentMaterial(roofOptions,component.id)?.color);
+          shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Independent gable "+component.id.split("@")[1]);
         }
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
@@ -1784,8 +1808,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const junctionParts=[...(local?.roofUnion?.joins??[]).map(j=>({vertices:roofJoinTrim(j,options.fasciaM),color:options.materials.flashing?.color??0x666b70})),{vertices:roofGutterMeshes(local?.roofUnion?.joins??[],options.gutterWidthM,options.gutterDepthM),color:options.materials.gutter?.color??0x555b60}];
         for(const part of junctionParts){if(!part.vertices.length)continue;const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));g.computeVertexNormals();const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:part.color,side:THREE.DoubleSide,roughness:.65}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);}
             for(const component of local?.gableDrafts??[]){
-              const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
-              const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(settings.roofOptions??DEFAULT_ROOF_OPTIONS,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);
+              const mesh=closingWallMesh(component,state.walls.filter(w=>w.levelId===id),wallTextures,roofComponentMaterial(settings.roofOptions??DEFAULT_ROOF_OPTIONS,component.id)?.color);mesh.position.y=y;stackedShells.add(mesh);
             }
         for(const s of local?.surfaces??[]){
           if(s.kind==="ceiling")continue;
@@ -2500,6 +2523,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       controls.update();
       camera.updateMatrixWorld(true);
       lastCameraSerial = requestedCamera.serial;
+      // A link can open the house from one standing point: ?view=x,y,z,toX,toY,toZ in metres.
+      const standing=(new URLSearchParams(window.location.search).get("view")??"").split(",").map(Number);
+      if(standing.length===6&&standing.every(Number.isFinite)&&requestedCamera.mode==="isometric"){
+        camera.position.set(standing[0],standing[1],standing[2]);controls.target.set(standing[3],standing[4],standing[5]);
+        camera.lookAt(controls.target);controls.update();camera.updateMatrixWorld(true);
+      }
     }
     function pointerDown(e: PointerEvent) {
       if (renderer.xr.isPresenting || e.button !== 0 || !e.isPrimary ||
@@ -3654,7 +3683,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const outdoor=visualSettings.current.outdoor&&!topEditing();
       // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
       if(activeQuality!=="performance"&&activeMood==="daylight"&&buildState.walls.length)ensureArchitecturalHDR();
-      const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
+      const photographicSky=outdoor&&activeMood==="daylight"&&outdoorHdr!==null;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance",VISUAL_PRESETS[activeMood].sunPosition);
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);

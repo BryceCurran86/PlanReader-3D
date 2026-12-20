@@ -1,3 +1,4 @@
+import {anyOpeningsClash} from "./openingOverlap.ts";
 /** Editable closed local wall rings only; never infer an authoritative source footprint. */
 import {isExteriorBoundaryWall,wallAssembly} from "./wallProfiles.ts";
 import { MAX_DRAFT_WALLS, MAX_POLYGON_VERTICES } from "./buildPlacement.ts";
@@ -63,8 +64,7 @@ function reshape(edge:Edge,a:PlanPoint,b:PlanPoint):PlacedWall|null{
  });
  if(openings.some(o=>o===null))return null;
  const valid=openings.filter((o):o is NonNullable<typeof o>=>o!==null);
- const sorted=[...valid].sort((a,b)=>a.offsetM-b.offsetM);
- if(sorted.some((o,i)=>i>0&&o.offsetM<sorted[i-1].offsetM+sorted[i-1].widthM-EPS))return null;
+ if(anyOpeningsClash(valid))return null;
  return {...w,start,end,openings:valid};
 }
 export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):PlacedWall[]|null{

@@ -486,6 +486,89 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
                 indoor_room_coverage=round(share, 4), closed_opening_count=len(openings or ()))
 
 
+MAX_BUILT_IN_M2 = 4.0
+ON_A_WALL_MM = 40.0
+MAX_OFF_THE_WALLS = 0.05
+MAX_OPEN_STRETCH_MM = 1500.0
+MAX_OUTLINE_TO_ROOMS = 1.7
+
+
+def _walls_and_cupboards(cells, spaces, half: float, max_cupboard: float):
+    """Between the heavy lines: what is no wider than a wall, and the small wide parts where nobody read a room.
+
+    A wall whose end was left open runs into a room or a cupboard as one shape, so each shape is taken apart by width."""
+    walls, cupboards = [], []
+    for c in cells:
+        wide = c.buffer(-half, join_style=2).buffer(half, join_style=2)
+        if wide.is_empty:
+            walls.append(c)
+            continue
+        walls += [g for g in getattr(c.difference(wide), "geoms", [c.difference(wide)]) if g.geom_type == "Polygon" and g.area > 0]
+        cupboards += [g for g in getattr(wide, "geoms", [wide]) if g.geom_type == "Polygon" and 0 < g.area <= max_cupboard
+                      and g.intersection(spaces).area <= 0.1 * g.area]
+    return walls, cupboards
+
+
+def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, regions, *, mm_per_pt: float, wall_strokes_pt, region_of_interest=None) -> dict[str, Any]:
+    """The outer wall as the edge of everything built: rooms, walls, built-in cupboards and openings, joined.
+
+    Fins, thick walls with shelves in them and a front door that was not read all leave the wall lines open, so the rooms hold the
+    shape together there. The edge must still be drawn: it stands only when nearly all of it lies on a wall or an opening and no
+    stretch off them is longer than a doorway. Walls that run on to enclose a room nobody read stay in, so that floor shows as unread.
+    """
+    from shapely.geometry import Polygon, box
+    from shapely.ops import polygonize, unary_union
+
+    if envelope.get("status") == "CANDIDATE" or not mm_per_pt:
+        return dict(envelope)
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
+             and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
+    if not rooms:
+        return dict(envelope)
+    s, mm = mm_per_pt / 1000.0, 1.0 / mm_per_pt
+    indoors = unary_union(rooms)
+    spaces = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3])
+    frames = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
+    touch, half, blade = DOOR_REACH_MM * mm, WALL_CELL_MM / 2.0 * mm, WALL_CELL_MM * mm
+    closures = _opening_closures(openings)
+    for stroke in sorted({round(float(w), 3) for w in wall_strokes_pt if w}, reverse=True):
+        lines = _face_lines(drawings, region_of_interest, 0.97 * stroke)
+        if len(lines) < 4:
+            continue
+        cells = [c for c in polygonize(unary_union(lines + closures)) if c.area > 0]
+        thin, built_in = _walls_and_cupboards(cells, spaces, half, MAX_BUILT_IN_M2 / (s * s))
+        walls = [*thin, *solid_walls]
+        closed = unary_union([*rooms, *walls, *built_in, *frames]).buffer(touch, join_style=2).buffer(-touch, join_style=2)
+        whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon" and g.intersects(indoors)])
+        whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2)
+        # a door in the outer wall that was not read leaves a notch no deeper than the wall
+        filled = whole.buffer(MAX_OPEN_STRETCH_MM / 2 * mm, join_style=2).buffer(-MAX_OPEN_STRETCH_MM / 2 * mm, join_style=2).difference(whole)
+        notches = [g for g in getattr(filled, "geoms", [filled]) if g.geom_type == "Polygon" and g.area > 0 and g.buffer(-half, join_style=2).is_empty
+                   and g.distance(indoors) <= ON_A_WALL_MM * mm]
+        whole = unary_union([whole, *(n.buffer(0.05, join_style=2) for n in notches)]).simplify(0.05)
+        parts = sorted((Polygon(g.exterior) for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.intersects(indoors)
+                        and g.area * s * s >= MIN_SECOND_OUTLINE_M2), key=lambda g: -g.area)
+        if not parts or indoors.intersection(unary_union(parts)).area < ROOMS_IN_SOLID_WALLS * indoors.area:
+            continue
+        if sum(g.area for g in parts) > MAX_OUTLINE_TO_ROOMS * indoors.area:
+            continue
+        drawn = unary_union([*walls, *built_in, *frames, *(n.buffer(0.1) for n in notches)]).buffer(ON_A_WALL_MM * mm)
+        length = sum(g.exterior.length for g in parts)
+        off = unary_union([g.exterior for g in parts]).difference(drawn)
+        bare = [g.length for g in getattr(off, "geoms", [off]) if not g.is_empty]
+        if sum(bare) > MAX_OFF_THE_WALLS * length or max(bare, default=0.0) * mm_per_pt > MAX_OPEN_STRETCH_MM:
+            continue
+        x0, y0, x1, y1 = parts[0].bounds
+        rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
+        return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
+                    basis="edge_of_rooms_walls_and_openings_lying_on_drawn_walls", status="CANDIDATE", reason=None, wall_stroke_pt=stroke,
+                    perimeter_m=round(length * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
+                    bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], outer_ring_pdf_pts=rings[0],
+                    **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
+                    indoor_room_coverage=1.0, outline_on_drawn_walls=round(1.0 - sum(bare) / length, 4), closed_opening_count=len(openings or ()))
+    return dict(envelope)
+
+
 def _gaps_closed(lines, reach_mm: float, mm_per_pt: float):
     """The wall lines, with each line carried across the gaps in it: a window or garage door that was not read leaves one."""
     from shapely.geometry import LineString

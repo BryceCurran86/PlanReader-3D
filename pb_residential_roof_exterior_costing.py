@@ -443,6 +443,15 @@ def reconstruct_complex_roof_sections(
     }
 
 
+def _joined_rooms(regions: Sequence[Mapping[str, Any]], wall_pt: float = 5.0) -> Any:
+    """The rooms with the walls between them closed up, for laying the roof plan over a floor whose outer wall was not traced."""
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(wall_pt, join_style=2) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    if not rooms:
+        return None
+    joined = unary_union(rooms).buffer(0.4 - wall_pt, join_style=2).buffer(wall_pt / 2, join_style=2)
+    return max(getattr(joined, "geoms", [joined]), key=lambda g: g.area)
+
+
 def extract_and_measure_roof_exterior_envelope(
     pdf_path: str | Path,
     *,
@@ -503,8 +512,15 @@ def extract_and_measure_roof_exterior_envelope(
     downpipe_count = 0
     downpipe_source_page: Optional[int] = None
 
+    drawn_roof: Optional[dict[str, Any]] = None
     with fitz.open(pdf_path) as doc:
         all_pages = list(range(len(doc)))
+        one_storey = not ((storey or {}).get("storey_above") or (storey or {}).get("storey_below"))
+        under_roof = footprint if footprint is not None and not outer_wall_unread else _joined_rooms(regions)
+        if mm_per_pt and one_storey and getattr(under_roof, "geom_type", "") == "Polygon":
+            from pb_residential_roof_plan_faces import roof_over_house
+
+            drawn_roof = roof_over_house(doc, under_roof, mm_per_pt=float(mm_per_pt), pages=all_pages, skip_page=floor_plan_page_index)
         if not elev_sec_pages:
             elev_sec_pages = [i for i in all_pages if i != floor_plan_page_index]
 
@@ -625,6 +641,13 @@ def extract_and_measure_roof_exterior_envelope(
         traced = " / ".join(str(r.get("display_name") or "").upper() for r in regions)
         outdoor_covered_areas = {z: a for z, a in outdoor_covered_areas.items() if z not in traced}
 
+    if drawn_roof:                             # the roof plan shows the whole roof, with the patio and porch under it
+        roof_plan_area_m2, sloped_roof_area_m2 = drawn_roof["roof_plan_m2"], drawn_roof["sloped_m2"]
+        if drawn_roof["soffit_m2"] is not None:
+            eaves_soffit_area_m2 = drawn_roof["soffit_m2"]
+        if drawn_roof["eave_widths_mm"]:
+            eave_overhang_mm, eave_basis = drawn_roof["eave_widths_mm"][0], "roof_edge_to_wall_line_on_the_roof_plan"
+        fascia_lm, gutter_lm = drawn_roof["edge_lm"], drawn_roof["gutter_lm"] if drawn_roof["gutter_lm"] is not None else gutter_lm
     main_pitch = dominant_pitch_degrees
     if main_pitch is None and pitches_found:
         main_pitch = max(pitches_found.keys())
@@ -639,12 +662,12 @@ def extract_and_measure_roof_exterior_envelope(
         fascia_lm = gutter_lm = None
     secondary_pitches = sorted(p for p in pitches_found if main_pitch is None or abs(p - main_pitch) >= 2.0)
 
-    if roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
+    if not drawn_roof and roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
         sloped_roof_area_m2 = round(roof_plan_area_m2 / math.cos(math.radians(float(main_pitch))), 3)
 
     # Separate outdoor covered roof (Alfresco / Patio / Porch) using secondary pitch if printed
     outdoor_plan_m2 = round(sum(outdoor_covered_areas.values()), 2)
-    if outdoor_plan_m2 > 0:
+    if outdoor_plan_m2 > 0 and not drawn_roof:                # the roof plan already shows the roof over them
         patio_pitch = secondary_pitches[0] if secondary_pitches else (main_pitch or 0.0)
         secondary_patio_roof_area_m2 = round(
             outdoor_plan_m2 / math.cos(math.radians(float(patio_pitch))), 3
@@ -754,7 +777,7 @@ def extract_and_measure_roof_exterior_envelope(
         "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
         "roof_and_drainage": {
             "acknowledged": roof_plan_area_m2 is not None,
-            "status": "PROVISIONAL_ENVELOPE_ESTIMATE" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
+            "status": "MEASURED" if drawn_roof else "PROVISIONAL_ENVELOPE_ESTIMATE" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
             "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
             "quantity_authorized": False,
             "roof_material": primary_roof_mat,
@@ -765,7 +788,9 @@ def extract_and_measure_roof_exterior_envelope(
             "fascia_and_gutter_basis": (
                 "no_roof_evidence_on_sheets" if not roof_read else "eaves_line" if eave_overhang_mm else "wall_line_eave_not_read"
             ),
+            "roof_plan_reading": drawn_roof,
             "roof_outline_basis": (
+                "roof_plan" if drawn_roof else
                 "storey_above_not_traced" if above_not_traced else
                 "joined_rooms" if footprint is None
                 else "outer_wall_line_less_storey_above" if (storey or {}).get("outline_above") is not None else "outer_wall_line"

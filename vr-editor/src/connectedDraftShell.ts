@@ -1,3 +1,4 @@
+import {roofClosingWalls} from "./roofClosingWalls.ts";
 import {intersectRoofSections} from "./roofSectionUnion.ts";
 import type {RoofUnion} from "./roofSectionUnion.ts";
 import {installSkylights} from "./skylightGeometry.ts";
@@ -136,8 +137,10 @@ export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly
    reconciled=wallsFromOuterLoop(topo.outerLoop,boundary);
   }
  }
- const shell=reconciled?connectedDraftShell(reconciled,settings):null;
- if(!shell)return null;
+ const made=reconciled?connectedDraftShell(reconciled,settings):null;
+ if(!made)return null;
+ const traced=made.roofSections?.some(s=>s.outline)?roofClosingWalls(walls,made.roofSections,made.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices).filter((v,i,all)=>all.slice(i-i%3,i-i%3+3).every(q=>q[1]>0))):null;
+ const shell=traced?{...made,gableDrafts:traced,gableM2:traced.reduce((n,g)=>n+gableArea(g),0)}:made;
  const base=ceilings.length?{...shell,explicitCeilings:[...ceilings],ceilingM2:0,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;
  const specs=settings.roofOptions?.skylights;
  if(!specs?.length)return base;

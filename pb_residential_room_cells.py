@@ -525,6 +525,39 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
     return sorted(set(left))
 
 
+def key_numbers_by_row(key: Mapping[str, str], tokens) -> dict[str, str]:
+    """The sheet's room key with the numbers that were not read: its names stand in one column, one to a row, numbered in order.
+
+    Used only when every number that was read already agrees with its row, so a key in any other order is left alone."""
+    out = dict(key)
+    if len(out) < 5:
+        return out
+    clean = [(str(t["text"]).strip().strip('"').upper(), float(t["cx"]), float(t["cy"])) for t in tokens]
+    rows: list[tuple[float, str]] = []
+    known = [(n, name, y) for n, name in out.items() for text, _x, y in clean if text == name]
+    if not known:
+        return out
+    top, bottom = min(y for _n, _t, y in known), max(y for _n, _t, y in known)
+    pitch = (bottom - top) / max(max(int(n) for n in out) - min(int(n) for n in out), 1)
+    if pitch <= 0:
+        return out
+    first = min(int(n) for n in out)
+    for text, _x, y in clean:
+        if len(text) >= 4 and re.search(r"[A-Z]{3}", text) and text not in out.values():
+            rows.append((y, text))
+    place = {int(n): min(y for m, _t, y in known if m == n) for n in out if any(m == n for m, _t, _y in known)}
+    if any(abs(y - (top + (n - first) * pitch)) > 0.4 * pitch for n, y in place.items()):
+        return out
+    for n in range(1, max(int(m) for m in out) + 1):
+        if str(n) in out:
+            continue
+        at = top + (n - first) * pitch
+        found = {text for y, text in rows if abs(y - at) <= 0.35 * pitch}
+        if len(found) == 1:
+            out[str(n)] = found.pop()
+    return out
+
+
 def rooms_named_from_the_key(page, regions, key, ocr_engine, dpis=(200, 300)) -> list[dict[str, Any]]:
     """Rooms left without a name on a sheet that numbers its rooms: each is read again close up for its own number.
 

@@ -1,4 +1,5 @@
 import {nominalRoofTrusses} from "./nominalRoofTrusses.ts";
+import {cutRoofFraming} from "./cutTrusses.ts";
 import {ceilingFeatureVertices,featureBounds,ceilingProfileOffset} from "./ceilingFeatures.ts";
 import * as THREE from "three";
 import type {WallVisual,CeilingDraft} from "./buildPlacement.ts";
@@ -26,7 +27,11 @@ function memberMesh(members:Member[],color:number,kind:string,round=false,hardwa
  members.forEach((m,i)=>{
   a.set(...m.a);b.set(...m.b);dir.subVectors(b,a);
   obj.position.copy(a).addScaledVector(dir,.5);
-  obj.quaternion.setFromUnitVectors(up,dir.clone().normalize());
+  // Timber stands on its edge: the narrow face is level and the deep face is upright, whichever way the member runs.
+  if(!round&&Math.hypot(dir.x,dir.z)>1e-4){
+   const along=dir.clone().normalize(),side=new THREE.Vector3(-along.z,0,along.x).normalize();
+   obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(side,along,new THREE.Vector3().crossVectors(side,along)));
+  }else obj.quaternion.setFromUnitVectors(up,dir.clone().normalize());
   obj.scale.set(m.width,dir.length(),m.depth);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);
  });
  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();
@@ -234,8 +239,25 @@ export function structuralPreviewMetrics(shell:DraftShell){
  const roofBattenM=clippedSurfaceMembers(roofVertices,[-direction[1],direction[0]],.6,-.025).reduce((n,m)=>n+length(m),0);
  return {trusses:t.stations,scissorTrusses:t.scissorStations??0,blockedStations:t.blocked,trussTimberM:t.members.reduce((n,m)=>n+length(m),0),rodM:t.rods.reduce((n,m)=>n+length(m),0),rods:t.rods.length,plates:t.plates.length,roofBattenM,roofTrimM:skylightTrimMembers(shell,true).reduce((n,m)=>n+length(m),0),supportedGable:shell.roofKind==="gable"&&!t.reason&&!t.blocked&&t.stations>0};
 }
+/** The way one roof triangle falls, or null when it is level or upright. */
+function faceFall([a,b,c]:Point[]):[number,number]|null{
+ const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2],ny=uz*vx-ux*vz,nx=uy*vz-uz*vy,nz=ux*vy-uy*vx,l=Math.hypot(nx,nz);
+ return Math.abs(ny)>1e-8&&l>1e-8?[nx/l*Math.sign(ny),nz/l*Math.sign(ny)]:null;
+}
 export function nominalShellFraming(shell:DraftShell){
  const group=new THREE.Group(),ceiling=shell.surfaces.find(s=>s.kind==="ceiling"),roof=shell.surfaces.find(s=>s.kind==="roof");
+ const simple=shell.roofUnion?.meshes.length?null:nominalRoofTrusses(shell);
+ if(!simple||!simple.stations||simple.blocked){                                        // anything but one plain gable is cut from the roof as it stands
+  const cut=cutRoofFraming(shell);
+  if(cut.stations){
+   group.userData.trussPreview={stations:cut.stations,scissorStations:0,blocked:0,blockedClearance:0,blockedAperture:0,certified:false,spacingAuthority:"illustrative_900mm_not_schedule",speedBrace:0,nailPlates:0};
+   const faces=shell.roofUnion?.meshes.length?shell.roofUnion.meshes.map(m=>m.vertices):[roof?.vertices??[]];
+   const battens=faces.flatMap(v=>{const byFall=new Map<string,Point[]>();for(let i=0;i+2<v.length;i+=3){const f=faceFall(v.slice(i,i+3) as Point[]);if(!f)continue;const k=f.map(n=>n.toFixed(2)).join();byFall.set(k,[...(byFall.get(k)??[]),...v.slice(i,i+3) as Point[]]);}
+    return [...byFall.entries()].flatMap(([k,t])=>{const [x,z]=k.split(",").map(Number);return clippedSurfaceMembers(t,[-z,x],.9,-.022).map(m=>({...m,width:.04,depth:.035}));});});
+   for(const mesh of [memberMesh(cut.trusses,0xc99c65,"roof-frame"),memberMesh(battens,0xc99c65,"roof-frame")])if(mesh)group.add(mesh);
+   return group;
+  }
+ }
  if(!roof?.vertices.length)return group;
  const ceilingVertices=shell.skylights?.ceilingVertices??ceiling?.vertices??[],roofVertices=shell.skylights?.roofVertices??roof.vertices;
  const reference=ceilingVertices.length?ceilingVertices:roofVertices;

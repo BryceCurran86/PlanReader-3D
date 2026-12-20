@@ -1,3 +1,4 @@
+import {openingsClash} from "./openingOverlap.ts";
 import {featureCeilingMembers,structuralPreviewMetrics} from "./constructionFrameVisual.ts";
 import {ceilingFeatureReturnArea,featureLedLength,ceilingSurfaceArea,ceilingFinishAreas} from "./ceilingFeatures.ts";
 import {outlineArea} from "./localOutline.ts";
@@ -34,10 +35,9 @@ export function draftAssembly(
   if(!inRange(l,.049,200)||!inRange(w.heightM,.01,100))throw Error("Invalid draft wall");
   const assembly=wallAssembly(w.assembly),spec=profileDetails(assembly),frame=spec.core;
   const openings=[...w.openings].sort((a,b)=>a.offsetM-b.offsetM);
-  let removed=0,base=0,previousEnd=0;
+  let removed=0,base=0;
   for(const o of openings){
-   if(!openingFits(w,o)||o.offsetM<previousEnd-1e-6)throw Error("Invalid or overlapping opening");
-   previousEnd=o.offsetM+o.widthM;
+   if(!openingFits(w,o)||openings.some(q=>q!==o&&openingsClash(q,o)))throw Error("Invalid or overlapping opening");
    removed+=o.widthM*o.heightM;
    const grounded=o.sillHeightM<=.001;
    if(grounded)base+=o.widthM;

@@ -1,5 +1,7 @@
+import {openingsApart} from "./openingOverlap.ts";
 import {roomFloorHostId,roomFloorContains,roomFloorCentre,subdivideFloorRegions,roomFloorVertices} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
+import {ceilingProfileOffset} from "./ceilingFeatures.ts";
 import {localOutline,reconcilePreviewBoundary} from "./localOutline.ts";
 import {profileDetails,isExteriorBoundaryWall,wallAssembly} from "./wallProfiles.ts";
 import { catalogueGroupLabel, getCatalogueItem } from "./itemCatalogue.ts";
@@ -328,12 +330,9 @@ export function currentItemPlacements(
     const apertures: WallSection["apertures"] = [];
     hosts.set(wallId, "wall");
     wallSections.set(wallId, { start: wall.start, end: wall.end, heightM: wall.heightM, apertures });
-    const sorted = (wall.openings ?? []).filter(opening => openingFits(wall, opening))
-      .sort((a, b) => a.offsetM - b.offsetM);
-    let end = 0;
+    const sorted = openingsApart((wall.openings ?? []).filter(opening => openingFits(wall, opening)));
     for (const opening of sorted) {
-      if (opening.offsetM < end - 0.000001) continue;
-      end = opening.offsetM + opening.widthM;
+      const end = opening.offsetM + opening.widthM;
       apertures.push({ from: opening.offsetM, to: end, bottom: opening.sillHeightM,
         top: opening.sillHeightM + opening.heightM });
       const id = openingHostId(wall.proposalId, opening.openingId);
@@ -406,6 +405,16 @@ export function currentItemPlacements(
         const centre=roomFloorCentre(ceiling);
         if(!roomFloorContains(ceiling,...centre))return [];
         placement={...placement,point:[centre[0],ceiling.heightM,centre[1]]};
+      }
+      // Under a sloping ceiling the fitting hangs where the ceiling is over it, not at its low edge.
+      const [px,,pz]=placement.point;
+      const over=(x:number,z:number)=>ceilingProfileOffset(ceiling,x,z);
+      placement={...placement,point:[px,ceiling.heightM+over(px,pz),pz]};
+      // Lights and grilles lie flat on the slope. A fan or pendant has a ball joint and still hangs straight down.
+      const hangs=item?.visual.kind==="fixture"&&["ceiling-fan","pendant"].includes(item.visual.shape);
+      if(ceiling.profile&&!hangs){
+        const e=.02,dx=(over(px+e,pz)-over(px-e,pz))/(2*e),dz=(over(px,pz+e)-over(px,pz-e))/(2*e),l=Math.hypot(dx,1,dz);
+        placement={...placement,normal:[dx/l,-1/l,dz/l]};
       }
     }
     if (item.visual.kind === "timber" && !timberFitsWall(item.visual, placement.point, entry.turn, wallSections.get(entry.hostId)))

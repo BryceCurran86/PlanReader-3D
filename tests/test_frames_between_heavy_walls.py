@@ -32,3 +32,19 @@ def test_walls_shelves_and_treads_are_not():
     assert found(frame=(0, 250)) == []            # as far apart as treads
     assert found(frame=(0,)) == []
     assert found(thin=0.7) == []
+
+
+def test_glass_set_in_a_thicker_wall_needs_the_glass_line():
+    """The wall's outer face stops at the frame too: with a glass line it is a window, without one a step or a shelf."""
+    def wall(glass):
+        page = fitz.open().new_page(width=600, height=400)
+        def line(x0, y0, x1, y1, w):
+            page.draw_line((200 + x0 * PT, 200 + y0 * PT), (200 + x1 * PT, 200 + y1 * PT), width=w)
+        for x0, x1 in ((-1500, 0), (1500, 3000)):
+            line(x0, 0, x1, 0, 0.84), line(x0, 250, x1, 250, 0.84)
+        line(0, 0, 0, 250, 0.84), line(1500, 0, 1500, 250, 0.84)
+        for y in (0, 144, *glass):
+            line(40, y, 1460, y, 0.24)
+        return frames_between_heavy_walls(page.get_drawings(), mm_per_pt=MM, wall_stroke_pt=0.7)
+
+    assert wall(()) == [] and len(wall((72,))) == 1

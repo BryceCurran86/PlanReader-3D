@@ -310,6 +310,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         ids = [str(o.get("opening_id")) for o in openings]
         checks.append({"check": "No opening is listed twice", "total": len(ids), "sum_of_parts": len(set(ids)), "difference": len(set(ids)) - len(ids),
                        "unit": "No.", "passed": len(ids) == len(set(ids))})
+    high = takeoff.get("high_windows") or ()
+    if high:
+        sizes = " and ".join(sorted({f"{h['width_mm']:g} wide x {h['height_mm']:g} high" for h in high}))
+        add("high_windows", "Doors and windows", "High windows over the openings below", len(high), "No.", ("Glazing",),
+            status=MEASURED if all(h["count_printed"] for h in high) else REVIEW,
+            note=f"{sizes}, {sum(h['area_m2'] for h in high):.2f} m² of glass. Printed as a note, so they are not in the total openings above")
 
     section = "Skirting, architraves and cornice"
     add("skirting", section, "Timber skirting, doorways taken out", sk.get("total_net_skirting_lm"), "lm", ("Carpentry", "Painting"))
@@ -364,6 +370,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         note=f"At {fr.get('source_truss_spacing_mm')} mm centres" if fr.get("source_truss_spacing_mm") else "")
 
     roof_status = MEASURED if roof.get("status") == "MEASURED" else ESTIMATE
+    drawn = roof.get("roof_plan_reading") or {}
+    said = "Measured on the roof plan" + (f", which prints {drawn['printed_roof_area_m2']:g} m²" if drawn.get("printed_roof_area_m2") else "") if drawn else ""
     main, patio = _num(roof.get("sloped_main_roof_sheeting_area_m2")), _num(roof.get("secondary_patio_roof_sheeting_area_m2"))
     if main is not None:
         if patio:
@@ -372,11 +380,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 note=_words(roof.get("roof_material")))
             add("roof.patio", "Roof", "Patio, porch and alfresco roof", patio, "m²", ("Roofing",), kind="part", of="roof", status=roof_status)
         else:
-            add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=roof_status, note=_words(roof.get("roof_material")))
+            add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=roof_status,
+                note=". ".join(t for t in (_words(roof.get("roof_material")), said) if t))
     cap = detail.get("roof_capping") or {}
     for key, item, value, who in (("ridge", "Ridge and hip capping", cap.get("total_ridge_and_hip_lm"), ("Roofing",)),
                                   ("fascia", "Fascia", roof.get("fascia_lm"), ("Roofing", "Painting")), ("gutter", "Gutters", roof.get("gutter_lm"), ("Roofing",))):
-        add(key, "Roof", item, value, "lm", who, status=roof_status)
+        add(key, "Roof", item, value, "lm", who, status=ESTIMATE if key == "ridge" else roof_status)
     add("soffit", "Roof", "Eaves lining", roof.get("eaves_soffit_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status)
     add("soffit_bead", "Roof", "Eaves beading", roof.get("external_soffit_beading_lm"), "lm", ("Carpentry", "Painting"), status=roof_status)
     add("downpipes", "Roof", "Downpipes", roof.get("downpipe_count"), "No.", ("Roofing",), note=f"{roof.get('total_downpipe_drop_lm')} lm of drop"
@@ -450,7 +459,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
     outdoor = [n for n in unread_rooms if OUTDOOR_SPACE_RE.search(n)]
     unread_rooms = [n for n in unread_rooms if n not in outdoor]
-    if outdoor:
+    zones = {str(n).upper(): _num(v) for n, v in (roof.get("outdoor_covered_zones_m2") or {}).items() if _num(v)}
+    if outdoor and all(n.upper() in zones for n in outdoor):
+        add("outdoor_floor", "Floors", "Outdoor floor: " + ", ".join(outdoor[:6]), sum(zones[n.upper()] for n in outdoor), "m²", (), always=True,
+            note="The area printed on the plan. Not in the floor total")
+    elif outdoor:
         add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
     for r in t.rows:
