@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 import fitz
+import numpy as np
 
 from pb_gpt1_documented_raked_ceiling_shadow import (
     DocumentedSourceCeilingPitch,
@@ -566,6 +567,58 @@ def ocr_words_on_the_sheet(source: str | Path, page: Any, ocr_engine: Any) -> li
         p = fitz.Point((x0 + x1) / 2 + corner.x0, (y0 + y1) / 2 + corner.y0) * ~way
         out.append((text, (p.x, p.y)))
     return out
+
+
+def fall_read_from(reads: Sequence[Sequence[str]]) -> Optional[float]:
+    """The fall in degrees several close-up reads of one note agree on. The raised degree mark is often read as a nought, joined to the
+    figure (220 for 22\u00b0) or on its own, so a round ten is taken only when the mark was seen as well as its own nought. A read can drop
+    a digit but not make one up, so a part of a longer figure read twice counts for that figure."""
+    votes: dict[str, int] = {}
+    marks = 0
+    for texts in reads:
+        for t in (str(x).strip().rstrip("\u00b0\u00ba").replace(",", ".") for x in texts):
+            if t == "0":
+                marks += 1
+            elif m := re.fullmatch(r"(\d{1,2}\.\d)(0?)", t):
+                votes[m[1]] = votes.get(m[1], 0) + 1
+            elif re.fullmatch(r"\d{1,3}", t):
+                v = int(t)
+                if v > 45 and v % 10 == 0:
+                    v, marks = v // 10, marks + 1
+                votes[str(v)] = votes.get(str(v), 0) + 1
+    votes = {k: n for k, n in votes.items() if 0.0 < float(k) <= 45.0}
+    part = lambda a, b: len(a) < len(b) and b != a + "0" and a in b.replace(".", "")
+    total = {k: n + (sum(m for a, m in votes.items() if part(a, k)) if n >= 2 else 0) for k, n in votes.items()}
+    ranked = sorted(total.items(), key=lambda q: (-q[1], -len(q[0])))
+    if not ranked or ranked[0][1] < 3:
+        return None
+    best = ranked[0][0]
+    if any(2 * n > ranked[0][1] for k, n in ranked[1:] if not part(k, best)):
+        return None
+    if float(best) % 10 == 0 and (not marks or str(int(float(best)) // 10) in votes):
+        return None
+    return float(best)
+
+
+def ocr_words_on_a_roof_sheet(source: str | Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float]]]:
+    """The words on a roof plan lettered in outline, with the fall beside each FALL read again from close up where it was not read whole."""
+    words = ocr_words_on_the_sheet(source, page, ocr_engine)
+    places: list[tuple[float, float]] = []
+    for text, at in words:
+        if text.strip().upper() == "FALL" and all(math.dist(at, p) > 20.0 for p in places):
+            places.append(at)
+    for x, y in places[:16]:
+        if any(re.match(r"\d{1,2}(?:\.\d)?\s*(?:\u00b0|DEG)", t, re.I) and math.dist(at, (x, y)) < 30.0 for t, at in words):
+            continue
+        near, images = fitz.Rect(x - 30, y - 30, x + 30, y + 30) & page.rect, []
+        for dpi in (300, 450, 600):
+            for rot in (0, 90, 270):
+                pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0).prerotate(rot), clip=near, alpha=False)
+                images.append(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+        results = ocr_engine.read_all(images) if isinstance(ocr_engine, ParallelReader) else [ocr_engine(i) for i in images]
+        if (fall := fall_read_from([list(getattr(r, "txts", None) or ()) for r in results])) is not None:
+            words.append((f"{fall:g}\u00b0", (x, y)))
+    return words
 
 
 def ocr_text_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int], ocr_engine: Any) -> dict[int, str]:

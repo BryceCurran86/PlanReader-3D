@@ -16,7 +16,7 @@ from shapely.ops import unary_union
 
 # Two drawn outlines of one wall on two sheets differ by less than this; a thinner strip is not a piece of roof.
 OUTLINE_TOLERANCE_MM = 300.0
-_OPEN_TO_SKY_RE = re.compile(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+SKY|DRIVEWAY)\b", re.IGNORECASE)
+_OPEN_TO_SKY_RE = re.compile(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+SKY|DRIVEWAY|GARDEN|PLANTER)\b", re.IGNORECASE)
 
 
 _STOREY_RE = re.compile(r"\b(LOWER GROUND|UPPER GROUND|BASEMENT(?: LEVEL)?(?: \d+)?|MEZZANINE|LOFT|ATTIC|GROUND|LOWER|UPPER|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|"

@@ -20,7 +20,7 @@ from pb_residential_cross_sheet_registration import (
 )
 from pb_residential_heights_ceilings import (
     extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features,
-    ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages, ocr_words_on_the_sheet,
+    ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages, ocr_words_on_a_roof_sheet,
 )
 from pb_residential_storey_footprints import storey_footprint
 from pb_residential_materials_measurements import (
@@ -480,7 +480,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         registration=registration,
         floor_plan_page_index=page_index,
         ocr_page_text=ocr_text_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else None,
-        read_picture=lambda sheet: ocr_words_on_the_sheet(source, sheet, height_ocr or _height_ocr_engine()),
+        read_picture=lambda sheet: ocr_words_on_a_roof_sheet(source, sheet, height_ocr or _height_ocr_engine()),
         external_wall_net_area_m2=wall_m_nt.get("external_wall_net_area_m2"),
         external_wall_gross_area_m2=wall_m_nt.get("external_wall_gross_area_m2"),
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),

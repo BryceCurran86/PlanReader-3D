@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
@@ -241,7 +241,12 @@ def _lettered_in_outline(page: Any) -> bool:
 
 
 def read_roof_plan(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any, Any]] = None, read_picture: Any = None) -> Optional[dict[str, Any]]:
-    """The slopes drawn on one roof plan, or nothing when the sheet does not prove them. ``read_picture`` gives the words of a sheet whose
+    """The slopes drawn on one roof plan, or nothing when the sheet does not prove them."""
+    return next(roof_plan_readings(page, mm_per_pt=mm_per_pt, lines=lines, read_picture=read_picture), None)
+
+
+def roof_plan_readings(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any, Any]] = None, read_picture: Any = None) -> Iterator[dict[str, Any]]:
+    """Each way of leaving out the sheeting that gives slopes, the plainest first. ``read_picture`` gives the words of a sheet whose
     lettering is drawn as shapes, as (words, middle) in the turned sheet's points."""
     drawn = page.get_text("words")
     words = [(Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2), w[4].strip()) for w in drawn]
@@ -256,7 +261,7 @@ def read_roof_plan(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any, Any
     pitches = [(p, float(PITCH_RE.match(t).group(1).replace(",", "."))) for p, t in words if PITCH_RE.match(t)]
     pitches = [(p, v) for p, v in pitches if 0.0 < v <= MAX_PITCH_DEG]
     if not pitches:
-        return None
+        return
     printed = [float(AREA_RE.match(t).group(1).replace(",", ".")) for _, t in words if AREA_RE.match(t)]
     lines = {} if lines is None else lines                      # kept between two tries of the same sheet at different scales
     strokes = lines[_segments] if _segments in lines else lines.setdefault(_segments, _segments(page))
@@ -264,10 +269,9 @@ def read_roof_plan(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any, Any
         segments = lines[lines_of] if lines_of in lines else lines.setdefault(lines_of, lines_of(page))
         for outline in (_picture_outline,) if lines_of is _picture_segments else (_without_sheeting, _without_sheeting_by_run):
             if 0 < len(segments) <= 400_000 and (found := _slopes(segments, outline, strokes[:, :4], pitches, printed, mm_per_pt / 1000.0, page.rect.width * page.rect.height)):
-                return {**found, "mm_per_pt": mm_per_pt, "drawn_as": "lines" if lines_of is _segments else "picture"}
+                yield {**found, "mm_per_pt": mm_per_pt, "drawn_as": "lines" if lines_of is _segments else "picture"}
         if not page.get_images():
             break
-    return None
 
 
 def _cells_of_one_slope(cells: Sequence[Polygon], pitches: Sequence[tuple[Point, float]], lines: Mapping) -> list[Polygon]:
@@ -509,13 +513,13 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
         if not ROOF_PLAN_RE.search(text):
             continue
         lines: dict[Any, Any] = {}
+        unplaced: Optional[dict[str, Any]] = None
         ratios = [float(mm_per_pt)]
         for r in re.findall(r"1\s*:\s*(50|75|100|125|150|200|250)\b", text):
             ratios += [v for v in (int(r) * 25.4 / 72,) if all(abs(v - q) > 0.02 * q for q in ratios)]
-        for mm in ratios:
-            found = read_roof_plan(doc[index], mm_per_pt=mm, lines=lines, read_picture=read_picture)
-            if not found:
-                continue
+        for mm, found in ((mm, found) for mm in ratios for found in roof_plan_readings(doc[index], mm_per_pt=mm, lines=lines, read_picture=read_picture)):
+            if unplaced and found["drawn_as"] == "picture":
+                break
             s = mm / 1000.0
             faces = [dict(f, shape=scaled(f["shape"], s, s, origin=(0, 0)).simplify(0.04)) for f in found["faces"]]
             roof = unary_union([f["shape"].buffer(RIDGE_GAP_M, join_style=2) for f in faces]).buffer(-RIDGE_GAP_M, join_style=2)
@@ -545,7 +549,11 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
                 if out["covered_outside"]:          # a carport with no wall line round it on the roof plan is not eaves
                     under = _wall_line_outline(house, [(w, at + move[0 if w else 1], a + move[1 if w else 0], b + move[1 if w else 0]) for w, at, a, b in broken])
                     out["soffit_m2"] = round(here.difference(unary_union([under, *(Polygon(c["outline_m"]) for c in out["covered_outside"])])).area, 2)
-            return out
+            if move:
+                return out
+            unplaced = unplaced or out                         # another reading of the sheet may lie over the house
+        if unplaced:
+            return unplaced
     return None
 
 

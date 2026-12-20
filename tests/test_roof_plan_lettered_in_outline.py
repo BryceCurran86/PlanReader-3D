@@ -61,3 +61,21 @@ def test_the_roof_is_laid_over_a_house_whose_wall_runs_up_past_it():
 def test_a_court_in_the_middle_of_the_house_is_not_under_its_wall_line():
     house = Polygon(box(0, 0, 10, 10).exterior.coords, [list(box(3, 3, 7, 7).exterior.coords)])
     assert _wall_line_outline(house, []).area == pytest.approx(84.0)
+
+
+@pytest.mark.parametrize("reads,fall", [
+    ([["22", "0", "FALL"], ["220"], ["22"], ["2"]], 22.0),          # the raised mark read as a nought, and a digit dropped
+    ([["2"], ["2"], ["220"], ["2"], ["22"], ["22", "0"]], 22.0),
+    ([["8", "FALL"], ["08"], ["8"], ["08"]], 8.0),
+    ([["22.5"], ["22.5"], ["22"], ["225"]], 22.5),
+    ([["50"], ["50"], ["5"]], 5.0),
+    ([["100"], ["100"], ["10", "0"]], 10.0),
+    ([["20"], ["20"], ["20"]], None),                               # 20 degrees, or 2 with its mark
+    ([["22"], ["22"], ["27"], ["27"], ["22"]], None),
+    ([["22"], ["22"]], None),
+    ([["FALL"]], None),
+])
+def test_the_fall_several_close_reads_agree_on(reads, fall):
+    from pb_residential_heights_ceilings import fall_read_from
+
+    assert fall_read_from(reads) == fall
