@@ -30,9 +30,13 @@ PRINTED_AGREES = 0.012        # a drawn size against the figure printed beside i
 SCHEDULE_MIN_NATIVE_WORDS = 200   # fewer than this and the sheet is read with OCR
 
 _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
+_OVERTURNED_TAG_RE = re.compile(r"^([01689]{1,2})M$")
 _BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})$")
+NO_MARK = "#"
 TAG_BESIDE_OPENING_PT = 45.0
 CARRIED_ON_PT = 10.0
+_SWINGING = ("door", "hinged_door", "cavity_slider", "robe_slider", "open_passage")
+_GLAZED = ("window", "sliding_door", "stacker")
 _TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD)[- ]?(\d{1,2}[A-Z]?)$")
 
 
@@ -245,6 +249,13 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
             hit = _TAG_RE.match(part)
             if hit:
                 tags.append((hit.group(1) + hit.group(2), b))
+    # a mark read upside down: 8M is W8 and 6M is W9
+    read = {t for t, _b in tags}
+    for text, b in tokens:
+        if (over := _OVERTURNED_TAG_RE.match(text.strip().upper())):
+            tag = "W" + over.group(1)[::-1].translate(str.maketrans("69", "96"))
+            if tag not in read:
+                tags.append((tag, b))
     if len({t for t, _b in tags}) < 3:
         return {}, []
     numbers = [(n, b) for t, b in tokens if (n := _number(t)) is not None]
@@ -268,27 +279,51 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
     floor_notes = [b for t, b in tokens if re.search(r"F\.?F\.?L|FLOOR", t.upper())]
     out: dict[str, dict[str, Any]] = {}
     clash: set[str] = set()
+
+    def printed(size: float, figures) -> Optional[float]:
+        near = [n for n in figures if abs(n - size) <= max(8.0, PRINTED_AGREES * size)]
+        return min(near, key=lambda n: abs(n - size)) if near else None
+
+    def width_over(f: Box, w: float) -> Optional[float]:
+        """The overall width printed above a frame, or its parts printed in a row that add up to it."""
+        above = [(n, c) for n, c in numbers if f[0] - 4 <= (c[0] + c[2]) / 2.0 <= f[2] + 4 and 0 <= f[1] - c[3] <= 45]
+        whole = printed(w, [n for n, _c in above])
+        if whole is not None:
+            return whole
+        for _n, c in above:
+            row: list[tuple[float, float]] = []
+            for n, d in sorted(above, key=lambda v: v[1][0]):
+                at = (d[0] + d[2]) / 2.0
+                if abs(d[1] + d[3] - c[1] - c[3]) <= 5.0 and not (row and at - row[-1][1] <= 5.0):      # the same figure is often read twice
+                    row.append((n, at))
+            if len(row) >= 2 and (whole := printed(w, [sum(n for n, _x in row)])) is not None:
+                return whole
+        return None
+
+    def beside(f: Box) -> list[tuple[float, Box]]:
+        return [(n, c) for n, c in numbers if f[0] - 45 <= (c[0] + c[2]) / 2.0 <= f[2] + 12 and f[1] - 4 <= (c[1] + c[3]) / 2.0 <= f[3] + 4]
+
+    def entry(f: Box) -> Optional[dict[str, Any]]:
+        w, h = (f[2] - f[0]) * scale, (f[3] - f[1]) * scale
+        figures = beside(f)
+        width, height = width_over(f, w), printed(h, [n for n, _c in figures])
+        if width is None or height is None:
+            return None
+        row = {"width_mm": width, "height_mm": height, "frame_pdf_pts": [round(v, 1) for v in f]}
+        # a frame let into the floor is measured from the floor when that figure is printed too
+        clear = [n for n, _c in figures if 0 < height - n <= 60]
+        if clear and any(f[1] < c[1] + 6 and abs((c[1] + c[3]) / 2.0 - f[3]) <= 12 for c in floor_notes):
+            row.update(frame_height_mm=height, height_mm=max(clear))
+        return row
+
     for tag, b in tags:
         under = [f for f in frames if f[0] - 12 <= (b[0] + min(b[2], b[0] + 20)) / 2.0 <= f[2] and 0 <= b[1] - f[3] <= 90]
         if not under:
             continue
         f = min(under, key=lambda g: b[1] - g[3])
-        w, h = (f[2] - f[0]) * scale, (f[3] - f[1]) * scale
-
-        def printed(size: float, boxes) -> Optional[float]:
-            near = [n for n, _b in boxes if abs(n - size) <= max(8.0, PRINTED_AGREES * size)]
-            return min(near, key=lambda n: abs(n - size)) if near else None
-
-        beside = [(n, c) for n, c in numbers if f[0] - 45 <= (c[0] + c[2]) / 2.0 <= f[2] + 12 and f[1] - 4 <= (c[1] + c[3]) / 2.0 <= f[3] + 4]
-        above = [(n, c) for n, c in numbers if f[0] - 4 <= (c[0] + c[2]) / 2.0 <= f[2] + 4 and 0 <= f[1] - c[3] <= 45]
-        width, height = printed(w, above), printed(h, beside)
-        if width is None or height is None:
+        row = entry(f)
+        if row is None:
             continue
-        # a frame let into the floor is measured from the floor when that figure is printed too
-        row = {"width_mm": width, "height_mm": height, "frame_pdf_pts": [round(v, 1) for v in f]}
-        clear = [n for n, _c in beside if 0 < height - n <= 60]
-        if clear and any(f[1] < c[1] + 6 and abs((c[1] + c[3]) / 2.0 - f[3]) <= 12 for c in floor_notes):
-            row.update(frame_height_mm=height, height_mm=max(clear))
         if tag in out and (out[tag]["width_mm"], out[tag]["height_mm"]) != (row["width_mm"], row["height_mm"]):
             clash.add(tag)
         out[tag] = row
@@ -300,7 +335,16 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
         frames_of[key] = frames_of.get(key, 0) + 1
     for row in out.values():
         row["tags_on_frame"] = frames_of[tuple(row["frame_pdf_pts"])]
-    unread = [((f[2] - f[0]) * scale, (f[3] - f[1]) * scale) for f in frames if tuple(round(v, 1) for v in f) not in frames_of]
+    unread = []
+    for f in frames:
+        if tuple(round(v, 1) for v in f) in frames_of:
+            continue
+        # sizes printed but the mark not read: still one of the sizes a width can stand for
+        row = entry(f)
+        if row is None:
+            unread.append(((f[2] - f[0]) * scale, (f[3] - f[1]) * scale))
+        elif out:
+            out[f"{NO_MARK}{len(out) + 1}"] = dict(row, tags_on_frame=1)
     return out, unread
 
 
@@ -314,8 +358,11 @@ def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mappi
     if not schedule:
         return {}
 
-    def fits(op, row) -> bool:
+    def fits(op, row, tag="") -> bool:
         w = op.get("geometric_width_mm") or op.get("width_mm") or op.get("takeoff_width_mm")
+        kind = str(op.get("opening_category") or "")
+        if kind in _SWINGING and tag.startswith("W") and not tag.startswith("WD") or kind == "window" and re.match(r"D\d", tag):
+            return False                                           # a door never takes a window's size, nor a window a door's
         return isinstance(w, (int, float)) and abs(w - row["width_mm"]) <= WIDTH_AGREES_MM
 
     def answer(tag, row, basis):
@@ -355,7 +402,7 @@ def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mappi
     # tags listed several to a frame name single openings, so one already placed is not available again
     one_each = any(row.get("tags_on_frame", 1) >= 2 for row in schedule.values())
     for op in rest:
-        left = {t: r for t, r in schedule.items() if fits(op, r) and not (one_each and t in used)}
+        left = {t: r for t, r in schedule.items() if fits(op, r, t) and not (one_each and t in used)}
         if any(fits(op, {"width_mm": w}) for w, _h in unread):
             continue
         if left and len({r["height_mm"] for r in left.values()}) == 1 and (one_each or len(left) == 1):
@@ -692,7 +739,8 @@ class OpeningHeightReader:
         return self._schedules
 
     def __call__(self, page_index: int, openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]] = ()) -> dict[str, dict[str, Any]]:
-        outer = [o for o in openings if o.get("wall_location") == "external"]
+        # with no outer wall traced the side is not known, but a window is in an outside wall
+        outer = [o for o in openings if o.get("wall_location") == "external" or (not o.get("wall_location") and o.get("opening_category") in _GLAZED)]
         bare = {str(o.get("opening_id")) for o in openings if not o.get("opening_height_mm")}
         if not bare:
             return {}
@@ -713,6 +761,13 @@ class OpeningHeightReader:
                     tabled.setdefault(oid, row)
         for oid, row in heights_from_door_note(openings, words, page_index=page_index).items():
             tabled.setdefault(oid, row)
+        drawn = [(i, rows, unread) for i, rows, unread in self.schedules() if not (home and self._homes.get(i) and home != self._homes[i])]
+        # an opening inside the house is settled by its own tag only
+        for sheet, rows, unread in drawn:
+            for (_page, oid), row in heights_from_schedule([o for o in openings if o not in outer], rows, page_index=page_index, schedule_page_index=sheet,
+                                                              words=words, unread=unread).items():
+                if row["height_source"] == "schedule_tag":
+                    tabled.setdefault(oid, row)
         outer_bare = {str(o.get("opening_id")) for o in outer} & bare - set(tabled)
         if not outer_bare:
             return {oid: row for oid, row in tabled.items() if oid in bare}
@@ -720,7 +775,7 @@ class OpeningHeightReader:
         for (page, oid), row in self.elevations().items():
             if page == page_index:
                 found[oid] = row
-        for sheet, rows, unread in self.schedules():
+        for sheet, rows, unread in drawn:
             for (_page, oid), row in heights_from_schedule(outer, rows, page_index=page_index, schedule_page_index=sheet,
                                                               words=words, unread=unread).items():
                 if row["height_source"] == "schedule_tag" or oid not in found:

@@ -109,7 +109,7 @@ def test_schedule_heights_by_tag_and_by_width():
     found = heights(heights_from_schedule(ops[1:3], rows, page_index=0, schedule_page_index=9, unread=unread))
     assert found == {"wide": 2400.0}                                      # 900 wide could be 2400 or 1440 high
     rows, unread = read_schedule(drawings, [t for t in tokens if t[0] != "W4"])
-    assert len(unread) == 1
+    assert unread == [] and any(t.startswith("#") for t in rows)          # its sizes are printed, so it still counts as one of the 900s
     assert heights(heights_from_schedule(ops[1:3], rows, page_index=0, schedule_page_index=9, unread=unread)) == {"wide": 2400.0}
 
 
@@ -141,3 +141,10 @@ def test_section_on_the_same_sheet_does_not_confuse_the_row():
     assert heights(heights_from_elevations([storey(0, SOUTH)], [sheet(DRAWN + [above])])) == {"a": 1000.0, "b": 1400.0, "c": 600.0}
     everywhere = [frame(f[0], f[2], -300, 2000) for f in DRAWN]            # both views fit every window: neither is chosen
     assert heights_from_elevations([storey(0, SOUTH)], [sheet(DRAWN + everywhere)]) == {}
+
+
+def test_a_door_does_not_take_the_height_of_a_window_of_its_width():
+    row = {"width_mm": 900.0, "height_mm": 1500.0, "frame_pdf_pts": [0, 0, 1, 1], "tags_on_frame": 1}
+    ops = [dict(op("a", 100, 145), geometric_width_mm=900.0, opening_category=kind) for kind in ("door", "window")]
+    got = [heights_from_schedule([o], {"W9": row}, page_index=0, schedule_page_index=9) for o in ops]
+    assert got[0] == {} and len(got[1]) == 1
