@@ -171,7 +171,7 @@ def ordered_review_overlay(session, source, report, page_index, *, colour_coded=
 def no_floor_plan_message(path):
     """Why nothing was measured, and what to do: a set of scanned pictures reads differently from a set with no floor plan."""
     with fitz.open(path) as doc:
-        scanned = [i + 1 for i in range(len(doc)) if len(doc[i].get_text("words")) < 10 and doc[i].get_images()]
+        scanned = [i + 1 for i in range(len(doc)) if doc[i].get_images() and not doc[i].get_drawings()]   # a scan may carry hidden read text
         total = len(doc)
     if scanned and len(scanned) * 2 >= total:
         return (f"Nothing was measured. {len(scanned)} of the {total} pages are scanned pictures, not drawings the app can measure. "
