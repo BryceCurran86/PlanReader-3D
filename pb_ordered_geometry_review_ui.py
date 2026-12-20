@@ -205,6 +205,12 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         if _schedules:
             st.write("**Building totals**")
             st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
+            _costs=[(p["page_index"],((p["residential_review"].get("unified_nine_trade_takeoff") or {}).get("live_trade_costing") or p["residential_review"].get("live_trade_costing")))
+                    for p in report["pages"] if p.get("residential_review")]
+            if callable(on_load_to_workspace) and hasattr(st,"button") and st.button(
+                    "Put this take-off in the job schedule",type="primary",key=f"ordered_load_all_{workspace_id}_{document_id}"):
+                _n=sum(on_load_to_workspace(cost,int(i)+1) for i,cost in _costs if cost and any(float(l.get("quantity") or 0)>0 for l in cost.get("lines") or ()))
+                st.success(f"{_n} rows are in the job schedule, one set for each plan page. They are for review, and replaced the first-look drafts.")
         _typed=entered_wall_heights(st.session_state,source)
         _asked=sorted({*pages_without_a_wall_height(report),*_typed})
         if _asked and hasattr(st,"number_input"):

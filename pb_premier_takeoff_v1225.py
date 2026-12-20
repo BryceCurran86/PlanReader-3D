@@ -445,6 +445,8 @@ def sync_pb_generated_rows(app: Any, workspace_id: int, schedule: Sequence[Dict[
             rate_per_unit,confidence,notes,row_role,created_at,updated_at
         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
         conn.executemany(sql, (_takeoff_values(app, int(workspace_id), row) for row in rows))
+        from pb_ordered_review_schedule import drop_superseded_drafts
+        drop_superseded_drafts(conn, int(workspace_id))
         conn.commit()
     except Exception:
         conn.rollback(); raise

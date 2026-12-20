@@ -7572,6 +7572,10 @@ def quantity_schedule_page(workspace:dict[str,Any]) -> None:
     if takeoff.empty:
         st.info("Build the take-off schedule first.")
         return
+    references=takeoff["source_reference"].fillna("").astype(str)
+    if references.str.startswith(("PB Auto Geometry v","PB Commercial Takeoff v")).any() and not references.str.startswith("Ordered Geometry Engine").any():
+        st.warning("These rows are a first look made when the files were processed, not the measured take-off. Open **Plan Mapper**, press "
+                   "**Run ordered geometry**, then **Put this take-off in the job schedule** to replace them.")
     scale_issues=scale_gate_issues(int(workspace["id"]))
     if scale_issues:
         st.warning("**Scale gate:** these page(s) have take-off rows/zones but no calibrated scale: " + ", ".join(f"`{i['page_label']}`" for i in scale_issues[:8]) + ". Calibrate in **Plan Mapper → Scale** before relying on the totals.")

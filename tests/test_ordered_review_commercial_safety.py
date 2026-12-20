@@ -59,3 +59,16 @@ def test_ratebook_scope_and_fingerprint(tmp_path):
     kw = dict(document_id=1, workspace_id=1, page_index=0, source_sha="a" * 64, wall_sha="b" * 64, costing=_cost())
     assert review_fingerprint(**kw) != review_fingerprint(**dict(kw, costing=_cost(3)))
     assert review_fingerprint(**kw) != review_fingerprint(**dict(kw, workspace_id=2))
+
+
+def test_the_measured_take_off_replaces_first_look_drafts_but_never_a_reviewed_row():
+    from pb_ordered_review_schedule import drop_superseded_drafts
+    conn = _db()
+    for wid, ref, who in ((1, "PB Auto Geometry v1.2.19 · Page 2", ""), (1, "PB Commercial Takeoff v1.2.25 · item:1", None),
+                          (1, "PB Auto Geometry v1.2.19 · Page 3", "estimator"), (1, "Entered by hand", ""), (2, "PB Auto Geometry v1.2.19 · Page 2", "")):
+        conn.execute("INSERT INTO takeoff_rows (workspace_id, source_reference, commercial_authority_reviewed_by) VALUES (?,?,?)", (wid, ref, who))
+    assert drop_superseded_drafts(conn, 1) == 0
+    replace_ordered_review_rows(conn, 1, 1, 4, _cost(), "now")
+    left = [(r[0], r[1]) for r in conn.execute("SELECT workspace_id, source_reference FROM takeoff_rows ORDER BY id")]
+    assert left == [(1, "PB Auto Geometry v1.2.19 · Page 3"), (1, "Entered by hand"), (2, "PB Auto Geometry v1.2.19 · Page 2"),
+                    (1, "Ordered Geometry Engine (Review) document=1 page=4")]

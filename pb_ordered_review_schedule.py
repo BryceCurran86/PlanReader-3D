@@ -5,6 +5,19 @@ import math
 from pb_takeoff_row_contract import COMMERCIAL_FIELDS, insert_sql, values_from_mapping
 
 LEGACY_REFERENCE = "Ordered Geometry Engine (Review)"
+AUTOMATIC_DRAFTS = ("PB Auto Geometry v%", "PB Commercial Takeoff v%")
+
+
+def drop_superseded_drafts(conn, workspace_id) -> int:
+    """Take the first-look drafts out of a schedule that holds the measured take-off, so no surface is in it twice.
+
+    The drafts are made when files are processed, before any plan is measured. A row a person has reviewed always stays.
+    """
+    wid = int(workspace_id)
+    if not conn.execute("SELECT 1 FROM takeoff_rows WHERE workspace_id=? AND source_reference LIKE ?", (wid, LEGACY_REFERENCE + " %")).fetchone():
+        return 0
+    return sum(conn.execute("DELETE FROM takeoff_rows WHERE workspace_id=? AND source_reference LIKE ? AND COALESCE(commercial_authority_reviewed_by,'')=''",
+                            (wid, draft)).rowcount for draft in AUTOMATIC_DRAFTS)
 
 
 def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_costing, timestamp):
@@ -42,7 +55,7 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
                     workspace_id=wid,
                     section=section,
                     element=item,
-                    location="Review page",
+                    location=f"PDF page {page}",
                     substrate="Other",
                     finish_system="Provisional Review",
                     quantity=round(qty, 3),
@@ -96,6 +109,7 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
             (wid, ref),
         )
         conn.executemany(insert_sql(COMMERCIAL_FIELDS), rows)
+        drop_superseded_drafts(conn, wid)
         conn.execute("RELEASE SAVEPOINT ordered_review_replace")
     except BaseException:
         conn.execute("ROLLBACK TO SAVEPOINT ordered_review_replace")
