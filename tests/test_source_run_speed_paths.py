@@ -289,3 +289,25 @@ def test_rooms_are_compared_with_the_walls_once_for_one_claim(monkeypatch):
     apply(claim)
     assert len(built) == 2
     assert claim.canonical_rooms[0].canonical_bounding_wall_ids == ()
+
+
+def test_a_worker_never_runs_the_script_that_started_the_run(tmp_path, monkeypatch):
+    """Under Streamlit ``__main__`` is the whole app, or a page that is gone."""
+    import sys
+    import types
+
+    data = _pdf()
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(data)
+    script = tmp_path / "app.py"
+    script.write_text(f"open({str(tmp_path / 'ran')!r}, 'w').close()\nraise SystemExit(3)\n")
+    app = types.ModuleType("__main__")
+    app.__file__ = str(script)
+    monkeypatch.setitem(sys.modules, "__main__", app)
+    target = f"{replay.__name__}:read_opening_replay"
+    asked = {"page_id": "1", "producer_version": "1"}
+    with workers.source_run_workers(path, workers=1) as active:
+        active.start_apart(target, **asked)
+        read = workers.read_apart(target, hashlib.sha256(data).hexdigest(), **asked)
+    assert [half["images"] for half in read] == [False, False]
+    assert not (tmp_path / "ran").exists()
