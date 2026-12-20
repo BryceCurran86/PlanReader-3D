@@ -335,6 +335,8 @@ def app_css() -> None:
         .stApp {{ background: {PB_CREAM}; }}
         [data-testid="stSidebar"] {{ background: {PB_DARK}; }}
         [data-testid="stSidebar"] * {{ color: #fff; }}
+        [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"], [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] * {{ color: {PB_DARK}; }}
+        [data-testid="stSidebar"] summary:hover, [data-testid="stSidebar"] summary:focus {{ background: #303030; }}
         .block-container {{ padding-top: 1.1rem; padding-bottom: 3rem; max-width: 1650px; }}
         .pb-hero {{ background: linear-gradient(135deg, #171717 0%, #303030 100%); color: white;
                    border-left: 7px solid {PB_GOLD}; border-radius: 14px; padding: 1.2rem 1.35rem; margin-bottom: 1rem; }}

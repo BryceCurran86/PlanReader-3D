@@ -290,3 +290,14 @@ def test_no_old_company_name_hides_in_the_app_source():
             except Exception:
                 continue
         assert "brushworks" not in text.lower(), path.name
+
+
+def test_an_outer_wall_that_leaves_out_part_of_the_building_is_found():
+    from pb_residential_takeoff_schedule import house_outside_the_wall
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [200, 0], [200, 200], [0, 200], [0, 0]]}
+    def room(name, x):
+        return {"display_name": name, "labels": [name], "role": "room", "polygon_pdf_pts": [[x, 0], [x + 50, 0], [x + 50, 50], [x, 50]]}
+    def door(x):
+        return {"detector": "drawn_swing_arc", "closed_line_pdf_pts": [[x, 10], [x, 33]]}
+    assert house_outside_the_wall(wall, [room("BED 1", 20), room("PORCH", 220)], [door(60), door(200)], 35.278) == []
+    assert house_outside_the_wall(wall, [room("LAUNDRY", 220)], [door(300), door(330)], 35.278) == ["LAUNDRY", "2 doors"]

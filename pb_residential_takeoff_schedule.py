@@ -97,6 +97,29 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
 
 
+def house_outside_the_wall(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]],
+                           mm_per_pt: float | None) -> list[str]:
+    """Why the traced outer wall holds only part of the building: named rooms, or swinging doors, that stand outside it."""
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    outline = outline_shape(outer_wall)
+    if outline is None or not mm_per_pt or (outer_wall or {}).get("status") != "CANDIDATE":
+        return []
+    from shapely.geometry import LineString, Polygon
+
+    found = []
+    for r in regions or ():
+        name = str(r.get("display_name") or "")
+        if r.get("role") == "unclassified_enclosed_region" or not r.get("labels") or OUTDOOR_SPACE_RE.search(name) or len(r.get("polygon_pdf_pts") or ()) < 3:
+            continue
+        shape = Polygon(r["polygon_pdf_pts"]).buffer(0)
+        if shape.difference(outline.buffer(3)).area > 0.5 * shape.area:
+            found.append(name)
+    doors = sum(LineString(o["closed_line_pdf_pts"]).interpolate(0.5, normalized=True).distance(outline) * float(mm_per_pt) > 500.0
+                for o in openings or () if o.get("detector") == "drawn_swing_arc" and o.get("closed_line_pdf_pts"))
+    return found + ([f"{doors} door{'s' if doors > 1 else ''}"] if doors else [])
+
+
 def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Sequence[Mapping[str, Any]],
                              mm_per_pt: float | None) -> tuple[list[str], Optional[float]]:
     """Rooms with a sloping ceiling, and the wall they have above its low side: known only when every slope and its direction are printed."""
@@ -150,7 +173,8 @@ def levels_on_one_plan(lines: Sequence[str]) -> tuple[int, ...]:
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
-                           printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False) -> dict[str, Any]:
+                           printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
+                           openings: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -387,6 +411,16 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
                 r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
+                if (outer_wall or {}).get("status") == "ABSTAINED":
+                    r["status"] = REVIEW
+    if beyond := house_outside_the_wall(outer_wall, regions, openings, m.get("mm_per_pt")):
+        for r in t.rows:
+            if r["kind"] == "total" and r["unit"] != "No." and r["quantity"] is not None:
+                r["status"] = REVIEW
+                r["note"] = f"The outside wall traced leaves out part of the building ({', '.join(beyond[:4])}), so this total may be short. {r['note']}".strip()
+    for r in t.rows:
+        if r["key"] in ("floor", "ceiling") and r["quantity"] == 0:
+            r["status"] = REVIEW
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
     outdoor = [n for n in unread_rooms if OUTDOOR_SPACE_RE.search(n)]
     unread_rooms = [n for n in unread_rooms if n not in outdoor]
