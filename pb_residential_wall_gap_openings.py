@@ -775,6 +775,67 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
     return out
 
 
+FRAME_DEPTH_MM = (40.0, 200.0)     # a stair's treads are further apart
+FRAME_THIN_SHARE = 0.6
+
+
+def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: float, exclude_paths=(), taken=()) -> list[dict[str, Any]]:
+    """Glass drawn between walls that do not end square to each other: at a corner, or between two fins.
+
+    The frame is two thin lines with the same two ends. At both ends a heavy wall line stands across it, and beside at least one
+    end a heavy wall face carries on in line with the frame. Nothing heavy runs along inside it."""
+    pt = 1.0 / mm_per_pt
+    heavy: dict[int, list] = {0: [], 1: []}
+    thin: dict[int, dict[float, list]] = {0: {}, 1: {}}
+    for w, ax, level, lo, hi, _i in _axis_segments(drawings, set(exclude_paths)):
+        if w >= 0.97 * wall_stroke_pt:
+            heavy[ax].append((level, lo, hi))
+        elif w <= FRAME_THIN_SHARE * wall_stroke_pt:
+            thin[ax].setdefault(round(level, 2), []).append((lo, hi))
+    out: list[dict[str, Any]] = []
+    for axis in (0, 1):
+        across = sorted(heavy[1 - axis])
+        places = [c[0] for c in across]
+        along = sorted(heavy[axis])
+        levels = [a[0] for a in along]
+        runs = sorted((level, a, b) for level, spans in thin[axis].items() for a, b in _merge(spans, 0.3)
+                      if MIN_GAP_MM * 1.5 <= (b - a) * mm_per_pt <= MAX_GAP_MM)
+        starts = [r[0] for r in runs]
+        reach = FRAME_TO_JAMB_MM * pt
+
+        def jamb(end: float, way: int, m: float, n: float):
+            lo, hi = (end - 0.5, end + reach) if way > 0 else (end - reach, end + 0.5)
+            near = [c for c in across[bisect_left(places, lo):bisect_right(places, hi)] if c[1] <= m + 0.5 and c[2] >= n - 0.5]
+            return min((c[0] for c in near), key=lambda x: abs(x - end), default=None)
+
+        found = []
+        for k, (m, a, b) in enumerate(runs):
+            for n, c, d in runs[bisect_left(starts, m + FRAME_DEPTH_MM[0] * pt):bisect_right(starts, m + FRAME_DEPTH_MM[1] * pt)]:
+                if abs(a - c) > 0.6 or abs(b - d) > 0.6:
+                    continue
+                p, q = jamb(min(a, c), -1, m, n), jamb(max(b, d), 1, m, n)
+                if p is None or q is None or q <= p:
+                    continue
+                beside = along[bisect_left(levels, m - 25.0 * pt):bisect_right(levels, n + 25.0 * pt)]
+                if any(min(h, q) - max(g, p) > 0.2 * (q - p) for _l, g, h in beside):
+                    continue
+                on = [any(g <= at + 0.5 and h >= at - 0.5 and h - g >= 60.0 * pt and (g < p - 40.0 * pt if way < 0 else h > q + 40.0 * pt) for _l, g, h in beside)
+                      for at, way in ((p, -1), (q, 1))]
+                if any(on):
+                    found.append((n - m, (p, m, q, n) if axis == 0 else (m, p, n, q)))
+        for _depth, box in sorted(found, reverse=True):
+            if any(min(box[2], o[2]) - max(box[0], o[0]) > 0.3 and min(box[3], o[3]) - max(box[1], o[1]) > 0.3
+                   for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
+                continue      # one that only touches it stands round the corner
+            out.append({
+                "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                "gap_width_mm": round((box[2 + axis] - box[axis]) * mm_per_pt, 1),
+                "wall_thickness_mm": round((box[3 - axis] - box[1 - axis]) * mm_per_pt, 1),
+                "glazing_line_count": 2, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed",
+            })
+    return out
+
+
 def _lines_of_any_ink(drawings, exclude: set[int]) -> list[tuple[int, float, float, float]]:
     """(axis, level, lo, hi) of every straight line and box edge that shows on the paper: frames and glass are often drawn grey."""
     out = []
@@ -1040,6 +1101,11 @@ def detect_drawn_plan_openings(
             gap_rows = [g for g in gap_rows if not any(_overlap(g["bounds_pdf_pts"], e["bounds_pdf_pts"]) for e in extra)] + extra
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
+    if mm_per_pt and mm_per_pt > 0:
+        gap_rows = gap_rows + [g for g in frames_between_heavy_walls(
+            drawings, mm_per_pt=mm_per_pt, wall_stroke_pt=weight, exclude_paths=arc_paths | leaf_paths,
+            taken=[*(g["bounds_pdf_pts"] for g in gap_rows), *(o["bounds_pdf_pts"] for o in doors.get("openings") or ())])
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
     claimed = {d["wall_gap_index"] for d in doors.get("openings") or ()}
     remaining = [g for k, g in enumerate(gap_rows) if k not in claimed and g["gap_kind"] not in SWING_ONLY_GAPS]
     if not include_open_passages:
