@@ -90,3 +90,20 @@ test("custom floor validation excludes source party walls from the exterior peri
  assert.equal(validFloorFinishRegions([{...r,polygon:[[3,1],[5,1],[5,2],[3,2]]}],[...walls,party],"s"),false);
  assert.equal(validFloorFinishRegions([r,{...r,id:"duplicate"}],[...walls,party],"s"),false);
 });
+test("source-backed collinear wall seam closes at a T without guessing a branch or moving measurements",()=>{
+ const a={...front,assembly:{...assembly,sourceRole:"exterior"}};
+ const b=wall("continuation",[4.04,0],[8,0],{assembly:a.assembly});
+ const branch=wall("branch",[4.02,.10],[4.02,3],{assembly:{...defaultWallAssembly("internal-timber"),sourceRole:"internal"}});
+ const before=JSON.stringify([a,b,branch]),j=wallCornerJoins([a,b,branch]);
+ near(j.get(a.proposalId).end.left,j.get(b.proposalId).start.left);
+ near(j.get(a.proposalId).end.right,j.get(b.proposalId).start.right);
+ assert.ok(j.get(branch.proposalId)?.start,"branch must meet the through wall across its seam");
+ assert.ok(Math.abs(j.get(branch.proposalId).start.left[1]-.07)<1e-6);
+ assert.ok(Math.abs(j.get(branch.proposalId).start.right[1]-.07)<1e-6);
+ assert.equal(JSON.stringify([a,b,branch]),before);
+ const competitor={...b,proposalId:"competition",start:[4.03,0]};
+ assert.equal(wallCornerJoins([a,b,competitor,branch]).has(a.proposalId),false);
+ const opening={openingId:"door",openingKind:"door",offsetM:0,widthM:.8,heightM:2.04,sillHeightM:0};
+ assert.equal(wallCornerJoins([a,{...b,openings:[opening]},branch]).has(a.proposalId),false);
+ assert.equal(wallCornerJoins([a,{...b,levelId:"upper"},branch]).has(a.proposalId),false);
+});

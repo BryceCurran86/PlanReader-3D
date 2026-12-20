@@ -68,6 +68,8 @@ def make_editor_readonly_wsgi_app(
     authenticate_session: Authenticate,
     load_authorized_workspace: LoadWorkspace,
     load_created_working_walls: Callable | None = None,
+    load_registered_finish_reviews: Callable | None = None,
+    load_finish_cost_book: Callable | None = None,
 ):
     """Construct a GET-only scene service using injected REAL auth & database.
 
@@ -131,6 +133,19 @@ def make_editor_readonly_wsgi_app(
                 canonical_object_ids=workspace.canonical_object_ids,
                 source_witnesses=workspace.source_witnesses,
             )
+            if load_registered_finish_reviews is not None:
+                from pb_vr_registered_wall_finish_scene import attach_registered_finish_reviews
+                reviews=load_registered_finish_reviews(principal,workspace)
+                book=None
+                if (load_finish_cost_book is not None and
+                        workspace_id in principal.allowed_preview_workspace_ids):
+                    try:
+                        book=load_finish_cost_book(principal,workspace)
+                    except (ValueError,PermissionError):
+                        # Missing active price book never invents a price or hides geometry.
+                        book=None
+                scene=attach_registered_finish_reviews(scene,workspace=workspace,
+                    principal=principal,records=reviews,book=book)
             if load_created_working_walls is not None:
                 # Opt-in host integration; the callback must read the
                 # authenticated wall ledger AND the current model revision

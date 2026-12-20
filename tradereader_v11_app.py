@@ -15,7 +15,7 @@ base.APP_VERSION = APP_VERSION
 base.app.APP_VERSION = APP_VERSION
 
 # Add module-specific systems to the shared editor without changing the
-# Premier Brushworks PlanReader process (TradeReader runs in a separate process).
+# PlanReader process (TradeReader runs in a separate process).
 trade_modules.prepare_module_options(base)
 
 _original_trade_prompt = base._trade_prompt

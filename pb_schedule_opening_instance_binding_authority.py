@@ -6,7 +6,8 @@ G17-proven physical opening instance. It does not publish opening height.
 Authority is fail-closed:
 - the caller cannot choose tag observations or schedule rows;
 - the complete trusted text universe comes from the SourceVisibilityProducer;
-- plan tags must be inside the actual jamb-bounded opening aperture;
+- plan tags must be inside or immediately beside the actual jamb-bounded
+  opening aperture;
 - more than one distinct matching schedule row is ambiguous even if values agree.
 """
 from __future__ import annotations
@@ -15,12 +16,12 @@ import hashlib
 import math
 import threading
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from operator import is_
 from types import MappingProxyType
-from typing import Any
+from typing import Any, TypeVar
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_opening_schedule_v171 import ScheduleEntry, detect_header, parse_schedule_rows
@@ -42,6 +43,7 @@ BINDING_SOURCE_SCOPE_UNAVAILABLE = "schedule_opening_instance_binding_source_sco
 BINDING_PARTIAL_SOURCE_COVERAGE = "schedule_opening_instance_binding_partial_source_coverage"
 BINDING_GEOMETRY_UNAVAILABLE = "schedule_opening_instance_binding_geometry_unavailable"
 BINDING_NO_CONTAINED_TAG = "schedule_opening_instance_binding_no_contained_tag"
+BINDING_SHARED_TAG_OBSERVATION = "schedule_opening_instance_binding_shared_tag_observation"
 BINDING_AMBIGUOUS_TAGS = "schedule_opening_instance_binding_ambiguous_tags"
 BINDING_NO_MATCHING_ROW = "schedule_opening_instance_binding_no_matching_row"
 BINDING_AMBIGUOUS_ROWS = "schedule_opening_instance_binding_ambiguous_rows"
@@ -56,6 +58,8 @@ Point = tuple[float, float]
 Line = tuple[float, float, float, float]
 BBox = tuple[float, float, float, float]
 _RecordKey = tuple[str, str, str, str, str, str]
+_SourceIdentityKey = tuple[str, str, str, str]
+_ResultKey = TypeVar("_ResultKey")
 
 
 def _require_nonempty(value: object, field_name: str) -> str:
@@ -126,6 +130,52 @@ class ScheduleOpeningInstanceBindingResult:
     authenticated_tag_observation_id: str | None = None
     authenticated_tag_mark: str | None = None
     schema_version: str = SCHEDULE_OPENING_INSTANCE_BINDING_SCHEMA_VERSION
+
+
+def _tag_observation_ids(
+    result: ScheduleOpeningInstanceBindingResult,
+) -> frozenset[str]:
+    values = {
+        value
+        for value in (
+            result.authenticated_tag_observation_id,
+            getattr(result.record, "tag_observation_id", None),
+        )
+        if type(value) is str and value and value == value.strip()
+    }
+    return frozenset(values)
+
+
+def _shared_tag_observation_keys(
+    results: Mapping[_ResultKey, ScheduleOpeningInstanceBindingResult],
+    *,
+    source_key_for: Callable[[_ResultKey], _SourceIdentityKey],
+    opening_key_for: Callable[[_ResultKey], str],
+) -> frozenset[tuple[_SourceIdentityKey, str]]:
+    owners: dict[tuple[_SourceIdentityKey, str], set[str]] = {}
+    inconsistent: set[tuple[_SourceIdentityKey, str]] = set()
+    for key, result in results.items():
+        source_key = source_key_for(key)
+        tag_ids = _tag_observation_ids(result)
+        if len(tag_ids) > 1:
+            inconsistent.update((source_key, tag_id) for tag_id in tag_ids)
+        for tag_id in tag_ids:
+            owners.setdefault((source_key, tag_id), set()).add(opening_key_for(key))
+    return frozenset(
+        key for key, opening_ids in owners.items() if len(opening_ids) > 1
+    ) | frozenset(inconsistent)
+
+
+def _competing_plan_tag_observation_ids(
+    schedule_results: Mapping[str, ScheduleOpeningInstanceBindingResult],
+) -> frozenset[str]:
+    """Return shared or internally inconsistent source tag observations."""
+    keys = _shared_tag_observation_keys(
+        schedule_results,
+        source_key_for=lambda _opening_id: ("", "", "", ""),
+        opening_key_for=lambda opening_id: opening_id,
+    )
+    return frozenset(tag_id for _source_key, tag_id in keys)
 
 
 @dataclass(frozen=True)
@@ -484,6 +534,103 @@ def _aperture_contains_bbox(aperture: _OpeningAperture, bbox: BBox) -> bool:
         and bbox_normal_center <= aperture.normal_max + _COORD_TOL
     )
     return along_overlap and normal_overlap
+
+
+def _aperture_admits_plan_tag_bbox(aperture: _OpeningAperture, bbox: BBox) -> bool:
+    """Admit source tags inside the aperture or immediately beside its wall face."""
+    if _aperture_contains_bbox(aperture, bbox):
+        return True
+    x0, y0, x1, y1 = bbox
+    corners = ((x0, y0), (x0, y1), (x1, y0), (x1, y1))
+    along_values = [_dot(point, aperture.axis) for point in corners]
+    normal_values = [_dot(point, aperture.normal) for point in corners]
+    along_center = sum(along_values) / 4.0
+    if not (
+        aperture.along_min - _COORD_TOL
+        <= along_center
+        <= aperture.along_max + _COORD_TOL
+    ):
+        return False
+
+    thickness = max(aperture.normal_max - aperture.normal_min, _COORD_TOL)
+    tag_span = max(
+        max(normal_values) - min(normal_values),
+        max(along_values) - min(along_values),
+        _COORD_TOL,
+    )
+    normal_slop = max(thickness * 1.5, tag_span)
+    normal_center = sum(normal_values) / 4.0
+    return (
+        aperture.normal_min - normal_slop - _COORD_TOL
+        <= normal_center
+        <= aperture.normal_max + normal_slop + _COORD_TOL
+    )
+
+
+def _matching_rows_from_door_schedule_authority(
+    source_visibility_producer: SourceVisibilityProducer,
+    published,
+    *,
+    tag_mark: str,
+) -> tuple[tuple[ScheduleEntry, tuple[str, ...], str], ...]:
+    """Fallback when generic table parsing misses a source-authenticated door schedule."""
+    from pb_source_door_schedule_authority import inspect_published_door_schedule
+
+    if not tag_mark.startswith("D"):
+        return ()
+    matches: list[tuple[ScheduleEntry, tuple[str, ...], str]] = []
+    decoded = tuple(int(page) for page in (published.coverage.decoded_pages or ()))
+    for page_no in decoded:
+        page_id = str(page_no)
+        try:
+            schedule = inspect_published_door_schedule(
+                source_visibility_producer,
+                revision_id=published.revision.revision_id,
+                page_id=page_id,
+            )
+        except Exception:
+            # An unreadable rival schedule cannot establish uniqueness.
+            return ()
+        if not getattr(schedule, "title_source_trusted", False):
+            continue
+        for row in getattr(schedule, "rows", ()) or ():
+            normalized = normalize_opening_tag(getattr(row, "code", None))
+            if normalized is None or normalized.tag != tag_mark:
+                continue
+            if not getattr(row, "source_dimension_column_roles_authenticated", False):
+                # A matching but unproven row is a rival, not an omission.
+                return ()
+            width_literal = getattr(row, "original_width_literal", None)
+            height_literal = getattr(row, "original_height_literal", None)
+            try:
+                width_mm = int(str(width_literal).strip()) if width_literal not in (None, "") else None
+            except (TypeError, ValueError):
+                width_mm = None
+            try:
+                height_mm = int(str(height_literal).strip()) if height_literal not in (None, "") else None
+            except (TypeError, ValueError):
+                height_mm = None
+            if width_mm is None or height_mm is None or width_mm <= 0 or height_mm <= 0:
+                return ()
+            observation_ids = tuple(
+                str(value)
+                for value in (getattr(row, "observation_ids", ()) or ())
+                if str(value or "").strip()
+            )
+            if not observation_ids or not set(observation_ids) <= set(published.text_observation_ids):
+                return ()
+            entry = ScheduleEntry(
+                type_mark=str(getattr(row, "code", "") or tag_mark),
+                width_mm=width_mm,
+                height_mm=height_mm,
+                description=str(getattr(row, "door_kind_candidate", "") or ""),
+                page_no=page_no,
+                parse_source="source_door_schedule_authority",
+                dimension_basis="leaf",
+                basis_source="source_door_schedule_authority",
+            )
+            matches.append((entry, observation_ids, page_id))
+    return tuple(matches)
 
 
 def _source_owned_description(
@@ -1044,6 +1191,17 @@ class ScheduleOpeningInstanceBindingAuthority:
         if _seal is not _AUTHORITY_SEAL:
             raise ValueError("ScheduleOpeningInstanceBindingAuthority is producer-owned")
         self._results = MappingProxyType(dict(results))
+        self._shared_tag_observation_keys = _shared_tag_observation_keys(
+            self._results,
+            source_key_for=lambda key: (key[0], key[1], key[2], key[3]),
+            opening_key_for=lambda key: key[5],
+        )
+
+    def shared_tag_observation_ids(self) -> frozenset[str]:
+        """Return source tag observations claimed by more than one opening."""
+        return frozenset(
+            tag_id for _source_key, tag_id in self._shared_tag_observation_keys
+        )
 
     def resolve(
         self,
@@ -1062,6 +1220,35 @@ class ScheduleOpeningInstanceBindingAuthority:
             )
         )
         if result is not None:
+            shared = sorted(
+                tag_id
+                for tag_id in _tag_observation_ids(result)
+                if (
+                    (
+                        selector.document_id,
+                        selector.revision_id,
+                        selector.source_sha256,
+                        selector.snapshot_id,
+                    ),
+                    tag_id,
+                )
+                in self._shared_tag_observation_keys
+            )
+            if shared:
+                record = result.record
+                return ScheduleOpeningInstanceBindingResult(
+                    status=EvidenceResolutionStatus.CONFLICT,
+                    reason_codes=tuple(
+                        dict.fromkeys(
+                            (*result.reason_codes, BINDING_SHARED_TAG_OBSERVATION)
+                        )
+                    ),
+                    authenticated_tag_observation_id=shared[0],
+                    authenticated_tag_mark=(
+                        result.authenticated_tag_mark
+                        or getattr(record, "tag_mark", None)
+                    ),
+                )
             return result
         return _blocked(
             EvidenceResolutionStatus.ABSTAINED,
@@ -1197,7 +1384,9 @@ class ScheduleOpeningInstanceBindingProducer:
                 ),
             )
 
-        if published.coverage.state != "complete" or published.coverage.failed_pages:
+        if not self._source_visibility_producer.schedule_binding_scope_complete(
+            opening.revision_id
+        ):
             return self._store(
                 key,
                 _blocked(
@@ -1226,7 +1415,7 @@ class ScheduleOpeningInstanceBindingProducer:
         contained_tag_candidates: list[tuple[str, str, BBox, str]] = []
         for observation_id, text, geometry in trusted_by_page.get(opening.page_id, []):
             bbox = _bbox_of_points(_geometry_points(geometry))
-            if bbox is None or not _aperture_contains_bbox(aperture, bbox):
+            if bbox is None or not _aperture_admits_plan_tag_bbox(aperture, bbox):
                 continue
             normalized = normalize_opening_tag(text)
             if normalized is not None:
@@ -1243,7 +1432,7 @@ class ScheduleOpeningInstanceBindingProducer:
             if str(observation.page_id) != str(opening.page_id):
                 continue
             bbox = _bbox_of_points(_geometry_points(observation.geometry))
-            if bbox is None or not _aperture_contains_bbox(aperture, bbox):
+            if bbox is None or not _aperture_admits_plan_tag_bbox(aperture, bbox):
                 continue
             normalized = normalize_opening_tag(observation.raw_text)
             if normalized is not None:
@@ -1345,6 +1534,10 @@ class ScheduleOpeningInstanceBindingProducer:
                 discovered.setdefault(provenance, (entry, tuple(ids), page_id))
 
         matching_rows = tuple(discovered.values())
+        if not matching_rows:
+            matching_rows = _matching_rows_from_door_schedule_authority(
+                self._source_visibility_producer, published, tag_mark=tag_mark,
+            )
         if not matching_rows:
             return self._store(
                 key,
@@ -1457,6 +1650,7 @@ __all__ = [
     "BINDING_OPENING_UNRESOLVED",
     "BINDING_PARTIAL_SOURCE_COVERAGE",
     "BINDING_RESOLVED",
+    "BINDING_SHARED_TAG_OBSERVATION",
     "BINDING_SOURCE_SCOPE_UNAVAILABLE",
     "SCHEDULE_OPENING_INSTANCE_BINDING_SCHEMA_VERSION",
     "ScheduleOpeningInstanceBindingAuthority",

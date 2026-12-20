@@ -6,10 +6,10 @@ export type ArchitecturalGlazing="clear"|"tinted"|"frosted";
 export function createArchitecturalGlass(finish:ArchitecturalGlazing="clear"){
  const frosted=finish==="frosted",tinted=finish==="tinted";
  const material=new THREE.MeshPhysicalMaterial({
-  color:tinted?0x526e78:frosted?0xe1e7e5:0xe2f0ed,
-  metalness:0,roughness:frosted?.85:tinted?.12:.065,ior:1.52,
-  specularIntensity:1,envMapIntensity:frosted?.85:1.5,
-  transparent:true,opacity:frosted?.82:tinted?.48:.18,
+  color:tinted?0x496570:frosted?0xe3e9e8:0xdcf0ee,
+  metalness:0,roughness:frosted?.82:tinted?.08:.04,ior:1.52,
+  specularIntensity:1,clearcoat:frosted?.05:.45,clearcoatRoughness:.08,envMapIntensity:frosted?.95:2.3,
+  transparent:true,opacity:frosted?.82:tinted?.46:.16,
   depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
   transmission:0
  });

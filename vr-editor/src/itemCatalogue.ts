@@ -26,7 +26,7 @@ export type TrimProfile = "square" | "pencil" | "bullnose" | "splay" | "step" | 
 export type FixtureShape =
   | "mixer" | "gooseneck" | "square-spout" | "wall-spout" | "outdoor-tap" | "shower"
   | "socket" | "switch" | "port" | "isolator" | "alarm"
-  | "downlight" | "batten" | "pendant" | "sconce" | "fan"
+  | "downlight" | "batten" | "pendant" | "sconce" | "fan" | "ceiling-fan"
   | "basin" | "toilet" | "bath" | "vanity" | "cabinet" | "bench" | "rail" | "service-box"
   | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "shower-recess" | "shower-corner" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
 
@@ -223,6 +223,7 @@ const lights: FixtureFamily[] = [
   ["Wall sconce", "wall", "sconce", [0.14, 0.24, 0.115]],
   ["Up-down wall light", "wall", "sconce", [0.095, 0.19, 0.095], 2],
   ["Ceiling exhaust grille", "ceiling", "fan", [0.23, 0.23, 0.04]],
+  ["Ceiling fan 1320 mm", "ceiling", "ceiling-fan", [1.32, 1.32, 0.28], 4],
 ];
 const bathrooms: FixtureFamily[] = [
   ["Round countertop basin", "worktop", "basin", [0.36, 0.14, 0.36]],

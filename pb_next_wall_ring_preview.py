@@ -37,6 +37,8 @@ quantity is issued. Imported by no live path.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+import bisect
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, replace
 import hashlib
@@ -48,7 +50,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
-from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id, layered_room_ring_identity
 from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
 from pb_new_source_dark_ink_scope import is_source_neutral_dark
 # Port PR #4300 source-ink safeguards into the new tracer rather than
@@ -385,6 +387,36 @@ class LayeredPieceCache:
         self.stored_bytes += size
         while len(self._entries) > self.max_entries or self.stored_bytes > self.max_bytes:
             self.stored_bytes -= self._entries.popitem(last=False)[1][2]
+
+
+class LayeredBaseStripCache:
+    """One preview's bounded, candidate-only common wall strips across recovery retries.
+
+    The complete source, exact clipped paths, strict mask, viewport and code
+    identify each entry. New recovery options still run their own admissions.
+    """
+    def __init__(self, max_entries=4, max_bytes=32 * 1024 * 1024):
+        self._entries = OrderedDict()
+        self._max_entries, self._max_bytes = max_entries, max_bytes
+        self._bytes = 0
+
+    def get_or_compute(self, drawings, options, compute):
+        key = _piece_key(drawings, options)
+        if key is not None and key in self._entries:
+            self._entries.move_to_end(key)
+            return self._entries[key][0]
+        value = compute()
+        if key is not None:
+            try:
+                size = len(pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL))
+            except Exception:
+                return value
+            if size <= self._max_bytes:
+                self._entries[key] = (value, size)
+                self._bytes += size
+                while len(self._entries) > self._max_entries or self._bytes > self._max_bytes:
+                    self._bytes -= self._entries.popitem(last=False)[1][1]
+        return value
 
 
 def _wall_rows(drawings: Sequence[Mapping[str, Any] | None]) -> Iterable[tuple[int, Mapping[str, Any]]]:
@@ -758,6 +790,14 @@ def _axis_strokes(
     return merged
 
 
+def _near_levels(pool, reach):
+    """Look-up of the strokes whose line lies within ``reach`` of a stroke's own, in line order; strokes on one line keep their order."""
+    ranked = sorted(pool, key=lambda item: item[2])
+    levels = [item[2] for item in ranked]
+    margin = reach + 0.01                                   # the caller's own test decides; this only narrows the search
+    return lambda item: ranked[bisect_left(levels, item[2] - margin):bisect_right(levels, item[2] + margin)]
+
+
 def _stroke_partners(
     stroke: tuple[int, bool, float, float, float],
     pool: Sequence[tuple[int, bool, float, float, float]],
@@ -903,9 +943,10 @@ def _collect_source_wide_face_pairs(
     seen=set()
     for horiz in (True,False):
         pool=[v for v in strokes if v[1] is horiz and v[4]-v[3]>=30.]
+        beside=_near_levels(pool,16.0)
         for source in pool:
             near=[]
-            for other in pool:
+            for other in beside(source):
                 if other==source or other[0]==source[0]:
                     continue
                 gap=abs(other[2]-source[2])
@@ -979,12 +1020,13 @@ def _collect_cavity_multi_face_strips(
     seen: set[tuple[float,float,float,float]] = set()
     for horiz in (True,False):
         pool=[item for item in strokes if item[1] is horiz]
+        beside=_near_levels(pool,16.0)
         for source in pool:
             src_lo,src_hi=source[3:5]
             if src_hi-src_lo < 15.:
                 continue
             close_strokes=[]
-            for other in pool:
+            for other in beside(source):
                 gap=abs(other[2]-source[2])
                 if gap>16.0:
                     continue
@@ -1060,14 +1102,15 @@ def _collect_stroke_pair_strips(
     seen: set[tuple[float, float, float, float]] = set()
     by_dir = {True: [s for s in strokes if s[1]], False: [s for s in strokes if not s[1]]}
     for horiz, pool in by_dir.items():
+        near = _near_levels(pool, _STROKE_PAIR_THICK_MAX)
         for stroke in pool:
-            clusters = _partner_face_clusters(stroke, pool)
+            clusters = _partner_face_clusters(stroke, near(stroke))
             if len(clusters) != 1:
                 continue
             _opp_perp, partners = clusters[0]
             window_lo, window_hi = stroke[3], stroke[4]
             if any(
-                len(_partner_face_clusters(other, pool, lo=window_lo, hi=window_hi)) != 1
+                len(_partner_face_clusters(other, near(other), lo=window_lo, hi=window_hi)) != 1
                 for other in partners
             ):
                 continue
@@ -1399,10 +1442,25 @@ def _attach_caps(strips: list[_Strip]) -> list[_Strip]:
     one-piece wall of the perpendicular orientation and fake an interruption. Caps may chain
     (a cap beside a cap), so this runs to a fixed point."""
     current = list(strips)
+    # Coordinates never change (only the forced orientation does), so an index
+    # on x0 and y0 lists every strip that can satisfy either test below. The
+    # candidates are visited in list order, so the first match is unchanged.
+    by_x0 = sorted((s.x0, i) for i, s in enumerate(current))
+    by_y0 = sorted((s.y0, i) for i, s in enumerate(current))
+    x0_keys = [v for v, _ in by_x0]
+    y0_keys = [v for v, _ in by_y0]
+    margin = 0.02 + 1e-9
+
+    def _cap_candidates(strip: _Strip) -> list[int]:
+        found = {i for _, i in by_x0[bisect.bisect_left(x0_keys, strip.x0 - margin):bisect.bisect_right(x0_keys, strip.x0 + margin)]}
+        found.update(i for _, i in by_y0[bisect.bisect_left(y0_keys, strip.y0 - margin):bisect.bisect_right(y0_keys, strip.y0 + margin)])
+        return sorted(found)
+
+    candidates = [_cap_candidates(s) for s in current]
     for _ in range(len(current)):
         changed = False
         for index, strip in enumerate(current):
-            for other in current:
+            for other in (current[j] for j in candidates[index]):
                 if other is strip:
                     continue
                 if other.vertical and not strip.vertical and _close(strip.x0, other.x0, 0.02) and _close(strip.x1, other.x1, 0.02)                         and (_close(strip.y0, other.y1) or _close(strip.y1, other.y0)):
@@ -1464,6 +1522,10 @@ def _gaps(strips: Sequence[_Strip], union: Any, domain: Any) -> list[_Gap]:
     """
     minx, miny, maxx, maxy = domain.bounds
     found: dict[tuple[bool, int, int, int, int], _Gap] = {}
+    # The exact same buffered source polygons were rebuilt for every gap.
+    # Build only on demand; the spatial index is a broad phase, never evidence.
+    buffered_strips = None
+    touching_tree = None
     for horizontal in (True, False):
         # Immutable run inventory for this orientation. Rebuilding it per
         # doorway was quadratic on original CAD sheets. Same grouped runs
@@ -1504,7 +1566,20 @@ def _gaps(strips: Sequence[_Strip], union: Any, domain: Any) -> list[_Gap]:
                 if key in found:
                     continue
                 rect = box(a, band[0], b, band[1]) if horizontal else box(band[0], a, band[1], b)
-                touching = tuple(sorted({index for s in strips if s.polygon.buffer(NOISE_PT).intersects(rect) for index in s.native_path_indices()}))
+                if buffered_strips is None:
+                    from shapely.strtree import STRtree
+                    buffered_strips = tuple(s.polygon.buffer(NOISE_PT) for s in strips)
+                    touching_tree = STRtree(buffered_strips)
+                candidates = touching_tree.query(rect)
+                # Shapely 2 returns indices. Keep an exact fallback on older
+                # releases, and preserve the original sorted source IDs.
+                import numbers
+                if len(candidates) and not isinstance(candidates[0], numbers.Integral):
+                    candidates = range(len(strips))
+                touching = tuple(sorted({
+                    index for i in candidates if buffered_strips[int(i)].intersects(rect)
+                    for index in strips[int(i)].native_path_indices()
+                }))
                 same_band = [
                     run for source_band, runs in band_runs.items()
                     if _close(source_band[0], band[0], 0.02) and _close(source_band[1], band[1], 0.02)
@@ -2536,6 +2611,7 @@ def _layered_passes(
     source_pair_baseline_drawings: Sequence[Mapping[str, Any] | None] | None = None,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
+    base_strip_cache: Optional[LayeredBaseStripCache] = None,
 ) -> list[_LayeredPass]:
     """The pieces of ``build_layered_wall_doorway_room_rings``, one pass per viewport tile when the page is over the cap."""
     chords = tuple(_validated_doorway_chord(item) for item in source_owned_doorway_chords)
@@ -2590,6 +2666,7 @@ def _layered_passes(
                         source_pair_baseline_drawings=source_pair_baseline_drawings,
                         viewport_pdf_pts=box,
                         source_owned_doorway_chords=source_owned_doorway_chords,
+                        base_strip_cache=base_strip_cache,
                     )
                 ]
             return [_LayeredPass(None, LayeredRoomRingResult(
@@ -2615,27 +2692,34 @@ def _layered_passes(
                 EvidenceResolutionStatus.ABSTAINED,
                 (REASON_PRIMITIVE_CAP,), (), (), 0, 0, 0, 0, 0, 0,
             ))]
-    strips, other_fills = _collect_strips(indexed)
+    def common_strips():
+        strips, other_fills = _collect_strips(indexed)
+        if stroke_pair_wall_faces:
+            recovered_dark = _original_source_dark_bars(indexed)
+            # Cavity and wide-face diagnostic bands are not room barriers.
+            candidate_strips = (
+                strips + _collect_monotonic_source_stroke_pairs(indexed, strict_indexed)
+                + _collect_dark_fill_strips(indexed) + recovered_dark
+            )
+            candidate_strips += _collect_source_heavy_stroke_strips(
+                indexed, existing_supports=candidate_strips,
+            )
+        else:
+            candidate_strips = strips
+        return tuple(candidate_strips), tuple(other_fills)
+
+    if base_strip_cache is None:
+        base_strips, base_other_fills = common_strips()
+    else:
+        base_strips, base_other_fills = base_strip_cache.get_or_compute(
+            indexed, {"stage": "common-native-strips", "source_sha256": source_sha256,
+                      "page_index": page_index, "strict": strict_indexed,
+                      "stroke_pair_wall_faces": stroke_pair_wall_faces,
+                      "viewport": viewport_pdf_pts}, common_strips,
+        )
+    strips, other_fills = list(base_strips), list(base_other_fills)
     if stroke_pair_wall_faces:
-        # The November 12 original PR #4300 did not exist in the donor
-        # snapshot. Recover anonymous BLACK bars as well as dark-grey bars,
-        # and deduplicate by exact source path + bar bounds.
-        recovered_dark = _original_source_dark_bars(indexed)
-        candidate_strips = (
-            strips
-            + _collect_monotonic_source_stroke_pairs(indexed, strict_indexed)
-            + _collect_dark_fill_strips(indexed)
-            + recovered_dark
-            # Cavity and >8pt wide-face candidates are SOURCE diagnostic
-            # overlays and exterior-graph evidence only. They do NOT join
-            # or split room barriers until their actual physical role and
-            # endpoint ownership is independently authenticated. The
-            # original 3Laurel suite regressed from 16 to 9 rings when
-            # these unverified bands were forced into room topology.
-        )
-        candidate_strips += _collect_source_heavy_stroke_strips(
-            indexed, existing_supports=candidate_strips,
-        )
+        candidate_strips = strips
         if source_paired_jamb_returns:
             from pb_source_historical_wall_recovery_review import (
                 source_paired_jamb_returns as recover_returns,
@@ -3210,11 +3294,9 @@ def _form_layered_rooms(
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
         minx, miny, maxx, maxy = part.bounds
-        record_id = stable_contract_id(
-            "layered_wall_doorway_room_ring",
-            {"source_sha256": source_sha256, "page_index": page_index, "polygon": coords,
-             "closures": sorted(bounding_closures), "reasons": reasons, "owners": [list(o) for o in edge_owners]},
-            digest_chars=32,
+        record_id = layered_room_ring_identity(
+            source_sha256=source_sha256, page_index=page_index, polygon=coords,
+            closures=bounding_closures, reasons=reasons, owners=edge_owners,
         )
         rings.append(LayeredRoomRingRecord(
             record_id=record_id, source_sha256=source_sha256, page_index=page_index,
@@ -3328,6 +3410,7 @@ def build_layered_wall_doorway_room_rings(
     source_owned_doorway_chords: Sequence[Mapping[str, Any]] = (),
     barrier_view: Callable[[LayeredBarrierView], LayeredBarrierView] | None = None,
     piece_cache: Optional[LayeredPieceCache] = None,
+    base_strip_cache: Optional[LayeredBaseStripCache] = None,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -3356,15 +3439,17 @@ def build_layered_wall_doorway_room_rings(
         source_pair_baseline_drawings=source_pair_baseline_drawings, viewport_pdf_pts=viewport_pdf_pts,
         source_owned_doorway_chords=source_owned_doorway_chords,
     )
+    if base_strip_cache is not None and not isinstance(base_strip_cache, LayeredBaseStripCache):
+        raise ValueError("base_strip_cache must be a LayeredBaseStripCache")
     if piece_cache is None:
-        return _rooms_from_passes(_layered_passes(drawings, **options), barrier_view)[0]
+        return _rooms_from_passes(_layered_passes(drawings, **options, base_strip_cache=base_strip_cache), barrier_view)[0]
     if not isinstance(piece_cache, LayeredPieceCache):
         raise ValueError("piece_cache must be a LayeredPieceCache")
     key = _piece_key(drawings, options)
     stored = None if key is None else piece_cache._get(key)
     if stored is not None:
         return _rooms_from_passes(stored, barrier_view)[0]
-    result, passes = _rooms_from_passes(_layered_passes(drawings, **options), barrier_view)
+    result, passes = _rooms_from_passes(_layered_passes(drawings, **options, base_strip_cache=base_strip_cache), barrier_view)
     if key is not None:
         piece_cache._put(key, source_sha256, passes)
     return result

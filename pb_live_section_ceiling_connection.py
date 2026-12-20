@@ -25,7 +25,9 @@ from pb_source_closed_run_export import SourceClosedRunConflictError
 
 def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
     """Only exact, registered same-plane figured rectangles qualify."""
-    if (quantity.family != "room_area"
+    if (quantity.family != "room_area" or quantity.unit != "m2"
+            or tuple(quantity.input_entity_ids) != (room.canonical_room_id,)
+            or not room.geometry_complete
             or quantity.status != AuthorityStatus.FIRM.value
             or quantity.authority != MeasurementAuthorityType.DOCUMENTED_DIMENSION.value
             or quantity.abstained or quantity.blocking_reasons
@@ -78,15 +80,88 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
                 or any(type(v) not in (int,float) or not math.isfinite(v) for v in bounds)
                 or any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in (w,h))):
             continue
-        if not shape.equals(box(*bounds)):
-            continue
-        area=w*h/1e6
-        if not all(type(v) in (int,float) and math.isfinite(v)
-                   and math.isclose(area,v,rel_tol=1e-9,abs_tol=1e-9)
+        from pb_section_figured_metric_connection import _native_figured_polygon_metric
+        from pb_authenticated_section_metric import published_metric_area_agrees
+        area = _native_figured_polygon_metric(
+            record, same_view, shape, bounds, w, h, str(ceiling.source_page))
+        if area is None or not all(published_metric_area_agrees(area,v)
                    for v in (quantity.value,atom.normalized_value,ceiling.area_m2)):
             continue
         found.append(eid)
     return found[0] if len(found)==1 else None
+
+
+def resolve_scaled_ceiling_metric_receipt(ceiling, room, quantity, *, source):
+    """Re-prove an independently scaled RCP net parent, never a floor copy.
+
+    The caller has already resolved the original reflected-ceiling viewport.
+    The source-native scale producer must independently resolve that exact
+    viewport, reproduce the canonical scale ID, and agree with the upstream
+    net room area. Figured rectangles continue through the separate resolver.
+    """
+    from pb_authenticated_section_metric import validated_scaled_parent_polygon
+    from pb_physical_scale_authority import PhysicalScaleProducer, PhysicalScaleSelector
+
+    authority = MeasurementAuthorityType.PDF_SCALED.value
+    if (quantity.family != "room_area" or quantity.unit != "m2"
+            or quantity.status != AuthorityStatus.FIRM.value
+            or quantity.authority != authority or quantity.abstained or quantity.blocking_reasons
+            or quantity.quantity_id != ceiling.room_area_quantity_id
+            or tuple(quantity.input_entity_ids) != (room.canonical_room_id,)
+            or not ceiling.geometry_complete or not ceiling.metric_geometry_complete
+            or not ceiling.metric_area_complete or not room.geometry_complete
+            or ceiling.measurement_authority != authority
+            or ceiling.coordinate_space != "source_page_points"
+            or ceiling.room_entity_id != room.canonical_room_id
+            or (room.document_id, room.revision_id, room.source_sha256,
+                room.snapshot_id, room.page_id, room.viewport_id)
+            != (ceiling.document_id, ceiling.revision_id, ceiling.source_sha256,
+                ceiling.snapshot_id, str(ceiling.source_page), ceiling.viewport_id)
+            or room.polygon_pdf_pts != ceiling.polygon_pdf_pts):
+        return None
+    meta = quantity.metadata
+    if (meta.get("document_id", ceiling.document_id) != ceiling.document_id
+            or meta.get("revision_id") != ceiling.revision_id
+            or meta.get("source_sha256") != ceiling.source_sha256
+            or meta.get("room_snapshot_id", ceiling.snapshot_id) != ceiling.snapshot_id
+            or meta.get("source_room_face_record_id", room.source_room_face_record_id)
+                != room.source_room_face_record_id
+            or type(meta.get("page_no")) not in (int, str)
+            or str(meta.get("page_no")) != str(ceiling.source_page)
+            or meta.get("viewport_id") != ceiling.viewport_id
+            or meta.get("commercial_projection_allowed") is False
+            or meta.get("scale_conflicts")):
+        return None
+    scale_id = ceiling.physical_scale_record_id
+    if (type(scale_id) is not str or not scale_id or scale_id.strip() != scale_id
+            or scale_id not in quantity.evidence_ids or scale_id not in ceiling.evidence_ids
+            or meta.get("resolved_scale_id", scale_id) != scale_id):
+        return None
+    selector = PhysicalScaleSelector(
+        document_id=ceiling.document_id, revision_id=ceiling.revision_id,
+        source_sha256=ceiling.source_sha256, snapshot_id=ceiling.snapshot_id,
+        page_id=str(ceiling.source_page), viewport_id=ceiling.viewport_id)
+    producer = PhysicalScaleProducer.from_source_visibility_producer(source)
+    result = producer.publish_scope(selector)
+    evidence = result.evidence
+    if (result.status is not Status.CORROBORATED or evidence is None
+            or evidence.selector != selector or evidence.record_id != scale_id
+            or evidence.source_kind != "native_graphic_scale_bar"
+            or not evidence.source_segment_observation_ids
+            or not evidence.source_text_observation_ids):
+        return None
+    try:
+        validated_scaled_parent_polygon(
+            parent_ring=ceiling.polygon_pdf_pts,
+            interior_holes=getattr(room, "interior_hole_rings_pdf_pts", ()),
+            source_area_pts2=room.area_page_pts2,
+            mm_per_point=evidence.mm_per_point, parent_area_m2=quantity.value)
+        if (type(ceiling.area_m2) not in (int, float)
+                or not math.isclose(ceiling.area_m2, quantity.value, rel_tol=1e-9, abs_tol=1e-9)):
+            return None
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return scale_id
 
 
 def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None,material_session=None,
@@ -113,19 +188,31 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
     quantities=[q for q in claim.room_area_quantity_evidence if q.quantity_id==ceiling.room_area_quantity_id]
     if len(rooms)!=1 or len(quantities)!=1 or (ownership is not None and ownership.get("physical_room_id")!=rooms[0].physical_room_id):
         raise SourceClosedRunConflictError("ceiling parent ownership unavailable")
-    if getattr(rooms[0], "interior_hole_rings_pdf_pts", ()):
+    holes = getattr(rooms[0], "interior_hole_rings_pdf_pts", ())
+    is_scaled = ceiling.measurement_authority == MeasurementAuthorityType.PDF_SCALED.value
+    if holes and not is_scaled:
         raise SourceClosedRunConflictError("section parent exclusions require metric proof")
+    shape = Polygon(ceiling.polygon_pdf_pts, holes=holes)
+    if not shape.is_valid or shape.area <= 0:
+        raise SourceClosedRunConflictError("section parent native ring invalid")
     native_rcp, connected_rcp = resolve_section_rcp_viewport(
         source, revision_id=ceiling.revision_id, page_id=str(ceiling.source_page),
         viewport_id=ceiling.viewport_id)
-    if native_rcp is None or not box(*native_rcp).covers(Polygon(ceiling.polygon_pdf_pts)):
+    if native_rcp is None or not box(*native_rcp).covers(shape):
         raise SourceClosedRunConflictError("independent RCP viewport unavailable")
-    metric=resolve_ceiling_metric_receipt(ceiling,rooms[0],quantities[0],
-                                          runtime_results=claim.section_metric_runtime)
+    if is_scaled:
+        metric = resolve_scaled_ceiling_metric_receipt(ceiling, rooms[0], quantities[0], source=source)
+    else:
+        metric=resolve_ceiling_metric_receipt(ceiling,rooms[0],quantities[0],
+                                              runtime_results=claim.section_metric_runtime)
     if metric is None:
         raise SourceClosedRunConflictError("independent ceiling metric plane unavailable")
     upstream=quantities[0]
-    if feature_review_sink is not None:
+    if feature_review_sink is not None and is_scaled:
+        # The feature review currently authenticates independent figured axes.
+        # Do not infer feature depths or deduct holes from a scaled parent twice.
+        feature_review_sink.append({"reason": "independent_figured_feature_metric_unavailable"})
+    if feature_review_sink is not None and not is_scaled:
         from pb_live_ceiling_feature_source_review import review_original_rcp_features
         from pb_section_figured_metric_connection import _same_view_record
         record = get_authenticated_room_area_record(ceiling.snapshot_id,metric)
@@ -133,6 +220,11 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
             record = _same_view_record(claim.section_metric_runtime,metric)
         feature_review_sink.append(review_original_rcp_features(
             source=source, ceiling=ceiling, metric_record=record, metric_id=metric))
+        from pb_dimension_corrected_ceiling_consumer import review_live_rcp_correction
+        feature_review_sink.extend(review_live_rcp_correction(
+            source=source, ceiling=ceiling, room=rooms[0], metric_record=record,
+            metric_id=metric, corrections=getattr(claim,"dimension_corrected_geometry_receipts",())))
+
     parent=replace(upstream,quantity_id=stable_contract_id("section_ceiling_parent",{
         "ceiling":ceiling_id,"area":upstream.quantity_id,"metric":metric}),
         family="ceiling_area",semantic_key="ceiling_area:"+ceiling_id,
@@ -140,7 +232,9 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
             **upstream.metadata,"document_id":ceiling.document_id,
             "source_sha256":ceiling.source_sha256,"revision_id":ceiling.revision_id,
             "snapshot_id":ceiling.snapshot_id,"page_id":str(ceiling.source_page),
-            "viewport_id":ceiling.viewport_id}))
+            "viewport_id":ceiling.viewport_id,
+            **({"resolved_scale_id": metric, "scale_status": "resolved",
+                "scale_conflicts": ()} if is_scaled else {})}))
     trace=CommercialTakeoffSourceTrace(
         workspace_id=workspace_id,project_id=project_id,document_id=ceiling.document_id,
         source_sha256=ceiling.source_sha256,source_page=str(ceiling.source_page),
@@ -169,8 +263,8 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
             source=source,revision_id=ceiling.revision_id,snapshot_id=ceiling.snapshot_id,
             page_id=str(ceiling.source_page),viewport_id=ceiling.viewport_id,
             physical_room_id=rooms[0].physical_room_id,parent_ring=ceiling.polygon_pdf_pts,
-            material_producer=producer,family="ceiling")
+            material_producer=producer,family="ceiling",interior_holes=holes)
     return seal_authenticated_section_finishes(source=source,parent=parent,parent_trace=trace,
         parent_ring=ceiling.polygon_pdf_pts,ownership=ownership,
         parent_metric_receipt_id=metric,existing_finish_quantities=claim.ceiling_lining_quantity_evidence,
-        material_producer=producer)
+        interior_holes=holes, material_producer=producer)

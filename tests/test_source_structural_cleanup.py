@@ -28,3 +28,15 @@ def test_physical_wall_role_excludes_slab_services_but_protects_enclosure_contex
     assert count==0
     assert len(kept)==len(rows)
     assert all(r["items"] for r in rows)
+
+
+def test_camel_case_fixture_layer_removed_without_erasing_typed_post():
+    original = tuple({"layer": layer, "items": (("l", (0, 0), (1, 1)),)}
+                     for layer in ("PlumbingFixtures", "Furniture", "WallHatching", ""))
+    candidates = list(original)
+    candidates[1] = dict(candidates[1], layer="Structure_Column")
+    kept, count = blank_named_nonstructural_paths(original, candidates)
+    assert count == 1
+    assert not kept[0]["items"]
+    assert kept[1:] == tuple(candidates[1:])
+    assert all(row["items"] for row in original)

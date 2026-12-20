@@ -187,6 +187,8 @@ def compare_protected_roster(baseline_dir, candidate_dir, source_dir, manifest, 
     """
     if type(expected_count) is not int or expected_count < 1 or type(manifest) is not dict or not manifest:
         raise ValueError("nonempty protected roster and positive expected count required")
+    if Path(baseline_dir).resolve() == Path(candidate_dir).resolve():
+        raise ValueError("baseline and candidate retention directories must differ")
     total = 0
     for project, ids in manifest.items():
         if (type(project) is not str or not re.fullmatch(r"[A-Za-z0-9_-]+", project)
@@ -207,13 +209,20 @@ def compare_protected_roster(baseline_dir, candidate_dir, source_dir, manifest, 
             source_paths = frozenset(hashes)
             expected_shas = {r["sha256"] for r in originals}
             inputs = []
+            # Stable device/inode identities from the authenticated read, not
+            # path spelling or digest equality. The latter can legitimately
+            # match when a new independent run retains exact rows.
+            file_identities = {identity[:2] for _, identity in hashes.values()}
             for root in (Path(baseline_dir), Path(candidate_dir)):
                 seal = root / "sealed" / f"{project}.json"
                 rows = root / "customer" / f"{project}.customer_rows.json"
                 for path in (seal, rows):
                     if path in source_paths:
                         raise ValueError("receipt overlaps original source")
-                    _record_stable_digest(path, hashes)
+                    _, identity = _record_stable_digest(path, hashes)
+                    if identity[:2] in file_identities:
+                        raise ValueError("baseline and candidate reuse the same receipt or original file")
+                    file_identities.add(identity[:2])
                 run = load_verified_sealed_run(seal)
                 if run.project_id != project or set(run.source_sha256s) != expected_shas:
                     raise ValueError("protected project source universe mismatch")

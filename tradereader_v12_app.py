@@ -1,7 +1,7 @@
 """TradeReader 3D v1.2 all-trade production entry point.
 
 One processed drawing/specification set can be detected and read trade by trade.
-The Premier Brushworks painting PlanReader remains a separate entry point.
+The PlanReader painting app remains a separate entry point.
 """
 
 from __future__ import annotations

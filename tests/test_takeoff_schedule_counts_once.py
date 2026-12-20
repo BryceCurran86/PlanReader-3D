@@ -1,0 +1,114 @@
+"""The organised take-off: each surface once, parts that add up, and nothing missing without a word."""
+import copy
+
+import pytest
+
+from pb_residential_takeoff_schedule import (
+    build_takeoff_schedule, building_totals, display_rows, export_schedule_csv, schedule_problems, trade_rows)
+
+SQ = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+REGIONS = [{"region_id": "a", "display_name": "BED 1", "polygon_pdf_pts": SQ(0, 0, 100, 100)},
+           {"region_id": "b", "display_name": "BATH", "polygon_pdf_pts": SQ(103, 0, 203, 100)}]
+OUTER = {"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(-3, -3, 206, 103)}
+TAKEOFF = {
+    "measurements": {
+        "mm_per_pt": 35.0,
+        "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}, {"region_id": "b", "finished_installation_area_m2": 12.5},
+                               {"region_id": "robe", "finished_installation_area_m2": 1.0, "included_in_parent_figured_region_id": "a"}],
+        "floor_totals_by_finish_m2": {"carpet": 12.0, "tiles": 12.5},
+        "ceiling_measurements": [{"region_id": "a", "display_name": "BED 1", "ceiling_profile": "flat", "measured_ceiling_area_m2": 12.0},
+                                 {"region_id": "b", "display_name": "BATH", "ceiling_profile": "raked", "measured_ceiling_area_m2": 13.0}],
+        "known_ceiling_projection_subtotal_m2": 25.0,
+        "wall_measurements": {"total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 10.0, "total_net_wall_area_m2": 70.0,
+                              "internal_dry_plasterboard_net_m2": 40.0, "internal_wet_area_net_m2": 30.0, "internal_garage_net_m2": 0.0,
+                              "exterior_perimeter_m": 22.0, "exterior_perimeter_basis": "outer_ring", "external_wall_gross_area_m2": 60.0,
+                              "external_wall_opening_deduction_m2": 8.0, "external_wall_net_area_m2": 52.0,
+                              "rooms": [{"net_wall_area_m2": 40.0}, {"net_wall_area_m2": 30.0}]}},
+    "openings": [{"opening_id": "w1", "opening_category": "window"}, {"opening_id": "d1", "opening_category": "hinged_door"}],
+    "complete_trades": {"wall_tiling_and_painting_split": {"internal_wall_tiling_m2": 20.0, "total_internal_wall_painting_m2": 50.0},
+                        "roof_details_and_insulation": {"insulation": {"external_wall_batts_area_m2": 52.0}}},
+}
+
+
+def build(change=lambda t: None, **kw):
+    t = copy.deepcopy(TAKEOFF)
+    change(t)
+    return build_takeoff_schedule(t, **{"regions": REGIONS, "outer_wall": OUTER, **kw})
+
+
+def row(s, key):
+    return next(r for r in s["rows"] if r["key"] == key)
+
+
+def failed(s):
+    return [c["check"] for c in s["checks"] if not c["passed"]]
+
+
+def test_every_total_is_its_parts_and_a_surface_is_counted_once():
+    s = build()
+    assert s["all_checks_passed"] and failed(s) == []
+    assert row(s, "floor")["quantity"] == 24.5                         # the robe inside BED 1 is not added again
+    assert [b["Total (m²)"] for b in building_totals([s, s])] == [49.0, 50.0, 140.0, 104.0]
+    assert row(s, "insulation.wall")["kind"] == "same" and row(s, "inner_wall.tiled")["kind"] == "same"
+
+
+def test_one_trade_never_gets_a_total_and_its_parts():
+    s = build()
+    assert schedule_problems(s["rows"]) == []
+    painting = {r["key"]: r["quantity"] for r in trade_rows(s, "Painting")}
+    assert painting == {"ceiling": 25.0, "inner_wall.painted": 50.0, "outer_wall": 52.0}
+    twice = [*s["rows"], dict(row(s, "floor.tiles"), key="again")]
+    assert any("listed twice" in p for p in schedule_problems(twice))
+    both = [dict(r, trades=["Tiling"]) if r["key"] == "floor" else r for r in s["rows"]]
+    assert any("total it is part of" in p for p in schedule_problems(both))
+
+
+def test_sums_that_do_not_add_up_and_rooms_that_overlap_are_reported():
+    def bad(t):
+        t["measurements"]["wall_measurements"]["internal_wet_area_net_m2"] = 25.0
+    assert "Dry, wet and garage walls add up to the net area" in failed(build(bad))
+    lapped = [REGIONS[0], dict(REGIONS[1], polygon_pdf_pts=SQ(90, 0, 203, 100))]
+    assert "No two rooms cover the same floor" in failed(build(regions=lapped))
+
+
+def test_floor_in_no_room_is_listed_and_the_totals_are_held_for_review():
+    s = build(outer_wall=dict(OUTER, outer_ring_pdf_pts=SQ(-3, -3, 260, 103)))
+    assert row(s, "floor_left")["quantity"] > 5.0 and row(s, "floor_left")["status"] == "Needs review"
+    assert row(s, "floor")["status"] == "Needs review" and "short" in row(s, "floor")["note"]
+    assert "Rooms fill the space inside the outer wall" in failed(s)
+
+
+def test_a_figure_that_could_not_be_read_is_shown_open_and_never_as_zero():
+    def no_height(t):
+        w = t["measurements"]["wall_measurements"]
+        for k in list(w):
+            if k.endswith("_m2"):
+                w[k] = None
+    s = build(no_height)
+    assert row(s, "inner_wall")["quantity"] is None and row(s, "inner_wall")["status"] == "Needs review"
+    assert building_totals([s])[2] == {"key": "inner_wall", "Surface": "Internal walls", "Total (m²)": None, "Status": "Needs review",
+                                       "Notes": row(s, "inner_wall")["note"]}
+
+
+def test_the_csv_carries_the_rows_and_the_checks():
+    text = export_schedule_csv(build())
+    assert "Same surface as: Total internal wall area" in text and "No two rooms cover the same floor,OK" in text
+    assert display_rows(build(), "Tiling")[0]["Item"] == "Tiles floor"
+
+
+def test_a_named_room_nothing_read_is_added_from_the_space_left_inside():
+    from pb_residential_room_cells import named_rooms_left_inside
+    ring = {"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(0, 0, 200, 100)}
+    read = [{"region_id": "a", "polygon_pdf_pts": SQ(0, 0, 100, 100)}]
+    box = lambda x0, y0, x1, y1: {"type": "s", "color": (0, 0, 0), "width": 0.7, "items": [("l", p, q) for p, q in zip(SQ(x0, y0, x1, y1), SQ(x0, y0, x1, y1)[1:] + SQ(x0, y0, x1, y1)[:1])]}
+    lines = [box(0, 0, 200, 100)]
+    got = named_rooms_left_inside(ring, read, [("LOUNGE", 150.0, 50.0)], lines, (), mm_per_pt=35.0, wall_stroke_pt=0.7)
+    assert [(r["display_name"], r["area_m2"]) for r in got] == [("LOUNGE", pytest.approx(12.25, abs=0.01))]
+    assert named_rooms_left_inside(ring, read, [], lines, (), mm_per_pt=35.0, wall_stroke_pt=0.7) == []
+    assert named_rooms_left_inside(ring, read, [("ALFRESCO", 150.0, 50.0)], lines, (), mm_per_pt=35.0, wall_stroke_pt=0.7) == []
+
+
+def test_a_part_stands_alone_when_its_total_could_not_be_measured():
+    def outdoor_only(t):
+        t["complete_trades"]["slab_and_siteworks"] = {"alfresco_and_porch_concrete_slab_m2": 9.0, "alfresco_porch_slab_area_m2": 9.0}
+    assert schedule_problems(build(outdoor_only)["rows"]) == []

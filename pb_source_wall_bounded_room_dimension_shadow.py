@@ -20,6 +20,7 @@ value. No room names, coordinates, pages or expected values. Evidence only, neve
 """
 from __future__ import annotations
 
+import bisect
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
@@ -127,10 +128,38 @@ def _spans(words, scale: int, runs_vertical: Sequence[Rect], runs_horizontal: Se
     return widths, depths
 
 
+_FACE_INDEX: dict[tuple[int, bool], tuple[Sequence[Rect], int, list[float], list[int]]] = {}
+
+
+def _face_candidates(bodies: Sequence[Rect], face: float, along_x: bool) -> list[Rect]:
+    """Bodies with either face near ``face``, in their original order.
+
+    A coordinate index over both faces only narrows the search: every
+    candidate is still checked by the exact face test in ``_coverage``.
+    """
+    key = (id(bodies), along_x)
+    entry = _FACE_INDEX.get(key)
+    if entry is None or entry[0] is not bodies or entry[1] != len(bodies):
+        pairs = sorted(
+            (v, i)
+            for i, (x0, y0, x1, y1) in enumerate(bodies)
+            for v in ((y0, y1) if along_x else (x0, x1))
+        )
+        if len(_FACE_INDEX) > 16:
+            _FACE_INDEX.clear()
+        entry = (bodies, len(bodies), [v for v, _ in pairs], [i for _, i in pairs])
+        _FACE_INDEX[key] = entry
+    _, _, values, owners = entry
+    margin = _FACE_TOL_PT + 1e-6
+    start = bisect.bisect_left(values, face - margin)
+    stop = bisect.bisect_right(values, face + margin)
+    return [bodies[i] for i in sorted(set(owners[start:stop]))]
+
+
 def _coverage(bodies: Sequence[Rect], face: float, lo: float, hi: float, along_x: bool) -> tuple[float, bool, bool]:
     pieces = []
     at_lo = at_hi = False
-    for x0, y0, x1, y1 in bodies:
+    for x0, y0, x1, y1 in _face_candidates(bodies, face, along_x):
         faces, a, b = ((y0, y1), x0, x1) if along_x else ((x0, x1), y0, y1)
         if min(abs(f - face) for f in faces) > _FACE_TOL_PT:
             continue

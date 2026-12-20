@@ -1,0 +1,395 @@
+"""Rules learned from public plan sets: plans titled under the drawing, levels that give heights, boxes on a floor, unread sheets."""
+from types import SimpleNamespace
+
+import fitz
+
+from pb_geometry_approved_interior import structural_plan_with_legend_only
+from pb_residential_heights_ceilings import height_for_storey, read_named_level_heights
+from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
+from pb_residential_room_cells import room_names_without_a_room, without_rooms_inside_rooms
+from pb_residential_takeoff_schedule import build_takeoff_schedule, building_totals
+from pb_source_floor_plan_page_scope import (
+    FLOOR_PLAN, NOT_FLOOR_PLAN_PAGE_EXISTING_BUILDING, classify_source_floor_plan_pages, drawn_floor_plan_title)
+
+SQ = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+def sheet(doc, *texts, lines=250):
+    page = doc.new_page(width=1190, height=842)
+    for k in range(lines):
+        page.draw_line((100 + k, 100), (100 + k, 400))
+    for k, (text, size) in enumerate(texts):
+        page.insert_text((60, 500 + 30 * k), text, fontsize=size)
+    return page
+
+
+def picked(doc):
+    return [d.page_index for d in classify_source_floor_plan_pages(doc, range(len(doc)), allow_drawn_titles=True).decisions
+            if d.classification == FLOOR_PLAN]
+
+
+def test_a_plan_titled_under_its_drawing_is_a_floor_plan():
+    doc = fitz.open()
+    assert drawn_floor_plan_title(sheet(doc, ("UNIT 1 - FLOOR PLAN 1:100", 14)))
+    assert drawn_floor_plan_title(sheet(doc, ("Floor Plan - Upper", 12)))
+    assert picked(doc) == [0, 1]
+    assert [d for d in classify_source_floor_plan_pages(doc, range(2)).decisions if d.classification == FLOOR_PLAN] == []
+
+
+def test_a_note_a_drawing_list_and_another_drawing_are_not():
+    doc = fitz.open()
+    assert drawn_floor_plan_title(sheet(doc, ("REFER TO FLOOR PLAN FOR SETOUT", 14))) is None
+    assert drawn_floor_plan_title(sheet(doc, ("FLOOR PLAN", 10), ("SITE PLAN", 10), ("ROOF PLAN", 10), ("ELEVATIONS", 10))) is None
+    assert drawn_floor_plan_title(sheet(doc, ("SITE PLAN", 18), ("FLOOR PLAN", 10))) is None
+    assert drawn_floor_plan_title(sheet(doc, ("FLOOR PLAN", 14), lines=5)) is None
+
+
+def test_the_key_of_elevation_marks_does_not_outrank_the_sheet_title():
+    assert drawn_floor_plan_title(sheet(fitz.open(), ("Floor Plan - Lower", 8), ("Elevations", 11))) == "Floor Plan - Lower"
+
+
+def test_the_building_as_it_stands_is_left_out_only_beside_a_proposed_plan():
+    doc = fitz.open()
+    sheet(doc, ("EXISTING FLOOR PLAN", 14))
+    assert picked(doc) == [0]
+    sheet(doc, ("PROPOSED FLOOR PLAN", 14))
+    assert picked(doc) == [1]
+    assert classify_source_floor_plan_pages(doc, range(2), allow_drawn_titles=True).decisions[0].reason_code == NOT_FLOOR_PLAN_PAGE_EXISTING_BUILDING
+
+
+def test_a_schedule_or_notes_beside_the_plan_do_not_make_two_drawings():
+    d = lambda *views: SimpleNamespace(classification=FLOOR_PLAN, is_mixed_sheet=True, view_types=views, viewport_types=(), title="GROUND FLOOR PLAN",
+                                       authenticated_floor_plan_viewport_count=1)
+    assert structural_plan_with_legend_only(d(FLOOR_PLAN, "schedule", "legend"))
+    assert not structural_plan_with_legend_only(d(FLOOR_PLAN, "elevation"))
+
+
+def levels(*rows):
+    page = fitz.open().new_page(width=1190, height=842)
+    for x, y, text in rows:
+        page.insert_text((x, y), text, fontsize=8)
+    return read_named_level_heights(page)
+
+
+def test_two_printed_levels_give_the_height_when_the_drawing_agrees():
+    gap = 2400 / 100 / 25.4 * 72            # 2.4 m at 1:100
+    assert [h["value_mm"] for h in levels((100, 300, "CEILING RL 45.600"), (100, 300 + gap, "GROUND FLOOR FFL 43.200"))] == [2400]
+    assert levels((100, 300, "CEILING RL 45.600"), (100, 300 + 1.15 * gap, "GROUND FLOOR FFL 43.200")) == []      # another drawing's level
+    assert levels((100, 300, "RAKED CEILING RL 45.600"), (100, 300 + gap, "GROUND FLOOR FFL 43.200")) == []
+
+
+def test_two_bare_level_names_take_the_size_drawn_between_them():
+    page = fitz.open().new_page(width=1190, height=842)
+    page.insert_text((100, 300), "CEILING", fontsize=8)
+    page.insert_text((100, 374), "FLOOR LEVEL", fontsize=8)
+    assert read_named_level_heights(page) == []
+    page.insert_text((170, 347), "2,550", fontsize=8, rotate=90)
+    assert [h["value_mm"] for h in read_named_level_heights(page)] == [2550]
+
+
+ROOM = {"region_id": "a", "labels": ["LIVING"], "display_name": "LIVING", "role": "named_region", "polygon_pdf_pts": SQ(0, 0, 100, 100)}
+TABLE = {"region_id": "b", "labels": ["DINING"], "display_name": "DINING", "role": "named_region", "polygon_pdf_pts": SQ(20, 20, 50, 40)}
+
+
+def test_a_table_drawn_on_a_floor_is_not_a_second_room():
+    rows = without_rooms_inside_rooms([ROOM, TABLE])
+    assert [(r["region_id"], r["labels"]) for r in rows] == [("a", ["LIVING", "DINING"])]
+    assert len(without_rooms_inside_rooms([ROOM, TABLE], keep={"b"})) == 2      # a zone with a printed size
+    beside = dict(TABLE, polygon_pdf_pts=SQ(90, 20, 130, 60))
+    assert len(without_rooms_inside_rooms([ROOM, beside])) == 2
+
+
+def test_a_room_name_in_no_room_holds_the_totals():
+    find = lambda names, **kw: room_names_without_a_room([ROOM], names, _OUTLINED_ROOM_RE, mm_per_pt=35.0, **kw)
+    assert find([("LIVING", 50, 50), ("BED 1", 150, 50), ("LIVING", 110, 50)]) == ["BED 1"]
+    assert find([("BED 2", 900, 50), ("3,000 BED 2", 150, 50), ("DECK OVER", 150, 50)]) == []      # a table, a size string, a note
+    assert find([("BED 1", 150, 50)], outer_wall={"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(-3, -3, 103, 103)}) == []
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}]}}
+    floor = lambda **kw: next(r for r in build_takeoff_schedule(takeoff, regions=[ROOM], **kw)["rows"] if r["key"] == "floor")
+    assert floor()["status"] == "Measured"
+    held = floor(unread_rooms=["BED 1"])
+    assert held["status"] == "Needs review" and "BED 1" in held["note"]
+    rows = {r["key"]: r for r in build_takeoff_schedule(takeoff, regions=[ROOM], unread_rooms=["PATIO"])["rows"]}
+    assert rows["floor"]["status"] == "Measured" and rows["outdoor_unread"]["quantity"] is None and "PATIO" in rows["outdoor_unread"]["item"]
+
+
+def test_a_floor_plan_that_gave_nothing_keeps_the_building_total_open():
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}]}}
+    s = build_takeoff_schedule(takeoff, regions=[ROOM])
+    assert building_totals([s])[0]["Status"] == "Measured"
+    held = building_totals([s], [4])[0]
+    assert held["Status"] == "Needs review" and "PDF page 5" in held["Notes"]
+
+
+def test_a_void_is_no_floor_and_a_room_with_a_void_noted_in_it_still_is():
+    from pb_residential_materials_measurements import compute_independent_residential_measurements
+    regions = [dict(ROOM, labels=[n], display_name=n, region_id=n, polygon_pdf_pts=SQ(x, 0, x + 100, 100))
+               for n, x in (("VOID", 0), ("GARAGE / VOID OVER", 110), ("BED 1", 220))]
+    m = compute_independent_residential_measurements(regions, [], mm_per_pt=35.0, wall_height_mm=None)
+    rows = {r["region_id"]: r for r in build_takeoff_schedule({"measurements": m}, regions=regions)["rows"] for r in [dict(r, region_id=r["key"])]}
+    assert rows["floor"]["quantity"] < 2.2 * 12.25 and round(rows["void"]["quantity"], 2) == 12.25
+    ceilings = {c["region_id"]: c["measured_ceiling_area_m2"] for c in m["ceiling_measurements"]}
+    assert ceilings["VOID"] == 0 and ceilings["GARAGE / VOID OVER"] > 11
+
+
+def test_a_second_storey_on_the_sheet_has_its_own_outer_wall():
+    from pb_residential_wall_envelope import outline_shape, trace_exterior_wall_envelope
+    wall = lambda x0, y0, x1, y1: {"items": [("l", fitz.Point(*a), fitz.Point(*b)) for a, b in zip(SQ(x0, y0, x1, y1), SQ(x0, y0, x1, y1)[1:] + SQ(x0, y0, x1, y1)[:1])],
+                                   "width": 1.0, "color": (0, 0, 0), "type": "s", "rect": fitz.Rect(x0, y0, x1, y1), "seqno": 0}
+    drawings = [wall(0, 0, 200, 200), wall(5, 5, 195, 195), wall(400, 0, 550, 200), wall(405, 5, 545, 195)]
+    regions = [dict(ROOM, polygon_pdf_pts=SQ(5, 5, 195, 195)), dict(ROOM, region_id="b", polygon_pdf_pts=SQ(405, 5, 545, 195))]
+    e = trace_exterior_wall_envelope(drawings, mm_per_pt=35.0, regions=regions, without_attachments=True)
+    assert e["status"] == "CANDIDATE" and len(e["other_outer_rings_pdf_pts"]) == 1
+    assert abs(e["perimeter_m"] - (800 + 700) * 0.035) < 0.1 and outline_shape(e).area > 69000
+
+
+def test_the_outer_wall_at_another_line_weight_needs_the_printed_sizes_both_ways():
+    from pb_residential_wall_envelope import cross_check_scale_against_printed_overalls
+    ring = {"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(100, 100, 400, 300)}                    # 10,500 x 7,000 at 35 mm a point
+    word = lambda cx, cy, t, up=False: (cx - 8, cy - 3, cx + 8, cy + 3, t) if not up else (cx - 3, cy - 8, cx + 3, cy + 8, t)
+    chain = [word(150, 80, "3500"), word(300, 80, "7000")]
+    side = [word(80, 200, "7,000", True)]
+    assert cross_check_scale_against_printed_overalls(ring, chain + side, mm_per_pt=35.0)["status"] == "VERIFIED"
+    moved = [word(250, 80, "3500"), word(390, 80, "7000")]                                          # the same sizes over other parts
+    assert cross_check_scale_against_printed_overalls(ring, moved + side, mm_per_pt=35.0)["status"] == "PARTIAL"
+
+
+def test_the_ceiling_height_printed_in_the_rooms_is_used_when_they_all_agree():
+    from pb_residential_heights_ceilings import ceiling_height_printed_on_the_plan
+    page = fitz.open().new_page()
+    page.insert_text((60, 60), "LIVING CH: 2,400 mm")
+    page.insert_text((60, 90), "BED 1 CH - 2400")
+    page.insert_text((60, 120), "RAKED CEILING")
+    assert ceiling_height_printed_on_the_plan(page) == 2400
+    page.insert_text((60, 150), "ENTRY [CL 2700]")
+    assert ceiling_height_printed_on_the_plan(page) is None
+
+
+def test_a_typed_wall_height_applies_only_while_entered_and_is_named_on_the_row():
+    from pb_residential_heights_ceilings import entered_wall_height, wall_heights_entered
+    with wall_heights_entered({3: 2550, 4: 10}):
+        assert entered_wall_height(3) == 2550 and entered_wall_height(4) is None
+    assert entered_wall_height(3) is None
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "wall_measurements": {"total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 10.0,
+                                                                        "total_net_wall_area_m2": 70.0}}}
+    row = next(r for r in build_takeoff_schedule(takeoff, entered_wall_height_mm=2550.0)["rows"] if r["key"] == "inner_wall")
+    assert "you entered, 2,550 mm" in row["note"]
+
+
+def test_filled_walls_that_close_give_the_outer_wall_and_a_missing_wall_holds_it():
+    from shapely.geometry import box
+    from pb_residential_wall_envelope import envelope_of_solid_walls
+    # 1 pt = 50 mm: a 10 m x 8 m house, 250 mm filled walls, one window filling a gap
+    walls = [box(0, 0, 200, 5), box(0, 155, 200, 160), box(0, 0, 5, 160), box(195, 0, 200, 60), box(195, 100, 200, 160)]
+    window = [{"bounds_pdf_pts": [195, 60, 200, 100]}]
+    rooms = [{"role": "named_region", "display_name": "LIVING", "polygon_pdf_pts": [[5, 5], [195, 5], [195, 155], [5, 155]]}]
+    held = {"status": "ABSTAINED", "reason": "wall_faces_do_not_close"}
+    got = envelope_of_solid_walls(held, walls, window, rooms, mm_per_pt=50.0)
+    assert got["status"] == "CANDIDATE" and abs(got["perimeter_m"] - 36.0) < 0.05 and abs(got["footprint_area_m2"] - 80.0) < 0.1
+    assert envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0)["status"] == "ABSTAINED"
+
+
+def test_an_outer_wall_that_does_not_close_is_offered_round_the_rooms_for_review():
+    from shapely.geometry import box
+    from pb_residential_materials_measurements import outside_wall_round_the_rooms
+    got = outside_wall_round_the_rooms([box(0, 0, 98, 100), box(102, 0, 200, 100)], [({"opening_area_m2": 2.0}, box(40, -3, 60, 0)),
+                                                                                     ({"opening_area_m2": 1.6}, box(98, 40, 102, 56))], 0.05, 2.5)
+    assert got["review_outside_wall_run_m"] == 30.0 and got["review_outside_wall_net_area_m2"] == 73.0
+    takeoff = {"measurements": {"mm_per_pt": 50.0, "wall_measurements": {"exterior_perimeter_basis": "outer_wall_line_not_traced", **got}}}
+    row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "outer_wall")
+    assert row["quantity"] == 73.0 and row["status"] == "Needs review" and "did not close" in row["note"]
+
+
+def test_a_plan_titled_by_its_storey_alone_needs_its_scale_under_it():
+    from pb_source_floor_plan_page_scope import _leading_floor_plan_title
+    title, scale = (12.0, "GROUND FLOOR", (60, 370, 160, 384)), (7.0, "1 : 100", (60, 388, 90, 396))
+    beside = (12.0, "REFLECTED CEILING PLAN", (340, 370, 500, 384))
+    assert _leading_floor_plan_title([title, scale, beside]) == "GROUND FLOOR"
+    assert _leading_floor_plan_title([title, beside]) is None
+    assert _leading_floor_plan_title([(9.0, "Upstairs Floor Plan", (0, 0, 90, 9))]) == "Upstairs Floor Plan"
+
+
+def test_the_floor_area_printed_on_the_plan_confirms_or_holds_the_traced_floor():
+    from pb_residential_takeoff_schedule import printed_floor_area
+    assert printed_floor_area("24 March 03 Floor Area = 128.00m\u00b2 All windows") == 128.0
+    assert printed_floor_area("Lower FLOOR AREA 121.28m2 Upper FLOOR AREA 191.34m2") is None
+    assert printed_floor_area("TOTAL FLOOR AREA 312.62m2") is None
+    takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [
+        {"region_id": "a", "display_name": "LIVING", "floor_polygon_area_m2": 120.0, "finished_installation_area_m2": 120.0}]}}
+    def floor(outline, printed):
+        wall = {"status": "CANDIDATE", "footprint_area_m2": outline, "outer_ring_pdf_pts": []}
+        return next(r for r in build_takeoff_schedule(takeoff, outer_wall=wall, printed_floor_area_m2=printed)["rows"] if r["key"] == "floor")
+    assert floor(142.17, 128.0)["status"] == "Needs review" and floor(128.1, 128.0)["status"] == "Measured"
+    assert floor(142.17, 600.0)["status"] == "Measured"
+
+
+def test_a_room_name_on_a_dimension_line_outside_a_proved_outer_wall_is_not_a_room():
+    from pb_residential_room_cells import rooms_inside_or_outdoor
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [200, 0], [200, 160], [0, 160], [0, 0]]}
+    def room(name, x):
+        return {"display_name": name, "polygon_pdf_pts": [[x, 10], [x + 40, 10], [x + 40, 50], [x, 50]]}
+    assert [r["display_name"] for r in rooms_inside_or_outdoor([room("BATH", 20), room("HALL", 220), room("DECK", 220)], wall)] == ["BATH", "DECK"]
+
+
+def _dimension_line(x0, x1, y):
+    """A dimension line between two ticks, with the witness lines at its ends."""
+    P = fitz.Point
+    return [{"type": "s", "width": 0.2, "color": (0, 0, 0), "items": [("l", P(*a), P(*b))]}
+            for a, b in (((x0, y), (x1, y)), ((x0, y - 4), (x0, y + 4)), ((x1, y - 4), (x1, y + 4)))]
+
+
+def test_the_scale_is_the_one_the_printed_sizes_come_out_right_at():
+    from pb_residential_scale_chains import areas_confirm_scale, dimensions_confirm, scale_from_room_sizes
+    at_100 = 25.4 / 72.0 * 100
+    sizes, drawings, words = (9400, 7600, 4200, 3100, 1800), [], []
+    for k, mm in enumerate(sizes):
+        y, long = 40.0 + 30 * k, mm / at_100
+        drawings += _dimension_line(50.0, 50.0 + long, y)
+        words.append((str(mm), (50 + long / 2 - 8, y - 8, 50 + long / 2 + 8, y - 1)))
+    assert dimensions_confirm(at_100, words, drawings) and not dimensions_confirm(2 * at_100, words, drawings)
+    rooms, named = [], []
+    for k, (a, b) in enumerate(((4.1, 4.2), (3.2, 1.9), (2.4, 2.0))):
+        x, w, h = 100.0 + 200 * k, a * 1000 / at_100, b * 1000 / at_100
+        rooms.append({"region_id": str(k), "polygon_pdf_pts": [(x, 100), (x + w, 100), (x + w, 100 + h), (x, 100 + h)]})
+        named.append((x + w / 2 - 12, 100 + h / 2 - 3, x + w / 2 + 12, 100 + h / 2 + 3, f"{a} x {b}"))
+    assert abs(scale_from_room_sizes(named, rooms)["mm_per_pt"] / at_100 - 1) < 0.01
+    assert areas_confirm_scale(rooms, [{"region_id": str(k), "area_m2": a} for k, a in enumerate((17.2, 6.1, 4.8))], at_100)
+    assert not areas_confirm_scale(rooms, [{"region_id": str(k), "area_m2": a} for k, a in enumerate((17.2, 6.1, 4.8))], 2 * at_100)
+
+
+def test_areas_are_held_when_nothing_on_the_plan_confirms_its_scale():
+    takeoff = {"measurements": {"mm_per_pt": 70.0, "floor_measurements": [
+        {"region_id": "a", "display_name": "LIVING", "floor_polygon_area_m2": 120.0, "finished_installation_area_m2": 120.0}]}}
+    row = next(r for r in build_takeoff_schedule(takeoff, scale_unconfirmed=True)["rows"] if r["key"] == "floor")
+    assert row["status"] == "Needs review" and "confirms its scale" in row["note"]
+
+
+def test_ordinary_doors_confirm_a_scale_and_doors_at_the_wrong_paper_size_do_not():
+    from pb_residential_scale_chains import doors_confirm_scale
+    def doors(k):
+        return [{"detector": "drawn_swing_arc", "measured_leaf_width_mm": w * k} for w in (820, 820, 720, 870, 1200)]
+    assert doors_confirm_scale(doors(1.0)) and not doors_confirm_scale(doors(1.414)) and not doors_confirm_scale(doors(0.707))
+    assert doors_confirm_scale(doors(1.0)[:3]) and not doors_confirm_scale(doors(1.0)[:2])
+
+
+def test_one_plan_drawn_for_several_levels_is_counted_once_for_each():
+    from pb_residential_takeoff_schedule import building_totals, levels_on_one_plan
+    assert levels_on_one_plan(["LEVEL 1, 2 & 3 PLAN", "Notes"]) == (1, 2, 3)
+    assert levels_on_one_plan(["Level 5-6 (Typical) GA Plan"]) == (5, 6)
+    assert levels_on_one_plan(["LEVEL 4 PLAN"]) == () and levels_on_one_plan(["LEVEL 1-2 PLAN", "LEVEL 3-4 PLAN"]) == ()
+    row = {"key": "floor", "quantity": 100.0, "status": "Measured", "note": ""}
+    total = building_totals([{"rows": [row]}, {"rows": [row], "levels_on_this_plan": [1, 2, 3]}])[0]
+    assert total["Total (m\u00b2)"] == 400.0 and "counted 3 times" in total["Notes"]
+
+
+def test_no_old_company_name_hides_in_the_app_source():
+    import base64, re, zlib
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for path in (root / "pb_takeoff_v11.py", root / "pb_takeoff_v11_base.py", root / "pb_planreader_3d_app.py"):
+        text = path.read_text(encoding="utf-8")
+        for packed in re.findall(r'"([A-Za-z0-9+/=]{400,})"', text):
+            try:
+                text += zlib.decompress(base64.b64decode(packed)).decode("utf-8")
+            except Exception:
+                continue
+        assert "brushworks" not in text.lower(), path.name
+
+
+def test_an_outer_wall_that_leaves_out_part_of_the_building_is_found():
+    from pb_residential_takeoff_schedule import house_outside_the_wall
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [200, 0], [200, 200], [0, 200], [0, 0]]}
+    def room(name, x):
+        return {"display_name": name, "labels": [name], "role": "room", "polygon_pdf_pts": [[x, 0], [x + 50, 0], [x + 50, 50], [x, 50]]}
+    def door(x):
+        return {"detector": "drawn_swing_arc", "closed_line_pdf_pts": [[x, 10], [x, 33]]}
+    assert house_outside_the_wall(wall, [room("BED 1", 20), room("PORCH", 220)], [door(60), door(200)], 35.278) == []
+    assert house_outside_the_wall(wall, [room("LAUNDRY", 220)], [door(300), door(330)], 35.278) == ["LAUNDRY", "2 doors"]
+
+
+def test_two_floor_plans_of_one_building_hold_the_roof_and_slab_and_separate_homes_do_not():
+    from pb_residential_storey_footprints import may_be_storeys_of_one_building as may
+
+    assert may(["PROPOSED LOWER GROUND FLOOR PLAN", "PROPOSED GROUND FLOOR / SITE PLAN"])
+    assert may(["Floor Plan Level 1", "Floor Plan Level 2"])
+    assert may(["FLOOR PLAN", "FLOOR PLAN"])     # nothing says which, so it is held
+    assert not may(["UNIT 1 - FLOOR PLAN", "UNIT 2 - FLOOR PLAN"])
+    assert not may(["Ground Floor Plan (Units 1-4)", "Ground Floor Plan (Units 5-7)"])
+
+
+def test_a_set_with_nothing_to_measure_says_why(tmp_path):
+    import fitz
+    from pb_ordered_geometry_review_ui import no_floor_plan_message
+
+    doc = fitz.open()
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20)); pix.clear_with(200)
+    doc.new_page().insert_image(fitz.Rect(0, 0, 500, 500), pixmap=pix)
+    doc.save(tmp_path / "scan.pdf")
+    assert "scanned pictures" in no_floor_plan_message(tmp_path / "scan.pdf")
+    words = fitz.open(); words.new_page().insert_text((50, 50), "a report of more than ten words that has no floor plan in it")
+    words.save(tmp_path / "words.pdf")
+    assert "no floor plan was found" in no_floor_plan_message(tmp_path / "words.pdf")
+
+
+def grey_walls(tone, x=0.0):
+    """Nine wall shapes joined into one plan, filled in one grey. Scale 35.278 mm to a point: 200 mm walls."""
+    bars = [(0, 0, 200, 6), (0, 0, 6, 150), (0, 144, 200, 150), (194, 0, 200, 150), (60, 6, 66, 60), (60, 85, 66, 144),
+            (130, 6, 136, 60), (130, 85, 136, 144), (66, 70, 130, 76)]
+    return [{"type": "f", "fill": (tone,) * 3, "color": None, "width": 0, "rect": fitz.Rect(x + a, b, x + c, d), "items": [("re", fitz.Rect(x + a, b, x + c, d), 1)]}
+            for a, b, c, d in bars]
+
+
+def test_mid_grey_walls_are_walls_and_scattered_grey_is_not():
+    from pb_residential_ingestion_suite import SOLID_WALL_FILL_MAX_LUM, _solid_wall_tone
+
+    tone = lambda drawings: _solid_wall_tone(drawings, 35.278, 1190, 842)
+    assert tone(grey_walls(0.1)) == SOLID_WALL_FILL_MAX_LUM                       # dark walls: nothing lighter is taken
+    assert 0.6 < tone(grey_walls(0.6)) < 0.7
+    apart = [{**d, "rect": fitz.Rect(*r), "items": [("re", fitz.Rect(*r), 1)]}
+             for k, d in enumerate(grey_walls(0.6)) for r in [(100 * k, 80 * k, 100 * k + 90, 80 * k + 6)]]
+    assert tone(apart) == SOLID_WALL_FILL_MAX_LUM
+
+
+def test_room_names_on_a_dimension_line_are_not_rooms():
+    from pb_residential_room_cells import names_on_dimension_lines, without_dimension_line_rooms
+
+    words = [(390, 100, 420, 108, "STORE"), (398, 110, 412, 118, "720"), (90, 100, 120, 108, "STORE"), (90, 200, 120, 208, "LINEN"), (98, 210, 112, 218, "870")]
+    names = [("STORE", 405.0, 104.0), ("STORE", 105.0, 104.0), ("LINEN", 105.0, 204.0)]
+    captions = names_on_dimension_lines(names, words)
+    assert captions == [("STORE", 405.0, 104.0)]                                  # the linen cupboard is named once, in its room
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(50, 50, 300, 300)}
+    inside, outside = ({"role": "named_region", "labels": ["STORE"], "polygon_pdf_pts": SQ(x, 80, x + 60, 130)} for x in (80, 380))
+    assert without_dimension_line_rooms([inside, outside], captions, names[1:], wall) == [inside]
+    assert without_dimension_line_rooms([inside, outside], captions, names[1:], None) == [inside, outside]
+
+
+def test_wall_areas_say_when_an_opening_is_still_in_them():
+    walls = {"total_net_wall_area_m2": 90.0, "total_gross_wall_area_m2": 100.0, "total_opening_deduction_m2": 10.0, "external_wall_net_area_m2": 45.0,
+             "external_wall_gross_area_m2": 50.0, "external_wall_opening_deduction_m2": 5.0, "exterior_perimeter_m": 20.0}
+    sized, inner = {"opening_id": "a", "opening_area_m2": 2.0, "wall_location": "external"}, {"opening_id": "b", "wall_location": "internal", "takeoff_width_mm": 820}
+    def rows(openings, **kw):
+        s = build_takeoff_schedule({"measurements": {"wall_measurements": walls}, "openings": openings}, **kw)
+        return {r["key"]: r for r in s["rows"]}
+    assert {rows([sized])[k]["status"] for k in ("inner_wall", "outer_wall")} == {"Measured"}
+    held = rows([sized, inner])
+    assert held["inner_wall"]["status"] == "Needs review" and "0.8 m wide" in held["inner_wall"]["note"] and held["inner_wall"]["quantity"] == 90.0
+    assert held["outer_wall"]["status"] == "Measured"
+    assert rows([sized], tags_not_read=[{"kind": "window", "tags_printed": 5, "openings_read": 1}])["outer_wall"]["status"] == "Needs review"
+
+
+def test_typed_opening_heights_apply_only_while_entered_and_are_named_on_the_row():
+    from pb_ordered_geometry_review_ui import openings_without_a_height
+    from pb_residential_heights_ceilings import entered_opening_heights, opening_height_kind, opening_heights_entered
+
+    with opening_heights_entered({"door": 2040, "window": 10, "chimney": 900}):
+        assert dict(entered_opening_heights()) == {"door": 2040.0}
+    assert not entered_opening_heights()
+    assert [opening_height_kind(c) for c in ("hinged_door", "sliding_window", "garage_door", "open_passage", "cavity_slider")] == \
+        ["door", "window", "garage_door", "open_passage", "door"]
+    op = {"opening_id": "a", "opening_category": "door", "wall_location": "internal"}
+    page = lambda o: {"pages": [{"residential_review": {"unified_nine_trade_takeoff": {"openings": [o]}}}]}
+    sized = dict(op, opening_height_mm=2040.0, opening_area_m2=1.7, height_evidence={"height_source": "entered_by_the_estimator"})
+    assert openings_without_a_height(page(op)) == {"door": 1} and openings_without_a_height(page(sized)) == {}
+    walls = {"total_net_wall_area_m2": 90.0, "total_gross_wall_area_m2": 91.7, "total_opening_deduction_m2": 1.7}
+    row = next(r for r in build_takeoff_schedule({"measurements": {"wall_measurements": walls}, "openings": [sized]})["rows"] if r["key"] == "inner_wall")
+    assert row["status"] == "Measured" and "doors 2,040 mm" in row["note"]

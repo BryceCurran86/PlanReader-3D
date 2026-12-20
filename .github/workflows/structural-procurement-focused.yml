@@ -1,0 +1,117 @@
+name: Structural procurement focused tests
+on:
+  pull_request:
+    paths:
+      - 'pb_structural*.py'
+      - 'tools/structural_project_pricing_replay.py'
+      - 'pb_planreader_pdf_extractor.py'
+      - 'pb_material_stock_cut_review.py'
+      - 'pb_material_schedule_v1222.py'
+      - 'pb_vr_live_costing_wsgi.py'
+      - 'tests/test_structural*.py'
+      - 'tests/editable_3d/test_structural_costing_app.py'
+      - 'tests/test_material_stock_cut_review.py'
+      - 'tests/test_synthetic_material_catalogue.py'
+      - 'tests/fixtures/synthetic_material_catalogue.py'
+      - '.github/workflows/structural-procurement-focused.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt -r requirements-ci-v1228.txt
+      - run: python -m pytest -q tests/test_material_stock_cut_review.py tests/test_structural_schedule_material_review.py tests/test_structural_procurement_panel.py tests/test_structural_authorized_procurement.py tests/test_synthetic_material_catalogue.py
+      - run: python -m pytest -q tests/editable_3d/test_structural_costing_app.py tests/editable_3d/test_vr_live_costing.py tests/editable_3d/test_vr_live_costing_wsgi.py tests/editable_3d/test_vr_live_ratebook_store.py tests/test_structural_member_quantity.py
+
+  browser-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements.txt -r requirements-ci-v1228.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Isolated synthetic browser smoke
+        shell: bash
+        run: |
+          cat > /tmp/procurement_panel_smoke.py <<'PY'
+          import streamlit as st
+          import pandas as pd
+          from types import SimpleNamespace
+          from pb_structural_procurement_panel import render_structural_procurement_review
+          render_structural_procurement_review(SimpleNamespace(st=st,pd=pd), {"id": 1})
+          PY
+          export PYTHONPATH="$PWD:$PWD/tests:$PWD/tests/editable_3d"
+          python -m streamlit run /tmp/procurement_panel_smoke.py --server.headless true --server.address 127.0.0.1 --server.port 8501 > /tmp/procurement-streamlit.log 2>&1 &
+          trap 'kill $! || true; cat /tmp/procurement-streamlit.log' EXIT
+          python - <<'PY'
+          import json, time, threading, urllib.request
+          from wsgiref.simple_server import make_server
+          from playwright.sync_api import sync_playwright, expect
+          from test_structural_procurement_panel import payload
+          from test_structural_costing_app import _app, PATH
+          for i in range(60):
+              try:
+                  urllib.request.urlopen("http://127.0.0.1:8501/_stcore/health", timeout=1)
+                  break
+              except OSError:
+                  time.sleep(1)
+          else:
+              raise RuntimeError("Streamlit did not start")
+          authorized, calls, ledger = _app(dedicated=True)
+          denied, denied_calls, _ = _app(authenticated=False, dedicated=True)
+          csrf_denied, csrf_calls, _ = _app(csrf=False, dedicated=True)
+          foreign, _, _ = _app(dedicated=True, foreign_catalogue=True)
+          def dispatch(env, start):
+              # Fixture-only session selection; no production credentials or database.
+              cookie = env.get("HTTP_COOKIE", "")
+              app = denied if "smoke_session=synthetic" not in cookie else (
+                  csrf_denied if env.get("HTTP_X_CSRF_TOKEN") != "synthetic" else (
+                      foreign if env.get("HTTP_X_SMOKE_FOREIGN") == "1" else authorized))
+              return app(env, start)
+          server = make_server("127.0.0.1", 0, dispatch)
+          threading.Thread(target=server.serve_forever, daemon=True).start()
+          try:
+              with sync_playwright() as p:
+                  browser = p.chromium.launch()
+                  page = browser.new_page()
+                  page.goto("http://127.0.0.1:8501")
+                  page.get_by_text("Structural material and stock review", exact=True).click()
+                  expect(page.get_by_text("No structural schedule supplied.", exact=False)).to_be_visible()
+                  page.locator('input[type=file]').set_input_files({"name":"synthetic.json","mimeType":"application/json","buffer":json.dumps(payload()).encode()})
+                  expect(page.get_by_text("Allocated stock subtotal: AUD 45.00", exact=True)).to_be_visible(timeout=30000)
+                  expect(page.get_by_text("Missing hosts: reinforcement:slab1", exact=True)).to_be_visible()
+                  expect(page.get_by_text("Unverified procurement review", exact=False)).to_be_visible()
+                  url = f"http://127.0.0.1:{server.server_port}"
+                  # Browser-context HTTP requests exercise the actual WSGI endpoint.
+                  api = page.request
+                  assert api.post(url+PATH, data={}).status == 401
+                  page.context.add_cookies([{"name":"smoke_session","value":"synthetic","url":url}])
+                  assert api.post(url+PATH, data={}).status == 403
+                  headers = {"X-CSRF-Token":"synthetic"}
+                  response = api.post(url+PATH, data={}, headers=headers)
+                  assert response.status == 200, response.text()
+                  result = response.json()
+                  assert result["allocated_cost_cents"] == 2350
+                  assert result["commercial_projection_allowed"] is False
+                  assert not result["missing_lengths"]
+                  assert api.post(url+PATH, data={}, headers={**headers,"X-Smoke-Foreign":"1"}).status == 409
+                  assert calls == ["resolution"] and not denied_calls and not csrf_calls and not ledger.events
+                  browser.close()
+              print("PASS: real Streamlit panel and synthetic browser-context pricing endpoint; not customer acceptance")
+          finally:
+              server.shutdown()
+          PY

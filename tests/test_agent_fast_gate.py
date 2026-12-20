@@ -21,6 +21,11 @@ def test_lanes_are_fixed_and_source_neutral(root):
     assert set(LANES) == {
         "claude-corner", "claude-pier", "claude-door-height",
         "antigravity-office", "gptmax-customer",
+        "accuracy2-h51", "accuracy2-h52", "accuracy2-h53",
+        "accuracy2-h54", "accuracy2-h58",
+        "accuracy3-h55-surfaces", "accuracy3-h60-roof",
+        "accuracy3-h61-installation", "accuracy3-h64-commercial",
+        "accuracy3-h68-retention",
     }
     for lane, spec in LANES.items():
         command = build_command(lane, root, python="py")
@@ -98,3 +103,26 @@ def test_dry_run_never_changes_source_or_claims_release(root, capsys):
     assert '"release_approved": false' in text
     assert '"source_neutral_only": true' in text
     assert '"pytest"' in text
+
+
+def test_accuracy3_mass_gate_uses_disjoint_existing_test_modules(root):
+    specs = [lane for name, lane in LANES.items() if name.startswith("accuracy3-")]
+    assert len(specs) == 5
+    files = [path for lane in specs for path in lane.tests]
+    assert len(files) == len(set(files))
+    for name in LANES:
+        if name.startswith("accuracy3-"):
+            assert "not original and not private" in build_command(name, root)
+
+
+@pytest.mark.parametrize("lane", ["accuracy2-h51","accuracy2-h52","accuracy2-h53","accuracy2-h54","accuracy2-h58"])
+def test_accuracy2_lanes_never_grant_source_or_release_authority(root, lane):
+    result = execute(lane, root, runner=lambda *a, **kw: SimpleNamespace(returncode=0))
+    assert result["result"] == "PASSED"
+    assert result["source_neutral_only"] is True
+    assert result["private_original_verified"] is False
+    assert result["release_approved"] is False
+
+
+def test_accuracy3_h55_retains_native_jamb_regression():
+    assert "tests/test_chain_wall_native_jamb_gap.py" in LANES["accuracy3-h55-surfaces"].tests

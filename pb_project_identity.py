@@ -124,7 +124,7 @@ def extract_project_identity_from_pdf(pdf_path: str | Path) -> ProjectIdentity:
 # ---------------------------------------------------------------------------
 
 def extract_project_identity_from_workbook(xlsx_path: str | Path) -> ProjectIdentity:
-    """Extract project identity metadata from a Premier Brushworks takeoff workbook."""
+    """Extract project identity metadata from a PlanReader takeoff workbook."""
     path = Path(xlsx_path)
     if not path.exists():
         raise FileNotFoundError(f"Workbook not found: {path}")

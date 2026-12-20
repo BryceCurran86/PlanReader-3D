@@ -162,6 +162,9 @@ class BarrierRecorder:
     strips: dict = field(default_factory=dict)
     fills: dict = field(default_factory=dict)
     closures: dict = field(default_factory=dict)
+    # Only populated for independently recovered original barrier pieces.
+    # The ordinary Next path retains its historical primary-path identities.
+    recovered_strip_paths: dict = field(default_factory=dict)
 
     def __call__(self, view: LayeredBarrierView) -> LayeredBarrierView:
         for strip in view.strips:

@@ -111,3 +111,19 @@ test("read-only Quest overhead plan uses visible source segments and separate lo
   const visible=overviewSegments(source,build,"upper",new Set(["blocked"]));
   assert.equal(visible[0].verified,false);
 });
+
+test("one unreadable fitting never costs the building: it is named and left out with what stood on it",()=>{
+ const record=JSON.parse(saveVrReview(scene,build,null));
+ const floor={hostId:"draft-floor:ground",target:"floor",point:[1,0.002,1],normal:[0,1,0],side:1,turn:0};
+ const bench={...floor,id:"bench",itemId:"cabinets-drawer-base-cabinet-900-mm-polar-white"};
+ record.catalogue.items=[
+  {...bench,fixtureSize:{widthM:4.1,heightM:0.9,depthM:0.6}},
+  {...floor,id:"toilet",itemId:"bathroom-close-coupled-toilet-white",fixtureSize:{widthM:0.39,heightM:0.79,depthM:0.66}},
+  {...floor,id:"sink",itemId:"bathroom-double-bowl-kitchen-sink-white",target:"worktop",hostId:"worktop:bench"},
+ ];
+ assert.throws(()=>restoreVrReview(scene,record));
+ const leftOut=[],restored=restoreVrReview(scene,record,leftOut);
+ assert.equal(restored.build.walls.length,1);
+ assert.deepEqual(restored.itemDraft.items.map(x=>x.id),["toilet"]);
+ assert.deepEqual(leftOut,["bench","sink"]);
+});

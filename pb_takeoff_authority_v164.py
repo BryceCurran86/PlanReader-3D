@@ -411,6 +411,13 @@ def model_surface_authority(row: Mapping[str, Any]) -> Tuple[bool, str]:
 
 def takeoff_row_publishability(row: Mapping[str, Any]) -> Tuple[bool, str]:
     """Return whether a row can enter commercial preflight review."""
+    # An ordered review is not a source-authorised quantity issuer. Inclusion
+    # or pricing edits alone must never promote these staged rows.
+    if (
+        _normalised(row.get("row_role")) == "candidate_review"
+        or _text(row.get("source_reference")).startswith("Ordered Geometry Engine (Review)")
+    ):
+        return False, "ORDERED_REVIEW_ONLY"
     if is_excluded_takeoff_row(row):
         return False, "EXCLUDED"
     if is_floor_reference_row(row):

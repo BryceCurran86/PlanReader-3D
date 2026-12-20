@@ -16,7 +16,7 @@ benchmark expectation, or fallback enters the numeric path.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Optional
 
@@ -304,6 +304,52 @@ class LiveCanonicalWallObject:
         }
 
 
+_FINISH_GEOMETRY_SEAL = object()
+
+
+@dataclass(frozen=True)
+class PhysicalFinishWallGeometry:
+    """Physical net geometry retained by the original full-universe producer.
+
+    This is not a trade deduction decision or a commercial finish quantity.
+    The registered finish issuer must independently prove each exposed region.
+    """
+    gross_selector: object
+    gross_record_id: str
+    member_wall_candidate_ids: tuple[str, ...]
+    opening_universe_record_id: str
+    physical_void_record_ids: tuple[str, ...]
+    net_geometry_wkb_hex: str
+    net_area_m2: float
+    record_id: str
+    _seal: object
+
+    def __post_init__(self):
+        if self._seal is not _FINISH_GEOMETRY_SEAL:
+            raise TypeError("physical finish geometry is producer-owned")
+
+
+def _retain_physical_finish_geometry(*, selector, gross_record, universe_id,
+                                      void_records, net_polygon):
+    payload = {
+        "gross": gross_record.record_id,
+        "selector": selector.key,
+        "members": gross_record.member_wall_candidate_ids,
+        "universe": universe_id,
+        "voids": tuple(v.record_id for v in void_records),
+        "net_wkb": net_polygon.wkb_hex,
+        "net_area": float(net_polygon.area),
+    }
+    return PhysicalFinishWallGeometry(
+        gross_selector=selector,gross_record_id=payload["gross"],
+        member_wall_candidate_ids=tuple(payload["members"]),
+        opening_universe_record_id=universe_id,
+        physical_void_record_ids=payload["voids"],
+        net_geometry_wkb_hex=payload["net_wkb"],net_area_m2=payload["net_area"],
+        record_id=stable_contract_id("physical_finish_wall_geometry",payload,digest_chars=32),
+        _seal=_FINISH_GEOMETRY_SEAL)
+
+
 @dataclass(frozen=True)
 class LiveExternalPhysicalNetWallPublication:
     revision_id: str
@@ -317,6 +363,7 @@ class LiveExternalPhysicalNetWallPublication:
     physical_void_record_ids: tuple[str, ...]
     opening_universe_record_ids: tuple[str, ...]
     schema_version: str = LIVE_EXTERNAL_PHYSICAL_NET_WALL_SCHEMA_VERSION
+    finish_geometry_receipts: tuple[PhysicalFinishWallGeometry, ...] = ()
 
     @property
     def physical_wall_net_area_quantities(self) -> tuple[QuantityEvidence, ...]:
@@ -462,6 +509,7 @@ def compose_live_external_physical_net_wall_publication(
     physical_void_composition: LivePhysicalOpeningVoidComposition,
     gross_wall_composition: LiveGrossWallGeometryComposition,
     whole_wall_role_composition: LiveWholeWallRoleComposition,
+    retain_finish_geometry: bool = False,
 ) -> LiveExternalPhysicalNetWallPublication:
     """Publish source-authenticated external whole-wall physical net area."""
 
@@ -587,6 +635,7 @@ def compose_live_external_physical_net_wall_publication(
     gross_records = {}
     role_records = {}
     universe_record_ids: list[str] = []
+    universe_ids_by_wall = {}
 
     for trace in gross_wall_composition.traces:
         wall_id = _clean(trace.physical_wall_id)
@@ -706,6 +755,7 @@ def compose_live_external_physical_net_wall_publication(
         gross_records[wall_id] = gross_record
         role_records[wall_id] = role_record
         universe_record_ids.append(_clean(universe.record.record_id))
+        universe_ids_by_wall[wall_id] = _clean(universe.record.record_id)
 
     voids_by_wall: dict[str, list[object]] = {wall_id: [] for wall_id in wall_ids}
     all_void_record_ids: list[str] = []
@@ -808,10 +858,16 @@ def compose_live_external_physical_net_wall_publication(
     net_values: list[float] = []
     external_void_ids: list[str] = []
     canonical_walls: list[LiveCanonicalWallObject] = []
+    finish_geometry_receipts = []
+    registered_ids = {t.physical_wall_id for t in gross_wall_composition.traces
+                      if t.registration_target_page_ids} if retain_finish_geometry else set()
 
     for wall_id in wall_ids:
         role_record = role_records[wall_id]
-        if role_record.role is not WallRoleClassification.EXTERNAL:
+        external = role_record.role is WallRoleClassification.EXTERNAL
+        retain_finish = (wall_id in registered_ids and role_record.role in
+                         (WallRoleClassification.INTERNAL, WallRoleClassification.EXTERNAL))
+        if not external and not retain_finish:
             continue
 
         gross_record = gross_records[wall_id]
@@ -832,6 +888,8 @@ def compose_live_external_physical_net_wall_publication(
                 void_polygons,
             )
         except ValueError:
+            if not external:
+                continue
             return _blocked(
                 revision_id=revision_id,
                 status=EvidenceResolutionStatus.CONFLICT,
@@ -849,6 +907,8 @@ def compose_live_external_physical_net_wall_publication(
             opening_void_polygons=tuple(void_polygons),
             net_wall_polygon=net_polygon,
         ):
+            if not external:
+                continue
             return _blocked(
                 revision_id=revision_id,
                 status=EvidenceResolutionStatus.CONFLICT,
@@ -857,11 +917,21 @@ def compose_live_external_physical_net_wall_publication(
 
         net_area = float(net_polygon.area)
         if not math.isfinite(net_area) or net_area < 0.0:
+            if not external:
+                continue
             return _blocked(
                 revision_id=revision_id,
                 status=EvidenceResolutionStatus.CONFLICT,
                 reason=LIVE_EXTERNAL_PHYSICAL_NET_WALL_GEOMETRY_INVALID,
             )
+
+        if retain_finish:
+            finish_geometry_receipts.append(_retain_physical_finish_geometry(
+                selector=gross_wall_composition.gross_selectors[wall_id],
+                gross_record=gross_record,universe_id=universe_ids_by_wall[wall_id],
+                void_records=void_records,net_polygon=net_polygon))
+        if not external:
+            continue
 
         plan_members = _canonical_plan_members(
             wall_opening_composition,
@@ -948,11 +1018,11 @@ def compose_live_external_physical_net_wall_publication(
         net_values.append(net_area)
 
     if not external_wall_ids:
-        return _blocked(
+        return replace(_blocked(
             revision_id=revision_id,
             status=EvidenceResolutionStatus.ABSTAINED,
             reason=LIVE_EXTERNAL_PHYSICAL_NET_WALL_NO_EXTERNAL_WALLS,
-        )
+        ),finish_geometry_receipts=tuple(finish_geometry_receipts))
 
     value = round(math.fsum(net_values), 6)
     evidence = QuantityEvidence(
@@ -1023,6 +1093,7 @@ def compose_live_external_physical_net_wall_publication(
         whole_wall_role_record_ids=tuple(external_role_ids),
         physical_void_record_ids=tuple(external_void_ids),
         opening_universe_record_ids=tuple(dict.fromkeys(universe_record_ids)),
+        finish_geometry_receipts=tuple(finish_geometry_receipts),
     )
 
 

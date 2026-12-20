@@ -23,6 +23,11 @@ test("cabinet joinery preserves worktop identity and draw count",()=>{
  const meshes=[];group.traverse(o=>{if(o.isMesh)meshes.push(o);});assert.equal(meshes.length,13);assert.equal(worktop.name,"Bevelled benchtop");
  assert.ok(group.children.includes(worktop));assert.equal(meshes.filter(o=>o.name==="Radiused cabinet front").length,2);
  assert.equal(meshes.filter(o=>o.name==="Cabinet pull").length,2);
+ for(const moving of group.children.filter(o=>o.name==="Operable cabinet door")){
+  assert.equal(moving.children.find(o=>o.name==="Pull mounting posts").userData.detailParts.length,2);
+  assert.equal(moving.children.find(o=>o.name==="Concealed moving hinges").userData.detailParts.length,4);
+ }
+ assert.equal(group.children.find(o=>o.name==="Fixed hinge mounting plates").userData.detailParts.length,4);
  assert.equal(worktop.position.y,spec.heightM*.9765);
 });
 test("toilet now has an actual hollow bowl and open seat",()=>{
@@ -30,4 +35,7 @@ test("toilet now has an actual hollow bowl and open seat",()=>{
  assert.ok(group.children.some(o=>o.name==="Recessed toilet bowl"));
  assert.equal(group.children.find(o=>o.name==="Open toilet seat").geometry.type,"TorusGeometry");
  assert.equal(group.children.length,5);
+ assert.ok(group.children.find(o=>o.name==="Toilet cistern").userData.detailParts.includes("Toilet pedestal"));
+ assert.equal(group.children.find(o=>o.name==="Flush button").userData.detailParts.length,3);
+ assert.ok(group.children.some(o=>o.name==="Chrome dual flush button"));
 });

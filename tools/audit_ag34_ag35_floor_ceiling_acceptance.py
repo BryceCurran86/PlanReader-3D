@@ -6,7 +6,7 @@ tracer, or claiming live deployment acceptance.
 
 Produces a structured JSON-serializable gap report for MAX covering:
 - Protected-65 historical customer row retention across all 4 frozen projects
-  (including 3Laurel 22 surface / 52 historical rows, Maryborough 7, Q5446 6, Lot16 9),
+  (the exact roster is supplied by the validation caller, not inferred from current quantities),
 - Additive quantity uniqueness (detecting competing duplicate `(family, entity_id)` claims),
 - Separate Acacia regional admission status (never mixed into the 4 frozen benchmark projects),
 - Explicit upstream blocker codes (e.g., Q5446 LIVING `#5130`, Maryborough Food Prep perimeter gap).
@@ -14,13 +14,13 @@ Produces a structured JSON-serializable gap report for MAX covering:
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 from typing import Any, Mapping, Sequence
 
 from pb_customer_output_verification import verify_sealed_customer_output
 from pb_migration_contracts import stable_contract_id
+from tools.audit_owner_retention_receipts import compare_verified_customer_retention
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "2.0.0"
 
 FROZEN_FOUR_PROJECTS: tuple[str, ...] = (
     "au_qld_lot16",
@@ -40,6 +40,10 @@ class ProjectAcceptanceSnapshot:
     upstream_blockers: tuple[str, ...]
     bijection_verified: bool
     status: str  # "PROTECTED_RETAINED" | "PARTIAL_OR_BLOCKED" | "CONFLICT"
+    candidate_verified_rows: int = 0
+    exact_historical_bodies_compared: bool = False
+    missing_protected_ids: tuple[str, ...] = ()
+    changed_protected_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> Mapping[str, Any]:
         return {
@@ -51,6 +55,10 @@ class ProjectAcceptanceSnapshot:
             "upstream_blockers": list(self.upstream_blockers),
             "bijection_verified": self.bijection_verified,
             "status": self.status,
+            "candidate_verified_rows": self.candidate_verified_rows,
+            "exact_historical_bodies_compared": self.exact_historical_bodies_compared,
+            "missing_protected_ids": list(self.missing_protected_ids),
+            "changed_protected_ids": list(self.changed_protected_ids),
         }
 
 
@@ -62,76 +70,79 @@ def audit_project_sealed_acceptance(
     customer_rows: Sequence[Mapping[str, Any]],
     protected_quantity_ids: Sequence[str] | None = None,
     upstream_blockers: Sequence[str] = (),
+    baseline_run: Any = None,
+    baseline_customer_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> ProjectAcceptanceSnapshot:
-    """Audit one project's sealed run + customer rows for bijection, retention, and additive uniqueness."""
+    """Compare existing seals; ID presence and candidate bijection alone are not retention.
+
+    The immutable baseline is required for historical credit. This in-memory audit
+    cannot authenticate original PDF bytes, file identity, execution head or live
+    state; the original-source roster audit remains the acceptance gate for those.
+    """
+    if type(expected_protected_rows) is not int or expected_protected_rows < 1:
+        raise ValueError("positive expected protected count required")
     blockers = tuple(sorted({str(b) for b in upstream_blockers if str(b).strip()}))
-    if sealed_run is None or not customer_rows:
+
+    def blocked(reason: str, *, conflict=False, count=0, bijection=False):
         return ProjectAcceptanceSnapshot(
-            project_id=project_id,
-            expected_protected_rows=expected_protected_rows,
-            verified_protected_rows=0,
-            additive_rows=0,
-            competing_additive_ids=(),
-            upstream_blockers=blockers or ("sealed_run_or_customer_rows_missing",),
-            bijection_verified=False,
-            status="PARTIAL_OR_BLOCKED",
+            project_id=project_id, expected_protected_rows=expected_protected_rows,
+            verified_protected_rows=0, additive_rows=0, competing_additive_ids=(),
+            upstream_blockers=(*blockers, reason), bijection_verified=bijection,
+            status="CONFLICT" if conflict else "PARTIAL_OR_BLOCKED",
+            candidate_verified_rows=count,
         )
 
+    if sealed_run is None or not customer_rows:
+        return blocked("sealed_run_or_customer_rows_missing")
     rows = tuple(customer_rows)
     try:
         checked = verify_sealed_customer_output(sealed_run, rows)
+        if sealed_run.project_id != project_id:
+            raise ValueError("candidate project mismatch")
         if checked.customer_row_count != len(rows) or len(set(checked.verified_quantity_ids)) != len(rows):
             raise ValueError("bijection mismatch")
-    except Exception as exc:
-        return ProjectAcceptanceSnapshot(
-            project_id=project_id,
-            expected_protected_rows=expected_protected_rows,
-            verified_protected_rows=0,
-            additive_rows=0,
-            competing_additive_ids=(),
-            upstream_blockers=tuple((*blockers, f"bijection_failed:{type(exc).__name__}")),
-            bijection_verified=False,
-            status="CONFLICT",
+    except (ValueError, TypeError, RuntimeError) as exc:
+        return blocked(f"bijection_failed:{type(exc).__name__}", conflict=True)
+
+    if baseline_run is None or baseline_customer_rows is None:
+        return blocked("historical_seal_or_customer_baseline_missing",
+                       count=len(rows), bijection=True)
+
+    # Compare independently verified sealed records with their exact persisted
+    # customer bodies. Use the existing retention comparator, not a second
+    # implementation that might accidentally admit changed values or lineage.
+    try:
+        comparison = compare_verified_customer_retention(
+            baseline_run, baseline_customer_rows, sealed_run, rows,
+            protected_ids=protected_quantity_ids,
+            expected_count=expected_protected_rows,
         )
+    except (ValueError, TypeError, RuntimeError) as exc:
+        return blocked(f"historical_comparison_failed:{type(exc).__name__}",
+                       conflict=True, count=len(rows), bijection=True)
 
-    prot_set = set(protected_quantity_ids) if protected_quantity_ids is not None else {
-        str(r.get("quantity_id")) for r in rows
-    }
-    row_by_qid = {str(r.get("quantity_id")): r for r in rows}
-    verified_prot = len(prot_set & set(row_by_qid))
-    additive_qids = sorted(set(row_by_qid) - prot_set)
-
-    # Check competing additive rows claiming the same (family, canonical_entity_id) as a protected row
-    protected_fe: set[tuple[str, str]] = set()
-    for qid in prot_set & set(row_by_qid):
-        row = row_by_qid[qid]
-        fam = str(row.get("quantity_family") or "")
-        for ent in (row.get("canonical_entity_ids") or ()):
-            protected_fe.add((fam, str(ent)))
-
-    competing: list[str] = []
-    for qid in additive_qids:
-        row = row_by_qid[qid]
-        fam = str(row.get("quantity_family") or "")
-        if any((fam, str(ent)) in protected_fe for ent in (row.get("canonical_entity_ids") or ())):
-            competing.append(qid)
-
-    if competing:
+    competing = tuple(comparison["competing_entity_ids"])
+    missing = tuple(comparison["missing_ids"])
+    changed = tuple(comparison["changed_ids"])
+    if competing or changed:
         status = "CONFLICT"
-    elif verified_prot == expected_protected_rows and not blockers:
+    elif comparison["exact_protected_rows_retained"] and not blockers:
         status = "PROTECTED_RETAINED"
     else:
         status = "PARTIAL_OR_BLOCKED"
-
     return ProjectAcceptanceSnapshot(
         project_id=project_id,
         expected_protected_rows=expected_protected_rows,
-        verified_protected_rows=verified_prot,
-        additive_rows=len(additive_qids),
-        competing_additive_ids=tuple(sorted(competing)),
+        verified_protected_rows=comparison["retained_rows"],
+        additive_rows=len(comparison["new_ids"]),
+        competing_additive_ids=competing,
         upstream_blockers=blockers,
         bijection_verified=True,
         status=status,
+        candidate_verified_rows=len(rows),
+        exact_historical_bodies_compared=True,
+        missing_protected_ids=missing,
+        changed_protected_ids=changed,
     )
 
 
@@ -144,14 +155,30 @@ def build_ag35_acceptance_report(
     snaps = tuple(sorted(four_project_snapshots, key=lambda s: s.project_id))
     expected_total = sum(s.expected_protected_rows for s in snaps)
     verified_total = sum(s.verified_protected_rows for s in snaps)
-    all_retained = bool(snaps) and all(s.status == "PROTECTED_RETAINED" for s in snaps)
-    any_conflict = any(s.status == "CONFLICT" for s in snaps)
+    project_ids = tuple(s.project_id for s in snaps)
+    complete_scope = (len(project_ids) == len(FROZEN_FOUR_PROJECTS)
+                      and set(project_ids) == set(FROZEN_FOUR_PROJECTS))
+    # An incomplete or duplicated project set cannot become a green aggregate.
+    # 65 is the historical roster size, not a measurement/benchmark reference.
+    all_retained = (
+        complete_scope and expected_total == 65 and verified_total == 65
+        and all(s.status == "PROTECTED_RETAINED" and s.exact_historical_bodies_compared
+                and s.bijection_verified and not s.upstream_blockers
+                and s.verified_protected_rows == s.expected_protected_rows
+                and not s.missing_protected_ids and not s.changed_protected_ids
+                and not s.competing_additive_ids for s in snaps)
+    )
+    any_conflict = (len(project_ids) != len(set(project_ids))
+                    or bool(set(project_ids) - set(FROZEN_FOUR_PROJECTS))
+                    or any(s.status == "CONFLICT" for s in snaps))
 
     report_id = stable_contract_id(
         "ag35_acceptance_report",
         {
-            "projects": [(s.project_id, s.status, s.verified_protected_rows, s.expected_protected_rows) for s in snaps],
+            "projects": [s.to_dict() for s in snaps],
             "acacia_count": len(acacia_receipts),
+            "scope_complete": complete_scope,
+            "all_retained": all_retained,
         },
         digest_chars=24,
     )
@@ -162,6 +189,9 @@ def build_ag35_acceptance_report(
             "expected_protected_rows": expected_total,
             "verified_protected_rows": verified_total,
             "all_protected_rows_retained": all_retained,
+            "four_project_scope_complete": complete_scope,
+            "original_source_bytes_verified": False,
+            "fresh_replay_verified": False,
             "any_conflict": any_conflict,
             "projects": [s.to_dict() for s in snaps],
         },

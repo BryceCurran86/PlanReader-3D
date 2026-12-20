@@ -42,3 +42,20 @@ def test_stage_telemetry_reaches_project_report(tmp_path):
     report=_project_role_diagnostics({"roles":[{"resource_usage":{"stage_telemetry":rows}}]})
     assert report["role_stage_telemetry"][0]["stages"]==[{k:v for k,v in sample.items() if k!="source_path"}]
     assert "secret" not in repr(report)
+
+
+def test_detailed_physical_stage_timings_reach_report(tmp_path):
+    import json
+    from tools.gpt3_owner_all_source_role_handoff import _read_stage_telemetry
+    from tools.run_frozen120_owner_benchmark import _project_role_diagnostics
+    names = ("physical_footprint_trace", "physical_surface_authority",
+             "physical_opening_void_authority", "physical_gross_wall_authority")
+    samples = [{"stage": name, "elapsed_seconds": 1.5, "working_set_mb": 12,
+                "private_mb": 20, "source_path": "private"} for name in names]
+    samples.append(dict(samples[0], stage="unknown_private_stage"))
+    log = tmp_path / "role.log"
+    log.write_text("".join("SOURCE_STAGE_TELEMETRY "+json.dumps(r)+"\n" for r in samples), encoding="utf-8")
+    rows = _read_stage_telemetry(log)
+    report = _project_role_diagnostics({"roles":[{"resource_usage":{"stage_telemetry":rows}}]})
+    assert [r["stage"] for r in report["role_stage_telemetry"][0]["stages"]] == list(names)
+    assert all("source_path" not in r for r in rows)

@@ -1222,6 +1222,158 @@ def _fills_its_bounding_rectangle(polygon: Sequence[Sequence[float]]) -> bool:
     return rectangle.difference(face.buffer(NOISE_PT, join_style=2)).area <= 1e-9
 
 
+def _review_interior_exclusions(ring, polygon):
+    """Carry original exclusion geometry through abstention, never promote it.
+
+    The native builder owns the candidate coordinates, not the structural
+    classification of the islands. A separately authenticated exclusion
+    owner is still required before any net floor or RCP area can be issued.
+    """
+    import math
+    from shapely.errors import GEOSException
+
+    count = ring.hole_count
+    review = {
+        "source_ring_record_id": ring.record_id,
+        "candidate_interior_hole_count": count if type(count) is int and count >= 0 else 0,
+    }
+    try:
+        holes = tuple(tuple(tuple(p) for p in h) for h in ring.interior_hole_rings_pdf_pts)
+        if (type(count) is not int or count <= 0 or len(holes) != count
+                or any(len(h) < 3 for h in holes)
+                or any(len(p) != 2 or any(type(v) not in (int, float)
+                                         or not math.isfinite(v) for v in p)
+                       for h in holes for p in h)):
+            return review
+        # Preserve the original vertices even when the polygon fails its
+        # geometry check. Never repair, dissolve or fill competing islands.
+        review["interior_hole_rings_pdf_pts"] = holes
+        local_paths = getattr(ring, "bounding_wall_path_indices_per_hole", ())
+        if (len(local_paths) == len(holes)
+                and all(all(type(i) is int and i >= 0 for i in ids) for ids in local_paths)):
+            review["candidate_wall_path_indices_per_hole"] = tuple(
+                tuple(sorted(set(ids))) for ids in local_paths)
+        shape = Polygon(polygon, holes=holes)
+        if shape.is_empty or not shape.is_valid or shape.area <= 0:
+            return review
+        area = ring.area_pt2
+        # The builder rounds exterior coordinates and its candidate area to
+        # four decimals. Bound only that representation error; no fitted scale.
+        tolerance = 0.0001 * (shape.length + 1.0)
+        if (type(area) in (int, float) and math.isfinite(area)
+                and math.isclose(shape.area, area, rel_tol=0.0, abs_tol=tolerance)):
+            review["candidate_net_area_page_pts2"] = float(shape.area)
+    except (GEOSException, TypeError, ValueError, OverflowError):
+        pass
+    return review
+
+
+def _native_fixture_only_holes(ring_result, *, source_bytes, source_sha256, page_id):
+    """Re-prove a narrow removable-symbol case from immutable original bytes.
+
+    Do not treat a review classification as a structural receipt. Every hole
+    must be exactly the original fixture mask, with its own native symbol
+    paths, complete local wall-candidate provenance and no competing room
+    or foreign native path crossing the island interior. Other exclusions
+    continue through the existing abstention gate.
+    """
+    import hashlib
+    import fitz
+    from shapely.errors import GEOSException
+    from shapely.geometry import LineString, Point
+    from pb_source_room_trace_acceptance_runtime import classify_architectural_symbol_holes
+    from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
+
+    if (type(source_bytes) is not bytes or hashlib.sha256(source_bytes).hexdigest() != source_sha256
+            or not isinstance(page_id,str) or not page_id.isascii()
+            or not page_id.isdecimal() or int(page_id) < 1):
+        return {}
+    candidates = tuple(r for r in ring_result.rings
+                       if r.status is EvidenceResolutionStatus.CANDIDATE
+                       and getattr(r, "hole_count", 0))
+    if not candidates:
+        return {}
+    try:
+        with fitz.open(stream=source_bytes, filetype="pdf") as document:
+            page = document[int(page_id)-1]
+            drawings = page.get_drawings()
+            words, legend = page.get_text("words"), page.get_text().splitlines()
+        all_shapes = [(r, Polygon(r.polygon_pdf_pts,
+                         holes=getattr(r, "interior_hole_rings_pdf_pts", ())))
+                      for r in ring_result.rings]
+        if any(not p.is_valid for _,p in all_shapes):
+            return {}
+        accepted = {}
+        for ring in candidates:
+            holes = tuple(ring.interior_hole_rings_pdf_pts)
+            local = tuple(getattr(ring, "bounding_wall_path_indices_per_hole", ()))
+            if (ring.source_sha256 != source_sha256 or ring.page_index != int(page_id)-1
+                    or ring.hole_count != len(holes) or len(local) != len(holes)
+                    or not all(local)):
+                continue
+            review = _review_interior_exclusions(ring, ring.polygon_pdf_pts)
+            if review.get("candidate_net_area_page_pts2") is None:
+                continue
+            classes = classify_architectural_symbol_holes(holes, drawings, words, legend)
+            if len(classes) != len(holes):
+                continue
+            restored = set()
+            for hole, support, classification in zip(holes, local, classes):
+                if (classification.get("classification") != "nonstructural_fixture"
+                        or classification.get("structural_deduction_authorized") is not False
+                        or not classification.get("legend_code")):
+                    break
+                ids = tuple(classification.get("source_path_ids", ()))
+                if (not ids or len(set(ids)) != len(ids) or restored.intersection(ids)
+                        or not set(support).issubset(ids)
+                        or any(type(i) is not int or i<0 or i>=len(drawings) for i in ids)):
+                    break
+                island = Polygon(hole)
+                mask = drawings[ids[0]]
+                if (mask.get("fill") != (1.,1.,1.) or mask.get("fill_opacity") != 1
+                        or len(mask.get("items", ())) != 1
+                        or mask["items"][0][0] != "re" or mask.get("rect") is None
+                        or not island.equals(shapely_box(*mask["rect"]))
+                        or any(is_explicit_wall_layer_name(str(drawings[i].get("layer") or ""))
+                               for i in ids)
+                        or any(other is not ring and island.intersection(shape).area > 0
+                               for other,shape in all_shapes)):
+                    break
+                x0,y0,x1,y1 = island.bounds
+                # Reject foreign original ink within the hole; a bounding box
+                # is used only as a conservative veto, never positive proof.
+                core = island.buffer(-1e-6)
+                if core.is_empty:
+                    break
+                owned = set(ids)
+                contested = False
+                for i,row in enumerate(drawings):
+                    if i in owned:
+                        continue
+                    rect = row.get("rect")
+                    if rect is None:
+                        if row.get("items"):
+                            contested = True
+                            break
+                        continue
+                    x,y,X,Y = tuple(rect)
+                    if X < x0 or Y < y0 or x > x1 or y > y1:
+                        continue
+                    geom = (shapely_box(x,y,X,Y) if X>x and Y>y
+                            else LineString(((x,y),(X,Y))) if X>x or Y>y else Point(x,y))
+                    if geom.intersects(core):
+                        contested = True
+                        break
+                if contested:
+                    break
+                restored.update(ids)
+            else:
+                accepted[ring.record_id] = tuple(sorted(restored))
+        return accepted
+    except (GEOSException, ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError, OverflowError):
+        return {}
+
+
 def layered_ring_room_face_scope(
     ring_result: LayeredRoomRingResult,
     *,
@@ -1234,6 +1386,7 @@ def layered_ring_room_face_scope(
     corroborating_dimensions: Optional[Sequence[object]] = None,
     partition_witness: bool = False,
     finished_face_gate: bool = False,
+    original_fixture_source_bytes: Optional[bytes] = None,
 ) -> Optional[SourceRoomFaceScopeResult]:
     """The ring scope for one page, or None when no ring closed (nothing is overridden).
 
@@ -1278,6 +1431,16 @@ def layered_ring_room_face_scope(
     # A partition group with any such member cannot be partially promoted.
     excluded_rings = {r.record_id for r in ring_result.rings
                       if r.hole_count != 0 or r.interior_hole_rings_pdf_pts}
+    # Only the original-byte live scope may recover exact nonstructural
+    # fixture-only islands. Structural and unresolved holes remain withheld.
+    restored = (_native_fixture_only_holes(
+        ring_result, source_bytes=original_fixture_source_bytes,
+        source_sha256=source_sha256, page_id=page_id)
+        if excluded_rings and original_fixture_source_bytes is not None
+        and finished_face_gate and corroborating_dimensions is not None else {})
+    # Partition groups retain their existing all-or-nothing exclusion gate.
+    restored = {rid: ids for rid,ids in restored.items() if rid not in partition_of}
+    excluded_rings.difference_update(restored)
     for ring in ring_result.rings:
         polygon = _canonical_polygon(ring.polygon_pdf_pts)
         if not polygon:
@@ -1315,7 +1478,14 @@ def layered_ring_room_face_scope(
             if group_of is not None:
                 record_payload["partition_group"] = list(group_of[0])
             record_id = stable_contract_id("layered_ring_source_room_face_record", record_payload, digest_chars=32)
-            records.append(SourceRoomFaceRecord(record_id=record_id, **common))
+            if ring.record_id in restored:
+                record_payload["restored_fixture_native_path_ids"] = restored[ring.record_id]
+                record_id = stable_contract_id("layered_ring_source_room_face_record",
+                                               record_payload, digest_chars=32)
+            records.append(SourceRoomFaceRecord(
+                record_id=record_id, **common,
+                **({"restored_fixture_native_path_ids": restored[ring.record_id]}
+                   if ring.record_id in restored else {})))
             if group_of is not None:
                 partition_tokens.append(f"{RING_PARTITION_PART_PREFIX}{record_id}")
             if finished_face_gate:
@@ -1323,7 +1493,11 @@ def layered_ring_room_face_scope(
             if not _fills_its_bounding_rectangle(polygon):
                 not_rectangle_tokens.append(f"{RING_NOT_A_RECTANGLE_PREFIX}{record_id}")
         else:
-            abstained.append(SourceRoomFaceAbstention(reason=SOURCE_ROOM_FACE_BOUNDARY_UNRESOLVED, **common))
+            exclusion_review = (_review_interior_exclusions(ring, polygon)
+                                if ring.record_id in excluded_rings else {})
+            abstained.append(SourceRoomFaceAbstention(
+                reason=SOURCE_ROOM_FACE_BOUNDARY_UNRESOLVED,
+                **common, **exclusion_review))
     if not records:
         return None
     records.sort(key=lambda r: r.record_id)
@@ -1438,6 +1612,7 @@ def layered_ring_scope_overrides(
             source_sha256=published.revision.source_sha256, snapshot_id=published.snapshot.snapshot_id,
             page_id=page, decision_scope_id=decision_scope_id, corroborating_dimensions=dimensions,
             partition_witness=partition_witness, finished_face_gate=finished_face_gate,
+            **({"original_fixture_source_bytes": payload} if wall_outline_continuity else {}),
         )
         if scope is not None:
             key = (
@@ -1497,28 +1672,51 @@ def reconcile_automatic_ring_scope(baseline, selector, issued):
     fields=("document_id","revision_id","source_sha256","snapshot_id","page_id","decision_scope_id")
     if any(getattr(original,k)!=getattr(recovered,k) for k in fields):
         raise ValueError("competing room scope lineage")
-    if not original.records:
-        return issued
-    if (original.status is not EvidenceResolutionStatus.CORROBORATED or not original.scope_complete
-            or recovered.status is not EvidenceResolutionStatus.CORROBORATED or not recovered.scope_complete):
+    if (recovered.status is not EvidenceResolutionStatus.CORROBORATED
+            or not recovered.scope_complete):
         return None
-    shapes=[]
-    for record in original.records:
-        polygon=Polygon(record.polygon_pdf_pts)
-        if not polygon.is_valid or polygon.is_empty:
+    if original.records and (original.status is not EvidenceResolutionStatus.CORROBORATED
+                             or not original.scope_complete):
+        return None
+    from shapely.errors import GEOSException
+    def usable_shape(record):
+        try:
+            shape = Polygon(record.polygon_pdf_pts)
+            return shape if shape.is_valid and not shape.is_empty and shape.area > 0 else None
+        except (GEOSException, ValueError, TypeError, OverflowError):
             return None
-        shapes.append(polygon)
-    added=[]
-    ids={r.record_id for r in original.records}
-    faces={r.face_id for r in original.records}
+    shapes = [usable_shape(record) for record in original.records]
+    if any(shape is None for shape in shapes):
+        return None
+    ids = {r.record_id for r in original.records}
+    faces = {r.face_id for r in original.records}
+    candidates = []
     for record in recovered.records:
-        shape=Polygon(record.polygon_pdf_pts)
-        if (record.record_id in ids or record.face_id in faces or not shape.is_valid or shape.is_empty
-                or any(shape.intersection(prior).area>0 for prior in shapes)):
+        shape = usable_shape(record)
+        if (record.record_id in ids or record.face_id in faces or shape is None
+                or any(shape.intersection(prior).area > 0 for prior in shapes)):
             continue
-        added.append(record); shapes.append(shape); ids.add(record.record_id); faces.add(record.face_id)
+        candidates.append((record, shape))
+    # No first-wins decision for competing new source claims. A recovered
+    # ring must be independently disjoint from every other new candidate.
+    blocked = set()
+    for i, (record, shape) in enumerate(candidates):
+        for j in range(i + 1, len(candidates)):
+            other, other_shape = candidates[j]
+            if (record.record_id == other.record_id or record.face_id == other.face_id
+                    or shape.intersection(other_shape).area > 0):
+                blocked.update((i, j))
+    added = [record for i, (record, _) in enumerate(candidates) if i not in blocked]
     if not added:
         return None
+    if not original.records:
+        if not blocked and len(added) == len(recovered.records):
+            return issued
+        scope = replace(recovered, records=tuple(added),
+                        reason_codes=tuple(dict.fromkeys((*recovered.reason_codes,
+                                                         SOURCE_ROOM_FACE_UNIVERSE_PARTIAL))))
+        return SourceRoomFaceScopeOverride(scope=scope, receipt_digest=scope_override_digest(scope),
+                                           _seal=SCOPE_OVERRIDE_SEAL)
     scope=replace(original,records=(*original.records,*added),
         reason_codes=tuple(dict.fromkeys((*original.reason_codes,*recovered.reason_codes,
                                          SOURCE_ROOM_FACE_UNIVERSE_PARTIAL))),

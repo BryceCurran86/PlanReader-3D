@@ -174,3 +174,83 @@ def test_local_aperture_frame_never_enters_the_positive_whole_wall_authority():
     frame_sel=OpeningHostFrameSelector(binding.document_id,binding.revision_id,binding.source_sha256,
         binding.snapshot_id,binding.page_id,binding.decision_scope_id,binding.opening_identity_id)
     assert producer.authority().resolve(frame_sel).evidence is None
+
+
+@pytest.mark.parametrize(
+    "taint_host_member,scope_reason,expected_status",
+    [
+        (False, "physical_wall_candidate_scope_cropped_at_viewport_boundary", Status.CANDIDATE),
+        (True, "physical_wall_candidate_scope_cropped_at_viewport_boundary", Status.ABSTAINED),
+        (False, "physical_wall_candidate_opening_local_supplemental_scope", Status.ABSTAINED),
+    ],
+)
+def test_local_frame_uses_only_boundary_clean_incomplete_scope_candidates(
+    monkeypatch, taint_host_member, scope_reason, expected_status
+):
+    from pb_opening_host_frame_authority import OpeningHostFrameSelector
+    from pb_physical_wall_candidate_authority import (
+        BOUNDARY_EVALUATION_EVALUATED,
+        PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED,
+        PhysicalWallCandidateSelector,
+        PhysicalWallScopeBoundaryEvaluation,
+    )
+    from test_raster_connected_host_frame import _fixture
+
+    _source, _composition, producer, bound = _fixture()
+    opening_selector, _opening, binding_selector, binding = bound[0]
+    scope_selector = PhysicalWallCandidateSelector(
+        document_id=binding.document_id,
+        revision_id=binding.revision_id,
+        source_sha256=binding.source_sha256,
+        snapshot_id=binding.snapshot_id,
+        page_id=binding.page_id,
+        decision_scope_id=binding.decision_scope_id,
+    )
+    scope = producer._walls.resolve_scope(scope_selector)
+    wall_ids = tuple(sorted(record.wall_candidate_id for record in scope.records))
+    tainted = (binding.member_wall_candidate_ids[0],) if taint_host_member else ()
+    boundary = PhysicalWallScopeBoundaryEvaluation(
+        status=BOUNDARY_EVALUATION_EVALUATED,
+        reason_code=scope_reason if tainted else None,
+        evaluated_wall_candidate_ids=wall_ids,
+        boundary_tainted_wall_candidate_ids=tainted,
+        boundary_taint_reason_codes=(
+            ((tainted[0], (scope_reason,)),) if tainted else ()
+        ),
+        excluded_boundary_primitives=(),
+        authenticated_frame_edge_primitive_count=0,
+        contact_tolerance_pt=0.0,
+    )
+    incomplete_scope = replace(
+        scope,
+        scope_complete=False,
+        reason_codes=(PHYSICAL_WALL_CANDIDATE_SCOPE_RESOLVED, scope_reason),
+        boundary_evaluation=boundary,
+    )
+    monkeypatch.setattr(
+        producer._walls,
+        "resolve_scope",
+        lambda _selector: incomplete_scope,
+    )
+
+    result = producer.local_source_frame_shadow(
+        opening_selector=opening_selector,
+        host_binding_selector=binding_selector,
+    )
+
+    assert result.status is expected_status
+    if expected_status is Status.CANDIDATE:
+        assert result.evidence is not None
+        assert result.evidence.whole_wall_length_pt is None
+        frame_selector = OpeningHostFrameSelector(
+            binding.document_id,
+            binding.revision_id,
+            binding.source_sha256,
+            binding.snapshot_id,
+            binding.page_id,
+            binding.decision_scope_id,
+            binding.opening_identity_id,
+        )
+        assert producer.authority().resolve(frame_selector).evidence is None
+    else:
+        assert result.evidence is None

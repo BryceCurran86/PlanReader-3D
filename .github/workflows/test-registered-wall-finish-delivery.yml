@@ -1,0 +1,73 @@
+name: Registered wall finish application integration
+on:
+  pull_request:
+    paths:
+      - 'pb_*finish*.py'
+      - 'pb_vr_live_costing.py'
+      - 'pb_vr_live_ratebook_store.py'
+      - 'pb_vr_editor_readonly_wsgi.py'
+      - 'vr-editor/src/sourceWallFinishRegions.ts'
+      - 'vr-editor/src/Scene.tsx'
+      - 'tests/**/test*finish*.py'
+      - '.github/workflows/test-registered-wall-finish-delivery.yml'
+  workflow_dispatch:
+concurrency:
+  group: registered-wall-finish-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-ci-v1228.txt
+      - run: |
+          PYTHONPATH=.:tests/editable_3d python -m pytest -q \
+            tests/test_wall_finish_section_allocation.py \
+            tests/test_chain_room_wall_face_shadow.py \
+            tests/test_live_ceiling_feature_source_review.py \
+            tests/test_source_chain_bounded_room_shadow.py \
+            tests/test_chain_room_publication.py \
+            tests/test_chain_wall_native_jamb_gap.py \
+            tests/test_live_physical_net_wall_integration.py \
+            tests/test_live_external_physical_net_wall_publication.py \
+            tests/test_customer_wall_source_scope.py \
+            tests/test_gpt1_source_closed_external_per_wall_surface_m2.py \
+            tests/test_lane2_chain_surface_ownership.py \
+            tests/test_layered_building_ceiling_totals.py \
+            tests/test_internal_elevation_finish_section_connection.py \
+            tests/test_internal_elevation_finish_binding_authority_v1.py \
+            tests/test_wall_finish_opening_orientation.py \
+            tests/test_wall_finish_region_allocation_review.py \
+            tests/test_source_wall_finish_region_bridge.py \
+            tests/test_wall_finish_review_delivery.py \
+            tests/test_gpt1_wall_finish_customer_batch_atomicity.py \
+            tests/editable_3d/test_vr_live_ratebook_store.py \
+            tests/editable_3d/test_vr_live_costing.py \
+            tests/editable_3d/test_vr_registered_finish_costing.py \
+            tests/editable_3d/test_vr_registered_wall_finish_scene.py \
+            tests/editable_3d/test_vr_editor_readonly_wsgi.py
+  renderer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: vr-editor
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: vr-editor/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc -p tsconfig.json --noEmit
+      - run: node --experimental-strip-types --test tests/sourceWallFinishRegions.test.mjs tests/sourceSurfaces.test.mjs

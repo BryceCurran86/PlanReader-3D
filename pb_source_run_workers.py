@@ -15,6 +15,8 @@ from contextlib import contextmanager
 import gc
 import hashlib
 import multiprocessing
+import multiprocessing.context
+import multiprocessing.spawn
 import os
 from pathlib import Path
 import pickle
@@ -113,6 +115,34 @@ def _run_apart(target: str, kwargs: dict[str, Any]) -> bytes:
 
 # --- in the run --------------------------------------------------------------------------------------------------
 
+_READER_NAME = "plan-reader-worker"
+_preparation_data = multiprocessing.spawn.get_preparation_data
+
+
+def _reader_preparation_data(name: str) -> dict:
+    """What a new process is told. A reader needs only this module, and never the script that started the run.
+
+    Under Streamlit that script is the whole app, or a page that is gone: each reader would run it first, or die on it."""
+    told = _preparation_data(name)
+    if name.startswith(_READER_NAME):
+        told.pop("init_main_from_path", None)
+        told.pop("init_main_from_name", None)
+    return told
+
+
+multiprocessing.spawn.get_preparation_data = _reader_preparation_data
+
+
+class _ReaderContext(multiprocessing.context.SpawnContext):
+    """Spawned processes that carry the readers' name."""
+
+    @staticmethod
+    def Process(*args: Any, **kwargs: Any) -> Any:  # noqa: N802 - the name multiprocessing calls
+        process = multiprocessing.context.SpawnProcess(*args, **kwargs)
+        process.name = f"{_READER_NAME}-{process.name}"
+        return process
+
+
 class SourceRunWorkers:
     """The reading jobs of one run; ``take`` hands each value over once and never raises for a lost worker."""
 
@@ -142,7 +172,7 @@ class SourceRunWorkers:
 
     def _open_pool(self, workers: int) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
-            workers, mp_context=multiprocessing.get_context("spawn"),
+            workers, mp_context=_ReaderContext(),
             initializer=_open_source, initargs=self._source,
         )
 
@@ -303,6 +333,8 @@ def source_run_workers(pdf_path: Path, *, workers: Optional[int] = None) -> Iter
             workers = int(os.environ.get("PB_SOURCE_RUN_WORKERS", ""))
         except ValueError:
             workers = min(3, (os.cpu_count() or 1) - 1)
+        from pb_source_memory_budget import available_physical_bytes, automatic_source_workers
+        workers = automatic_source_workers(workers, available_physical_bytes(), os.cpu_count())
     if workers < 1 or _ACTIVE is not None:
         yield _ACTIVE
         return

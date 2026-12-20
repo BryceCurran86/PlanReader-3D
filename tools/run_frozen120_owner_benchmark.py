@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile
 from time import perf_counter
 from typing import Callable
@@ -163,6 +164,23 @@ def _local_paths(args: argparse.Namespace) -> tuple[Path, Path, Path | None]:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         output_dir = root / timestamp
     return Path(source_dir).expanduser(), Path(identity_map_dir).expanduser(), output_dir
+
+
+def _check_local_ocr_runtime() -> None:
+    """Fail before original extraction if the required local OCR is absent."""
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-B", "-m", "tools.check_frozen120_ocr_runtime"],
+            cwd=_REPO, capture_output=True, text=True, timeout=120, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("local OCR readiness probe failed; check RapidOCR/ONNX Runtime") from exc
+    if completed.returncode != 0:
+        raise ValueError(
+            "local OCR runtime not ready; while online install rapidocr and onnxruntime "
+            "in this benchmark Python environment, run tools.check_frozen120_ocr_runtime, "
+            "then disconnect before extraction"
+        )
 
 
 def _check_local_inputs(source_dir: Path, identity_map_dir: Path) -> dict:
@@ -323,8 +341,8 @@ def _project_role_diagnostics(status: dict) -> dict:
 
 
 def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int, *,
-                     viewport_wall_identity_links: bool = False, layered_building_ceiling_totals: bool = False,
-                     chain_room_areas: bool = False, checkpoint_app_identity: str | None = None,
+                     viewport_wall_identity_links: bool = False, layered_building_ceiling_totals: bool = True,
+                     chain_room_areas: bool = True, checkpoint_app_identity: str | None = None,
                      role_resume_from: tuple[Path, ...] = (), source_role_index: int | None = None) -> tuple[dict, dict]:
     """Run one isolated project; never publish benchmark evidence from a worker."""
     from tools.gpt3_owner_all_source_role_handoff import produce_all_source_roles
@@ -345,7 +363,7 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
                 "source_role_index": source_role_index} if checkpoint_app_identity is not None else {}),
             **({"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}),
             layered_building_ceiling_totals=layered_building_ceiling_totals,
-            **({"chain_room_areas": True} if chain_room_areas else {}),
+            chain_room_areas=chain_room_areas,
         )
         outcome = {"project_id": project, "status": status["status"],
                    **_project_role_diagnostics(status)}
@@ -369,14 +387,14 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
 
 
 def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tuple[str, ...], viewport_links: bool,
-                        building_ceilings: bool = False, chain_rooms: bool = False) -> dict:
+                        building_ceilings: bool = True, chain_rooms: bool = True) -> dict:
     return {
         "app_identity": app_identity,
+        "publication_controls_schema": 2,
         "identity_maps": {p: _receipt_digest(identity_map_dir / f"{p}.identity_map.json") for p in projects},
         "viewport_wall_identity_links": viewport_links,
-        # only when on, so checkpoints saved before this switch existed still match a run without it
-        **({"layered_building_ceiling_totals": True} if building_ceilings else {}),
-        **({"chain_room_areas": True} if chain_rooms else {}),
+        "layered_building_ceiling_totals": building_ceilings,
+        "chain_room_areas": chain_rooms,
     }
 
 
@@ -485,8 +503,8 @@ def run_benchmark(
     project_workers: int = 1,
     app_identity: str | None = None,
     viewport_wall_identity_links: bool = False,
-    layered_building_ceiling_totals: bool = False,
-    chain_room_areas: bool = False,
+    layered_building_ceiling_totals: bool | None = None,
+    chain_room_areas: bool | None = None,
     project: str | None = None,
     resume_from: tuple[Path, ...] = (),
     role_checkpoints: bool = False,
@@ -499,17 +517,18 @@ def run_benchmark(
     if viewport_wall_identity_links and saved_run_dir is not None:
         raise ValueError("viewport wall identity links require fresh extraction")
     worker_options = {"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}
-    if type(layered_building_ceiling_totals) is not bool:
-        raise ValueError("layered_building_ceiling_totals must be an explicit boolean")
-    if layered_building_ceiling_totals and saved_run_dir is not None:
-        raise ValueError("whole-building ceiling rows require fresh extraction")
+    for name, mode in (("layered_building_ceiling_totals", layered_building_ceiling_totals),
+                       ("chain_room_areas", chain_room_areas)):
+        if mode is not None and type(mode) is not bool:
+            raise ValueError(f"{name} must be a boolean or None")
+        if mode is not None and saved_run_dir is not None:
+            raise ValueError(f"{name} requires fresh extraction")
+    # Resolve once: worker arguments, project checkpoints and source-role
+    # checkpoints must describe the actual mode, not an omitted CLI switch.
+    layered_building_ceiling_totals = layered_building_ceiling_totals is not False
+    chain_room_areas = chain_room_areas is not False
     worker_options["layered_building_ceiling_totals"] = layered_building_ceiling_totals
-    if type(chain_room_areas) is not bool:
-        raise ValueError("chain_room_areas must be an explicit boolean")
-    if chain_room_areas and saved_run_dir is not None:
-        raise ValueError("chain room rows require fresh extraction")
-    if chain_room_areas:
-        worker_options["chain_room_areas"] = True
+    worker_options["chain_room_areas"] = chain_room_areas
     if type(role_checkpoints) is not bool:
         raise ValueError("role checkpoints require explicit boolean")
     if role_checkpoints or role_resume_from or source_role_index is not None:
@@ -668,7 +687,38 @@ def run_benchmark(
     return _score_run(source_dir, identity_map_dir, output_dir, output_dir)
 
 
+def _performance_acceptance(output_dir: Path, elapsed_seconds: float, score_rc: int) -> int:
+    score_path = output_dir / "frozen120_score.json"
+    score = json.loads(score_path.read_text(encoding="utf-8")) if score_path.is_file() else {}
+    status_path = output_dir / "attempt_status.json"
+    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.is_file() else {}
+    projects = status.get("projects", ())
+    from tools.gpt3_owner_all_source_role_handoff import PROJECTS
+    roles = sum(p.get("reported_role_count", 0) for p in projects)
+    complete = (score_rc == 0 and score.get("publication_status") == "PUBLISHED"
+                and score.get("frozen_denominator") == 120
+                and score.get("independently_verified_execution_count") == len(PROJECTS)
+                and len(projects) == len(PROJECTS)
+                and {p.get("project_id") for p in projects} == set(PROJECTS)
+                and roles == 10 and all(not p.get("first_failed_role") for p in projects))
+    concurrency = status.get("project_concurrency", {})
+    fresh = concurrency.get("fresh_project_count") == len(PROJECTS)
+    within = 0 <= elapsed_seconds <= 900
+    result = {"schema": "frozen120-performance-acceptance-v1",
+              "elapsed_seconds": round(elapsed_seconds, 3), "maximum_seconds": 900,
+              "complete_official_score": complete, "fresh_projects": fresh,
+              "source_role_count": roles, "within_budget": within,
+              "passed": bool(complete and fresh and within),
+              "original_retention_and_live_acceptance_separate": True}
+    with (output_dir / "performance_acceptance.json").open("x", encoding="utf-8") as f:
+        json.dump(result, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print(json.dumps(result, sort_keys=True), flush=True)
+    return 0 if result["passed"] else 2
+
+
 def main(argv: list[str] | None = None) -> int:
+    acceptance_started = perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", nargs="?", choices=("benchmark",), help=argparse.SUPPRESS)
     parser.add_argument("--config", type=Path, help="Local JSON settings file")
@@ -691,9 +741,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="Test exact source-owned viewport-to-page wall links")
     parser.add_argument("--layered-building-ceiling-totals", action=argparse.BooleanOptionalAction, default=None,
                         help="Fresh extraction defaults on: one ceiling row per building with the owner's 10 mm allowance. Explicit --no-layered-building-ceiling-totals preserves the old mode.")
-    parser.add_argument("--chain-room-areas", action="store_true",
-                        help="Record a request for the chain-room rows. The handoff issues them by default (owner "
-                             "approved 12 Dec 2026); this flag only forwards the request explicitly")
+    parser.add_argument("--chain-room-areas", action=argparse.BooleanOptionalAction, default=None,
+                        help="Fresh extraction defaults on (owner approved 12 Dec 2026); "
+                             "--no-chain-room-areas explicitly disables this publication path.")
     from tools.gpt3_owner_all_source_role_handoff import PROJECTS
     parser.add_argument("--project", choices=PROJECTS, help="Run one project and save verified receipts without scoring")
     parser.add_argument("--resume-from", type=Path, action="append", default=[],
@@ -711,7 +761,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Prepare one original page (one-based), repeatable; no scoring")
     parser.add_argument("--prewarm-source-visibility", action="store_true",
                         help="Also prepare exact source visibility classifications for selected original pages")
+    parser.add_argument("--acceptance-900s", action="store_true",
+                        help="Require one fresh full official score in at most 900 seconds (including preflight and scoring)")
     args = parser.parse_args(argv)
+    if args.acceptance_900s and (args.check_only or args.saved_run_dir or args.project
+                                or args.resume_from or args.role_resume_from
+                                or args.source_role is not None or args.prewarm_native_page):
+        parser.error("900-second acceptance requires a fresh complete benchmark")
     ocr_options = (args.ocr_cache, args.ocr_model_manifest, args.ocr_model_manifest_sha256)
     if any(value is not None for value in ocr_options) and not all(value is not None for value in ocr_options):
         parser.error("--ocr-cache, --ocr-model-manifest and --ocr-model-manifest-sha256 must be supplied together")
@@ -733,7 +789,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--viewport-wall-identity-links requires fresh extraction")
     if args.layered_building_ceiling_totals is not None and (args.check_only or args.saved_run_dir is not None):
         parser.error("--layered-building-ceiling-totals requires fresh extraction")
-    if args.chain_room_areas and (args.check_only or args.saved_run_dir is not None):
+    if args.chain_room_areas is not None and (args.check_only or args.saved_run_dir is not None):
         parser.error("--chain-room-areas requires fresh extraction")
     if args.timeout_min < 1:
         parser.error("--timeout-min must be positive")
@@ -748,7 +804,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.check_only:
             if args.app_archive is not None:
                 _archive_identity(args.app_archive, args.archive_sha256)
-            print(json.dumps(_check_local_inputs(source_dir, identity_map_dir), sort_keys=True))
+            receipt = _check_local_inputs(source_dir, identity_map_dir)
+            _check_local_ocr_runtime()
+            print(json.dumps({**receipt, "local_ocr_runtime_verified": True}, sort_keys=True))
             return 0
         assert output_dir is not None
         if args.saved_run_dir is not None:
@@ -777,6 +835,12 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("benchmark app changed during execution")
 
         _check_local_inputs(source_dir, identity_map_dir)
+        # Full Frozen120 includes source-owned OCR-dependent floor issuers.
+        # Q5446-only execution must meet the same capability gate. Preserve
+        # other focused diagnostic and saved-evidence workflows unchanged.
+        if args.project is None or args.project == "au_qld_q5446_armstrong32_harlequin":
+            _check_local_ocr_runtime()
+            check_execution()
         print(f"Local benchmark app {expected_head}", flush=True)
         from pb_owner_native_page_checkpoint import native_page_checkpoint_scope, prewarm_native_pages
         from pb_private_ocr_checkpoint import ocr_checkpoint_scope
@@ -805,18 +869,29 @@ def main(argv: list[str] | None = None) -> int:
                 check_execution()
                 print(json.dumps(receipt, sort_keys=True), flush=True)
                 return 0
-            return run_benchmark(
+            effective_workers = args.project_workers
+            if args.acceptance_900s:
+                from pb_source_memory_budget import available_physical_bytes, admissible_project_workers
+                available = available_physical_bytes()
+                effective_workers = admissible_project_workers(args.project_workers, available, os.cpu_count())
+                print(json.dumps({"requested_project_workers": args.project_workers,
+                                  "admitted_project_workers": effective_workers,
+                                  "available_physical_bytes": available}), flush=True)
+            result = run_benchmark(
                 source_dir=source_dir, identity_map_dir=identity_map_dir,
                 output_dir=output_dir, timeout_min=args.timeout_min,
                 check_execution=check_execution, app_identity=expected_head,
-                project_workers=args.project_workers,
+                project_workers=effective_workers,
                 project=args.project, resume_from=tuple(args.resume_from),
                 role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
                 source_role_index=args.source_role,
                 **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
                 layered_building_ceiling_totals=(args.layered_building_ceiling_totals is not False),
-                **({"chain_room_areas": True} if args.chain_room_areas else {}),
+                chain_room_areas=(args.chain_room_areas is not False),
             )
+            if args.acceptance_900s:
+                return _performance_acceptance(output_dir, perf_counter() - acceptance_started, result)
+            return result
     except (OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Local benchmark could not run ({type(exc).__name__}).\n")
     except (TypeError, ValueError) as exc:

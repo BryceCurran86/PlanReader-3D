@@ -5,7 +5,7 @@ Authoritative sources:
   - PDF page 174 / index 173: CD6313/05 External Door Schedule 01
   - PDF page 179 / index 178: CD6319/05 Internal Door Schedule 01
   - PDF page 23 / index 22: CD1161/06 GA - Level 08
-  - Premier Brushworks tender reference: 47 apartment entry doors
+  - Tender reference: 47 apartment entry doors
 
 Safety authority:
   LAGO schedule WIDTH/HEIGHT headings are generic.  They do not prove a

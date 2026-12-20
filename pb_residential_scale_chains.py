@@ -1,0 +1,336 @@
+"""CL03: the plan's scale checked against its own dimension chains.
+
+Every printed dimension sits over one drawn interval between two ticks or witness lines. The interval is chosen by
+position only, never by its length, so printed value / drawn length is independent evidence of the scale.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Iterable, Mapping, Sequence
+
+TOLERANCE = 0.005
+MIN_CHAINS = 3
+MIN_VALUE_MM, MAX_VALUE_MM = 600.0, 40000.0
+MIN_LINE_PT = 12.0
+_NUMBER = re.compile(r"\d{3,5}|\d{1,2},\d{3}")
+
+
+def _axis_segments(drawings: Iterable[Mapping[str, Any]]) -> dict[str, list[tuple[float, float, float]]]:
+    """Straight lines as (level, from, to): "h" level is y, "v" level is x."""
+    out: dict[str, list[tuple[float, float, float]]] = {"h": [], "v": []}
+    for path in drawings:
+        for item in path.get("items") or ():
+            if item[0] != "l":
+                continue
+            (x0, y0), (x1, y1) = item[1][:2] if isinstance(item[1], tuple) else (item[1].x, item[1].y), \
+                item[2][:2] if isinstance(item[2], tuple) else (item[2].x, item[2].y)
+            if abs(y0 - y1) <= 0.1 and abs(x0 - x1) > 0.1:
+                out["h"].append(((y0 + y1) / 2, min(x0, x1), max(x0, x1)))
+            elif abs(x0 - x1) <= 0.1 and abs(y0 - y1) > 0.1:
+                out["v"].append(((x0 + x1) / 2, min(y0, y1), max(y0, y1)))
+    return out
+
+
+def _joined(segments: Sequence[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+    """Touching pieces of one drawn line as one line."""
+    out: list[list[float]] = []
+    for level, lo, hi in sorted((round(a, 1), b, c) for a, b, c in segments):
+        if out and abs(out[-1][0] - level) <= 0.1 and lo <= out[-1][2] + 0.3:
+            out[-1][2] = max(out[-1][2], hi)
+        else:
+            out.append([level, lo, hi])
+    return [(a, b, c) for a, b, c in out]
+
+
+def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
+                        drawings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Each printed number with the one drawn interval it is centred on."""
+    segments = _axis_segments(drawings)
+    lines = {axis: _joined(segments[axis]) for axis in segments}
+    found = []
+    for text, (x0, y0, x1, y1) in tokens:
+        if not _NUMBER.fullmatch(text.strip()):
+            continue
+        value = float(text.replace(",", ""))
+        if not MIN_VALUE_MM <= value <= MAX_VALUE_MM or max(x1 - x0, y1 - y0) < 1.3 * min(x1 - x0, y1 - y0):
+            continue
+        axis = "h" if x1 - x0 > y1 - y0 else "v"
+        centre, level = ((x0 + x1) / 2, (y0 + y1) / 2) if axis == "h" else ((y0 + y1) / 2, (x0 + x1) / 2)
+        height = min(x1 - x0, y1 - y0)
+        near = sorted((abs(line[0] - level), line) for line in lines[axis]
+                      if abs(line[0] - level) <= 1.6 * height and line[1] < centre < line[2] and line[2] - line[1] >= MIN_LINE_PT)
+        for _gap, (at, lo, hi) in near[:3]:
+            across = lines["v" if axis == "h" else "h"]
+            stops = sorted({round(p, 2) for p, a, b in across if a - 0.6 <= at <= b + 0.6 and lo - 1.0 <= p <= hi + 1.0} | {lo, hi})
+            left = max((p for p in stops if p < centre - 0.2), default=None)
+            right = min((p for p in stops if p > centre + 0.2), default=None)
+            if left is None or right is None or right - left < 8.0:
+                continue
+            if abs((left + right) / 2 - centre) > max(1.5, 0.04 * (right - left)):
+                continue   # a number not centred over the interval does not name it
+            found.append({"value_mm": value, "axis": axis, "drawn_pt": round(right - left, 3), "level_pt": at,
+                          "from_pt": left, "to_pt": right, "mm_per_pt": value / (right - left)})
+            break
+    return found
+
+
+def check_scale_against_chains(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
+                               drawings: Iterable[Mapping[str, Any]], mm_per_pt: float) -> dict[str, Any]:
+    """Whether at least three drawn chains, across both directions, agree with the scale in use within 0.5%."""
+    intervals = dimension_intervals(tokens, drawings)
+    result: dict[str, Any] = {"method": "printed_value_over_drawn_tick_interval", "tolerance": TOLERANCE,
+                              "minimum_chains": MIN_CHAINS, "intervals_measured": len(intervals)}
+
+    def agreeing(scale: float) -> list[dict[str, Any]]:
+        # a printed size is rounded to 5 or 10 mm, so short intervals get that much on top
+        return [i for i in intervals if abs(i["drawn_pt"] * scale - i["value_mm"]) <= max(TOLERANCE * i["value_mm"], 5.0)]
+
+    def chains(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+        return {axis: len({round(r["level_pt"], 0) for r in rows if r["axis"] == axis}) for axis in ("h", "v")}
+
+    if not intervals:
+        return {**result, "status": "UNAVAILABLE", "reason": "no_printed_dimension_over_a_drawn_interval"}
+    ours = agreeing(mm_per_pt)
+    rival = max((agreeing(i["mm_per_pt"]) for i in intervals), key=len)
+    used = chains(ours)
+    # measured on every plausible interval, not only the agreeing ones, so a small scale error is not hidden
+    long = [i for i in intervals if i["value_mm"] >= 2000.0 and abs(i["mm_per_pt"] / mm_per_pt - 1.0) <= 0.03]
+    measured = sum(i["value_mm"] for i in long) / sum(i["drawn_pt"] for i in long) if long else None
+    result.update(scale_in_use_mm_per_pt=round(mm_per_pt, 6), agreeing_intervals=len(ours), agreeing_chains=used,
+                  measured_mm_per_pt=round(measured, 5) if measured else None,
+                  relative_error=round(measured / mm_per_pt - 1.0, 5) if measured else None,
+                  disagreeing=[{k: round(v, 2) if isinstance(v, float) else v for k, v in i.items()} for i in intervals if i not in ours][:20])
+    if sum(used.values()) >= MIN_CHAINS and min(used.values()) >= 1 and 2 * len(ours) >= len(intervals):
+        return {**result, "status": "VERIFIED", "reason": None}
+    if len(rival) > len(ours) and sum(chains(rival).values()) >= MIN_CHAINS:
+        other = sorted(i["mm_per_pt"] for i in rival)[len(rival) // 2]
+        return {**result, "status": "MISMATCH", "reason": "drawn_chains_agree_on_another_scale",
+                "chains_scale_mm_per_pt": round(other, 5), "chains_scale_error": round(other / mm_per_pt - 1.0, 5)}
+    return {**result, "status": "UNVERIFIED", "reason": "fewer_than_three_agreeing_chains_in_both_directions"}
+
+
+MIN_INTERVALS_TO_SET_SCALE = 10
+
+
+def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
+                      drawings: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The scale the plan's own printed sizes agree on, or None.
+
+    An A2 sheet saved at A3 still prints "1:75". Written dimensions govern, so ten or more of them, in both directions,
+    on three or more chains and making up at least half of all those measured, fix the scale the sheet really has.
+    """
+    intervals = _distinct(dimension_intervals(tokens, drawings))
+    if len(intervals) < MIN_INTERVALS_TO_SET_SCALE:
+        return None
+
+    def agreeing(scale: float) -> list[dict[str, Any]]:
+        return [i for i in intervals if abs(i["drawn_pt"] * scale - i["value_mm"]) <= max(TOLERANCE * i["value_mm"], 5.0)]
+
+    best = max((agreeing(i["mm_per_pt"]) for i in intervals if i["value_mm"] >= 1500.0), key=len, default=[])
+    levels = {axis: {round(i["level_pt"]) for i in best if i["axis"] == axis} for axis in ("h", "v")}
+    if (len(best) < MIN_INTERVALS_TO_SET_SCALE or 2 * len(best) < len(intervals) or not all(levels.values())
+            or sum(map(len, levels.values())) < MIN_CHAINS):
+        return None
+    return {"mm_per_pt": sum(i["value_mm"] for i in best) / sum(i["drawn_pt"] for i in best),
+            "agreeing_intervals": len(best), "intervals_measured": len(intervals),
+            "basis": "printed_sizes_over_drawn_intervals"}
+
+
+CHAIN_TOLERANCE_MM = 2.0
+JOIN_PT = 0.15             # 5 mm at 1:100: a run that starts 10 mm further in (a thicker wall) is another length
+MAX_UNPRINTED_SHARE = 0.2
+MAX_PLAUSIBLE_ERROR = 0.2
+MAX_LISTED = 40
+_SMALL_NUMBER = re.compile(r"\d{2,3}")
+
+
+def _distinct(intervals: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    out: dict[tuple, dict[str, Any]] = {}
+    for i in intervals:
+        out.setdefault((i["axis"], round(i["level_pt"], 1), round(i["from_pt"], 1), round(i["to_pt"], 1), i["value_mm"]), dict(i))
+    return list(out.values())
+
+
+def _small_sizes(tokens: Iterable[tuple[str, tuple[float, float, float, float]]]) -> list[tuple[float, float, float]]:
+    return [(float(text), (b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for text, b in ((t.strip(), b) for t, b in tokens)
+            if _SMALL_NUMBER.fullmatch(text) and 40.0 <= float(text) < MIN_VALUE_MM]
+
+
+def _fill_gap(axis: str, level: float, lo: float, hi: float, stops: Sequence[float], small: Sequence[tuple[float, float, float]],
+              mm_per_pt: float) -> list[float] | None:
+    """Printed small sizes (wall thicknesses) for a gap between two larger ones, tick by tick; None if any is missing."""
+    edges = [lo] + [s for s in stops if lo + JOIN_PT < s < hi - JOIN_PT] + [hi]
+    for parts in ([(lo, hi)], list(zip(edges, edges[1:]))):
+        got = []
+        for a, b in parts:
+            drawn, middle = (b - a) * mm_per_pt, (a + b) / 2
+            near = [(abs(along - middle), value) for value, along, off in
+                    ((v, x, y) if axis == "h" else (v, y, x) for v, x, y in small)
+                    if abs(value - drawn) <= 5.0 and abs(off - level) <= 16.0 and abs(along - middle) <= 22.0]
+            if not near:
+                break
+            got.append(min(near)[1])
+        else:
+            return got
+    return None
+
+
+def reconcile_sub_chains(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
+                         drawings: Iterable[Mapping[str, Any]], mm_per_pt: float) -> dict[str, Any]:
+    """CL12: each overall size against the run of sizes drawn over exactly the same length on a parallel line.
+
+    The printed numbers are added as printed. Runs that leave part of the overall without a printed size are listed as
+    gaps, never filled from the drawing.
+    """
+    tokens, drawings = list(tokens), list(drawings)
+    rows = [i for i in _distinct(dimension_intervals(tokens, drawings))
+            if abs(i["mm_per_pt"] / mm_per_pt - 1.0) <= MAX_PLAUSIBLE_ERROR]
+    small = _small_sizes(tokens)
+    segments = _axis_segments(drawings)
+    closed, broken, gaps = [], [], []
+    seen: set[tuple] = set()
+    for whole in rows:
+        axis, lo, hi = whole["axis"], whole["from_pt"], whole["to_pt"]
+        for level in sorted({i["level_pt"] for i in rows if i["axis"] == axis and abs(i["level_pt"] - whole["level_pt"]) > 1.0}):
+            run = sorted((i for i in rows if i["axis"] == axis and i["level_pt"] == level
+                          and i["from_pt"] >= lo - JOIN_PT and i["to_pt"] <= hi + JOIN_PT), key=lambda i: i["from_pt"])
+            if len(run) < 2 or any(b["from_pt"] < a["to_pt"] - JOIN_PT for a, b in zip(run, run[1:])):
+                continue
+            stops = sorted({p for p, a, b in segments["v" if axis == "h" else "h"] if a - 0.6 <= level <= b + 0.6})
+            sizes, missing, at = [], 0.0, lo
+            for piece in [*run, {"from_pt": hi, "to_pt": hi, "value_mm": None}]:
+                if piece["from_pt"] - at > JOIN_PT:
+                    filled = _fill_gap(axis, level, at, piece["from_pt"], stops, small, mm_per_pt)
+                    if filled is None:
+                        missing += (piece["from_pt"] - at) * mm_per_pt
+                    else:
+                        sizes += filled
+                if piece["value_mm"] is not None:
+                    sizes.append(piece["value_mm"])
+                at = piece["to_pt"]
+            row = {"axis": axis, "overall_mm": whole["value_mm"], "sizes_mm": sizes, "level_pt": round(level, 1),
+                   "from_pt": round(lo, 1), "to_pt": round(hi, 1)}
+            key = (axis, row["level_pt"], row["from_pt"], row["to_pt"], whole["value_mm"])
+            if key in seen:   # the same overall is often printed on several lines
+                continue
+            seen.add(key)
+            if missing > MAX_UNPRINTED_SHARE * whole["value_mm"]:
+                continue      # a few sizes inside a long overall are not its sub-chain
+            if missing:
+                gaps.append({**row, "unprinted_mm": round(missing, 0)})
+                continue
+            error = sum(sizes) - whole["value_mm"]
+            (closed if abs(error) <= CHAIN_TOLERANCE_MM else broken).append({**row, "difference_mm": round(error, 1)})
+    return {"tolerance_mm": CHAIN_TOLERANCE_MM, "closed_count": len(closed), "open_count": len(broken), "gap_count": len(gaps),
+            "closed": closed[:MAX_LISTED], "open": broken[:MAX_LISTED], "gaps": gaps[:MAX_LISTED],
+            "status": "UNAVAILABLE" if not closed and not broken else "DISAGREES" if broken else "RECONCILED"}
+
+
+MIN_SIZES_TO_CONFIRM = 4
+LONG_SIZE_MM = 3000.0
+MIN_ROOMS_TO_SET_SCALE = 3
+ROOM_SIZE_TOLERANCE = 0.06
+_ROOM_SIZE_RE = re.compile(r"(\d{1,2}\.\d{1,2}|\d{4,5})\s*(?:m|mm)?\s*[xX\u00d7]\s*(\d{1,2}\.\d{1,2}|\d{4,5})\s*(?:m|mm)?(?![\d.])")
+
+
+def dimensions_confirm(mm_per_pt: float, tokens: Iterable[tuple[str, tuple[float, float, float, float]]], drawings: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether the sizes printed on the plan's own dimension lines come out right at this scale.
+
+    Four different sizes, two of them long, and twice as many as agree on any other scale. Window sizes printed beside a
+    dimension line agree on nothing, so they neither help nor count against it.
+    """
+    intervals = [i for i in _distinct(dimension_intervals(tokens, drawings)) if i["drawn_pt"] > 0]
+
+    def sizes_right(scale: float) -> set[float]:
+        return {i["value_mm"] for i in intervals if abs(i["drawn_pt"] * scale - i["value_mm"]) <= max(TOLERANCE * i["value_mm"], 5.0)}
+
+    right = sizes_right(mm_per_pt)
+    if len(right) < MIN_SIZES_TO_CONFIRM or sum(v >= LONG_SIZE_MM for v in right) < 2:
+        return False
+    rival = max((len(sizes_right(i["mm_per_pt"])) for i in intervals if abs(i["mm_per_pt"] / mm_per_pt - 1.0) > 0.03), default=0)
+    return len(right) >= 2 * rival
+
+
+def scale_from_room_sizes(words: Iterable[Any], regions: Iterable[Mapping[str, Any]], printed_mm_per_pt: Iterable[float] = ()) -> dict[str, Any] | None:
+    """The scale at which rooms measure the size printed in them ("BED 1 4.1 x 4.2"), when three or more agree.
+
+    Two rooms are enough where they come out at a scale that is also printed on the sheet (``printed_mm_per_pt``).
+    """
+    words = [(*(float(v) for v in w[:4]), str(w[4])) for w in words]
+    long = [w for w in words if len(w[4]) >= 4]
+    if 2 * sum(w[3] - w[1] > w[2] - w[0] for w in long) > len(long):        # a sheet filed on its side
+        words = [(w[1], w[0], w[3], w[2], w[4]) for w in words]
+        regions = [dict(r, polygon_pdf_pts=[(q[1], q[0]) for q in r.get("polygon_pdf_pts") or ()]) for r in regions]
+    rows: dict[int, list[tuple[float, float, float, str]]] = {}
+    for w in words:
+        x0, y0, x1, y1 = w[:4]
+        rows.setdefault(round((y0 + y1) / 6.0), []).append((x0, x1, (y0 + y1) / 2, str(w[4])))
+    sizes = []
+    for row in rows.values():
+        row.sort()
+        text, at = "", []
+        for x0, x1, y, t in row:
+            if at and x0 - at[-1][1] > 12.0:
+                text, at = text + " | ", at + [(x0, x0, y)] * 3
+            text, at = text + t + " ", at + [(x0, x1, y)] * (len(t) + 1)
+        for m in _ROOM_SIZE_RE.finditer(text):
+            a, b = (float(v) * (1000.0 if "." in v else 1.0) for v in m.groups())
+            if 800.0 <= min(a, b) and max(a, b) <= 15000.0:
+                spot = (a, b, (at[m.start()][0] + at[m.end() - 1][1]) / 2, at[m.start()][2])
+                if not any({a, b} == {q[0], q[1]} and abs(q[2] - spot[2]) + abs(q[3] - spot[3]) <= 16.0 for q in sizes):     # read twice
+                    sizes.append(spot)
+    found: list[float] = []
+    for r in regions:
+        pts = r.get("polygon_pdf_pts") or ()
+        if len(pts) < 4:
+            continue
+        xs, ys = [float(q[0]) for q in pts], [float(q[1]) for q in pts]
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, [*pts[1:], pts[0]]))) / 2
+        inside = [s for s in sizes if x0 <= s[2] <= x1 and y0 <= s[3] <= y1]
+        if not inside or area < 0.75 * (x1 - x0) * (y1 - y0):
+            continue                    # only a plain four-sided room has one width and one length
+        fits = []
+        for a, b, _x, _y in inside:
+            one, two = min(((p / (x1 - x0), q / (y1 - y0)) for p, q in ((a, b), (b, a))), key=lambda w: abs(w[0] / w[1] - 1.0))
+            if abs(one / two - 1.0) <= 2 * ROOM_SIZE_TOLERANCE:
+                fits.append((one + two) / 2)
+        if len(fits) == 1:
+            found.append(fits[0])
+    for printed in sorted(set(printed_mm_per_pt)):
+        agree = [v for v in found if abs(v / printed - 1.0) <= ROOM_SIZE_TOLERANCE]
+        if len(agree) >= 2 and 3 * len(agree) >= 2 * len(found):
+            return {"mm_per_pt": float(printed), "rooms_agreeing": len(agree), "rooms_with_a_size": len(found)}
+    if len(found) < MIN_ROOMS_TO_SET_SCALE:
+        return None
+    middle = sorted(found)[len(found) // 2]
+    agree = [v for v in found if abs(v / middle - 1.0) <= ROOM_SIZE_TOLERANCE]
+    if len(agree) < MIN_ROOMS_TO_SET_SCALE or 3 * len(agree) < 2 * len(found):
+        return None
+    return {"mm_per_pt": sum(agree) / len(agree), "rooms_agreeing": len(agree), "rooms_with_a_size": len(found)}
+
+
+def areas_confirm_scale(regions: Iterable[Mapping[str, Any]], printed: Iterable[Mapping[str, Any]], mm_per_pt: float) -> bool:
+    """Whether three or more rooms measure the area printed in them, and most of those with one do."""
+    drawn = {}
+    for r in regions:
+        pts = r.get("polygon_pdf_pts") or ()
+        if len(pts) >= 3:
+            drawn[str(r.get("region_id"))] = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, [*pts[1:], pts[0]]))) / 2 * (mm_per_pt / 1000.0) ** 2
+    pairs = [(drawn[str(p.get("region_id"))], float(p["area_m2"])) for p in printed if str(p.get("region_id")) in drawn and p.get("area_m2")]
+    right = [1 for a, b in pairs if abs(a / b - 1.0) <= 2 * ROOM_SIZE_TOLERANCE]
+    return len(right) >= MIN_ROOMS_TO_SET_SCALE and 2 * len(right) >= len(pairs)
+
+
+def doors_confirm_scale(openings: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether the doors drawn on the plan are the width doors are made.
+
+    A sheet saved at the next paper size draws an 820 door 580 or 1160 wide, so four ordinary doors, or three at exactly the sizes
+    doors are made in, rule that out.
+    """
+    widths = sorted(float(o["measured_leaf_width_mm"]) for o in openings if o.get("detector") == "drawn_swing_arc" and o.get("measured_leaf_width_mm"))
+    made = [w for w in widths if any(abs(w - size) <= 8.0 for size in (620.0, 720.0, 770.0, 820.0, 870.0, 920.0))]
+    if len(made) >= 3 and 2 * len(made) > len(widths):
+        return True
+    ordinary = [w for w in widths if 680.0 <= w <= 940.0]
+    return len(ordinary) >= 4 and 2 * len(ordinary) > len(widths) and 700.0 <= widths[len(widths) // 2] <= 930.0

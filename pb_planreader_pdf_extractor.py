@@ -2031,6 +2031,30 @@ class GenericPlanReaderExtractor:
                 "members": canonical_structural_member_objects,
             }
 
+            # Review-only fabrication extraction from the existing physical census.
+            # Never changes issued quantities or substitutes bbox length for a cut.
+            try:
+                from pb_structural_authorized_procurement import resolve_fabrication_lengths
+                from pb_structural_member_procurement_bridge import reconcile_member_lengths
+                cuts, missing = reconcile_member_lengths(
+                    structural_support, resolve_fabrication_lengths(structural_support)
+                )
+                self.canonical_structural_members_live["fabrication_review"] = {
+                    "cuts": [asdict(cut) for cut in cuts],
+                    "missing_lengths": list(missing),
+                    "member_scope": structural_support.selector.decision_scope_id,
+                    "source_sha256": structural_support.selector.source_sha256,
+                    "snapshot_id": structural_support.selector.snapshot_id,
+                    "geometry_provider_status": "not_available_for_secondary_support_scope",
+                    "commercial_projection_allowed": False,
+                }
+            except Exception:
+                self.canonical_structural_members_live["fabrication_review"] = {
+                    "status": "abstained",
+                    "reason": "fabrication_review_unavailable",
+                    "commercial_projection_allowed": False,
+                }
+
             # Structural coverage SHADOW only. It reissues the already-resolved
             # producer-owned member universe and quantity trace. Failure here is
             # diagnostic only and must never change live prediction publication.
@@ -5131,6 +5155,21 @@ class GenericPlanReaderExtractor:
             }
             self.extraction_status["roof_covering_shadow"] = "failed"
         self._mark_performance("roof_covering_shadow_complete")
+
+        # Native roof framing axis discovery is source-scoped review evidence.
+        # It cannot establish a physical member census or metric 3D endpoints.
+        try:
+            from pb_structural_roof_endpoint_discovery import discover_roof_member_endpoints
+            self.canonical_structural_members_live["roof_endpoint_review"] = (
+                discover_roof_member_endpoints(doc, target_pages, _native_text, _source_sha256())
+            )
+        except Exception as exc:
+            self.canonical_structural_members_live["roof_endpoint_review"] = {
+                "status": "abstained",
+                "reason": f"roof_endpoint_discovery_failed:{type(exc).__name__}",
+                "commercial_projection_allowed": False,
+            }
+
 
         # Assemble the source-revision canonical Building -> Level graph only
         # after every live object family has completed. Storey ownership is

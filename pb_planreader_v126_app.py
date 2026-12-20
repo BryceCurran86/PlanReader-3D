@@ -1,4 +1,4 @@
-"""Production entry point for Premier Brushworks PlanReader v1.3.5."""
+"""Production entry point for PlanReader v1.3.5."""
 
 import pb_planreader_v11_app as launcher
 from pb_gemini_v126 import apply as apply_gemini_v126

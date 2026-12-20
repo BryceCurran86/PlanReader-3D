@@ -11,6 +11,7 @@ test("appliance catalogue options render bounded named parts and compatible fini
   const item=entries[0],target=item.targets[0],{group,worktop}=createCatalogueFixture(item.visual,target);
   assert.ok(group.children.length>=3&&group.children.length<=10,shape);
   assert.ok(group.children.every(c=>c instanceof THREE.Mesh&&c.geometry.attributes.position.count>0));
+  if(shape==="oven")assert.equal(group.children.find(c=>c.name==="Oven control knobs").userData.detailParts.length,4);
   assert.equal(worktop,undefined);assert.ok(itemCanRotate(item));
   const box=new THREE.Box3().setFromObject(group),size=box.getSize(new THREE.Vector3());
   assert.ok(size.x<=item.visual.widthM+.01&&size.y<=item.visual.heightM+.01&&size.z<=item.visual.depthM+.01,shape);

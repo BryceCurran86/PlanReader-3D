@@ -12,8 +12,8 @@ from pb_live_external_wall_surface_area_quantity_publication import (
 from tests.test_live_external_physical_net_wall_publication import _chain
 
 
-def _produced():
-    wall_opening,physical_void,gross,roles,void,source_wall = _chain()
+def _produced(*, valid_gross_polygon=False):
+    wall_opening,physical_void,gross,roles,void,source_wall = _chain(valid_gross_polygon=valid_gross_polygon)
     result=compose_live_external_physical_net_wall_publication(
         wall_opening_composition=wall_opening,
         physical_void_composition=physical_void,
@@ -132,3 +132,42 @@ def test_blocked_original_aggregate_cannot_launder_per_wall_net_m2(
     # An invalid retrospective claim cannot mutate the actual source result.
     assert produced.quantity_evidence.blocking_reasons==()
     assert len(publish_live_per_wall_surface_area_quantities(produced))==1
+
+
+def test_net_wall_source_seal_projects_as_nonbillable_physical_reference():
+    from pb_live_external_wall_surface_area_quantity_publication import project_live_per_wall_surface_review_rows
+    from pb_customer_output_verification import verify_sealed_customer_output
+    from pb_takeoff_authority_v164 import is_excluded_takeoff_row
+    original = _produced()
+    rows = project_live_per_wall_surface_review_rows(original, workspace_id=7, project_id="synthetic-source-wall-project")
+    run = seal_live_per_wall_surface_area_run(original, workspace_id=7, project_id="synthetic-source-wall-project")
+    checked = verify_sealed_customer_output(run, rows)
+    assert checked.customer_row_count == 1
+    assert set(checked.verified_quantity_ids) == {run.quantities[0].quantity_id}
+    row = rows[0]
+    assert row["quantity"] == original.canonical_walls[0].net_area_m2
+    assert row["quantity_status"] == "To review"
+    assert row["finish_system"] == ""
+    assert row["quantity_family"] == "wall_net_area"
+    assert row["row_role"] == "reference_only"
+    assert is_excluded_takeoff_row(row)
+    assert row["commercial_projection_provenance"]["quantity"]["metadata"]["commercial_finish_permission"] is False
+    invalid = replace(original, quantity_evidence=replace(original.quantity_evidence, blocking_reasons=("unproven",)))
+    assert project_live_per_wall_surface_review_rows(invalid, workspace_id=7, project_id="synthetic-source-wall-project") == ()
+
+
+def test_gross_and_net_external_wall_references_are_separate_and_excluded():
+    from pb_live_external_wall_surface_area_quantity_publication import project_live_per_wall_surface_review_rows
+    from pb_takeoff_authority_v164 import is_excluded_takeoff_row
+    original=_produced(valid_gross_polygon=True)
+    rows=project_live_per_wall_surface_review_rows(original,workspace_id=7,project_id="synthetic-source-wall-project",include_gross=True)
+    assert len(rows)==2
+    by_family={r["quantity_family"]:r for r in rows}
+    wall=original.canonical_walls[0]
+    assert by_family["wall_gross_area"]["quantity"]==wall.gross_area_m2
+    assert by_family["wall_net_area"]["quantity"]==wall.net_area_m2
+    assert all(is_excluded_takeoff_row(r) and r["row_role"]=="reference_only" for r in rows)
+    assert by_family["wall_net_area"]["quantity_id"]==publish_live_per_wall_surface_area_quantities(original)[0].quantity_id
+    corrupt=replace(original,canonical_walls=(replace(wall,gross_polygon_wkb_hex=wall.net_polygon_wkb_hex),))
+    remaining=project_live_per_wall_surface_review_rows(corrupt,workspace_id=7,project_id="synthetic-source-wall-project",include_gross=True)
+    assert [r["quantity_family"] for r in remaining]==["wall_net_area"]

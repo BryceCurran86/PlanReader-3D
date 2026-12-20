@@ -3,8 +3,57 @@ import * as THREE from "three";
 import {openingFinishLayout,coveringFor,fullArchitrave,profileSection} from "./openingFinishGeometry.ts";
 import type {FinishPart} from "./openingFinishGeometry.ts";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
+import {freezeStaticMesh,getPooledMaterial,sharedUnitBox,sharedUnitRoundedBox} from "./renderPerformancePool.ts";
 function finishMaterial(o:WallAdditionOpening,part:FinishPart,color:number){
- const m=coveringFor(o,part);return new THREE.MeshStandardMaterial({color,roughness:m==="clear-timber"?.38:m==="brushed-metal"?.32:m==="powder-coated-aluminium"?.48:.63,metalness:m==="brushed-metal"?.85:m==="powder-coated-aluminium"?.25:0});
+ const m=coveringFor(o,part);
+ return getPooledMaterial(`opening-finish:${m}:${color}`,()=>new THREE.MeshPhysicalMaterial({
+  color,
+  roughness:m==="clear-timber"?.34:m==="brushed-metal"?.28:m==="powder-coated-aluminium"?.32:.38,
+  metalness:m==="brushed-metal"?.88:m==="powder-coated-aluminium"?.48:.02,
+  clearcoat:m==="clear-timber"?.42:m==="painted-timber"?.20:.12,
+  clearcoatRoughness:.28,
+  envMapIntensity:m==="powder-coated-aluminium"||m==="brushed-metal"?1.35:1.1,
+ }));
+}
+let doorTexturesCache:Record<"garage"|"panel",{normalMap:THREE.DataTexture;roughnessMap:THREE.DataTexture}>|null=null;
+function doorPanelTextures(kind:"garage"|"panel"){
+ if(!doorTexturesCache){
+  const make=(isGarage:boolean)=>{
+   const size=256,nrm=new Uint8Array(size*size*4),rgh=new Uint8Array(size*size*4),h=new Float32Array(size*size);
+   for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const u=x/size,v=y/size,grain=(((Math.imul(x+17,73856093)^Math.imul(y+31,19349663))>>>0)%11-5)*0.008;
+    let elev=0.85,rough=isGarage?0.36:0.38;
+    if(isGarage){
+     // 4 horizontal Colorbond sectional panels + crisp bevel grooves & fine micro-ribs
+     const p=(v*4)%1,rib=(v*24)%1;
+     const seam=p<0.025||p>0.975,bevel=p<0.06||p>0.94;
+     const microRib=rib<0.07?0.06:0;
+     elev=seam?0.08:bevel?0.50:0.88-microRib;
+     rough=seam?0.88:bevel?0.52:0.34+microRib*2.2+grain;
+    }else{
+     // Contemporary architectural recessed horizontal router lines (4 clean grooves)
+     const margin=u>0.06&&u<0.94;
+     const groove=margin&&[0.2,0.4,0.6,0.8].some(g=>Math.abs(v-g)<0.008);
+     const edgeBevel=u<0.018||u>0.982||v<0.012||v>0.988;
+     elev=groove?0.20:edgeBevel?0.55:0.86;
+     rough=groove?0.74:edgeBevel?0.48:0.36+grain;
+    }
+    h[y*size+x]=elev;
+    const i=(y*size+x)*4,rv=Math.max(20,Math.min(250,Math.round(rough*255)));
+    rgh[i]=rgh[i+1]=rgh[i+2]=rv;rgh[i+3]=255;
+   }
+   const at=(x:number,y:number)=>h[Math.max(0,Math.min(size-1,y))*size+Math.max(0,Math.min(size-1,x))];
+   for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const dx=(at(x-1,y)-at(x+1,y))*2.8,dy=(at(x,y-1)-at(x,y+1))*2.8,len=Math.hypot(dx,dy,1),i=(y*size+x)*4;
+    nrm[i]=Math.round(127.5*(1+dx/len));nrm[i+1]=Math.round(127.5*(1+dy/len));nrm[i+2]=Math.round(127.5*(1+1/len));nrm[i+3]=255;
+   }
+   const normalMap=new THREE.DataTexture(nrm,size,size,THREE.RGBAFormat);normalMap.colorSpace=THREE.NoColorSpace;normalMap.anisotropy=4;normalMap.userData.sharedTexture=true;normalMap.needsUpdate=true;
+   const roughnessMap=new THREE.DataTexture(rgh,size,size,THREE.RGBAFormat);roughnessMap.colorSpace=THREE.NoColorSpace;roughnessMap.anisotropy=4;roughnessMap.userData.sharedTexture=true;roughnessMap.needsUpdate=true;
+   return {normalMap,roughnessMap};
+  };
+  doorTexturesCache={garage:make(true),panel:make(false)};
+ }
+ return doorTexturesCache[kind];
 }
 function mitredArchitrave(wall:WallVisual,o:WallAdditionOpening,side:"left"|"right"){
  const l=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l,sign=side==="left"?1:-1;
@@ -37,14 +86,14 @@ export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  const boxes=[[t/2,h/2,t,h],[w-t/2,h/2,t,h],[w/2,h-t/2,w-2*t,t]];
  if(o.openingKind==="window")boxes.push([w/2,t/2,w-2*t,t]);
  const dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
- const frame=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),finishMaterial(o,"frame",o.frameColor??(o.openingKind==="window"?0x4b5558:0xe8e6df)),boxes.length);
+ const frame=new THREE.InstancedMesh(sharedUnitBox(),finishMaterial(o,"frame",o.frameColor??(o.openingKind==="window"?0x32383d:0xf4f2ec)),boxes.length);
  const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
  for(const [i,[x,y,sx,sy]] of boxes.entries()){
   obj.position.set(wall.start[0]+dx*(o.offsetM+x),o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x));
   obj.scale.set(sx,sy,depth);obj.updateMatrix();frame.setMatrixAt(i,obj.matrix);
  }
  frame.instanceMatrix.needsUpdate=true;frame.computeBoundingBox();frame.computeBoundingSphere();
- frame.userData.openingComponent={openingId:o.openingId,part:"frame"};frame.userData.nominalOpeningFrame=true;frame.castShadow=true;frame.receiveShadow=true;return frame;
+ frame.userData.openingComponent={openingId:o.openingId,part:"frame"};frame.userData.nominalOpeningFrame=true;frame.castShadow=true;frame.receiveShadow=true;return freezeStaticMesh(frame);
 }
 /** Exterior sliders are glazed joinery; internal sliders are neutral painted
  * leaves unless a finish is explicitly selected. Presentation only. */
@@ -56,7 +105,22 @@ export function nominalDoorSlab(wall:WallVisual,o:WallAdditionOpening):THREE.Mes
  const l=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
  const glazed=isGlazedSlider(wall,o),width=o.doorLeafWidthM??(o.widthM-.014);
  const border=Math.min(.045,width/8,o.heightM/8);
- const mesh=new THREE.Mesh(glazed?new THREE.BoxGeometry(width-2*border,o.heightM-2*border,.012):new RoundedBoxGeometry(width,o.heightM-.014,.038,2,.0025),glazed?createArchitecturalGlass(o.glassFinish??"clear"):new THREE.MeshStandardMaterial({color:isExteriorBoundaryWall(wall)&&o.doorMechanism==="swing"?0x41474c:0xf0efeb,roughness:.68,metalness:0}));
+ const isGarage=o.doorMechanism==="garage";
+ const isExtEntry=isExteriorBoundaryWall(wall)&&o.doorMechanism==="swing";
+ const dTex=!glazed?doorPanelTextures(isGarage?"garage":"panel"):null;
+ const leafMat=glazed
+  ? createArchitecturalGlass(o.glassFinish??"clear")
+  : new THREE.MeshPhysicalMaterial({
+     color:isGarage?0x444b51:isExtEntry?0x41474c:0xf0efeb,
+     normalMap:dTex!.normalMap,roughnessMap:dTex!.roughnessMap,
+     normalScale:new THREE.Vector2(isGarage?1.25:.75,isGarage?1.25:.75),
+     roughness:1.0,
+     metalness:isGarage?.36:.02,
+     clearcoat:isGarage?.28:isExtEntry?.34:.22,
+     clearcoatRoughness:.30,
+     envMapIntensity:isGarage?1.35:1.15,
+    });
+ const mesh=new THREE.Mesh(glazed?new THREE.BoxGeometry(width-2*border,o.heightM-2*border,.012):new RoundedBoxGeometry(width,o.heightM-.014,.038,2,.0025),leafMat);
  mesh.userData.glazedSlider=glazed;
  mesh.castShadow=!glazed;mesh.receiveShadow=true;
  mesh.position.set(wall.start[0]+dx*(o.offsetM+o.widthM/2),o.sillHeightM+o.heightM/2,wall.start[1]+dz*(o.offsetM+o.widthM/2));
@@ -78,7 +142,7 @@ export function glazedSliderSash(wall:WallVisual,o:WallAdditionOpening,track=0){
   parts.push(g);
  }
  const geometry=mergeGeometries(parts,false);parts.forEach(g=>g.dispose());if(!geometry)return null;
- const mesh=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:o.frameColor??0x50585a,roughness:.42,metalness:.35}));
+ const mesh=new THREE.Mesh(geometry,getPooledMaterial(`slider-sash:${o.frameColor??0x343a3f}`,()=>new THREE.MeshStandardMaterial({color:o.frameColor??0x343a3f,roughness:.30,metalness:.55,envMapIntensity:1.35})));
  mesh.name="Glazed slider aluminium sash";mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.openingComponent={openingId:o.openingId,part:"frame"};return mesh;
 }
 
@@ -106,11 +170,11 @@ export function windowDetailVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  }
  const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
  function batch(rows:Strip[],color:number,metalness:number,roughness:number,name:string){
-  const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color,metalness,roughness}),rows.length);
+  const mesh=new THREE.InstancedMesh(sharedUnitBox(),getPooledMaterial(`win-detail:${color}:${metalness}:${roughness}`,()=>new THREE.MeshStandardMaterial({color,metalness,roughness})),rows.length);
   rows.forEach(([x,y,sx,sy,sz,offset],i)=>{obj.position.set(wall.start[0]+dx*(o.offsetM+x)-dz*offset,o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x)+dx*offset);obj.scale.set(sx,sy,sz);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);});
-  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.name=name;mesh.userData.openingComponent={openingId:o.openingId,part:"frame"};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;return mesh;
+  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.name=name;mesh.userData.openingComponent={openingId:o.openingId,part:"frame"};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;mesh.castShadow=metalness>0;return freezeStaticMesh(mesh);
  }
- return [batch(seals,0x252a2b,0,.93,"Window glazing seals"),batch(aluminium,o.frameColor??0x4a5357,.52,.38,"Window sash and sill")];
+ return [batch(seals,0x1f2325,0,.92,"Window glazing seals"),batch(aluminium,o.frameColor??0x31373c,.58,.30,"Window sash and sill")];
 }
 
 /** Independently selectable face finishes. Dimensions are illustrative only. */
@@ -124,10 +188,10 @@ export function openingTrimVisual(wall:WallVisual,o:WallAdditionOpening):THREE.M
  for(const part of ["jamb-left","jamb-right","architrave-left","architrave-right"] as const){
   if(part.startsWith("architrave")&&fullArchitrave(wall,o)){const mesh=mitredArchitrave(wall,o,part.endsWith("left")?"left":"right");if(mesh){result.push(mesh);continue;}}
   const strips=layout.filter(s=>s.part===part);if(!strips.length)continue;
-  const mesh=new THREE.InstancedMesh(new RoundedBoxGeometry(1,1,1,2,.07),finishMaterial(o,part,o.trimColors?.[part]??o.frameColor??0xe8e6df),strips.length);
+  const mesh=new THREE.InstancedMesh(sharedUnitRoundedBox(),finishMaterial(o,part,o.trimColors?.[part]??o.frameColor??0xe8e6df),strips.length);
   const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
   strips.forEach((s,i)=>{const x=(s.x0+s.x1)/2,y=(s.y0+s.y1)/2;obj.position.set(wall.start[0]+dx*(o.offsetM+x)-dz*s.offset,o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x)+dx*s.offset);obj.scale.set(s.x1-s.x0,s.y1-s.y0,s.depth);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);});
-  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.userData.openingComponent={openingId:o.openingId,part};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;mesh.castShadow=true;mesh.name=part;result.push(mesh);
+  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.userData.openingComponent={openingId:o.openingId,part};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;mesh.castShadow=true;mesh.name=part;result.push(freezeStaticMesh(mesh));
  }
  return result;
 }
