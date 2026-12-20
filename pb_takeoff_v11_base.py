@@ -235,15 +235,16 @@ EXCLUSION or CLARIFICATION. Return structured data only.
             row = dict(row)
             # Critical rule: AI take-off never invents pricing.
             row["rate_per_unit"] = 0.0
-            values = [row.get(col, "") for col in app.TAKEOFF_COLUMNS]
+            TAKEOFF_COLUMNS = app.TAKEOFF_COLUMNS
+            values = [row.get(col, "") for col in TAKEOFF_COLUMNS]
             app.lexecute(
                 """
                 INSERT INTO takeoff_rows(workspace_id,section,element,location,substrate,finish_system,
                     quantity,unit,quantity_status,source_page,source_reference,inclusion_status,
-                    coats,coverage_m2_per_litre,productivity_m2_per_hour,rate_per_unit,confidence,notes,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    coats,coverage_m2_per_litre,productivity_m2_per_hour,rate_per_unit,confidence,notes,row_role,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                (workspace_id, *values, app.now_stamp(), app.now_stamp()),
+                (workspace_id, *values, str(row.get("row_role") or ""), app.now_stamp(), app.now_stamp()),
             )
             counts["takeoff"] += 1
 
@@ -421,8 +422,8 @@ EXCLUSION or CLARIFICATION. Return structured data only.
                 """
                 INSERT INTO takeoff_rows(workspace_id,section,element,location,substrate,finish_system,
                     quantity,unit,quantity_status,source_page,source_reference,inclusion_status,
-                    coats,coverage_m2_per_litre,productivity_m2_per_hour,rate_per_unit,confidence,notes,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    coats,coverage_m2_per_litre,productivity_m2_per_hour,rate_per_unit,confidence,notes,row_role,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     workspace_id, section, element, location, substrate, finish_system, quantity, unit,
@@ -430,7 +431,7 @@ EXCLUSION or CLARIFICATION. Return structured data only.
                     source_note or (f"JobHub package {package_no}" if package_no else "JobHub live take-off"),
                     "INCLUSION", app.to_float(raw.get("coats"), 1), 12.0,
                     app.to_float(raw.get("productivity_m2_per_hour"), 8.0), rate,
-                    str(raw.get("confidence") or raw.get("flags") or ""), " · ".join(notes),
+                    str(raw.get("confidence") or raw.get("flags") or ""), " · ".join(notes), "",
                     app.now_stamp(), app.now_stamp(),
                 ),
             )
