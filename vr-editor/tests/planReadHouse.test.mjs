@@ -56,3 +56,13 @@ test("a wall read off a plan can be moved though its neighbours only nearly meet
  assert.ok(Math.abs(next.ceilings[0].end[1]-4.14)<1e-3);assert.ok(Math.abs(next.ceilings[1].start[1]-4.26)<1e-3);
  assert.ok(localBuildingShell(next.walls,next.ceilings,settings));
 });
+test("fittings stay in a house whose outer walls do not quite close, and one the moved wall runs into steps clear",async()=>{
+ const {currentItemPlacements,relocateFloorFixtures,localFloorHostId}=await import("../src/itemPlacement.ts");
+ const gap=walls.map(w=>w.proposalId==="design-w"?{...w,end:[0,3]}:w),bench=z=>({id:"b"+z,itemId:"cabinets-kitchen-island-2100-mm-polar-white",hostId:localFloorHostId("ground"),target:"floor",point:[7.5,.002,z],normal:[0,1,0],side:1,turn:0});
+ const draft={sourceKey:"s",items:[bench(1.5),bench(6)],past:[],future:[]};
+ const seen=(d,w)=>currentItemPlacements(d.items,{objects:[]},w,false,ceilings).length;
+ assert.equal(seen(draft,gap),2);
+ const moved=gap.map(w=>w.proposalId==="design-mid"?{...w,start:[.07,5.8],end:[9.93,5.8]}:w),after=relocateFloorFixtures(draft,moved,"ground",gap);
+ assert.ok(after);assert.equal(seen(after,moved),2);
+ assert.deepEqual(after.items[0].point,draft.items[0].point);assert.notDeepEqual(after.items[1].point,draft.items[1].point);
+});

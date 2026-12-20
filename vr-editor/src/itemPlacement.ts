@@ -2,7 +2,7 @@ import {openingsApart} from "./openingOverlap.ts";
 import {roomFloorHostId,roomFloorContains,roomFloorCentre,subdivideFloorRegions,roomFloorVertices} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
 import {ceilingProfileOffset} from "./ceilingFeatures.ts";
-import {localOutline,reconcilePreviewBoundary} from "./localOutline.ts";
+import {localOutline,reconcilePreviewBoundary,outlineArea} from "./localOutline.ts";
 import {profileDetails,isExteriorBoundaryWall,wallAssembly} from "./wallProfiles.ts";
 import { catalogueGroupLabel, getCatalogueItem } from "./itemCatalogue.ts";
 import type { CatalogueItem, ItemTarget, TimberVisual, ItemVisual } from "./itemCatalogue.ts";
@@ -17,7 +17,19 @@ import type { SceneManifest } from "./types.ts";
 export function previewFixtureOutline(walls:readonly import("./buildPlacement.ts").PlacedWall[]){
  const exact=localOutline(walls);if(exact)return exact;
  if(!walls.length||!walls.every(isExteriorBoundaryWall))return null;
- const repaired=reconcilePreviewBoundary(walls);return repaired?localOutline(repaired):null;
+ const repaired=reconcilePreviewBoundary(walls),ring=repaired&&localOutline(repaired);
+ if(ring)return ring;
+ // Outer walls read off a plan may still have a gap or a step that will not close. The fittings stay in the house all the same: use the line round all of it.
+ if(!walls.every(w=>w.proposalId.startsWith("design-")))return null;
+ const points=roundAll(walls.flatMap(w=>[w.start,w.end]));
+ return points.length>2?{points,edges:[],areaM2:outlineArea(points)??0}:null;
+}
+function roundAll(all:readonly PlanPoint[]):PlanPoint[]{
+ const p=[...all].sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+ const half=(list:readonly PlanPoint[])=>{const out:PlanPoint[]=[];
+  for(const q of list){while(out.length>1){const a=out[out.length-2],b=out[out.length-1];if((b[0]-a[0])*(q[1]-a[1])-(b[1]-a[1])*(q[0]-a[0])>1e-9)break;out.pop();}out.push(q);}
+  return out.slice(0,-1);};
+ return [...half(p),...half([...p].reverse())];
 }
 export type Vector = [number, number, number];
 export type OpeningSize = { widthM: number; heightM: number; door: boolean; window?: boolean };
@@ -662,10 +674,13 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
 /** Keep unchanged fittings where they fit; relocate only invalid floor fittings.
  * Search bounded nearby positions inside the updated floor, checking the whole
  * fixture envelope and already retained fittings. Never delete a placement. */
-export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[],levelId?:string):ItemDraft|null{
+export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[],levelId?:string,before?:readonly WallVisual[]):ItemDraft|null{
  let items=[...draft.items],changed=false;
+ const read=walls.some(w=>w.proposalId.startsWith("design-"));
+ // A fitting read off a plan may already touch a wall or its neighbour; only what this edit disturbs is moved.
+ const asDrawn=(p:PlacedItem)=>{if(!read||!before)return false;const was=localFixtureFloor(p,draft.sourceKey,before);return !was.ring||!!floorFixtureClearance(draft,p,was.peers,was.ring.points,p.id);};
  const editable=items.filter(p=>canEditFloorFixture(p)&&(!levelId||p.hostId===localFloorHostId(levelId)));
- const pending=editable.filter(p=>{const {peers,ring}=localFixtureFloor(p,draft.sourceKey,walls);return !ring||!!floorFixtureClearance({...draft,items},p,peers,ring.points,p.id);});
+ const pending=editable.filter(p=>{const {peers,ring}=localFixtureFloor(p,draft.sourceKey,walls);return !ring||!!floorFixtureClearance({...draft,items},p,peers,ring.points,p.id);}).filter(p=>!asDrawn(p));
  const pendingIds=new Set(pending.map(p=>p.id));
  // Vacate all invalid positions before relocation, keeping unaffected items fixed.
  items=items.filter(p=>!pendingIds.has(p.id));
@@ -684,7 +699,7 @@ export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[
    const next:PlacedItem={...original,point:[Math.round(x*1000)/1000,original.point[1],Math.round(z*1000)/1000]};
    if(!floorFixtureClearance(working,next,peers,ring.points,original.id)){found=next;break;}
   }
-  if(!found)return null;
+  if(!found){if(read){items.push(original);continue;}return null;}
   items.push(found);changed=true;
  }
  const byId=new Map(items.map(p=>[p.id,p]));
