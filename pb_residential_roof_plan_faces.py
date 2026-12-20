@@ -607,12 +607,36 @@ def _table_figure(page: Any, label: Any) -> Optional[float]:
     return None
 
 
+def _slope_areas(page: Any) -> Optional[float]:
+    """The sum of the areas a roof plan prints on its slopes, when every pitch has its own area beside it and no area is left over."""
+    import fitz
+
+    turn = page.rotation_matrix
+    words = [(Point(*((fitz.Rect(w[:4]) * turn).tl + (fitz.Rect(w[:4]) * turn).br) / 2), w[4].strip()) for w in page.get_text("words")]
+    pitches = [p for p, t in words if (m := PITCH_RE.match(t)) and 0 < float(m[1].replace(",", ".")) <= MAX_PITCH_DEG]
+    areas = [(p, float(m[1].replace(",", "."))) for p, t in words if (m := SLOPE_AREA_RE.match(t))]
+    if len(pitches) < 2 or len(areas) != len(pitches):
+        return None
+    taken: set[int] = set()
+    for p in pitches:
+        d, n = min((p.distance(q), n) for n, (q, _) in enumerate(areas))
+        if d >= LABEL_PT or n in taken:
+            return None
+        taken.add(n)
+    return round(sum(v for _, v in areas), 2)
+
+
 def printed_roof_area(doc: Any, *, house_m2: float, pages: Sequence[int], skip_page: int, pitch_deg: Optional[float]) -> Optional[dict[str, Any]]:
     """The roof area the first roof sheet after this floor states in its table: the surface on the slope, or the flat area and the pitch."""
+    first_plan = True
     for index in sorted(pages, key=lambda n: (n - skip_page) % max(1, len(doc))):
         if index == skip_page or not re.search(r"ROOF", doc[index].get_text(), re.I):
             continue
         surface, flat = _table_figure(doc[index], ROOF_SURFACE_RE), _table_figure(doc[index], ROOF_FLAT_RE)
+        if not surface and not flat and first_plan and ROOF_PLAN_RE.search(doc[index].get_text()):
+            first_plan = False                             # only the roof plan that follows this floor, never another house's
+            if (slopes := _slope_areas(doc[index])) and 0.97 * house_m2 <= slopes <= 2.0 * house_m2 / math.cos(math.radians(MAX_PITCH_DEG)):
+                return {"page_index": index, "sloped_m2": slopes, "roof_plan_m2": None, "printed": "slopes"}
         if not surface and not flat:
             continue
         plan = flat

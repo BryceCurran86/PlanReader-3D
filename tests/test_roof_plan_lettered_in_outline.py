@@ -136,3 +136,33 @@ def test_the_reading_that_agrees_with_the_printed_slope_areas_wins(monkeypatch):
         monkeypatch.setattr(faces, "roof_plan_readings", lambda *a, _o=order, **q: iter(_o))
         got = faces.roof_over_house(doc, house, mm_per_pt=mm, pages=[0, 1], skip_page=0)
         assert got["sloped_m2"] == pytest.approx(160.0, abs=1.5)
+
+
+def _slopes_sheet(labels, title="UNIT 2 - ROOF PLAN"):
+    doc = fitz.open()
+    doc.new_page(width=842, height=595), doc.new_page(width=842, height=595)
+    doc[1].insert_text((600, 560), title, fontsize=8)
+    for x, y, pitch, area in labels:
+        if pitch:
+            doc[1].insert_text((x, y), pitch, fontsize=7)
+        if area:
+            doc[1].insert_text((x, y + 9), area, fontsize=7)
+    return doc
+
+
+def test_a_roof_plan_that_prints_an_area_on_every_slope_gives_their_sum():
+    from pb_residential_roof_plan_faces import printed_roof_area
+
+    labels = [(300, 200, "22.50°", "40.00m²"), (200, 260, "22.50°", "21.62m²"), (260, 250, "22.50°", "9.86m²"), (420, 270, "22.50°", "25.50m²"), (300, 340, "22.50°", "61.62m²")]
+    got = printed_roof_area(_slopes_sheet(labels), house_m2=130.0, pages=[0, 1], skip_page=0, pitch_deg=None)
+    assert got["printed"] == "slopes" and got["sloped_m2"] == pytest.approx(158.6)
+
+
+@pytest.mark.parametrize("labels", [
+    [(300, 200, "22.50°", "40.00m²"), (200, 260, "22.50°", None)],                       # a slope without its area
+    [(300, 200, "22.50°", "40.00m²"), (200, 260, "22.50°", "21.62m²"), (500, 400, None, "61.62m²")],     # an area with no pitch
+])
+def test_slope_areas_are_used_only_when_every_slope_has_one(labels):
+    from pb_residential_roof_plan_faces import printed_roof_area
+
+    assert printed_roof_area(_slopes_sheet(labels), house_m2=40.0, pages=[0, 1], skip_page=0, pitch_deg=None) is None

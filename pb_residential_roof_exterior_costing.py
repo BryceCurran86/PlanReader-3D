@@ -676,7 +676,7 @@ def extract_and_measure_roof_exterior_envelope(
         sloped_roof_area_m2 = round(roof_plan_area_m2 / math.cos(math.radians(float(main_pitch))), 3)
 
     roof_table: Optional[dict[str, Any]] = None
-    if not drawn_roof and sloped_roof_area_m2 and one_storey and not outer_wall_unread and footprint is not None and mm_per_pt:
+    if not drawn_roof and one_storey and not outer_wall_unread and footprint is not None and mm_per_pt:
         from pb_residential_roof_plan_faces import printed_roof_area
 
         with fitz.open(pdf_path) as doc:

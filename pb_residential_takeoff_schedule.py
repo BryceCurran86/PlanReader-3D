@@ -399,7 +399,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         else:
             table = roof.get("roof_area_table") or {}
             if table:
-                said = "Printed on the roof plan" if table["printed"] == "surface" else f"The roof plan prints {table['roof_plan_m2']:g} m² flat"
+                said = {"surface": "Printed on the roof plan", "slopes": "The areas printed on each slope of the roof plan, added up"}.get(
+                    table["printed"]) or f"The roof plan prints {table['roof_plan_m2']:g} m² flat"
             add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=MEASURED if table else roof_status,
                 note=". ".join(t for t in (_words(roof.get("roof_material")), said) if t))
     cap = detail.get("roof_capping") or {}
