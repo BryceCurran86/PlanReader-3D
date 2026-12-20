@@ -107,3 +107,32 @@ def test_a_roof_area_with_the_gutter_in_it_is_not_taken():
     from pb_residential_roof_plan_faces import printed_roof_area
 
     assert printed_roof_area(_table([("309.71", "Area of Roof (including 115mm Quad gutter) (m2)")]), house_m2=254.0, pages=[0, 1], skip_page=0, pitch_deg=23.0) is None
+
+
+def test_the_reading_that_agrees_with_the_printed_slope_areas_wins(monkeypatch):
+    """A wrong, bigger reading whose flat area happens to equal the printed slope areas must not beat the right one."""
+    import math
+
+    import pb_residential_roof_plan_faces as faces
+    from shapely.geometry import box
+
+    doc = fitz.open()
+    doc.new_page(width=842, height=595), doc.new_page(width=842, height=595)
+    doc[1].insert_text((600, 560), "ROOF PLAN", fontsize=8)
+    mm = 35.277778
+    k = mm / 1000.0
+    c = math.cos(math.radians(22.5))
+
+    def reading(wide, deep):
+        x, y = 300.0, 200.0
+        half = deep / 2 / k
+        both = [box(x, y, x + wide / k, y + half), box(x, y + half, x + wide / k, y + 2 * half)]
+        return {"faces": [{"shape": b, "pitch_deg": 22.5, "fall": f} for b, f in zip(both, ("top", "bottom"))], "dashed": [], "printed_all": [],
+                "printed_by_slope_m2": 160.0, "sloped_m2": wide * deep / c, "mm_per_pt": mm, "drawn_as": "lines"}
+
+    right, wrong = reading(14.0, 160.0 * c / 14.0), reading(14.0, 160.0 / 14.0)
+    house = box(0, 0, 13.0 / k, 10.0 / k)
+    for order in ((right, wrong), (wrong, right)):
+        monkeypatch.setattr(faces, "roof_plan_readings", lambda *a, _o=order, **q: iter(_o))
+        got = faces.roof_over_house(doc, house, mm_per_pt=mm, pages=[0, 1], skip_page=0)
+        assert got["sloped_m2"] == pytest.approx(160.0, abs=1.5)

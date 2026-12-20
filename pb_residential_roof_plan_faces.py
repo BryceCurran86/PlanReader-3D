@@ -15,6 +15,7 @@ from shapely.ops import polygonize, unary_union
 
 PITCH_RE = re.compile(r"^(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:°|DEG(?:REES?)?\.?)$", re.I)
 AREA_RE = re.compile(r"^(\d{2,4}(?:[.,]\d{1,2})?)\s*M(?:²|2|\u00b2)?$", re.I)
+LABEL_PT = 30.0                                                 # a slope's pitch and area stand this close
 SLOPE_AREA_RE = re.compile(r"^(\d{1,4}[.,]\d{1,2})\s*M(?:²|2)$", re.I)    # printed beside the pitch in one slope
 HATCH_GAP_PT, HATCH_RUN = 6.0, 10           # this many evenly spaced parallel lines, this close together, are roof sheeting
 MIN_FACE_M2, SAME_LINE_PT = 2.0, 0.6
@@ -272,8 +273,9 @@ def roof_plan_readings(page: Any, *, mm_per_pt: float, lines: Optional[dict[Any,
         segments = lines[lines_of] if lines_of in lines else lines.setdefault(lines_of, lines_of(page))
         for outline in (_picture_outline,) if lines_of is _picture_segments else (_without_sheeting, _without_sheeting_by_run):
             if 0 < len(segments) <= 400_000 and (found := _slopes(segments, outline, strokes[:, :4], pitches, printed, mm_per_pt / 1000.0, page.rect.width * page.rect.height)):
-                inside = [[v for p, v in by_face if f["shape"].contains(p)] for f in found["faces"]]
-                by_slope = round(sum(v[0] for v in inside), 2) if len(inside) > 1 and all(len(v) == 1 for v in inside) else None
+                whole = unary_union([f["shape"] for f in found["faces"]]).convex_hull
+                beside = [min(((p.distance(q), v) for q, v in by_face), default=(LABEL_PT, 0.0)) for p, _ in pitches if whole.contains(p)]
+                by_slope = round(sum(v for _, v in beside), 2) if len(beside) > 1 and all(d < LABEL_PT for d, _ in beside) else None
                 yield {**found, "printed_by_slope_m2": by_slope, "mm_per_pt": mm_per_pt, "drawn_as": "lines" if lines_of is _segments else "picture"}
         if not page.get_images():
             break
@@ -525,6 +527,7 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
             break
         lines: dict[Any, Any] = {}
         unplaced: Optional[dict[str, Any]] = None
+        flat: Optional[dict[str, Any]] = None
         ratios = [float(mm_per_pt)]
         for r in re.findall(r"1\s*:\s*(50|75|100|125|150|200|250)\b", text):
             ratios += [v for v in (int(r) * 25.4 / 72,) if all(abs(v - q) > 0.02 * q for q in ratios)]
@@ -556,7 +559,9 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
             if not move and tried:                   # a later roof plan in the set may be another house's
                 continue
             out = _measured(faces, roof, house, broken, move, found, index, mm)
-            if (said := found["printed_by_slope_m2"]) and min(abs(said - out["sloped_m2"]), abs(said - out["roof_plan_m2"])) > SLOPES_AGREE * said:
+            said = found["printed_by_slope_m2"]
+            on_slope = not said or abs(said - out["sloped_m2"]) <= SLOPES_AGREE * said
+            if not on_slope and abs(said - out["roof_plan_m2"]) > SLOPES_AGREE * said:
                 continue                                       # not the slopes the sheet puts areas to
             if move and 0 <= skip_page < len(doc):
                 here = translate(roof, *move)
@@ -565,11 +570,14 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
                     under = _wall_line_outline(house, [(w, at + move[0 if w else 1], a + move[1 if w else 0], b + move[1 if w else 0]) for w, at, a, b in broken])
                     out["covered_lining_m2"] = round(here.intersection(unary_union([Polygon(c["outline_m"]) for c in out["covered_outside"]])).area, 2)
                     out["soffit_m2"] = round(here.difference(unary_union([under, *(Polygon(c["outline_m"]) for c in out["covered_outside"])])).area, 2)
+            if not on_slope:                                   # agrees only if the sheet prints flat areas: used when no reading agrees on the slope
+                flat = flat or out
+                continue
             if move:
                 return out
             unplaced = unplaced or out                         # another reading of the sheet may lie over the house
-        if unplaced:
-            return unplaced
+        if unplaced or flat:
+            return unplaced or flat
         tried = max(tried, sum(1 for w in doc[index].get_text("words") if PITCH_RE.match(w[4].strip())))
     return None
 
