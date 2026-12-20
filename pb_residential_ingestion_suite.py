@@ -738,9 +738,9 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
-    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|LAUNDRY|L['\u2019]?DRY|"
+    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUNROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|"
-    r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
+    r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUDROOM|GUEST|PORTICO|COURT)\b",
     re.IGNORECASE,
 )
@@ -2114,18 +2114,21 @@ def trace_outlined_vector_floor_plan(
         )
 
         # CL24: stairs from drawn treads; regions are untouched, the multi-storey step leaves the opening out.
-        from pb_residential_stair_wells import find_stair_wells
+        from pb_residential_stair_wells import find_stair_wells, floor_without_the_stairs
         stair_wells = find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions)
 
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
-        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_named_from_the_key, without_dimension_line_rooms, without_rooms_inside_rooms
+        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, rooms_named_from_the_key, without_dimension_line_rooms, without_rooms_inside_rooms
         regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine)
         regions = without_dimension_line_rooms(regions, on_dimension_lines, names_printed, exterior_wall_envelope)
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
         regions = floor_given_to_its_rooms(
             exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
             wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
-            stairs=stair_wells, keep=set(figured_room_matches))
+            stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
+        regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
+                                      outer_wall=exterior_wall_envelope, stairs=stair_wells)
+        regions = floor_without_the_stairs(regions, stair_wells, mm_per_pt)
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 
