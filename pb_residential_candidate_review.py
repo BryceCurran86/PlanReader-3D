@@ -272,6 +272,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             exterior_wall_envelope=outer_wall,
         )
     openings=_audit_openings(result.get("openings",()))
+    from pb_residential_opening_heights import is_a_framed_leaf
+    standing_open={str(o.get("opening_id")) for o in openings["openings"] if is_a_framed_leaf(o)}
+    if standing_open:
+        result["openings"]=[dict(o,opening_category="door",named_by="leaf_width_printed_in_a_wider_frame") if str(o.get("opening_id")) in standing_open else o
+                            for o in result.get("openings",())]
+        openings=_audit_openings(result["openings"])
     # CL14/CL19: a height the plan does not print is read from the elevation or schedule that shows the opening.
     read_heights=opening_heights(page_index,openings["openings"],words) if opening_heights is not None else {}
     from pb_residential_heights_ceilings import entered_opening_heights, opening_height_kind
@@ -281,7 +287,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
                          for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category")) in typed_openings},**read_heights}
     if read_heights:
         openings=_audit_openings([
-            dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm")
+            dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm","opening_category")
                       if read_heights[str(o.get("opening_id"))].get(k) is not None})
             if str(o.get("opening_id")) in read_heights else o for o in result.get("openings",())])
         for row in openings["openings"]:

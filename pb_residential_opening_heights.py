@@ -33,11 +33,16 @@ _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
 _OVERTURNED_TAG_RE = re.compile(r"^([01689]{1,2})M$")
 _BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})$")
 NO_MARK = "#"
+_SIZE_PAIR_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[-X\u00d7\u2013]\s*(\d,?\d{3}|\d{3})$")
+SIZE_BESIDE_OPENING_PT = 30.0
+DOOR_LEAF_MM = (520, 620, 720, 770, 820, 870, 920, 1020)
+FRAME_ROUND_LEAF_MM = (30.0, 80.0)
 TAG_BESIDE_OPENING_PT = 45.0
 CARRIED_ON_PT = 10.0
+WIDTH_UNDER_PT = 20.0
 _SWINGING = ("door", "hinged_door", "cavity_slider", "robe_slider", "open_passage")
 _GLAZED = ("window", "sliding_door", "stacker")
-_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD)[- ]?(\d{1,2}[A-Z]?)$")
+_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD|ID)[- ]?(\d{1,2}[A-Z]?)$")
 
 
 def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min_mm: float = 330.0,
@@ -266,7 +271,7 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
     ratios = []
     for f in frames:
         for n, b in numbers:
-            if abs((b[0] + b[2]) / 2.0 - (f[0] + f[2]) / 2.0) <= 4.0 and 0.0 <= f[1] - b[3] <= 45.0:
+            if abs((b[0] + b[2]) / 2.0 - (f[0] + f[2]) / 2.0) <= 4.0 and (0.0 <= f[1] - b[3] <= 45.0 or 0.0 <= b[1] - f[3] <= WIDTH_UNDER_PT):
                 ratios.append(n / (f[2] - f[0]))
     best: list[float] = []
     for r in ratios:
@@ -285,8 +290,8 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
         return min(near, key=lambda n: abs(n - size)) if near else None
 
     def width_over(f: Box, w: float) -> Optional[float]:
-        """The overall width printed above a frame, or its parts printed in a row that add up to it."""
-        above = [(n, c) for n, c in numbers if f[0] - 4 <= (c[0] + c[2]) / 2.0 <= f[2] + 4 and 0 <= f[1] - c[3] <= 45]
+        """The overall width printed above or just under a frame, or its parts printed in a row that add up to it."""
+        above = [(n, c) for n, c in numbers if f[0] - 4 <= (c[0] + c[2]) / 2.0 <= f[2] + 4 and (0 <= f[1] - c[3] <= 45 or 0 <= c[1] - f[3] <= WIDTH_UNDER_PT)]
         whole = printed(w, [n for n, _c in above])
         if whole is not None:
             return whole
@@ -301,7 +306,7 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
         return None
 
     def beside(f: Box) -> list[tuple[float, Box]]:
-        return [(n, c) for n, c in numbers if f[0] - 45 <= (c[0] + c[2]) / 2.0 <= f[2] + 12 and f[1] - 4 <= (c[1] + c[3]) / 2.0 <= f[3] + 4]
+        return [(n, c) for n, c in numbers if f[0] - 45 <= (c[0] + c[2]) / 2.0 <= f[2] + 20 and f[1] - 4 <= (c[1] + c[3]) / 2.0 <= f[3] + 4]
 
     def entry(f: Box) -> Optional[dict[str, Any]]:
         w, h = (f[2] - f[0]) * scale, (f[3] - f[1]) * scale
@@ -358,8 +363,11 @@ def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mappi
     if not schedule:
         return {}
 
-    def fits(op, row, tag="") -> bool:
+    def fits(op, row, tag="", *, marked=False) -> bool:
         w = op.get("geometric_width_mm") or op.get("width_mm") or op.get("takeoff_width_mm")
+        leaf = op.get("printed_width_mm")
+        if marked and isinstance(leaf, (int, float)) and abs(leaf - row["width_mm"]) <= WIDTH_AGREES_MM:
+            w = leaf                                               # the plan may print the leaf and draw the frame round it
         kind = str(op.get("opening_category") or "")
         if kind in _SWINGING and tag.startswith("W") and not tag.startswith("WD") or kind == "window" and re.match(r"D\d", tag):
             return False                                           # a door never takes a window's size, nor a window a door's
@@ -398,7 +406,14 @@ def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mappi
             used.add(tag)
         else:
             still.append(op)
-    rest = still
+    rest, printed_tags, by_key = [], [(key, w) for w in words or () if (key := _tag_key(w[4]))], {_tag_key(t): t for t in schedule if _tag_key(t)}
+    for op in still:
+        key = _tag_beside(op, printed_tags, {k for k, t in by_key.items() if fits(op, schedule[t], t, marked=True)})
+        if key and not (by_key[key] in used and sum(k == key for k, _w in printed_tags) <= 1):
+            out[(page_index, str(op.get("opening_id")))] = answer(by_key[key], schedule[by_key[key]], "schedule_tag")
+            used.add(by_key[key])
+        else:
+            rest.append(op)
     # tags listed several to a frame name single openings, so one already placed is not available again
     one_each = any(row.get("tags_on_frame", 1) >= 2 for row in schedule.values())
     for op in rest:
@@ -563,6 +578,50 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
     return [e for e in out if e["tag"] not in clash or not e["tag"]]
 
 
+def _tag_beside(op: Mapping[str, Any], printed_tags: Sequence[tuple[str, Sequence[Any]]], allowed: set[str]) -> str:
+    """The one tag, of those allowed, printed beside an opening: plainly nearer than any other."""
+    b = [float(v) for v in op.get("bounds_pdf_pts") or ()]
+    if len(b) != 4:
+        return ""
+    near = sorted((math.hypot(max(b[0] - float(w[2]), float(w[0]) - b[2], 0.0), max(b[1] - float(w[3]), float(w[1]) - b[3], 0.0)), key)
+                  for key, w in printed_tags if key in allowed)
+    near = [n for n in near if n[0] <= TAG_BESIDE_OPENING_PT]
+    return near[0][1] if near and all(key == near[0][1] or away > 1.5 * near[0][0] + 5.0 for away, key in near) else ""
+
+
+def is_a_framed_leaf(op: Mapping[str, Any]) -> bool:
+    """A gap read as an open passage with a door leaf's width printed in it, drawn a frame wider: the door was drawn standing open."""
+    leaf, gap = op.get("printed_width_mm"), op.get("geometric_width_mm")
+    return (op.get("opening_category") == "open_passage" and isinstance(leaf, (int, float)) and isinstance(gap, (int, float))
+            and round(leaf) in DOOR_LEAF_MM and FRAME_ROUND_LEAF_MM[0] <= gap - leaf <= FRAME_ROUND_LEAF_MM[1])
+
+
+def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
+    """The height in a size printed beside an opening ("1,800-900"), where one of its figures is the opening's own width."""
+    pairs = []
+    for w in words or ():
+        both = _SIZE_PAIR_RE.match(str(w[4]).strip().upper())
+        if both:
+            pairs.append(([_number(v) for v in both.groups()], w))
+    found = {}
+    for op in openings:
+        b = [float(v) for v in op.get("bounds_pdf_pts") or ()]
+        widths = [op.get(k) for k in ("printed_width_mm", "geometric_width_mm", "width_mm") if isinstance(op.get(k), (int, float))]
+        if len(b) != 4 or not widths:
+            continue
+        near = []
+        for (first, second), w in pairs:
+            away = math.hypot(max(b[0] - float(w[2]), float(w[0]) - b[2], 0.0), max(b[1] - float(w[3]), float(w[1]) - b[3], 0.0))
+            if first is None or second is None or away > SIZE_BESIDE_OPENING_PT:
+                continue
+            high = second if any(abs(first - v) <= WIDTH_AGREES_MM for v in widths) else first if any(abs(second - v) <= WIDTH_AGREES_MM for v in widths) else None
+            if high is not None and 300 <= high <= 3600:
+                near.append((away, high))
+        if near and all(high == min(near)[1] or away > 1.5 * min(near)[0] + 5.0 for away, high in near):
+            found[str(op.get("opening_id"))] = {"height_mm": min(near)[1], "height_source": "size_printed_beside_the_opening", "height_page_index": page_index}
+    return found
+
+
 def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], *, schedule_page_index: int,
                        words: Sequence[Sequence[Any]] = ()) -> dict[str, dict[str, Any]]:
     """Heights by printed tag, or where every entry of that kind and width has one height."""
@@ -583,12 +642,7 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
         tag = _tag_key(op.get("label"))
         if not tag and len({r["height_mm"] for r in fits}) > 1 and len(op.get("bounds_pdf_pts") or ()) == 4:
             # several heights at this width: the tag printed beside the opening says which
-            b = [float(v) for v in op["bounds_pdf_pts"]]
-            near = sorted((math.hypot(max(b[0] - float(w[2]), float(w[0]) - b[2], 0.0), max(b[1] - float(w[3]), float(w[1]) - b[3], 0.0)), key)
-                          for key, w in printed_tags if any(r["tag"] == key for r in fits))
-            near = [n for n in near if n[0] <= TAG_BESIDE_OPENING_PT]
-            if near and all(key == near[0][1] or away > 1.5 * near[0][0] + 5.0 for away, key in near):
-                tag = near[0][1]
+            tag = _tag_beside(op, printed_tags, {r["tag"] for r in fits})
         if tag:
             fits = [r for r in fits if r["tag"] == tag]          # a tag whose width disagrees names something else
         if not fits or (torn and not tag) or len({r["height_mm"] for r in fits}) != 1:
@@ -626,6 +680,18 @@ def is_schedule_sheet(sheet: Mapping[str, Any]) -> bool:
 
 
 _HOME_TITLE_RE = re.compile(r"\b(UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE) ?(\d{1,3}[A-Z]?|[A-H])\b")
+
+
+_SCHEDULE_HEADING_RE = re.compile(r"\b(?:WINDOW|DOOR|GLAZING)S?\b.{0,20}\bSCHEDULE\b")
+
+
+def _headed_as_a_schedule(page) -> bool:
+    """A sheet with no title read that heads its drawings as a window or door schedule and marks at least three of them."""
+    from pb_shared_native_vector_inventory import page_text, shared_native_words
+
+    if not any(len(ln) <= 50 and _SCHEDULE_HEADING_RE.search(ln.upper()) for ln in (page_text(page, "text") or "").splitlines()):
+        return False
+    return len({str(w[4]).upper() for w in shared_native_words(page) if _TAG_RE.match(str(w[4]).strip().upper())}) >= 3
 
 
 def _home_of_the_sheet(page, title: str) -> set[str]:
@@ -718,7 +784,7 @@ class OpeningHeightReader:
                 for s in self.sheets:
                     i = int(s["page_index"])
                     self._homes[i] = _home_of_the_sheet(doc[i], str(s.get("title") or ""))
-                    titled = is_schedule_sheet(s)
+                    titled = is_schedule_sheet(s) or (s.get("classification") != "floor_plan" and _headed_as_a_schedule(doc[i]))
                     if not titled:
                         # an untitled sheet is a schedule only when it prints a table of tagged widths and heights
                         words = shared_native_words(doc[i])
@@ -745,7 +811,7 @@ class OpeningHeightReader:
         if not bare:
             return {}
         self.schedules()
-        tabled: dict[str, dict[str, Any]] = {}
+        tabled: dict[str, dict[str, Any]] = heights_printed_beside([o for o in openings if str(o.get("opening_id")) in bare], words, page_index=page_index)
         # doors and windows may be listed on separate sheets: one set of entries, each keeping its own sheet
         # A schedule printed on a plan is that plan's. One titled for a home ("Unit 1 - Window Schedule") is for that home's plans only.
         plans = {int(s["page_index"]) for s in self.sheets if s.get("classification") == "floor_plan"}
@@ -770,7 +836,7 @@ class OpeningHeightReader:
                     tabled.setdefault(oid, row)
         outer_bare = {str(o.get("opening_id")) for o in outer} & bare - set(tabled)
         if not outer_bare:
-            return {oid: row for oid, row in tabled.items() if oid in bare}
+            return self._named(openings, {oid: row for oid, row in tabled.items() if oid in bare})
         found: dict[str, dict[str, Any]] = {}
         for (page, oid), row in self.elevations().items():
             if page == page_index:
@@ -780,4 +846,11 @@ class OpeningHeightReader:
                                                               words=words, unread=unread).items():
                 if row["height_source"] == "schedule_tag" or oid not in found:
                     found[oid] = row                               # a printed size beats one measured off an elevation
-        return {oid: row for oid, row in {**{k: v for k, v in found.items() if k in outer_bare}, **tabled}.items() if oid in bare}
+        return self._named(openings, {oid: row for oid, row in {**{k: v for k, v in found.items() if k in outer_bare}, **tabled}.items() if oid in bare})
+
+    @staticmethod
+    def _named(openings: Sequence[Mapping[str, Any]], got: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """An opening read as a bare gap that carries the tag of a scheduled door is that door."""
+        gaps = {str(o.get("opening_id")) for o in openings if o.get("opening_category") == "open_passage"}
+        return {oid: dict(row, opening_category="door") if oid in gaps and re.match(r"(?:D|ID|FD)-?\d", str(row.get("schedule_tag") or "")) else row
+                for oid, row in got.items()}

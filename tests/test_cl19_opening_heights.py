@@ -148,3 +148,45 @@ def test_a_door_does_not_take_the_height_of_a_window_of_its_width():
     ops = [dict(op("a", 100, 145), geometric_width_mm=900.0, opening_category=kind) for kind in ("door", "window")]
     got = [heights_from_schedule([o], {"W9": row}, page_index=0, schedule_page_index=9) for o in ops]
     assert got[0] == {} and len(got[1]) == 1
+
+
+def door_schedule_page(tmp_path):
+    """A plan and an untitled door schedule with each width under its door, as some offices draw it."""
+    doc = fitz.open()
+    doc.new_page(width=800, height=400)
+    page = doc.new_page(width=800, height=400)
+    page.insert_text((20, 20), "Unit 1 Door Schedule", fontsize=8)
+    for k in range(12):
+        page.insert_text((20, 250 + 10 * k), "a note of many words that fills the sheet with native text so it is not read as a picture " * 2, fontsize=5)
+    for k, width in enumerate((870, 870, 820)):
+        x, r = 80 + 150 * k, None
+        r = fitz.Rect(x, 60, x + width / 20, 60 + 2040 / 20)
+        page.draw_rect(r, width=0.5)
+        page.insert_text(((r.x0 + r.x1) / 2 - 4, r.y1 + 12), str(width), fontsize=5)
+        page.insert_text((r.x1 + 14, 110), "2,040", fontsize=5, rotate=90)
+        page.insert_text((r.x0 + 10, r.y1 + 40), f"ID-0{k + 1}", fontsize=5)
+    doc.save(tmp_path / "doors.pdf")
+    return str(tmp_path / "doors.pdf")
+
+
+def test_a_gap_with_the_tag_of_a_scheduled_door_is_that_door(tmp_path):
+    from pb_residential_opening_heights import OpeningHeightReader
+
+    reader = OpeningHeightReader(door_schedule_page(tmp_path), [], {}, {"sheets": [
+        {"page_index": 0, "classification": "floor_plan"}, {"page_index": 1, "classification": "unproven", "title": None}]})
+    gap = {"opening_id": "a", "opening_category": "open_passage", "wall_location": "internal", "geometric_width_mm": 928.0, "printed_width_mm": 870.0,
+           "bounds_pdf_pts": [100, 100, 126, 103]}
+    got = reader(0, [gap, dict(gap, opening_id="b", bounds_pdf_pts=[500, 100, 526, 103])], [(104, 88, 122, 95, "ID-02")])
+    assert set(got) == {"a"} and (got["a"]["height_mm"], got["a"]["schedule_tag"], got["a"]["opening_category"]) == (2040.0, "ID02", "door")
+
+
+def test_a_size_printed_beside_an_opening_gives_its_height():
+    from pb_residential_opening_heights import heights_printed_beside, is_a_framed_leaf
+
+    at = lambda oid, width, x: {"opening_id": oid, "geometric_width_mm": width, "bounds_pdf_pts": [x, 100, x + 50, 106]}
+    words = [(100, 112, 140, 120, "1,800-900"), (300, 112, 340, 120, "1,800-900"), (500, 112, 540, 120, "600-1500")]
+    got = heights_printed_beside([at("a", 1800.0, 95), at("b", 2400.0, 295), at("c", 1505.0, 495)], words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"a": 900.0, "c": 600.0}                    # the second figure is not b's width
+    gap = {"opening_category": "open_passage", "printed_width_mm": 870.0, "geometric_width_mm": 928.0}
+    assert is_a_framed_leaf(gap)
+    assert not is_a_framed_leaf(dict(gap, geometric_width_mm=870.0)) and not is_a_framed_leaf(dict(gap, printed_width_mm=1200.0, geometric_width_mm=1250.0))
