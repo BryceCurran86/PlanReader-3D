@@ -23,6 +23,7 @@ only when one sits beside the gap. Review-only; nothing is authorised.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -734,6 +735,7 @@ def _leaf_boxes(segs, mm_per_pt: float):
     out = set()
     for ax, rows in by_axis.items():
         ends = sorted(r for r in by_axis[1 - ax] if (r[2] - r[1]) * mm_per_pt <= 400.0)
+        levels = [r[0] for r in ends]
         sides = sorted(r for r in rows if LEAF_MIN_MM <= (r[2] - r[1]) * mm_per_pt <= LEAF_MAX_MM)
         for i, (l1, a, b) in enumerate(sides):
             for l2, a2, b2 in sides[i + 1:]:
@@ -741,7 +743,8 @@ def _leaf_boxes(segs, mm_per_pt: float):
                     break
                 if (l2 - l1) * mm_per_pt < 15.0 or abs(a - a2) > 0.4 or abs(b - b2) > 0.4:
                     continue
-                if all(any(abs(k - x) <= 0.4 and lo <= l1 + 0.3 and hi >= l2 - 0.3 for k, lo, hi in ends) for x in (a, b)):
+                if all(any(abs(k - x) <= 0.4 and lo <= l1 + 0.3 and hi >= l2 - 0.3 for k, lo, hi in ends[bisect_left(levels, x - 0.41):bisect_right(levels, x + 0.41)])
+                       for x in (a, b)):
                     out.add((ax, l1, l2, a, b))
     return sorted(out, key=lambda r: (r[0], r[1], r[3]))
 

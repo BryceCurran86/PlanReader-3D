@@ -369,10 +369,32 @@ def _straight_segments(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[int,
     return segs
 
 
+_last_table: list = [None]
+
+
+def _segment_table(segs):
+    """The segments as one array (path, ax, ay, bx, by), kept while the same list is asked about again for the next arc."""
+    import numpy as np
+
+    last = _last_table[0]
+    if last is None or last[0] is not segs or last[1] != len(segs):
+        last = (segs, len(segs), np.array([(i, a[0], a[1], b[0], b[1]) for i, a, b in segs], dtype=float).reshape(-1, 5))
+        _last_table[0] = last
+    return last[2]
+
+
 def _leaf_lines(arc: SwingArc, segs, tol_pt: float) -> list[int]:
     """Paths drawing a straight leaf of the arc's radius from the hinge."""
+    import numpy as np
+
+    table = _segment_table(segs)
+    if not len(table):
+        return []
+    off = np.abs(table[:, 1:] - np.array([*arc.centre, *arc.centre]))
+    reach = tol_pt + 1e-6                                   # only lines with an end near the hinge are tried
+    touching = np.flatnonzero((off[:, :2] <= reach).all(axis=1) | (off[:, 2:] <= reach).all(axis=1))
     found = []
-    for idx, a, b in segs:
+    for idx, a, b in (segs[i] for i in touching):
         if idx in arc.paths:
             continue
         for p, q in ((a, b), (b, a)):
@@ -393,16 +415,20 @@ def leaf_box_paths(arc: SwingArc, segs, tol_pt: float, mm_per_pt: float) -> list
     thick = LEAF_THICKNESS_MAX_MM / mm_per_pt
     reach = 1.2 * arc.radius_pt + thick
     cx, cy = arc.centre
+    import numpy as np
+
+    table = _segment_table(segs)
+    if not len(table):
+        return []
+    within = (np.abs(table[:, 1:] - np.array([cx, cy, cx, cy])) <= reach).all(axis=1)
     by_path: dict[int, list] = {}
-    beyond: set[int] = set()
-    for idx, a, b in segs:
-        if max(abs(a[0] - cx), abs(b[0] - cx), abs(a[1] - cy), abs(b[1] - cy)) > reach:
-            beyond.add(idx)
-        else:
-            by_path.setdefault(idx, []).append((a, b))
+    for i in np.flatnonzero(within):
+        idx, a, b = segs[i]
+        by_path.setdefault(idx, []).append((a, b))
+    beyond = by_path.keys() & {int(i) for i in table[~within & np.isin(table[:, 0], list(by_path)), 0]}
     local = [(idx, a, b) for idx, lines in by_path.items() for a, b in lines]
     out: set[int] = set()
-    for side in _leaf_lines(arc, local, tol_pt):
+    for side in _leaf_lines(arc, local, tol_pt) if local else ():
         for a, b in by_path[side]:
             length = math.dist(a, b)
             if min(math.dist(a, arc.centre), math.dist(b, arc.centre)) > tol_pt or abs(length - arc.radius_pt) > LEAF_LENGTH_TOLERANCE * arc.radius_pt:

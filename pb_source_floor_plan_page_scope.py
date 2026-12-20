@@ -926,8 +926,8 @@ def _leading_floor_plan_title(lines: Sequence[tuple[float, str, tuple[float, flo
             plans.append((size, raw))
         elif _STOREY_ALONE_RE.fullmatch(text) and any(abs(q[0] - box[0]) <= 2 * size and -size <= q[1] - box[3] <= 2 * size for q in scales):
             plans.append((size, raw))
-        elif _OTHER_DRAWING_TITLE_RE.fullmatch(text) and text != "ELEVATIONS":      # alone, it labels the key of numbered view marks
-            others[text] = max(size, others.get(text, 0.0))
+        elif _OTHER_DRAWING_TITLE_RE.fullmatch(text):      # "ELEVATIONS" alone labels the key of numbered view marks, so its size says nothing
+            others[text] = 0.0 if text == "ELEVATIONS" else max(size, others.get(text, 0.0))
     if not plans or len(others) >= 3:
         return None
     size, title = max(plans, key=lambda found: found[0])

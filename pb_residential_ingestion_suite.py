@@ -1052,16 +1052,25 @@ def _share_on_bars(axis: str, level: float, lo: float, hi: float, bars: Sequence
 
 def _end_touches_bar(axis: str, level: float, lo: float, hi: float, bars: Sequence[Any], tol: float) -> bool:
     """True when either end of an axis line lies on (within ``tol`` of) a drawn wall bar."""
+    import numpy as np
     from shapely.geometry import Point
 
     ends = ((lo, level), (hi, level)) if axis == "h" else ((level, lo), (level, hi))
     reach = tol + 1e-6
+    last = _bar_bounds[0]
+    if last is None or last[0] is not bars or last[1] != len(bars):
+        last = (bars, len(bars), np.array([bar.bounds for bar in bars], dtype=float).reshape(-1, 4))
+        _bar_bounds[0] = last
+    box = last[2]
     return any(
-        bar.distance(Point(x, y)) <= tol
+        bars[i].distance(Point(x, y)) <= tol
         for x, y in ends
-        for bar in bars
-        if bar.bounds[0] - reach <= x <= bar.bounds[2] + reach and bar.bounds[1] - reach <= y <= bar.bounds[3] + reach
+        for i in np.flatnonzero((box[:, 0] - reach <= x) & (x <= box[:, 2] + reach) & (box[:, 1] - reach <= y) & (y <= box[:, 3] + reach))
     )
+
+
+_bar_bounds: list = [None]      # the bars asked about last and their extents
+
 
 def _drawn_clear_spans_mm(cx: float, cy: float, axis: str, bars: Sequence[Any], mm_per_pt: float) -> list[float]:
     """Wall-to-wall distances drawn along ``axis`` ("h" or "v") on parallel lines up to 1.5 m either side of a label.
@@ -1500,13 +1509,10 @@ def trace_outlined_vector_floor_plan(
                 (cv2.subtract(cv2.morphologyEx(out_m, cv2.MORPH_CLOSE, k_dv), out_m), False),
             ):
                 nd, ld, sd, _ = cv2.connectedComponentsWithStats(diff_img, connectivity=4)
-                for cid in range(1, nd):
-                    bw_px = int(sd[cid, cv2.CC_STAT_WIDTH])
-                    bh_px = int(sd[cid, cv2.CC_STAT_HEIGHT])
-                    thick_px = bh_px if is_h else bw_px
-                    span_px = bw_px if is_h else bh_px
-                    if thick_px <= 18 and 10 <= span_px <= max_gap_px + 2:
-                        out_m[ld == cid] = 255
+                across, along = (cv2.CC_STAT_HEIGHT, cv2.CC_STAT_WIDTH) if is_h else (cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT)
+                bridge = (sd[:, across] <= 18) & (sd[:, along] >= 10) & (sd[:, along] <= max_gap_px + 2)
+                bridge[0] = False
+                out_m[bridge[ld]] = 255
             return out_m
 
         def _extract_rooms_from_sealed(s_mask: Any) -> tuple[Any, Any, list[dict[str, Any]]]:
@@ -1530,8 +1536,10 @@ def trace_outlined_vector_floor_plan(
                 rh_m = int(st[cid, cv2.CC_STAT_HEIGHT]) / px_per_m
                 if area_m2 < 0.8 or min(rw_m, rh_m) < 0.45:
                     continue
-                comp = (lbls == cid).astype(np.uint8) * 255
-                contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                cx, cy, cw, ch = (int(st[cid, k]) for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT))
+                own = lbls[cy:cy + ch, cx:cx + cw] == cid
+                comp = cv2.copyMakeBorder(own.astype(np.uint8) * 255, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+                contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(cx - 1, cy - 1))
                 if not contours:
                     continue
                 cnt = max(contours, key=cv2.contourArea)
@@ -1564,7 +1572,7 @@ def trace_outlined_vector_floor_plan(
                     "matched_names": matched_names,
                     "matched_finishes": matched_finishes,
                 })
-                valid_m[lbls == cid] = 255
+                valid_m[cy:cy + ch, cx:cx + cw][own] = 255
             return main_sh, valid_m, found
 
         # Adaptive collinear hinged-door threshold closure: try 1.5m (standard door) first;

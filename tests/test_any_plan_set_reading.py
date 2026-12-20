@@ -44,6 +44,10 @@ def test_a_note_a_drawing_list_and_another_drawing_are_not():
     assert drawn_floor_plan_title(sheet(doc, ("FLOOR PLAN", 14), lines=5)) is None
 
 
+def test_the_key_of_elevation_marks_does_not_outrank_the_sheet_title():
+    assert drawn_floor_plan_title(sheet(fitz.open(), ("Floor Plan - Lower", 8), ("Elevations", 11))) == "Floor Plan - Lower"
+
+
 def test_the_building_as_it_stands_is_left_out_only_beside_a_proposed_plan():
     doc = fitz.open()
     sheet(doc, ("EXISTING FLOOR PLAN", 14))

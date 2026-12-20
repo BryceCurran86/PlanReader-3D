@@ -37,6 +37,7 @@ quantity is issued. Imported by no live path.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import bisect
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, replace
@@ -789,6 +790,14 @@ def _axis_strokes(
     return merged
 
 
+def _near_levels(pool, reach):
+    """Look-up of the strokes whose line lies within ``reach`` of a stroke's own, in line order; strokes on one line keep their order."""
+    ranked = sorted(pool, key=lambda item: item[2])
+    levels = [item[2] for item in ranked]
+    margin = reach + 0.01                                   # the caller's own test decides; this only narrows the search
+    return lambda item: ranked[bisect_left(levels, item[2] - margin):bisect_right(levels, item[2] + margin)]
+
+
 def _stroke_partners(
     stroke: tuple[int, bool, float, float, float],
     pool: Sequence[tuple[int, bool, float, float, float]],
@@ -934,9 +943,10 @@ def _collect_source_wide_face_pairs(
     seen=set()
     for horiz in (True,False):
         pool=[v for v in strokes if v[1] is horiz and v[4]-v[3]>=30.]
+        beside=_near_levels(pool,16.0)
         for source in pool:
             near=[]
-            for other in pool:
+            for other in beside(source):
                 if other==source or other[0]==source[0]:
                     continue
                 gap=abs(other[2]-source[2])
@@ -1010,12 +1020,13 @@ def _collect_cavity_multi_face_strips(
     seen: set[tuple[float,float,float,float]] = set()
     for horiz in (True,False):
         pool=[item for item in strokes if item[1] is horiz]
+        beside=_near_levels(pool,16.0)
         for source in pool:
             src_lo,src_hi=source[3:5]
             if src_hi-src_lo < 15.:
                 continue
             close_strokes=[]
-            for other in pool:
+            for other in beside(source):
                 gap=abs(other[2]-source[2])
                 if gap>16.0:
                     continue
@@ -1091,14 +1102,15 @@ def _collect_stroke_pair_strips(
     seen: set[tuple[float, float, float, float]] = set()
     by_dir = {True: [s for s in strokes if s[1]], False: [s for s in strokes if not s[1]]}
     for horiz, pool in by_dir.items():
+        near = _near_levels(pool, _STROKE_PAIR_THICK_MAX)
         for stroke in pool:
-            clusters = _partner_face_clusters(stroke, pool)
+            clusters = _partner_face_clusters(stroke, near(stroke))
             if len(clusters) != 1:
                 continue
             _opp_perp, partners = clusters[0]
             window_lo, window_hi = stroke[3], stroke[4]
             if any(
-                len(_partner_face_clusters(other, pool, lo=window_lo, hi=window_hi)) != 1
+                len(_partner_face_clusters(other, near(other), lo=window_lo, hi=window_hi)) != 1
                 for other in partners
             ):
                 continue
