@@ -28,6 +28,7 @@ OUTDOOR_SPACE_RE = re.compile(
     r"\b(ALFRESCO|PORCH|POR'?|PORTICO|PATIO|DECK|VERANDAH|VERANDA|BALCONY|PERGOLA|COURTYARD|COURT|TERRACE|CARPORT|PRIVATE\s+OPEN\s+SPACE)\b",
     re.IGNORECASE,
 )
+_GARDEN_RE = re.compile(r"\b(GARDEN|COURT\w*|LAWN)\b", re.IGNORECASE)
 MIN_ROOM_COVERAGE = 0.95
 _EXTEND_PT = 0.3
 
@@ -488,8 +489,9 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
 
 MAX_BUILT_IN_M2 = 4.0
 ON_A_WALL_MM = 40.0
-MAX_OFF_THE_WALLS = 0.05
+MAX_OFF_THE_WALLS = 0.06
 MAX_OPEN_STRETCH_MM = 1500.0
+MAX_ENTRY_MM = 2400.0           # a double front door that was not read
 MAX_OUTLINE_TO_ROOMS = 1.7
 
 
@@ -509,6 +511,44 @@ def _walls_and_cupboards(cells, spaces, half: float, max_cupboard: float):
     return walls, cupboards
 
 
+MIN_FACE_PAIR_MM = 60.0
+MIN_FACE_RUN_MM = 400.0
+
+
+def _walls_between_face_pairs(lines, spaces, mm_per_pt: float) -> list:
+    """The strip between two wall faces that run side by side, whatever happens at its ends. No room may lie in it."""
+    from shapely.geometry import box
+
+    runs: tuple[list, list] = ([], [])
+    for line in lines:
+        (x0, y0), (x1, y1) = line.coords[0], line.coords[-1]
+        axis = 0 if abs(y1 - y0) < abs(x1 - x0) else 1
+        lo, hi, level = (min(x0, x1), max(x0, x1), y0) if axis == 0 else (min(y0, y1), max(y0, y1), x0)
+        if (hi - lo) * mm_per_pt >= MIN_FACE_RUN_MM:
+            runs[axis].append((level, lo, hi))
+    out = []
+    for axis, faces in enumerate(runs):
+        faces.sort()
+        for i, (level, lo, hi) in enumerate(faces):
+            for other, low, high in faces[i + 1:]:
+                gap = (other - level) * mm_per_pt
+                if gap > WALL_CELL_MM:
+                    break
+                a, b = max(lo, low), min(hi, high)
+                if gap < MIN_FACE_PAIR_MM or (b - a) * mm_per_pt < MIN_FACE_RUN_MM:
+                    continue
+                strip = box(a, level, b, other) if axis == 0 else box(level, a, other, b)
+                if strip.intersection(spaces).area <= 0.1 * strip.area:
+                    out.append(strip)
+    return out
+
+
+def _all_outdoors(name: str) -> bool:
+    """An open-plan space that takes in a patio is still indoors; one is outdoors only when every name in it is."""
+    parts = [p for p in name.split("/") if p.strip()]
+    return bool(parts) and all(OUTDOOR_SPACE_RE.search(p) or _GARDEN_RE.search(p) for p in parts)
+
+
 def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, regions, *, mm_per_pt: float, wall_strokes_pt, region_of_interest=None) -> dict[str, Any]:
     """The outer wall as the edge of everything built: rooms, walls, built-in cupboards and openings, joined.
 
@@ -522,7 +562,7 @@ def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, re
     if envelope.get("status") == "CANDIDATE" or not mm_per_pt:
         return dict(envelope)
     rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
-             and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
+             and not _all_outdoors(str(r.get("display_name") or ""))]
     if not rooms:
         return dict(envelope)
     s, mm = mm_per_pt / 1000.0, 1.0 / mm_per_pt
@@ -537,7 +577,7 @@ def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, re
             continue
         cells = [c for c in polygonize(unary_union(lines + closures)) if c.area > 0]
         thin, built_in = _walls_and_cupboards(cells, spaces, half, MAX_BUILT_IN_M2 / (s * s))
-        walls = [*thin, *solid_walls]
+        walls = [*thin, *solid_walls, *_walls_between_face_pairs(lines, spaces, mm_per_pt)]
         closed = unary_union([*rooms, *walls, *built_in, *frames]).buffer(touch, join_style=2).buffer(-touch, join_style=2)
         whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon" and g.intersects(indoors)])
         whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2)
@@ -556,7 +596,7 @@ def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, re
         length = sum(g.exterior.length for g in parts)
         off = unary_union([g.exterior for g in parts]).difference(drawn)
         bare = [g.length for g in getattr(off, "geoms", [off]) if not g.is_empty]
-        if sum(bare) > MAX_OFF_THE_WALLS * length or max(bare, default=0.0) * mm_per_pt > MAX_OPEN_STRETCH_MM:
+        if sum(bare) > MAX_OFF_THE_WALLS * length or max(bare, default=0.0) * mm_per_pt > MAX_ENTRY_MM:
             continue
         x0, y0, x1, y1 = parts[0].bounds
         rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
