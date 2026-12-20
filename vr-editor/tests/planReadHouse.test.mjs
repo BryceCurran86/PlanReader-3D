@@ -73,3 +73,15 @@ test("an eave goes out with the wall it hangs past, at the same slope, and the r
  assert.equal(next[0],high);assert.ok(Math.abs(next[1].depth-5.6)<1e-9);assert.equal(next[1].pitch,10);
  assert.ok(sectionHeightAt(next[1],5,9)>=2.6-1e-9);
 });
+
+test("a room beside a taller raked room keeps its cornice along the shared wall",async()=>{
+ const {corniceContactRuns,corniceMesh}=await import("../src/fineConstructionTrim.ts");
+ const assembly={profile:"internal-timber",thicknessMm:110,exteriorSide:"left",sourceRole:"internal"};
+ const tall={proposalId:"design-w",scopeKey:"s",levelId:"level-1",start:[0,0],end:[4,0],heightM:4.1,assembly,openings:[]};
+ const low={proposalId:"c",scopeKey:"s",levelId:"level-1",start:[0,.055],end:[4,3],heightM:2.55};
+ const raked={...low,proposalId:"r",start:[0,-3],end:[4,-.055],profile:{kind:"raked",axis:"z",riseM:1.5,highSide:"max"}};
+ const runs=corniceContactRuns(tall,[low,raked]);
+ assert.equal(runs.length,1);assert.equal(runs[0].heightM,2.55);assert.ok(runs[0].end-runs[0].start>3.9);
+ const m=corniceMesh(tall,runs);m.geometry.computeBoundingBox();
+ assert.ok(m.geometry.boundingBox.max.y<=2.551&&m.geometry.boundingBox.min.y>=2.49);
+});
