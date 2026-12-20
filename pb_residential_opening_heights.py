@@ -11,6 +11,7 @@ Nothing is assumed from a typical height. An opening that cannot be matched keep
 """
 from __future__ import annotations
 
+import math
 import re
 from statistics import median
 from typing import Any, Mapping, Optional, Sequence
@@ -29,6 +30,9 @@ PRINTED_AGREES = 0.012        # a drawn size against the figure printed beside i
 SCHEDULE_MIN_NATIVE_WORDS = 200   # fewer than this and the sheet is read with OCR
 
 _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
+_BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})$")
+TAG_BESIDE_OPENING_PT = 45.0
+CARRIED_ON_PT = 10.0
 _TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD)[- ]?(\d{1,2}[A-Z]?)$")
 
 
@@ -393,9 +397,11 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
         word = before[-1] if before else ""
         if word in ("HEAD", "SILL"):
             return word.lower() if tok[0] == "HEIGHT" else None
-        return tok[0].lower() if word in ("", "WINDOW", "DOOR", "FRAME", "OPENING", "MARK", "ROOM", "TYPE", "HEIGHT", "WIDTH") else None
+        return tok[0].lower() if word in ("", "WINDOW", "DOOR", "FRAME", "OPENING", "MARK", "ROOM", "TYPE", "HEIGHT", "WIDTH", "CODE", "ORIENTATION", "GLASS", "GLAZING",
+                                           "LOCATION", "NUMBER", "ID", "TAG", "QTY", "COUNT", "SIZE", "DESCRIPTION") else None
 
     rows: list[dict[str, Any]] = []
+    spacing: list[tuple[float, float, float]] = []                 # tag to width, tag to height, and the line, for each tagged entry
     # one entry to a line
     for w in (t for t in toks if t[0] == "WIDTH"):
         line = level(w[3], w[2] - 320.0, w[2] + 260.0)
@@ -412,7 +418,7 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
         hx = min(tall, key=lambda x: abs(x - w[2]))
         if abs(hx - w[2]) > 90.0:
             continue
-        marks = [t for t in line if t[0] in ("MARK", "ID", "TAG", "NO", "NO.", "REF", "CODE") and t[2] < min(w[2], hx)]
+        marks = [t for t in line if t[0] in ("MARK", "ID", "TAG", "NO", "NO.", "NUMBER", "REF", "CODE") and t[2] < min(w[2], hx)]
         mx = max((t[2] for t in marks if t[0] != "CODE"), default=None)
         left = mx - 35.0 if mx is not None else min([t[2] for t in marks] or [min(w[2], hx) - 100.0]) - 100.0
         title = [t for t in toks if 0.0 < w[3] - t[3] <= 60.0 and left - 60.0 <= t[2] <= w[2] + 120.0 and t[0] in ("DOOR", "WINDOW", "DOORS", "WINDOWS")]
@@ -445,7 +451,21 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
             tag = next((_tag_key(t[0]) for t in cells if _TAG_RE.match(t[0])), "")
             if not tag and mx is not None and letter and re.fullmatch(r"\d{1,2}[A-Z]?", first):
                 tag = _tag_key(letter + first)
+            marked = next((t for t in cells if tag and _tag_key(t[0]) == tag), None)
+            if marked:
+                spacing.append((w[2] - marked[2], hx - marked[2], yy))
             rows.append(dict(got, tag=tag))
+    # the table carried on beside itself without its headings: tagged entries with the same spacing
+    if len(spacing) >= 3:
+        to_width, to_height = (median(v[k] for v in spacing) for k in (0, 1))
+        seen = {r["tag"] for r in rows}
+        for t in toks:
+            if not _TAG_RE.match(t[0]) or not _tag_key(t[0]) or _tag_key(t[0]) in seen:
+                continue
+            line = level(t[3], t[2], t[2] + max(to_width, to_height) + 20.0)
+            at = [[n for c in line if abs(c[2] - t[2] - off) <= CARRIED_ON_PT and (n := _number(c[0])) is not None] for off in (to_width, to_height)]
+            if all(len(v) == 1 for v in at):
+                rows.append({"width": at[0][0], "height": at[1][0], "tag": _tag_key(t[0])})
     # one entry to a column
     for key in (t for t in toks if t[0] in ("ID", "MARK", "TAG")):
         tags = [t for t in level(key[3], key[2], key[2] + 1200.0) if _TAG_RE.match(t[0])]
@@ -463,6 +483,20 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
                 at = min(range(len(tags)), key=lambda i: abs(tags[i][2] - n[2]))
                 if kind and value is not None and abs(tags[at][2] - n[2]) <= 15.0:
                     entries[at].setdefault(kind, value)
+        # both figures in one cell under the mark: "1,800×600", width first unless its heading says "H x W"
+        for t in toks:
+            both = _BOTH_SIZES_RE.match(t[0])
+            if not both or not key[3] < t[3] < min(end, key[3] + 120.0):
+                continue
+            at = min(range(len(tags)), key=lambda i: abs(tags[i][2] - t[2]))
+            if abs(tags[at][2] - t[2]) > 25.0:
+                continue
+            said = [w[0] for w in level(t[3], key[1][0] - 80.0, tags[0][1][0]) if w[0] in ("W", "H")]
+            first, second = (_number(v) for v in both.groups())
+            wide, high = (second, first) if said[:1] == ["H"] else (first, second)
+            if wide and high:
+                entries[at].setdefault("width", wide)
+                entries[at].setdefault("height", high)
         rows += [dict(e, tag=_tag_key(t[0])) for e, t in zip(entries, tags) if "width" in e and "height" in e]
 
     out: list[dict[str, Any]] = []
@@ -482,8 +516,10 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
     return [e for e in out if e["tag"] not in clash or not e["tag"]]
 
 
-def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], *, schedule_page_index: int) -> dict[str, dict[str, Any]]:
+def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], *, schedule_page_index: int,
+                       words: Sequence[Sequence[Any]] = ()) -> dict[str, dict[str, Any]]:
     """Heights by printed tag, or where every entry of that kind and width has one height."""
+    printed_tags = [(key, w) for w in words or () if (key := _tag_key(w[4]))]
     found = {}
     sizes: dict[str, set] = {}
     for r in rows:
@@ -498,6 +534,14 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
         torn = any(r["height_mm"] is None and abs(wide - r["width_mm"]) <= WIDTH_AGREES_MM for r in rows)
         fits = [r for r in rows if abs(wide - r["width_mm"]) <= WIDTH_AGREES_MM and r["height_mm"] is not None and (r["tag"].startswith("W") and not r["tag"].startswith("WD")) == window]
         tag = _tag_key(op.get("label"))
+        if not tag and len({r["height_mm"] for r in fits}) > 1 and len(op.get("bounds_pdf_pts") or ()) == 4:
+            # several heights at this width: the tag printed beside the opening says which
+            b = [float(v) for v in op["bounds_pdf_pts"]]
+            near = sorted((math.hypot(max(b[0] - float(w[2]), float(w[0]) - b[2], 0.0), max(b[1] - float(w[3]), float(w[1]) - b[3], 0.0)), key)
+                          for key, w in printed_tags if any(r["tag"] == key for r in fits))
+            near = [n for n in near if n[0] <= TAG_BESIDE_OPENING_PT]
+            if near and all(key == near[0][1] or away > 1.5 * near[0][0] + 5.0 for away, key in near):
+                tag = near[0][1]
         if tag:
             fits = [r for r in fits if r["tag"] == tag]          # a tag whose width disagrees names something else
         if not fits or (torn and not tag) or len({r["height_mm"] for r in fits}) != 1:
@@ -534,6 +578,18 @@ def is_schedule_sheet(sheet: Mapping[str, Any]) -> bool:
             and re.search(r"\b(WINDOWS?|DOORS?|GLAZING|OPENINGS?)\b", str(sheet.get("title") or "").upper()) is not None)
 
 
+_HOME_TITLE_RE = re.compile(r"\b(UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE) ?(\d{1,3}[A-Z]?|[A-H])\b")
+
+
+def _home_of_the_sheet(page, title: str) -> set[str]:
+    """The home a sheet is drawn for, from its title; on a schedule sheet from the one line that says so. Empty when none is named."""
+    from pb_shared_native_vector_inventory import page_text
+
+    lines = [title.upper()] if title else [ln.upper() for ln in (page_text(page, "text") or "").splitlines() if "SCHEDULE" in ln.upper()]
+    found = {" ".join(m.groups()) for ln in lines for m in _HOME_TITLE_RE.finditer(ln)}
+    return found if len(found) == 1 else set()
+
+
 class OpeningHeightReader:
     """Reads the height sheets once for the whole set, and only when some opening has no printed height."""
 
@@ -543,6 +599,7 @@ class OpeningHeightReader:
         self.sheets = list((registration or {}).get("sheets") or ())
         self._elevations: Optional[dict[tuple[int, str], dict[str, Any]]] = None
         self._tables: list[tuple[int, list[dict[str, Any]]]] = []
+        self._homes: dict[int, set[str]] = {}                       # the home each plan or schedule sheet is titled for
         self._schedules: Optional[list[tuple[int, dict[str, dict[str, Any]], list[tuple[float, float]]]]] = None
 
     def _tokens(self, doc, index: int, *, only_if_read: bool = False) -> list[Token]:
@@ -613,13 +670,13 @@ class OpeningHeightReader:
             with fitz.open(self.source) as doc:
                 for s in self.sheets:
                     i = int(s["page_index"])
+                    self._homes[i] = _home_of_the_sheet(doc[i], str(s.get("title") or ""))
                     titled = is_schedule_sheet(s)
                     if not titled:
                         # an untitled sheet is a schedule only when it prints a table of tagged widths and heights
-                        if s.get("classification") == "floor_plan":
-                            continue
                         words = shared_native_words(doc[i])
-                        if not {"WIDTH", "HEIGHT"} <= {str(w[4]).strip().upper() for w in words}:
+                        if not {"WIDTH", "HEIGHT"} <= {str(w[4]).strip().upper() for w in words} and sum(
+                                1 for w in words if _BOTH_SIZES_RE.match(str(w[4]).strip().upper())) < 3:
                             continue
                         table = read_schedule_table(_upright(doc[i], [(str(w[4]), tuple(float(v) for v in w[:4])) for w in words]))
                         if sum(1 for e in table if e["tag"]) >= 3:
@@ -642,9 +699,16 @@ class OpeningHeightReader:
         self.schedules()
         tabled: dict[str, dict[str, Any]] = {}
         # doors and windows may be listed on separate sheets: one set of entries, each keeping its own sheet
-        everything = [dict(r) for _sheet, rows in self._tables for r in rows]
-        for sheet, rows in self._tables:
-            for oid, row in heights_from_table(openings, everything, schedule_page_index=sheet).items():
+        # A schedule printed on a plan is that plan's. One titled for a home ("Unit 1 - Window Schedule") is for that home's plans only.
+        plans = {int(s["page_index"]) for s in self.sheets if s.get("classification") == "floor_plan"}
+        home = self._homes.get(page_index) or set()
+        tables = [(i, rows) for i, rows in self._tables if (i not in plans or i == page_index)
+                  and not (home and self._homes.get(i) and home != self._homes[i])]
+        if any(i == page_index for i, _rows in tables):
+            tables = [(i, rows) for i, rows in tables if i == page_index]
+        everything = [dict(r) for _sheet, rows in tables for r in rows]
+        for sheet, rows in tables:
+            for oid, row in heights_from_table(openings, everything, schedule_page_index=sheet, words=words).items():
                 if any(r["height_mm"] == row["height_mm"] and (not row["schedule_tag"] or r["tag"] == row["schedule_tag"]) for r in rows):
                     tabled.setdefault(oid, row)
         for oid, row in heights_from_door_note(openings, words, page_index=page_index).items():

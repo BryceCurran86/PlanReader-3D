@@ -738,9 +738,9 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
-    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|LAUNDRY|L'?DRY|"
+    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|"
-    r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|ROBE|LINEN|STORE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
+    r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUDROOM|GUEST|PORTICO|COURT)\b",
     re.IGNORECASE,
 )
@@ -936,6 +936,54 @@ def _solid_wall_fill_polygons(drawings: Any, mm_per_pt: float, w_pt: float, h_pt
         out.extend(flush)
         pieces = [q for q in pieces if q not in flush]
     return out
+
+MID_GREY_WALL_MAX_LUM = 0.7
+MORE_OPENINGS_IN_BLACK = 3
+MID_GREY_MIN_WALLS, MID_GREY_MIN_RUN_MM, MID_GREY_JOINED = 8, 20000.0, 0.7
+
+
+def _solid_wall_tone(drawings: Any, mm_per_pt: float, w_pt: float, h_pt: float) -> float:
+    """How light a fill may be and still be wall on this sheet.
+
+    Some offices fill walls mid-grey. That tone is taken when no darker one draws walls, and its wall shapes join into one
+    network as walls do: steps, benches and shading of the same grey stand apart.
+    """
+    from shapely.ops import unary_union
+
+    if len(_solid_wall_fill_polygons(drawings, mm_per_pt, w_pt, h_pt)) >= MID_GREY_MIN_WALLS:
+        return SOLID_WALL_FILL_MAX_LUM
+    by_tone: dict[float, list[Any]] = {}
+    for d in drawings:
+        fill = d.get("fill")
+        if d.get("type") == "f" and _is_neutral_dark_ink(fill, MID_GREY_WALL_MAX_LUM) and not _is_neutral_dark_ink(fill, SOLID_WALL_FILL_MAX_LUM):
+            by_tone.setdefault(round(max(fill), 2), []).append(d)
+    for tone in sorted(by_tone):
+        walls = _solid_wall_fill_polygons(by_tone[tone], mm_per_pt, w_pt, h_pt, max_lum=MID_GREY_WALL_MAX_LUM)
+        run_mm = [w.length / 2.0 * mm_per_pt for w in walls]
+        if len(walls) < MID_GREY_MIN_WALLS or sum(run_mm) < MID_GREY_MIN_RUN_MM:
+            continue
+        # a doorway parts two walls in the drawing, so what stands a door apart still belongs together
+        joined = unary_union([w.buffer(500.0 / mm_per_pt, join_style=2) for w in walls])
+        parts = list(getattr(joined, "geoms", [joined]))
+        if max(sum(r for w, r in zip(walls, run_mm) if g.intersects(w)) for g in parts) >= MID_GREY_JOINED * sum(run_mm):
+            return tone + 0.01
+    return SOLID_WALL_FILL_MAX_LUM
+
+
+def _grey_sheet_in_black(drawings: Sequence[Any], walls: Sequence[Any]) -> list[Any]:
+    """The drawing as the opening reader expects it: grey lines in black, and each run of filled wall outlined at wall weight."""
+    from shapely.ops import unary_union
+
+    black = (0.0, 0.0, 0.0)
+    out = [{**d, "color": black} if _is_neutral_dark_ink(d.get("color"), MID_GREY_WALL_MAX_LUM) else d for d in drawings]
+    joined = unary_union([w.buffer(0.05, join_style=2) for w in walls]).buffer(-0.05, join_style=2)
+    for g in getattr(joined, "geoms", [joined]):
+        for ring in (g.exterior, *g.interiors):
+            at = [fitz.Point(x, y) for x, y in ring.simplify(0.02).coords]
+            out.append({"type": "s", "color": black, "fill": None, "width": 0.7, "rect": fitz.Rect(*ring.bounds),
+                        "items": [("l", a, b) for a, b in zip(at, at[1:])]})
+    return out
+
 
 def _lettering_boxes(tokens: Sequence[Mapping[str, Any]], pad: float = 1.0) -> list[tuple[float, float, float, float]]:
     """Boxes of the words read on the plan. Ink lying wholly inside one is lettering, never wall.
@@ -1380,7 +1428,8 @@ def trace_outlined_vector_floor_plan(
             if min(x1 - x0, y1 - y0) * mm_per_pt > 340.0:
                 continue
             bars.append(p)
-        for sp in _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h):
+        wall_tone = _solid_wall_tone(drw, mm_per_pt, drw_w, drw_h)
+        for sp in _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone):
             sx0, sy0, sx1, sy1 = sp.bounds
             if min(sx1 - sx0, sy1 - sy0) * mm_per_pt <= 340.0:
                 bars.append(sp)
@@ -1950,26 +1999,31 @@ def trace_outlined_vector_floor_plan(
         # Outlined CAD exports carry no native opening tags, so this is the only
         # opening producer on this route. Review-only; regions are untouched.
         from pb_residential_wall_gap_openings import detect_drawn_plan_openings
-        drawn_openings = detect_drawn_plan_openings(
-            drw,
-            mm_per_pt=mm_per_pt,
-            words=ocr_words,
-            region_of_interest=(bx0, by0, bx1, by1),
-            tag_words=page_text(page, "words") or (),
-        )
+        def _openings_in(ink):
+            return detect_drawn_plan_openings(
+                ink, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or ())
+
+        drawn_openings = _openings_in(drw)
+        if wall_tone > SOLID_WALL_FILL_MAX_LUM:
+            # a sheet with grey walls may draw its doors and windows in grey too
+            in_black = _openings_in(_grey_sheet_in_black(drw, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone)))
+            if len(in_black.get("openings") or ()) >= len(drawn_openings.get("openings") or ()) + MORE_OPENINGS_IN_BLACK:
+                drawn_openings = in_black
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
-        from pb_residential_room_cells import printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
+        from pb_residential_room_cells import names_on_dimension_lines, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
         if len(native_words) < 20:
             names_printed += printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
+        on_dimension_lines = names_on_dimension_lines(names_printed, native_words)
+        names_printed = [n for n in names_printed if n not in on_dimension_lines]
         settled = rooms_from_wall_cells(
             regions,
             wall_cells(drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1),
                        wall_stroke_pt=float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or 0.7),
-                       solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h), names=names_printed),
+                       solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), names=names_printed),
             names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
         if settled != regions:
@@ -2004,6 +2058,10 @@ def trace_outlined_vector_floor_plan(
                 room_names=indoor_name_points(printed_words),
                 rooms_closed_across_gaps=across_gaps,
             )
+            if wall_tone > SOLID_WALL_FILL_MAX_LUM:
+                traced = envelope_of_solid_walls(
+                    traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), drawn_openings.get("openings") or (), rooms,
+                    mm_per_pt=mm_per_pt)
             traced = envelope_at_sheet_wall_weight(
                 traced, drw, printed_words, mm_per_pt=mm_per_pt, wall_stroke_pt=sheet_stroke_pt,
                 openings=drawn_openings.get("openings") or (), regions=rooms, region_of_interest=(bx0, by0, bx1, by1),
@@ -2050,12 +2108,13 @@ def trace_outlined_vector_floor_plan(
         stair_wells = find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions)
 
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
-        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_named_from_the_key, without_rooms_inside_rooms
+        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_named_from_the_key, without_dimension_line_rooms, without_rooms_inside_rooms
         regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine)
+        regions = without_dimension_line_rooms(regions, on_dimension_lines, names_printed, exterior_wall_envelope)
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
         regions = floor_given_to_its_rooms(
             exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
-            wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h),
+            wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
             stairs=stair_wells, keep=set(figured_room_matches))
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")

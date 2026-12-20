@@ -274,6 +274,11 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     openings=_audit_openings(result.get("openings",()))
     # CL14/CL19: a height the plan does not print is read from the elevation or schedule that shows the opening.
     read_heights=opening_heights(page_index,openings["openings"],words) if opening_heights is not None else {}
+    from pb_residential_heights_ceilings import entered_opening_heights, opening_height_kind
+    typed_openings=entered_opening_heights()
+    if typed_openings:
+        read_heights={**{str(o.get("opening_id")):{"height_mm":typed_openings[opening_height_kind(o.get("opening_category"))],"height_source":"entered_by_the_estimator"}
+                         for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category")) in typed_openings},**read_heights}
     if read_heights:
         openings=_audit_openings([
             dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm")
@@ -676,7 +681,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
         openings=result.get("openings") or (),
-        storeys_may_overlap=bool((storey or {}).get("may_count_twice")))
+        storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
+        tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or ())
     if (storey or {}).get("may_count_twice"):
         for line in live_trade_costing.get("lines") or ():
             if _ROOF_OR_SLAB_RATE_RE.match(str(line.get("rate_key") or "")):

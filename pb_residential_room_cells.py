@@ -47,6 +47,45 @@ def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[st
     return out
 
 
+_SIZE_ALONE_RE = re.compile(r"^(?:\d{1,2}[, ]?)?\d{3}$")
+CAPTION_IN_LINE_PT, CAPTION_BESIDE_PT = 2.0, 14.0
+
+
+def names_on_dimension_lines(names: Sequence[tuple[str, float, float]], words: Sequence[Sequence[Any]]) -> list[tuple[str, float, float]]:
+    """Room names printed beside a size on a dimension line ("STORE 720") that the plan also prints in the room itself.
+
+    They say what the size measures. They stand wherever the dimension line does, so they are no sign of a room there."""
+    sizes = [(x, y) for text, x, y, _height in _lines(words) if _SIZE_ALONE_RE.match(text)]
+
+    def beside_a_size(x: float, y: float) -> bool:
+        return any(min(abs(a - x), abs(b - y)) <= CAPTION_IN_LINE_PT and max(abs(a - x), abs(b - y)) <= CAPTION_BESIDE_PT for a, b in sizes)
+
+    captions = [n for n in names if beside_a_size(n[1], n[2])]
+    in_rooms = {n[0] for n in names if n not in captions}
+    return [n for n in captions if n[0] in in_rooms]
+
+
+def without_dimension_line_rooms(regions, captions, names, outer_wall) -> list[dict[str, Any]]:
+    """Spaces outside the traced outer wall that only a dimension line names are the dimension line's own boxes, not rooms."""
+    from shapely.geometry import Point, Polygon
+
+    from pb_residential_wall_envelope import outline_shape
+
+    outline = outline_shape(outer_wall)
+    if outline is None or not captions:
+        return list(regions)
+    out = []
+    for r in regions:
+        ring = r.get("polygon_pdf_pts") or ()
+        if r.get("role") == "named_region" and len(ring) >= 3:
+            shape = Polygon(ring).buffer(0)
+            if (shape.difference(outline).area > 0.9 * shape.area and any(shape.contains(Point(x, y)) for _t, x, y in captions)
+                    and not any(shape.contains(Point(x, y)) for _t, x, y in names)):
+                continue
+        out.append(r)
+    return out
+
+
 FINISH_REACH = 3.0
 
 

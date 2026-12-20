@@ -249,6 +249,31 @@ def entered_wall_height(page_index: int) -> Optional[float]:
     return _ENTERED_WALL_HEIGHTS.get().get(int(page_index))
 
 
+# What the estimator is asked for when the plans print no height, in the words used on screen.
+OPENING_HEIGHT_KINDS = {"window": "windows", "door": "doors", "garage_door": "garage doors", "open_passage": "openings without a door"}
+_ENTERED_OPENING_HEIGHTS: ContextVar[Mapping[str, float]] = ContextVar("entered_opening_heights", default={})
+
+
+def opening_height_kind(category: Any) -> str:
+    text = str(category or "").lower()
+    return "garage_door" if "garage" in text else "open_passage" if "passage" in text else "window" if "window" in text or "glaz" in text else "door"
+
+
+@contextmanager
+def opening_heights_entered(by_kind: Optional[Mapping[str, float]]):
+    """One height for each kind of opening, typed in by the estimator, used only for openings the plans give no height."""
+    clean = {k: float(v) for k, v in (by_kind or {}).items() if k in OPENING_HEIGHT_KINDS and 300.0 <= float(v) <= 6000.0}
+    token = _ENTERED_OPENING_HEIGHTS.set(clean)
+    try:
+        yield clean
+    finally:
+        _ENTERED_OPENING_HEIGHTS.reset(token)
+
+
+def entered_opening_heights() -> Mapping[str, float]:
+    return _ENTERED_OPENING_HEIGHTS.get()
+
+
 _HEIGHT_ON_PLAN_RE = re.compile(r"(?<![A-Z0-9/.])(?:CH|C\.H\.?|FCL|CL)\s*[-:=\u2013]?\s*(\d,?\d{3})(?:\s*MM)?(?![\d.])", re.IGNORECASE)
 
 

@@ -329,3 +329,67 @@ def test_a_set_with_nothing_to_measure_says_why(tmp_path):
     words = fitz.open(); words.new_page().insert_text((50, 50), "a report of more than ten words that has no floor plan in it")
     words.save(tmp_path / "words.pdf")
     assert "no floor plan was found" in no_floor_plan_message(tmp_path / "words.pdf")
+
+
+def grey_walls(tone, x=0.0):
+    """Nine wall shapes joined into one plan, filled in one grey. Scale 35.278 mm to a point: 200 mm walls."""
+    bars = [(0, 0, 200, 6), (0, 0, 6, 150), (0, 144, 200, 150), (194, 0, 200, 150), (60, 6, 66, 60), (60, 85, 66, 144),
+            (130, 6, 136, 60), (130, 85, 136, 144), (66, 70, 130, 76)]
+    return [{"type": "f", "fill": (tone,) * 3, "color": None, "width": 0, "rect": fitz.Rect(x + a, b, x + c, d), "items": [("re", fitz.Rect(x + a, b, x + c, d), 1)]}
+            for a, b, c, d in bars]
+
+
+def test_mid_grey_walls_are_walls_and_scattered_grey_is_not():
+    from pb_residential_ingestion_suite import SOLID_WALL_FILL_MAX_LUM, _solid_wall_tone
+
+    tone = lambda drawings: _solid_wall_tone(drawings, 35.278, 1190, 842)
+    assert tone(grey_walls(0.1)) == SOLID_WALL_FILL_MAX_LUM                       # dark walls: nothing lighter is taken
+    assert 0.6 < tone(grey_walls(0.6)) < 0.7
+    apart = [{**d, "rect": fitz.Rect(*r), "items": [("re", fitz.Rect(*r), 1)]}
+             for k, d in enumerate(grey_walls(0.6)) for r in [(100 * k, 80 * k, 100 * k + 90, 80 * k + 6)]]
+    assert tone(apart) == SOLID_WALL_FILL_MAX_LUM
+
+
+def test_room_names_on_a_dimension_line_are_not_rooms():
+    from pb_residential_room_cells import names_on_dimension_lines, without_dimension_line_rooms
+
+    words = [(390, 100, 420, 108, "STORE"), (398, 110, 412, 118, "720"), (90, 100, 120, 108, "STORE"), (90, 200, 120, 208, "LINEN"), (98, 210, 112, 218, "870")]
+    names = [("STORE", 405.0, 104.0), ("STORE", 105.0, 104.0), ("LINEN", 105.0, 204.0)]
+    captions = names_on_dimension_lines(names, words)
+    assert captions == [("STORE", 405.0, 104.0)]                                  # the linen cupboard is named once, in its room
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(50, 50, 300, 300)}
+    inside, outside = ({"role": "named_region", "labels": ["STORE"], "polygon_pdf_pts": SQ(x, 80, x + 60, 130)} for x in (80, 380))
+    assert without_dimension_line_rooms([inside, outside], captions, names[1:], wall) == [inside]
+    assert without_dimension_line_rooms([inside, outside], captions, names[1:], None) == [inside, outside]
+
+
+def test_wall_areas_say_when_an_opening_is_still_in_them():
+    walls = {"total_net_wall_area_m2": 90.0, "total_gross_wall_area_m2": 100.0, "total_opening_deduction_m2": 10.0, "external_wall_net_area_m2": 45.0,
+             "external_wall_gross_area_m2": 50.0, "external_wall_opening_deduction_m2": 5.0, "exterior_perimeter_m": 20.0}
+    sized, inner = {"opening_id": "a", "opening_area_m2": 2.0, "wall_location": "external"}, {"opening_id": "b", "wall_location": "internal", "takeoff_width_mm": 820}
+    def rows(openings, **kw):
+        s = build_takeoff_schedule({"measurements": {"wall_measurements": walls}, "openings": openings}, **kw)
+        return {r["key"]: r for r in s["rows"]}
+    assert {rows([sized])[k]["status"] for k in ("inner_wall", "outer_wall")} == {"Measured"}
+    held = rows([sized, inner])
+    assert held["inner_wall"]["status"] == "Needs review" and "0.8 m wide" in held["inner_wall"]["note"] and held["inner_wall"]["quantity"] == 90.0
+    assert held["outer_wall"]["status"] == "Measured"
+    assert rows([sized], tags_not_read=[{"kind": "window", "tags_printed": 5, "openings_read": 1}])["outer_wall"]["status"] == "Needs review"
+
+
+def test_typed_opening_heights_apply_only_while_entered_and_are_named_on_the_row():
+    from pb_ordered_geometry_review_ui import openings_without_a_height
+    from pb_residential_heights_ceilings import entered_opening_heights, opening_height_kind, opening_heights_entered
+
+    with opening_heights_entered({"door": 2040, "window": 10, "chimney": 900}):
+        assert dict(entered_opening_heights()) == {"door": 2040.0}
+    assert not entered_opening_heights()
+    assert [opening_height_kind(c) for c in ("hinged_door", "sliding_window", "garage_door", "open_passage", "cavity_slider")] == \
+        ["door", "window", "garage_door", "open_passage", "door"]
+    op = {"opening_id": "a", "opening_category": "door", "wall_location": "internal"}
+    page = lambda o: {"pages": [{"residential_review": {"unified_nine_trade_takeoff": {"openings": [o]}}}]}
+    sized = dict(op, opening_height_mm=2040.0, opening_area_m2=1.7, height_evidence={"height_source": "entered_by_the_estimator"})
+    assert openings_without_a_height(page(op)) == {"door": 1} and openings_without_a_height(page(sized)) == {}
+    walls = {"total_net_wall_area_m2": 90.0, "total_gross_wall_area_m2": 91.7, "total_opening_deduction_m2": 1.7}
+    row = next(r for r in build_takeoff_schedule({"measurements": {"wall_measurements": walls}, "openings": [sized]})["rows"] if r["key"] == "inner_wall")
+    assert row["status"] == "Measured" and "doors 2,040 mm" in row["note"]

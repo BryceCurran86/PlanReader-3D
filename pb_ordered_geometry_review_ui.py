@@ -99,6 +99,24 @@ def entered_wall_heights(session, source):
     return dict(session.get(f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
 
 
+def entered_opening_heights(session, source):
+    """One height for each kind of opening the estimator typed in for this document."""
+    return dict(session.get(f"ordered_opening_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
+
+
+def openings_without_a_height(report):
+    """How many openings of each kind have no height on the plans."""
+    from pb_residential_heights_ceilings import opening_height_kind
+
+    out = {}
+    for page in report["pages"]:
+        for o in ((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("openings") or ():
+            if not o.get("opening_height_mm"):
+                kind = opening_height_kind(o.get("opening_category"))
+                out[kind] = out.get(kind, 0) + 1
+    return out
+
+
 def pages_without_a_wall_height(report):
     """Pages whose walls are held only because no height is printed, in page order."""
     out = []
@@ -121,7 +139,8 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
         raise ValueError("Original PDF changed since review selection.")
     cache = _session_cache(session)
     typed = entered_wall_heights(session, source)
-    key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in sorted(typed.items())))
+    typed_openings = entered_opening_heights(session, source)
+    key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())]))
     if refresh:
         if not launch:
             raise ValueError("Refresh requires an explicit ordered review launch.")
@@ -132,8 +151,8 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
             return _validated_candidate_report(json.loads(saved), source)
     if not launch:
         return None
-    from pb_residential_heights_ceilings import wall_heights_entered
-    with wall_heights_entered(typed):
+    from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
+    with wall_heights_entered(typed), opening_heights_entered(typed_openings):
         result = _validated_candidate_report(
             run_ordered_geometry(source.path, expected_source_sha256=source.digest, progress=progress),
             source,
@@ -235,6 +254,21 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
             _new={i:h for i,h in _new.items() if h>=2000.0}
             if _new!=_typed and st.button("Use these wall heights",key=f"ordered_wall_heights_use_{workspace_id}_{document_id}"):
                 st.session_state[f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
+                with st.spinner("Measuring the walls..."):
+                    report=ordered_review_report(st.session_state,source,launch=True)
+                if hasattr(st,"rerun"): st.rerun()
+        _sized=entered_opening_heights(st.session_state,source)
+        _bare=openings_without_a_height(report)
+        if (_bare or _sized) and hasattr(st,"number_input"):
+            from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS
+            if _bare:
+                st.info("The plans give no height for "+", ".join(f"{_bare[k]} {OPENING_HEIGHT_KINDS[k]}" for k in OPENING_HEIGHT_KINDS if k in _bare)
+                        +". Enter one height for each kind to take them out of the wall areas, or leave 0 and the walls stay marked for review.")
+            _new={k:float(st.number_input(f"Height of the {OPENING_HEIGHT_KINDS[k]} with none printed (mm)",min_value=0.0,max_value=6000.0,value=float(_sized.get(k,0.0)),
+                                          step=10.0,key=f"ordered_opening_height_{workspace_id}_{document_id}_{k}")) for k in OPENING_HEIGHT_KINDS if k in _bare or k in _sized}
+            _new={k:h for k,h in _new.items() if h>=300.0}
+            if _new!=_sized and st.button("Use these heights",key=f"ordered_opening_heights_use_{workspace_id}_{document_id}"):
+                st.session_state[f"ordered_opening_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
                 with st.spinner("Measuring the walls..."):
                     report=ordered_review_report(st.session_state,source,launch=True)
                 if hasattr(st,"rerun"): st.rerun()

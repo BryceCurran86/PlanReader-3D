@@ -170,12 +170,35 @@ def levels_on_one_plan(lines: Sequence[str]) -> tuple[int, ...]:
     return found.pop() if len(found) == 1 else ()
 
 
+def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, str]:
+    """Why a wall area still holds some door or window, for the inside and the outside walls. Empty when every one is out."""
+    out = {}
+    for key, elsewhere in (("inner_wall", None), ("outer_wall", "internal")):
+        bare = [o for o in openings if not _num(o.get("opening_area_m2")) and (elsewhere is None or o.get("wall_location") != elsewhere)]
+        said = []
+        if bare:
+            wide = sum(_num(o.get("takeoff_width_mm")) or _num(o.get("geometric_width_mm")) or 0.0 for o in bare) / 1000.0
+            said.append(f"{len(bare)} opening{'s' if len(bare) > 1 else ''} {'have' if len(bare) > 1 else 'has'} no height on the plans"
+                        + (f" ({wide:,.1f} m wide in total)" if wide else "") + ", so nothing is taken out for "
+                        + ("them" if len(bare) > 1 else "it"))
+        for row in tags_not_read:
+            if key == "outer_wall" and row.get("kind") != "window":
+                continue                                           # an unread door may well be an inside one
+            said.append(f"The plan tags {row['tags_printed']} {row['kind']}s and {row['openings_read']} were read")
+        if said:
+            out[key] = ". ".join(said)
+    return out
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
                            printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
-                           openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False) -> dict[str, Any]:
+                           openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
+                           tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
+    from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
+
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
     roof_ext = takeoff.get("roof_and_exterior") or {}
@@ -463,6 +486,19 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 if r["kind"] == "total":
                     r["note"] = ("This set has more than one floor plan and no stair shows how they stand on each other, so the roof and slab "
                                  f"may be counted on more than one floor. {r['note']}").strip()
+    for key, why in openings_still_in_the_walls(takeoff.get("openings") or (), tags_not_read).items():
+        for r in t.rows:
+            if (r["key"] == key or r["of"] == key) and r["quantity"] is not None:
+                r["status"] = REVIEW
+                if r["key"] == key:
+                    r["note"] = f"{why}. {r['note']}".strip()
+    typed = sorted({(opening_height_kind(o.get("opening_category")), _num(o.get("opening_height_mm"))) for o in takeoff.get("openings") or ()
+                    if (o.get("height_evidence") or {}).get("height_source") == "entered_by_the_estimator"})
+    if typed:
+        said = ", ".join(f"{OPENING_HEIGHT_KINDS[kind]} {height:,.0f} mm" for kind, height in typed if height)
+        for r in t.rows:
+            if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
+                r["note"] = f"Uses the heights you entered: {said}. {r['note']}".strip()
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:

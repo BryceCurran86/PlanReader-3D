@@ -80,3 +80,43 @@ def test_untitled_sheet_with_a_tagged_table_is_read(tmp_path, turn):
         {"page_index": 0, "classification": "floor_plan"}, {"page_index": 1, "classification": "not_floor_plan", "title": None}]})
     got = reader(0, [op("a", 1405, "W-02", wall_location="external"), op("b", 2100, "W-01")])
     assert {k: (v["height_mm"], v["sill_height_mm"], v["height_page_index"]) for k, v in got.items()} == {"a": (1200, 1140, 1), "b": (1800, 540, 1)}
+
+
+def _word(text, x, y, wide=14.0):
+    return text, (x - wide / 2, y - 4.0, x + wide / 2, y + 4.0)
+
+
+def test_both_sizes_in_one_cell_under_the_mark():
+    from pb_residential_opening_heights import read_schedule_table
+
+    cells = [_word("ID", 60, 100), _word("W01", 170, 100), _word("W02", 310, 100), _word("Nominal", 20, 117), _word("W", 40, 117, 4), _word("x", 48, 117, 4),
+             _word("H", 56, 117, 4), _word("1,800\u00d7600", 170, 117, 38), _word("900\u00d71,200", 310, 117, 38)]
+    assert [(r["tag"], r["width_mm"], r["height_mm"]) for r in read_schedule_table(cells)] == [("W1", 1800.0, 600.0), ("W2", 900.0, 1200.0)]
+
+
+def test_orientation_and_code_columns_do_not_hide_the_table():
+    from pb_residential_opening_heights import read_schedule_table
+
+    head = [_word(t, x, 100, 20) for t, x in (("Code", 100), ("Orientation", 140), ("Height", 180), ("Width", 215), ("Type", 260))]
+    body = [_word(t, x, y) for y, row in ((112, ("W01", "N", "2400", "850")), (124, ("W04", "E", "600", "2170")))
+            for t, x in zip(row, (100, 140, 180, 215))]
+    assert [(r["tag"], r["width_mm"], r["height_mm"]) for r in read_schedule_table(head + body)] == [("W1", 850.0, 2400.0), ("W4", 2170.0, 600.0)]
+
+
+def test_the_tag_beside_an_opening_settles_two_heights_at_one_width():
+    from pb_residential_opening_heights import heights_from_table
+
+    rows = [{"tag": "W1", "width_mm": 1800.0, "height_mm": 600.0}, {"tag": "W2", "width_mm": 1800.0, "height_mm": 1200.0}]
+    op = {"opening_id": "a", "opening_category": "window", "takeoff_width_mm": 1800.0, "bounds_pdf_pts": [100, 100, 150, 106]}
+    tag = lambda t, x: (x, 110, x + 14, 118, t)
+    assert heights_from_table([op], rows, schedule_page_index=3) == {}
+    assert heights_from_table([op], rows, schedule_page_index=3, words=[tag("W02", 118), tag("W01", 320)])["a"]["height_mm"] == 1200.0
+    assert heights_from_table([op], rows, schedule_page_index=3, words=[tag("W02", 100), tag("W01", 130)]) == {}
+
+
+def test_a_table_carried_on_beside_itself_without_headings():
+    head = [_word(t, x, 100, 20) for t, x in (("Code", 100), ("Height", 150), ("Width", 185))]
+    body = [_word(t, x + across, y) for across, y, row in ((0, 112, ("W01", "2400", "850")), (0, 124, ("W02", "600", "2170")), (0, 136, ("W03", "1200", "610")),
+                                                          (300, 112, ("W20", "2100", "910")), (330, 124, ("W21", "18.5", "910")))
+            for t, x in zip(row, (100, 150, 185))]
+    assert [(r["tag"], r["width_mm"], r["height_mm"]) for r in read_schedule_table(head + body)][3:] == [("W20", 910.0, 2100.0)]
