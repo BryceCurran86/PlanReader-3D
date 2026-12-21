@@ -31,6 +31,19 @@ test("recent materials and furniture are filtered by category",()=>{
  assert.deepEqual(menu("finishes",{recentItems}).buttons.filter(b=>b.action.area==="workspace-recent").map(b=>b.action.itemId),[material.id]);
  assert.deepEqual(menu("furnish",{recentItems}).buttons.filter(b=>b.action.area==="workspace-recent").map(b=>b.action.itemId),[fixture.id]);
 });
+test("settings expose current values and allow exiting an active teleport",()=>{
+ const precision=menu("precision",{objectGrid:0});
+ assert.ok(precision.buttons.some(b=>b.label==="Snap: off"));
+ const view=menu("view",{allDimensions:true});
+ assert.ok(view.buttons.some(b=>b.label==="Hide all dimensions"));
+ const comfort=menu("comfort",{teleport:true,canTeleport:false});
+ assert.ok(comfort.buttons.some(b=>b.label==="Exit teleport"&&!b.disabled));
+ assert.ok(!menu("comfort",{teleport:false,canTeleport:false}).buttons.some(b=>b.action.action==="teleport"));
+});
+test("floor finish tool is available only with a usable floor",()=>{
+ assert.ok(!menu("finishes",{canDrawFloorPolygon:false}).buttons.some(b=>b.action.area==="floor-polygon"));
+ assert.ok(menu("finishes",{canDrawFloorPolygon:true}).buttons.some(b=>b.action.area==="floor-polygon"));
+});
 test("rectangular hover updates single outline without full GPU texture upload",()=>{
  const old=globalThis.document;globalThis.document={createElement(){return {width:0,height:0,getContext(){return {setTransform(){},clearRect(){},fillRect(){},strokeRect(){},beginPath(){},arc(){},closePath(){},fill(){},stroke(){},fillText(){}};}};}};
  let overlay;try{
