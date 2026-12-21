@@ -444,7 +444,68 @@ ROOMS_IN_SOLID_WALLS = 0.98
 WALL_BEHIND_FURNITURE_MM = 1500.0
 
 
-def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_pt: float) -> dict[str, Any]:
+UNREAD_WINDOW_MM = 2400.0
+
+
+def _straight_lines(drawings, within):
+    """Every straight line drawn inside within, as one shape."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    lines = [LineString([(float(it[1][0]), float(it[1][1])), (float(it[2][0]), float(it[2][1]))])
+             for d in drawings or () for it in d.get("items") or () if it[0] == "l"]
+    lines += [LineString([(float(r.x0), y), (float(r.x1), y)]) for d in drawings or () for it in d.get("items") or () if it[0] == "re"
+              for r in (it[1],) for y in (float(r.y0), float(r.y1))]
+    lines += [LineString([(x, float(r.y0)), (x, float(r.y1))]) for d in drawings or () for it in d.get("items") or () if it[0] == "re"
+              for r in (it[1],) for x in (float(r.x0), float(r.x1))]
+    return unary_union([g for g in lines if g.length > 0 and g.intersects(within)]) if lines else None
+
+
+def _closed_along_the_walls(walls, gap: float, outdoors=None, glass=None):
+    """Each wall carried on along its own line until it meets another wall no further than gap away, across a window that was not read.
+
+    The window's glass is drawn along the wall across the break: a break with nothing drawn in it may be a wall that is missing.
+    Nothing is joined sideways from one wall to the next, and a wall is not carried across the open side of a porch or patio.
+    """
+    from shapely.affinity import scale
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    k, bridges, run = 40.0, [], gap / 4.0
+    for fx, fy in ((1.0, k), (k, 1.0)):
+        # only the walls that run this way: what is longer this way than a quarter of the gap
+        lengthwise = scale(scale(walls, fx, fy, origin=(0, 0)).buffer(-run / 2.0, cap_style=3, join_style=2).buffer(run / 2.0, cap_style=3, join_style=2),
+                           1.0 / fx, 1.0 / fy, origin=(0, 0))
+        for bar in getattr(lengthwise, "geoms", [lengthwise]):
+            if bar.is_empty:
+                continue
+            x0, y0, x1, y1 = bar.bounds
+            ends = ((box(x1, y0, x1 + gap, y1), 0, 1), (box(x0 - gap, y0, x0, y1), 2, -1)) if fx == 1.0 else (
+                (box(x0, y1, x1, y1 + gap), 1, 1), (box(x0, y0 - gap, x1, y0), 3, -1))
+            for probe, side, way in ends:
+                hit = walls.intersection(probe)
+                # the wall it runs into lies right across it: a frame or sill beside the line is not one
+                across = [g for g in getattr(hit, "geoms", [hit]) if g.area > 0 and (
+                    (g.bounds[3] - g.bounds[1] if fx == 1.0 else g.bounds[2] - g.bounds[0]) >= 0.9 * ((y1 - y0) if fx == 1.0 else (x1 - x0)))]
+                if not across:
+                    continue
+                if fx == 1.0:
+                    near = min(g.bounds[0] for g in across) if way > 0 else max(g.bounds[2] for g in across)
+                    bridge = box(min(x1 if way > 0 else x0, near), y0, max(x1 if way > 0 else x0, near), y1)
+                else:
+                    near = min(g.bounds[1] for g in across) if way > 0 else max(g.bounds[3] for g in across)
+                    bridge = box(x0, min(y1 if way > 0 else y0, near), x1, max(y1 if way > 0 else y0, near))
+                if bridge.area <= 0 or (outdoors is not None and bridge.buffer(gap / 20.0).intersects(outdoors)):
+                    continue
+                span = (bridge.bounds[2] - bridge.bounds[0]) if fx == 1.0 else (bridge.bounds[3] - bridge.bounds[1])
+                drawn = glass.intersection(bridge) if glass is not None else None
+                if drawn is not None and not drawn.is_empty and max(
+                        ((g.bounds[2] - g.bounds[0]) if fx == 1.0 else (g.bounds[3] - g.bounds[1])) for g in getattr(drawn, "geoms", [drawn])) >= 0.8 * span:
+                    bridges.append(bridge)
+    return unary_union([walls, *bridges])
+
+
+def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_pt: float, drawings=()) -> dict[str, Any]:
     """The outer wall where walls are drawn as filled shapes: the filled walls and the openings in them, when they close by themselves.
 
     It stands only when every indoor room lies inside the closed line, so a wall that was not read leaves the sheet held.
@@ -461,12 +522,17 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
         return dict(envelope)
     touch, s = DOOR_REACH_MM / mm_per_pt, mm_per_pt / 1000.0
     indoors = unary_union(rooms)
+    outdoor_spaces = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3
+                                  and OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]) or None
     pieces = [*solid_walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4)]
     blade = WALL_CELL_MM / mm_per_pt                        # a fence or blade wall that runs on past the house encloses nothing
     # furniture drawn against a wall can hold the floor read a sofa's depth off it, so the wall is looked for further out when it must be
-    for reach_mm in (WALL_CELL_MM, WALL_BEHIND_FURNITURE_MM):
+    for reach_mm, along in ((WALL_CELL_MM, 0.0), (WALL_BEHIND_FURNITURE_MM, 0.0), (WALL_BEHIND_FURNITURE_MM, UNREAD_WINDOW_MM)):
         near = indoors.buffer(reach_mm / mm_per_pt, join_style=2)
         walls = unary_union([w for w in pieces if w.intersects(near)])
+        if along:
+            # a window that was not read leaves a break in the wall's own line, no wider than a window: bridge it along that line only
+            walls = _closed_along_the_walls(walls, along / mm_per_pt, outdoors=outdoor_spaces, glass=_straight_lines(drawings, near))
         closed = walls.buffer(touch, join_style=2).buffer(-touch, join_style=2)
         whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
         whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)

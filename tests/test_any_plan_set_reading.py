@@ -205,6 +205,14 @@ def test_filled_walls_that_close_give_the_outer_wall_and_a_missing_wall_holds_it
     got = envelope_of_solid_walls(held, walls, window, rooms, mm_per_pt=50.0)
     assert got["status"] == "CANDIDATE" and abs(got["perimeter_m"] - 36.0) < 0.05 and abs(got["footprint_area_m2"] - 80.0) < 0.1
     assert envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0)["status"] == "ABSTAINED"
+    # a window nobody read: its glass is drawn along the wall across the break, so the wall line carries on over it
+    glass = [{"items": [("l", (197.5, 60.0), (197.5, 100.0))]}]
+    got = envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0, drawings=glass)
+    assert got["status"] == "CANDIDATE" and abs(got["perimeter_m"] - 36.0) < 0.05
+    # a line across the break only, or a break wider than a window, stays open
+    assert envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0, drawings=[{"items": [("l", (190, 80), (205, 80))]}])["status"] == "ABSTAINED"
+    wide = [box(0, 0, 200, 5), box(0, 155, 200, 160), box(0, 0, 5, 160), box(195, 0, 200, 40), box(195, 100, 200, 160)]
+    assert envelope_of_solid_walls(held, wide, [], rooms, mm_per_pt=50.0, drawings=[{"items": [("l", (197.5, 40.0), (197.5, 100.0))]}])["status"] == "ABSTAINED"
 
 
 def test_an_outer_wall_that_does_not_close_is_offered_round_the_rooms_for_review():

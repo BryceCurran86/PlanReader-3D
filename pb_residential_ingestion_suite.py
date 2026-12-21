@@ -2083,7 +2083,7 @@ def trace_outlined_vector_floor_plan(
             if wall_tone > SOLID_WALL_FILL_MAX_LUM:
                 traced = envelope_of_solid_walls(
                     traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), drawn_openings.get("openings") or (), rooms,
-                    mm_per_pt=mm_per_pt)
+                    mm_per_pt=mm_per_pt, drawings=drw)
             traced = envelope_at_sheet_wall_weight(
                 traced, drw, printed_words, mm_per_pt=mm_per_pt, wall_stroke_pt=sheet_stroke_pt,
                 openings=drawn_openings.get("openings") or (), regions=rooms, region_of_interest=(bx0, by0, bx1, by1),
@@ -2091,7 +2091,7 @@ def trace_outlined_vector_floor_plan(
             )
             traced = envelope_of_solid_walls(traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=0.8,
                                                                              openings=drawn_openings.get("openings") or ()), drawn_openings.get("openings") or (), rooms,
-                                           mm_per_pt=mm_per_pt)
+                                           mm_per_pt=mm_per_pt, drawings=drw)
             if traced.get("status") != "CANDIDATE":
                 # fins and glass set back from the wall's face leave its lines open: the walls themselves, joined by their openings, still close
                 stroke = float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or sheet_stroke_pt or 0.7)
