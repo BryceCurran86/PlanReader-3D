@@ -579,6 +579,8 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
         plan = plan.buffer(ROUND_THE_PLAN_MM / mm_per_pt, join_style=2)
     left = []
     for text, x, y in names:
+        if NOT_FLOOR_RE.search(text):                   # a void, lift or duct is no room left out of the floor
+            continue
         # a name that slipped just outside the room it names is that room's; the same name further off is another home's room
         if not any(s.distance(Point(x, y)) * mm_per_pt <= (NAME_SLIP_MM if text in (r.get("labels") or ()) else 0.0) for r, s in named) and plan.contains(Point(x, y)) and not re.search(r"\d{3}", text) and {
                 w for w in re.findall(r"[A-Z']{2,}", pattern.sub(" ", text.upper()))} <= BESIDE_A_ROOM_NAME:
