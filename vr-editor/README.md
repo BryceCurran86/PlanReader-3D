@@ -525,12 +525,12 @@ Use **Open scene** for a saved scene file or **Open example** to try the editor.
 
 Choose a tool and use **Done** or **Esc** to finish it. **Alt + drag** orbits on desktop with a tool active. **Undo** and **Redo** use the active edit or the most recent edit when inspecting. The shortcuts are **Ctrl/Command + Z** and **Ctrl/Command + Shift + Z**. A footprint drag counts as one edit. Text fields retain normal text editing shortcuts.
 
-In VR, open **Items** to choose a category. The headset toolbar can cycle levels and uses the same editing history as the desktop. Source filters and levels keep the current 3D viewer mounted.
+In VR, use the left trigger to open the toolbox. Point at a button and trigger, or move the right stick to focus a button and trigger; pointing at a different button returns control to the ray. **Settings** contains precision, movement and comfort controls. The headset toolbar can cycle levels and uses the same editing history as the desktop. Source filters and levels keep the current 3D viewer mounted.
 
 ### Quest 3 precision editing and local draft workflow
 
-The **Quick tools** compact palette starts in immersive WebXR. Choose **Build tools**
-for Wall, Door, Window, Open frame, Ceiling, Move, Stretch and Slide opening.
+The toolbox starts with grouped categories in immersive WebXR. Choose **Build**
+or **Edit** for walls, openings, ceilings, moving and stretching.
 Point the controller at a purple draft wall to select it. Repeated triggers
 cycle overlapping local draft walls; repeated selections of source objects
 cycle overlapping visible evidence without altering it.

@@ -100,6 +100,7 @@ export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
   workspace?:WorkspacePage;recentItems?:readonly string[];
+  canDrawFloorPolygon?:boolean;
   floorPolygon?:{count:number;itemId:string;materials:readonly {id:string;label:string}[]};
   canResetStarter?: boolean;
   confirmStarterReset?: boolean;
@@ -406,13 +407,13 @@ export function buildMenuLayout(
       home:[nav("Build","build"),nav("Edit","edit"),nav("Finishes","finishes"),nav("Furnish","furnish"),nav("View","view"),nav("Review","review")],
       build:[tool("wall","Wall"),tool("door","Door",canDraw&&hasWall),tool("window","Window",canDraw&&hasWall),tool("frame","Open frame",canDraw&&hasWall),tool("ceiling","Flat ceiling"),tool("ceiling-polygon","Ceiling polygon"),entry("Concrete slabs",{area:"slab"}),entry("Property fence",{area:"fence"}),entry("Add blank storey",{area:"storey",copy:false},!interaction?.canAddStorey||!canDraw),entry("Copy storey above",{area:"storey",copy:true},!interaction?.canAddStorey||!canDraw)],
       edit:[tool("move","Move",canDraw&&canMove),tool("stretch","Stretch",canDraw&&canMove),tool("opening-move","Slide opening",canDraw&&build.walls.some(w=>w.levelId===levelId&&w.openings.length>0)),entry("Resize footprint",{area:"footprint"},!footprint.available),entry("Reset footprint",{area:"footprint",reset:true},!footprint.changed),q("Multi-select","multi-select",!canMove||footprint.changed),q("Wall construction","wall-profiles"),nav("Advanced edit","advanced")],
-      finishes:[category("paint","Paint"),category("floors","Floor coverings"),category("walls","Wall coverings"),category("roofing","Roof finishes"),entry("Floor finish polygon",{area:"floor-polygon",action:"start"},!canDraw),groups,...recent(true)],
+      finishes:[category("paint","Paint"),category("floors","Floor coverings"),category("walls","Wall coverings"),category("roofing","Roof finishes"),entry("Floor finish polygon",{area:"floor-polygon",action:"start"},!canDraw||!quest.canDrawFloorPolygon),groups,...recent(true)],
       furnish:[category("furniture","Furniture"),category("cabinets","Cabinetry"),category("bathroom","Bathroom"),category("lights","Lighting"),category("window-coverings","Curtains & blinds"),groups,...recent(false)],
-      view:[q(quest.elevatedView?"Walkthrough":"Bird's-eye","elevated-view"),q(quest.overview?"Hide plan":"Floor plan","overview"),q("Next storey","next-floor",!(interaction?.levels&&interaction.levels.length>1)),entry("Construction stages",{area:"view"}),q("Construction layers","layers"),q(quest.outdoor?"Hide landscape":"Show landscape","environment"),q(quest.night?"Daylight":"Night view","lighting-night"),q(quest.previewLights?"Lights off":"Lights on","lighting-on"),q(quest.dimensions?"Hide dimensions":"Show dimensions","dimensions"),q("All dimensions","all-dimensions")],
+      view:[q(quest.elevatedView?"Walkthrough":"Bird's-eye","elevated-view"),q(quest.overview?"Hide plan":"Floor plan","overview"),q("Next storey","next-floor",!(interaction?.levels&&interaction.levels.length>1)),entry("Construction stages",{area:"view"}),q("Construction layers","layers"),q(quest.outdoor?"Hide landscape":"Show landscape","environment"),q(quest.night?"Daylight":"Night view","lighting-night"),q(quest.previewLights?"Lights off":"Lights on","lighting-on"),q(quest.dimensions?"Hide dimensions":"Show dimensions","dimensions"),q(quest.allDimensions?"Hide all dimensions":"Show all dimensions","all-dimensions")],
       review:[q("Flag issue","flag-menu"),q("Classify issue","flag-existing"),q("Remove flags","flag-remove"),q("Live budget","budget"),q("Save design","save")],
       settings:[q("Quality: "+(quest.quality??"balanced"),"quality"),nav("Precision & snapping","precision"),nav("Movement & comfort","comfort"),q("Recenter","recenter"),q("Help","help"),nav("Advanced tools","advanced"),...(quest.canResetStarter?[entry("Reset starter house",{area:"starter-reset",action:"ask"})]:[])],
-      precision:[q("Drag gain: "+(quest.dragGain??1),"drag-gain"),q("Snap: "+Math.round((quest.objectGrid??.01)*1000)+" mm","object-grid"),q(quest.magnetic===false?"Magnetic off":"Magnetic on","magnetic"),q("Attraction: "+Math.round((quest.magnetDistance??.22)*1000)+" mm","magnet-distance"),q("Grid "+Math.round(quest.gridM*1000)+" mm","grid"),q("Axis "+quest.axis,"axis"),q("Nudge "+Math.round(quest.nudgeM*1000)+" mm","nudge-size")],
-      comfort:[q("Walk speed: "+(quest.walkSpeed??1.2),"walk-speed"),q(quest.ghost?"Solid walls":"Ghost mode","ghost"),q("Teleport","teleport",!quest.canTeleport),q("Recenter","recenter")]
+      precision:[q("Drag gain: "+(quest.dragGain??1),"drag-gain"),q("Snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+" mm"),"object-grid"),q(quest.magnetic===false?"Magnetic off":"Magnetic on","magnetic"),q("Attraction: "+Math.round((quest.magnetDistance??.22)*1000)+" mm","magnet-distance"),q("Grid "+Math.round(quest.gridM*1000)+" mm","grid"),q("Axis "+quest.axis,"axis"),q("Nudge "+Math.round(quest.nudgeM*1000)+" mm","nudge-size")],
+      comfort:[q("Walk speed: "+(quest.walkSpeed??1.2)+" m/s","walk-speed"),q(quest.ghost?"Solid walls":"Ghost mode","ghost"),q(quest.teleport?"Exit teleport":"Teleport","teleport",!quest.canTeleport&&!quest.teleport),q("Recenter","recenter")]
 
     };
     const entries=pages[page].filter(e=>!e.disabled),columns=page==="home"?3:2;
@@ -789,7 +790,7 @@ export function buildMenuLayout(
       {label:"Next stage",action:questAction("next-stage")},
       {label:"Next level",action:questAction("next-floor")},
       {label:quest.teleport?"Exit teleport":"Teleport",action:questAction("teleport"),
-        disabled:!quest.canTeleport},
+        disabled:!quest.canTeleport&&!quest.teleport},
       {label:"Save draft",action:questAction("save")},
       {label:quest.overview?"Hide plan":"2D plan",action:questAction("overview")},
       {label:quest.elevatedView?"Walkthrough":"3D bird’s-eye",action:questAction("elevated-view")},
@@ -825,7 +826,7 @@ export function buildMenuLayout(
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),target:questAction("magnetic")},
       {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",target:questAction("magnet-distance")},
       {label:quest.teleport?"Exit teleport":"Teleport",target:questAction("teleport"),
-        disabled:!quest.canTeleport},
+        disabled:!quest.canTeleport&&!quest.teleport},
       {label:"Save draft",target:questAction("save")},
       {label:quest.overview?"Hide plan":"Architectural plan",target:questAction("overview")},
       {label:quest.elevatedView?"Walkthrough":"3D bird’s-eye",target:questAction("elevated-view")},
