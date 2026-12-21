@@ -205,6 +205,7 @@ _STOREY_PLAN_RE = re.compile(r"\b(GROUND|LOWER|UPPER|FIRST)\s+FLOOR\s+PLAN\b", r
 _LEVEL_VALUE_RE = re.compile(r"[+]?(\d{1,3}\.\d{2,3}|\d{1,3},\d{3}|\d{4,6})(?:\s*(?:MM|M|AHD))?(?![\d.,])")
 _FLOOR_LEVEL_NAME_RE = re.compile(r"\b(?:FFL|FSL|FL|FLOOR LEVEL|FINISHED FLOOR)\b|\b(?:GROUND|FIRST|SECOND|THIRD|UPPER|LOWER) FLOOR$")
 _CEILING_LEVEL_NAME_RE = re.compile(r"\b(?:FCL|CFL|CL|CEILING(?: (?:LEVEL|HEIGHT|LINE|RL))?)$")
+_LEVEL_ONLY_RE = re.compile(r"[+]?\d{1,3}\.\d{2,3}")
 _PLATE_LEVEL_NAME_RE = re.compile(r"\b(?:TOP OF (?:WALL|PLATE)|TOP PLATE|TP|PLATE LEVEL)$")
 _STOREY_NAMES = (("G", r"\bGROUND\b|^GF\b|^G\b"), ("F", r"\bFIRST\b|^FF\b|^F\b"), ("U", r"\bUPPER\b|^UF\b|^U\b"), ("L", r"\bLOWER\b|^LF\b|^L\b"))
 _USUAL_SCALES = (20, 25, 50, 75, 100, 125, 150, 200)
@@ -221,7 +222,9 @@ def _named_level(text: str) -> Optional[tuple[str, str, Optional[float]]]:
         plain = " ".join((plain[:found[0].start()] + " " + plain[found[0].end():]).split())
     elif found:
         return None
-    plain = re.sub(r"^(?:RL\b|(?:UNIT|TH|LOT) ?\w{1,2}\b|U\d{1,2}\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*|\s*\b(?:RL|AHD)$", "", plain).strip(" .")
+    plain = re.sub(r"^(?:RL\b|(?:UNIT|TH|LOT) ?\w{1,2}\b|[UD]\d{1,2}\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*|\s*\b(?:RL|AHD)$", "", plain).strip(" .")
+    if joined := re.fullmatch(r"([LUGF])F(FL|CL)", plain):          # "LFCL": the lower floor's ceiling level
+        plain = {"L": "LOWER", "U": "UPPER", "G": "GROUND", "F": "FIRST"}[joined[1]] + " " + ("FFL" if joined[2] == "FL" else "FCL")
     plain = re.sub(r"^(?:RL\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*", "", plain)
     if not plain or len(plain) > 34:
         return None
@@ -296,6 +299,12 @@ def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
     matrix = page.rotation_matrix
     levels: dict[str, list[tuple[float, float, str, Optional[float]]]] = {"floor": [], "ceiling": [], "plate": []}
     sizes: list[tuple[float, float, int]] = []
+    lines = []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            lines.append((text, fitz.Rect(line["bbox"]) * matrix))
+    values = [(r, float(t.lstrip("+")) * 1000.0) for t, r in lines if _LEVEL_ONLY_RE.fullmatch(t)]
     for block in page.get_text("dict").get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
@@ -310,7 +319,11 @@ def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
                 continue
             named = _named_level(text)
             if named:
-                levels[named[0]].append((*at, named[1], named[2]))
+                value = named[2]
+                if value is None:                          # its level printed on the next line down, under the name
+                    under = [v for q, v in values if 0 <= q.y0 - r.y0 <= 1.6 * r.height and abs((q.x0 + q.x1) / 2 - at[0]) <= max(r.width, q.width)]
+                    value = under[0] if len(under) == 1 else None
+                levels[named[0]].append((*at, named[1], value))
 
     def fits(height: float, paper: float, give: float) -> bool:
         ratio = height / (paper * 25.4 / 72.0)
@@ -468,6 +481,11 @@ def height_for_storey(spans: Sequence[Mapping[str, Any]], plan_text: str) -> tup
     if len({s["value_mm"] for s in rows}) == 1:
         return float(rows[0]["value_mm"]), kind, "every_labelled_height_agrees"
     flat = " ".join(plan_text.split())
+    on_plan = {round(float(m) * 1000.0) for m in re.findall(r"\bFFL(?:\s*(?:AHD|RL))?\s*[:=]?\s*\+?(\d{1,3}\.\d{2,3})\b", flat)}
+    if on_plan:                                      # the floor level this plan prints: the height of the storey that stands on it
+        own = [s for s in rows if s["level"] and re.fullmatch(r"\d+(?:\.\d+)?", str(s["level"])) and any(abs(float(s["level"]) - v) <= 30 for v in on_plan)]
+        if own and (value := settled(own)) is not None:
+            return value, kind, "labelled_height_of_the_storey_at_the_plans_own_floor_level"
     # the drawing's own title carries its scale; a title block may name another sheet's storey
     titles = {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat) if re.match(r"\s*(?:SCALE\s*)?1\s*:\s*\d", flat[m.end():], re.IGNORECASE)}
     titles = titles or {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat)}

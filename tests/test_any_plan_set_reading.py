@@ -87,6 +87,23 @@ def test_two_bare_level_names_take_the_size_drawn_between_them():
     assert [h["value_mm"] for h in read_named_level_heights(page)] == [2550]
 
 
+def test_levels_named_for_each_dwelling_and_storey_with_their_level_underneath():
+    gap = 2980 / 100 / 25.4 * 72
+    page = fitz.open().new_page(width=1190, height=842)
+    for y, name, level in ((300, "D1 - LFCL", "33.71"), (300 + gap, "D1 - LFFL", "30.73")):
+        page.insert_text((100, y), name, fontsize=7)
+        page.insert_text((112, y + 8), level, fontsize=7)
+    assert [(h["value_mm"], h["storey"]) for h in read_named_level_heights(page)] == [(2980, "L")]
+
+
+def test_the_floor_level_printed_on_a_plan_picks_its_own_storeys_height():
+    spans = [{"value_mm": 2980, "kind": "ceiling", "storey": "L", "level": "30730.0"}, {"value_mm": 2700, "kind": "ceiling", "storey": "L", "level": "30500.0"},
+             {"value_mm": 2400, "kind": "ceiling", "storey": "U", "level": "33500.0"}]
+    assert height_for_storey(spans, "UNIT 1 FLOOR PLAN FFL AHD: 30.725")[0] == 2980
+    assert height_for_storey(spans, "UNIT 2 FLOOR PLAN FFL AHD: 30.500")[0] == 2700
+    assert height_for_storey(spans, "UNIT 2 FLOOR PLAN")[0] is None                # nothing says which storey
+
+
 ROOM = {"region_id": "a", "labels": ["LIVING"], "display_name": "LIVING", "role": "named_region", "polygon_pdf_pts": SQ(0, 0, 100, 100)}
 TABLE = {"region_id": "b", "labels": ["DINING"], "display_name": "DINING", "role": "named_region", "polygon_pdf_pts": SQ(20, 20, 50, 40)}
 
