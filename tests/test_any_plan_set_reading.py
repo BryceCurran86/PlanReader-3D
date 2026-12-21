@@ -121,6 +121,9 @@ def test_a_room_name_in_no_room_holds_the_totals():
     assert find([("LIVING", 50, 50), ("BED 1", 150, 50), ("LIVING", 110, 50)]) == ["BED 1"]
     assert find([("BED 2", 900, 50), ("3,000 BED 2", 150, 50), ("DECK OVER", 150, 50)]) == []      # a table, a size string, a note
     assert find([("VOID", 150, 50), ("LIFT", 150, 60)]) == []                                   # no floor to leave out
+    faded = [(140, 40, 170, 60)]                                                                 # the house as it stands, printed in grey
+    assert find([("EX. BED", 150, 50), ("LIVING", 50, 50)], faded=faded) == []
+    assert find([("EX. BED", 150, 50)], faded=faded) == ["EX. BED"]                             # every name grey: none is faded
     assert find([("BED 1", 150, 50)], outer_wall={"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(-3, -3, 103, 103)}) == []
     takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}]}}
     floor = lambda **kw: next(r for r in build_takeoff_schedule(takeoff, regions=[ROOM], **kw)["rows"] if r["key"] == "floor")

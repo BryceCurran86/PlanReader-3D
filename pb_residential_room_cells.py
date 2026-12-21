@@ -558,8 +558,24 @@ ROUND_THE_PLAN_MM = 3000.0
 NAME_SLIP_MM = 900.0
 
 
-def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, outer_wall=None) -> list[str]:
-    """Room names printed on the plan in no space that was read.
+FADED_TEXT_MIN_GREY = 0.55
+
+
+def faded_text_boxes(page) -> list[tuple[float, float, float, float]]:
+    """Where the sheet prints words in light grey: the building as it stands, drawn faded behind the work."""
+    out = []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            for span in line.get("spans", ()):
+                c = int(span.get("color") or 0)
+                r, g, b = (c >> 16) / 255.0, ((c >> 8) & 255) / 255.0, (c & 255) / 255.0
+                if span.get("text", "").strip() and min(r, g, b) >= FADED_TEXT_MIN_GREY and max(r, g, b) - min(r, g, b) <= 0.08 and min(r, g, b) < 0.97:
+                    out.append(tuple(float(v) for v in span["bbox"]))
+    return out
+
+
+def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, outer_wall=None, faded=()) -> list[str]:
+    """Room names printed on the plan in no space that was read. A name printed faded is the building as it stands, not the work.
 
     The plan is the ground the rooms that were read take up, and a little round it when no outer wall was traced to say where it ends.
     Notes, size strings and area tables mention rooms too: only a plain name counts.
@@ -578,9 +594,12 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
     if outline is None:
         plan = plan.buffer(ROUND_THE_PLAN_MM / mm_per_pt, join_style=2)
     left = []
+    is_faded = lambda x, y: any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in faded)
+    if all(is_faded(x, y) for _t, x, y in names):
+        faded = ()                                      # a sheet that prints every name in grey fades nothing
     for text, x, y in names:
-        if NOT_FLOOR_RE.search(text):                   # a void, lift or duct is no room left out of the floor
-            continue
+        if NOT_FLOOR_RE.search(text) or any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in faded):
+            continue                                    # a void, lift or duct is no room left out of the floor
         # a name that slipped just outside the room it names is that room's; the same name further off is another home's room
         if not any(s.distance(Point(x, y)) * mm_per_pt <= (NAME_SLIP_MM if text in (r.get("labels") or ()) else 0.0) for r, s in named) and plan.contains(Point(x, y)) and not re.search(r"\d{3}", text) and {
                 w for w in re.findall(r"[A-Z']{2,}", pattern.sub(" ", text.upper()))} <= BESIDE_A_ROOM_NAME:

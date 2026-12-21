@@ -2028,7 +2028,7 @@ def trace_outlined_vector_floor_plan(
                 drawn_openings = in_black
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
-        from pb_residential_room_cells import names_on_dimension_lines, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
+        from pb_residential_room_cells import faded_text_boxes, names_on_dimension_lines, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
@@ -2230,7 +2230,7 @@ def trace_outlined_vector_floor_plan(
             "unbound_labels": [],
             "scale_confirmed_by": scale_confirmed_by,
             "room_names_without_a_room": room_names_without_a_room(
-                regions, names_printed, _OUTLINED_ROOM_RE, mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope),
+                regions, names_printed, _OUTLINED_ROOM_RE, mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope, faded=faded_text_boxes(page)),
             "summary_areas_m2": {
                 "net_internal_all_regions_m2": net_m2,
                 "labelled_rooms_net_m2": round(labelled_net_m2, 2),
