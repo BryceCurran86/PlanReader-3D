@@ -422,3 +422,35 @@ def test_typed_opening_heights_apply_only_while_entered_and_are_named_on_the_row
     walls = {"total_net_wall_area_m2": 90.0, "total_gross_wall_area_m2": 91.7, "total_opening_deduction_m2": 1.7}
     row = next(r for r in build_takeoff_schedule({"measurements": {"wall_measurements": walls}, "openings": [sized]})["rows"] if r["key"] == "inner_wall")
     assert row["status"] == "Measured" and "doors 2,040 mm" in row["note"]
+
+
+def test_a_door_the_plans_give_no_height_takes_the_standard_height_for_its_ceiling():
+    from pb_residential_heights_ceilings import standard_door_height_mm
+    assert standard_door_height_mm(2700) == 2040 and standard_door_height_mm(2999) == 2040
+    assert standard_door_height_mm(3000) == 2340 and standard_door_height_mm(3600) == 2340
+    assert standard_door_height_mm(None) is None                                    # no ceiling height: no door height either
+    door = {"opening_id": "d1", "opening_category": "door", "opening_height_mm": 2040, "opening_area_m2": 1.67,
+            "height_evidence": {"height_source": "standard_door_height_for_the_ceiling"}}
+    takeoff = {"openings": [door], "measurements": {"mm_per_pt": 35.0, "wall_measurements": {
+        "total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 1.67, "total_net_wall_area_m2": 78.33}}}
+    row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "inner_wall")
+    assert "standard 2,040 mm" in row["note"]
+
+
+def test_dwellings_shaded_with_their_printed_area_give_their_outline():
+    from pb_residential_wall_envelope import envelope_of_printed_units
+
+    def shade(x0, y0, x1, y1, fill=(0.9, 0.95, 0.95)):
+        return {"fill": fill, "items": [("l", (x0, y0), (x1, y0)), ("l", (x1, y0), (x1, y1)), ("l", (x1, y1), (x0, y1)), ("l", (x0, y1), (x0, y0))]}
+
+    # 1 pt = 50 mm: two 10 m x 8 m dwellings either side of a 250 mm wall, a third shaded alike, and a bin room with no dwelling tag
+    drawings = [shade(0, 0, 200, 160), shade(205, 0, 405, 160), shade(0, 300, 200, 460), shade(300, 300, 400, 400, (1.0, 1.0, 1.0))]
+    words = [(90, 70, 110, 80, "80m²"), (90, 90, 110, 100, "U.01"), (295, 70, 315, 80, "80m²"), (295, 90, 315, 100, "U.02"),
+             (90, 370, 110, 380, "75m²"), (90, 390, 110, 400, "U.03"), (340, 340, 360, 350, "25m²")]
+    got = envelope_of_printed_units({"status": "ABSTAINED"}, drawings, words, mm_per_pt=50.0)
+    assert got["status"] == "CANDIDATE" and got["dwellings_proved_by_printed_area"] == 2 and got["dwellings_shaded_alike"] == 1
+    assert len(got["other_outer_rings_pdf_pts"]) == 1                     # the two either side of the wall are one outline
+    assert abs(got["perimeter_m"] - (2 * (20.25 + 8.0) + 36.0)) < 0.1      # the bin room is in neither
+    assert got["measured_to"] == "inside_face_of_the_outer_walls"
+    lone = envelope_of_printed_units({"status": "ABSTAINED"}, drawings[:1], words[:2], mm_per_pt=50.0)
+    assert lone["status"] == "ABSTAINED"                                     # one dwelling alone proves nothing

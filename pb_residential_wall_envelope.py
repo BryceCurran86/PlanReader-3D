@@ -25,7 +25,7 @@ from typing import Any
 
 WALL_ENVELOPE_SCHEMA_VERSION = "pb_residential_wall_envelope.v1"
 OUTDOOR_SPACE_RE = re.compile(
-    r"\b(ALFRESCO|PORCH|POR'?|PORTICO|PATIO|DECK|VERANDAH|VERANDA|BALCONY|PERGOLA|COURTYARD|COURT|TERRACE|CARPORT|PRIVATE\s+OPEN\s+SPACE)\b",
+    r"\b(ALFRESCO|PORCH|POR'?|PORTICO|PATIO|DECK|VERANDAH|VERANDA|BALCONY|PERGOLA|COURTYARD|COURT|TERRACE|CARPORT|PRIVATE\s+OPEN\s+SPACE|P\.?O\.?S\.?)\b",
     re.IGNORECASE,
 )
 _GARDEN_RE = re.compile(r"\b(GARDEN|COURT\w*|LAWN)\b", re.IGNORECASE)
@@ -445,6 +445,94 @@ WALL_BEHIND_FURNITURE_MM = 1500.0
 
 
 UNREAD_WINDOW_MM = 2400.0
+UNIT_AREA_AGREES = 0.02
+DWELLING_SHADES_BASIS = "outline_of_dwellings_whose_shaded_area_agrees_with_the_area_printed_in_them"
+MIN_UNIT_M2 = 25.0
+_PRINTED_AREA_RE = re.compile(r"(\d{2,3}(?:\.\d{1,2})?)\s*(?:m2|m²|sqm)", re.IGNORECASE)
+
+
+_DWELLING_TAG_RE = re.compile(r"^(?:UNIT|APT|APARTMENT|TYPE|BDRM|DWELLING|(?:U|UNIT|APT)\.?\d{1,3}[A-Z]?)$", re.IGNORECASE)
+
+
+def _filled_shapes(drawings, with_colour: bool = False):
+    """Each filled path as a shape, its corners taken in the order it is drawn; with its fill colour when asked."""
+    from shapely.geometry import Polygon
+
+    out = []
+    for d in drawings or ():
+        if not d.get("fill"):
+            continue
+        pts = []
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                pts += [(float(it[1][0]), float(it[1][1])), (float(it[2][0]), float(it[2][1]))]
+            elif it[0] == "c":
+                pts += [(float(it[1][0]), float(it[1][1])), (float(it[4][0]), float(it[4][1]))]
+            elif it[0] == "re":
+                r = it[1]
+                pts += [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
+            elif it[0] == "qu":
+                pts += [(float(q[0]), float(q[1])) for q in it[1]]
+        if len(pts) >= 3:
+            g = Polygon(pts).buffer(0)
+            if not g.is_empty and g.area > 0:
+                out.append((tuple(round(float(v), 2) for v in d["fill"]), g) if with_colour else g)
+    return out
+
+
+def envelope_of_printed_units(envelope, drawings, words, *, mm_per_pt: float) -> dict[str, Any]:
+    """The outer walls of the dwellings on a sheet that shades each one and prints its area inside it.
+
+    A shade counts as a dwelling only when its own area agrees with the area printed in it, and at least two do: the plan then proves
+    each outline itself. Dwellings that share a wall are one outline; the stairs, lifts and lobbies between them are not in it.
+    """
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    if envelope.get("status") == "CANDIDATE" or not mm_per_pt:
+        return dict(envelope)
+    s = mm_per_pt / 1000.0
+    flat = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4])) for w in words or ()]
+    printed = []
+    for i, (x0, y0, x1, y1, t) in enumerate(flat):
+        m = _PRINTED_AREA_RE.fullmatch(t)
+        if not m and re.fullmatch(r"\d{2,3}(?:\.\d{1,2})?", t) and i + 1 < len(flat) and re.fullmatch(r"m2|m²|sqm", flat[i + 1][4], re.IGNORECASE):
+            m = re.match(r"(.*)", t)
+        if m and float(m.group(1)) >= MIN_UNIT_M2:
+            printed.append((float(m.group(1)), Point((x0 + x1) / 2, (y0 + y1) / 2)))
+    if len(printed) < 2:
+        return dict(envelope)
+    coloured = [(c, g) for c, g in _filled_shapes(drawings, with_colour=True) if g.area * s * s >= 0.5 * MIN_UNIT_M2]
+    shapes = [g for _c, g in coloured]
+    tags = [Point((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1, t in flat if _DWELLING_TAG_RE.fullmatch(t)]
+    tagged = {i for i, g in enumerate(shapes) if any(g.contains(t) for t in tags)}
+    units, used = [], set()
+    for value, at in printed:
+        fits = [(abs(g.area * s * s / value - 1.0), i) for i, g in enumerate(shapes) if i not in used and i in tagged and g.contains(at)]
+        close = sorted(f for f in fits if f[0] <= UNIT_AREA_AGREES)
+        if close:
+            used.add(close[0][1])
+            units.append(shapes[close[0][1]])
+    if len(units) < 2:
+        return dict(envelope, printed_unit_reading="fewer_than_two_shaded_dwellings_agree_with_their_printed_areas")
+    # a dwelling whose printed area is rounded or left as its type's is still shaded like the ones that agree, and tagged as a dwelling
+    proven_colours = {coloured[i][0] for i in used}
+    others = [i for i in tagged - used if coloured[i][0] in proven_colours and MIN_UNIT_M2 <= shapes[i].area * s * s <= MAX_ROOM_M2 * 2
+              and not any(shapes[i].contains(shapes[j]) or shapes[j].contains(shapes[i]) for j in used)]
+    # a shade drawn round a smaller one of the same dwelling is not a second dwelling
+    others = [i for i in others if not any(j != i and shapes[i].contains(shapes[j]) for j in others)]
+    units += [shapes[i] for i in others]
+    gap = WALL_CELL_MM / 2.0 / mm_per_pt                    # the shades stop at the wall: dwellings either side of one wall are one outline
+    joined = unary_union(units).buffer(gap, join_style=2).buffer(-gap, join_style=2)
+    parts = sorted((Polygon(g.exterior) for g in getattr(joined, "geoms", [joined]) if g.geom_type == "Polygon"), key=lambda g: -g.area)
+    x0, y0, x1, y1 = parts[0].bounds
+    rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
+    return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
+                basis=DWELLING_SHADES_BASIS, status="CANDIDATE", reason=None, measured_to="inside_face_of_the_outer_walls",
+                perimeter_m=round(sum(g.exterior.length for g in parts) * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
+                bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], outer_ring_pdf_pts=rings[0],
+                **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
+                dwellings_proved_by_printed_area=len(used), dwellings_shaded_alike=len(others), indoor_room_coverage=None, closed_opening_count=0)
 
 
 def _straight_lines(drawings, within):
@@ -778,6 +866,8 @@ def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float
 
 
 __all__ = [
+    "envelope_of_printed_units",
+    "DWELLING_SHADES_BASIS",
     "envelope_of_solid_walls",
     "outline_shape",
     "envelope_at_sheet_wall_weight",

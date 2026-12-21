@@ -265,6 +265,23 @@ def opening_height_kind(category: Any) -> str:
     return "garage_door" if "garage" in text else "open_passage" if "passage" in text else "window" if "window" in text or "glaz" in text else "door"
 
 
+STANDARD_DOOR_HEIGHT_MM = 2040.0
+TALL_DOOR_HEIGHT_MM = 2340.0
+TALL_CEILING_MM = 3000.0
+STANDARD_DOOR_SOURCE = "standard_door_height_for_the_ceiling"
+
+
+def standard_door_height_mm(ceiling_mm: Any) -> Optional[float]:
+    """The owner's rule for a door the plans give no height: 2,040 mm under a ceiling lower than 3,000 mm, else 2,340 mm."""
+    try:
+        ceiling = float(ceiling_mm)
+    except (TypeError, ValueError):
+        return None
+    if not 2000.0 <= ceiling <= 9000.0:
+        return None
+    return TALL_DOOR_HEIGHT_MM if ceiling >= TALL_CEILING_MM else STANDARD_DOOR_HEIGHT_MM
+
+
 @contextmanager
 def opening_heights_entered(by_kind: Optional[Mapping[str, float]]):
     """One height for each kind of opening, typed in by the estimator, used only for openings the plans give no height."""

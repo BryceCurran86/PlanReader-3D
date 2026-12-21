@@ -2058,6 +2058,7 @@ def trace_outlined_vector_floor_plan(
             OUTDOOR_SPACE_RE,
             cross_check_scale_against_printed_overalls,
             envelope_at_sheet_wall_weight,
+            envelope_of_printed_units,
             envelope_of_solid_walls,
             indoor_name_points,
             trace_exterior_wall_envelope,
@@ -2098,6 +2099,8 @@ def trace_outlined_vector_floor_plan(
                 traced = envelope_round_rooms_and_walls(
                     traced, drw, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), drawn_openings.get("openings") or (), rooms,
                     mm_per_pt=mm_per_pt, wall_strokes_pt=(0.7, stroke, 0.5, 0.35, 0.25), region_of_interest=(bx0, by0, bx1, by1))
+            # a sheet of dwellings that shades each one and prints its area in it proves each outline itself
+            traced = envelope_of_printed_units(traced, drw, native_words, mm_per_pt=mm_per_pt)
             return traced
 
         exterior_wall_envelope = _outer_wall_of(regions)

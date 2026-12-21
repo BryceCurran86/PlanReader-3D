@@ -519,6 +519,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 if r["kind"] == "total":
                     r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
+    if (outer_wall or {}).get("measured_to") == "inside_face_of_the_outer_walls":
+        for r in t.rows:
+            if r["key"] in ("outer_wall", "outer_run") and r["quantity"] is not None:
+                r["status"] = REVIEW
+                r["note"] = ("Measured round the inside face of the units' outer walls, along the shading the plan draws in each unit; the outside "
+                             f"face is one wall thickness further out, and stairs, lifts and lobbies are not in it. {r['note']}").strip()
     if storeys_may_overlap:
         for r in t.rows:
             if r["section"] in ("Roof", "Slab") and r["quantity"] is not None:
@@ -539,6 +545,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
                 r["note"] = f"Uses the heights you entered: {said}. {r['note']}".strip()
+    standard = sorted({_num(o.get("opening_height_mm")) for o in takeoff.get("openings") or ()
+                       if (o.get("height_evidence") or {}).get("height_source") == "standard_door_height_for_the_ceiling" and _num(o.get("opening_height_mm"))})
+    if standard:
+        for r in t.rows:
+            if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
+                r["note"] = (f"Doors the plans give no height are taken at the standard {' and '.join(f'{h:,.0f}' for h in standard)} mm "
+                             f"(2,040 mm under a ceiling lower than 3,000 mm, 2,340 mm under a higher one). {r['note']}").strip()
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
