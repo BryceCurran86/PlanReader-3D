@@ -166,3 +166,18 @@ def test_slope_areas_are_used_only_when_every_slope_has_one(labels):
     from pb_residential_roof_plan_faces import printed_roof_area
 
     assert printed_roof_area(_slopes_sheet(labels), house_m2=40.0, pages=[0, 1], skip_page=0, pitch_deg=None) is None
+
+
+def test_a_sheet_with_two_units_roofs_is_not_added_up_as_one():
+    from pb_residential_roof_plan_faces import printed_roof_area
+
+    doc = _slopes_sheet([(200, 200, "3.00°", "111.72m²"), (600, 200, "3.00°", "111.72m²")], title="ROOF PLAN - UNIT 1 & UNIT 2")
+    doc[1].insert_text((200, 300), "Unit 1", fontsize=7), doc[1].insert_text((600, 300), "Unit 2", fontsize=7)
+    assert printed_roof_area(doc, house_m2=105.0, pages=[0, 1], skip_page=0, pitch_deg=None) is None
+
+
+def test_slope_areas_far_bigger_than_the_house_are_not_its_roof():
+    from pb_residential_roof_plan_faces import printed_roof_area
+
+    labels = [(300, 200, "3.00°", "111.72m²"), (500, 200, "3.00°", "111.72m²")]
+    assert printed_roof_area(_slopes_sheet(labels), house_m2=105.0, pages=[0, 1], skip_page=0, pitch_deg=None) is None

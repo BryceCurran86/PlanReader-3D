@@ -607,23 +607,26 @@ def _table_figure(page: Any, label: Any) -> Optional[float]:
     return None
 
 
-def _slope_areas(page: Any) -> Optional[float]:
-    """The sum of the areas a roof plan prints on its slopes, when every pitch has its own area beside it and no area is left over."""
+def _slope_areas(page: Any) -> Optional[tuple[float, float]]:
+    """The sum of the areas a roof plan prints on its slopes, on the slope and laid flat, when every pitch has its own area beside it
+    and no area is left over. Never on a sheet that draws the roofs of more than one unit."""
     import fitz
 
     turn = page.rotation_matrix
     words = [(Point(*((fitz.Rect(w[:4]) * turn).tl + (fitz.Rect(w[:4]) * turn).br) / 2), w[4].strip()) for w in page.get_text("words")]
-    pitches = [p for p, t in words if (m := PITCH_RE.match(t)) and 0 < float(m[1].replace(",", ".")) <= MAX_PITCH_DEG]
+    if len({re.sub(r"\s+", "", u).upper() for u in re.findall(r"\bUNIT\s*\d+\b", page.get_text(), re.I)}) > 1:
+        return None
+    pitches = [(p, v) for p, t in words if (m := PITCH_RE.match(t)) and 0 < (v := float(m[1].replace(",", "."))) <= MAX_PITCH_DEG]
     areas = [(p, float(m[1].replace(",", "."))) for p, t in words if (m := SLOPE_AREA_RE.match(t))]
     if len(pitches) < 2 or len(areas) != len(pitches):
         return None
-    taken: set[int] = set()
-    for p in pitches:
+    taken: dict[int, float] = {}
+    for p, pitch in pitches:
         d, n = min((p.distance(q), n) for n, (q, _) in enumerate(areas))
         if d >= LABEL_PT or n in taken:
             return None
-        taken.add(n)
-    return round(sum(v for _, v in areas), 2)
+        taken[n] = pitch
+    return round(sum(v for _, v in areas), 2), round(sum(v * math.cos(math.radians(taken[n])) for n, (_, v) in enumerate(areas)), 2)
 
 
 def printed_roof_area(doc: Any, *, house_m2: float, pages: Sequence[int], skip_page: int, pitch_deg: Optional[float]) -> Optional[dict[str, Any]]:
@@ -635,8 +638,8 @@ def printed_roof_area(doc: Any, *, house_m2: float, pages: Sequence[int], skip_p
         surface, flat = _table_figure(doc[index], ROOF_SURFACE_RE), _table_figure(doc[index], ROOF_FLAT_RE)
         if not surface and not flat and first_plan and ROOF_PLAN_RE.search(doc[index].get_text()):
             first_plan = False                             # only the roof plan that follows this floor, never another house's
-            if (slopes := _slope_areas(doc[index])) and 0.97 * house_m2 <= slopes <= 2.0 * house_m2 / math.cos(math.radians(MAX_PITCH_DEG)):
-                return {"page_index": index, "sloped_m2": slopes, "roof_plan_m2": None, "printed": "slopes"}
+            if (slopes := _slope_areas(doc[index])) and 0.97 * house_m2 <= slopes[1] <= 1.6 * house_m2:          # laid flat, about the house's own size
+                return {"page_index": index, "sloped_m2": slopes[0], "roof_plan_m2": slopes[1], "printed": "slopes"}
         if not surface and not flat:
             continue
         plan = flat
