@@ -1068,7 +1068,8 @@ def compute_live_trade_costing(
         ("insulation_ceiling_batts", ins.get("ceiling_batts_area_m2")),
         ("insulation_wall_batts", ins.get("external_wall_batts_area_m2")),
         ("insulation_roof_sarking", ins.get("roof_blanket_sarking_area_m2")),
-        ("waterproofing_membrane", wp.get("total_waterproofing_membrane_m2")),
+        ("waterproofing_membrane", wp.get("total_waterproofing_membrane_m2") if wp.get("total_waterproofing_membrane_m2") is not None
+         else wp.get("measured_rooms_waterproofing_membrane_m2")),
         ("waterproofing_waterstop_angles", wp.get("doorway_waterstop_angles_lm")),
         ("electrical_fixtures", (ep.get("electrical") or {}).get("total_fixture_count")),
         ("plumbing_fixtures", (ep.get("plumbing") or {}).get("total_fixture_count")),

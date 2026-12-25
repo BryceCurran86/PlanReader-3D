@@ -353,10 +353,15 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         checks.append(_check("Ceiling joins add up", total, [junction.get(k) for k in ("square_set_lm", "shadowline_lm", "cornice_lm")], "lm"))
 
     allowance = "allowance" in str(wet.get("shower_wall_basis") or "") or "assumed" in str(wet.get("shower_wall_basis") or "").lower()
-    add("membrane", "Wet areas", "Total waterproofing membrane", wet.get("total_waterproofing_membrane_m2"), "m²", ("Waterproofing",),
-        status=ESTIMATE if allowance else MEASURED, note=_words(wet.get("shower_wall_basis")))
-    floor_part, shower_part = _num(wet.get("floor_membrane_m2")), _num(wet.get("shower_wall_membrane_m2"))
     whole = _num(wet.get("total_waterproofing_membrane_m2"))
+    left_out = [str(r) for k in ("unresolved_wet_rooms", "unclosed_wet_rooms") for r in wet.get(k) or ()]
+    if whole is None and left_out:
+        whole = _num(wet.get("measured_rooms_waterproofing_membrane_m2"))
+    add("membrane", "Wet areas", "Total waterproofing membrane", whole, "m²", ("Waterproofing",),
+        status=REVIEW if left_out else ESTIMATE if allowance else MEASURED,
+        note=". ".join(n for n in (f"Not in this total, because its floor was not read: {', '.join(dict.fromkeys(left_out))}" if left_out else "",
+                                   _words(wet.get("shower_wall_basis"))) if n))
+    floor_part, shower_part = _num(wet.get("floor_membrane_m2")), _num(wet.get("shower_wall_membrane_m2"))
     if whole is not None:
         add("membrane.floor", "Wet areas", "Wet room floors", floor_part, "m²", (), kind="part", of="membrane")
         add("membrane.shower", "Wet areas", "Shower walls", shower_part, "m²", (), kind="part", of="membrane", status=ESTIMATE if allowance else MEASURED)
