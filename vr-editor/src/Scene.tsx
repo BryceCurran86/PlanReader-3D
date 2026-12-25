@@ -59,7 +59,7 @@ import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, VISIBLE_CONSTRUCTION_STAGES as 
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
 import {roofJoinTrim,roofGutterMeshes} from "./roofSectionUnion";
-import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -1712,6 +1712,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
               const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
               registerShellComponent(mesh,next.levelId+":"+face.id,"Roof face "+(face.id.split("@")[1]??""));
             }
+            if(!next.gableDrafts?.length){
+              const gableVerts=split.gables.length?split.gables:(next.gableCandidates??[]).flatMap(g=>g.vertices);
+              for(const gable of gableComponents(gableVerts)){
+                const {geometry,material}=roofSurfaceVisual(gable.vertices,details,roofComponentMaterial(roofOptions,gable.id)??{color:0xe3ddd1,material:"painted"},true);
+                const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.userData.autoGable=true;mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
+                registerShellComponent(mesh,next.levelId+":"+gable.id,"Gable "+(gable.id.split("@")[1]??""));
+              }
+            }
             continue;
           }
           const surfaceVertices=surface.kind==="ceiling"?next?.skylights?.ceilingVertices??surface.vertices:surface.vertices;
@@ -1820,6 +1828,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             for(const face of roofFaceComponents(split.skin)){
               const visual=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(options,face.id),false);
               const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+            }
+            if(!local?.gableDrafts?.length){
+              const gableVerts=split.gables.length?split.gables:(local?.gableCandidates??[]).flatMap(g=>g.vertices);
+              for(const gable of gableComponents(gableVerts)){
+                const visual=roofSurfaceVisual(gable.vertices,details,roofComponentMaterial(options,gable.id)??{color:0xe3ddd1,material:"painted"},true);
+                const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.userData.autoGable=true;mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+              }
             }
             stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));continue;
           }
