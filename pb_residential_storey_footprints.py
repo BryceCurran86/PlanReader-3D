@@ -24,6 +24,36 @@ _STOREY_RE = re.compile(r"\b(LOWER GROUND|UPPER GROUND|BASEMENT(?: LEVEL)?(?: \d
 _HOME_RE = re.compile(r"\b(?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE|APARTMENT) ?[A-Z0-9]+\b", re.IGNORECASE)
 
 
+_NUMBERED_FLAT_RE = re.compile(r"\b(?:APT|APARTMENT|UNIT|FLAT)\s*\.?\s*([A-Z]?\d{3,4})\b", re.IGNORECASE)   # 101, 502: the storey is in the number
+_ANY_DWELLING_RE = re.compile(r"\b(?:APT|APARTMENT|UNIT|FLAT|DWELLING)\s*\.?\s*([A-Z]?\d{1,4})\b", re.IGNORECASE)
+_ONE_FLAT_TITLE_RE = re.compile(r"^\s*(?:TYPICAL\s+)?(?:APARTMENT|UNIT|FLAT|DWELLING)(?:\s+TYPE)?\s+PLAN\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+_STOREY_TITLE_RE = re.compile(r"^.*?\b(" + _STOREY_RE.pattern[3:-3] + r")(?:\s+(?:FLOOR|LEVEL))?(?:\s+PLAN)?\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def sheets_drawn_twice(sheets: Sequence[tuple[int, str]]) -> dict[int, dict[str, Any]]:
+    """Floor plan sheets whose floor another sheet of the set already draws, each with that sheet and why.
+
+    Two printed proofs only: the same numbered flats (three of a floor's own numbers or more figures, so 502 is one flat of the whole set)
+    on an earlier sheet, or a sheet titled as the plan of one flat in a set whose floor plans name several.
+    """
+    flats = {i: frozenset(n.upper() for n in _NUMBERED_FLAT_RE.findall(text or "")) for i, text in sheets}
+    dwellings = {i: frozenset(n.upper() for n in _ANY_DWELLING_RE.findall(text or "")) for i, text in sheets}
+    storeys = {i: {m[0].upper() for m in _STOREY_TITLE_RE.findall(text or "")} for i, text in sheets}
+    other_storey = lambda i, j: bool(storeys[i] and storeys[j]) and not storeys[i] & storeys[j]       # a flat on two storeys keeps its number on both
+    out: dict[int, dict[str, Any]] = {}
+    for k, (i, text) in enumerate(sheets):
+        same = next((j for j, _t in sheets[:k] if j not in out and len(flats[i]) >= 2 and flats[i] == flats[j] and not other_storey(i, j)), None)
+        if same is not None:
+            out[i] = {"page_index": same, "reason": "same_numbered_flats"}
+            continue
+        whole = next((j for j, _t in sheets if j != i and len(dwellings[j]) >= 2 and not _ONE_FLAT_TITLE_RE.search(_t or "")), None)
+        if whole is not None and len(dwellings[i]) <= 1 and _ONE_FLAT_TITLE_RE.search(text or ""):
+            out[i] = {"page_index": whole, "reason": "plan_of_one_flat"}
+    return out
+
+
 def may_be_storeys_of_one_building(titles: Sequence[Optional[str]]) -> bool:
     """False only when the plan titles show no plan stands on another: every one names the same storey, or each names its own home."""
     storeys = [tuple(sorted({m.upper() for m in _STOREY_RE.findall(str(t or ""))})) for t in titles]

@@ -566,6 +566,13 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     page_selection=[dict(page_index=d.page_index,classification=d.classification,
                                          selected=d.page_index in selected,source_route=routes.get(d.page_index))
                                     for d in decisions])
+    from pb_residential_storey_footprints import sheets_drawn_twice
+    read=[r for r in reports if r.get('status')=='CANDIDATE']
+    if len(read)>1:
+        with fitz.open(source) as doc:
+            twice=sheets_drawn_twice([(r['page_index'],doc[r['page_index']].get_text()) for r in read])
+        for r in read:
+            if r['page_index'] in twice: r['already_drawn_on']=twice[r['page_index']]
     try:
         from pb_residential_complete_trades import aggregate_multistorey_building_takeoff
         out_report['multistorey_rollup']=aggregate_multistorey_building_takeoff(out_report)
@@ -573,7 +580,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         pass
     try:
         from pb_residential_ingestion_suite import align_multistorey_levels
-        out_report['multistorey_alignment']=align_multistorey_levels(reports)
+        out_report['multistorey_alignment']=align_multistorey_levels([r for r in reports if not r.get('already_drawn_on')])
     except Exception:
         pass
     return out_report

@@ -299,13 +299,18 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
             )
             st.dataframe(ms.get("levels") or [], use_container_width=True)
         from pb_residential_takeoff_schedule import building_totals
-        _by_page=[(p["page_index"],((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule")) for p in report["pages"]]
+        _by_page=[(p["page_index"],((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule")) for p in report["pages"] if not p.get("already_drawn_on")]
         _schedules,_unread=[s for _i,s in _by_page if s],[i for i,s in _by_page if not s]
         if _schedules:
             st.write("**Building totals**")
             st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
+            _twice=[p for p in report["pages"] if p.get("already_drawn_on")]
+            if _twice:
+                st.caption("Left out of the building totals, so no floor is counted twice: "+", ".join(
+                    f"PDF page {p['page_index']+1} ("+("the plan of one flat" if p["already_drawn_on"]["reason"]=="plan_of_one_flat"
+                    else f"the same flats as PDF page {p['already_drawn_on']['page_index']+1}")+")" for p in _twice)+".")
             _costs=[(p["page_index"],((p["residential_review"].get("unified_nine_trade_takeoff") or {}).get("live_trade_costing") or p["residential_review"].get("live_trade_costing")))
-                    for p in report["pages"] if p.get("residential_review")]
+                    for p in report["pages"] if p.get("residential_review") and not p.get("already_drawn_on")]
             if callable(on_load_to_workspace) and hasattr(st,"button") and st.button(
                     "Put this take-off in the job schedule",type="primary",key=f"ordered_load_all_{workspace_id}_{document_id}"):
                 _n=sum(on_load_to_workspace(cost,int(i)+1) for i,cost in _costs if cost and any(float(l.get("quantity") or 0)>0 for l in cost.get("lines") or ()))

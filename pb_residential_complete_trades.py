@@ -714,7 +714,7 @@ def extract_electrical_and_plumbing_fixtures(
 
 def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[str, Any]:
     """Item #8: Aggregate all candidate floor-plan sheets (Ground + Upper + Mezzanine + Stairs/Balconies) into one building rollup."""
-    pages = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE"]
+    pages = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on")]
     levels: list[dict[str, Any]] = []
     totals_by_trade: dict[str, dict[str, Any]] = {}
     stairs_detected = False

@@ -170,6 +170,9 @@ def levels_on_one_plan(lines: Sequence[str]) -> tuple[int, ...]:
     return found.pop() if len(found) == 1 else ()
 
 
+A_ROOM_NOT_READ_M2 = 10.0
+
+
 def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, str]:
     """Why a wall area still holds some door or window, for the inside and the outside walls. Empty when every one is out."""
     out = {}
@@ -470,6 +473,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             if gaps and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
                 r["status"] = REVIEW
                 r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so this total may be short. {r['note']}".strip()
+            elif missing >= A_ROOM_NOT_READ_M2 and r["key"] in ("frame", "frame.inner", "plates"):
+                r["status"] = REVIEW                               # the inside walls round floor nobody read are not in it
+                r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so its inside walls may be missing here. {r['note']}".strip()
     elif regions:
         for r in t.rows:
             if r["kind"] == "total" and r["key"] in ("floor", "ceiling"):

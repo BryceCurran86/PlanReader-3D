@@ -2889,7 +2889,7 @@ def build_multistorey_vr_design_from_ordered_geometry(
     """Combine multiple candidate floor-plan pages into one stacked multi-storey planreader-local-vr-review v1 draft (T73)."""
     import hashlib as _hl
 
-    candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE"]
+    candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on")]
     if not candidates:
         raise ValueError("no_candidate_pages_for_multistorey_vr")
 
