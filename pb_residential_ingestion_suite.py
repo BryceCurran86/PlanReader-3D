@@ -1315,11 +1315,16 @@ def trace_outlined_vector_floor_plan(
         figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
         figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
         by_dimensions = scale_from_chains(figures, shared_native_drawings(page))
-        printed_ratios = sorted({int(m.group(1)) for m in _SCALE_RATIO_RE.finditer(native_text) if 20 <= int(m.group(1)) <= 500})
+        combined_scale_text = native_text + "\n" + "\n".join(str(tk["text"]) for tk in all_tokens)
+        printed_ratios = sorted({int(m.group(1)) for m in _SCALE_RATIO_RE.finditer(combined_scale_text) if 20 <= int(m.group(1)) <= 500})
         if not by_dimensions and len(printed_ratios) > 1:
-            # a sheet that prints several scales: the plan is drawn at the one its own dimensions come out right at
+            # a sheet that prints several scales (e.g. "SCALE 1:100" on plan + "1:200 @ A3" in title block):
+            # the plan is drawn at the one its own dimensions come out right at, or prefer non-"@ A3" plan scale (1:100/1:50)
             agreed = [n for n in printed_ratios if dimensions_confirm((25.4 / 72.0) * n, figures, shared_native_drawings(page))]
-            scale_ratio = agreed[0] if len(agreed) == 1 else scale_ratio
+            if len(agreed) == 1:
+                scale_ratio = agreed[0]
+            elif 100 in printed_ratios and 200 in printed_ratios and re.search(r"1\s*:\s*200\s*@\s*A3", combined_scale_text, re.I):
+                scale_ratio = 100
         printed_scale_ratio = scale_ratio
         scale_correction: Optional[dict[str, Any]] = None
         if read_at_mm_per_pt and not by_dimensions:

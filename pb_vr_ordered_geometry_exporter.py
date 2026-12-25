@@ -2725,29 +2725,69 @@ def recalculate_takeoff_from_vr_draft(
         hint = str(c.get("previewFloorFinish") or "standard").lower()
         floor_by_hint[hint] = floor_by_hint.get(hint, 0.0) + area
 
+    # Count placed cabinetry, plumbing & electrical items from VR draft catalogue
+    cat_items = (edited_vr_draft.get("catalogue") or {}).get("items") or ()
+    cab_count = 0
+    plumb_count = 0
+    elec_count = 0
+    for it in cat_items:
+        iid = str(it.get("itemId") or "").lower()
+        if iid.startswith("cabinets-"):
+            cab_count += 1
+        elif iid.startswith("bathroom-") or iid.startswith("tapware-"):
+            plumb_count += 1
+        elif iid.startswith("lights-") or iid.startswith("electrical-"):
+            elec_count += 1
+
     ext_net_m2 = max(0.0, ext_gross_m2 - ext_op_deduct_m2)
     int_net_m2 = max(0.0, (int_gross_m2 + ext_gross_m2) - (int_op_deduct_m2 + ext_op_deduct_m2))
     plates_lm = (ext_run_m + int_run_m) * 3.0
     skirting_lm = max(0.0, total_room_perim_m - doorway_skirting_deduct_lm)
     in_sections = bool((shell.get("roofOptions") or {}).get("sections"))
     pitch_deg = float(shell.get("pitchDeg") or 0.0) if shell.get("roof") == "gable" or in_sections else 0.0
-    roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if ((shell.get("roof") != "off" or in_sections) and 0.0 <= pitch_deg < 65.0) else 0.0
+    roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if ((shell.get("roof") != "off" or in_sections) and 0.0 <= pitch_deg < 65.0) else (total_floor_m2 * 1.08 if total_floor_m2 > 0 else 0.0)
+    # Estimate ground-level slab area (level-1 ceilings only so 2-storey doesn't double-count slab)
+    ground_floor_m2 = 0.0
+    for c in ceilings:
+        if c.get("levelId") and c.get("levelId") != "level-1":
+            continue
+        poly_pts = c.get("polygon")
+        if poly_pts and len(poly_pts) >= 3:
+            ground_floor_m2 += float(Polygon(poly_pts).area)
+        else:
+            s, e = c.get("start") or [0, 0], c.get("end") or [0, 0]
+            ground_floor_m2 += abs(float(e[0]) - float(s[0])) * abs(float(e[1]) - float(s[1]))
+    if ground_floor_m2 <= 0 and total_floor_m2 > 0:
+        ground_floor_m2 = total_floor_m2
 
     # Patch base_live_costing lines with geometry-driven quantities, preserving non-geometric trades
     live_qty_updates: dict[str, float] = {
+        "slab_concrete_area": round(ground_floor_m2, 3),
+        "framing_wall_plates": round(plates_lm, 3),
         "external_facade_cladding": round(ext_net_m2, 3),
+        "internal_walls_dry_plasterboard": round(int_net_m2, 3),
         "doors_supply_hang": float(door_count),
         "windows_supply_finish": float(window_count),
         "ceilings_lined": round(total_ceil_m2, 3),
+        "ceiling_junction_cornice": round(total_room_perim_m, 3),
         "architraves": round(architrave_lm, 3),
         "skirting_timber": round(skirting_lm, 3),
-        "framing_wall_plates": round(plates_lm, 3),
         "flooring_tiles": round(floor_by_hint.get("tile", 0.0), 3),
         "flooring_concrete": round(floor_by_hint.get("concrete", 0.0), 3),
         "flooring_standard": round(sum(v for k, v in floor_by_hint.items() if k not in ("tile", "concrete")), 3),
+        "insulation_ceiling_batts": round(total_ceil_m2, 3),
+        "insulation_wall_batts": round(ext_net_m2, 3),
     }
     if roof_m2 > 0:
         live_qty_updates["roof_sheeting_main"] = round(roof_m2, 3)
+        live_qty_updates["fascia"] = round(ext_run_m, 3)
+        live_qty_updates["gutters"] = round(ext_run_m, 3)
+    if cab_count > 0:
+        live_qty_updates["cabinetry_assemblies"] = float(cab_count)
+    if plumb_count > 0:
+        live_qty_updates["plumbing_fixtures"] = float(plumb_count)
+    if elec_count > 0:
+        live_qty_updates["electrical_fixtures"] = float(elec_count)
 
     overrides = dict(rate_overrides or {})
     m_pct = float(margin_pct if margin_pct is not None else base_live_costing.get("margin_pct") or 0.0)
@@ -2758,15 +2798,39 @@ def recalculate_takeoff_from_vr_draft(
 
     new_lines: list[dict[str, Any]] = []
     sub_dec = Decimal("0.00")
-    for ln in base_live_costing.get("lines") or ():
-        rk = str(ln.get("rate_key") or "")
-        qty = live_qty_updates.get(rk, float(ln.get("quantity") or 0.0))
-        if qty <= 0:
-            continue
-        rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
-        lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
-        sub_dec += lt
-        new_lines.append({**dict(ln), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
+    existing_lines = list(base_live_costing.get("lines") or ())
+    seen_keys: set[str] = set()
+    if existing_lines:
+        for ln in existing_lines:
+            rk = str(ln.get("rate_key") or "")
+            seen_keys.add(rk)
+            qty = live_qty_updates.get(rk, float(ln.get("quantity") or 0.0))
+            if qty <= 0:
+                continue
+            rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
+            lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
+            sub_dec += lt
+            new_lines.append({**dict(ln), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
+    else:
+        # Generic AU residential ratebook fallback: build full live trade estimate directly from VR geometry
+        for rk, qty in live_qty_updates.items():
+            if qty <= 0:
+                continue
+            spec = DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}
+            rate = float(overrides.get(rk, spec.get("rate") or 0.0))
+            if rate <= 0:
+                continue
+            lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
+            sub_dec += lt
+            new_lines.append({
+                "rate_key": rk,
+                "trade": str(spec.get("label") or rk),
+                "unit": str(spec.get("unit") or "m²"),
+                "quantity": round(qty, 3),
+                "unit_rate": round(rate, 2),
+                "line_total": float(lt),
+                "rate_source": "Generic AU residential ratebook",
+            })
 
     margin_amt = _m(sub_dec * Decimal(str(m_pct)) / Decimal("100"))
     pre_gst = sub_dec + margin_amt

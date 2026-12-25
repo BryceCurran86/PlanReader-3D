@@ -181,6 +181,14 @@ export function App() {
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
   const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
+  const [liveQuoteData, setLiveQuoteData] = useState<{
+    subtotal_ex_gst: number;
+    gst_amount: number;
+    grand_total_inc_gst: number;
+    delta_inc_gst: number;
+    lines: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
+  } | null>(null);
+  const [costDrawerOpen, setCostDrawerOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
   const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number}>({mode:"isometric",focus:"scene",serial:0});
@@ -1335,25 +1343,49 @@ export function App() {
     setToolMessage(`Added ${widthM} × ${depthM} m ${external ? "exterior shell" : "room"} with automatic slab, floor, ceiling & roof.`);
   }
 
-  async function syncLiveTakeoffQuote() {
-    if (!manifest || !authenticatedSource) return;
+  async function syncLiveTakeoffQuote(silent = false) {
+    if (!manifest) return;
     try {
-      setLiveQuoteSync("Recalculating 17-trade quote…");
+      if (!silent) setLiveQuoteSync("Recalculating generic-rate quote…");
       const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
-      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/recalculate`, {
+      const wsId = manifest.scope.workspaceId || "local-draft";
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/recalculate`, {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: draftJson,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json() as { grand_total_inc_gst?: number; delta_inc_gst?: number };
+      const d = await res.json() as {
+        subtotal_ex_gst?: number;
+        gst_amount?: number;
+        grand_total_inc_gst?: number;
+        delta_inc_gst?: number;
+        lines?: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
+      };
       const tot = Number(d.grand_total_inc_gst ?? 0);
       const del = Number(d.delta_inc_gst ?? 0);
       const sign = del >= 0 ? "+" : "";
-      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Inc GST (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`);
+      setLiveQuoteData({
+        subtotal_ex_gst: Number(d.subtotal_ex_gst ?? 0),
+        gst_amount: Number(d.gst_amount ?? 0),
+        grand_total_inc_gst: tot,
+        delta_inc_gst: del,
+        lines: Array.isArray(d.lines) ? d.lines : [],
+      });
+      const deltaStr = Math.abs(del) >= 0.01 ? ` (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : "";
+      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} inc GST${deltaStr}`);
     } catch {
-      setLiveQuoteSync("Live server quote sync unavailable.");
+      if (!silent) setLiveQuoteSync("Live server quote sync unavailable.");
     }
   }
+
+  // Auto-sync live generic-rate costing whenever a workspace loads or geometry/items change
+  const autoCostRef = useRef<() => void>(() => {});
+  autoCostRef.current = () => { void syncLiveTakeoffQuote(true); };
+  useEffect(() => {
+    if (!manifest || (!buildState.walls.length && !buildState.ceilings.length)) return;
+    const timer = window.setTimeout(() => autoCostRef.current(), 650);
+    return () => window.clearTimeout(timer);
+  }, [manifest, buildState.walls, buildState.ceilings, placedItems.length]);
 
   async function saveDraftToServer() {
     if (!manifest || !authenticatedSource) return;
@@ -1449,8 +1481,19 @@ export function App() {
       <div className="project-actions">
         {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
         {liveQtyPill && liveQtyPill.wallsCount > 0 && <span className="perf-hud-pill" title="Live local geometry summary & GPU tier">{liveQtyPill.summaryText} · {QUALITY_PRESETS[qualityTier].label}</span>}
-        {liveQuoteSync && <span className="header-state" data-live-quote="true">{liveQuoteSync}</span>}
-        {manifest && authenticatedSource && <button type="button" onClick={() => void syncLiveTakeoffQuote()}>Recalculate Quote</button>}
+        {liveQuoteSync && (
+          <button
+            type="button"
+            className="live-quote-pill"
+            data-live-quote="true"
+            aria-expanded={costDrawerOpen}
+            title="Click to inspect live generic-rate trade costing breakdown"
+            onClick={() => setCostDrawerOpen(v => !v)}
+          >
+            {liveQuoteSync} {costDrawerOpen ? "▴" : "▾"}
+          </button>
+        )}
+        {manifest && <button type="button" onClick={() => void syncLiveTakeoffQuote(false)}>Recalculate Quote</button>}
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
         {manifest && <button type="button" onClick={export2dFloorPlanSvg}>2D Plan SVG</button>}
@@ -1491,10 +1534,47 @@ export function App() {
         </div>
       </div>
     )}
+    {costDrawerOpen && liveQuoteData && (
+      <section className="live-cost-drawer" aria-label="Live generic-rate trade estimate">
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Live Generic-Rate Trade Estimate (AUD)</strong>
+            <span className="muted"> · {liveQuoteData.lines.length} active trade lines · Updates automatically as you edit</span>
+          </div>
+          <div className="live-cost-drawer-totals">
+            <span>Ex GST: <strong>${liveQuoteData.subtotal_ex_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <span>GST (10%): <strong>${liveQuoteData.gst_amount.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <span className="grand-pill">Inc GST: <strong>${liveQuoteData.grand_total_inc_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <button type="button" onClick={() => setCostDrawerOpen(false)}>Close</button>
+          </div>
+        </div>
+        <div className="live-cost-table-wrap">
+          <table className="live-cost-table">
+            <thead><tr><th>Trade</th><th>Qty</th><th>Unit</th><th>Generic Rate</th><th>Total (ex GST)</th></tr></thead>
+            <tbody>
+              {liveQuoteData.lines.map((ln, i) => (
+                <tr key={ln.rate_key ?? i}>
+                  <td>{ln.trade ?? ln.rate_key}</td>
+                  <td>{Number(ln.quantity ?? 0).toFixed(2)}</td>
+                  <td>{ln.unit ?? ""}</td>
+                  <td>${Number(ln.unit_rate ?? 0).toFixed(2)}</td>
+                  <td><strong>${Number(ln.line_total ?? 0).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    )}
     {!clientMode && manifest && levels.length > 1 && (
-      <div className="quick-preset-row" style={{ padding: "4px 14px", background: "#1e293b", color: "#e2e8f0", alignItems: "center" }} aria-label="Multi-storey level switcher">
+      <div className="quick-preset-row storey-bar" aria-label="Multi-storey level switcher">
         <span><strong>Storey:</strong></span>
-        {levels.map(lv => <button key={lv} type="button" aria-pressed={level === lv} onClick={() => setLevel(lv)}>{lv}</button>)}
+        <button type="button" aria-pressed={level === "all"} onClick={() => changeLevel("all")}>All levels</button>
+        {levels.map((lv, idx) => {
+          const dsIdx = buildState.designStoreys?.findIndex(s => s.id === lv) ?? -1;
+          const friendly = dsIdx >= 0 ? `Level ${dsIdx + 2}` : (lv === "level-1" ? "Ground Floor" : `Level ${idx + 1}`);
+          return <button key={lv} type="button" aria-pressed={level === lv} onClick={() => changeLevel(lv)}>{friendly}</button>;
+        })}
         <label style={{ marginLeft: "10px", fontSize: "12px" }}><input type="checkbox" checked={showGroundGhost} onChange={e => setShowGroundGhost(e.currentTarget.checked)} /> Ground alignment guide</label>
       </div>
     )}
@@ -1524,7 +1604,11 @@ export function App() {
             {levels.length > 1 && <label>Level
               <select value={level} onChange={event => changeLevel(event.currentTarget.value)}>
                 <option value="all">All levels</option>
-                {levels.map(id => <option key={id} value={id}>{buildState.designStoreys?.some(s=>s.id===id)?`New storey ${buildState.designStoreys.findIndex(s=>s.id===id)+1}`:id}</option>)}
+                {levels.map((id, idx) => {
+                  const dsIdx = buildState.designStoreys?.findIndex(s => s.id === id) ?? -1;
+                  const friendly = dsIdx >= 0 ? `Level ${dsIdx + 2}` : (id === "level-1" ? "Ground Floor" : `Level ${idx + 1}`);
+                  return <option key={id} value={id}>{friendly}</option>;
+                })}
               </select>
             </label>}
             <div className="tool-group" role="group" aria-label="Camera view">
