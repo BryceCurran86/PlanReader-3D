@@ -797,6 +797,7 @@ def _extract_merged_cad_wall_centerlines(
     from shapely.geometry import LineString
 
     segs: list[tuple[str, float, float, float, float]] = []
+    angled_segs: list[tuple[tuple[float, float], tuple[float, float], float]] = []
     for p in bars:
         if p is None or p.is_empty:
             continue
@@ -804,19 +805,41 @@ def _extract_merged_cad_wall_centerlines(
         w, h = float(x1 - x0), float(y1 - y0)
         bw_mm = min(w, h) * mm_per_pt
         bl_mm = max(w, h) * mm_per_pt
-        if bl_mm < 150.0 or bw_mm < 45.0 or bw_mm > 340.0:
+        if bl_mm >= 150.0 and 45.0 <= bw_mm <= 340.0:
+            if w >= h:
+                segs.append(("H", 0.5 * (y0 + y1), x0, x1, h * mm_per_pt))
+            else:
+                segs.append(("V", 0.5 * (x0 + x1), y0, y1, w * mm_per_pt))
             continue
-        if w >= h:
-            segs.append(("H", 0.5 * (y0 + y1), x0, x1, h * mm_per_pt))
-        else:
-            segs.append(("V", 0.5 * (x0 + x1), y0, y1, w * mm_per_pt))
-    if not segs:
+        # CU39: Recover non-orthogonal (angled / diagonal / curved-chord) structural walls via OBB
+        if bl_mm >= 250.0 and bw_mm > 340.0:
+            try:
+                obb = p.minimum_rotated_rectangle
+                coords = list(obb.exterior.coords)[:4]
+                if len(coords) == 4 and obb.area > 0 and (p.area / obb.area) >= 0.65:
+                    e01 = math.hypot(coords[1][0] - coords[0][0], coords[1][1] - coords[0][1])
+                    e12 = math.hypot(coords[2][0] - coords[1][0], coords[2][1] - coords[1][1])
+                    th_mm = min(e01, e12) * mm_per_pt
+                    ln_mm = max(e01, e12) * mm_per_pt
+                    if 45.0 <= th_mm <= 340.0 and ln_mm >= 250.0:
+                        if e01 >= e12:
+                            # Major axis along 0->1 & 3->2; endpoints are midpoints of short edges (0,3) and (1,2)
+                            s_pt = (0.5 * (coords[0][0] + coords[3][0]), 0.5 * (coords[0][1] + coords[3][1]))
+                            e_pt = (0.5 * (coords[1][0] + coords[2][0]), 0.5 * (coords[1][1] + coords[2][1]))
+                        else:
+                            # Major axis along 1->2 & 0->3; endpoints are midpoints of short edges (0,1) and (2,3)
+                            s_pt = (0.5 * (coords[0][0] + coords[1][0]), 0.5 * (coords[0][1] + coords[1][1]))
+                            e_pt = (0.5 * (coords[2][0] + coords[3][0]), 0.5 * (coords[2][1] + coords[3][1]))
+                        angled_segs.append((s_pt, e_pt, th_mm))
+            except Exception:
+                pass
+    if not segs and not angled_segs:
         return []
 
     lines = [
         LineString([(lo, c), (hi, c)]) if ax == "H" else LineString([(c, lo), (c, hi)])
         for ax, c, lo, hi, _ in segs
-    ]
+    ] + [LineString([s_pt, e_pt]) for s_pt, e_pt, _ in angled_segs]
     touch_tol = 2600.0 / mm_per_pt
     n = len(lines)
     adj: list[set[int]] = [set() for _ in range(n)]
@@ -881,6 +904,15 @@ def _extract_merged_cad_wall_centerlines(
                 s_pt = [round(cur_lo, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_lo, 2)]
                 e_pt = [round(cur_hi, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_hi, 2)]
                 out.append({"start": s_pt, "end": e_pt, "thickness_mm": round(max_th, 1)})
+    n_ortho = len(segs)
+    for a_idx, (s_pt, e_pt, th_mm) in enumerate(angled_segs):
+        if (n_ortho + a_idx) in best_comp:
+            out.append({
+                "start": [round(s_pt[0], 2), round(s_pt[1], 2)],
+                "end": [round(e_pt[0], 2), round(e_pt[1], 2)],
+                "thickness_mm": round(th_mm, 1),
+                "angled": True,
+            })
     return out
 
 

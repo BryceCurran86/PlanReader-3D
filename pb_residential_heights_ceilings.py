@@ -702,6 +702,134 @@ def ocr_labelled_plate_heights(tokens: Sequence[tuple[str, tuple[float, float, f
     return found
 
 
+_OCR_CEILING_LABEL_RE = re.compile(r"\b(?:CEILING|CLG|FCL|FLOOR\s*TO\s*CEILING)\b", re.IGNORECASE)
+_OCR_HEAD_LABEL_RE = re.compile(r"\b(?:HEAD|JOINERY|LINTEL|DOOR\s*HEAD|WINDOW\s*HEAD)\b", re.IGNORECASE)
+_OCR_SILL_LABEL_RE = re.compile(r"\b(?:SILL|WINDOW\s*SILL)\b", re.IGNORECASE)
+_RCP_TITLE_RE = re.compile(r"\b(?:REFLECTED\s+CEILING|CEILING\s+PLAN|RCP)\b", re.IGNORECASE)
+_RCP_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("plasterboard", re.compile(r"\b(?:PLASTERBOARD|GYPROCK|10\s*MM\s*PB|13\s*MM\s*PB)\b", re.IGNORECASE)),
+    ("villaboard", re.compile(r"\b(?:VILLABOARD|FIBRE\s*CEMENT|FC\s*SHEET)\b", re.IGNORECASE)),
+    ("acoustic", re.compile(r"\b(?:ACOUSTIC\s+CEILING|PERFORATED\s+PLASTERBOARD)\b", re.IGNORECASE)),
+    ("timber_lining", re.compile(r"\b(?:TIMBER\s+LINING|VJ\s+LINING|V-GROOVE|CEDAR\s+LINING)\b", re.IGNORECASE)),
+    ("square_set", re.compile(r"\bSQUARE[\s-]*SET\b", re.IGNORECASE)),
+    ("shadowline", re.compile(r"\b(?:SHADOW[\s-]*LINE|P50)\b", re.IGNORECASE)),
+    ("cornice", re.compile(r"\b(?:CORNICE|COVE\s*90|COVE\s*75|COVE\s*55)\b", re.IGNORECASE)),
+)
+_RCP_FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bulkhead", re.compile(r"\bBULKHEAD\b", re.IGNORECASE)),
+    ("raked", re.compile(r"\b(?:RAKED|PITCHED|CATHEDRAL)\s+CEILING\b", re.IGNORECASE)),
+    ("coffered", re.compile(r"\b(?:COFFERED|RECESSED)\s+CEILING\b", re.IGNORECASE)),
+    ("skylight", re.compile(r"\b(?:SKYLIGHT|VELUX|ROOF\s*WINDOW)\b", re.IGNORECASE)),
+)
+
+
+def ocr_labelled_ceiling_heights(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
+    """CU75: ceiling heights (2100-4500 mm) paired with CEILING/CLG/FCL OCR labels."""
+    found: list[int] = []
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        m = _OCR_HEIGHT_NUM_RE.fullmatch(txt.replace(" ", ""))
+        if not m:
+            continue
+        val = int(m.group(1) + m.group(2))
+        if not 2100 <= val <= 4500:
+            continue
+        h = max(1.0, y1 - y0)
+        nearest = None
+        for t2, (a0, b0, a1, b1), r2 in tokens:
+            if r2 != rot or (t2 == txt and (a0, b0) == (x0, y0)):
+                continue
+            dx = max(0.0, max(a0, x0) - min(a1, x1))
+            dy = max(0.0, max(b0, y0) - min(b1, y1))
+            d = math.hypot(dx, dy)
+            if nearest is None or d < nearest[0]:
+                nearest = (d, t2)
+        if nearest is not None and nearest[0] <= 1.5 * h and _OCR_CEILING_LABEL_RE.search(nearest[1]):
+            found.append(val)
+    return found
+
+
+def ocr_labelled_opening_head_and_sill_heights(
+    tokens: Sequence[tuple[str, tuple[float, float, float, float], int]],
+) -> tuple[list[int], list[int]]:
+    """CU58: window/door head (1800-3000 mm) & sill (0-1800 mm) heights paired with OCR labels."""
+    heads: list[int] = []
+    sills: list[int] = []
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        cleaned = txt.replace(",", "").replace(" ", "")
+        if not cleaned.isdigit():
+            continue
+        val = int(cleaned)
+        if not (0 <= val <= 3000):
+            continue
+        h = max(1.0, y1 - y0)
+        nearest = None
+        for t2, (a0, b0, a1, b1), r2 in tokens:
+            if r2 != rot or (t2 == txt and (a0, b0) == (x0, y0)):
+                continue
+            dx = max(0.0, max(a0, x0) - min(a1, x1))
+            dy = max(0.0, max(b0, y0) - min(b1, y1))
+            d = math.hypot(dx, dy)
+            if nearest is None or d < nearest[0]:
+                nearest = (d, t2)
+        if nearest is None or nearest[0] > 1.5 * h:
+            continue
+        if 1800 <= val <= 3000 and _OCR_HEAD_LABEL_RE.search(nearest[1]):
+            heads.append(val)
+        elif 0 <= val <= 1800 and _OCR_SILL_LABEL_RE.search(nearest[1]):
+            sills.append(val)
+    return heads, sills
+
+
+def extract_rcp_ceiling_evidence(
+    pdf_path: str | Path,
+    *,
+    rcp_page_indices: Optional[Sequence[int]] = None,
+    ocr_engine: Any = None,
+) -> dict[str, Any]:
+    """CU76: recover independent Reflected Ceiling Plan (RCP) material, feature & height evidence."""
+    materials: set[str] = set()
+    features: set[str] = set()
+    heights_mm: Counter[int] = Counter()
+    rcp_pages: list[int] = []
+
+    with fitz.open(pdf_path) as doc:
+        cand_indices = list(rcp_page_indices) if rcp_page_indices is not None else list(range(len(doc)))
+        for idx in cand_indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            text = page_text(doc[idx], "text") or ""
+            is_explicit = rcp_page_indices is not None
+            if not is_explicit and not _RCP_TITLE_RE.search(text):
+                continue
+            if ocr_engine is not None and len(page_text(doc[idx], "words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
+                text = text + "\n" + "\n".join(t for t, _, rot in tokens if rot == 0)
+                for ch in ocr_labelled_ceiling_heights(tokens):
+                    heights_mm[ch] += 1
+            if not is_explicit and not _RCP_TITLE_RE.search(text):
+                continue
+            rcp_pages.append(idx)
+            for name, pat in _RCP_MATERIAL_PATTERNS:
+                if pat.search(text):
+                    materials.add(name)
+            for name, pat in _RCP_FEATURE_PATTERNS:
+                if pat.search(text):
+                    features.add(name)
+            for m in _DIRECT_CEILING_HEIGHT_RE.finditer(text):
+                raw = next((g for g in m.groups() if g), None)
+                if raw and 2100 <= int(raw) <= 4500:
+                    heights_mm[int(raw)] += 1
+
+    return {
+        "status": "EVIDENCED" if rcp_pages else "NOT_PRESENT_IN_SET",
+        "rcp_page_indices": rcp_pages,
+        "materials_evidenced": sorted(materials),
+        "features_evidenced": sorted(features),
+        "heights_mm": sorted(heights_mm.keys()),
+        "authority": "independent_rcp_evidence",
+    }
+
+
 def extract_floor_and_ceiling_heights(
     pdf_path: str | Path,
     *,
@@ -782,6 +910,13 @@ def extract_floor_and_ceiling_heights(
                 tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
                 for vp in ocr_labelled_plate_heights(tokens):
                     ocr_plates[vp] += 1
+                    page_hit = True
+                for ch in ocr_labelled_ceiling_heights(tokens):
+                    direct_ceilings[ch] += 1
+                    page_hit = True
+                ocr_heads, _ocr_sills = ocr_labelled_opening_head_and_sill_heights(tokens)
+                for oh in ocr_heads:
+                    direct_heads[oh] += 1
                     page_hit = True
                 ocr_text = "\n".join(t for t, _, rot in tokens if rot == 0)
                 for m in _DIRECT_CEILING_HEIGHT_RE.finditer(ocr_text):
