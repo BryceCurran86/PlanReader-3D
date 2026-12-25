@@ -548,3 +548,33 @@ def test_a_window_type_takes_the_one_height_its_tag_is_drawn_at():
     assert {k[1]: r["height_mm"] for k, r in got.items()} == {"a": 2080, "b": 2080, "c": 2080}      # and the 80 mm of trim
     assert read([storey], [sheet(frame(300, 40), frame(500, 24))]) == {}                      # two sizes under one tag
     assert read([storey], [sheet(frame(300, 40))]) == {}                                      # drawn once, wanted three times
+
+
+def _fill(x0, y0, x1, y1, grey):
+    import fitz
+    r = fitz.Rect(x0, y0, x1, y1)
+    return {"type": "f", "fill": (grey, grey, grey), "color": None, "width": None, "rect": r, "items": [("re", r, 1)]}
+
+
+def test_a_type_tag_finds_the_gap_of_its_scheduled_width_in_a_wall_painted_over_in_white():
+    from pb_residential_wall_gap_openings import _types_not_placed, tagged_gaps_in_solid_walls, walls_as_painted
+    # 1 pt = 50 mm: a 250 mm wall drawn as one dark bar, with a 1300 mm window and a 900 mm hatch laid over it in white
+    drawn = [_fill(100, 200, 300, 205, .25), _fill(140, 200, 166, 205, 1.0), _fill(220, 200, 238, 205, 1.0)]
+    walls = walls_as_painted(drawn, mm_per_pt=50.0)
+    assert sorted(round(w.bounds[2] - w.bounds[0]) for w in walls) == [40, 54, 62]
+    assert len(walls_as_painted(drawn[1:] + drawn[:1], mm_per_pt=50.0)) == 1               # white under the wall cuts nothing
+    word = lambda text, x: (x - 6, 188, x + 6, 194, text, 0, 0, 0)
+    read = lambda words, widths: tagged_gaps_in_solid_walls(walls, mm_per_pt=50.0, words=words, scheduled_widths=widths)
+    got = read([word("WT02", 153), word("WT03", 229)], {"WT02": 1300.0, "WT03": 1540.0})
+    assert [(o["label"], o["opening_category"], o["gap_width_mm"], o["width_mm"]) for o in got] == [("WT02", "window", 1300.0, 1300.0)]
+    assert read([word("WT02", 153)], {}) == []                                              # the schedule gives the width, nothing else does
+    lost = _types_not_placed([word("WT02", 153), word("WT03", 229)], got, None)
+    assert lost == [{"kind": "window", "tags_printed": 2, "openings_read": 1, "tags": ["WT03"]}]
+
+
+def test_a_schedule_of_types_gives_a_height_only_where_the_type_is_printed():
+    from pb_residential_opening_heights import heights_from_schedule
+    rows = {"DT06": {"width_mm": 3525.0, "height_mm": 3420.0, "frame_pdf_pts": [0, 0, 1, 1], "tags_on_frame": 1}}
+    op = {"opening_id": "a", "opening_category": "sliding_door", "geometric_width_mm": 3520.0, "bounds_pdf_pts": (0, 0, 70, 5)}
+    assert heights_from_schedule([op], rows, page_index=1, schedule_page_index=9) == {}
+    assert heights_from_schedule([{**op, "label": "DT06"}], rows, page_index=1, schedule_page_index=9)[(1, "a")]["height_mm"] == 3420.0

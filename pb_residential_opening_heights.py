@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 from statistics import median
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -49,9 +50,10 @@ FRAME_ROUND_LEAF_MM = (30.0, 80.0)
 TAG_BESIDE_OPENING_PT = 45.0
 CARRIED_ON_PT = 10.0
 WIDTH_UNDER_PT = 20.0
+SMALLEST_DRAWN_PT = 14.0         # a 500 mm window drawn at 1:100
 _SWINGING = ("door", "hinged_door", "cavity_slider", "robe_slider", "open_passage")
 _GLAZED = ("window", "sliding_door", "stacker")
-_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD|ID)[- ]?(\d{1,2}[A-Z]?)$")
+_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD|ID|WT|DT)[- ]?(\d{1,2}[A-Z]?)$")
 
 
 def _joined_end_to_end(lines) -> set[tuple[float, float, float]]:
@@ -76,12 +78,13 @@ def _joined_end_to_end(lines) -> set[tuple[float, float, float]]:
 
 
 def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min_mm: float = 330.0,
-                 max_w_mm: float = 6500.0, max_h_mm: float = 3200.0, turn: Any = None, in_pieces: bool = True) -> list[Box]:
+                 max_w_mm: float = 6500.0, max_h_mm: float = 3200.0, turn: Any = None, in_pieces: bool = True,
+                 joined: bool = False, tol: float = 0.4) -> list[Box]:
     """Upright rectangles the size of a window or door, closed by four drawn lines. ``turn`` stands a sheet stored on its side upright.
 
-    ``in_pieces`` also takes a window whose outline is cut up by cladding or drawn one pane at a time, as elevations draw them.
+    ``in_pieces`` also takes a window whose outline is cut up by cladding or drawn one pane at a time, as elevations draw them;
+    ``joined`` only the cut-up outline. ``tol`` is how far short of a corner a side may stop.
     """
-    tol = 0.4
     flat: set[tuple[float, float, float]] = set()
     tall: set[tuple[float, float, float]] = set()
     pieces: tuple[set[tuple[float, float, float]], ...] = (set(), set())
@@ -112,7 +115,7 @@ def drawn_frames(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, *, min
                     if h * mm_per_pt >= min_mm:
                         tall.add((round(min(a.y, b.y), 1), round(max(a.y, b.y), 1), round(a.x, 1)))
     # cladding drawn up to a window cuts its outline into pieces: the pieces in line, end to end, are the one side
-    for lines, parts, most in ((flat, pieces[0], max_w_mm), (tall, pieces[1], max_h_mm)) if in_pieces else ():
+    for lines, parts, most in ((flat, pieces[0], max_w_mm), (tall, pieces[1], max_h_mm)) if in_pieces or joined else ():
         lines.update(r for r in _joined_end_to_end(parts) if min_mm <= (r[1] - r[0]) * mm_per_pt <= most)
     by_x: dict[int, list[tuple[float, float, float]]] = {}
     for t in tall:
@@ -558,9 +561,22 @@ def _number(text: str) -> Optional[float]:
 
 
 def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]) -> tuple[dict[str, dict[str, Any]], list[tuple[float, float]]]:
+    """A drawn schedule read with its frames closed at the corners, or, where that reads more tags, with corners left a hair open."""
+    marked = lambda rows: sum(1 for t in rows if not t.startswith(NO_MARK))
+    closed = _read_schedule(drawings, tokens, 0.4)
+    printed = {t.strip().upper() for t, _b in tokens if _TAG_RE.match(t.strip().upper())}
+    if len(printed) < 3 or marked(closed[0]) >= len(printed):
+        return closed
+    loose = _read_schedule(drawings, tokens, 0.7)
+    return loose if marked(loose[0]) > marked(closed[0]) else closed
+
+
+def _read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token], tol: float) -> tuple[dict[str, dict[str, Any]], list[tuple[float, float]]]:
     """Tag to size for a schedule that draws each window and door with its dimensions, and the size of each frame not read."""
     tags = []
     for text, b in tokens:
+        if any(0.0 <= b[0] - c[2] <= 6.0 and abs(b[1] + b[3] - c[1] - c[3]) <= 3.0 and re.fullmatch(r"(?:REFER|REFERS|REF|SEE|AS|TO)\.?", t.strip().upper()) for t, c in tokens):
+            continue                                               # "ref DT11" in a note is about another entry
         clean = re.sub(r"\(.*?\)", "", text).strip().upper()
         for part in re.split(r"\s*[/&,]\s*", clean):
             hit = _TAG_RE.match(part)
@@ -576,7 +592,9 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
     if len({t for t, _b in tags}) < 3:
         return {}, []
     numbers = [(n, b) for t, b in tokens if (n := _number(t)) is not None]
-    frames = drawn_frames(drawings, 1.0, min_mm=18.0, max_w_mm=400.0, max_h_mm=400.0, in_pieces=False)
+    frames = drawn_frames(drawings, 1.0, min_mm=SMALLEST_DRAWN_PT, max_w_mm=400.0, max_h_mm=400.0, in_pieces=False, joined=True, tol=tol)
+    # an outline drawn twice, a hair apart, is one frame
+    frames = [f for n, f in enumerate(frames) if not any(max(abs(u - v) for u, v in zip(f, g)) <= 0.5 for g in frames[:n])]
     frames = [f for f in frames if not any(g != f and g[0] - 0.5 <= f[0] and g[1] - 0.5 <= f[1] and g[2] + 0.5 >= f[2]
                                            and g[3] + 0.5 >= f[3] for g in frames)]
     # the sheet's own scale: the overall width printed centrally above each frame
@@ -620,10 +638,27 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
     def beside(f: Box) -> list[tuple[float, Box]]:
         return [(n, c) for n, c in numbers if f[0] - 45 <= (c[0] + c[2]) / 2.0 <= f[2] + 20 and f[1] - 4 <= (c[1] + c[3]) / 2.0 <= f[3] + 4]
 
+    def height_in_parts(f: Box, h: float, figures: Sequence[tuple[float, Box]]) -> Optional[float]:
+        """A height printed as a door and the light over it: figures in one column, end to end, that add up to the frame."""
+        for _n, c in figures:
+            column: list[tuple[float, float]] = []
+            for n, d in sorted(figures, key=lambda v: v[1][1]):
+                at = (d[1] + d[3]) / 2.0
+                if abs(d[0] + d[2] - c[0] - c[2]) <= 5.0 and not (column and at - column[-1][1] <= 5.0):
+                    column.append((n, at))
+            # each figure stands at the middle of the part it measures
+            top, placed = f[1], len(column) >= 2
+            for n, at in column:
+                placed = placed and abs(top + n / scale / 2.0 - at) <= 6.0
+                top += n / scale
+            if placed and (whole := printed(h, [sum(n for n, _y in column)])) is not None:
+                return whole
+        return None
+
     def entry(f: Box) -> Optional[dict[str, Any]]:
         w, h = (f[2] - f[0]) * scale, (f[3] - f[1]) * scale
         figures = beside(f)
-        width, height = width_over(f, w), printed(h, [n for n, _c in figures])
+        width, height = width_over(f, w), printed(h, [n for n, _c in figures]) or height_in_parts(f, h, figures)
         if width is None or height is None:
             return None
         row = {"width_mm": width, "height_mm": height, "frame_pdf_pts": [round(v, 1) for v in f]}
@@ -663,6 +698,28 @@ def read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token]
         elif out:
             out[f"{NO_MARK}{len(out) + 1}"] = dict(row, tags_on_frame=1)
     return out, unread
+
+
+@lru_cache(maxsize=4)
+def scheduled_widths(path: str, _stamp: float) -> dict[str, float]:
+    """The width each tag has on the set's own drawn window and door schedules; a tag two sheets give two widths has none."""
+    import fitz
+
+    from pb_shared_native_vector_inventory import page_text, shared_native_drawings, shared_native_words
+
+    found: dict[str, set[float]] = {}
+    with fitz.open(path) as doc:
+        for page in doc:
+            words = shared_native_words(page)
+            if len({str(w[4]).upper() for w in words if _TAG_RE.match(str(w[4]).strip().upper())}) < 3:
+                continue
+            if page.rotation or not _SCHEDULE_HEADING_RE.search(" ".join((page_text(page, "text") or "").upper().split())):
+                continue
+            rows, _unread = read_schedule(shared_native_drawings(page), [(str(w[4]), tuple(float(v) for v in w[:4])) for w in words])
+            for tag, row in rows.items():
+                if not tag.startswith(NO_MARK):
+                    found.setdefault(tag, set()).add(float(row["width_mm"]))
+    return {tag: next(iter(widths)) for tag, widths in found.items() if len(widths) == 1}
 
 
 def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mapping[str, Mapping[str, Any]], *, page_index: int,
@@ -728,7 +785,8 @@ def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mappi
             rest.append(op)
     # tags listed several to a frame name single openings, so one already placed is not available again
     one_each = any(row.get("tags_on_frame", 1) >= 2 for row in schedule.values())
-    for op in rest:
+    # types are printed at every opening of them: one without its type printed is not on the schedule, whatever its width
+    for op in rest if not any(re.match(r"[WD]T\d", t) for t in schedule) else ():
         left = {t: r for t, r in schedule.items() if fits(op, r, t) and not (one_each and t in used)}
         if any(fits(op, {"width_mm": w}) for w, _h in unread):
             continue
