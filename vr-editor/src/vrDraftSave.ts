@@ -83,10 +83,11 @@ function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):Ceilin
     throw Error("Invalid ceiling dimensions");
   if(ceiling.polygon!==undefined&&(!Array.isArray(ceiling.polygon)||ceiling.polygon.length>MAX_POLYGON_VERTICES||ceiling.polygon.some(p=>!vector(p,2))||outlineArea(ceiling.polygon)===null))throw Error("Invalid ceiling polygon");
   if(ceiling.previewFloorFinish!==undefined&&!isRoomFinishHint(ceiling.previewFloorFinish))throw Error("Invalid room finish preview");
+ if(ceiling.junction!==undefined&&!["cove","square-set","shadowline"].includes(String(ceiling.junction)))throw Error("Invalid ceiling junction");
   if(!validCeilingFeatures(ceiling))throw Error("Invalid ceiling features");
   if(ceiling.floorDropM!==undefined&&!validFloorDrop(ceiling.floorDropM))throw Error("Invalid floor step");
   return {scopeKey:key,proposalId:ceiling.proposalId,levelId:ceiling.levelId,
-    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.floorDropM?{floorDropM:ceiling.floorDropM}:{}),...(ceiling.previewFloorFinish?{previewFloorFinish:ceiling.previewFloorFinish}:{}),...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
+    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.floorDropM?{floorDropM:ceiling.floorDropM}:{}),...(ceiling.junction?{junction:ceiling.junction as "cove"|"square-set"|"shadowline"}:{}),...(ceiling.previewFloorFinish?{previewFloorFinish:ceiling.previewFloorFinish}:{}),...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
 }
 function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   if(!record(raw)||!Array.isArray(raw.walls)||!Array.isArray(raw.ceilings)||

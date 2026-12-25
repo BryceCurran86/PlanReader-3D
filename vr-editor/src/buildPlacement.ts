@@ -36,7 +36,7 @@ export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[];
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number; floorDropM?:number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
+  start: PlanPoint; end: PlanPoint; heightM: number; floorDropM?:number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; junction?:"cove"|"square-set"|"shadowline"; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
 };
 type DraftGeometry = { floorFinishRegions?:import("./floorFinishRegions.ts").FloorFinishRegion[]; walls: PlacedWall[]; ceilings: CeilingDraft[]; designStoreys?:import("./designStoreys.ts").DesignStorey[] };
 type StartPoint = { levelId: string; point: PlanPoint };

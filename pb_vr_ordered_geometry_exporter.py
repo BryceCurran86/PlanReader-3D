@@ -2761,6 +2761,7 @@ def recalculate_takeoff_from_vr_draft(
         ground_floor_m2 = total_floor_m2
 
     # Patch base_live_costing lines with geometry-driven quantities, preserving non-geometric trades
+    all_square_set = bool(ceilings) and all(str(c.get("junction") or "") == "square-set" for c in ceilings)
     live_qty_updates: dict[str, float] = {
         "slab_concrete_area": round(ground_floor_m2, 3),
         "framing_wall_plates": round(plates_lm, 3),
@@ -2769,7 +2770,8 @@ def recalculate_takeoff_from_vr_draft(
         "doors_supply_hang": float(door_count),
         "windows_supply_finish": float(window_count),
         "ceilings_lined": round(total_ceil_m2, 3),
-        "ceiling_junction_cornice": round(total_room_perim_m, 3),
+        "ceiling_junction_square_set": round(total_room_perim_m, 3) if all_square_set else 0.0,
+        "ceiling_junction_cornice": 0.0 if all_square_set else round(total_room_perim_m, 3),
         "architraves": round(architrave_lm, 3),
         "skirting_timber": round(skirting_lm, 3),
         "flooring_tiles": round(floor_by_hint.get("tile", 0.0), 3),

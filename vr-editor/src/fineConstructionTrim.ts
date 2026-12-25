@@ -65,7 +65,7 @@ export function corniceContactRuns(wall:WallVisual,ceilings:readonly CeilingDraf
  const b=basis(wall);if(!b)return [];
  const result:CorniceRun[]=[];
  const wallLow=Math.min(wall.heightM,wall.endHeightM??wall.heightM);
- const meets=(c:CeilingDraft)=>Math.abs(c.heightM-wall.heightM)<=.005?wall.heightM:c.profile?.kind!=="raked"&&c.heightM<wallLow?c.heightM:null;
+ const meets=(c:CeilingDraft)=>c.junction==="square-set"?null:Math.abs(c.heightM-wall.heightM)<=.005?wall.heightM:c.profile?.kind!=="raked"&&c.heightM<wallLow?c.heightM:null;
  const levels=[...new Set(ceilings.filter(c=>c.scopeKey===wall.scopeKey&&c.levelId===wall.levelId).map(meets).filter((h):h is number=>h!==null))];
  for(const top of levels)for(const side of (wall.assembly?.sourceRole?[1,-1]:b.sides)){
   const p=b.point(0,top,side).addScaledVector(b.left,side*.025),dir=b.along;
