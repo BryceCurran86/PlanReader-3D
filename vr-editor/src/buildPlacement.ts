@@ -82,7 +82,16 @@ export type BuildAction =
       field: OpeningField; valueMm: number }
   | { kind: "add-room-box"; walls: PlacedWall[] }
   | { kind: "sync-auto-ceilings" }
-  | { kind: "batch-wall-height"; heightM: number };
+  | { kind: "batch-wall-height"; heightM: number }
+  | {
+      kind: "batch-room-properties";
+      ceilingIds: string[];
+      allRooms?: boolean;
+      floorFinish?: import("./sourceRoomAppearance.ts").RoomFinishHint;
+      ceilingHeightM?: number;
+      junction?: "cove" | "square-set" | "shadowline";
+      syncWallHeights?: boolean;
+    };
 
 const EPSILON = 0.000001;
 const HOST_TOLERANCE_M = 0.22;
@@ -763,6 +772,52 @@ export function updateBuild(
     const nextCeilings = state.ceilings.map(c =>
       c.scopeKey === scopeKey && c.levelId === levelId ? { ...c, heightM: targetH } : c,
     );
+    return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
+  }
+  if (action.kind === "batch-room-properties") {
+    if (!levelId) return state;
+    const idSet = new Set(action.ceilingIds);
+    const matchesRoom = (c: CeilingDraft) =>
+      c.scopeKey === scopeKey && c.levelId === levelId && (action.allRooms || idSet.has(c.proposalId));
+    const targeted = state.ceilings.filter(matchesRoom);
+    if (!targeted.length) return state;
+    const targetH =
+      action.ceilingHeightM !== undefined && Number.isFinite(action.ceilingHeightM) && action.ceilingHeightM >= 2.0 && action.ceilingHeightM <= 6.0
+        ? Math.round(action.ceilingHeightM * 1000) / 1000
+        : undefined;
+    const nextCeilings = state.ceilings.map(c => {
+      if (!matchesRoom(c)) return c;
+      return {
+        ...c,
+        ...(action.floorFinish !== undefined ? { previewFloorFinish: action.floorFinish } : {}),
+        ...(targetH !== undefined ? { heightM: targetH } : {}),
+        ...(action.junction !== undefined ? { junction: action.junction } : {}),
+      };
+    });
+    let nextWalls = state.walls;
+    if (targetH !== undefined && action.syncWallHeights) {
+      const roomBoxes = targeted.map(c => {
+        const pts = c.polygon && c.polygon.length >= 3 ? c.polygon : [c.start, c.end];
+        return {
+          minX: Math.min(...pts.map(p => p[0])) - 0.35,
+          maxX: Math.max(...pts.map(p => p[0])) + 0.35,
+          minZ: Math.min(...pts.map(p => p[1])) - 0.35,
+          maxZ: Math.max(...pts.map(p => p[1])) + 0.35,
+        };
+      });
+      nextWalls = state.walls.map(w => {
+        if (w.scopeKey !== scopeKey || w.levelId !== levelId) return w;
+        const midX = (w.start[0] + w.end[0]) / 2;
+        const midZ = (w.start[1] + w.end[1]) / 2;
+        const touchesRoom =
+          action.allRooms ||
+          roomBoxes.some(b => midX >= b.minX && midX <= b.maxX && midZ >= b.minZ && midZ <= b.maxZ);
+        if (!touchesRoom) return w;
+        const minNeeded = w.openings.reduce((acc, o) => Math.max(acc, o.sillHeightM + o.heightM + 0.05), 2.0);
+        const safeH = Math.max(targetH, Math.round(minNeeded * 1000) / 1000);
+        return { ...w, heightM: safeH, ...(w.endHeightM !== undefined ? { endHeightM: safeH } : {}) };
+      });
+    }
     return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
   }
   if (action.kind === "sync-auto-ceilings") {
