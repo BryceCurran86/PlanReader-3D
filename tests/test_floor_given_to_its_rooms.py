@@ -103,3 +103,8 @@ def test_a_space_larger_than_the_room_beside_it_is_not_added_to_that_room():
     assert unread_floor(OUTER, out, MM)                                                   # and it holds the floor total instead
     small = given([room(0, 0, 100, 100), room(100, 0, 400, 300, "r2")])                   # 4 m2 read and 8 m2 left: under a room's size, still given
     assert abs(sum(r["area_m2"] for r in small) - 48.0) < 0.2
+
+
+def test_a_void_still_takes_the_open_space_round_its_name():
+    void = {**room(0, 0, 400, 100), "display_name": "VOID", "labels": ["VOID"]}
+    assert abs(given([void])[0]["area_m2"] - 48.0) < 0.1

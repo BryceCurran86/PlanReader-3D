@@ -739,7 +739,8 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                     continue
                 had = started_at[best] if best < len(started_at) else 0.0
                 given = shapes[best].area - had + piece.area
-                if given > had and given * m2 >= MOST_GIVEN_TO_A_SMALLER_ROOM_M2:
+                is_void = any(re.search(r"\bVOID\b", str(n), re.IGNORECASE) for n in out[best].get("labels") or ())       # open air with little drawn in it
+                if given > had and given * m2 >= MOST_GIVEN_TO_A_SMALLER_ROOM_M2 and not is_void:
                     continue
                 others = unary_union([s for j, s in enumerate(shapes) if j != best])
                 one = unary_union([shapes[best], piece]).buffer(gap / 2.0 + 0.01, join_style=2).buffer(-gap / 2.0 - 0.01, join_style=2)
