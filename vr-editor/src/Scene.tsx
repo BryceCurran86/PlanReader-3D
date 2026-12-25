@@ -27,7 +27,7 @@ import type { EditorObject, SceneManifest } from "./types";
 import { studyColor } from "./finishStudy";
 import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
-import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScale,indirectEnvironmentIntensity } from "./visualRealism";
+import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScaleForMode,indirectEnvironmentIntensity } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
@@ -59,7 +59,7 @@ import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, VISIBLE_CONSTRUCTION_STAGES as 
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
 import {roofJoinTrim,roofGutterMeshes} from "./roofSectionUnion";
-import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -183,6 +183,7 @@ type Props = {
   onPreviewLights:(enabled:boolean)=>void;
   quality: RenderQuality;
   onQuality:(quality:RenderQuality)=>void;
+  lockHighVr?: boolean;
   detail: SurfaceDetail;
   moveMode: MoveMode;
   addedWallSketch: WallVisual | null;
@@ -346,7 +347,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -457,8 +458,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   moveSettings.current = { moveMode, wallMoveState, onMoveDelta };
   const sessionReportCallback = useRef(onPcVrSessionReport);
   sessionReportCallback.current = onPcVrSessionReport;
-  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture });
-  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture };
+  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture });
+  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture };
   const picked = useRef(selectedId);
   picked.current = selectedId;
   const mappedDrafts=useMemo(()=>new Map<string,WallDraft>((draftState?safeDrafts(draftState,manifest):[])
@@ -565,6 +566,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.85;
+    controls.zoomSpeed = 1.15;
+    controls.panSpeed = 1.1;
+    controls.screenSpacePanning = true;
     controls.minDistance = 0.15;
     controls.maxDistance = 2000;
 
@@ -1712,6 +1718,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
               const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
               registerShellComponent(mesh,next.levelId+":"+face.id,"Roof face "+(face.id.split("@")[1]??""));
             }
+            if(!next.gableDrafts?.length){
+              const gableVerts=split.gables.length?split.gables:(next.gableCandidates??[]).flatMap(g=>g.vertices);
+              for(const gable of gableComponents(gableVerts)){
+                const {geometry,material}=roofSurfaceVisual(gable.vertices,details,roofComponentMaterial(roofOptions,gable.id)??{color:0xe3ddd1,material:"painted"},true);
+                const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.userData.autoGable=true;mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
+                registerShellComponent(mesh,next.levelId+":"+gable.id,"Gable "+(gable.id.split("@")[1]??""));
+              }
+            }
             continue;
           }
           const surfaceVertices=surface.kind==="ceiling"?next?.skylights?.ceilingVertices??surface.vertices:surface.vertices;
@@ -1820,6 +1834,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             for(const face of roofFaceComponents(split.skin)){
               const visual=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(options,face.id),false);
               const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+            }
+            if(!local?.gableDrafts?.length){
+              const gableVerts=split.gables.length?split.gables:(local?.gableCandidates??[]).flatMap(g=>g.vertices);
+              for(const gable of gableComponents(gableVerts)){
+                const visual=roofSurfaceVisual(gable.vertices,details,roofComponentMaterial(options,gable.id)??{color:0xe3ddd1,material:"painted"},true);
+                const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.userData.autoGable=true;mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+              }
             }
             stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));continue;
           }
@@ -2513,6 +2534,20 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         case "plan": offset.set(0, distance, 0.0001); break;
         case "north": offset.set(0, diagonal * 0.3, distance); break;
         case "east": offset.set(distance, diagonal * 0.3, 0); break;
+        case "walk": {
+          // Eye-level desktop walkthrough (1.65 m) looking into the centre of the house
+          controls.enableRotate = true;
+          controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+          const eyeY = 1.65;
+          camera.position.set(center.x, eyeY, bounds.max.z + 2.2);
+          controls.target.set(center.x, eyeY, center.z);
+          camera.up.set(0, 1, 0);
+          camera.lookAt(controls.target);
+          controls.update();
+          camera.updateMatrixWorld(true);
+          lastCameraSerial = requestedCamera.serial;
+          return;
+        }
         default: offset.set(distance * 0.75, distance * 0.6, distance * 0.75);
       }
       controls.enableRotate=requestedCamera.mode!=="plan";
@@ -3204,7 +3239,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       try {
         const existing=renderer.xr.getSession();
         if(existing){await existing.end();return;}
-        renderer.xr.setFramebufferScaleFactor(xrFramebufferScale(visualSettings.current.quality));
+        renderer.xr.setFramebufferScaleFactor(xrFramebufferScaleForMode(visualSettings.current.quality, !!visualSettings.current.lockHighVr));
         session=await xr.requestSession("immersive-vr",{optionalFeatures:["local-floor","bounded-floor"]});
         if(vrClosed){await session.end();return;}
         requestedSession=session;
@@ -3212,7 +3247,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Local reference space is guaranteed by immersive VR; floor tracking is optional.
         renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
         await renderer.xr.setSession(session);
-        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.35);
+        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.lockHighVr?0:visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.35);
         if(vrClosed)await session.end().catch(()=>{});
         else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
       } catch(error) {
@@ -3294,16 +3329,71 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         desktopInputUntil=performance.now()+120;
     };
     for(const type of ["pointerdown","pointerup","keydown","input","change"])window.addEventListener(type,yieldDesktopInput,true);
+    // Smooth desktop keyboard walk-around: Arrow keys / WASD to walk & strafe, Q/E for height, Shift to sprint
+    const walkKeys = new Set<string>();
+    const WALK_CODES = new Set([
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+      "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE", "PageUp", "PageDown",
+    ]);
+    let walkShift = false;
+    let walkAlt = false;
+    let lastWalkNow = performance.now();
+    const kbWalkForward = new THREE.Vector3();
+    const kbWalkRight = new THREE.Vector3();
+    const kbWalkDelta = new THREE.Vector3();
+    const isTypingTarget = (target: EventTarget | null) =>
+      target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+    const onWalkKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || isTypingTarget(e.target)) return;
+      if (moveSettings.current.moveMode !== "inspect" && e.code.startsWith("Arrow")) return;
+      if (!WALK_CODES.has(e.code)) return;
+      e.preventDefault();
+      walkKeys.add(e.code);
+      walkShift = e.shiftKey;
+      walkAlt = e.altKey;
+    };
+    const onWalkKeyUp = (e: KeyboardEvent) => {
+      walkKeys.delete(e.code);
+      walkShift = e.shiftKey;
+      walkAlt = e.altKey;
+    };
+    const onWalkBlur = () => { walkKeys.clear(); walkShift = false; walkAlt = false; };
+    window.addEventListener("keydown", onWalkKeyDown);
+    window.addEventListener("keyup", onWalkKeyUp);
+    window.addEventListener("blur", onWalkBlur);
+
     renderer.setAnimationLoop((now) => {
       const presenting=renderer.xr.isPresenting;
       if(!presenting){
         const paused=document.hidden||sceneLoading.current();
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
-        if(performance.now()<desktopInputUntil||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
+        const walking = walkKeys.size > 0;
+        if(walking){
+          const dt = Math.min(0.05, Math.max(0.004, (now - lastWalkNow) / 1000));
+          const speed = walkShift ? 7.5 : walkAlt ? 1.2 : 3.4;
+          camera.getWorldDirection(kbWalkForward);
+          kbWalkForward.y = 0;
+          if (kbWalkForward.lengthSq() < 1e-6) kbWalkForward.set(0, 0, -1);
+          kbWalkForward.normalize();
+          kbWalkRight.crossVectors(kbWalkForward, camera.up).normalize();
+          kbWalkDelta.set(0, 0, 0);
+          if (walkKeys.has("ArrowUp") || walkKeys.has("KeyW")) kbWalkDelta.add(kbWalkForward);
+          if (walkKeys.has("ArrowDown") || walkKeys.has("KeyS")) kbWalkDelta.sub(kbWalkForward);
+          if (walkKeys.has("ArrowRight") || walkKeys.has("KeyD")) kbWalkDelta.add(kbWalkRight);
+          if (walkKeys.has("ArrowLeft") || walkKeys.has("KeyA")) kbWalkDelta.sub(kbWalkRight);
+          if (kbWalkDelta.lengthSq() > 0) kbWalkDelta.normalize().multiplyScalar(speed * dt);
+          if (walkKeys.has("KeyE") || walkKeys.has("PageUp")) kbWalkDelta.y += speed * 0.65 * dt;
+          if (walkKeys.has("KeyQ") || walkKeys.has("PageDown")) kbWalkDelta.y -= speed * 0.65 * dt;
+          if (camera.position.y + kbWalkDelta.y < 0.35) kbWalkDelta.y = Math.max(0, 0.35 - camera.position.y);
+          camera.position.add(kbWalkDelta);
+          controls.target.add(kbWalkDelta);
+        }
+        lastWalkNow = now;
+        if((!walking && performance.now()<desktopInputUntil)||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
         const state=[visualSettings.current.captureSerial,desktopGovernor.cap,flagRevision.current,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
-        if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
+        if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining||walking)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
       const renderStarted=performance.now();
       stationaryNavigation(now);
@@ -3312,7 +3402,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;xrBudget={cap:xrQualityLimit(requestedQuality),slow:0,fast:0};}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?xrBudget.cap:softwareDesktop?0:desktopGovernor.cap);
+      const lockVr=!!visualSettings.current.lockHighVr;
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:presenting&&lockVr?requestedQuality:adaptiveRenderQuality(requestedQuality,presenting?xrBudget.cap:softwareDesktop?0:desktopGovernor.cap);
       renderer.domElement.dataset.effectiveQuality=activeQuality;renderer.domElement.dataset.activeRenderQuality=activeQuality;
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
@@ -3693,7 +3784,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const photographicSky=outdoor&&activeMood==="daylight"&&outdoorHdr!==null;
       ground.position.y=-lowestFloorDrop(build.current.buildState.ceilings);presentationFloor.position.y=ground.position.y-.01;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance",VISUAL_PRESETS[activeMood].sunPosition);
-      const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
+      const budget=realismBudget(activeQuality,renderer.xr.isPresenting,lockVr);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
       const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
       const daylightChanged=!daylightKey.every((v,i)=>v===windowLightKey[i]);
@@ -3914,9 +4005,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
             const target=(renderer.xr.getSession() as (XRSession&{frameRate?:number})|null)?.frameRate??72;
-            const adaptation=xrQualityWindow(requestedQuality,xrBudget,fps,target,renderer.xr.getFoveation());
-            xrBudget=adaptation;
-            if(adaptation.nextFoveation!==undefined)renderer.xr.setFoveation(adaptation.nextFoveation);
+            if(visualSettings.current.lockHighVr){
+              xrBudget={cap:xrQualityLimit(requestedQuality),slow:0,fast:0};
+              if(renderer.xr.getFoveation()!==undefined&&renderer.xr.getFoveation()!==0)renderer.xr.setFoveation(0);
+            }else{
+              const adaptation=xrQualityWindow(requestedQuality,xrBudget,fps,target,renderer.xr.getFoveation());
+              xrBudget=adaptation;
+              if(adaptation.nextFoveation!==undefined)renderer.xr.setFoveation(adaptation.nextFoveation);
+            }
 
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
@@ -3971,6 +4067,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(closingSession)void closingSession.end().catch(()=>{});
       renderer.setAnimationLoop(null);
       for(const type of ["pointerdown","pointerup","keydown","input","change"])window.removeEventListener(type,yieldDesktopInput,true);
+      window.removeEventListener("keydown", onWalkKeyDown);
+      window.removeEventListener("keyup", onWalkKeyUp);
+      window.removeEventListener("blur", onWalkBlur);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("dragover", dragOver);
       renderer.domElement.removeEventListener("drop", dropItem);

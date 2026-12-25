@@ -2748,6 +2748,7 @@ def _quantities_of_a_vr_draft(edited_vr_draft: Mapping[str, Any]) -> tuple[dict[
     if ground_floor_m2 <= 0 and total_floor_m2 > 0:
         ground_floor_m2 = total_floor_m2
 
+    all_square_set = bool(ceilings) and all(str(c.get("junction") or "") == "square-set" for c in ceilings)
     live_qty_updates: dict[str, float] = {
         "slab_concrete_area": round(ground_floor_m2, 3),
         "framing_wall_plates": round(plates_lm, 3),
@@ -2756,7 +2757,8 @@ def _quantities_of_a_vr_draft(edited_vr_draft: Mapping[str, Any]) -> tuple[dict[
         "doors_supply_hang": float(door_count),
         "windows_supply_finish": float(window_count),
         "ceilings_lined": round(total_ceil_m2, 3),
-        "ceiling_junction_cornice": round(total_room_perim_m, 3),
+        "ceiling_junction_square_set": round(total_room_perim_m, 3) if all_square_set else 0.0,
+        "ceiling_junction_cornice": 0.0 if all_square_set else round(total_room_perim_m, 3),
         "architraves": round(architrave_lm, 3),
         "skirting_timber": round(skirting_lm, 3),
         "flooring_tiles": round(floor_by_hint.get("tile", 0.0), 3),
