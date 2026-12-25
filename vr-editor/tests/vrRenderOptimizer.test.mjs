@@ -70,3 +70,38 @@ test("createStaticArchitectureBatch merges identical static wall meshes, skips s
   assert.equal(mats[1].visible, true);
   batcher.dispose();
 });
+
+test("createStaticArchitectureBatch preserves vertexColors color attribute so painted walls never turn black", () => {
+  const scene = new THREE.Scene();
+  const root = new THREE.Group();
+  scene.add(root);
+
+  for (let i = 0; i < 3; i++) {
+    const geo = new THREE.BoxGeometry(2, 2.5, 0.11);
+    const count = geo.getAttribute("position").count;
+    const colors = new Float32Array(count * 3);
+    for (let j = 0; j < count; j++) {
+      colors[j * 3] = 0.95;
+      colors[j * 3 + 1] = 0.93;
+      colors[j * 3 + 2] = 0.88;
+    }
+    geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.85 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(i * 3, 1.25, 0);
+    root.add(mesh);
+  }
+
+  const batcher = createStaticArchitectureBatch(scene, 18);
+  batcher.refresh([root], ["vc1"], true);
+  assert.equal(batcher.batchCount(), 1);
+  assert.equal(batcher.saved(), 2);
+
+  const batchGroup = scene.children.find(c => c.name === "StaticArchitectureBatches");
+  const batchMesh = batchGroup.children[0];
+  const mergedColor = batchMesh.geometry.getAttribute("color");
+  assert.ok(mergedColor, "merged geometry must retain vertex color attribute");
+  assert.ok(mergedColor.getX(0) > 0.9, "vertex color R must remain bright, not black");
+  assert.equal(batchMesh.material.vertexColors, true);
+  batcher.dispose();
+});

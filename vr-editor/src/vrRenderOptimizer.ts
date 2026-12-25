@@ -72,7 +72,9 @@ function normalizeGeometryForMerge(
   worldMatrix: THREE.Matrix4,
   keepUv: boolean,
   keepUv1: boolean,
+  keepColor: boolean,
 ): THREE.BufferGeometry | null {
+  if (worldMatrix.determinant() < 0) return null;
   const pos = source.getAttribute("position");
   if (!pos || pos.count < 3) return null;
   let g = source.index ? source.toNonIndexed() : source.clone();
@@ -81,12 +83,13 @@ function normalizeGeometryForMerge(
   const allowed = new Set<string>(["position", "normal"]);
   if (keepUv) allowed.add("uv");
   if (keepUv1) allowed.add("uv1");
+  if (keepColor) allowed.add("color");
   for (const attrName of Object.keys(g.attributes)) {
     if (!allowed.has(attrName)) g.deleteAttribute(attrName);
   }
   if (!g.getAttribute("normal")) g.computeVertexNormals();
   g.applyMatrix4(worldMatrix);
-  // Ensure consistent Float32BufferAttribute for position/normal/uv
+  // Ensure consistent Float32BufferAttribute for position/normal/uv/color
   for (const attrName of Object.keys(g.attributes)) {
     const attr = g.getAttribute(attrName);
     if (attr && !(attr instanceof THREE.BufferAttribute)) {
@@ -192,8 +195,12 @@ export function createStaticArchitectureBatch(scene: THREE.Scene, tileSizeM = 18
         const tz = Math.floor(center.z / tileSizeM);
         const hasUv = !!obj.geometry.getAttribute("uv");
         const hasUv1 = !!obj.geometry.getAttribute("uv1");
+        const colorAttr = obj.geometry.getAttribute("color");
+        const hasColor = !!colorAttr;
+        const colorItemSize = colorAttr ? colorAttr.itemSize : 0;
         const matKey = [
           mat.color.getHex(),
+          mat.vertexColors ? 1 : 0,
           Math.round(mat.roughness * 1000),
           Math.round(mat.metalness * 1000),
           mat.side,
@@ -210,6 +217,7 @@ export function createStaticArchitectureBatch(scene: THREE.Scene, tileSizeM = 18
           obj.layers.mask,
           hasUv ? 1 : 0,
           hasUv1 ? 1 : 0,
+          hasColor ? colorItemSize : 0,
           tx,
           tz,
         ].join("|");
@@ -229,11 +237,12 @@ export function createStaticArchitectureBatch(scene: THREE.Scene, tileSizeM = 18
       if (list.length < 2) continue;
       const keepUv = list.every(o => !!o.geometry.getAttribute("uv"));
       const keepUv1 = list.every(o => !!o.geometry.getAttribute("uv1"));
+      const keepColor = list.every(o => !!o.geometry.getAttribute("color"));
       const parts: THREE.BufferGeometry[] = [];
       const included: THREE.Mesh[] = [];
       for (const mesh of list) {
         relMatrix.multiplyMatrices(inverseScene, mesh.matrixWorld);
-        const norm = normalizeGeometryForMerge(mesh.geometry, relMatrix, keepUv, keepUv1);
+        const norm = normalizeGeometryForMerge(mesh.geometry, relMatrix, keepUv, keepUv1, keepColor);
         if (norm) {
           parts.push(norm);
           included.push(mesh);

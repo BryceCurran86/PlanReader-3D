@@ -1579,6 +1579,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let wallDaylight:THREE.DataTexture|null=null,ceilingDaylight:THREE.DataTexture|null=null;
     const litSurfaces=new Set<THREE.MeshStandardMaterial>();
     function clearSurfaceDaylight(){
+      staticArchBatch.clear();
       for(const m of litSurfaces){m.lightMap=null;m.needsUpdate=true;}
       litSurfaces.clear();wallDaylight?.dispose();ceilingDaylight?.dispose();wallDaylight=ceilingDaylight=null;
     }
@@ -4142,7 +4143,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());renderer.domElement.dataset.lodTriangleSavings=String(itemView.lodTriangleSavings());
       finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
       renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
-      const staticOptKey=[surfaceVisibilityKey,lastAddedWall,currentShell,roomFinishInputs,currentStage,activeMood,activeQuality];
+      const staticOptKey=[surfaceVisibilityKey,lastAddedWall,currentShell,roomFinishInputs,currentStage,activeMood,activeQuality,wallDaylight,ceilingDaylight];
       const staticOptChanged=staticOptKey.length!==lastStaticOptKey.length||!staticOptKey.every((v,i)=>Object.is(v,lastStaticOptKey[i]));
       if(staticOptChanged){
         lastStaticOptKey=staticOptKey;
