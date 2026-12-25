@@ -29,6 +29,7 @@ import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
 import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScaleForMode,indirectEnvironmentIntensity } from "./visualRealism";
 import { CoPresenceAvatarLayer, type CoPresenceConfig, type CoPresencePeer, type CoPresenceResponse } from "./vrCoPresence";
+import { createStaticArchitectureBatch, freezeStaticMatrices, pruneMicroShadowCasters } from "./vrRenderOptimizer";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
@@ -1451,6 +1452,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // Never insert them into pickables, original source witness, or quantity DTO.
     const wallAdditionLayer = new THREE.Group();
     const finishedCornices=createFinishedCorniceBatch(scene);
+    const staticArchBatch=createStaticArchitectureBatch(scene, 18);
+    let lastStaticOptKey:readonly unknown[]=[];
+    let lastBatchSaved=0;
     wallAdditionLayer.name = "UnapprovedNewWallStudy";
     scene.add(wallAdditionLayer);
     const serviceLayer=new THREE.Group();serviceLayer.name="Provisional service routes";scene.add(serviceLayer);
@@ -4138,10 +4142,28 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());renderer.domElement.dataset.lodTriangleSavings=String(itemView.lodTriangleSavings());
       finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
       renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
+      const staticOptKey=[surfaceVisibilityKey,lastAddedWall,currentShell,roomFinishInputs,currentStage,activeMood,activeQuality];
+      const staticOptChanged=staticOptKey.length!==lastStaticOptKey.length||!staticOptKey.every((v,i)=>Object.is(v,lastStaticOptKey[i]));
+      if(staticOptChanged){
+        lastStaticOptKey=staticOptKey;
+        pruneMicroShadowCasters([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],0.16);
+        freezeStaticMatrices([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer,junctionLayer]);
+      }
+      const batchSkipIds=new Set<string>();
+      if(selectedDraftId)batchSkipIds.add(selectedDraftId);
+      if(hoveredDraftId)batchSkipIds.add(hoveredDraftId);
+      staticArchBatch.refresh(
+        [wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],
+        staticOptKey,
+        !topEditing()&&!appliedProjection&&!modelDragActive(),
+        batchSkipIds,
+      );
+      lastBatchSaved=staticArchBatch.saved();
+      renderer.domElement.dataset.staticBatchDrawSavings=String(lastBatchSaved);
       refreshFlags();
       renderer.render(scene, camera);
       const frameWorkMs=performance.now()-renderStarted;
-      if(!presenting)desktopGovernor.complete(now,frameWorkMs);
+      if(!presenting&&!staticOptChanged)desktopGovernor.complete(now,frameWorkMs);
       // P15: Rolling live performance & pool telemetry exposed for Desktop & Quest 3 diagnostics
       const perfSnap=perfTelemetry.recordFrame(now,frameWorkMs,renderer.info);
       if(perfSnap){
@@ -4239,6 +4261,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }).catch(() => {});
       }
       coPresenceLayer.dispose();
+      staticArchBatch.dispose();
       renderer.domElement.removeEventListener("wheel", onCanvasWheel);
       renderer.domElement.removeEventListener("pointerdown", pointerDown, true);
       renderer.domElement.removeEventListener("pointerup", pointerUp);
