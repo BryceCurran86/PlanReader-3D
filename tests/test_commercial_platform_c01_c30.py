@@ -251,6 +251,10 @@ def test_c21_c22_vr_server_health_cors_review_issues_save_and_variation(tmp_path
         vo_res = json.loads(urllib.request.urlopen(req_vo, timeout=5).read())
         assert "variation_order" in vo_res
         assert vo_res["variation_order"]["status"] == "pending_client_approval"
+
+        # the model as it was published stays on file under a saved edit, and a variation charges only what the edit changed
+        assert json.loads((wdir / "published_design_copy.json").read_text(encoding="utf-8"))["geometry"]["walls"] == []
+        assert vr_srv._money_by_trade({"lines": [{"trade": "Skirting", "line_total": 120.5}, {"trade": "Skirting", "line_total": 9.5}]}) == {"Skirting": 130.0}
     finally:
         srv.shutdown()
         srv.server_close()

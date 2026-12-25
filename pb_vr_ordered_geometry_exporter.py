@@ -2639,18 +2639,8 @@ def build_vr_editable_design_from_ordered_geometry(
 # ---------------------------------------------------------------------------
 # T68 + AG20: Live VR Edit -> 17-Trade Takeoff & AUD Quote Recalculation
 # ---------------------------------------------------------------------------
-def recalculate_takeoff_from_vr_draft(
-    base_live_costing: Mapping[str, Any],
-    edited_vr_draft: Mapping[str, Any],
-    *,
-    rate_overrides: Optional[Mapping[str, float]] = None,
-    margin_pct: Optional[float] = None,
-    gst_pct: Optional[float] = None,
-) -> dict[str, Any]:
-    """Recalculate physical quantities and exact-cent AUD costing live from an edited vr-editor draft (T68 + AG20)."""
-    from decimal import Decimal, ROUND_HALF_UP
-    from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
-
+def _quantities_of_a_vr_draft(edited_vr_draft: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, Any]]:
+    """What an editor draft's own walls, ceilings, openings and placed items come to, by rate key."""
     geom = edited_vr_draft.get("geometry") or {}
     walls = geom.get("walls") or ()
     ceilings = geom.get("ceilings") or ()
@@ -2743,7 +2733,7 @@ def recalculate_takeoff_from_vr_draft(
     skirting_lm = max(0.0, total_room_perim_m - doorway_skirting_deduct_lm)
     in_sections = bool((shell.get("roofOptions") or {}).get("sections"))
     pitch_deg = float(shell.get("pitchDeg") or 0.0) if shell.get("roof") == "gable" or in_sections else 0.0
-    roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if ((shell.get("roof") != "off" or in_sections) and 0.0 <= pitch_deg < 65.0) else (total_floor_m2 * 1.08 if total_floor_m2 > 0 else 0.0)
+    roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if ((shell.get("roof") != "off" or in_sections) and 0.0 <= pitch_deg < 65.0) else 0.0
     # Estimate ground-level slab area (level-1 ceilings only so 2-storey doesn't double-count slab)
     ground_floor_m2 = 0.0
     for c in ceilings:
@@ -2758,7 +2748,6 @@ def recalculate_takeoff_from_vr_draft(
     if ground_floor_m2 <= 0 and total_floor_m2 > 0:
         ground_floor_m2 = total_floor_m2
 
-    # Patch base_live_costing lines with geometry-driven quantities, preserving non-geometric trades
     live_qty_updates: dict[str, float] = {
         "slab_concrete_area": round(ground_floor_m2, 3),
         "framing_wall_plates": round(plates_lm, 3),
@@ -2786,7 +2775,38 @@ def recalculate_takeoff_from_vr_draft(
         live_qty_updates["plumbing_fixtures"] = float(plumb_count)
     if elec_count > 0:
         live_qty_updates["electrical_fixtures"] = float(elec_count)
+    metrics = {
+        "wall_count": len(walls),
+        "door_count": door_count,
+        "window_count": window_count,
+        "external_net_wall_m2": round(ext_net_m2, 3),
+        "internal_net_wall_m2": round(int_net_m2, 3),
+        "floor_area_m2": round(total_floor_m2, 3),
+        "ceiling_area_m2": round(total_ceil_m2, 3),
+        "roof_area_m2": round(roof_m2, 3),
+    }
+    return live_qty_updates, metrics
 
+
+def recalculate_takeoff_from_vr_draft(
+    base_live_costing: Mapping[str, Any],
+    edited_vr_draft: Mapping[str, Any],
+    *,
+    rate_overrides: Optional[Mapping[str, float]] = None,
+    margin_pct: Optional[float] = None,
+    gst_pct: Optional[float] = None,
+    published_vr_draft: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Recalculate physical quantities and exact-cent AUD costing live from an edited vr-editor draft (T68 + AG20).
+
+    The quantities measured off the plans stand. With the draft as it was published, each moves by what the edit added or took
+    away in the model, so an unedited model costs exactly what the take-off does.
+    """
+    from decimal import Decimal, ROUND_HALF_UP
+    from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
+
+    live_qty_updates, metrics = _quantities_of_a_vr_draft(edited_vr_draft)
+    published = _quantities_of_a_vr_draft(published_vr_draft)[0] if published_vr_draft else None
     overrides = dict(rate_overrides or {})
     m_pct = float(margin_pct if margin_pct is not None else base_live_costing.get("margin_pct") or 0.0)
     g_pct = float(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct") or 10.0)
@@ -2802,13 +2822,17 @@ def recalculate_takeoff_from_vr_draft(
         for ln in existing_lines:
             rk = str(ln.get("rate_key") or "")
             seen_keys.add(rk)
-            qty = live_qty_updates.get(rk, float(ln.get("quantity") or 0.0))
+            measured = float(ln.get("quantity") or 0.0)
+            if published is None:
+                qty = live_qty_updates.get(rk, measured)
+            else:
+                qty = max(0.0, measured + live_qty_updates.get(rk, 0.0) - published.get(rk, 0.0))
             if qty <= 0:
                 continue
             rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
             lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
             sub_dec += lt
-            new_lines.append({**dict(ln), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
+            new_lines.append({**dict(ln), "trade": str(ln.get("trade") or ln.get("item") or rk), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
     else:
         # Generic AU residential ratebook fallback: build full live trade estimate directly from VR geometry
         for rk, qty in live_qty_updates.items():
@@ -2840,16 +2864,7 @@ def recalculate_takeoff_from_vr_draft(
     return {
         "schema_version": VR_ORDERED_EXPORTER_SCHEMA_VERSION,
         "recalculated_from_vr_draft": True,
-        "geometry_metrics": {
-            "wall_count": len(walls),
-            "door_count": door_count,
-            "window_count": window_count,
-            "external_net_wall_m2": round(ext_net_m2, 3),
-            "internal_net_wall_m2": round(int_net_m2, 3),
-            "floor_area_m2": round(total_floor_m2, 3),
-            "ceiling_area_m2": round(total_ceil_m2, 3),
-            "roof_area_m2": round(roof_m2, 3),
-        },
+        "geometry_metrics": metrics,
         "subtotal_ex_gst": float(sub_dec),
         "margin_amount": float(margin_amt),
         "gst_amount": float(gst_amt),

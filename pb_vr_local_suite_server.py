@@ -85,6 +85,7 @@ def publish_workspace_to_local_vr(
 
     (ws_dir / "review_scene.json").write_text(quantize_vr_payload(m_copy, decimals=3, strip_nulls=False), encoding="utf-8")
     (ws_dir / "editable_design_copy.json").write_text(quantize_vr_payload(d_copy, decimals=3, strip_nulls=False), encoding="utf-8")
+    (ws_dir / PUBLISHED_DESIGN).unlink(missing_ok=True)
     if base_live_costing is not None:
         (ws_dir / "base_costing.json").write_text(quantize_vr_payload(dict(base_live_costing), decimals=3, strip_nulls=False), encoding="utf-8")
 
@@ -118,6 +119,25 @@ def make_qr_badge_svg(url: str) -> str:
         f'<rect width="{size}" height="{size}" fill="#fff"/>'
         f'<g fill="#000">{"".join(rects)}</g></svg>'
     )
+
+
+PUBLISHED_DESIGN = "published_design_copy.json"      # the model as it came off the plans, kept once an edited one is saved over it
+
+
+def _published_design(wdir: Optional[Path]) -> Optional[dict[str, Any]]:
+    for name in (PUBLISHED_DESIGN, "editable_design_copy.json"):
+        if wdir and (wdir / name).is_file():
+            return json.loads((wdir / name).read_text(encoding="utf-8"))
+    return None
+
+
+def _money_by_trade(costing: dict[str, Any]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for ln in costing.get("lines") or ():
+        money = next((ln[k] for k in ("line_total", "subtotal_ex_gst", "total_aud") if ln.get(k) is not None), 0.0)
+        name = str(ln.get("trade") or ln.get("item") or "General")
+        out[name] = round(out.get(name, 0.0) + float(money), 2)
+    return out
 
 
 def _discover_workspace_dir(ws: str, extra_roots: tuple[Path, ...] = ()) -> Optional[Path]:
@@ -346,7 +366,10 @@ def create_vr_handler(
                     rev_dir.mkdir(parents=True, exist_ok=True)
                     rev_id = f"rev_{int(time.time() * 1000)}"
                     (rev_dir / f"{rev_id}.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
-                    (wdir / "editable_design_copy.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
+                    design = wdir / "editable_design_copy.json"
+                    if design.is_file() and not (wdir / PUBLISHED_DESIGN).is_file():
+                        (wdir / PUBLISHED_DESIGN).write_bytes(design.read_bytes())
+                    design.write_text(json.dumps(draft, indent=2), encoding="utf-8")
                     self._send_json(200, {"status": "saved", "workspace": ws, "revision_id": rev_id})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
@@ -363,9 +386,8 @@ def create_vr_handler(
                     base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
                     from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
                     from planreader_commercial.quotes_and_exports import build_vr_variation_order
-                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft", body))
-                    base_map = {str(l.get("trade", "General")): float(l.get("subtotal_ex_gst", l.get("total_aud", 0.0))) for l in (base_cost.get("lines") or [])}
-                    edit_map = {str(l.get("trade", "General")): float(l.get("subtotal_ex_gst", l.get("total_aud", 0.0))) for l in (recalc.get("lines") or [])}
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft", body), published_vr_draft=_published_design(wdir))
+                    base_map, edit_map = _money_by_trade(base_cost), _money_by_trade(recalc)
                     vo = build_vr_variation_order(
                         variation_number=str(body.get("variation_number") or f"VO-{ws.upper()}-{int(time.time()) % 10000:04d}"),
                         project_name=str(body.get("project_name") or ws),
@@ -385,7 +407,7 @@ def create_vr_handler(
                     base_file = (wdir / "base_costing.json") if wdir else None
                     base_cost = json.loads(base_file.read_text(encoding="utf-8")) if (base_file and base_file.is_file()) else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
                     from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
-                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body)
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body, published_vr_draft=_published_design(wdir))
                     self._send_json(200, recalc)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
