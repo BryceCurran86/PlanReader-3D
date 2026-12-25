@@ -43,6 +43,8 @@ test("render quality caps are bounded and VR never gets a desktop pixel multipli
   assert.equal(lockedXr.landscape, true);
   assert.equal(lockedXr.shadowRefreshMs, 250);
   assert.ok(lockedXr.environmentIntensity > 0.85);
+  for (const quality of ["performance", "balanced", "high"])
+    assert.deepEqual(realismBudget(quality, false, true), realismBudget(quality, false, false), "The headset lock leaves the desktop view alone");
   assert.equal(shadowMapSize("high"), 2048);
   assert.equal(shadowMapSize("balanced"), 1024);
 });

@@ -75,8 +75,9 @@ export function mayRenderWallFace(
 }
 
 export function realismBudget(quality:RenderQuality,xr:boolean,lockHighVr=false){
- const highFloor=lockHighVr||quality!=="performance";
- return {detail:highFloor,landscape:highFloor,shadows:highFloor,shadowRefreshMs:xr?(lockHighVr?250:1000):100,environmentIntensity:lockHighVr?(quality==="high"?.92:.78):quality==="performance"?.45:quality==="high"?.85:.65};
+ const locked=xr&&lockHighVr; // the headset lock never holds the desktop view above what the computer can draw
+ const highFloor=locked||quality!=="performance";
+ return {detail:highFloor,landscape:highFloor,shadows:highFloor,shadowRefreshMs:xr?(locked?250:1000):100,environmentIntensity:locked?(quality==="high"?.92:.78):quality==="performance"?.45:quality==="high"?.85:.65};
 }
 
 /** Render-only image-based fill. Avoid daylight-strength reflections and
