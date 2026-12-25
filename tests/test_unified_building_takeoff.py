@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from pb_unified_building_takeoff import build_unified_nine_trade_takeoff
 
 

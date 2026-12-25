@@ -108,7 +108,7 @@ test("multi-room house design copy supports all opening families, irregular ceil
           heightM: 2.59,
           assembly: { profile: "brick-veneer-timber", thicknessMm: 240, exteriorSide: "left" },
           openings: [
-            { openingId: "gar-1", openingKind: "door", doorMechanism: "garage", offsetM: 1.5, widthM: 4.8, heightM: 2.1, sillHeightM: 0 },
+            { openingId: "gar-1", openingKind: "door", doorMechanism: "garage", offsetM: 1.5, widthM: 4.8, heightM: 1.8, sillHeightM: 0, heightUnverified: true },
           ],
         },
         {
@@ -209,6 +209,8 @@ test("multi-room house design copy supports all opening families, irregular ceil
   const manifestSnapshot = JSON.stringify(manifest);
   const restored = restoreVrReview(manifest, designCopy);
   assert.equal(restored.build.walls.length, 7);
+  assert.equal(restored.build.walls.find(w => w.proposalId === "design-ext-e").openings[0].doorMechanism, "garage");
+  assert.equal(restored.build.walls.find(w => w.proposalId === "design-ext-e").openings[0].heightUnverified, true);
   assert.equal(restored.build.ceilings.length, 3);
   assert.equal(restored.shell?.roof, "gable");
   assert.equal(restored.shell?.pitchDeg, 22.5);
@@ -250,6 +252,7 @@ test("multi-room house design copy supports all opening families, irregular ceil
   const saved = JSON.parse(saveVrReview(manifest, redone, restored.itemDraft, undefined, restored.slabs, restored.shell));
   const reopened = restoreVrReview(manifest, saved);
   assert.equal(reopened.build.walls.length, 7);
+  assert.equal(reopened.build.walls.find(w => w.proposalId === "design-ext-e").openings[0].heightUnverified, true);
   assert.equal(reopened.build.ceilings.length, 3);
   assert.equal(JSON.stringify(manifest), manifestSnapshot);
 });

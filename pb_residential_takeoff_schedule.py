@@ -237,7 +237,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     by_finish = {k: v for k, v in (m.get("floor_totals_by_finish_m2") or {}).items() if v}
     if floors:
         total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
-        add("floor", "Floors", "Total floor area", total, "m²", (), note="Inside wall faces, with the lap under the plaster and at doorways")
+        no_area = [str(r.get("display_name") or r.get("region_id") or "unnamed room") for r in floors if _num(r.get("finished_installation_area_m2")) is None]
+        add("floor", "Floors", "Total floor area", total, "m²", (), status=REVIEW if no_area else MEASURED,
+            note=(f"No floor area could be measured in: {', '.join(no_area[:6])}. " if no_area else "") + "Inside wall faces, with the lap under the plaster and at doorways")
         for finish, area in sorted(by_finish.items(), key=lambda p: -p[1]):
             unknown = finish in ("unspecified", "unknown", "")
             trade = "Tiling" if "til" in finish else "Concreting" if finish in ("concrete", "epoxy") else "Flooring"

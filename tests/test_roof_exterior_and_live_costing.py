@@ -125,6 +125,42 @@ def test_live_trade_costing_exact_decimal_overrides_and_csv(tmp_path):
     assert "fascia" in csv_out
 
 
+def test_fixture_and_junction_price_rows_retain_their_schedule_holds():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    takeoff = {
+        "roof_and_exterior": {"ceiling_wall_junctions": {
+            "total_ceiling_junction_lm": 10.0, "cornice_lm": 10.0,
+        }},
+        "complete_trades": {"electrical_and_plumbing": {
+            "electrical": {"total_fixture_count": 2}, "plumbing": {"total_fixture_count": 1},
+        }},
+    }
+    takeoff["schedule"] = build_takeoff_schedule(takeoff, unread_rooms=["STUDY"])
+    cost = compute_live_trade_costing(takeoff, roof_exterior=takeoff["roof_and_exterior"])
+    lines = {line["rate_key"]: line for line in cost["lines"]}
+    assert "study" in lines["ceiling_junction_cornice"]["check_first"].lower()
+    for key in ("electrical_fixtures", "plumbing_fixtures"):
+        assert "check against the plan" in lines[key]["check_first"].lower()
+
+
+def test_unresolved_floor_finish_and_cornice_style_hold_matching_prices():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    takeoff = {
+        "measurements": {"floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 10.0}],
+                         "floor_totals_by_finish_m2": {"unspecified": 10.0}},
+        "roof_and_exterior": {"ceiling_wall_junctions": {
+            "total_ceiling_junction_lm": 10.0, "cornice_lm": 10.0, "primary_cornice_style": "not_specified",
+        }},
+    }
+    takeoff["schedule"] = build_takeoff_schedule(takeoff)
+    cost = compute_live_trade_costing(takeoff, roof_exterior=takeoff["roof_and_exterior"])
+    lines = {line["rate_key"]: line for line in cost["lines"]}
+    assert "review" in lines["flooring_standard"]["check_first"].lower()
+    assert "not printed" in lines["ceiling_junction_cornice"]["check_first"].lower()
+
+
 def test_square_set_vs_cornice_styles_and_external_soffit_timber_beading(tmp_path):
     pdf = tmp_path / "cornice_and_beading.pdf"
     with fitz.open() as doc:

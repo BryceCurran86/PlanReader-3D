@@ -273,6 +273,11 @@ STANDARD_GARAGE_DOOR_HEIGHT_MM = 2400.0
 STANDARD_GARAGE_DOOR_SOURCE = "standard_garage_door_height"
 
 
+def opening_height_is_assumed(opening: Mapping[str, Any]) -> bool:
+    evidence = opening.get("height_evidence") or {}
+    return evidence.get("height_source") in (STANDARD_DOOR_SOURCE, STANDARD_GARAGE_DOOR_SOURCE)
+
+
 def standard_door_height_mm(ceiling_mm: Any) -> Optional[float]:
     """The owner's rule for a door the plans give no height: 2,040 mm under a ceiling lower than 3,000 mm, else 2,340 mm."""
     try:

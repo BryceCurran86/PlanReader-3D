@@ -1,8 +1,10 @@
 """Shared ordinary native drawing extraction for read-only source consumers.
 
 Only real PDF page objects are eligible. Cache lifetime follows the
-page, never a process-global document key. Independent verification and
-extended clip enumeration remain separate. Consumers must not mutate rows.
+page, never a process-global document key. Optional-content documents bypass
+these caches because layer visibility can change without a PDF edit.
+Independent verification and extended clip enumeration remain separate.
+Consumers must not mutate rows.
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from contextvars import ContextVar
 import os
 import pickle
 
-from pb_page_source_digest import page_source_digest
+from pb_page_source_digest import has_optional_content, page_source_digest
 
 _ATTR = "_pb_shared_ordinary_vector_inventory"
 _MAX_PATHS = 20000
@@ -60,6 +62,8 @@ def shared_native_inventory_scope():
 
 def _run_key(page, kind, *options):
     if _RUN_INVENTORY.get() is None or not isinstance(page, fitz.Page):
+        return None
+    if has_optional_content(page):
         return None
     digest = page_source_digest(page)
     return None if digest is None else (digest, kind, *options)
@@ -127,7 +131,7 @@ def once_per_page(page, kind, compute):
     """
     store = _RUN_TEXT.get()
     if (store is None or not isinstance(page, fitz.Page) or fitz.Page.get_text is not _ORIGINAL_GET_TEXT
-            or fitz.Page.get_drawings is not _ORIGINAL_GET_DRAWINGS):
+            or fitz.Page.get_drawings is not _ORIGINAL_GET_DRAWINGS or has_optional_content(page)):
         return compute()
     identity = page_source_digest(page) or _unedited_file_page(page)
     if identity is None:
@@ -155,7 +159,7 @@ def page_text(page, option="text"):
     """
     store = _RUN_TEXT.get()
     if (store is None or option not in ("text", "words", "blocks") or not isinstance(page, fitz.Page)
-            or fitz.Page.get_text is not _ORIGINAL_GET_TEXT):
+            or fitz.Page.get_text is not _ORIGINAL_GET_TEXT or has_optional_content(page)):
         return page.get_text(option)
     identity = _unedited_file_page(page) or page_source_digest(page)
     if identity is None:
@@ -204,6 +208,7 @@ def shared_native_drawings(page):
         doc is not None
         and not doc.is_closed
         and fitz.Page.get_drawings is _ORIGINAL_GET_DRAWINGS
+        and not has_optional_content(page)
     )
     clean = eligible and not doc.is_dirty and page.rotation == 0
     if clean:

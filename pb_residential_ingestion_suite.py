@@ -1252,7 +1252,8 @@ def trace_outlined_vector_floor_plan(
     from pb_shared_native_vector_inventory import shared_native_drawings
 
     source = Path(pdf_path)
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    payload = source.read_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
 
     if ocr_engine is None:
         try:
@@ -1261,7 +1262,7 @@ def trace_outlined_vector_floor_plan(
         except Exception:
             ocr_engine = None
 
-    with fitz.open(str(source)) as doc:
+    with fitz.open(stream=payload, filetype="pdf") as doc:
         page = doc[page_index]
         w_pt, h_pt = float(page.rect.width), float(page.rect.height)
         native_text = page_text(page, "text") or ""
@@ -1310,7 +1311,7 @@ def trace_outlined_vector_floor_plan(
                     continue
 
         # Written dimensions govern: a sheet saved at another paper size still prints the scale it was drawn at.
-        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, dimensions_confirm, doors_confirm_scale, scale_from_chains, scale_from_room_sizes
+        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, check_scale_against_chains, dimensions_confirm, doors_confirm_scale, scale_from_chains, scale_from_room_sizes
 
         figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
         figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
@@ -1350,6 +1351,17 @@ def trace_outlined_vector_floor_plan(
                 }
         else:
             mm_per_pt = (25.4 / 72.0) * float(scale_ratio)
+
+        if check_scale_against_chains(figures, shared_native_drawings(page), mm_per_pt).get("reason") == "conflicting_dimension_chain_scales":
+            return {
+                "page_index": page_index,
+                "source_sha256": digest,
+                "status": "ABSTAINED",
+                "reason": "outlined_vector_scale_conflicting_dimension_chains",
+                "review_only": True,
+                "quantity_authorized": False,
+                "commercial_publishable": False,
+            }
 
         m_per_pt = mm_per_pt / 1000.0
         px_per_m = 40.0
@@ -2197,6 +2209,9 @@ def trace_outlined_vector_floor_plan(
             others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
             for other in others:
                 again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, read_at_mm_per_pt=other)
+                if (again.get("source_sha256") != digest or type(again.get("page_index")) is not int
+                        or again.get("page_index") != page_index):
+                    raise ValueError("outlined_vector_retry_source_identity_mismatch")
                 if again.get("scale_confirmed_by"):
                     return again
 

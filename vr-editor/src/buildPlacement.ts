@@ -98,6 +98,10 @@ export function planLength(start: PlanPoint, end: PlanPoint) {
   return Math.hypot(end[0] - start[0], end[1] - start[1]);
 }
 
+export function wallGrossFaceArea(wall: WallAdditionSketch) {
+  return planLength(wall.start, wall.end) * (wall.heightM + (wall.endHeightM ?? wall.heightM)) / 2;
+}
+
 export function validWallLength(length: number) {
   return length >= 0.05 - EPSILON && length <= 200;
 }
@@ -710,8 +714,8 @@ export function updateBuild(
   if(action.kind==="set-door-mechanism"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
     const opening=wall?.openings.find(o=>o.openingId===action.openingId);
-    if(!wall||!opening||opening.openingKind!=="door"||((opening.doorMechanism??"swing")===action.mechanism&&!opening.doorSwingUnverified))return state;
-    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,doorMechanism:action.mechanism,doorSwingUnverified:undefined,doorHingeEnd:undefined,doorSwingSide:undefined}:o)};
+    if(!wall||!opening||opening.openingKind!=="door"||((opening.doorMechanism??"swing")===action.mechanism&&!opening.doorSwingUnverified&&!opening.doorMotionUnverified))return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,doorMechanism:action.mechanism,doorSwingUnverified:undefined,doorMotionUnverified:undefined,doorHingeEnd:undefined,doorSwingSide:undefined}:o)};
     if(!validEditedWall(next))return state;
     return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }

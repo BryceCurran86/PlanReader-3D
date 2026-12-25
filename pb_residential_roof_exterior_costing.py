@@ -918,6 +918,71 @@ DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
 }
 
 
+def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeoff: Mapping[str, Any]) -> None:
+    """Keep schedule holds on review pricing, including after rates are changed."""
+    schedule = nine_trade_takeoff.get("schedule") or {}
+    review_notes = {
+        row["key"]: row.get("note") or "Quantity requires review"
+        for row in schedule.get("rows") or ()
+        if row.get("status") == "Needs review"
+    }
+    rate_parents = {
+        "internal_walls_dry_plasterboard": "inner_wall",
+        "internal_walls_wet_area": "inner_wall",
+        "internal_wall_tiling": "inner_wall",
+        "internal_walls_garage": "inner_wall",
+        "external_facade_cladding": "outer_wall",
+        "insulation_wall_batts": "outer_wall",
+        "ceilings_lined": "ceiling",
+        "insulation_ceiling_batts": "ceiling",
+        "ceiling_junction_square_set": "cornice",
+        "ceiling_junction_shadowline": "cornice",
+        "ceiling_junction_cornice": "cornice",
+        "flooring_standard": "floor",
+        "flooring_tiles": "floor",
+        "flooring_epoxy": "floor",
+        "flooring_concrete": "floor",
+        "skirting_timber": "skirting",
+        "skirting_wet_tile": "tile_skirting",
+        "waterproofing_membrane": "membrane",
+        "waterproofing_waterstop_angles": "waterstop",
+        "architraves": "architrave",
+        "framing_lintels": "lintels",
+        "framing_wall_plates": "plates",
+        "electrical_fixtures": "electrical",
+        "plumbing_fixtures": "plumbing",
+    }
+    specific_parents = {
+        "flooring_tiles": "floor.tiles",
+        "flooring_epoxy": "floor.epoxy",
+        "flooring_concrete": "floor.concrete",
+        "ceiling_junction_square_set": "cornice.square_set",
+        "ceiling_junction_shadowline": "cornice.shadowline",
+        "ceiling_junction_cornice": "cornice.cornice",
+    }
+    roof_or_slab = ("slab_", "roof_", "eaves_", "external_soffit", "fascia", "gutters", "downpipes", "insulation_roof")
+    for line in live_costing.get("lines") or ():
+        key = str(line.get("rate_key") or "")
+        reasons = []
+        if rate_parents.get(key) in review_notes:
+            reasons.append(review_notes[rate_parents[key]])
+        if specific_parents.get(key) in review_notes:
+            reasons.append(review_notes[specific_parents[key]])
+        if key == "flooring_standard":
+            reasons.extend(note for parent, note in review_notes.items()
+                           if parent.startswith("floor.") and parent not in ("floor.tiles", "floor.epoxy", "floor.concrete"))
+        if key in ("doors_supply_hang", "windows_supply_finish", "framing_lintels", "architraves") and "openings" in review_notes:
+            reasons.append(review_notes["openings"])
+        if schedule.get("storeys_may_overlap") and key.startswith(roof_or_slab):
+            reasons.append("May be counted on more than one floor. Check before use")
+        existing = str(line.get("check_first") or "")
+        for reason in reasons:
+            if reason not in existing:
+                existing = ". ".join(filter(None, (existing, reason)))
+        if existing:
+            line["check_first"] = existing
+
+
 def compute_live_trade_costing(
     nine_trade_takeoff: Mapping[str, Any],
     *,
@@ -1062,6 +1127,8 @@ def compute_live_trade_costing(
             "rate_source": "owner_override" if key in overrides else meta["source"],
         })
 
+    apply_costing_review_holds({"lines": lines}, nine_trade_takeoff)
+
     # AG02: Zero-double-billing invariant audit
     lines_by_key = {ln["rate_key"]: ln for ln in lines}
     wall_sum_ok = True
@@ -1121,7 +1188,7 @@ def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     curr = live_costing.get("currency", "AUD")
-    writer.writerow(["Rate Key", "Trade Item", "Quantity", "Unit", f"Unit Rate ({curr})", f"Total ({curr})", "Rate Source", "Authorised"])
+    writer.writerow(["Rate Key", "Trade Item", "Quantity", "Unit", f"Unit Rate ({curr})", f"Total ({curr})", "Rate Source", "Authorised", "Check first"])
     for ln in live_costing.get("lines") or ():
         writer.writerow([
             ln["rate_key"],
@@ -1133,10 +1200,11 @@ def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
             f"{ln['line_total']:.2f}",
             ln["rate_source"],
             "NO (Review Only)",
+            ln.get("check_first", ""),
         ])
-    writer.writerow(["", "Subtotal (Ex GST)", "", "", "", f"{live_costing.get('subtotal_ex_gst', 0.0):.2f}", "", ""])
+    writer.writerow(["", "Subtotal (Ex GST)", "", "", "", f"{live_costing.get('subtotal_ex_gst', 0.0):.2f}", "", "", ""])
     if live_costing.get("margin_pct"):
-        writer.writerow(["", f"Margin ({live_costing['margin_pct']}%)", "", "", "", f"{live_costing.get('margin_amount', 0.0):.2f}", "", ""])
-    writer.writerow(["", f"GST ({live_costing.get('gst_pct', 10.0)}%)", "", "", "", f"{live_costing.get('gst_amount', 0.0):.2f}", "", ""])
-    writer.writerow(["", f"Grand Total (Inc GST, {curr})", "", "", "", f"{live_costing.get('grand_total_inc_gst', 0.0):.2f}", "", "NO (Review Only)"])
+        writer.writerow(["", f"Margin ({live_costing['margin_pct']}%)", "", "", "", f"{live_costing.get('margin_amount', 0.0):.2f}", "", "", ""])
+    writer.writerow(["", f"GST ({live_costing.get('gst_pct', 10.0)}%)", "", "", "", f"{live_costing.get('gst_amount', 0.0):.2f}", "", "", ""])
+    writer.writerow(["", f"Grand Total (Inc GST, {curr})", "", "", "", f"{live_costing.get('grand_total_inc_gst', 0.0):.2f}", "", "NO (Review Only)", ""])
     return buf.getvalue()

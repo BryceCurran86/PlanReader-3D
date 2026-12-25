@@ -40,6 +40,216 @@ def test_fixed_walls_keep_unlabelled_enclosures_and_inventory_unchanged():
     assert not result["quantity_authorized"]
 
 
+def test_interior_reuses_only_source_owned_classification_and_still_checks_receipt(tmp_path, monkeypatch):
+    import pb_geometry_approved_interior as interior
+    import pb_source_floor_plan_page_scope as scope
+
+    path = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(path)
+    calls = []
+
+    def classify(doc, indices, **options):
+        calls.append(tuple(indices))
+        return SimpleNamespace(decisions=[
+            SimpleNamespace(page_index=0, classification=scope.FLOOR_PLAN, is_mixed_sheet=False)
+        ])
+
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages", classify)
+    with scope._owned_pdf_scope_cache():
+        scope._classify_owned_pdf_scope(path.read_bytes())
+        with pytest.raises(ValueError, match="reviewed_exterior_scope_or_evidence_mismatch"):
+            interior.trace_approved_interior(path, {"page_index": 0, "source_sha256": "wrong"})
+        assert calls == [(0,)]
+        with fitz.open(path) as doc:
+            doc.new_page()
+            doc.save(tmp_path / "changed.pdf")
+        with pytest.raises(ValueError, match="reviewed_exterior_scope_or_evidence_mismatch"):
+            interior.trace_approved_interior(tmp_path / "changed.pdf", {"page_index": 0, "source_sha256": "wrong"})
+        assert calls == [(0,), (0, 1)]
+
+
+@pytest.mark.parametrize("wrong_identity", ["source_sha256", "page_index", "missing_sha", "bool_page", "bad_shape", None])
+def test_outlined_candidate_requires_source_identity(tmp_path, monkeypatch, wrong_identity):
+    import pb_new_source_modality_router as router
+    import pb_parallel_ocr_reads as ocr
+    import pb_residential_ingestion_suite as ingestion
+    import pb_source_floor_plan_page_scope as scope
+
+    path = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(path)
+    digest = sha256(path.read_bytes()).hexdigest()
+    decision = SimpleNamespace(page_index=0, classification=scope.FLOOR_PLAN, is_mixed_sheet=False)
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages", lambda *a, **k: SimpleNamespace(decisions=[decision]))
+    monkeypatch.setattr(router, "classify_source_page_modality", lambda *a, **k: SimpleNamespace(route="outlined_vector_cad"))
+    monkeypatch.setattr(ocr, "shared_reader", lambda: None)
+    candidate = dict(
+        source_sha256=digest, page_index=0, status="CANDIDATE", mm_per_pt=1.0,
+        quantity_authorized=False, commercial_publishable=False, wall_inventory_sha256="a" * 64,
+    )
+    if wrong_identity == "missing_sha":
+        del candidate["source_sha256"]
+    elif wrong_identity == "bool_page":
+        candidate["page_index"] = False
+    elif wrong_identity == "bad_shape":
+        candidate = None
+    elif wrong_identity is not None:
+        candidate[wrong_identity] = "wrong" if wrong_identity == "source_sha256" else 1
+    monkeypatch.setattr(ingestion, "trace_outlined_vector_floor_plan", lambda *a, **k: candidate)
+
+    report = fixed._run_upright_geometry(path)
+    page = report["pages"][0]
+    if wrong_identity is None:
+        assert page["status"] == "CANDIDATE"
+        assert page["pipeline_receipt"]["accepted_candidate"]
+        assert page["source_sha256"] == digest
+    else:
+        assert page["status"] == "ABSTAINED"
+        assert page["reason"] == "ordered_geometry_source_identity_mismatch"
+        assert not page["pipeline_receipt"]["accepted_candidate"]
+
+
+def test_outlined_tracer_reads_the_bytes_it_hashed_when_file_changes(tmp_path, monkeypatch):
+    import pb_residential_ingestion_suite as ingestion
+    from pathlib import Path
+
+    path = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((72, 72), "ORIGINAL")
+        doc.save(path)
+    original = path.read_bytes()
+    with fitz.open() as doc:
+        doc.new_page().insert_text((72, 72), "REPLACEMENT")
+        replacement = doc.tobytes()
+    read_bytes = Path.read_bytes
+    open_pdf = fitz.open
+    seen = []
+
+    def replace_after_read(source):
+        data = read_bytes(source)
+        if source == path:
+            path.write_bytes(replacement)
+        return data
+
+    class ObservedDocument(Exception):
+        pass
+
+    def inspect_document(*args, **kwargs):
+        with open_pdf(*args, **kwargs) as doc:
+            seen.append(doc[0].get_text())
+        raise ObservedDocument
+
+    monkeypatch.setattr(Path, "read_bytes", replace_after_read)
+    monkeypatch.setattr(fitz, "open", inspect_document)
+    with pytest.raises(ObservedDocument):
+        ingestion.trace_outlined_vector_floor_plan(path, 0, ocr_engine=object())
+    assert read_bytes(path) != original
+    assert "ORIGINAL" in seen[0] and "REPLACEMENT" not in seen[0]
+
+
+def test_native_preflight_abstention_skips_interior_and_keeps_source_reason(tmp_path, monkeypatch):
+    import pb_geometry_approved_interior as interior
+    import pb_new_source_modality_router as router
+    import pb_new_source_trace_preview as preview
+    import pb_parallel_ocr_reads as ocr
+    import pb_residential_ingestion_suite as ingestion
+    import pb_source_floor_plan_page_scope as scope
+
+    path = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(path)
+    digest = sha256(path.read_bytes()).hexdigest()
+    decision = SimpleNamespace(page_index=0, classification=scope.FLOOR_PLAN, is_mixed_sheet=False)
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages", lambda *a, **k: SimpleNamespace(decisions=[decision]))
+    monkeypatch.setattr(router, "classify_source_page_modality", lambda *a, **k: SimpleNamespace(route="native_vector"))
+    monkeypatch.setattr(ocr, "shared_reader", lambda: None)
+    review = {"status": "REVIEW_CANDIDATE", "candidates": [{"native_axis_path_indices": [5]}],
+              "native_geometry_changed": False, "acceptance_gate_changed": False, "quantity_authorized": False}
+    monkeypatch.setattr(preview, "source_native_trace_preview", lambda *a, **k: ({
+        "source_sha256": digest, "page_index": 0, "native_preflight_status": "ABSTAINED",
+        "reason": "source_exterior_other_wall_ink_outside_candidate",
+        "ring_dimension_review": review,
+    }, None))
+
+    def unexpected_interior(*args, **kwargs):
+        raise AssertionError("an abstained exterior must not launch interior tracing")
+
+    monkeypatch.setattr(interior, "trace_approved_interior", unexpected_interior)
+    monkeypatch.setattr(ingestion, "trace_outlined_vector_floor_plan", lambda *a, **k: dict(
+        source_sha256=digest, page_index=0, status="CANDIDATE", mm_per_pt=1.0,
+        quantity_authorized=False, commercial_publishable=False, wall_inventory_sha256="a" * 64,
+    ))
+    page = fixed._run_upright_geometry(path)["pages"][0]
+    assert page["status"] == "CANDIDATE"
+    assert page["native_route_abstained_reason"] == "exterior_preflight:source_exterior_other_wall_ink_outside_candidate"
+    assert page["native_exterior_dimension_review"] == review
+    assert not page["quantity_authorized"] and not page["commercial_publishable"]
+
+
+@pytest.mark.parametrize(
+    ("titles", "may_overlap", "broken_title"),
+    [(("GROUND FLOOR PLAN", "FIRST FLOOR PLAN"), True, False),
+     (("UNIT 1 FLOOR PLAN", "UNIT 2 FLOOR PLAN"), False, False),
+     (("GROUND FLOOR PLAN", "FIRST FLOOR PLAN"), True, True)],
+)
+def test_unproven_storeys_read_fallback_titles_from_open_source(tmp_path, monkeypatch, titles, may_overlap, broken_title):
+    import pb_new_source_modality_router as router
+    import pb_parallel_ocr_reads as ocr
+    import pb_residential_candidate_review as review
+    import pb_residential_ingestion_suite as ingestion
+    import pb_residential_opening_heights as heights
+    import pb_source_floor_plan_page_scope as scope
+
+    path = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        for title in titles:
+            doc.new_page().insert_text((72, 72), title)
+        doc.save(path)
+    digest = sha256(path.read_bytes()).hexdigest()
+    decisions = [SimpleNamespace(page_index=i, classification=scope.FLOOR_PLAN,
+                                 is_mixed_sheet=False, title=None) for i in range(2)]
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages",
+                        lambda *a, **k: SimpleNamespace(decisions=decisions))
+    def read_title(page):
+        if broken_title:
+            raise ValueError("title extraction failed")
+        return page.get_text().strip()
+
+    monkeypatch.setattr(scope, "drawn_floor_plan_title", read_title)
+    monkeypatch.setattr(router, "classify_source_page_modality",
+                        lambda *a, **k: SimpleNamespace(route="outlined_vector_cad"))
+    monkeypatch.setattr(ocr, "shared_reader", lambda: None)
+    monkeypatch.setattr(ingestion, "trace_outlined_vector_floor_plan", lambda _path, index, **kwargs: dict(
+        source_sha256=digest, page_index=index, status="CANDIDATE", mm_per_pt=1.0,
+        regions=[{}], quantity_authorized=False, commercial_publishable=False,
+        wall_inventory_sha256="a" * 64,
+    ))
+    monkeypatch.setattr(review, "register_candidate_evidence", lambda *a, **k: {})
+    monkeypatch.setattr(heights, "OpeningHeightReader", lambda *a, **k: object())
+    observed = {}
+
+    def collect(_source, _digest, result, *_args, storey=None, **_kwargs):
+        observed[result["page_index"]] = storey
+        return dict(source_sha256=digest, page_index=result["page_index"],
+                    quantity_authorized=False, commercial_publishable=False)
+
+    monkeypatch.setattr(review, "collect_candidate_evidence", collect)
+    if broken_title:
+        with pytest.raises(RuntimeError, match="ordered_geometry_storey_reconciliation_failed"):
+            fixed._run_upright_geometry(path)
+        assert not observed
+        return
+    fixed._run_upright_geometry(path)
+    assert set(observed) == {0, 1}
+    for storey in observed.values():
+        assert storey["stacking_unproven"] is True
+        assert storey.get("may_count_twice", False) is may_overlap
+
+
 def test_ordered_document_launch_and_failed_exterior_stops_later_stages(tmp_path,monkeypatch):
     import pb_source_floor_plan_page_scope as scope
     import pb_new_source_trace_preview as preview
@@ -49,13 +259,18 @@ def test_ordered_document_launch_and_failed_exterior_stops_later_stages(tmp_path
         doc.new_page();doc.new_page();doc.save(p)
     identity=dict(source_sha256=sha256(p.read_bytes()).hexdigest(),page_index=1)
     calls=[]
-    monkeypatch.setattr(scope,"classify_source_floor_plan_pages",
-        lambda *a,**k:SimpleNamespace(decisions=[
+    classifications=[]
+    def classify(*a,**k):
+        classifications.append(1)
+        return SimpleNamespace(decisions=[
             SimpleNamespace(page_index=0,classification=scope.NOT_FLOOR_PLAN,is_mixed_sheet=False),
-            SimpleNamespace(page_index=1,classification=scope.FLOOR_PLAN,is_mixed_sheet=False)]))
+            SimpleNamespace(page_index=1,classification=scope.FLOOR_PLAN,is_mixed_sheet=False)])
+    monkeypatch.setattr(scope,"classify_source_floor_plan_pages",classify)
     def exterior(*a,**k):
-        calls.append("exterior");assert a[1]==1 and k["exterior_only"];return identity,None
+        calls.append("exterior");assert a[1]==1 and k["exterior_only"];return dict(identity,native_preflight_status="CANDIDATE"),None
     def walls(*a,on_exterior_replayed,**k):
+        scope._classify_owned_pdf_scope(p.read_bytes())
+        assert len(classifications)==1
         on_exterior_replayed()
         calls.append("walls")
         return dict(identity,status="CANDIDATE",walls=[wall((0,0,100,2))],fills=[],
@@ -80,6 +295,7 @@ def test_ordered_document_launch_and_failed_exterior_stops_later_stages(tmp_path
     def fail(*a,**k):raise ValueError("exterior unresolved")
     monkeypatch.setattr(interior,"trace_approved_interior",fail)
     calls.clear()
+    classifications.clear()
     report=fixed.run_ordered_geometry(p)
     assert report["pages"][0]["status"]=="ABSTAINED" and calls==["exterior"]
     assert report["pages"][0]["pipeline_receipt"]["completed_review_stages"]==["isolated_plan_selected"]
@@ -174,7 +390,7 @@ def test_native_controller_rejects_wall_mutation(tmp_path,monkeypatch):
     identity=dict(source_sha256=sha256(p.read_bytes()).hexdigest(),page_index=0)
     monkeypatch.setattr(scope,"classify_source_floor_plan_pages",lambda *a,**k:SimpleNamespace(decisions=[
         SimpleNamespace(page_index=0,classification=scope.FLOOR_PLAN,is_mixed_sheet=False)]))
-    monkeypatch.setattr(preview,"source_native_trace_preview",lambda *a,**k:(identity,None))
+    monkeypatch.setattr(preview,"source_native_trace_preview",lambda *a,**k:(dict(identity,native_preflight_status="CANDIDATE"),None))
     def walls(*a,on_exterior_replayed,**k):
         on_exterior_replayed()
         return dict(identity,status="CANDIDATE",walls=[wall((0,0,100,2))],fills=[],

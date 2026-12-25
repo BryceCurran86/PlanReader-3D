@@ -90,6 +90,82 @@ def test_bound_titles_separate_the_floor_plan_from_evidence_sheets() -> None:
     assert scope.decisions[1].reason_code == NOT_FLOOR_PLAN_PAGE_BOUND_TITLE
     doc.close()
 
+
+def test_hidden_title_layer_does_not_reuse_prior_floor_plan_role():
+    from pb_shared_native_vector_inventory import shared_native_inventory_scope
+
+    with fitz.open() as doc:
+        layer = doc.add_ocg("Plan")
+        page = doc.new_page(width=1190, height=842)
+        x, y = 800, 720
+        page.draw_rect(fitz.Rect(x - 20, y - 14, 1160, 812), width=0.5)
+        for index, label in enumerate(LABELS):
+            page.insert_text((x + index * 60, y), label, fontsize=7, oc=layer)
+        page.insert_text((x, y + 13), "FLOOR PLAN", fontsize=10, oc=layer)
+        data = doc.tobytes()
+    with fitz.open(stream=data, filetype="pdf") as doc, shared_native_inventory_scope():
+        assert classify_source_floor_plan_pages(doc, [0]).decisions[0].classification == FLOOR_PLAN
+        doc.set_layer_ui_config(doc.layer_ui_configs()[0]["number"], 2)
+        assert not doc.is_dirty
+        assert classify_source_floor_plan_pages(doc, [0]).decisions[0].classification == UNPROVEN
+
+
+@pytest.mark.parametrize("layer_on", [True, False])
+def test_owned_default_layer_scope_reuses_only_exact_bytes_and_only_during_run(monkeypatch, layer_on):
+    import pb_source_floor_plan_page_scope as scope_module
+
+    with fitz.open() as doc:
+        layer = doc.add_ocg("Plan", on=layer_on)
+        page = doc.new_page(width=1190, height=842)
+        x, y = 800, 720
+        page.draw_rect(fitz.Rect(x - 20, y - 14, 1160, 812), width=0.5)
+        for index, label in enumerate(LABELS):
+            page.insert_text((x + index * 60, y), label, fontsize=7, oc=layer)
+        page.insert_text((x, y + 13), "FLOOR PLAN", fontsize=10, oc=layer)
+        data = doc.tobytes()
+        page.insert_text((72, 72), "Revision", fontsize=8)
+        changed = doc.tobytes()
+
+    real_classify = scope_module.classify_source_floor_plan_pages
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real_classify(*args, **kwargs)
+
+    monkeypatch.setattr(scope_module, "classify_source_floor_plan_pages", counted)
+    with scope_module._owned_pdf_scope_cache():
+        first = scope_module._classify_owned_pdf_scope(data)
+        assert first.decisions[0].classification == (FLOOR_PLAN if layer_on else UNPROVEN)
+        with fitz.open(stream=data, filetype="pdf") as external:
+            external.set_layer_ui_config(external.layer_ui_configs()[0]["number"], 2 if layer_on else 1)
+            assert real_classify(external, [0]).decisions[0].classification == (UNPROVEN if layer_on else FLOOR_PLAN)
+            assert scope_module._classify_owned_pdf_scope(data) == first
+        assert len(calls) == 1
+        scope_module._classify_owned_pdf_scope(changed)
+        assert len(calls) == 2
+    scope_module._classify_owned_pdf_scope(data)
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("titles", [
+    ("FLOOR PLAN", "ELEVATIONS"),
+    ("EXISTING FLOOR PLAN", "PROPOSED FLOOR PLAN"),
+])
+def test_owned_scope_matches_prior_file_classification(tmp_path, titles):
+    with _doc(*titles) as doc:
+        data = doc.tobytes()
+    path = tmp_path / "source.pdf"
+    path.write_bytes(data)
+    with fitz.open(path) as old_doc:
+        expected = classify_source_floor_plan_pages(
+            old_doc, range(len(old_doc)), allow_corroborated_ocr_titles=True, allow_drawn_titles=True
+        )
+    with scope_module._owned_pdf_scope_cache():
+        assert scope_module._classify_owned_pdf_scope(data) == expected
+        assert scope_module._classify_owned_pdf_scope(data) == expected
+
+
 def test_room_area_support_scope_is_plan_like_not_every_evidence_sheet() -> None:
     doc = _doc(
         "FLOOR PLAN",

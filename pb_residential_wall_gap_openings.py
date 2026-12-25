@@ -1081,6 +1081,8 @@ def _slides_into_wall(leaves, axis: int, band: tuple[float, float], gap: tuple[f
 
 def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict[str, Any]]:
     """Tagged windows and doors the plan prints more of than were read. A tag is counted once however often it is printed."""
+    from pb_residential_opening_rules import classify_opening_category
+
     printed: dict[str, set[str]] = {"window": set(), "door": set()}
     for w in words or ():
         m = re.fullmatch(r"(W|D)\s*-?\s*(\d{1,3})([A-Z]?)", str(w[4]).strip().upper())
@@ -1090,8 +1092,16 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
         if region_of_interest and not (region_of_interest[0] <= x <= region_of_interest[2] and region_of_interest[1] <= y <= region_of_interest[3]):
             continue
         printed["window" if m.group(1) == "W" else "door"].add(f"{m.group(1)}{m.group(2)}{m.group(3)}")
-    glazed = sum(o.get("gap_kind") == "glazed" and o.get("opening_category") != "door" for o in openings)
-    read = {"window": glazed, "door": len(openings) - glazed}
+    read = {"window": 0, "door": 0}
+    door_categories = {"door", "hinged_door", "sliding_door", "cavity_slider", "garage_door", "robe_slider",
+                       "bifold", "stacker", "corner_stacker"}
+    for opening in openings:
+        category = classify_opening_category(opening)
+        glazed = opening.get("gap_kind") == "glazed" and opening.get("opening_category") != "door"
+        if glazed and category in ("window", "unclassified_opening"):
+            read["window"] += 1
+        elif not glazed and category in door_categories:
+            read["door"] += 1
     return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags)}
             for kind, tags in printed.items() if len(tags) > read[kind]]
 

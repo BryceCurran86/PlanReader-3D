@@ -1618,7 +1618,7 @@ def _project_openings_onto_draft_walls(
             entry["glassFinish"] = "frosted" if "obscure" in glaz else "clear"
         elif op_kind == "door":
             w_eff = entry["widthM"]
-            if cat == "garage_door" and h_m >= 1.9:
+            if cat == "garage_door":
                 entry["doorMechanism"] = "garage"
             elif cat in ("corner_stacker", "stacker", "bifold"):
                 if w_eff >= 2.0:
@@ -1630,7 +1630,7 @@ def _project_openings_onto_draft_walls(
             elif cat == "cavity_slider":
                 entry["doorMechanism"] = "cavity"
             elif cat in ("sliding_door", "robe_slider"):
-                entry["doorMechanism"] = "stacker" if w_eff >= 1.5 else "sliding"
+                entry["doorMechanism"] = "sliding"
             else:
                 entry["doorMechanism"] = "swing"
                 sw = str(op.get("swing_direction") or "").lower()
@@ -1670,13 +1670,7 @@ def _project_openings_onto_draft_walls(
                 for e in others
             )
             if not (has_right or has_left):
-                if wid >= 2.0:
-                    row["doorMechanism"] = "wide-stacker"
-                elif wid >= 1.5:
-                    row["doorMechanism"] = "stacker"
-                else:
-                    row["doorMechanism"] = "swing"
-                    row["doorSwingUnverified"] = True
+                row["doorMotionUnverified"] = True
 
     return counts
 
@@ -2072,7 +2066,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "orderedGeometrySummary": {
                 "heightAuthority": height_authority,
                 "exteriorWalls": 0, "internalWalls": 0, "doors": 0, "windows": 0, "passages": 0,
-                "unhostedOpenings": 0, "roomCeilings": 0, "rakedCeilings": 0, "roomFloorFinishes": 0,
+                "unhostedOpenings": 0, "unverifiedOpeningDimensions": 0, "roomCeilings": 0, "rakedCeilings": 0, "roomFloorFinishes": 0,
                 "placedFixtures": 0, "placedDownlights": 0, "roofMode": "off", "roofPitchDeg": None,
                 "doorsCoveredOver": 0,
             },
@@ -2623,6 +2617,10 @@ def build_vr_editable_design_from_ordered_geometry(
             "windows": opening_counts["window"],
             "passages": opening_counts["passage"],
             "unhostedOpenings": opening_counts["unhosted"],
+            "unverifiedOpeningDimensions": sum(
+                bool(op.get("widthUnverified") or op.get("heightUnverified") or op.get("sillUnverified"))
+                for wall in draft_walls for op in wall.get("openings", ())
+            ),
             "roomCeilings": len(draft_ceilings),
             "rakedCeilings": raked_ceiling_count,
             "roomFloorFinishes": floor_finish_rooms,

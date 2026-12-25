@@ -26,6 +26,10 @@ export interface WallAdditionOpening {
   widthM:number;
   heightM:number;
   sillHeightM:number;
+  /** Source-derived review geometry, not authenticated measurement evidence. */
+  widthUnverified?:boolean;
+  heightUnverified?:boolean;
+  sillUnverified?:boolean;
   openingKind:"door"|"window"|"passage";
   /** Local walkthrough visual only; omitted from server quantity commands. */
   doorMechanism?:DoorMechanism;
@@ -34,6 +38,8 @@ export interface WallAdditionOpening {
   doorSwingSide?:"left"|"right";
   /** No source-confirmed swing: never animate or draw an invented arc. */
   doorSwingUnverified?:boolean;
+  /** Source-reported slider with no verified local animation track. */
+  doorMotionUnverified?:boolean;
   doorLeafWidthM?:number;
   doorHardware?:DoorHardwareFinish;
   frameColor?:number;
@@ -126,6 +132,12 @@ export function makeWallAdditionCommand(
     throw new Error("A real project assembly profile ID is required");
   if(openings.length>100)throw new Error("Too many proposed wall openings");
   for(const o of openings){
+    if((o.widthUnverified!==undefined&&typeof o.widthUnverified!=="boolean")||
+      (o.heightUnverified!==undefined&&typeof o.heightUnverified!=="boolean")||
+      (o.sillUnverified!==undefined&&typeof o.sillUnverified!=="boolean"))
+      throw new Error("Invalid opening dimension evidence");
+    if(o.widthUnverified||o.heightUnverified||o.sillUnverified)
+      throw new Error("Unverified opening dimensions cannot be used for server quantity commands");
     if(!ID.test(o.openingId)||
       !["door","window","passage"].includes(o.openingKind)||
       ![o.offsetM,o.widthM,o.heightM,o.sillHeightM].every(Number.isFinite)||
@@ -139,7 +151,7 @@ export function makeWallAdditionCommand(
     sourceSha256:s.sourceSha256,baseModelRevision:s.modelRevision,
     proposalId:sketch.proposalId,levelId:sketch.levelId,
     startPt:[...sketch.start],endPt:[...sketch.end],heightM:sketch.heightM,
-    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,trimColors:_trim,coverings:_coverings,doorHingeEnd:_hinge,doorSwingSide:_swingSide,doorSwingUnverified:_unverified,doorLeafWidthM:_leafWidth,...o})=>o),assemblyProfileId,
+    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,trimColors:_trim,coverings:_coverings,doorHingeEnd:_hinge,doorSwingSide:_swingSide,doorSwingUnverified:_unverified,doorMotionUnverified:_motionUnverified,doorLeafWidthM:_leafWidth,widthUnverified:_widthUnverified,heightUnverified:_heightUnverified,sillUnverified:_sillUnverified,...o})=>o),assemblyProfileId,
   };
 }
 function obj(raw:unknown):Record<string,unknown>{

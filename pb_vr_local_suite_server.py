@@ -100,36 +100,24 @@ def publish_workspace_to_local_vr(
 
 
 def make_qr_badge_svg(url: str) -> str:
-    """Render a deterministic lightweight visual QR-style scan card SVG (zero external QR library required)."""
-    import hashlib
+    """Render a scannable QR code for the exact VR launch URL."""
+    import cv2
 
-    digest = hashlib.sha256(url.encode("utf-8")).digest()
-    n = 21
-    cell = 6
-    pad = 12
-    size = n * cell + pad * 2
-    rects: list[str] = [f'<rect width="{size}" height="{size}" fill="#ffffff" rx="6"/>']
-
-    def _finder(ox: int, oy: int) -> None:
-        for r in range(7):
-            for c in range(7):
-                if r in (0, 6) or c in (0, 6) or (2 <= r <= 4 and 2 <= c <= 4):
-                    rects.append(f'<rect x="{pad + (ox + c) * cell}" y="{pad + (oy + r) * cell}" width="{cell}" height="{cell}" fill="#1b2a38"/>')
-
-    _finder(0, 0)
-    _finder(n - 7, 0)
-    _finder(0, n - 7)
-    bit_i = 0
-    for r in range(n):
-        for c in range(n):
-            in_finder = (r < 8 and c < 8) or (r < 8 and c >= n - 8) or (r >= n - 8 and c < 8)
-            if in_finder:
-                continue
-            byte = digest[(bit_i // 8) % len(digest)]
-            if (byte >> (bit_i % 8)) & 1:
-                rects.append(f'<rect x="{pad + c * cell}" y="{pad + r * cell}" width="{cell}" height="{cell}" fill="#1b2a38"/>')
-            bit_i += 1
-    return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">{"".join(rects)}</svg>'
+    matrix = cv2.QRCodeEncoder_create().encode(url)
+    padding = 4
+    size = int(matrix.shape[0]) + 2 * padding
+    rects = [
+        f'<rect x="{column + padding}" y="{row + padding}" width="1" height="1"/>'
+        for row, values in enumerate(matrix)
+        for column, value in enumerate(values)
+        if value == 0
+    ]
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150" '
+        f'viewBox="0 0 {size} {size}" shape-rendering="crispEdges">'
+        f'<rect width="{size}" height="{size}" fill="#fff"/>'
+        f'<g fill="#000">{"".join(rects)}</g></svg>'
+    )
 
 
 def _discover_workspace_dir(ws: str, extra_roots: tuple[Path, ...] = ()) -> Optional[Path]:

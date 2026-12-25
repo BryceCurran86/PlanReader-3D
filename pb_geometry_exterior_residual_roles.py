@@ -7,6 +7,170 @@ ink. No coordinate crop, project name, source ID or geometry mutation.
 import re
 
 
+def review_ring_dimension_conflicts(page, report):
+    """Nominate dimension ink on a rejected ring without changing wall evidence."""
+    import math
+    import fitz
+    from shapely.geometry import LineString, Point
+    from shapely.ops import nearest_points
+    from shapely.strtree import STRtree
+    from pb_figured_dimension_evidence import classify_dimension_token
+    from pb_native_dimension_cap_evidence import compile_native_dimension_cap_components
+    from pb_shared_native_vector_inventory import shared_native_drawings
+
+    def result(status, candidates=(), reason=""):
+        return {
+            "status": status, "reason": reason, "candidates": list(candidates),
+            "source_sha256": report.get("source_sha256"), "page_index": report.get("page_index"),
+            "native_geometry_changed": False, "acceptance_gate_changed": False,
+            "physical_wall_authenticated": False, "quantity_authorized": False,
+        }
+
+    digest, page_index = report.get("source_sha256"), report.get("page_index")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or type(page_index) is not int or page_index != page.number):
+        return result("ABSTAINED", reason="source_page_identity_missing_or_mismatched")
+    points = report.get("review_only_polygon_pdf_pts") or ()
+    if len(points) < 4:
+        return result("ABSTAINED", reason="rejected_ring_unavailable")
+    ring = LineString(points)
+    if ring.is_empty or not ring.is_valid or not ring.is_closed:
+        return result("ABSTAINED", reason="invalid_rejected_ring")
+    directions = {
+        (bi, li): tuple(line.get("dir", (0.0, 0.0)))
+        for bi, block in enumerate(page.get_text("dict", flags=fitz.TEXTFLAGS_WORDS)["blocks"])
+        for li, line in enumerate(block.get("lines", ()))
+    }
+    words = []
+    for index, word in enumerate(page.get_text("words")):
+        if not classify_dimension_token(str(word[4])).is_linear_dimension:
+            continue
+        axis = directions.get((word[5], word[6]), (0.0, 0.0))
+        if len(axis) != 2 or not all(math.isfinite(float(v)) for v in axis) or math.hypot(*axis) == 0:
+            continue
+        words.append({"id": str(index), "text": str(word[4]), "bbox": tuple(word[:4]), "axis": axis})
+    if not words:
+        return result("UNRESOLVED", reason="no_readable_dimension_words")
+
+    drawings = shared_native_drawings(page)
+    if sum(len(row.get("items") or ()) for row in drawings) > 20_000:
+        return result("ABSTAINED", reason="native_primitive_scope_too_large")
+    segments, owners, lines = {}, {}, []
+    for path_index, row in enumerate(drawings):
+        if (not row.get("color") or all(float(c) >= 1.0 for c in row["color"]) or row.get("fill") is not None
+                or not row.get("width") or row.get("stroke_opacity") != 1.0):
+            continue
+        for item_index, item in enumerate(row.get("items") or ()):
+            if item[0] != "l":
+                continue
+            a, b = item[1:3]
+            coords = (float(a.x), float(a.y), float(b.x), float(b.y))
+            if not all(math.isfinite(v) for v in coords) or coords[:2] == coords[2:]:
+                continue
+            identifier = f"{path_index}:{item_index}"
+            segments[identifier] = coords
+            owners[identifier] = (path_index, item_index)
+            lines.append((identifier, LineString((coords[:2], coords[2:]))))
+            if len(lines) > 20_000:
+                return result("ABSTAINED", reason="native_line_scope_too_large")
+    if not lines:
+        return result("UNRESOLVED", reason="no_eligible_native_lines")
+    if len(lines) * len(words) > 5_000_000:
+        return result("ABSTAINED", reason="dimension_search_scope_too_large")
+
+    ring_zone = ring.buffer(0.02)
+    axes = []
+    for identifier, line in lines:
+        if line.intersection(ring_zone).length < 1.0:
+            continue
+        x0, y0, x1, y1 = segments[identifier]
+        dx, dy = x1-x0, y1-y0
+        length = math.hypot(dx, dy)
+        for word in words:
+            wx0, wy0, wx1, wy1 = word["bbox"]
+            direction = word["axis"]
+            if abs(dx*direction[1] - dy*direction[0]) > length * math.hypot(*direction) * 1e-4:
+                continue
+            center = Point((wx0+wx1)/2, (wy0+wy1)/2)
+            if line.distance(center) <= 1.5 * (abs(wx1-wx0) + abs(wy1-wy0)):
+                axes.append((identifier, line))
+                if len(axes) > 64:
+                    return result("ABSTAINED", reason="dimension_axis_scope_too_large")
+                break
+    tree = STRtree([line for _, line in lines])
+    by_endpoint = {}
+    for identifier, coords in segments.items():
+        for endpoint in (coords[:2], coords[2:]):
+            by_endpoint.setdefault(endpoint, []).append(identifier)
+    candidates = set()
+    tolerance = 0.002
+    for axis_id, axis in axes:
+        start = segments[axis_id][:2]
+        dx = segments[axis_id][2] - start[0]
+        dy = segments[axis_id][3] - start[1]
+        length = math.hypot(dx, dy)
+        ux, uy = dx/length, dy/length
+        members, pending = set(), [axis_id]
+        while pending:
+            member = pending.pop()
+            if member in members:
+                continue
+            coords = segments[member]
+            mx, my = coords[2]-coords[0], coords[3]-coords[1]
+            if (abs(ux*my - uy*mx) > 1e-6 * math.hypot(mx, my)
+                    or any(abs(ux*(p[1]-start[1]) - uy*(p[0]-start[0])) > 1e-6
+                           for p in (coords[:2], coords[2:]))):
+                continue
+            members.add(member)
+            for endpoint in (coords[:2], coords[2:]):
+                pending.extend(by_endpoint[endpoint])
+        endpoints = [p for member in members for p in (segments[member][:2], segments[member][2:])]
+        endpoints.sort(key=lambda p: (p[0]-start[0])*ux + (p[1]-start[1])*uy)
+        axis = LineString((endpoints[0], endpoints[-1]))
+        nearby = tree.query(axis.buffer(tolerance))
+        if len(nearby) > 4000:
+            return result("ABSTAINED", reason="dimension_support_scope_too_large")
+        compiled = {member: segments[member] for member in members}
+        original = {member: member for member in members}
+        for position in nearby:
+            identifier, line = lines[int(position)]
+            if identifier in members or line.distance(axis) > tolerance:
+                continue
+            intersection = axis.intersection(line)
+            if intersection.is_empty:
+                intersection = nearest_points(axis, line)[0]
+            coords = segments[identifier]
+            if (isinstance(intersection, Point)
+                    and intersection.distance(Point(coords[:2])) > tolerance
+                    and intersection.distance(Point(coords[2:])) > tolerance):
+                point = (intersection.x, intersection.y)
+                for suffix, endpoints in (("a", (*coords[:2], *point)), ("b", (*point, *coords[2:]))):
+                    split_id = f"{identifier}:{suffix}"
+                    compiled[split_id] = endpoints
+                    original[split_id] = identifier
+            else:
+                compiled[identifier] = coords
+                original[identifier] = identifier
+        for axis_ids, word_id, support in compile_native_dimension_cap_components(segments=compiled, words=words):
+            if axis_id not in {original[item] for item in axis_ids}:
+                continue
+            axis_owners = tuple(sorted({owners[original[item]] for item in axis_ids}))
+            support_owners = tuple(sorted({owners[original[item]] for item in support}))
+            candidates.add((axis_owners, int(word_id), support_owners))
+    records = [{
+        "native_axis_segments": [list(owner) for owner in axis_owners],
+        "native_axis_path_indices": sorted({owner[0] for owner in axis_owners}),
+        "native_word_index": word_id,
+        "native_support_segments": [list(owner) for owner in support_owners],
+        "native_support_path_indices": sorted({owner[0] for owner in support_owners}),
+        "text_visibility_authenticated": False,
+        "physical_wall_authenticated": False,
+        "measurement_authorized": False,
+    } for axis_owners, word_id, support_owners in sorted(candidates)]
+    return result("REVIEW_CANDIDATE" if records else "UNRESOLVED", records,
+                  "" if records else "dimension_conflict_not_established")
+
+
 def review_screen_panel_rails(rows, words, bands, outer, screen_codes, legend_blocks):
     """Identify panel rail owners, not whole mixed outside-band polygons.
 

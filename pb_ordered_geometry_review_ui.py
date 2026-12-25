@@ -34,7 +34,7 @@ class ReviewSource:
         return GeometryCacheKey(
             self.digest, page_index,
             f"workspace:{self.workspace_id}:document:{self.document_id}:{CONTROLLER_VERSION}",
-            f"local-review-{CONTROLLER_VERSION}-pymupdf-{fitz.VersionBind}", kind,
+            f"local-review-{CONTROLLER_VERSION}-cache-v{_REVIEW_CACHE_REVISION}-pymupdf-{fitz.VersionBind}", kind,
         )
 
 
@@ -46,6 +46,9 @@ _NOT_MEASURED = {
     "mixed_sheet_requires_isolation": "Not measured: this sheet has a floor plan and other drawings on it. Add the floor plan as a sheet of its own.",
     "ordered_geometry_source_route_unsupported": "Not measured: this kind of scanned or image sheet cannot be traced yet.",
 }
+
+
+_REVIEW_CACHE_REVISION = "6"    # raise it when the reading changes, so a saved review is read again
 
 
 def registered_review_source(path, *, workspace_id, document_id, registered_sha):
@@ -155,6 +158,24 @@ def openings_without_a_height(report):
     return out
 
 
+def _what_is_missing(st, report, source, key):
+    """What the plans did not give, page by page, to read here or download."""
+    if not hasattr(st, "expander") or not hasattr(st, "download_button"):
+        return
+    from pb_ordered_review_completeness import build_ordered_completeness_report, ordered_completeness_csv, ordered_completeness_pdf
+
+    try:
+        missing = build_ordered_completeness_report(report, source.digest, source_name=source.path.name)
+    except ValueError:
+        return
+    with st.expander("What is missing from these plans"):
+        st.dataframe(missing["issues"], use_container_width=True)
+        st.download_button("Download the missing items (CSV)", ordered_completeness_csv(missing), file_name="plan-missing-items.csv",
+                           mime="text/csv", key=f"ordered_completeness_csv_{key}")
+        st.download_button("Download the missing items (PDF)", ordered_completeness_pdf(missing), file_name="plan-missing-items.pdf",
+                           mime="application/pdf", key=f"ordered_completeness_pdf_{key}")
+
+
 def pages_without_a_wall_height(report):
     """Pages whose walls are held only because no height is printed, in page order."""
     out = []
@@ -188,7 +209,11 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     else:
         saved = cache.get(key)
         if saved is not None:
-            return _validated_candidate_report(json.loads(saved), source)
+            from pb_strict_evidence_json import parse_strict_evidence_json
+            decoded = parse_strict_evidence_json(saved.decode("utf-8"))
+            if not isinstance(decoded, dict):
+                raise ValueError("Invalid ordered geometry report.")
+            return _validated_candidate_report(decoded, source)
     if not launch:
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
@@ -313,6 +338,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 with st.spinner("Measuring the walls..."):
                     report=ordered_review_report(st.session_state,source,launch=True)
                 if hasattr(st,"rerun"): st.rerun()
+        _what_is_missing(st,report,source,f"{workspace_id}_{document_id}")
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             _levels=(((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") or {}).get("levels_on_this_plan") or ()
@@ -737,7 +763,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 if page.get("review_only"):
                     st.warning("Raster topology review only: physical exterior and fixture classification remain unverified.")
             else:
-                st.warning(_NOT_MEASURED.get(str(page.get("reason"))) or page.get("reason") or "Review required")
+                from pb_ordered_review_completeness import explain_processing_abstention
+                reason=page.get("reason")
+                st.warning(_NOT_MEASURED.get(str(reason)) or (explain_processing_abstention(reason) if reason else "Review required"))
         candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if not candidates:
             st.info("No accepted review candidates. No alternate detector was launched.")

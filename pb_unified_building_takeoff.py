@@ -929,6 +929,9 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     merged = ((evidence.get("complete_trades") or {}).get("waterproofing") or {}).get("unresolved_wet_rooms") or ()
     if merged:
         items.append({"category": "wet_room_joined_to_dry_rooms", "detail": f"{', '.join(merged)} traced as one space, so the wet part's waterproofing is not measured; split the room or enter it"})
+    unclosed = ((evidence.get("complete_trades") or {}).get("waterproofing") or {}).get("unclosed_wet_rooms") or ()
+    if unclosed:
+        items.append({"category": "wet_room_boundary_unclosed", "detail": f"{', '.join(unclosed)} has no closed wet-room boundary, so its waterproofing is not measured; trace or enter it"})
     tiling = (evidence.get("complete_trades") or {}).get("wall_tiling_and_painting_split") or {}
     if tiling.get("wall_tiling_status") == "ASSUMED_EXTENT_NEEDS_REVIEW":
         items.append({"category": "wall_tiling_extent_not_drawn", "detail": f"the plans mention wall tiles but do not draw which walls carry them; {tiling.get('internal_wall_tiling_m2')} m2 is an assumption, so confirm or enter the wall tiling"})
@@ -953,7 +956,10 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     elif chain.get("status") == "UNAVAILABLE":
         items.append({"category": "scale_rests_on_printed_scale_only", "detail": "this plan prints no size over a drawn interval, so its scale cannot be checked; confirm one known length on site or with the designer"})
     elif chain.get("status") == "UNVERIFIED":
-        items.append({"category": "scale_not_verified_against_dimension_chains", "detail": f"{chain.get('agreeing_intervals')} of {chain.get('intervals_measured')} printed sizes agree; at least three chains in both directions are needed"})
+        detail = ("equally supported dimension chains indicate conflicting scales; establish which viewport each chain belongs to"
+                  if chain.get("reason") == "conflicting_dimension_chain_scales" else
+                  f"{chain.get('agreeing_intervals')} of {chain.get('intervals_measured')} printed sizes agree; at least three chains in both directions are needed")
+        items.append({"category": "scale_not_verified_against_dimension_chains", "detail": detail})
     sums = evidence.get("dimension_chain_sums") or {}
     for row in sums.get("open") or ():
         items.append({"category": "dimensions_do_not_add_up", "detail": f"{' + '.join(f'{v:g}' for v in row['sizes_mm'])} = {sum(row['sizes_mm']):g}, overall printed {row['overall_mm']:g} ({row['difference_mm']:+g} mm)"})
