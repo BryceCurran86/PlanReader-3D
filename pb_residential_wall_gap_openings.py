@@ -731,10 +731,12 @@ FEWEST_TYPED = 3
 GAP_OVER_PRINTED_MM = (-15.0, 90.0)     # a door's gap takes in its frame
 
 
-def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=(), scheduled_widths: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
+def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=(), scheduled_widths: Mapping[str, float] | None = None, sized_at_tag=()) -> list[dict[str, Any]]:
     """Openings in walls drawn as solid fill: two wall ends facing each other, as far apart as the width printed with the tag beside them.
 
     ``scheduled_widths`` are the widths the set's own schedule gives its tags, for plans that print the tag alone.
+    The tags in ``sized_at_tag`` have their own size printed beside them, so one may stand past the end of its window or further off:
+    the only gap of that width there is still its own.
     """
     from shapely.geometry import box as shapely_box
 
@@ -799,21 +801,21 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
         wanted.append((sizes[0], near[0][1], near[0][2], True))
     sized = {at for _w, _t, at, _p in wanted}
     wanted += [(scheduled_widths[key], t, b, False) for t, b in tags if b not in sized and (key := re.sub(r"[\s-]", "", t)) in (scheduled_widths or {})]
-    def between_ends(width: float, at, over: float = GAP_OVER_PRINTED_MM[1]) -> list[tuple]:
+    def between_ends(width: float, at, over: float = GAP_OVER_PRINTED_MM[1], slip: float = 0.0, reach: float = TAG_BESIDE_WALL_MM) -> list[tuple]:
         """The gaps between two wall ends that face each other, as wide as the opening."""
         found = []
         for axis in (0, 1):
             along, off = (at[axis] + at[axis + 2]) / 2, (at[1 - axis] + at[3 - axis]) / 2
             for p, a0, a1 in ends[axis]:
                 for q, b0, b1 in ends[axis]:
-                    if not (p < along < q and GAP_OVER_PRINTED_MM[0] <= (q - p) * mm - width <= over):
+                    if not (p - slip < along < q + slip and GAP_OVER_PRINTED_MM[0] <= (q - p) * mm - width <= over):
                         continue
                     if abs(a0 - b0) * mm > 30.0 or abs(a1 - b1) * mm > 30.0:
                         continue
                     away = max(a0 - off, off - a1, 0.0)
                     gap = (p, a0, q, a1) if axis == 0 else (a0, p, a1, q)
                     inside = (gap[0] + 1.0, gap[1] + 0.5, gap[2] - 1.0, gap[3] - 0.5) if axis == 0 else (gap[0] + 0.5, gap[1] + 1.0, gap[2] - 0.5, gap[3] - 1.0)
-                    if away * mm <= TAG_BESIDE_WALL_MM and not any(w.intersects(shapely_box(*inside)) for w in solid_walls):
+                    if away * mm <= reach and not any(w.intersects(shapely_box(*inside)) for w in solid_walls):
                         found.append((away, axis, gap))
         return found
 
@@ -821,6 +823,8 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
         found = between_ends(width, at) or in_a_corner(width, at)
         if not found and _DOOR_TAG_RE.fullmatch(tag):
             found = between_ends(width, at, DOOR_GAP_OVER_MM) or in_a_corner(width, at, DOOR_GAP_OVER_MM)
+        if not found and tag in sized_at_tag:
+            found = between_ends(width, at, slip=TAG_PAST_THE_END_MM / mm, reach=SIZED_TAG_REACH_MM)
         if not found:
             continue
         # a wall drawn in layers has the one gap in each of them: the face by the tag is taken. Two places settle nothing.
@@ -1126,6 +1130,35 @@ _PRINTED_SIZE_RE = re.compile(r"^(\d?,?\d{3})\s*[-xX\u00d7]\s*(\d?,?\d{3})$")   
 SIZE_BESIDE_TAG_MM, SIZED_TAG_REACH_MM, SIZED_GAP_MM = 900.0, 1500.0, 40.0
 INSIDE_DOOR_WIDTHS_MM = {620, 670, 720, 770, 820, 870, 920}
 SLIDER_LEAST_MM = 1500.0
+TAG_PAST_THE_END_MM = 600.0
+POCKET_MM = 45.0
+LEAST_PASSAGE_MM = 500.0            # the back of a dining chair has a gap too; nobody walks through one
+
+
+_SIZE_IN_HUNDREDS_RE = re.compile(r"^(\d{2})-(\d{2})\s*(AW|SW|FW|DH|SD|SGD|SSD|FG|LV|AS|CW|SL)$")     # "18-21AW": 1,800 high, 2,100 wide
+
+
+def widths_printed_at_tags(words, *, mm_per_pt: float) -> dict[str, tuple[float, bool]]:
+    """(width, whether the size says sliding door) of each window and door the plan tags once and prints the size of right beside the tag."""
+    mid = lambda w: ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+    sizes = []
+    for w in words or ():
+        text = str(w[4]).strip().upper()
+        if m := _PRINTED_SIZE_RE.match(text):
+            sizes.append((float(m.group(1).replace(",", "")), False, mid(w)))
+        elif m := _SIZE_IN_HUNDREDS_RE.match(text):
+            sizes.append((int(m.group(2)) * 100.0, m.group(3) in ("SD", "SGD", "SSD"), mid(w)))
+    places: dict[str, list[tuple[float, float]]] = {}
+    for w in words or () if sizes else ():
+        tag, at = str(w[4]).strip().upper(), mid(w)
+        if (_DOOR_TAG_RE.fullmatch(tag) or _WINDOW_TAG_RE.fullmatch(tag)) and not any(math.dist(at, p) <= 2.0 for p in places.get(tag, ())):
+            places.setdefault(tag, []).append(at)
+    out = {}
+    for tag, at in places.items():
+        off, wide, slides = min((math.dist(at[0], p), s, k) for s, k, p in sizes)
+        if len(at) == 1 and off * mm_per_pt <= SIZE_BESIDE_TAG_MM:
+            out[tag] = (wide, slides)
+    return out
 
 
 def _shares_the_gap(a, b, near_pt: float) -> bool:
@@ -1197,6 +1230,39 @@ def name_by_printed_sizes(openings, words, *, mm_per_pt: float) -> None:
             named.add(tag)
             if tag.startswith("D") and o["opening_category"] == "window":
                 o["opening_category"] = "sliding_door" if wide >= SLIDER_LEAST_MM else "door"
+
+
+def doors_of_plain_printed_width(walls, words, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
+    """Doors that slide: a gap in the wall with its door's width, "870", printed in it and no swing.
+
+    The pocket of a cavity door splits the end of the wall it slides into: with that slit filled the wall ends square again."""
+    from shapely.ops import unary_union
+
+    near, slit = 300.0 / mm_per_pt, POCKET_MM / 2 / mm_per_pt
+    plain, seen = [], []
+    for w in words or ():
+        at = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+        if str(w[4]).strip().isdigit() and int(w[4]) in INSIDE_DOOR_WIDTHS_MM and not any(math.dist(at, q) <= 2.0 for q in seen):
+            seen.append(at)
+            plain.append((at, float(w[4]), w))
+    out: list[dict[str, Any]] = []
+    if not plain or not walls:
+        return out
+    joined = unary_union(list(walls)).buffer(slit, join_style=2).buffer(-slit, join_style=2)
+    filled = [g for g in getattr(joined, "geoms", [joined]) if not g.is_empty]
+    for at, wide, w in plain:
+        if any(x0 - near <= at[0] <= x1 + near and y0 - near <= at[1] <= y1 + near for x0, y0, x1, y1 in taken):
+            continue                                       # the width of a door already read
+        find = lambda solid: tagged_gaps_in_solid_walls(solid, mm_per_pt=mm_per_pt, words=[(*w[:4], "D1")], scheduled_widths={"D1": wide},
+                                                        taken=[*taken, *(o["bounds_pdf_pts"] for o in out)])
+        plain_gap = find(walls)
+        for g in plain_gap or find(filled):
+            b = g["bounds_pdf_pts"]
+            if b[0] - near <= at[0] <= b[2] + near and b[1] - near <= at[1] <= b[3] + near:
+                out.append({**g, "label": None, "tag_bound": False, "named_by": f"{wide:.0f}",
+                            "opening_category": "sliding_door" if plain_gap else "cavity_slider",
+                            "evidence_basis": "gap_in_painted_wall_as_wide_as_the_door_width_printed_in_it"})
+    return out
 
 
 def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
@@ -1297,7 +1363,9 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
     for opening in openings:
         category = classify_opening_category(opening)
         glazed = opening.get("gap_kind") == "glazed" and opening.get("opening_category") != "door"
-        if glazed and category in ("window", "unclassified_opening"):
+        if category == "sliding_door" and _WINDOW_TAG_RE.fullmatch(str(opening.get("label") or "")):
+            read["window"] += 1                            # a slider tagged along with the windows
+        elif glazed and category in ("window", "unclassified_opening"):
             read["window"] += 1
         elif category in door_categories and (not glazed or _DOOR_TAG_RE.fullmatch(str(opening.get("label") or ""))):
             read["door"] += 1
@@ -1487,10 +1555,16 @@ def detect_drawn_plan_openings(
         [w for w in solid_walls if _centre_inside(w.bounds, region_of_interest, max(w.bounds[2] - w.bounds[0], w.bounds[3] - w.bounds[1]))],
         mm_per_pt=mm_per_pt, words=tag_words, taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
         scheduled_widths=scheduled_widths)
+    at_tag: dict[str, tuple[float, bool]] = {}
+    if angled_walls and mm_per_pt and mm_per_pt > 0:                 # not again when the sheet is read turned
+        # no schedule in the set: the size printed at a tag gives its width as well, for the tags nothing carries yet
+        carried = {str(o.get("label") or "").upper() for o in [*(doors.get("openings") or ()), *others]}
+        at_tag = widths_printed_at_tags([*words, *tag_words], mm_per_pt=mm_per_pt)
+        scheduled_widths = {**{t: v[0] for t, v in at_tag.items() if t not in carried}, **(scheduled_widths or {})}
     if scheduled_widths and mm_per_pt and mm_per_pt > 0:
         served = [(re.sub(r"[\s-]", "", str(o["label"]).upper()), o["bounds_pdf_pts"]) for o in others if o.get("evidence_basis") == "gap_in_solid_wall_as_wide_as_its_tag_is_scheduled"]
         painted = tagged_gaps_in_solid_walls(
-            walls_as_painted(drawings, mm_per_pt=mm_per_pt), mm_per_pt=mm_per_pt, scheduled_widths=scheduled_widths,
+            walls_as_painted(drawings, mm_per_pt=mm_per_pt), mm_per_pt=mm_per_pt, scheduled_widths=scheduled_widths, sized_at_tag=set(at_tag),
             words=[w for w in tag_words if _centre_inside(w[:4], region_of_interest, TAG_AROUND_PLAN_MM / mm_per_pt)
                    and not _tag_already_served(w, [b for t, b in served if t == re.sub(r"[\s-]", "", str(w[4]).upper())], TAG_BESIDE_WALL_MM / mm_per_pt)])
         for g in painted:
@@ -1562,6 +1636,15 @@ def detect_drawn_plan_openings(
             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt):
                 # what kind of door it is follows from the room it opens into
                 others.append({**g, "opening_category": "open_passage", "evidence_basis": "wall_ends_as_far_apart_as_the_width_printed_at_the_tag"})
+        if angled_walls:
+            others = [o for o in others if o["opening_category"] != "open_passage" or o.get("label") or (o.get("gap_width_mm") or 1e9) >= LEAST_PASSAGE_MM]
+            others += [g for g in doors_of_plain_printed_width(
+                walls_as_painted(drawings, mm_per_pt=mm_per_pt), [*words, *tag_words], mm_per_pt=mm_per_pt,
+                taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
+                if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        for o in others:
+            if o["opening_category"] == "window" and at_tag.get(str(o.get("label") or "").upper(), (0.0, False))[1]:
+                o["opening_category"] = "sliding_door"              # tagged with the windows, sized "21-21SD"
         sliding_doors_inside(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"

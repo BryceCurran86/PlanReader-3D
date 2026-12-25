@@ -574,6 +574,40 @@ def faded_text_boxes(page) -> list[tuple[float, float, float, float]]:
     return out
 
 
+LEADER_TO_TEXT_PT = 4.0
+
+
+def outdoors_named_by_an_arrow(regions, drawings, words) -> list[dict[str, Any]]:
+    """A deck or porch with no name in it takes the one printed beside the plan, where a straight arrow runs from that name into it."""
+    import math
+
+    from shapely.geometry import Point, Polygon
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    out = [dict(r) for r in regions]
+    shapes = [(r, Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in out if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    names = [(str(w[4]).upper().strip(" ,.&"), tuple(float(v) for v in w[:4])) for w in words or () if OUTDOOR_SPACE_RE.fullmatch(str(w[4]).strip(" ,.&"))]
+    names = [(t, b) for t, b in names if not any(s.contains(Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) for _r, s in shapes)]
+    if not names:
+        return out
+    off = lambda b, p: math.hypot(max(b[0] - p[0], p[0] - b[2], 0.0), max(b[1] - p[1], p[1] - b[3], 0.0))
+    for d in drawings or ():
+        items = d.get("items") or ()
+        if len(items) != 1 or items[0][0] != "l" or d.get("color") is None:
+            continue
+        ends = [(float(q[0]), float(q[1])) for q in items[0][1:3]]
+        for at, tip in (ends, ends[::-1]):
+            if not any(off(b, at) <= LEADER_TO_TEXT_PT for _t, b in names):
+                continue
+            into = [r for r, s in shapes if s.contains(Point(tip))]
+            if len(into) != 1 or into[0].get("role") == "named_region":
+                continue
+            printed = [t for t, _b in sorted((n for n in names if off(n[1], at) <= 6 * LEADER_TO_TEXT_PT), key=lambda n: n[1][1])]
+            into[0].update(labels=printed[:1], display_name=" / ".join(dict.fromkeys(printed)), role="named_region", name_basis="an_arrow_from_the_name_into_it")
+    return out
+
+
 def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, outer_wall=None, faded=()) -> list[str]:
     """Room names printed on the plan in no space that was read. A name printed faded is the building as it stands, not the work.
 

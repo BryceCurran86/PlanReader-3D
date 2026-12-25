@@ -72,3 +72,59 @@ def test_a_tagged_opening_with_no_leaf_is_a_door_and_the_garage_keeps_its_own():
                 {**_gap((450, -3, 476, 0)), "measured_opening_width_mm": 920.0}]
     out = bind_opening_wall_hosts(openings, [room("GARAGE", 0), room("LIVING", 200), room("ENTRY", 400)], mm_per_pt=MM)
     assert [o["opening_category"] for o in out] == ["garage_door", "sliding_door", "door", "open_passage"]
+
+
+def test_sizes_in_hundreds_beside_a_tag_give_its_width():
+    from pb_residential_wall_gap_openings import widths_printed_at_tags
+
+    words = [_word("W01", 100, 60), _word("18-21AW", 100, 70), _word("W02", 300, 60), _word("21-24SD", 300, 70), _word("W03", 600, 60)]
+    assert widths_printed_at_tags(words, mm_per_pt=MM) == {"W01": (2100.0, False), "W02": (2400.0, True)}
+
+
+def test_a_sized_tag_past_the_end_of_its_window_still_finds_it():
+    from shapely.geometry import box
+
+    from pb_residential_wall_gap_openings import tagged_gaps_in_solid_walls
+
+    walls = [box(0, 100, 100, 103), box(159.5, 100, 260, 103)]             # 2,100 mm apart
+    find = lambda **kw: tagged_gaps_in_solid_walls(walls, mm_per_pt=MM, words=[_word("W01", 92, 72)], scheduled_widths={"W01": 2100.0}, **kw)
+    assert find() == []
+    assert [o["label"] for o in find(sized_at_tag={"W01"})] == ["W01"]
+
+
+def test_a_cavity_door_is_the_gap_its_width_is_printed_in():
+    from shapely.geometry import box
+
+    from pb_residential_wall_gap_openings import doors_of_plain_printed_width
+
+    pocket = box(0, 100, 100, 102.6).difference(box(70, 100.9, 101, 101.7))
+    walls, words = [pocket, box(124.7, 100, 250, 102.6)], [_word("870", 112, 101)]
+    assert [o["opening_category"] for o in doors_of_plain_printed_width(walls, words, mm_per_pt=MM)] == ["cavity_slider"]
+    assert doors_of_plain_printed_width(walls, [_word("620", 112, 101)], mm_per_pt=MM) == []
+    assert doors_of_plain_printed_width(walls, words, mm_per_pt=MM, taken=[(100, 100, 124.7, 102.6)]) == []
+
+
+def _room(name, x0, y0, x1, y1, role="named_region"):
+    return {"display_name": name, "labels": [name], "role": role, "polygon_pdf_pts": [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]}
+
+
+def test_an_arrow_names_the_deck_it_points_into():
+    from pb_residential_room_cells import outdoors_named_by_an_arrow
+
+    arrow = {"color": (0, 0, 0), "items": [("l", (150, 50), (230, 50))]}
+    words = [(232, 46, 250, 54, "Deck"), (252, 46, 256, 54, "&")]
+    named = lambda rooms, lines=(arrow,): [r["display_name"] for r in outdoors_named_by_an_arrow(rooms, lines, words)]
+    assert named([_room("Unlabelled", 0, 0, 200, 100, "unclassified_enclosed_region")]) == ["DECK"]
+    assert named([_room("LIVING", 0, 0, 200, 100)]) == ["LIVING"]
+    assert named([_room("Unlabelled", 0, 0, 200, 100, "unclassified_enclosed_region")], ()) == ["Unlabelled"]
+
+
+def test_a_deck_at_the_edge_is_left_out_of_the_outer_wall_and_a_courtyard_is_not():
+    from pb_residential_wall_envelope import outline_without_decks
+
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [(0, 0), (300, 0), (300, 300), (200, 300), (200, 400), (0, 400)]}
+    living = _room("LIVING", 5, 5, 295, 295)
+    out = outline_without_decks(wall, [living, _room("DECK", 3, 300, 197, 397)], mm_per_pt=MM)
+    assert out["decks_left_out"] and out["bbox_m"] == [10.583, 10.583]
+    assert "decks_left_out" not in outline_without_decks(wall, [living, _room("COURTYARD", 100, 100, 200, 200)], mm_per_pt=MM)
+    assert "decks_left_out" not in outline_without_decks(wall, [living, _room("LIVING / DECK", 3, 300, 197, 397)], mm_per_pt=MM)

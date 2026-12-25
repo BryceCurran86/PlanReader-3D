@@ -688,6 +688,46 @@ def leaves_a_dwelling_outside(envelope, walls, words) -> bool:
     return bool(held[True]) and bool(held[False] - held[True])
 
 
+DECK_EDGE_MM, DECK_STEPS_MM = 150.0, 600.0
+LEAST_DECK_M2 = 2.0
+
+
+def outline_without_decks(envelope, regions, *, mm_per_pt: float) -> dict[str, Any]:
+    """The traced outer wall with a deck or porch at its edge left out: a balustrade drawn as heavy as a wall closes the line round it too.
+
+    Only a space named outdoors and nothing else, standing at the edge of the line, goes. A courtyard with the house all round it stays,
+    and so does everything when a room would lose floor or the house would fall in two."""
+    from shapely.geometry import Polygon
+
+    line = outline_shape(envelope)
+    if line is None or line.geom_type != "Polygon" or (envelope or {}).get("other_outer_rings_pdf_pts"):
+        return dict(envelope)
+    s, edge, half = mm_per_pt / 1000.0, DECK_EDGE_MM / mm_per_pt, DECK_STEPS_MM / 2 / mm_per_pt
+    shape = lambda r: Polygon(r["polygon_pdf_pts"]).buffer(0)
+    known = [r for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    decks = [shape(r) for r in known if _all_outdoors(str(r.get("display_name") or ""))]
+    rooms = [shape(r) for r in known if r.get("role") == "named_region" and not _all_outdoors(str(r.get("display_name") or ""))]
+    left = line
+    for deck in decks:
+        if deck.area * s * s < LEAST_DECK_M2 or deck.intersection(left).area < 0.9 * deck.area:
+            continue
+        if left.exterior.intersection(deck.buffer(edge, join_style=2)).length < 0.3 * deck.length:
+            continue
+        rest = left.difference(deck)
+        solid = rest.buffer(-half, join_style=2).buffer(half, join_style=2)
+        for strip in getattr(rest.difference(solid), "geoms", [rest.difference(solid)]):
+            if not strip.is_empty and strip.distance(deck) <= 0.5:
+                rest = rest.difference(strip.buffer(0.01, join_style=2))      # the balustrade itself, or the steps up
+        parts = [g for g in getattr(rest, "geoms", [rest]) if g.geom_type == "Polygon" and g.area * s * s >= 0.05]
+        if len(parts) == 1 and all(r.difference(parts[0]).area <= r.difference(left).area + 0.02 * r.area for r in rooms):
+            left = Polygon(parts[0].exterior).simplify(0.05)
+    if left is line:
+        return dict(envelope)
+    x0, y0, x1, y1 = left.bounds
+    return dict(envelope, outer_ring_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in left.exterior.coords], perimeter_m=round(left.exterior.length * s, 3),
+                footprint_area_m2=round(left.area * s * s, 3), bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], decks_left_out=True)
+
+
 _MAIN_ROOMS = {"bed": re.compile(r"\bBED|\bMASTER\b", re.I), "kitchen": re.compile(r"\bKIT(?:CHEN)?\b", re.I),
                "living": re.compile(r"\b(?:LIVING|DINING|FAMILY|LOUNGE|MEALS)\b", re.I)}
 BESIDE_THE_LINE_MM = 3000.0
@@ -1007,6 +1047,7 @@ __all__ = [
     "envelope_of_printed_units",
     "envelope_round_named_dwellings",
     "holds_only_a_corner_of_the_home",
+    "outline_without_decks",
     "leaves_a_dwelling_outside",
     "DWELLING_SHADES_BASIS",
     "envelope_of_solid_walls",

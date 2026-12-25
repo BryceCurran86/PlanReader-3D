@@ -2101,6 +2101,8 @@ def trace_outlined_vector_floor_plan(
             names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
         settled = outdoors_parted_at_the_glass(settled, drawn_openings.get("openings") or (), names_printed, mm_per_pt=mm_per_pt)
+        from pb_residential_room_cells import outdoors_named_by_an_arrow
+        settled = outdoors_named_by_an_arrow(settled, drw, native_words)
         if settled != regions:
             regions = settled
             labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
@@ -2116,6 +2118,7 @@ def trace_outlined_vector_floor_plan(
             envelope_round_named_dwellings,
             holds_only_a_corner_of_the_home,
             leaves_a_dwelling_outside,
+            outline_without_decks,
             envelope_of_solid_walls,
             indoor_name_points,
             trace_exterior_wall_envelope,
@@ -2167,7 +2170,7 @@ def trace_outlined_vector_floor_plan(
             if traced.get("status") == "CANDIDATE" and holds_only_a_corner_of_the_home(traced, names_printed, mm_per_pt=mm_per_pt):
                 return {k: v for k, v in dict(traced, status="ABSTAINED", reason="holds_only_a_corner_of_the_home").items()
                         if k not in ("outer_ring_pdf_pts", "other_outer_rings_pdf_pts", "perimeter_m", "footprint_area_m2", "bbox_m")}
-            return traced
+            return outline_without_decks(traced, rooms, mm_per_pt=mm_per_pt) if traced.get("status") == "CANDIDATE" else traced
 
         exterior_wall_envelope = _outer_wall_of(regions)
         # CL25: a room whose wall has a gap nothing explains, or a skew wall, is closed by carrying its wall lines on.
