@@ -178,6 +178,7 @@ export function App() {
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
   const [renderQuality, setRenderQuality] = useState<RenderQuality>("high");
+  const [lockHighVr, setLockHighVr] = useState(true);
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
   const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
@@ -1645,7 +1646,7 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} canAddStorey={!!storeySupport&&!projection&&!resizeEnabled} onAddStorey={addDesignLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} capture8k={capture8k} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
                 canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}
@@ -2135,6 +2136,9 @@ export function App() {
               <select id="render-quality" value={renderQuality} onChange={event => setRenderQuality(event.currentTarget.value as RenderQuality)}>
                 <option value="performance">Performance · lightest</option><option value="balanced">Realistic · recommended</option><option value="high">Ultra · PC VR</option>
               </select>
+            </label>
+            <label title="Keeps shadows, PBR textures, 1.2x XR resolution scale, and zero edge foveation locked on in standalone Quest 3 VR">
+              <input type="checkbox" checked={lockHighVr} onChange={e => setLockHighVr(e.currentTarget.checked)} /> Lock High VR Quality (Quest 3 boost)
             </label>
             <label htmlFor="surface-detail">Wall surface detail
               <select id="surface-detail" value={surfaceDetail} onChange={event => setSurfaceDetail(event.currentTarget.value as SurfaceDetail)}>

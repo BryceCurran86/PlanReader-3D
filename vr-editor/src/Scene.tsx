@@ -27,7 +27,7 @@ import type { EditorObject, SceneManifest } from "./types";
 import { studyColor } from "./finishStudy";
 import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
-import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScale,indirectEnvironmentIntensity } from "./visualRealism";
+import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScaleForMode,indirectEnvironmentIntensity } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
@@ -183,6 +183,7 @@ type Props = {
   onPreviewLights:(enabled:boolean)=>void;
   quality: RenderQuality;
   onQuality:(quality:RenderQuality)=>void;
+  lockHighVr?: boolean;
   detail: SurfaceDetail;
   moveMode: MoveMode;
   addedWallSketch: WallVisual | null;
@@ -346,7 +347,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -457,8 +458,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   moveSettings.current = { moveMode, wallMoveState, onMoveDelta };
   const sessionReportCallback = useRef(onPcVrSessionReport);
   sessionReportCallback.current = onPcVrSessionReport;
-  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture });
-  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture };
+  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture });
+  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture };
   const picked = useRef(selectedId);
   picked.current = selectedId;
   const mappedDrafts=useMemo(()=>new Map<string,WallDraft>((draftState?safeDrafts(draftState,manifest):[])
@@ -3238,7 +3239,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       try {
         const existing=renderer.xr.getSession();
         if(existing){await existing.end();return;}
-        renderer.xr.setFramebufferScaleFactor(xrFramebufferScale(visualSettings.current.quality));
+        renderer.xr.setFramebufferScaleFactor(xrFramebufferScaleForMode(visualSettings.current.quality, !!visualSettings.current.lockHighVr));
         session=await xr.requestSession("immersive-vr",{optionalFeatures:["local-floor","bounded-floor"]});
         if(vrClosed){await session.end();return;}
         requestedSession=session;
@@ -3246,7 +3247,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Local reference space is guaranteed by immersive VR; floor tracking is optional.
         renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
         await renderer.xr.setSession(session);
-        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.35);
+        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.lockHighVr?0:visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.35);
         if(vrClosed)await session.end().catch(()=>{});
         else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
       } catch(error) {
@@ -3401,7 +3402,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;xrBudget={cap:xrQualityLimit(requestedQuality),slow:0,fast:0};}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?xrBudget.cap:softwareDesktop?0:desktopGovernor.cap);
+      const lockVr=!!visualSettings.current.lockHighVr;
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:presenting&&lockVr?requestedQuality:adaptiveRenderQuality(requestedQuality,presenting?xrBudget.cap:softwareDesktop?0:desktopGovernor.cap);
       renderer.domElement.dataset.effectiveQuality=activeQuality;renderer.domElement.dataset.activeRenderQuality=activeQuality;
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
@@ -3782,7 +3784,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const photographicSky=outdoor&&activeMood==="daylight"&&outdoorHdr!==null;
       ground.position.y=-lowestFloorDrop(build.current.buildState.ceilings);presentationFloor.position.y=ground.position.y-.01;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance",VISUAL_PRESETS[activeMood].sunPosition);
-      const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
+      const budget=realismBudget(activeQuality,renderer.xr.isPresenting,lockVr);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
       const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
       const daylightChanged=!daylightKey.every((v,i)=>v===windowLightKey[i]);
@@ -4003,9 +4005,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
             const target=(renderer.xr.getSession() as (XRSession&{frameRate?:number})|null)?.frameRate??72;
-            const adaptation=xrQualityWindow(requestedQuality,xrBudget,fps,target,renderer.xr.getFoveation());
-            xrBudget=adaptation;
-            if(adaptation.nextFoveation!==undefined)renderer.xr.setFoveation(adaptation.nextFoveation);
+            if(visualSettings.current.lockHighVr){
+              xrBudget={cap:xrQualityLimit(requestedQuality),slow:0,fast:0};
+              if(renderer.xr.getFoveation()!==undefined&&renderer.xr.getFoveation()!==0)renderer.xr.setFoveation(0);
+            }else{
+              const adaptation=xrQualityWindow(requestedQuality,xrBudget,fps,target,renderer.xr.getFoveation());
+              xrBudget=adaptation;
+              if(adaptation.nextFoveation!==undefined)renderer.xr.setFoveation(adaptation.nextFoveation);
+            }
 
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
