@@ -554,10 +554,9 @@ def compute_ncc_waterproofing_takeoff(
                 waterstop_angle_lm += float(w_mm) / 1000.0
                 seen_ws_ops.add(oid)
 
-    total_membrane_m2 = (
-        round(floor_membrane_m2 + shower_wall_membrane_m2 + upturn_perimeter_lm * 0.15, 3)
-        if wet_rooms_detail and not unresolved_wet_rooms and not unclosed_wet_rooms else None
-    )
+    # what the rooms that were read come to, whether or not another wet room is still missing
+    measured_rooms_m2 = round(floor_membrane_m2 + shower_wall_membrane_m2 + upturn_perimeter_lm * 0.15, 3) if wet_rooms_detail else None
+    total_membrane_m2 = measured_rooms_m2 if not unresolved_wet_rooms and not unclosed_wet_rooms else None
     return {
         "acknowledged": bool(wet_rooms_detail or unresolved_wet_rooms or unclosed_wet_rooms),
         "unresolved_wet_rooms": unresolved_wet_rooms,
@@ -572,6 +571,7 @@ def compute_ncc_waterproofing_takeoff(
         "wall_floor_upturn_150mm_lm": round(upturn_perimeter_lm, 3) if wet_rooms_detail else None,
         "doorway_waterstop_angles_lm": round(waterstop_angle_lm, 3) if waterstop_angle_lm > 0 else None,
         "total_waterproofing_membrane_m2": total_membrane_m2,
+        "measured_rooms_waterproofing_membrane_m2": measured_rooms_m2,
         "rooms": wet_rooms_detail,
     }
 

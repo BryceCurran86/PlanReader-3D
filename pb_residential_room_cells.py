@@ -677,6 +677,10 @@ def rooms_named_from_the_key(page, regions, key, ocr_engine, dpis=(200, 300)) ->
     return out
 
 
+# floor this large, and larger than the room it lies open to, is a space nobody named: a void or a room whose name was not read
+MOST_GIVEN_TO_A_SMALLER_ROOM_M2 = 10.0
+
+
 def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, solid_walls=(), stairs=(),
                              keep=(), names=()) -> list[dict[str, Any]]:
     """The regions, with the floor inside the outer wall that no room reached given to the room it lies open to.
@@ -704,6 +708,7 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
               if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon() for r in regions]
     nameless = {i: s for i, s in enumerate(shapes) if regions[i].get("role") != "named_region" and str(regions[i].get("region_id") or "") not in keep}
     shapes = [Polygon() if i in nameless else s for i, s in enumerate(shapes)]
+    started_at = [s.area for s in shapes]
     line = drawn.buffer(10.0 * mm)
     thin = MIN_CUPBOARD_WIDTH_MM / 2.0 * mm
     out, gap = [dict(r) for r in regions], SKIN_MM * mm
@@ -731,6 +736,10 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                    and not OUTDOOR_SPACE_RE.search(t)) if best is None or n not in (out[best].get("labels") or ())]
             if best is not None and not own:
                 if str(out[best].get("region_id") or "") in keep:
+                    continue
+                had = started_at[best] if best < len(started_at) else 0.0
+                given = shapes[best].area - had + piece.area
+                if given > had and given * m2 >= MOST_GIVEN_TO_A_SMALLER_ROOM_M2:
                     continue
                 others = unary_union([s for j, s in enumerate(shapes) if j != best])
                 one = unary_union([shapes[best], piece]).buffer(gap / 2.0 + 0.01, join_style=2).buffer(-gap / 2.0 - 0.01, join_style=2)

@@ -64,7 +64,7 @@ import { CataloguePricingPanel } from "./CataloguePricingPanel";
 import { isRoughIn } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
 import { ItemCataloguePanel } from "./ItemCataloguePanel";
-import { getCatalogueItem, itemCanRotate } from "./itemCatalogue";
+import { ITEM_CATALOGUE, getCatalogueItem, itemCanRotate } from "./itemCatalogue";
 import { applyWallPaintBatch, restoreSurfaceFinishes, originalLocalFixture, restoreLocalFloorFixture, currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
 import type { ItemDraft, ItemHit, PlacedItem } from "./itemPlacement";
 import type { ItemAction } from "./catalogueMenu";
@@ -205,6 +205,13 @@ export function App() {
   const [coPresencePeers, setCoPresencePeers] = useState<CoPresencePeer[]>([]);
   const [questHttpsOrigin, setQuestHttpsOrigin] = useState<string>("");
   const [coPresenceDraftRev, setCoPresenceDraftRev] = useState(1);
+  const [roomsBulkOpen, setRoomsBulkOpen] = useState(false);
+  const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
+  const [bulkPaintId, setBulkPaintId] = useState<string>(() => ITEM_CATALOGUE.find(i => i.group === "paint" && i.visual.kind === "surface")?.id ?? "");
+  const [bulkFloorFinish, setBulkFloorFinish] = useState<"timber" | "tile" | "carpet" | "vinyl" | "concrete">("timber");
+  const [bulkCeilingMm, setBulkCeilingMm] = useState<number>(2700);
+  const [bulkSyncWalls, setBulkSyncWalls] = useState<boolean>(true);
+  const [bulkJunction, setBulkJunction] = useState<"square-set" | "cove" | "shadowline">("square-set");
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
   const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
@@ -1541,6 +1548,21 @@ export function App() {
         {manifest && (
           <button
             type="button"
+            aria-expanded={roomsBulkOpen}
+            onClick={() => setRoomsBulkOpen(v => !v)}
+            style={{
+              background: roomsBulkOpen ? "#4338ca" : undefined,
+              color: roomsBulkOpen ? "#eef2ff" : undefined,
+              borderColor: roomsBulkOpen ? "#818cf8" : undefined,
+            }}
+            title="Select 1 room, multiple rooms, or the entire internal area to change wall paint, flooring, ceiling height, and cornice/square-set all at once"
+          >
+            Rooms &amp; Bulk Finishes
+          </button>
+        )}
+        {manifest && (
+          <button
+            type="button"
             aria-expanded={coPresenceDrawerOpen}
             onClick={() => setCoPresenceDrawerOpen(v => !v)}
             style={{
@@ -1623,6 +1645,138 @@ export function App() {
         </div>
       </section>
     )}
+    {roomsBulkOpen && manifest && (() => {
+      const scope = scopeKey(manifest);
+      const levelRooms = buildState.ceilings.filter(c => c.scopeKey === scope && (!buildLevel || c.levelId === buildLevel));
+      const paintItems = ITEM_CATALOGUE.filter(i => i.group === "paint" && i.visual.kind === "surface");
+      const activeIds = selectedRoomIds.filter(id => levelRooms.some(r => r.proposalId === id));
+      const allSelected = levelRooms.length > 0 && activeIds.length === levelRooms.length;
+      const toggleRoom = (id: string) => setSelectedRoomIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+      const applyBulkPaint = () => {
+        if (!bulkPaintId || !activeIds.length) return;
+        const chosenRooms = levelRooms.filter(r => activeIds.includes(r.proposalId));
+        const roomBoxes = chosenRooms.map(c => {
+          const pts = c.polygon && c.polygon.length >= 3 ? c.polygon : [c.start, c.end];
+          return {
+            minX: Math.min(...pts.map(p => p[0])) - 0.35,
+            maxX: Math.max(...pts.map(p => p[0])) + 0.35,
+            minZ: Math.min(...pts.map(p => p[1])) - 0.35,
+            maxZ: Math.max(...pts.map(p => p[1])) + 0.35,
+          };
+        });
+        const levelWalls = buildState.walls.filter(w => w.scopeKey === scope && (!buildLevel || w.levelId === buildLevel));
+        const hits: ItemHit[] = [];
+        for (const w of levelWalls) {
+          const midX = (w.start[0] + w.end[0]) / 2;
+          const midZ = (w.start[1] + w.end[1]) / 2;
+          const touches = allSelected || roomBoxes.some(b => midX >= b.minX && midX <= b.maxX && midZ >= b.minZ && midZ <= b.maxZ);
+          if (!touches) continue;
+          const dx = w.end[0] - w.start[0], dz = w.end[1] - w.start[1];
+          const len = Math.hypot(dx, dz) || 1;
+          const nx = -dz / len, nz = dx / len;
+          const isExt = w.assembly?.sourceRole === "exterior" || w.assembly?.profile?.startsWith("external");
+          const sides: (1 | -1)[] = isExt ? (w.assembly?.exteriorSide === "right" ? [1] : [-1]) : [1, -1];
+          for (const side of sides) {
+            hits.push({
+              hostId: `draft-wall:${w.proposalId}`,
+              target: "wall",
+              point: [midX, Math.min(1.2, w.heightM * 0.5), midZ],
+              normal: [nx * side, 0, nz * side],
+              side,
+            });
+          }
+        }
+        if (hits.length) {
+          onItemAction({ kind: "batch-wall-paint", itemId: bulkPaintId, hits });
+          setToolMessage(`Painted ${hits.length} interior wall faces across ${activeIds.length} room(s) · one undo.`);
+        }
+      };
+      return (
+        <section className="live-cost-drawer" aria-label="Rooms and bulk finishes panel" style={{ borderColor: "#818cf8" }}>
+          <div className="live-cost-drawer-head">
+            <div>
+              <strong>Rooms &amp; Whole-House Bulk Finishes</strong>
+              <span className="muted"> · Select 1 room, multiple rooms, or the entire internal area to update wall colour, flooring, ceiling height &amp; square-set/cornice all at once.</span>
+            </div>
+            <button type="button" onClick={() => setRoomsBulkOpen(false)}>Close ✕</button>
+          </div>
+          <div className="quick-preset-row" style={{ marginTop: "8px", flexWrap: "wrap", gap: "6px" }}>
+            <button type="button" style={{ background: allSelected ? "#4338ca" : undefined, color: allSelected ? "#fff" : undefined }} onClick={() => setSelectedRoomIds(levelRooms.map(r => r.proposalId))}>
+              Select Entire Internal Area ({levelRooms.length} rooms)
+            </button>
+            <button type="button" onClick={() => setSelectedRoomIds([])}>Clear Selection</button>
+            <span className="muted" style={{ alignSelf: "center" }}>Selected: <strong>{activeIds.length}</strong> / {levelRooms.length}</span>
+          </div>
+          <div className="quick-preset-row" style={{ marginTop: "6px", flexWrap: "wrap", gap: "5px", maxHeight: "96px", overflowY: "auto" }}>
+            {levelRooms.map((r, idx) => {
+              const selected = activeIds.includes(r.proposalId);
+              const sched = liveRoomSchedule[idx];
+              const label = sched?.label || `Room ${idx + 1}`;
+              return (
+                <button
+                  key={r.proposalId}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => toggleRoom(r.proposalId)}
+                  style={{
+                    fontSize: "12px",
+                    padding: "3px 8px",
+                    background: selected ? "#312e81" : undefined,
+                    color: selected ? "#e0e7ff" : undefined,
+                    borderColor: selected ? "#818cf8" : undefined,
+                  }}
+                >
+                  {selected ? "☑" : "☐"} {label} · {r.previewFloorFinish ?? "floor"} · {Math.round(r.heightM * 1000)}mm
+                </button>
+              );
+            })}
+          </div>
+          <div className="quick-preset-row" style={{ marginTop: "10px", flexWrap: "wrap", gap: "10px", alignItems: "flex-end" }}>
+            <label>Wall Paint
+              <select value={bulkPaintId} onChange={e => setBulkPaintId(e.currentTarget.value)}>
+                {paintItems.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={!activeIds.length || !bulkPaintId} onClick={applyBulkPaint}>Apply Wall Paint</button>
+
+            <label>Flooring
+              <select value={bulkFloorFinish} onChange={e => setBulkFloorFinish(e.currentTarget.value as "timber" | "tile" | "carpet" | "vinyl" | "concrete")}>
+                <option value="timber">Timber / Hybrid Plank</option>
+                <option value="tile">Porcelain Tile</option>
+                <option value="carpet">Carpet</option>
+                <option value="vinyl">Vinyl Plank</option>
+                <option value="concrete">Polished Concrete</option>
+              </select>
+            </label>
+            <button type="button" disabled={!activeIds.length} onClick={() => {
+              onBuildAction({ kind: "batch-room-properties", ceilingIds: activeIds, allRooms: allSelected, floorFinish: bulkFloorFinish });
+              setToolMessage(`Updated flooring to ${bulkFloorFinish} across ${activeIds.length} room(s) · one undo.`);
+            }}>Apply Flooring</button>
+
+            <label>Ceiling Height (mm)
+              <input type="number" min={2100} max={5500} step={50} value={bulkCeilingMm} onChange={e => setBulkCeilingMm(Number(e.currentTarget.value) || 2550)} style={{ width: "86px" }} />
+            </label>
+            <label style={{ fontSize: "12px" }}><input type="checkbox" checked={bulkSyncWalls} onChange={e => setBulkSyncWalls(e.currentTarget.checked)} /> Sync walls</label>
+            <button type="button" disabled={!activeIds.length} onClick={() => {
+              onBuildAction({ kind: "batch-room-properties", ceilingIds: activeIds, allRooms: allSelected, ceilingHeightM: bulkCeilingMm / 1000, syncWallHeights: bulkSyncWalls });
+              setToolMessage(`Set ceiling height to ${bulkCeilingMm} mm across ${activeIds.length} room(s) · one undo.`);
+            }}>Apply Height</button>
+
+            <label>Ceiling Junction
+              <select value={bulkJunction} onChange={e => setBulkJunction(e.currentTarget.value as "square-set" | "cove" | "shadowline")}>
+                <option value="square-set">Square Set</option>
+                <option value="cove">Cove Cornice</option>
+                <option value="shadowline">Shadowline</option>
+              </select>
+            </label>
+            <button type="button" disabled={!activeIds.length} onClick={() => {
+              onBuildAction({ kind: "batch-room-properties", ceilingIds: activeIds, allRooms: allSelected, junction: bulkJunction });
+              setToolMessage(`Set ceiling junction to ${bulkJunction} across ${activeIds.length} room(s) · one undo.`);
+            }}>Apply Junction</button>
+          </div>
+        </section>
+      );
+    })()}
     {coPresenceDrawerOpen && manifest && (
       <section className="live-cost-drawer" aria-label="Multi-user VR session panel" style={{ borderColor: "#10b981" }}>
         <div className="live-cost-drawer-head">

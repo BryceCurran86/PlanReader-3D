@@ -63,6 +63,13 @@ def test_unresolved_wet_room_holds_total_but_keeps_other_room_candidates(unresol
     assert unresolved["display_name"] in reasons
     assert result["total_waterproofing_membrane_m2"] is None
     assert result["rooms"][0]["floor_membrane_m2"] == 4.0
+    # the take-off still shows what was measured, held for review, and names the room it leaves out
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    rows = {r["key"]: r for r in build_takeoff_schedule({"complete_trades": {"waterproofing": result}})["rows"]}
+    assert rows["membrane"]["quantity"] == result["measured_rooms_waterproofing_membrane_m2"] > 4.0
+    assert rows["membrane"]["status"] == "Needs review" and unresolved["display_name"] in rows["membrane"]["note"]
+    assert rows["membrane.floor"]["quantity"] == 4.0
     assert result["doorway_waterstop_angles_lm"] is None
 
 

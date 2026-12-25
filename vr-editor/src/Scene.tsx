@@ -9,7 +9,7 @@ import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
 import {closingWallMesh} from "./closingWallVisual";
 import {sourceRoomFinishBatches,doorwayFinishes,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
-import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
+import {validFloorFinishRegions,finishVertices,snapPointInsideBoundary} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
 import {lowestFloorDrop,wallsFromMainFloor} from "./steppedFloors";
 import {localBuildingShell} from "./connectedDraftShell";
@@ -29,6 +29,7 @@ import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
 import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScaleForMode,indirectEnvironmentIntensity } from "./visualRealism";
 import { CoPresenceAvatarLayer, type CoPresenceConfig, type CoPresencePeer, type CoPresenceResponse } from "./vrCoPresence";
+import { createStaticArchitectureBatch, freezeStaticMatrices, pruneMicroShadowCasters } from "./vrRenderOptimizer";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
@@ -757,9 +758,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(build.current.buildLevel!==floorPolygon.levelId){floorPolygon=null;updateFloorGuide();reportTool("Floor drawing cancelled: level changed.");return;}
       const hit=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-.002),new THREE.Vector3());
       if(!hit||hit.distanceTo(raycaster.ray.origin)>60){reportTool("Aim down at the floor.");return;}
-      const p:[number,number]=[Math.round(hit.x*100)/100,Math.round(hit.z*100)/100];
+      const p=snapPointInsideBoundary([hit.x,hit.z],build.current.buildState.walls,sceneScope,floorPolygon.levelId,build.current.buildState.floorFinishRegions??[]);
       if(floorPolygon.points.length>=128||floorPolygon.points.some(v=>Math.hypot(v[0]-p[0],v[1]-p[1])<.02)){reportTool("Choose a distinct corner; open toolbox to finish.");return;}
-      floorPolygon.points.push(p);updateFloorGuide();reportTool(floorPolygon.points.length+" corners · open toolbox to apply.");
+      floorPolygon.points.push(p);updateFloorGuide();reportTool(floorPolygon.points.length+" corners (snapped inside boundary) · open toolbox to apply.");
     }
     updateFloorGuide();
     let compactMenu = true;
@@ -1451,6 +1452,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // Never insert them into pickables, original source witness, or quantity DTO.
     const wallAdditionLayer = new THREE.Group();
     const finishedCornices=createFinishedCorniceBatch(scene);
+    const staticArchBatch=createStaticArchitectureBatch(scene, 18);
+    let lastStaticOptKey:readonly unknown[]=[];
+    let lastBatchSaved=0;
     wallAdditionLayer.name = "UnapprovedNewWallStudy";
     scene.add(wallAdditionLayer);
     const serviceLayer=new THREE.Group();serviceLayer.name="Provisional service routes";scene.add(serviceLayer);
@@ -1575,6 +1579,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let wallDaylight:THREE.DataTexture|null=null,ceilingDaylight:THREE.DataTexture|null=null;
     const litSurfaces=new Set<THREE.MeshStandardMaterial>();
     function clearSurfaceDaylight(){
+      staticArchBatch.clear();
       for(const m of litSurfaces){m.lightMap=null;m.needsUpdate=true;}
       litSurfaces.clear();wallDaylight?.dispose();ceilingDaylight?.dispose();wallDaylight=ceilingDaylight=null;
     }
@@ -4138,10 +4143,28 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());renderer.domElement.dataset.lodTriangleSavings=String(itemView.lodTriangleSavings());
       finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
       renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
+      const staticOptKey=[surfaceVisibilityKey,lastAddedWall,currentShell,roomFinishInputs,currentStage,activeMood,activeQuality,wallDaylight,ceilingDaylight];
+      const staticOptChanged=staticOptKey.length!==lastStaticOptKey.length||!staticOptKey.every((v,i)=>Object.is(v,lastStaticOptKey[i]));
+      if(staticOptChanged){
+        lastStaticOptKey=staticOptKey;
+        pruneMicroShadowCasters([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],0.16);
+        freezeStaticMatrices([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer,junctionLayer]);
+      }
+      const batchSkipIds=new Set<string>();
+      if(selectedDraftId)batchSkipIds.add(selectedDraftId);
+      if(hoveredDraftId)batchSkipIds.add(hoveredDraftId);
+      staticArchBatch.refresh(
+        [wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],
+        staticOptKey,
+        !topEditing()&&!appliedProjection&&!modelDragActive(),
+        batchSkipIds,
+      );
+      lastBatchSaved=staticArchBatch.saved();
+      renderer.domElement.dataset.staticBatchDrawSavings=String(lastBatchSaved);
       refreshFlags();
       renderer.render(scene, camera);
       const frameWorkMs=performance.now()-renderStarted;
-      if(!presenting)desktopGovernor.complete(now,frameWorkMs);
+      if(!presenting&&!staticOptChanged)desktopGovernor.complete(now,frameWorkMs);
       // P15: Rolling live performance & pool telemetry exposed for Desktop & Quest 3 diagnostics
       const perfSnap=perfTelemetry.recordFrame(now,frameWorkMs,renderer.info);
       if(perfSnap){
@@ -4239,6 +4262,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }).catch(() => {});
       }
       coPresenceLayer.dispose();
+      staticArchBatch.dispose();
       renderer.domElement.removeEventListener("wheel", onCanvasWheel);
       renderer.domElement.removeEventListener("pointerdown", pointerDown, true);
       renderer.domElement.removeEventListener("pointerup", pointerUp);
