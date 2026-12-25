@@ -47,6 +47,117 @@ def detect_lan_ip() -> str:
         return "127.0.0.1"
 
 
+_CO_PRESENCE_CLIENT_COLORS = ("#38bdf8", "#10b981", "#f43f5e", "#a855f7", "#14b8a6", "#ec4899")
+
+
+class VRCoPresenceHub:
+    """Thread-safe multi-user VR room relay for Builder + multiple Clients."""
+
+    def __init__(self, ttl_seconds: float = 8.0) -> None:
+        self._ttl = float(ttl_seconds)
+        self._lock = threading.Lock()
+        self._rooms: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _clean_room(room: str) -> str:
+        cleaned = "".join(ch for ch in str(room).upper().strip() if ch.isalnum() or ch in ("-", "_"))
+        return cleaned[:40] or "DEFAULT"
+
+    def _prune_locked(self, room_data: dict[str, Any], now: float) -> None:
+        stale = [pid for pid, p in room_data["peers"].items() if now - float(p.get("lastSeen", 0.0)) > self._ttl]
+        for pid in stale:
+            room_data["peers"].pop(pid, None)
+
+    def update_presence(self, room: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        now = time.time()
+        peer_id = str(payload.get("peerId") or "").strip()[:64]
+        if not peer_id:
+            raise ValueError("peerId is required")
+        role = "builder" if str(payload.get("role", "client")).lower() == "builder" else "client"
+        name = str(payload.get("name") or ("Builder" if role == "builder" else "Client")).strip()[:40]
+        with self._lock:
+            room_data = self._rooms.setdefault(
+                room_key,
+                {"peers": {}, "sharedDraft": None, "sharedDraftRevision": 0, "colorIndex": 0},
+            )
+            self._prune_locked(room_data, now)
+            existing = room_data["peers"].get(peer_id)
+            if existing and existing.get("color"):
+                color = str(existing["color"])
+            elif role == "builder":
+                color = "#f59e0b"
+            else:
+                idx = int(room_data["colorIndex"])
+                room_data["colorIndex"] = idx + 1
+                color = _CO_PRESENCE_CLIENT_COLORS[idx % len(_CO_PRESENCE_CLIENT_COLORS)]
+            peer_record: dict[str, Any] = {
+                "peerId": peer_id,
+                "name": name,
+                "role": role,
+                "color": color,
+                "workspace": str(payload.get("workspace") or ""),
+                "inVr": bool(payload.get("inVr", False)),
+                "head": payload.get("head") if isinstance(payload.get("head"), list) else [0.0, 1.65, 0.0],
+                "yaw": float(payload.get("yaw", 0.0) or 0.0),
+                "pitch": float(payload.get("pitch", 0.0) or 0.0),
+                "leftHand": payload.get("leftHand") if isinstance(payload.get("leftHand"), list) else None,
+                "rightHand": payload.get("rightHand") if isinstance(payload.get("rightHand"), list) else None,
+                "laser": payload.get("laser") if isinstance(payload.get("laser"), dict) else None,
+                "lastSeen": now,
+            }
+            room_data["peers"][peer_id] = peer_record
+            incoming_rev = int(payload.get("draftRevision", 0) or 0)
+            if role == "builder" and payload.get("draft") is not None and incoming_rev > int(room_data["sharedDraftRevision"]):
+                room_data["sharedDraft"] = payload.get("draft")
+                room_data["sharedDraftRevision"] = incoming_rev
+            known_rev = int(payload.get("knownDraftRevision", 0) or 0)
+            include_draft = (
+                room_data["sharedDraft"] is not None
+                and int(room_data["sharedDraftRevision"]) > known_rev
+                and role != "builder"
+            )
+            peers_list = list(room_data["peers"].values())
+            return {
+                "room": room_key,
+                "serverTime": now,
+                "count": len(peers_list),
+                "peers": peers_list,
+                "sharedDraftRevision": int(room_data["sharedDraftRevision"]),
+                "sharedDraft": room_data["sharedDraft"] if include_draft else None,
+            }
+
+    def get_state(self, room: str) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        now = time.time()
+        with self._lock:
+            room_data = self._rooms.get(room_key)
+            if not room_data:
+                return {"room": room_key, "serverTime": now, "count": 0, "peers": [], "sharedDraftRevision": 0}
+            self._prune_locked(room_data, now)
+            peers_list = list(room_data["peers"].values())
+            return {
+                "room": room_key,
+                "serverTime": now,
+                "count": len(peers_list),
+                "peers": peers_list,
+                "sharedDraftRevision": int(room_data["sharedDraftRevision"]),
+            }
+
+    def leave(self, room: str, peer_id: str) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        pid = str(peer_id or "").strip()
+        with self._lock:
+            room_data = self._rooms.get(room_key)
+            if room_data and pid in room_data["peers"]:
+                room_data["peers"].pop(pid, None)
+            count = len(room_data["peers"]) if room_data else 0
+            return {"room": room_key, "left": pid, "count": count}
+
+
+_GLOBAL_CO_PRESENCE_HUB = VRCoPresenceHub()
+
+
 def publish_workspace_to_local_vr(
     workspace_slug: str,
     *,
@@ -269,8 +380,13 @@ def create_vr_handler(
                         "service": "planreader-vr-studio",
                         "dist_ready": (DIST_DIR / "index.html").is_file(),
                         "workspaces_count": len(workspaces),
+                        "quest_https_url": f"https://{detect_lan_ip()}:8443",
                     },
                 )
+                return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/state"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/state", 1)[0].strip("/")
+                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.get_state(room))
                 return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/manifest"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/manifest", 1)[0].strip("/")
@@ -334,6 +450,22 @@ def create_vr_handler(
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
+                return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/presence"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/presence", 1)[0].strip("/")
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.update_presence(room, body))
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/leave"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/leave", 1)[0].strip("/")
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.leave(room, str(body.get("peerId") or "")))
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
             if path == "/api/review-issues":
                 try:
