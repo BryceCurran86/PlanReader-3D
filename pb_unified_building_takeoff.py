@@ -557,21 +557,24 @@ def build_unified_nine_trade_takeoff(
     exterior_wall_envelope: Mapping[str, Any] | None = None,
     source_sha256: str = "residential-source",
 ) -> dict[str, Any]:
-    """Assemble the complete 9-trade building takeoff ledger from locked ordered geometry."""
+    """Assemble the review ledger; a sheet-level joinery datum is not an opening height."""
     from pb_residential_materials_measurements import DEFAULT_PLASTERBOARD_ALLOWANCE_MM, read_dimension_face_basis
     face_basis = read_dimension_face_basis(page_words)
     to_frame = face_basis["basis"] == "wall_frame"
+    # A sheet-level joinery datum does not establish an individual opening's height.
     bound_openings = [
-        measure_opening_with_jamb_rule(
-            {
-                **op,
-                "width_mm": op.get("width_mm") or op.get("printed_width_mm") or op.get("takeoff_width_mm"),
-                "height_mm": op.get("height_mm") or op.get("opening_height_mm"),
-            },
-            mm_per_pt=mm_per_pt,
-            default_head_height_mm=joinery_head_height_mm,
-            wall_height_mm=wall_height_mm,
-        ).to_dict()
+        {
+            **measure_opening_with_jamb_rule(
+                {
+                    **op,
+                    "width_mm": op.get("width_mm") or op.get("printed_width_mm") or op.get("takeoff_width_mm"),
+                    "height_mm": op.get("height_mm") or op.get("opening_height_mm"),
+                },
+                mm_per_pt=mm_per_pt,
+                wall_height_mm=wall_height_mm,
+            ).to_dict(),
+            **({"height_evidence": dict(op["height_evidence"])} if isinstance(op.get("height_evidence"), Mapping) else {}),
+        }
         for op in openings
     ]
     base_meas = compute_independent_residential_measurements(
@@ -587,7 +590,7 @@ def build_unified_nine_trade_takeoff(
         apply_flooring_extension=True,
         flooring_extension_mm=MIN_FLOORING_EXTENSION_MM,
         apply_doorway_extensions=True,
-        require_explicit_ceiling_profile=False,
+        require_explicit_ceiling_profile=True,
         figured_room_matches=figured_room_matches,
         exterior_wall_envelope=exterior_wall_envelope,
         source_sha256=source_sha256,
@@ -600,7 +603,7 @@ def build_unified_nine_trade_takeoff(
     from pb_residential_materials_measurements import zones_inside_their_parent
     inside_parent = zones_inside_their_parent(regions, figured_room_matches)
     skirting = compute_skirting_takeoff([r for r in regions if str(r.get("region_id") or "") not in inside_parent], bound_openings, mm_per_pt=mm_per_pt, space_accounting=space_accounting)
-    architraves = compute_architrave_takeoff(bound_openings, default_head_height_mm=joinery_head_height_mm)
+    architraves = compute_architrave_takeoff(bound_openings)
     cabinetry = compute_cabinetry_takeoff(
         regions,
         bound_openings,
@@ -621,8 +624,14 @@ def build_unified_nine_trade_takeoff(
         outer_wall_unread=wall_m.get("exterior_perimeter_basis") == "outer_wall_line_not_traced",
     )
 
-    door_area_m2 = round(sum(float(d.get("opening_area_m2") or 0.0) for d in doors), 3)
-    win_area_m2 = round(sum(float(w.get("opening_area_m2") or 0.0) for w in windows), 3)
+    def complete_opening_area(items: Sequence[Mapping[str, Any]]) -> Optional[float]:
+        areas = [item.get("opening_area_m2") for item in items]
+        if not areas or not all(isinstance(area, (int, float)) and math.isfinite(area) and area > 0 for area in areas):
+            return None
+        return round(sum(areas), 3)
+
+    door_area_m2 = complete_opening_area(doors)
+    win_area_m2 = complete_opening_area(windows)
     floor_total_m2 = round(
         sum(
             float(r.get("finished_installation_area_m2") or 0.0)
@@ -630,7 +639,7 @@ def build_unified_nine_trade_takeoff(
             if not r.get("included_in_parent_figured_region_id") and not r.get("open_to_sky") and not r.get("void_to_below")
         ),
         3,
-    )
+    ) or None
 
     ledger = [
         {
@@ -653,7 +662,7 @@ def build_unified_nine_trade_takeoff(
             "trade": "2_doors",
             "acknowledged": len(doors) > 0,
             "status": "MEASURED" if doors else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
-            "primary_quantity": len(doors),
+            "primary_quantity": len(doors) if doors else None,
             "area_m2": door_area_m2,
             "unit": "No.",
             "notes": f"categories={dict(sorted(Counter(classify_opening_category(d) for d in doors).items()))}",
@@ -662,7 +671,7 @@ def build_unified_nine_trade_takeoff(
             "trade": "3_windows",
             "acknowledged": len(windows) > 0,
             "status": "MEASURED" if windows else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
-            "primary_quantity": len(windows),
+            "primary_quantity": len(windows) if windows else None,
             "area_m2": win_area_m2,
             "unit": "No.",
             "notes": f"glazing={dict(sorted(Counter(w.get('glazing_type') or 'unspecified' for w in windows).items()))}",
@@ -678,7 +687,7 @@ def build_unified_nine_trade_takeoff(
         {
             "trade": "5_floors",
             "acknowledged": len(base_meas.get("floor_measurements") or ()) > 0,
-            "status": "MEASURED" if floor_total_m2 > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+            "status": "MEASURED" if floor_total_m2 is not None else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
             "primary_quantity": floor_total_m2,
             "unit": "m²",
             "notes": f"by_finish={base_meas.get('floor_totals_by_finish_m2', {})}, transitions={len(base_meas.get('doorway_finish_transitions') or ())}",
@@ -917,7 +926,9 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
             items.append({"category": "opening_width_discrepancy", "detail": f"{op.get('opening_id')} {op.get('label')} delta={op.get('printed_vs_geometric_delta_mm')}mm"})
     drawn = evidence.get("drawn_opening_audit") or {}
     for row in drawn.get("printed_tags_exceed_openings") or ():
-        items.append({"category": "tagged_openings_not_read", "detail": f"the plan prints {row['tags_printed']} {row['kind']} tags ({', '.join(row['tags'])}) but only {row['openings_read']} {row['kind']} openings were read; add the missing ones before using wall areas"})
+        from pb_residential_takeoff_schedule import opening_tag_shortfall_note
+        items.append({"category": "tagged_openings_not_read",
+                      "detail": f"{opening_tag_shortfall_note(row)}. Review labels: {', '.join(row['tags'])}"})
     if drawn.get("sliding_panels_without_a_name"):
         rows = drawn["sliding_panels_without_a_name"]
         items.append({"category": "sliding_panels_without_a_name", "detail": f"{len(rows)} sets of sliding panels have nothing printed to say whether they are a door, robe or window ({', '.join(str(round(r['gap_width_mm'])) for r in rows)} mm wide); name them before using wall areas"})
@@ -929,6 +940,9 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     merged = ((evidence.get("complete_trades") or {}).get("waterproofing") or {}).get("unresolved_wet_rooms") or ()
     if merged:
         items.append({"category": "wet_room_joined_to_dry_rooms", "detail": f"{', '.join(merged)} traced as one space, so the wet part's waterproofing is not measured; split the room or enter it"})
+    unclosed = ((evidence.get("complete_trades") or {}).get("waterproofing") or {}).get("unclosed_wet_rooms") or ()
+    if unclosed:
+        items.append({"category": "wet_room_boundary_unclosed", "detail": f"{', '.join(unclosed)} has no closed wet-room boundary, so its waterproofing is not measured; trace or enter it"})
     tiling = (evidence.get("complete_trades") or {}).get("wall_tiling_and_painting_split") or {}
     if tiling.get("wall_tiling_status") == "ASSUMED_EXTENT_NEEDS_REVIEW":
         items.append({"category": "wall_tiling_extent_not_drawn", "detail": f"the plans mention wall tiles but do not draw which walls carry them; {tiling.get('internal_wall_tiling_m2')} m2 is an assumption, so confirm or enter the wall tiling"})
@@ -953,7 +967,10 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     elif chain.get("status") == "UNAVAILABLE":
         items.append({"category": "scale_rests_on_printed_scale_only", "detail": "this plan prints no size over a drawn interval, so its scale cannot be checked; confirm one known length on site or with the designer"})
     elif chain.get("status") == "UNVERIFIED":
-        items.append({"category": "scale_not_verified_against_dimension_chains", "detail": f"{chain.get('agreeing_intervals')} of {chain.get('intervals_measured')} printed sizes agree; at least three chains in both directions are needed"})
+        detail = ("equally supported dimension chains indicate conflicting scales; establish which viewport each chain belongs to"
+                  if chain.get("reason") == "conflicting_dimension_chain_scales"
+                  else f"{chain.get('agreeing_intervals')} of {chain.get('intervals_measured')} printed sizes agree; at least three chains in both directions are needed")
+        items.append({"category": "scale_not_verified_against_dimension_chains", "detail": detail})
     sums = evidence.get("dimension_chain_sums") or {}
     for row in sums.get("open") or ():
         items.append({"category": "dimensions_do_not_add_up", "detail": f"{' + '.join(f'{v:g}' for v in row['sizes_mm'])} = {sum(row['sizes_mm']):g}, overall printed {row['overall_mm']:g} ({row['difference_mm']:+g} mm)"})
@@ -1006,7 +1023,6 @@ def build_vr_scene_handoff_from_ordered_geometry(
     scale_m = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else None
     he = ev.get("heights_evidence") or {}
     wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm")
-    head_h_mm = he.get("joinery_head_height_mm")
     cf = ev.get("ceiling_features") or {}
     pitch_deg = cf.get("dominant_pitch_degrees")
     oa = ev.get("opening_completeness_audit") or {}
@@ -1040,7 +1056,7 @@ def build_vr_scene_handoff_from_ordered_geometry(
             "adjacent_room_ids": op.get("adjacent_room_ids") or [],
             "adjacent_room_names": op.get("adjacent_room_names") or [],
             "width_m": round(float(op["takeoff_width_mm"]) / 1000.0, 4) if op.get("takeoff_width_mm") else None,
-            "height_m": round(float(op["opening_height_mm"] or head_h_mm) / 1000.0, 4) if (op.get("opening_height_mm") or head_h_mm) else None,
+            "height_m": round(float(op["opening_height_mm"]) / 1000.0, 4) if op.get("opening_height_mm") else None,
             "sill_m": round(float(op["sill_height_mm"]) / 1000.0, 4) if op.get("sill_height_mm") is not None else 0.0,
             "swing_direction": op.get("swing_direction"),
             "glazing_transparent": is_glazed,

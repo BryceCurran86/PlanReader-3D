@@ -9,6 +9,7 @@ from shapely.geometry import Polygon, box
 from pb_next_wall_ring_preview import _closed_union
 from pb_source_layer_roles import source_wall_layer_role, layer_words
 from pb_shared_native_vector_inventory import shared_native_inventory_scope
+from pb_source_floor_plan_page_scope import _owned_pdf_scope_cache
 
 
 # This is the controller contract, not another geometry or measurement engine.
@@ -73,7 +74,10 @@ class _PageStageOrder:
         self.progress(f"Page {self.page_index+1}: {stage}")
 
     def require_identity(self, row):
-        if row.get("source_sha256") != self.source_digest or row.get("page_index") != self.page_index:
+        if (not isinstance(row, dict)
+                or row.get("source_sha256") != self.source_digest
+                or type(row.get("page_index")) is not int
+                or row.get("page_index") != self.page_index):
             raise ValueError("ordered_geometry_source_identity_mismatch")
 
     def require_candidate(self, row):
@@ -295,6 +299,7 @@ def _run_with_the_plan_on_its_own(source,*,expected_source_sha256=None,progress=
 
 
 @shared_native_inventory_scope()
+@_owned_pdf_scope_cache()
 def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """The ordered review of one document, whichever way its sheets were filed (CL04).
 
@@ -333,18 +338,18 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
 
     Review candidates only: no fallback to a guessed envelope or old takeoff.
     """
-    from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages, FLOOR_PLAN
+    from pb_source_floor_plan_page_scope import _classify_owned_pdf_scope, FLOOR_PLAN
     from pb_new_source_trace_preview import source_native_trace_preview
     from pb_geometry_approved_interior import trace_approved_interior, structural_plan_with_legend_only
     from pb_new_source_modality_router import classify_source_page_modality
     from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
     from pb_residential_candidate_review import register_candidate_evidence, collect_candidate_evidence
     from copy import deepcopy
-    source=Path(pdf_path); digest=sha256(source.read_bytes()).hexdigest()
+    source=Path(pdf_path); payload=source.read_bytes(); digest=sha256(payload).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
-    with fitz.open(source) as doc:
-        source_scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True,allow_drawn_titles=True)
+    source_scope=_classify_owned_pdf_scope(payload)
+    with fitz.open(stream=payload,filetype='pdf') as doc:
         decisions=tuple(source_scope.decisions)
         if sorted(d.page_index for d in decisions) != list(range(len(doc))):
             raise ValueError('ordered_geometry_document_page_scope_invalid')
@@ -394,13 +399,14 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 shared_ocr=None
         _read_sheets_ahead(page_index)
         traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr)
+        stages.require_identity(traced)
         if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
             raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
         stages.done('outlined_vector_scale_and_walls_checked')
         stages.done('outlined_vector_wall_inventory_locked')
         stages.done('outlined_vector_openings_and_faces_collected')
         stages.done('bounded_regions_and_shared_spaces')
-        result=dict(traced,source_sha256=digest,page_index=page_index,stage_order=list(stages.raw),review_only=True)
+        result=dict(traced,stage_order=list(stages.raw),review_only=True)
         stages.require_candidate(result)
         scale_val=float(result['mm_per_pt'])
         fig_witnesses=[
@@ -447,9 +453,16 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             elif route=='outlined_vector_cad':
                 result,dimension_stage=_outlined_review(d.page_index,stages)
             else:
+                dimension_review=None
                 try:
                     exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
                     stages.require_identity(exterior)
+                    if exterior.get('native_preflight_status')!='CANDIDATE':
+                        dimension_review=exterior.get('ring_dimension_review')
+                        reason=exterior.get('reason')
+                        if not isinstance(reason,str) or not reason:
+                            reason='native_preflight_reason_missing'
+                        raise ValueError(f'exterior_preflight:{reason}')
                     # Only the historical exterior replay validator can admit the
                     # interior. Its callback records actual acceptance, not launch.
                     baseline=trace_approved_interior(source,exterior,progress=progress,
@@ -484,6 +497,8 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     routes[d.page_index]='native_vector_to_cad_review'
                     result['native_route_abstained_reason']=str(native_exc)
                     result['source_route_fallback']='native_vector_to_cad_review'
+                    if dimension_review is not None:
+                        result['native_exterior_dimension_review']=dimension_review
             result['pipeline_receipt']=stages.receipt(accepted=True)
             reports.append(result)
             awaiting_evidence.append((len(reports)-1,d,stages,result,dimension_stage))
@@ -501,10 +516,12 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         if unproven:
             from pb_source_floor_plan_page_scope import drawn_floor_plan_title
             titles={d.page_index:d.title for d in decisions}
-            if may_be_storeys_of_one_building([titles.get(i) or drawn_floor_plan_title(doc[i]) for i in unproven]):
+            with fitz.open(stream=payload,filetype='pdf') as title_doc:
+                storey_titles=[titles.get(i) or drawn_floor_plan_title(title_doc[i]) for i in unproven]
+            if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
-    except (ValueError,KeyError,TypeError,IndexError,AttributeError):
-        storeys={}
+    except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
+        raise RuntimeError('ordered_geometry_storey_reconciliation_failed') from exc
     opening_heights=None
     for slot,d,stages,result,dimension_stage in awaiting_evidence:
         try:

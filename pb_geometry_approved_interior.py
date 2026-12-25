@@ -123,7 +123,7 @@ def clean_ordered_native_rows(page, raw, words):
 
 def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None,
                             on_exterior_replayed=lambda:None):
-    from pb_source_floor_plan_page_scope import classify_source_floor_plan_pages, FLOOR_PLAN
+    from pb_source_floor_plan_page_scope import _classify_owned_pdf_scope, FLOOR_PLAN
     from pb_source_room_label_authority import _normalized_room_line
     from pb_source_owned_doorway_chord_preview_shadow import source_owned_doorway_chord_shadow
     from pb_geometry_hash_correction import reconstruct_hash_geometry
@@ -132,9 +132,9 @@ def trace_approved_interior(pdf_path, receipt, *, progress=lambda message:None,
     payload = Path(pdf_path).read_bytes()
     digest = sha256(payload).hexdigest()
     page_index = receipt['page_index']
+    scope=_classify_owned_pdf_scope(payload)
     with fitz.open(stream=payload,filetype='pdf') as doc:
         page=doc[page_index]
-        scope=classify_source_floor_plan_pages(doc,range(len(doc)),allow_corroborated_ocr_titles=True,allow_drawn_titles=True)
         decision=next((d for d in scope.decisions if d.page_index==page_index),None)
         if not structural_plan_with_legend_only(decision):
             raise ValueError('reviewed_exterior_not_on_isolated_structural_plan')

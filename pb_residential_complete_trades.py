@@ -493,7 +493,8 @@ def compute_ncc_waterproofing_takeoff(
     waterstop_angle_lm = 0.0
     wet_room_ids: set[str] = set()
     wet_rooms_detail: list[dict[str, Any]] = []
-    joined_to_dry: list[str] = []
+    unresolved_wet_rooms: list[str] = []
+    unclosed_wet_rooms: list[str] = []
 
     for reg in regions:
         rid = str(reg.get("region_id") or "")
@@ -505,9 +506,10 @@ def compute_ncc_waterproofing_takeoff(
             continue
         poly = _polygon_from_region(reg)
         if poly is None:
+            unclosed_wet_rooms.append(dn)
             continue
         if wet_room_holds_dry_rooms(reg):
-            joined_to_dry.append(dn)
+            unresolved_wet_rooms.append(dn)
             continue
         wet_room_ids.add(rid)
         area_m2 = poly.area * area_factor
@@ -535,7 +537,7 @@ def compute_ncc_waterproofing_takeoff(
     if drawn_showers and allowed:
         not_drawn = max(0, len(allowed) - len(drawn_showers))
         shower_wall_membrane_m2 = sum(drawn_showers.values()) / 1000.0 * 1.8 + not_drawn * round(2.4 * 1.8, 3)
-        shower_basis = "shower_walls_drawn_on_elevations_x_1_8_m" + (f"_and_allowance_for_{not_drawn}_not_drawn" if not_drawn else "")
+        shower_basis = "shower_walls_drawn_on_elevations_x_assumed_1_8_m_height" + (f"_and_allowance_for_{not_drawn}_not_drawn" if not_drawn else "")
         for r in allowed:
             r["shower_wall_membrane_m2"] = None  # an elevation is titled by room type, not by the room's outline
 
@@ -552,19 +554,23 @@ def compute_ncc_waterproofing_takeoff(
                 waterstop_angle_lm += float(w_mm) / 1000.0
                 seen_ws_ops.add(oid)
 
-    total_membrane_m2 = round(floor_membrane_m2 + shower_wall_membrane_m2 + upturn_perimeter_lm * 0.15, 3)
+    total_membrane_m2 = (
+        round(floor_membrane_m2 + shower_wall_membrane_m2 + upturn_perimeter_lm * 0.15, 3)
+        if wet_rooms_detail and not unresolved_wet_rooms and not unclosed_wet_rooms else None
+    )
     return {
-        "acknowledged": len(wet_rooms_detail) > 0 or bool(joined_to_dry),
-        "unresolved_wet_rooms": joined_to_dry,
+        "acknowledged": bool(wet_rooms_detail or unresolved_wet_rooms or unclosed_wet_rooms),
+        "unresolved_wet_rooms": unresolved_wet_rooms,
+        "unclosed_wet_rooms": unclosed_wet_rooms,
         "shower_wall_basis": shower_basis,
         "drawn_shower_wall_widths_mm": drawn_showers,
-        "status": "ACKNOWLEDGED_PARTIAL" if joined_to_dry else "MEASURED" if total_membrane_m2 > 0 else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
+        "status": "ACKNOWLEDGED_PARTIAL" if unresolved_wet_rooms or unclosed_wet_rooms or allowed else "MEASURED" if total_membrane_m2 is not None else "ABSTAINED_MISSING_SOURCE_EVIDENCE",
         "standard": "NCC 2022 Part 10.2 / AS 3740",
         "wet_room_count": len(wet_rooms_detail),
-        "floor_membrane_m2": round(floor_membrane_m2, 3),
-        "shower_wall_membrane_m2": round(shower_wall_membrane_m2, 3),
-        "wall_floor_upturn_150mm_lm": round(upturn_perimeter_lm, 3),
-        "doorway_waterstop_angles_lm": round(waterstop_angle_lm, 3),
+        "floor_membrane_m2": round(floor_membrane_m2, 3) if wet_rooms_detail else None,
+        "shower_wall_membrane_m2": round(shower_wall_membrane_m2, 3) if wet_rooms_detail else None,
+        "wall_floor_upturn_150mm_lm": round(upturn_perimeter_lm, 3) if wet_rooms_detail else None,
+        "doorway_waterstop_angles_lm": round(waterstop_angle_lm, 3) if waterstop_angle_lm > 0 else None,
         "total_waterproofing_membrane_m2": total_membrane_m2,
         "rooms": wet_rooms_detail,
     }
@@ -689,33 +695,34 @@ def extract_electrical_and_plumbing_fixtures(
     return {
         "electrical": {
             "acknowledged": bool(elec_counts),
-            "status": "MEASURED" if elec_counts else "ABSTAINED_NO_ELECTRICAL_SHEET_EVIDENCE",
+            "status": ("MEASURED" if elec_counts else
+                       "ABSTAINED_NO_ELECTRICAL_FIXTURES_DETECTED" if elec_source_pages else
+                       "ABSTAINED_NO_ELECTRICAL_SHEET_EVIDENCE"),
             "source_pages": elec_source_pages,
-            "total_fixture_count": sum(elec_counts.values()),
+            "total_fixture_count": sum(elec_counts.values()) if elec_counts else None,
             "counts_by_type": dict(sorted(elec_counts.items())),
         },
         "plumbing": {
             "acknowledged": bool(plumb_counts),
-            "status": "MEASURED" if plumb_counts else "ABSTAINED_NO_PLUMBING_FIXTURES",
+            "status": "MEASURED" if plumb_counts else "ABSTAINED_NO_PLUMBING_FIXTURES_DETECTED",
             "source_page": floor_plan_page_index + 1,
-            "total_fixture_count": sum(plumb_counts.values()),
+            "total_fixture_count": sum(plumb_counts.values()) if plumb_counts else None,
             "counts_by_type": dict(sorted(plumb_counts.items())),
         },
     }
 
 
 def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[str, Any]:
-    """Item #8: Aggregate all candidate floor-plan sheets (Ground + Upper + Mezzanine + Stairs/Balconies) into one building rollup."""
+    """List candidate plans without assuming they are storeys or combining their quantities."""
     pages = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE"]
     levels: list[dict[str, Any]] = []
-    totals_by_trade: dict[str, dict[str, Any]] = {}
     stairs_detected = False
     balconies_detected = False
 
     for idx, page in enumerate(pages):
         ev = page.get("residential_review") or {}
         nt = ev.get("unified_nine_trade_takeoff") or {}
-        lvl_name = f"Level {idx + 1} (PDF page {int(page.get('page_index', idx)) + 1})"
+        lvl_name = f"Candidate plan {idx + 1} (PDF page {int(page.get('page_index', idx)) + 1})"
         # drawn treads with an UP/DN mark are a stair whether or not any room is named one
         wells = page.get("stair_wells")
         if (wells.get("wells") if isinstance(wells, Mapping) else wells):
@@ -735,24 +742,17 @@ def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[st
             "subtotal_ex_gst": cost.get("subtotal_ex_gst"),
             "grand_total_inc_gst": cost.get("grand_total_inc_gst"),
         })
-        for row in nt.get("trade_ledger") or ():
-            t = str(row.get("trade") or "")
-            q = row.get("primary_quantity")
-            u = str(row.get("unit") or "")
-            if t not in totals_by_trade:
-                totals_by_trade[t] = {"trade": t, "unit": u, "quantity": 0.0, "levels_counted": 0}
-            if isinstance(q, (int, float)):
-                totals_by_trade[t]["quantity"] = round(totals_by_trade[t]["quantity"] + float(q), 3)
-                totals_by_trade[t]["levels_counted"] += 1
-
     return {
         "schema_version": COMPLETE_TRADES_SCHEMA_VERSION,
-        "storey_count": len(levels),
-        "is_multistorey": len(levels) > 1,
+        "candidate_plan_count": len(levels),
+        "storey_count": None,
+        "is_multistorey": None,
         "stairs_detected": stairs_detected,
         "balconies_detected": balconies_detected,
         "levels": levels,
-        "combined_trade_totals": list(totals_by_trade.values()),
-        "combined_subtotal_ex_gst": round(sum(float(l.get("subtotal_ex_gst") or 0.0) for l in levels), 2),
-        "combined_grand_total_inc_gst": round(sum(float(l.get("grand_total_inc_gst") or 0.0) for l in levels), 2),
+        "combined_trade_totals": [],
+        "combined_subtotal_ex_gst": None,
+        "combined_grand_total_inc_gst": None,
+        "quantity_authorized": False,
+        "commercial_publishable": False,
     }

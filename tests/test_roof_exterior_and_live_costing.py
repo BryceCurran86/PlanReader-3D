@@ -125,6 +125,124 @@ def test_live_trade_costing_exact_decimal_overrides_and_csv(tmp_path):
     assert "fascia" in csv_out
 
 
+def test_repriced_candidate_costing_keeps_review_reasons():
+    takeoff = {
+        "quantity_authorized": False,
+        "measurements": {"wall_measurements": {"internal_dry_plasterboard_net_m2": 10.0},
+                         "total_ceiling_area_m2": 15.0},
+        "schedule": {"rows": [
+            {"key": "inner_wall", "status": "Needs review", "note": "Opening height unverified"},
+        ], "storeys_may_overlap": True},
+    }
+    cost = compute_live_trade_costing(
+        takeoff,
+        roof_exterior={"roof_and_drainage": {"fascia_lm": 12.0}},
+        rate_overrides={"fascia": 25.0},
+    )
+    lines = {line["rate_key"]: line for line in cost["lines"]}
+    assert "Opening height unverified" in lines["internal_walls_dry_plasterboard"]["check_first"]
+    assert "not authorised" in lines["ceilings_lined"]["check_first"].lower()
+    assert "more than one floor" in lines["fascia"]["check_first"].lower()
+    assert "not authorised" in lines["fascia"]["check_first"].lower()
+    assert lines["fascia"]["quantity"] == 12.0 and lines["fascia"]["unit_rate"] == 25.0
+    csv_out = export_priced_boq_csv(cost)
+    assert "Opening height unverified" in csv_out
+    from pb_residential_roof_exterior_costing import apply_costing_review_holds
+    before = [line["check_first"] for line in cost["lines"]]
+    apply_costing_review_holds(cost, takeoff)
+    assert [line["check_first"] for line in cost["lines"]] == before
+
+
+def test_incomplete_opening_counts_hold_related_prices_when_repriced():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    takeoff = {
+        "openings": [{"opening_id": "w1", "opening_category": "window", "opening_area_m2": 1.0}],
+        "trade_ledger": [
+            {"trade": "2_doors", "primary_quantity": 1},
+            {"trade": "3_windows", "primary_quantity": 1},
+        ],
+        "architraves": {"total_architrave_lm": 10.0},
+        "skirting": {"total_net_skirting_lm": 7.0, "total_wet_area_tile_skirting_lm": 2.0},
+        "framing": {"total_lintel_order_length_lm": 4.0, "lintel_count": 2},
+        "complete_trades": {"waterproofing": {"doorway_waterstop_angles_lm": 1.0}},
+    }
+    takeoff["schedule"] = build_takeoff_schedule(
+        takeoff, tags_not_read=[{"kind": "door", "tags_printed": 5, "openings_read": 1}],
+    )
+    for overrides in ({}, {"windows_supply_finish": 500.0}):
+        cost = compute_live_trade_costing(takeoff, rate_overrides=overrides)
+        lines = {line["rate_key"]: line for line in cost["lines"]}
+        for key in ("doors_supply_hang", "windows_supply_finish", "framing_lintels", "architraves",
+                    "skirting_timber", "skirting_wet_tile", "waterproofing_waterstop_angles"):
+            assert "plan tags" in lines[key]["check_first"].lower()
+        assert "plan tags" in export_priced_boq_csv(cost).lower()
+
+
+def test_incomplete_floor_and_ceiling_hold_related_prices_when_repriced():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    takeoff = {"measurements": {
+        "floor_measurements": [
+            {"region_id": "a", "finished_installation_area_m2": 10.0},
+            {"region_id": "b", "finished_installation_area_m2": None},
+        ],
+        "floor_totals_by_finish_m2": {"carpet": 10.0, "tiles": 3.0},
+        "ceiling_measurements": [
+            {"region_id": "a", "display_name": "A", "measured_ceiling_area_m2": 8.0},
+            {"region_id": "b", "display_name": "B", "measured_ceiling_area_m2": None},
+        ],
+        "total_ceiling_area_m2": 8.0,
+    }, "complete_trades": {"roof_details_and_insulation": {"insulation": {"ceiling_batts_area_m2": 8.0}}},
+        "roof_and_exterior": {"roof_and_drainage": {"sloped_main_roof_sheeting_area_m2": 25.0}}}
+    takeoff["schedule"] = build_takeoff_schedule(takeoff)
+    for overrides in ({}, {"flooring_tiles": 99.0}):
+        cost = compute_live_trade_costing(takeoff, roof_exterior=takeoff["roof_and_exterior"], rate_overrides=overrides)
+        lines = {line["rate_key"]: line for line in cost["lines"]}
+        for key in ("flooring_standard", "flooring_tiles"):
+            assert "not measured" in lines[key]["check_first"].lower()
+        for key in ("ceilings_lined", "insulation_ceiling_batts"):
+            assert "ceiling shape not settled" in lines[key]["check_first"].lower()
+        assert not lines["roof_sheeting_main"].get("check_first")
+        assert "ceiling shape not settled" in export_priced_boq_csv(cost).lower()
+
+
+def test_fixture_and_junction_price_rows_retain_their_schedule_holds():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    takeoff = {
+        "roof_and_exterior": {"ceiling_wall_junctions": {
+            "total_ceiling_junction_lm": 10.0, "cornice_lm": 10.0,
+        }},
+        "complete_trades": {"electrical_and_plumbing": {
+            "electrical": {"total_fixture_count": 2}, "plumbing": {"total_fixture_count": 1},
+        }},
+    }
+    takeoff["schedule"] = build_takeoff_schedule(takeoff, unread_rooms=["STUDY"])
+    cost = compute_live_trade_costing(takeoff, roof_exterior=takeoff["roof_and_exterior"])
+    lines = {line["rate_key"]: line for line in cost["lines"]}
+    assert "study" in lines["ceiling_junction_cornice"]["check_first"].lower()
+    for key in ("electrical_fixtures", "plumbing_fixtures"):
+        assert "check against the plan" in lines[key]["check_first"].lower()
+
+
+def test_unresolved_floor_finish_and_cornice_style_hold_matching_prices():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    takeoff = {
+        "measurements": {"floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 10.0}],
+                         "floor_totals_by_finish_m2": {"unspecified": 10.0}},
+        "roof_and_exterior": {"ceiling_wall_junctions": {
+            "total_ceiling_junction_lm": 10.0, "cornice_lm": 10.0, "primary_cornice_style": "not_specified",
+        }},
+    }
+    takeoff["schedule"] = build_takeoff_schedule(takeoff)
+    cost = compute_live_trade_costing(takeoff, roof_exterior=takeoff["roof_and_exterior"])
+    lines = {line["rate_key"]: line for line in cost["lines"]}
+    assert "review" in lines["flooring_standard"]["check_first"].lower()
+    assert "not printed" in lines["ceiling_junction_cornice"]["check_first"].lower()
+
+
 def test_square_set_vs_cornice_styles_and_external_soffit_timber_beading(tmp_path):
     pdf = tmp_path / "cornice_and_beading.pdf"
     with fitz.open() as doc:

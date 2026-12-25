@@ -93,3 +93,30 @@ def test_work_done_once_per_page_is_copied_for_every_caller(plan):
     with fitz.open(plan) as doc:
         inv.once_per_page(doc[0], "dims", compute)
     assert len(runs) == 4
+
+
+def test_optional_content_visibility_never_reuses_stale_page_evidence(tmp_path):
+    path = tmp_path / "layered.pdf"
+    with fitz.open() as doc:
+        layer = doc.add_ocg("Plan")
+        page = doc.new_page()
+        page.insert_text((72, 72), "FLOOR PLAN", oc=layer)
+        page.draw_rect(fitz.Rect(20, 30, 70, 80), oc=layer)
+        doc.save(path)
+
+    with fitz.open(path) as doc, inv.shared_native_inventory_scope():
+        page = doc[0]
+        role = ("floor-plan-page-role", 0)
+        assert "FLOOR PLAN" in inv.page_text(page)
+        assert inv.shared_native_words(page)
+        assert len(inv.shared_native_drawings(page)) == 1
+        assert "FLOOR PLAN" in inv.once_per_page(page, role, lambda: page.get_text("text"))
+        assert inv.shared_native_ocr_image(page, 72) is None
+
+        doc.set_layer_ui_config(doc.layer_ui_configs()[0]["number"], 2)
+        assert not doc.is_dirty
+        assert inv.page_text(page) == page.get_text("text") == ""
+        assert inv.shared_native_words(page) == tuple(page.get_text("words"))
+        assert inv.shared_native_drawings(page) == tuple(page.get_drawings()) == ()
+        assert inv.once_per_page(page, role, lambda: page.get_text("text")) == ""
+        assert inv.shared_native_ocr_image(page, 72) is None

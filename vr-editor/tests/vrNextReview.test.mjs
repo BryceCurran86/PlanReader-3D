@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {EMPTY_BUILD,STARTING_SIZES,updateBuild} from "../src/buildPlacement.ts";
 import {saveVrReview,restoreVrReview} from "../src/vrDraftSave.ts";
 import {vrDraftTakeoff,localIndicativeWallCost} from "../src/vrDraftTakeoff.ts";
+import {draftAssembly,STUDY_PROFILE} from "../src/vrDraftAssembly.ts";
 import {buildMenuLayout,EMPTY_ITEM_BROWSER} from "../src/catalogueMenu.ts";
 import {scopeKey} from "../src/reviewDraft.ts";
 import {overviewSegments} from "../src/vrPlanOverview.ts";
@@ -36,6 +37,33 @@ test("opt-in local backup preserves source scope and reversible history, not ori
  const undone=updateBuild(restored.build,{kind:"undo"},key,"ground",STARTING_SIZES);
  assert.equal(undone.walls.length,0);
 });
+test("backup preserves an unverified source slider and rejects invalid flags",()=>{
+ const slider={...wall.openings[0],doorMechanism:"cavity",doorMotionUnverified:true};
+ const draft={...build,walls:[{...wall,end:[1.1,0],openings:[{...slider,offsetM:.1}]}],history:[]};
+ const saved=JSON.parse(saveVrReview(scene,draft,null));
+ const restored=restoreVrReview(scene,saved);
+ assert.deepEqual(restored.build.walls[0].openings[0],draft.walls[0].openings[0]);
+ for(const value of ["true",1]){
+  const invalid=structuredClone(saved);
+  invalid.geometry.walls[0].openings[0].doorMotionUnverified=value;
+  assert.throws(()=>restoreVrReview(scene,invalid));
+ }
+ const invalid=structuredClone(saved);
+ invalid.geometry.walls[0].openings[0].doorMechanism="swing";
+ assert.throws(()=>restoreVrReview(scene,invalid));
+});
+test("a width-only review hold survives backup and affects draft quantities",()=>{
+ const pending={...wall.openings[0],widthUnverified:true};
+ const draft={...build,walls:[{...wall,openings:[pending]}],history:[]};
+ const saved=JSON.parse(saveVrReview(scene,draft,null));
+ assert.equal(restoreVrReview(scene,saved).build.walls[0].openings[0].widthUnverified,true);
+ assert.equal(vrDraftTakeoff(draft).unverifiedOpeningDimensions,1);
+ const invalid=structuredClone(saved);
+ invalid.geometry.walls[0].openings[0].widthUnverified="false";
+ assert.throws(()=>restoreVrReview(scene,invalid),/width/i);
+ const menu=layout({...quest,openingTools:true,selectedWall:draft.walls[0]});
+ assert.match(menu.note,/width unverified/i);
+});
 test("a stale or malicious backup cannot cross source revision, workspace or geometry guards",()=>{
  const record=JSON.parse(saveVrReview(scene,build,null));
  assert.throws(()=>restoreVrReview({...scene,scope:{...scene.scope,snapshotId:"snapshot-2"}},record));
@@ -51,6 +79,7 @@ test("a stale or malicious backup cannot cross source revision, workspace or geo
 });
 test("live draft quantities update from geometry and clearly separate unpriced trades",()=>{
  const q=vrDraftTakeoff(build);
+ assert.equal(vrDraftTakeoff({...build,walls:[{...wall,openings:[{...wall.openings[0],heightUnverified:true}]}]}).unverifiedOpeningDimensions,1);
  assert.equal(q.wallRunM,4);
  assert.equal(q.wallNetFaceM2,8.91);
  assert.equal(q.indicativeTwoFaceLiningM2,17.82);
@@ -64,6 +93,40 @@ test("live draft quantities update from geometry and clearly separate unpriced t
  const changed=updateBuild(build,{kind:"exact-local-wall",
   proposalId:"draft-1",field:"length",valueMm:5000},key,"ground",STARTING_SIZES);
  assert.equal(vrDraftTakeoff(changed).wallRunM,5);
+});
+test("raked draft wall quantities agree with the assembly study in either direction",()=>{
+ for(const [heightM,endHeightM] of [[2.7,3.7],[3.7,2.7]]){
+  const state={...build,walls:[{...wall,heightM,endHeightM}]};
+  const before=JSON.stringify(state);
+  const q=vrDraftTakeoff(state);
+  assert.equal(q.wallGrossFaceM2,12.8);
+  assert.equal(q.wallNetFaceM2,10.91);
+  assert.equal(q.indicativeTwoFaceLiningM2,21.82);
+  assert.equal(q.skirtingCandidateM,6.2);
+  assert.equal(localIndicativeWallCost(q,"20"),"436.40");
+  assert.equal(draftAssembly(state,STUDY_PROFILE).find(r=>r.id==="insulation").quantity,q.wallNetFaceM2);
+  assert.equal(JSON.stringify(state),before);
+ }
+});
+test("draft ceiling surface area includes slopes and feature returns",()=>{
+ const ceiling={proposalId:"ceiling",scopeKey:key,levelId:"ground",start:[0,0],end:[4,4],heightM:2.7};
+ const feature={id:"feature",u0:.25,v0:.25,u1:.75,v1:.75,offsetM:.2};
+ for(const [item,expected] of [
+  [ceiling,16],
+  [{...ceiling,profile:{kind:"raked",axis:"x",riseM:3}},20],
+  [{...ceiling,profile:{kind:"vaulted",axis:"z",riseM:1}},17.889],
+  [{...ceiling,polygon:[[0,0],[4,0],[4,2],[2,2],[2,4],[0,4]]},12],
+  [{...ceiling,features:[feature]},17.6],
+ ]){
+  const state={...build,ceilings:[item]},before=JSON.stringify(item);
+  const quantity=vrDraftTakeoff(state).ceilingCandidateM2;
+  assert.equal(quantity,expected);
+  const boards=draftAssembly(state,STUDY_PROFILE).find(r=>r.id==="ceiling").quantity;
+  assert.ok(Math.abs(boards*STUDY_PROFILE.sheetM2-quantity)<.002);
+  assert.equal(JSON.stringify(item),before);
+ }
+ const invalid={...ceiling,polygon:[[0,0],[4,4],[0,4],[4,0]]};
+ assert.throws(()=>vrDraftTakeoff({...build,ceilings:[invalid]}),/ceiling/i);
 });
 test("headset compact panel, full tools, exact millimetre keypad, and opening editor are accessible",()=>{
  const compact=layout({...quest,compact:true,selectedWall:null,canTeleport:false});
@@ -83,6 +146,13 @@ test("headset compact panel, full tools, exact millimetre keypad, and opening ed
  const openings=layout({...quest,openingTools:true,openingIndex:0});
  assert.ok(openings.buttons.some(b=>b.label==="Slide +50mm"));
  assert.ok(openings.buttons.some(b=>b.label==="Exact width"));
+ const provisional=layout({...quest,openingTools:true,selectedWall:{...wall,openings:[{...wall.openings[0],heightUnverified:true}]}});
+ assert.match(provisional.note,/height.*unverified/i);
+ const stationary=layout({...quest,openingTools:true,selectedWall:{...wall,openings:[{...wall.openings[0],doorMechanism:"sliding",doorMotionUnverified:true}]}});
+ assert.match(stationary.note,/track unverified.*motion disabled/i);
+ const unknownSwing=layout({...quest,openingTools:true,selectedWall:{...wall,openings:[{...wall.openings[0],doorMechanism:"swing",doorSwingUnverified:true,heightUnverified:true}]}});
+ assert.match(unknownSwing.note,/swing unverified.*motion disabled/i);
+ assert.match(unknownSwing.note,/height unverified/i);
 });
 test("non-source placements retain 50mm rounding while explicit verified snap keeps native mm",()=>{
  const empty={...EMPTY_BUILD,tool:"wall"};

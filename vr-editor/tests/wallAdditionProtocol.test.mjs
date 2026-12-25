@@ -63,6 +63,22 @@ test("client refuses a requested speculative source edit across revisions",()=>{
  const s=scene();s.scope.modelRevision++;
  assert.throws(()=>makeWallAdditionCommand(s,sketch,"profile-1"),/Stale/);
 });
+test("unverified opening dimensions cannot enter a server quantity command",()=>{
+ const s=scene(),sketch=validateAdditionSketch(s,{proposalId:"W1",levelId:"ground",start:[0,0],end:[4,0],heightM:2.7});
+ const opening={openingId:"d",openingKind:"door",offsetM:1,widthM:.9,heightM:2.04,sillHeightM:0};
+ for(const field of ["widthUnverified","heightUnverified","sillUnverified"]){
+  assert.throws(()=>makeWallAdditionCommand(s,sketch,"profile-1",[{...opening,[field]:true}]),/unverified/i);
+ }
+ assert.throws(()=>makeWallAdditionCommand(s,sketch,"profile-1",[{...opening,widthUnverified:"false"}]),/invalid/i);
+});
+test("local slider motion metadata never enters server commands",()=>{
+ const s=scene(),sketch=validateAdditionSketch(s,{proposalId:"W1",levelId:"ground",start:[0,0],end:[4,0],heightM:2.7});
+ const opening={openingId:"d",openingKind:"door",offsetM:1,widthM:.9,heightM:2.04,sillHeightM:0,
+  doorMechanism:"cavity",doorMotionUnverified:true};
+ const command=makeWallAdditionCommand(s,sketch,"profile-1",[opening]);
+ assert.equal(Object.hasOwn(command.openings[0],"doorMotionUnverified"),false);
+ assert.equal(Object.hasOwn(command.openings[0],"doorMechanism"),false);
+});
 test("client rejects cross-tenant proposal, fake approval and mismatched framing quantity",()=>{
  const c=command();
  const valid=preview();

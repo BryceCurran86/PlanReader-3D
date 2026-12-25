@@ -17,6 +17,7 @@ export type LocalDoorMotion={kind:DoorMechanism;axis:Vec;pivot:Vec;angle:number;
 export function localDoorMotion(wall:Wall,opening:WallAdditionOpening,halfThickness:number):LocalDoorMotion|null{
  if(opening.openingKind!=="door")return null;
  const kind=opening.doorMechanism??"swing";
+ if(opening.doorMotionUnverified)return null;
  if(!DOOR_MECHANISMS.includes(kind)||![opening.offsetM,opening.widthM,opening.heightM,opening.sillHeightM,halfThickness].every(Number.isFinite)||halfThickness<0)return null;
  const dx=wall.end[0]-wall.start[0],dz=wall.end[1]-wall.start[1],length=Math.hypot(dx,dz);
  const a=opening.offsetM,w=opening.widthM,h=opening.heightM,y=opening.sillHeightM;
@@ -31,7 +32,7 @@ export function localDoorMotion(wall:Wall,opening:WallAdditionOpening,halfThickn
    angle:(side==="right"?1:-1)*(end?-1:1)*Math.PI/2,translation:[0,0,0]};
  }
  if(kind==="garage"){
-  if(y>.01||h<1.9)return null;
+  if(y>.01)return null;
   return {kind,axis:[ux,0,uz],pivot:[pivot[0],y+h,pivot[2]],angle:Math.PI/2,translation:[0,0,0]};
  }
  if(kind==="stacker"||kind==="wide-stacker"){if(w<(kind==="stacker"?1.5:2.0))return null;return {kind,axis:[0,1,0],pivot,angle:0,translation:[0,0,0]};}
@@ -48,6 +49,12 @@ export function stackerPanels(wall:Wall,opening:WallAdditionOpening){
  return Array.from({length:count},(_,i)=>{const travel=(count-1-i)*w;const track=(i-(count-1)/2)*.045;return {offsetM:opening.offsetM+i*w,widthM:w,track,translation:[ux*travel,0,uz*travel] as Vec};});
 }
 export function validLocalDoorMechanisms(wall:Wall):boolean{
- return (wall.openings??[]).every(o=>o.doorMechanism===undefined||
-  (o.openingKind==="door"&&(o.doorMechanism==="swing"&&o.doorSwingUnverified===true||localDoorMotion(wall,o,0)!==null)));
+ return (wall.openings??[]).every(o=>{
+  if(o.doorMotionUnverified!==undefined&&
+   (typeof o.doorMotionUnverified!=="boolean"||o.openingKind!=="door"||
+    (o.doorMechanism!=="sliding"&&o.doorMechanism!=="cavity")))return false;
+  return o.doorMechanism===undefined||
+   (o.openingKind==="door"&&(o.doorMotionUnverified===true||
+    o.doorMechanism==="swing"&&o.doorSwingUnverified===true||localDoorMotion(wall,o,0)!==null));
+ });
 }

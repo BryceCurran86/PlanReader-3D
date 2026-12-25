@@ -24,13 +24,15 @@ export function VrDraftReviewPanel({build,rate,onRate,onSave,onRestore,status}:P
     <h2>VR draft quantities and backup</h2>
     <p className="muted">Unapproved local study only. Not a PlanReader customer estimate or
       source-authenticated measurement. No construction assemblies are assumed.</p>
+    {q.unverifiedOpeningDimensions>0&&<p role="status">{q.unverifiedOpeningDimensions} openings have unverified
+      width, height or sill dimensions. Related wall, lining, finish quantities and costs are provisional.</p>}
     <div className="scope-info" aria-label="Indicative draft dimensions">
       <div><span>Draft walls</span><strong>{q.draftWalls}</strong></div>
       <div><span>Wall run</span><strong>{q.wallRunM.toFixed(3)} m</strong></div>
       <div><span>Net wall area, one face</span><strong>{q.wallNetFaceM2.toFixed(3)} m²</strong></div>
       <div><span>Indicative two-face lining</span><strong>{q.indicativeTwoFaceLiningM2.toFixed(3)} m²</strong></div>
       <div><span>Skirting candidate, both faces</span><strong>{q.skirtingCandidateM.toFixed(3)} m</strong></div>
-      <div><span>Ceiling rectangle area</span><strong>{q.ceilingCandidateM2.toFixed(3)} m²</strong></div>
+      <div><span>Ceiling surface candidate</span><strong>{q.ceilingCandidateM2.toFixed(3)} m²</strong></div>
       <div><span>Doors / windows</span><strong>{q.draftDoors} / {q.draftWindows}</strong></div>
     </div>
     <label>Optional indicative lining-only rate (AUD/m², not verified)

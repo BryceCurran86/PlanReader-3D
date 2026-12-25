@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 import fitz
+import pytest
 
 from pb_residential_commercial_outputs import (
     export_accounting_connectors,
@@ -29,6 +30,87 @@ from pb_vr_ordered_geometry_exporter import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _FORBIDDEN_BRAND_RE = re.compile(r"premier\s*brushworks", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("flags", [
+    {"quantity_authorized": False, "commercial_publishable": False},
+    {"quantity_authorized": False},
+    {"commercial_publishable": False},
+])
+def test_review_only_costing_cannot_become_approved_quote_by_acknowledgement(flags) -> None:
+    cost = compute_live_trade_costing({"measurements": {"total_ceiling_area_m2": 15.0}})
+    cost.pop("quantity_authorized")
+    cost.pop("commercial_publishable")
+    cost.update(flags)
+    signoff = {"approved_for_quote": True, "estimator_name": "Reviewer", "signed_at": "today"}
+    pdf = generate_client_quote_pdf(cost, project_meta={}, signoff=signoff)
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        text = "\n".join(page.get_text("text") for page in doc)
+    assert "PROVISIONAL ESTIMATE" in text
+    assert "APPROVED FOR CLIENT QUOTATION" not in text
+    assert "Estimator Sign-Off:" not in text
+
+
+def test_provisional_pdf_retains_literal_priced_line_review_reasons() -> None:
+    cost = compute_live_trade_costing({"measurements": {"total_ceiling_area_m2": 15.0}})
+    cost["lines"][0]["check_first"] = "Review opening <D1> & verify on site"
+    pdf = generate_client_quote_pdf(cost, project_meta={}, signoff={"approved_for_quote": True})
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        text = "\n".join(page.get_text("text") for page in doc)
+    assert "Candidate Trade Works" in text
+    assert "Review opening <D1> & verify on site" in text
+    assert "Schedule of Measured Trade Works" not in text
+
+
+def test_review_workbook_uses_live_room_measurements_without_inventing_totals() -> None:
+    import openpyxl
+
+    takeoff = {
+        "quantity_authorized": False,
+        "measurements": {
+            "floor_measurements": [
+                {"region_id": "room", "display_name": "ROOM", "flooring_finish": "tiles",
+                 "finished_installation_area_m2": 10.0},
+                {"region_id": "robe", "display_name": "ROBE", "flooring_finish": "tiles",
+                 "finished_installation_area_m2": 2.0, "included_in_parent_figured_region_id": "room"},
+            ],
+            "ceiling_measurements": [{"region_id": "room", "ceiling_profile": "flat",
+                                      "measured_ceiling_area_m2": 9.5}],
+            "total_ceiling_area_m2": 9.5,
+            "wall_measurements": {"rooms": [{"region_id": "room", "net_wall_area_m2": 25.0}]},
+        },
+    }
+    cost = compute_live_trade_costing(takeoff)
+    workbook = openpyxl.load_workbook(io.BytesIO(export_formula_boq_xlsx(takeoff, cost)))
+    assert "REVIEW" in workbook["Executive Summary"]["A4"].value
+    assert "Candidate" in workbook["Executive Summary"]["A6"].value
+    assert "not authorised" in workbook["Trade Costing"]["M2"].value.lower()
+    rooms = workbook["Room Schedule"]
+    assert [rooms.cell(2, col).value for col in (1, 3, 5, 6, 7)] == ["ROOM", 10.0, 9.5, 25.0, "room"]
+    assert [rooms.cell(3, col).value for col in (1, 3, 5, 6, 7)] == ["ROBE", 2.0, None, None, "robe"]
+    assert "included" in rooms["H3"].value.lower()
+    assert all(rooms.cell(row, 1).value != "TOTAL" for row in range(2, rooms.max_row + 1))
+
+
+def test_review_workbook_does_not_bind_ambiguous_room_id_or_execute_room_name() -> None:
+    import openpyxl
+
+    takeoff = {"measurements": {
+        "floor_measurements": [{"region_id": "r", "display_name": "=1+1", "finished_installation_area_m2": 1.0}],
+        "ceiling_measurements": [{"region_id": "r", "measured_ceiling_area_m2": 1.0},
+                                 {"region_id": "r", "measured_ceiling_area_m2": 2.0}],
+        "wall_measurements": {"rooms": [{"region_id": "r", "net_wall_area_m2": 3.0}]},
+    }}
+    cost = compute_live_trade_costing(takeoff)
+    cost["lines"] = [{"rate_key": "test", "item": "Item", "quantity": 1.0, "unit": "No.",
+                      "check_first": "=1+1"}]
+    workbook = openpyxl.load_workbook(io.BytesIO(export_formula_boq_xlsx(takeoff, cost)))
+    rooms = workbook["Room Schedule"]
+    assert rooms["A2"].value == "=1+1" and rooms["A2"].data_type == "s"
+    assert rooms["E2"].value is None and rooms["F2"].value == 3.0
+    assert "ambiguous" in rooms["H2"].value.lower()
+    assert workbook["Trade Costing"]["M2"].value == "=1+1"
+    assert workbook["Trade Costing"]["M2"].data_type == "s"
 
 
 def test_t79_zero_prohibited_branding_in_user_facing_files_and_outputs() -> None:

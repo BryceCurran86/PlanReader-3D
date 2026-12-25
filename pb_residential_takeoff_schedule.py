@@ -170,6 +170,12 @@ def levels_on_one_plan(lines: Sequence[str]) -> tuple[int, ...]:
     return found.pop() if len(found) == 1 else ()
 
 
+def opening_tag_shortfall_note(row: Mapping[str, Any]) -> str:
+    return (f"The plan tags include {row['tags_printed']} distinct {row['kind']} labels; "
+            f"{row['openings_read']} {row['kind']} candidates were counted in this conservative comparison. "
+            "Labels do not establish physical opening counts")
+
+
 def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, str]:
     """Why a wall area still holds some door or window, for the inside and the outside walls. Empty when every one is out."""
     out = {}
@@ -182,12 +188,40 @@ def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_
                         + (f" ({wide:,.1f} m wide in total)" if wide else "") + ", so nothing is taken out for "
                         + ("them" if len(bare) > 1 else "it"))
         for row in tags_not_read:
-            if key == "outer_wall" and row.get("kind") != "window":
-                continue                                           # an unread door may well be an inside one
-            said.append(f"The plan tags {row['tags_printed']} {row['kind']}s and {row['openings_read']} were read")
+            said.append(opening_tag_shortfall_note(row))
         if said:
             out[key] = ". ".join(said)
     return out
+
+
+def assumed_opening_height_holds(openings: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Identify review quantities affected by provisional opening heights."""
+    from pb_residential_heights_ceilings import (
+        opening_height_is_assumed,
+        opening_height_kind,
+    )
+
+    assumed = [o for o in openings if opening_height_is_assumed(o)]
+    affected = {
+        "inner_wall": assumed,
+        "outer_wall": [o for o in assumed if o.get("wall_location") != "internal"],
+        "architrave": [o for o in assumed if opening_height_kind(o.get("opening_category")) not in ("garage_door", "open_passage")],
+    }
+    holds = {}
+    for key, items in affected.items():
+        if not items:
+            continue
+        standard = sorted({_num(o.get("opening_height_mm")) for o in items
+                           if opening_height_kind(o.get("opening_category")) != "garage_door" and _num(o.get("opening_height_mm"))})
+        garage = sorted({_num(o.get("opening_height_mm")) for o in items
+                         if opening_height_kind(o.get("opening_category")) == "garage_door" and _num(o.get("opening_height_mm"))})
+        notes = []
+        if standard:
+            notes.append(f"Assumed standard {' and '.join(f'{h:,.0f}' for h in standard)} mm door height; verify against the drawings")
+        if garage:
+            notes.append(f"Assumed standard garage-door height: {' and '.join(f'{h:,.0f}' for h in garage)} mm; verify against the drawings")
+        holds[key] = ". ".join(notes) or "Assumed opening height; verify against the drawings"
+    return holds
 
 
 def _covered_floor_under_roof(names: Sequence[str], roof: Mapping[str, Any], regions: Sequence[Mapping[str, Any]], mm_per_pt: Any) -> float:
@@ -214,7 +248,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
-    from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
+    from pb_residential_heights_ceilings import (
+        OPENING_HEIGHT_KINDS,
+        opening_height_kind,
+    )
 
     m = takeoff.get("measurements") or {}
     w = m.get("wall_measurements") or {}
@@ -236,13 +273,19 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     floors = [r for r in floors if not r.get("open_to_sky") and not r.get("void_to_below")]
     by_finish = {k: v for k, v in (m.get("floor_totals_by_finish_m2") or {}).items() if v}
     if floors:
-        total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
-        add("floor", "Floors", "Total floor area", total, "m²", (), note="Inside wall faces, with the lap under the plaster and at doorways")
+        unread = [str(r.get("display_name") or r.get("region_id") or "unnamed room")
+                  for r in floors if _num(r.get("finished_installation_area_m2")) is None]
+        known = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
+        total = None if unread else known
+        note = ("Floor area not measured in: " + ", ".join(unread) + f". Known subtotal: {known:.2f} m²"
+                if unread else "Inside wall faces, with the lap under the plaster and at doorways")
+        add("floor", "Floors", "Total floor area", total, "m²", (), note=note, always=bool(unread))
         for finish, area in sorted(by_finish.items(), key=lambda p: -p[1]):
             unknown = finish in ("unspecified", "unknown", "")
             trade = "Tiling" if "til" in finish else "Concreting" if finish in ("concrete", "epoxy") else "Flooring"
             add(f"floor.{finish or 'unspecified'}", "Floors", "Finish not printed on the plan" if unknown else f"{_words(finish).capitalize()} floor",
-                area, "m²", (trade,), kind="part", of="floor", status=REVIEW if unknown else MEASURED)
+                area, "m²", (trade,), kind="part", of="floor", status=REVIEW if unknown or unread else MEASURED,
+                note="Incomplete: one or more room floor areas were not measured" if unread else "")
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
     add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
         note="Left out of the floor and ceiling totals")
@@ -314,19 +357,38 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             checks.append(_check("External walls less openings give the net area", net, [gross, -(_num(cut) or 0.0)], "m²"))
 
     # Doors and windows: one row for each kind, never a count and its parts in the same trade.
-    openings = [o for o in takeoff.get("openings") or ()]
-    if openings:
+    takeoff_openings = list(takeoff.get("openings") or ())
+    opening_completeness_note = ""
+    if takeoff_openings or tags_not_read:
+        ids = [o.get("opening_id") for o in takeoff_openings]
+        valid_ids = [identity.strip() for identity in ids if isinstance(identity, str) and identity.strip()]
+        identities_complete = len(valid_ids) == len(ids) == len(set(valid_ids))
+        reasons = []
+        if tags_not_read:
+            reasons.extend(opening_tag_shortfall_note(r) for r in tags_not_read)
+        if not identities_complete:
+            reasons.append("Opening identities are missing or duplicated; observed counts may include duplicates")
+        incomplete = bool(reasons)
+        note = ". ".join(reasons)
+        opening_completeness_note = note
         kinds: dict[str, int] = {}
-        for o in openings:
+        for o in takeoff_openings:
             kinds[str(o.get("opening_category") or "opening")] = kinds.get(str(o.get("opening_category") or "opening"), 0) + 1
-        add("openings", "Doors and windows", "Total openings", len(openings), "No.", ())
+        add("openings", "Doors and windows", "Total openings", None if incomplete else len(takeoff_openings), "No.", (),
+            note=note, always=incomplete)
         for kind, n in sorted(kinds.items(), key=lambda p: (p[0] != "window", -p[1])):
             glass = any(k in kind for k in ("window", "stacker", "bifold", "sliding_door", "glaz"))
             add(f"openings.{kind}", "Doors and windows", f"{_words(kind).capitalize()}s" if not kind.endswith("s") else _words(kind).capitalize(), n, "No.",
-                ("Glazing",) if glass else () if "passage" in kind else ("Carpentry",), kind="part", of="openings")
-        ids = [str(o.get("opening_id")) for o in openings]
-        checks.append({"check": "No opening is listed twice", "total": len(ids), "sum_of_parts": len(set(ids)), "difference": len(set(ids)) - len(ids),
-                       "unit": "No.", "passed": len(ids) == len(set(ids))})
+                ("Glazing",) if glass else () if "passage" in kind else ("Carpentry",), kind="part", of="openings",
+                status=REVIEW if incomplete else MEASURED, note=f"Observed count only. {note}" if incomplete else "")
+        if ids:
+            checks.append({"check": "No opening is listed twice", "total": len(ids), "sum_of_parts": len(set(valid_ids)),
+                           "difference": len(set(valid_ids)) - len(ids), "unit": "No.", "passed": identities_complete})
+        if tags_not_read:
+            printed = sum(r["tags_printed"] for r in tags_not_read)
+            read = sum(r["openings_read"] for r in tags_not_read)
+            checks.append({"check": "Distinct opening tag labels exceed candidates", "total": printed, "sum_of_parts": read,
+                           "difference": read - printed, "unit": "labels vs candidates", "passed": False})
     high = takeoff.get("high_windows") or ()
     if high:
         sizes = " and ".join(sorted({f"{h['width_mm']:g} wide x {h['height_mm']:g} high" for h in high}))
@@ -334,9 +396,14 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             status=MEASURED if all(h["count_printed"] for h in high) else REVIEW,
             note=f"{sizes}, {sum(h['area_m2'] for h in high):.2f} m² of glass. Printed as a note, so they are not in the total openings above")
 
+    def opening_dependent(value: Any) -> Any:
+        return None if opening_completeness_note and _num(value) == 0 else value
+
     section = "Skirting, architraves and cornice"
-    add("skirting", section, "Timber skirting, doorways taken out", sk.get("total_net_skirting_lm"), "lm", ("Carpentry", "Painting"))
-    add("architrave", section, "Architraves", arch.get("total_architrave_lm"), "lm", ("Carpentry", "Painting"),
+    add("skirting", section, "Timber skirting, doorways taken out", opening_dependent(sk.get("total_net_skirting_lm")), "lm",
+        ("Carpentry", "Painting"), always=bool(opening_completeness_note))
+    add("architrave", section, "Architraves", opening_dependent(arch.get("total_architrave_lm")), "lm", ("Carpentry", "Painting"),
+        always=bool(opening_completeness_note),
         status=REVIEW if arch.get("unresolved_opening_count") else MEASURED,
         note=f"{arch['unresolved_opening_count']} openings have no size yet" if arch.get("unresolved_opening_count") else "")
     total = junction.get("total_ceiling_junction_lm")
@@ -363,8 +430,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         length = _num(wet.get("wall_floor_upturn_150mm_lm"))
         if length is not None:
             checks.append(_check("Membrane floors, showers and turn-ups add up", whole, [floor_part, shower_part, length * 0.15], "m²"))
-    add("tile_skirting", "Wet areas", "Tile skirting", sk.get("total_wet_area_tile_skirting_lm"), "lm", ("Tiling",))
-    add("waterstop", "Wet areas", "Doorway waterstop angles", wet.get("doorway_waterstop_angles_lm"), "lm", ("Waterproofing",))
+    add("tile_skirting", "Wet areas", "Tile skirting", opening_dependent(sk.get("total_wet_area_tile_skirting_lm")), "lm", ("Tiling",),
+        always=bool(opening_completeness_note))
+    add("waterstop", "Wet areas", "Doorway waterstop angles", opening_dependent(wet.get("doorway_waterstop_angles_lm")), "lm", ("Waterproofing",),
+        always=bool(opening_completeness_note))
 
     if cab.get("counts_by_type"):
         add("cabinetry", "Cabinetry", "Total cabinetry units", sum(cab["counts_by_type"].values()), "No.", ())
@@ -380,8 +449,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     checks.append(_check("Outside and inside frames add up", fr.get("estimated_wall_frame_run_lm"),
                          [fr.get("exterior_wall_frame_run_lm"), fr.get("internal_wall_frame_run_lm")], "lm"))
     add("plates", "Framing", "Wall plates, one bottom and two top", fr.get("total_wall_plates_lm"), "lm", ("Carpentry",), status=outline_status)
-    add("lintels", "Framing", "Lintels, with 150 mm bearing each end", fr.get("total_lintel_order_length_lm"), "lm", ("Carpentry",),
-        note=f"{fr.get('lintel_count')} openings")
+    add("lintels", "Framing", "Lintels, with 150 mm bearing each end", opening_dependent(fr.get("total_lintel_order_length_lm")), "lm", ("Carpentry",),
+        always=bool(opening_completeness_note),
+        note=f"{fr['lintel_count']} openings" if fr.get("lintel_count") is not None else "")
     add("studs", "Framing", "Studs", steel.get("estimated_stud_count"), "No.", ("Carpentry",), status=ESTIMATE)
     add("trusses", "Framing", "Roof trusses", fr.get("estimated_truss_count"), "No.", ("Carpentry",), status=ESTIMATE,
         note=f"At {fr.get('source_truss_spacing_mm')} mm centres" if fr.get("source_truss_spacing_mm") else "")
@@ -496,7 +566,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     for r in t.rows:
         if unread_rooms and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
             r["status"] = REVIEW
-            r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}".strip()
+            subtotal = f"Known subtotal: {r['quantity']:,.2f} {r['unit']}. " if r["quantity"] is not None else ""
+            r["quantity"] = None
+            r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {subtotal}{r['note']}".strip()
+        if unread_rooms and r["of"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
+            r["status"] = REVIEW
+            r["note"] = f"Incomplete: one or more named rooms were not measured. {r['note']}".strip()
         if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
             r["status"] = REVIEW
             r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
@@ -535,9 +610,20 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     for key, why in openings_still_in_the_walls(takeoff.get("openings") or (), tags_not_read).items():
         for r in t.rows:
             if (r["key"] == key or r["of"] == key) and r["quantity"] is not None:
+                estimate = "Estimated quantity. " if r["status"] == ESTIMATE else ""
                 r["status"] = REVIEW
                 if r["key"] == key:
-                    r["note"] = f"{why}. {r['note']}".strip()
+                    r["note"] = f"{estimate}{why}. {r['note']}".strip()
+                elif estimate:
+                    r["note"] = f"{estimate}{r['note']}".strip()
+    if opening_completeness_note:
+        for r in t.rows:
+            if (r["key"] in ("inner_wall", "outer_wall", "skirting", "tile_skirting", "waterstop", "architrave", "lintels")
+                    or r["of"] in ("inner_wall", "outer_wall")):
+                estimate = "Estimated quantity. " if r["status"] == ESTIMATE else ""
+                r["status"] = REVIEW
+                if opening_completeness_note not in r["note"]:
+                    r["note"] = f"{estimate}{opening_completeness_note}. {r['note']}".strip()
     typed = sorted({(opening_height_kind(o.get("opening_category")), _num(o.get("opening_height_mm"))) for o in takeoff.get("openings") or ()
                     if (o.get("height_evidence") or {}).get("height_source") == "entered_by_the_estimator"})
     if typed:
@@ -545,29 +631,39 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
                 r["note"] = f"Uses the heights you entered: {said}. {r['note']}".strip()
-    standard = sorted({_num(o.get("opening_height_mm")) for o in takeoff.get("openings") or ()
-                       if (o.get("height_evidence") or {}).get("height_source") == "standard_door_height_for_the_ceiling" and _num(o.get("opening_height_mm"))})
-    if standard:
+    for key, why in assumed_opening_height_holds(takeoff_openings).items():
         for r in t.rows:
-            if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
-                r["note"] = (f"Doors the plans give no height are taken at the standard {' and '.join(f'{h:,.0f}' for h in standard)} mm "
-                             f"(2,040 mm under a ceiling lower than 3,000 mm, 2,340 mm under a higher one). {r['note']}").strip()
+            if (r["key"] == key or r["of"] == key) and r["quantity"] is not None:
+                r["status"] = REVIEW
+                r["note"] = f"{why}. {r['note']}".strip()
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
                 r["note"] = f"Uses the wall height you entered, {entered_wall_height_mm:,.0f} mm. {r['note']}".strip()
+    if takeoff.get("quantity_authorized") is False:
+        for r in t.rows:
+            estimate = "Estimated quantity. " if r["status"] == ESTIMATE else ""
+            r["status"] = REVIEW
+            r["note"] = f"{estimate}{r['note']}".strip()
+            r["note"] = ". ".join(filter(None, (r["note"].rstrip(". "), "Candidate quantity not authorised")))
     listed = {r["key"] for r in t.rows}
     for r in t.rows:
         if r["kind"] in ("part", "same") and r["of"] not in listed:
             # the total it belongs to could not be measured, so it stands alone
             r["kind"], r["of"] = "total", ""
     rows = sorted(t.rows, key=lambda r: SECTIONS.index(r["section"]))
-    checks = [c for c in checks if c]
+    open_room_checks = {
+        "Floor finishes add up to the floor total", "Rooms add up to the ceiling total",
+        "Internal walls less openings give the net area", "Dry, wet and garage walls add up to the net area",
+        "Tiled and painted walls add up to the net area", "Rooms add up to the internal wall total",
+    }
+    checks = [c for c in checks if c and not (unread_rooms and c["check"] in open_room_checks)]
     problems = schedule_problems(rows)
     checks.append({"check": "No quantity is listed twice", "total": len(rows), "sum_of_parts": len(rows) - len(problems), "difference": -len(problems),
                    "unit": "No.", "passed": not problems, "problems": problems})
     return {"schema_version": SCHEMA_VERSION, "rows": rows, "checks": checks, "all_checks_passed": all(c["passed"] for c in checks),
-            "rows_needing_review": sum(r["status"] == REVIEW for r in rows), "quantity_authorized": False, "commercial_publishable": False}
+            "rows_needing_review": sum(r["status"] == REVIEW for r in rows), "storeys_may_overlap": storeys_may_overlap,
+            "quantity_authorized": False, "commercial_publishable": False}
 
 
 def schedule_problems(rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -618,15 +714,17 @@ def building_totals(schedules: Sequence[Mapping[str, Any]], unread_pages: Sequen
         status = REVIEW if not ready else next((x for x in (REVIEW, ESTIMATE) if any(r["status"] == x for r in found)), MEASURED)
         note = "" if ready else "; ".join(dict.fromkeys(r["note"] for r in found if r and r["quantity"] is None)) or "Not measured on every storey"
         if ready and status != MEASURED:
-            note = " ".join(dict.fromkeys(r["note"].split(". ")[0].rstrip(".") + "." for r in found if r["status"] == status and r["note"]))
+            note = " ".join(dict.fromkeys(r["note"].rstrip(".") + "." for r in found if r["status"] == status and r["note"]))
         repeated = [s["levels_on_this_plan"] for s in schedules if len(s.get("levels_on_this_plan") or ()) > 1]
         if repeated and ready:
             note = (note + " ").lstrip() + " ".join("One plan is drawn for levels " + ", ".join(map(str, x)) + f", so it is counted {len(x)} times." for x in repeated)
         if unread_pages:
             status = REVIEW
             pages = ", ".join(str(int(p) + 1) for p in unread_pages)
-            note = f"PDF page{'s' if len(unread_pages) > 1 else ''} {pages}: floor plan found but not measured, so not in this total. {note}".strip()
-        out.append({"key": key, "Surface": label, "Total (m²)": round(sum(values), 2) if ready else None, "Status": status, "Notes": note})
+            subtotal = f"Known subtotal: {sum(values):,.2f} m². " if ready else ""
+            note = f"PDF page{'s' if len(unread_pages) > 1 else ''} {pages}: floor plan found but not measured. {subtotal}{note}".strip()
+        out.append({"key": key, "Surface": label, "Total (m²)": round(sum(values), 2) if ready and not unread_pages else None,
+                    "Status": status, "Notes": note})
     return out
 
 

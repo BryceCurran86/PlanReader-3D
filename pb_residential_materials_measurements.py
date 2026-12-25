@@ -573,7 +573,7 @@ def compute_independent_residential_measurements(
         fig_ceil_profile = str(fig_info.get("ceiling_profile") or "").lower()
         if fig_ceil_profile == "raked":
             has_raked = True
-        elif fig_ceil_profile == "flat" and not has_raked:
+        elif fig_ceil_profile == "flat":
             has_flat = True
         is_raked = has_raked and not has_flat
         ceil_plan_area_m2 = (
@@ -603,7 +603,10 @@ def compute_independent_residential_measurements(
                 "pitch_degrees": None,
                 "measured_independently_of_floor": True,
             })
-        elif require_explicit_ceiling_profile and ((has_raked and (has_flat or dominant_pitch_degrees is None)) or not (has_raked or has_flat)):
+        elif (has_raked and has_flat) or (
+            require_explicit_ceiling_profile and
+            ((has_raked and dominant_pitch_degrees is None) or not (has_raked or has_flat))
+        ):
             ceiling_rows.append({
                 "region_id": rid, "display_name": name,
                 "ceiling_profile": "unresolved",

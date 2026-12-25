@@ -17,10 +17,19 @@ def test_a_bathroom_traced_with_a_bedroom_is_not_waterproofed_as_one():
     assert any(i["category"] == "wet_room_joined_to_dry_rooms" and "BED 01" in i["detail"] for i in items)
 
 
+def test_unclosed_wet_room_is_not_described_as_joined_to_a_dry_room():
+    w = compute_ncc_waterproofing_takeoff([room("LAUNDRY", polygon_pdf_pts=[])], [], mm_per_pt=MM)
+    items = build_discrepancy_review_checklist({"complete_trades": {"waterproofing": w}})["items"]
+    assert any(i["category"] == "wet_room_boundary_unclosed" and "LAUNDRY" in i["detail"] for i in items)
+    assert not any(i["category"] == "wet_room_joined_to_dry_rooms" for i in items)
+
+
 def test_rooms_that_are_all_wet_still_measure():
     for name in ("WC / ENS", "ENS' / WC", "BATH", "L'DRY", "LAUNDRY / WC"):
         assert not wet_room_holds_dry_rooms(room(name))
-        assert compute_ncc_waterproofing_takeoff([room(name)], [], mm_per_pt=MM)["status"] == "MEASURED"
+        result = compute_ncc_waterproofing_takeoff([room(name)], [], mm_per_pt=MM)
+        assert result["total_waterproofing_membrane_m2"] > 0
+        assert result["status"] == ("ACKNOWLEDGED_PARTIAL" if "BATH" in name or "ENS" in name else "MEASURED")
     assert not wet_room_holds_dry_rooms(room("Bathroom / WC hall", role="circulation_candidate"))
 
 

@@ -5,6 +5,7 @@ position only, never by its length, so printed value / drawn length is independe
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -74,10 +75,47 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
     return found
 
 
+def _largest_agreement_groups(intervals: Sequence[Mapping[str, Any]], *, minimum_sample_mm: float = 0.0) -> list[list[Mapping[str, Any]]]:
+    groups = set()
+    for sample in intervals:
+        if sample["value_mm"] < minimum_sample_mm:
+            continue
+        scale = sample["mm_per_pt"]
+        groups.add(tuple(index for index, interval in enumerate(intervals)
+                         if abs(interval["drawn_pt"] * scale - interval["value_mm"])
+                         <= max(TOLERANCE * interval["value_mm"], 5.0)))
+    if not groups:
+        return []
+    largest = max(map(len, groups))
+    largest_groups = [group for group in groups if len(group) == largest]
+    if len(largest_groups) > 1:
+        union = sorted({index for group in largest_groups for index in group})
+        scale = (math.fsum(intervals[index]["value_mm"] for index in union)
+                 / math.fsum(intervals[index]["drawn_pt"] for index in union))
+        if all(abs(intervals[index]["drawn_pt"] * scale - intervals[index]["value_mm"])
+               <= max(TOLERANCE * intervals[index]["value_mm"], 5.0) for index in union):
+            return [[intervals[index] for index in union]]
+        scales = [math.fsum(intervals[index]["value_mm"] for index in group)
+                  / math.fsum(intervals[index]["drawn_pt"] for index in group)
+                  for group in largest_groups]
+        if max(scales) / min(scales) - 1.0 <= TOLERANCE:
+            centre = math.fsum(scales) / len(scales)
+            compatible = [interval for interval in intervals
+                          if abs(interval["drawn_pt"] * centre - interval["value_mm"])
+                          <= max(TOLERANCE * interval["value_mm"], 5.0)]
+            if compatible:
+                scale = (math.fsum(interval["value_mm"] for interval in compatible)
+                         / math.fsum(interval["drawn_pt"] for interval in compatible))
+                if all(abs(interval["drawn_pt"] * scale - interval["value_mm"])
+                       <= max(TOLERANCE * interval["value_mm"], 5.0) for interval in compatible):
+                    return [compatible]
+    return [[intervals[index] for index in group] for group in largest_groups]
+
+
 def check_scale_against_chains(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
                                drawings: Iterable[Mapping[str, Any]], mm_per_pt: float) -> dict[str, Any]:
     """Whether at least three drawn chains, across both directions, agree with the scale in use within 0.5%."""
-    intervals = dimension_intervals(tokens, drawings)
+    intervals = _distinct(dimension_intervals(tokens, drawings))
     result: dict[str, Any] = {"method": "printed_value_over_drawn_tick_interval", "tolerance": TOLERANCE,
                               "minimum_chains": MIN_CHAINS, "intervals_measured": len(intervals)}
 
@@ -91,7 +129,7 @@ def check_scale_against_chains(tokens: Iterable[tuple[str, tuple[float, float, f
     if not intervals:
         return {**result, "status": "UNAVAILABLE", "reason": "no_printed_dimension_over_a_drawn_interval"}
     ours = agreeing(mm_per_pt)
-    rival = max((agreeing(i["mm_per_pt"]) for i in intervals), key=len)
+    groups = _largest_agreement_groups(intervals)
     used = chains(ours)
     # measured on every plausible interval, not only the agreeing ones, so a small scale error is not hidden
     long = [i for i in intervals if i["value_mm"] >= 2000.0 and abs(i["mm_per_pt"] / mm_per_pt - 1.0) <= 0.03]
@@ -100,7 +138,12 @@ def check_scale_against_chains(tokens: Iterable[tuple[str, tuple[float, float, f
                   measured_mm_per_pt=round(measured, 5) if measured else None,
                   relative_error=round(measured / mm_per_pt - 1.0, 5) if measured else None,
                   disagreeing=[{k: round(v, 2) if isinstance(v, float) else v for k, v in i.items()} for i in intervals if i not in ours][:20])
-    if sum(used.values()) >= MIN_CHAINS and min(used.values()) >= 1 and 2 * len(ours) >= len(intervals):
+    plausible = [group for group in groups if sum(chains(group).values()) >= MIN_CHAINS
+                 and min(chains(group).values()) >= 1]
+    if len(plausible) > 1:
+        return {**result, "status": "UNVERIFIED", "reason": "conflicting_dimension_chain_scales"}
+    rival = plausible[0] if plausible else (groups[0] if len(groups) == 1 else [])
+    if sum(used.values()) >= MIN_CHAINS and min(used.values()) >= 1 and 2 * len(ours) > len(intervals):
         return {**result, "status": "VERIFIED", "reason": None}
     if len(rival) > len(ours) and sum(chains(rival).values()) >= MIN_CHAINS:
         other = sorted(i["mm_per_pt"] for i in rival)[len(rival) // 2]
@@ -117,21 +160,21 @@ def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, flo
     """The scale the plan's own printed sizes agree on, or None.
 
     An A2 sheet saved at A3 still prints "1:75". Written dimensions govern, so ten or more of them, in both directions,
-    on three or more chains and making up at least half of all those measured, fix the scale the sheet really has.
+    on three or more chains and making up more than half of all those measured, can suggest a review scale.
     """
     intervals = _distinct(dimension_intervals(tokens, drawings))
     if len(intervals) < MIN_INTERVALS_TO_SET_SCALE:
         return None
 
-    def agreeing(scale: float) -> list[dict[str, Any]]:
-        return [i for i in intervals if abs(i["drawn_pt"] * scale - i["value_mm"]) <= max(TOLERANCE * i["value_mm"], 5.0)]
-
-    best = max((agreeing(i["mm_per_pt"]) for i in intervals if i["value_mm"] >= 1500.0), key=len, default=[])
+    groups = _largest_agreement_groups(intervals, minimum_sample_mm=1500.0)
+    if len(groups) != 1:
+        return None
+    best = groups[0]
     levels = {axis: {round(i["level_pt"]) for i in best if i["axis"] == axis} for axis in ("h", "v")}
-    if (len(best) < MIN_INTERVALS_TO_SET_SCALE or 2 * len(best) < len(intervals) or not all(levels.values())
+    if (len(best) < MIN_INTERVALS_TO_SET_SCALE or 2 * len(best) <= len(intervals) or not all(levels.values())
             or sum(map(len, levels.values())) < MIN_CHAINS):
         return None
-    return {"mm_per_pt": sum(i["value_mm"] for i in best) / sum(i["drawn_pt"] for i in best),
+    return {"mm_per_pt": math.fsum(i["value_mm"] for i in best) / math.fsum(i["drawn_pt"] for i in best),
             "agreeing_intervals": len(best), "intervals_measured": len(intervals),
             "basis": "printed_sizes_over_drawn_intervals"}
 

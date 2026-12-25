@@ -90,6 +90,144 @@ def test_a_figure_that_could_not_be_read_is_shown_open_and_never_as_zero():
                                        "Notes": row(s, "inner_wall")["note"]}
 
 
+@pytest.mark.parametrize("missing", [(1,), (0, 1)])
+def test_missing_room_floor_area_keeps_whole_storey_and_building_totals_open(missing):
+    def incomplete(t):
+        floors = t["measurements"]["floor_measurements"]
+        for i in missing:
+            floors[i]["finished_installation_area_m2"] = None
+        t["measurements"]["floor_totals_by_finish_m2"] = {} if len(missing) == 2 else {"carpet": 12.0}
+
+    s = build(incomplete)
+    floor = row(s, "floor")
+    assert floor["quantity"] is None and floor["status"] == "Needs review"
+    assert "not measured" in floor["note"].lower()
+    total = building_totals([s])[0]
+    assert total["Total (m²)"] is None and total["Status"] == "Needs review"
+    assert "Floor finishes add up to the floor total" not in {c["check"] for c in s["checks"]}
+    if len(missing) == 1:
+        assert row(s, "floor.carpet")["quantity"] == 12.0
+        assert row(s, "floor.carpet")["status"] == "Needs review"
+
+
+def test_missing_area_of_a_room_already_included_in_its_parent_does_not_hold_floor_total():
+    def included_unknown(t):
+        t["measurements"]["floor_measurements"][2]["finished_installation_area_m2"] = None
+
+    assert row(build(included_unknown), "floor")["quantity"] == 24.5
+
+
+def test_unauthorised_candidate_rows_are_review_held_and_keep_estimate_provenance():
+    def candidate(t):
+        t["quantity_authorized"] = False
+        t["roof_and_exterior"] = {"roof_and_drainage": {"sloped_main_roof_sheeting_area_m2": 30.0}}
+
+    s = build(candidate)
+    assert all(r["status"] == "Needs review" for r in s["rows"])
+    assert row(s, "floor")["quantity"] == 24.5
+    assert "not authorised" in row(s, "floor")["note"].lower()
+    assert row(s, "roof")["quantity"] == 30.0
+    assert "estimate" in row(s, "roof")["note"].lower()
+    building_floor = building_totals([s])[0]
+    assert building_floor["Status"] == "Needs review"
+    assert "not authorised" in building_floor["Notes"].lower()
+    assert "Needs review" in export_schedule_csv(s)
+    assert row(build(), "floor")["status"] == "Measured"
+
+
+def test_missing_printed_openings_leave_total_open_and_known_counts_on_review():
+    shortfall = [{"kind": "window", "tags_printed": 5, "openings_read": 1}]
+    s = build(tags_not_read=shortfall)
+    assert row(s, "openings")["quantity"] is None
+    assert row(s, "openings")["status"] == "Needs review"
+    assert "5" in row(s, "openings")["note"] and "1" in row(s, "openings")["note"]
+    assert row(s, "openings.window")["quantity"] == 1
+    assert row(s, "openings.window")["status"] == "Needs review"
+    assert "Distinct opening tag labels exceed candidates" in failed(s)
+    assert "labels do not establish physical opening counts" in row(s, "openings")["note"].lower()
+    assert "CHECK THIS" in export_schedule_csv(s)
+
+    empty = build(lambda t: t.update(openings=[]), tags_not_read=shortfall)
+    assert row(empty, "openings")["quantity"] is None
+    assert "Distinct opening tag labels exceed candidates" in failed(empty)
+
+
+@pytest.mark.parametrize("ids", [(None,), ("",), ("same", "same")])
+def test_missing_or_duplicate_opening_identity_never_certifies_count(ids):
+    s = build(lambda t: t.update(openings=[{"opening_id": identity, "opening_category": "window"} for identity in ids]))
+    assert row(s, "openings")["quantity"] is None
+    assert row(s, "openings")["status"] == "Needs review"
+    assert row(s, "openings.window")["status"] == "Needs review"
+    assert "No opening is listed twice" in failed(s)
+
+
+@pytest.mark.parametrize("ids", [(None,), ("same", "same")])
+def test_missing_or_duplicate_opening_identity_holds_dependent_wall_and_trim_rows(ids):
+    def incomplete(t):
+        t["openings"] = [{"opening_id": identity, "opening_category": "hinged_door",
+                          "opening_area_m2": 2.0, "wall_location": "external"} for identity in ids]
+        t["skirting"] = {"total_net_skirting_lm": 10.0, "total_wet_area_tile_skirting_lm": 2.0}
+        t["architraves"] = {"total_architrave_lm": 5.0}
+        t["framing"] = {"total_lintel_order_length_lm": 3.0}
+        t["complete_trades"]["waterproofing"] = {"doorway_waterstop_angles_lm": 1.0}
+
+    s = build(incomplete)
+    for key in ("inner_wall", "inner_wall.tiled", "outer_wall", "insulation.wall",
+                "skirting", "tile_skirting", "waterstop", "architrave", "lintels"):
+        assert row(s, key)["status"] == "Needs review"
+        assert "identities" in row(s, key)["note"].lower()
+
+
+def test_unread_door_can_affect_external_wall_and_doorway_quantities():
+    def sized(t):
+        t["openings"] = [{"opening_id": "w1", "opening_category": "window",
+                          "opening_area_m2": 2.0, "wall_location": "external"}]
+        t["skirting"] = {"total_net_skirting_lm": 10.0}
+        t["complete_trades"]["waterproofing"] = {"doorway_waterstop_angles_lm": 1.0}
+
+    s = build(sized, tags_not_read=[{"kind": "door", "tags_printed": 2, "openings_read": 1}])
+    for key in ("inner_wall", "outer_wall", "insulation.wall", "skirting", "waterstop"):
+        assert row(s, key)["status"] == "Needs review"
+        assert "plan tags" in row(s, key)["note"].lower()
+    assert "estimate" in row(s, "inner_wall")["note"].lower()
+
+
+def test_incomplete_openings_do_not_hide_zero_or_missing_dependent_totals():
+    def incomplete(t):
+        t["openings"] = []
+        t["skirting"] = {"total_net_skirting_lm": 0.0, "total_wet_area_tile_skirting_lm": 0.0}
+        t["framing"] = {"total_lintel_order_length_lm": 0.0}
+        t["complete_trades"]["waterproofing"] = {"doorway_waterstop_angles_lm": 0.0}
+
+    s = build(incomplete, tags_not_read=[{"kind": "door", "tags_printed": 2, "openings_read": 0}])
+    for key in ("skirting", "tile_skirting", "waterstop", "architrave", "lintels"):
+        assert row(s, key)["quantity"] is None
+        assert row(s, key)["status"] == "Needs review"
+        assert "plan tags" in row(s, key)["note"].lower()
+
+
+def test_original_drawn_opening_outside_ring_holds_dependent_totals():
+    drawn = [{"detector": "drawn_swing_arc", "closed_line_pdf_pts": [[240, 10], [240, 30]]}]
+    s = build(lambda t: t.update(openings=[]), openings=drawn)
+    assert row(s, "floor")["status"] == "Needs review"
+    assert "1 door" in row(s, "floor")["note"]
+    assert row(s, "outer_wall")["status"] == "Needs review"
+
+
+def test_unread_indoor_room_leaves_dependent_totals_open_and_parts_review_held():
+    s = build(unread_rooms=["STUDY"])
+    for key in ("floor", "ceiling", "inner_wall"):
+        assert row(s, key)["quantity"] is None
+        assert row(s, key)["status"] == "Needs review"
+        assert "STUDY" in row(s, key)["note"]
+        assert "Known subtotal" in row(s, key)["note"]
+    assert row(s, "floor.carpet")["quantity"] == 12.0
+    assert row(s, "floor.carpet")["status"] == "Needs review"
+    assert "Incomplete" in row(s, "floor.carpet")["note"]
+    assert all(r["Total (m²)"] is None for r in building_totals([s])[:3])
+    assert "Floor finishes add up to the floor total" not in {c["check"] for c in s["checks"]}
+
+
 def test_the_csv_carries_the_rows_and_the_checks():
     text = export_schedule_csv(build())
     assert "Same surface as: Total internal wall area" in text and "No two rooms cover the same floor,OK" in text

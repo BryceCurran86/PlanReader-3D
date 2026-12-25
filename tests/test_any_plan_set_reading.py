@@ -130,6 +130,7 @@ def test_a_room_name_in_no_room_holds_the_totals():
     assert floor()["status"] == "Measured"
     held = floor(unread_rooms=["BED 1"])
     assert held["status"] == "Needs review" and "BED 1" in held["note"]
+    assert held["quantity"] is None and "12.00" in held["note"] and "subtotal" in held["note"].lower()
     rows = {r["key"]: r for r in build_takeoff_schedule(takeoff, regions=[ROOM], unread_rooms=["PATIO"])["rows"]}
     assert rows["floor"]["status"] == "Measured" and rows["outdoor_unread"]["quantity"] is None and "PATIO" in rows["outdoor_unread"]["item"]
 
@@ -140,6 +141,8 @@ def test_a_floor_plan_that_gave_nothing_keeps_the_building_total_open():
     assert building_totals([s])[0]["Status"] == "Measured"
     held = building_totals([s], [4])[0]
     assert held["Status"] == "Needs review" and "PDF page 5" in held["Notes"]
+    assert held["Total (m²)"] is None
+    assert "12.00" in held["Notes"] and "subtotal" in held["Notes"].lower()
 
 
 def test_a_void_is_no_floor_and_a_room_with_a_void_noted_in_it_still_is():
@@ -435,6 +438,50 @@ def test_a_door_the_plans_give_no_height_takes_the_standard_height_for_its_ceili
         "total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 1.67, "total_net_wall_area_m2": 78.33}}}
     row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "inner_wall")
     assert "standard 2,040 mm" in row["note"]
+    garage = dict(door, opening_id="g1", opening_category="garage_door", opening_height_mm=2400,
+                  height_evidence={"height_source": "standard_garage_door_height"})
+    garage_takeoff = {**takeoff, "openings": [garage]}
+    row = next(r for r in build_takeoff_schedule(garage_takeoff)["rows"] if r["key"] == "inner_wall")
+    assert "Assumed standard garage-door height: 2,400 mm" in row["note"]
+
+
+def test_assumed_opening_heights_hold_dependent_rows_and_remain_on_the_height_prompt():
+    from pb_ordered_geometry_review_ui import openings_without_a_height
+
+    walls = {
+        "total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 1.67, "total_net_wall_area_m2": 78.33,
+        "internal_dry_plasterboard_net_m2": 78.33,
+        "external_wall_gross_area_m2": 40.0, "external_wall_opening_deduction_m2": 1.67,
+        "external_wall_net_area_m2": 38.33, "exterior_perimeter_m": 20.0,
+    }
+    door = {"opening_id": "d", "opening_category": "door", "wall_location": "internal",
+            "opening_height_mm": 2040, "opening_area_m2": 1.67,
+            "height_evidence": {"height_source": "standard_door_height_for_the_ceiling"}}
+    garage = {"opening_id": "g", "opening_category": "garage_door", "wall_location": "external",
+              "opening_height_mm": 2400, "opening_area_m2": 5.0,
+              "height_evidence": {"height_source": "standard_garage_door_height"}}
+    takeoff = {"openings": [door], "measurements": {"wall_measurements": walls},
+               "architraves": {"total_architrave_lm": 10.0},
+               "complete_trades": {"roof_details_and_insulation": {"insulation": {"external_wall_batts_area_m2": 38.33}}}}
+
+    def rows(openings):
+        return {r["key"]: r for r in build_takeoff_schedule({**takeoff, "openings": openings})["rows"]}
+
+    internal = rows([door])
+    assert internal["inner_wall"]["status"] == internal["inner_wall.dry"]["status"] == "Needs review"
+    assert internal["architrave"]["status"] == "Needs review"
+    assert internal["outer_wall"]["status"] == internal["insulation.wall"]["status"] == "Measured"
+    external = rows([garage])
+    assert external["inner_wall"]["status"] == external["outer_wall"]["status"] == "Needs review"
+    assert external["insulation.wall"]["status"] == "Needs review"
+    assert external["architrave"]["status"] == "Measured"
+    unknown_host = rows([{**garage, "wall_location": None}])
+    assert unknown_host["outer_wall"]["status"] == "Needs review"
+    documented = rows([{**door, "height_evidence": {"height_source": "door_schedule"}}])
+    assert documented["inner_wall"]["status"] == documented["architrave"]["status"] == "Measured"
+
+    report = {"pages": [{"residential_review": {"unified_nine_trade_takeoff": {"openings": [door, garage]}}}]}
+    assert openings_without_a_height(report) == {"door": 1, "garage_door": 1}
 
 
 def test_dwellings_shaded_with_their_printed_area_give_their_outline():

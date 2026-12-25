@@ -1,7 +1,7 @@
 """CL03: the scale in use must agree with at least three drawn dimension chains."""
 import pytest
 
-from pb_residential_scale_chains import check_scale_against_chains, reconcile_sub_chains
+from pb_residential_scale_chains import check_scale_against_chains, reconcile_sub_chains, scale_from_chains
 from pb_unified_building_takeoff import build_discrepancy_review_checklist
 
 MM = 35.2778
@@ -62,6 +62,104 @@ def test_loose_numbers_prove_nothing():
     tokens, lines = plan(ROWS, COLUMNS)
     loose = [(t, (x0, y0 + 200, x1, y1 + 200)) for t, (x0, y0, x1, y1) in tokens[:3]]
     assert check_scale_against_chains(loose, lines[:4], MM)["status"] == "UNAVAILABLE"
+
+
+def competing_plans(other_scale):
+    rows = [(2400, 3600, 1800)] * 3
+    columns = [(3000, 2700)] * 2
+    first_tokens, first_lines = plan(rows, columns, MM)
+    second_tokens, second_lines = plan(rows, columns, other_scale)
+    second_tokens = [(value, (x0 + 1500, y0 + 1500, x1 + 1500, y1 + 1500))
+                     for value, (x0, y0, x1, y1) in second_tokens]
+    second_lines = [{"items": [("l", (a[0] + 1500, a[1] + 1500),
+                                  (b[0] + 1500, b[1] + 1500))]}
+                    for line in second_lines for _, a, b in line["items"]]
+    return first_tokens, second_tokens, first_lines + second_lines
+
+
+@pytest.mark.parametrize("other_scale", [MM * 1.5, MM * 2])
+def test_equally_supported_different_scales_abstain_independent_of_input_order(other_scale):
+    first_tokens, second_tokens, lines = competing_plans(other_scale)
+    for tokens, drawings in ((first_tokens + second_tokens, lines),
+                             (second_tokens + first_tokens, list(reversed(lines))),
+                             (first_tokens + first_tokens + second_tokens, lines)):
+        assert scale_from_chains(tokens, drawings) is None
+        check = check_scale_against_chains(tokens, drawings, MM)
+        assert check["status"] == "UNVERIFIED"
+        assert check["reason"] == "conflicting_dimension_chain_scales"
+        assert check["intervals_measured"] == 26
+        checklist = build_discrepancy_review_checklist({"scale_chain_check": check})
+        assert checklist["signoff_ready"] is False
+        assert "conflicting scales" in checklist["items"][0]["detail"]
+
+
+def test_compatible_rounded_chains_share_one_review_scale():
+    first, second, lines = competing_plans(MM * 1.008)
+    forward = scale_from_chains(first + second, lines)
+    reversed_input = scale_from_chains(second + first, list(reversed(lines)))
+    assert forward == reversed_input
+    assert forward["agreeing_intervals"] == 26
+    assert check_scale_against_chains(first + second, lines, forward["mm_per_pt"])["status"] == "VERIFIED"
+
+
+def test_equivalent_scale_groups_keep_common_support_despite_opposite_outliers(monkeypatch):
+    import pb_residential_scale_chains as chains
+
+    scales = [35.0] * 12 + [35.0 * factor for factor in (0.997, 1.003, 0.993, 1.007)]
+    intervals = []
+    for index, scale in enumerate(scales):
+        length = 10000 / scale
+        intervals.append({"value_mm": 10000.0, "axis": "h" if index % 2 == 0 else "v",
+                          "drawn_pt": length, "level_pt": 100.0 + 20 * index,
+                          "from_pt": 100.0, "to_pt": 100.0 + length, "mm_per_pt": scale})
+    results = []
+    for values in (intervals, list(reversed(intervals))):
+        monkeypatch.setattr(chains, "dimension_intervals", lambda *_args, values=values: values)
+        results.append(scale_from_chains([], []))
+        assert check_scale_against_chains([], [], 35.0)["status"] == "VERIFIED"
+    assert results[0] == results[1]
+    assert results[0]["agreeing_intervals"] == 14
+    assert results[0]["mm_per_pt"] == pytest.approx(35.0, rel=0.001)
+
+
+@pytest.mark.parametrize("fallback", ["printed", "second_read", "graphic_bar"])
+def test_candidate_tracer_does_not_fall_back_to_a_scale_when_chains_conflict(tmp_path, monkeypatch, fallback):
+    from types import SimpleNamespace
+    import fitz
+    import pb_geometry_fixed_wall_pipeline as fixed
+    import pb_new_source_modality_router as router
+    import pb_parallel_ocr_reads as ocr
+    import pb_residential_ingestion_suite as ingestion
+    import pb_shared_native_vector_inventory as inventory
+    import pb_source_floor_plan_page_scope as scope
+
+    path = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        doc.new_page(width=3000, height=3000)
+        doc.save(path)
+    first, second, lines = competing_plans(MM * 2)
+    words = [(*bbox, text, 0, 0, index) for index, (text, bbox) in enumerate(first + second)]
+    monkeypatch.setattr(ingestion, "page_text", lambda _page, kind: words if kind == "words" else "SCALE 1:100")
+    monkeypatch.setattr(ingestion, "_printed_plan_scale", lambda *_: None if fallback == "graphic_bar" else 100)
+    monkeypatch.setattr(ingestion, "calibrate_scale_from_graphic_bar", lambda *_: {"mm_per_pt": MM})
+    monkeypatch.setattr(ingestion, "plan_sheet_images", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(inventory, "shared_native_drawings", lambda _page: lines)
+    result = ingestion.trace_outlined_vector_floor_plan(
+        path, 0, ocr_engine=object(), read_at_mm_per_pt=MM * 2 if fallback == "second_read" else None,
+    )
+    assert result["status"] == "ABSTAINED"
+    assert result["reason"] == "outlined_vector_scale_conflicting_dimension_chains"
+    assert result["quantity_authorized"] is False
+    assert result["commercial_publishable"] is False
+    decision = SimpleNamespace(page_index=0, classification=scope.FLOOR_PLAN, is_mixed_sheet=False)
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages", lambda *_a, **_kw: SimpleNamespace(decisions=[decision]))
+    monkeypatch.setattr(router, "classify_source_page_modality", lambda *_a, **_kw: SimpleNamespace(route="outlined_vector_cad"))
+    monkeypatch.setattr(ocr, "shared_reader", lambda: object())
+    report = fixed._run_upright_geometry(path)
+    page = report["pages"][0]
+    assert page["status"] == "ABSTAINED"
+    assert page["reason"] == "outlined_vector_scale_conflicting_dimension_chains"
+    assert page["pipeline_receipt"]["accepted_candidate"] is False
 
 
 @pytest.mark.parametrize("status, category", [

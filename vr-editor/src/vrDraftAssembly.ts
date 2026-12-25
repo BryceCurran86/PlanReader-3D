@@ -8,7 +8,7 @@ import {COSTED_SLAB_FINISHES,SLAB_FINISH_LABELS} from "./independentSlabs.ts";
 import type {SlabFinishAreas} from "./independentSlabs.ts";
 /** Local opt-in budgeting only; no source or structural authority. */
 import type {BuildState} from "./buildPlacement.ts";
-import {planLength,openingFits} from "./buildPlacement.ts";
+import {planLength,openingFits,wallGrossFaceArea} from "./buildPlacement.ts";
 import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 export type AssemblyProfile={spacingMm:number;nogginRows:number;wastePct:number;sheetM2:number;paintCoverage:number;paintCoats:number;paintPackL:number;floorM2:number|null;floorPackM2:number;slabMm:number;roofPlanM2:number|null;roofPitchDeg:number;electricalPoints:number|null;plumbingPoints:number|null};
 export const STUDY_PROFILE:AssemblyProfile={spacingMm:450,nogginRows:1,wastePct:10,sheetM2:2.88,paintCoverage:16,paintCoats:2,paintPackL:4,floorM2:null,floorPackM2:1.44,slabMm:100,roofPlanM2:null,roofPitchDeg:22.5,electricalPoints:null,plumbingPoints:null};
@@ -48,7 +48,7 @@ export function draftAssembly(
    if(o.openingKind==="window")windows++;
   }
   // Gross regular stud allowance, deliberately conservative around openings.
-  const area=Math.max(0,l*(w.heightM+(w.endHeightM??w.heightM))/2-removed),sides=spec.role==="internal"?2:1;
+  const area=Math.max(0,wallGrossFaceArea(w)-removed),sides=spec.role==="internal"?2:1;
   if(frame==="timber"){studs+=Math.ceil(l/(p.spacingMm/1000))+1;plates+=l+Math.hypot(l,(w.endHeightM??w.heightM)-w.heightM)-base;noggins+=l*p.nogginRows;}
   if(frame==="steel"){steelStuds+=Math.ceil(l/(p.spacingMm/1000))+1;steelTracks+=l+Math.hypot(l,(w.endHeightM??w.heightM)-w.heightM)-base;steelNoggins+=l*p.nogginRows;}
   if(frame!=="masonry"){net+=area;liningArea+=area*sides;skirting+=sides*Math.max(0,l-base);}

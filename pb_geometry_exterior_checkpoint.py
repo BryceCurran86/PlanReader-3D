@@ -171,6 +171,11 @@ def exterior_checkpoint(page, attempt, *, page_index, source_sha256):
         audit = review_exterior_band_roles(page, report)
         if audit is not None:
             report["residual_role_review"] = audit
+    if (attempt.status == "ABSTAINED"
+            and attempt.reason == "source_exterior_other_wall_ink_outside_candidate"
+            and report["review_only_polygon_pdf_pts"]):
+        from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+        report["ring_dimension_review"] = review_ring_dimension_conflicts(page, report)
     if getattr(attempt, "framed_shopfront_assemblies", ()):
         report["framed_shopfront_assemblies"] = [r.to_dict() for r in attempt.framed_shopfront_assemblies]
         from pb_geometry_nested_entrance_rail_review import review_nested_entrance_rail

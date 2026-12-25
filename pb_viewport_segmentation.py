@@ -55,7 +55,7 @@ import fitz
 
 from pb_drawing_evidence_binding import DrawingViewClassifier, DrawingViewRegion, DrawingViewType
 from pb_native_page_frame import NativePageFrameUnresolved, native_page_frame
-from pb_page_source_digest import page_source_digest
+from pb_page_source_digest import has_optional_content, page_source_digest
 from pb_source_run_workers import MISSING, active_workers, ready_value
 import pb_page_title_authority as _title_authority
 
@@ -102,6 +102,8 @@ def _page_drawings(page: Any) -> tuple:
 
 
 def _page_text(page: Any, mode: str):
+    if isinstance(page, fitz.Page) and has_optional_content(page):
+        return list(shared_native_words(page)) if mode == "words" else page.get_text(mode)
     cache = _page_parse_cache(page)
     key = f"text:{mode}"
     if isinstance(cache, dict) and key in cache:
@@ -3492,7 +3494,7 @@ def _segment_page_viewports_cache_key(
     for name, orig_obj in _MODULE_GLOBALS_SNAPSHOT:
         if mod_globals.get(name) is not orig_obj:
             return None
-    if fitz is None or not isinstance(page, fitz.Page):
+    if fitz is None or not isinstance(page, fitz.Page) or has_optional_content(page):
         return None
     doc = getattr(page, "parent", None)
     if doc is None:

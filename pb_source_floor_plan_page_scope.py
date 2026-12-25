@@ -28,7 +28,11 @@ other page remains available for topology, even in a structural-only set.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
+from hashlib import sha256
 import re
 from typing import Any, Iterable, Optional, Sequence
 
@@ -1046,6 +1050,42 @@ def classify_source_floor_plan_pages(
         floor_plan_page_indices=floor,
         other_drawing_page_indices=other,
     )
+
+
+_OWNED_PDF_SCOPE_CACHE = ContextVar("owned_pdf_floor_plan_scope_cache", default=None)
+
+
+@contextmanager
+def _owned_pdf_scope_cache():
+    if _OWNED_PDF_SCOPE_CACHE.get() is not None:
+        yield
+        return
+    token = _OWNED_PDF_SCOPE_CACHE.set({})
+    try:
+        yield
+    finally:
+        _OWNED_PDF_SCOPE_CACHE.reset(token)
+
+
+def _classify_owned_pdf_scope(payload: bytes) -> SourceFloorPlanPageScope:
+    """Classify a privately opened, unmodified PDF at its default layer state."""
+    import fitz
+
+    if not isinstance(payload, bytes):
+        raise TypeError("PDF payload must be immutable bytes")
+    cache = _OWNED_PDF_SCOPE_CACHE.get()
+    key = (sha256(payload).digest(), classify_source_floor_plan_pages)
+    if cache is not None and key in cache:
+        return deepcopy(cache[key])
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        scope = classify_source_floor_plan_pages(
+            doc, range(len(doc)), allow_corroborated_ocr_titles=True, allow_drawn_titles=True
+        )
+    if cache is not None:
+        if len(cache) >= 4:
+            cache.pop(next(iter(cache)))
+        cache[key] = deepcopy(scope)
+    return scope
 
 
 def source_floor_plan_topology_scope(

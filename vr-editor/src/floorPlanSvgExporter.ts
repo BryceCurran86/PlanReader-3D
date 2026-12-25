@@ -5,6 +5,7 @@
  */
 import type { CeilingDraft, PlacedWall } from "./buildPlacement.ts";
 import { planLength } from "./buildPlacement.ts";
+import { swingLeafSpan } from "./localDoorMotion.ts";
 import type { SiteBounds } from "./siteFence.ts";
 import { computeRoomSchedule } from "./vrEditorToolkit.ts";
 
@@ -80,19 +81,30 @@ export function buildDimensionedFloorPlanSvg(opts: {
     const nx = -uz;
     const nz = ux;
 
-    // Openings (doors = green leaf + arc; windows = orange double glass line; passages = dashed)
+    // Openings (swing doors = green leaf + arc; windows = orange double glass line; passages = dashed)
     for (const o of w.openings) {
       const ox1 = tx(w.start[0] + ux * o.offsetM);
       const oy1 = tz(w.start[1] + uz * o.offsetM);
       const ox2 = tx(w.start[0] + ux * (o.offsetM + o.widthM));
       const oy2 = tz(w.start[1] + uz * (o.offsetM + o.widthM));
       elems.push(`<line x1="${ox1}" y1="${oy1}" x2="${ox2}" y2="${oy2}" stroke="#ffffff" stroke-width="${(strokeW + 1.5).toFixed(1)}" />`);
-      if (o.openingKind === "door") {
-        const leafX = tx(w.start[0] + ux * o.offsetM + nx * o.widthM);
-        const leafY = tz(w.start[1] + uz * o.offsetM + nz * o.widthM);
-        const r = Math.round(o.widthM * scale * 10) / 10;
-        elems.push(`<line x1="${ox1}" y1="${oy1}" x2="${leafX}" y2="${leafY}" stroke="#15803d" stroke-width="2" />`);
-        elems.push(`<path d="M ${ox2} ${oy2} A ${r} ${r} 0 0 1 ${leafX} ${leafY}" fill="none" stroke="#15803d" stroke-width="1.2" stroke-dasharray="3 2" />`);
+      if (o.openingKind === "door" && o.doorMechanism !== "swing" && o.doorMechanism !== undefined) {
+        elems.push(`<line x1="${ox1}" y1="${oy1}" x2="${ox2}" y2="${oy2}" stroke="#15803d" stroke-width="2" />`);
+      } else if (o.openingKind === "door" && o.doorSwingUnverified) {
+        elems.push(`<line x1="${ox1}" y1="${oy1}" x2="${ox2}" y2="${oy2}" stroke="#15803d" stroke-width="2" />`);
+      } else if (o.openingKind === "door") {
+        const span = swingLeafSpan(o);
+        const sign = o.doorHingeEnd === "end" ? -1 : 1;
+        const side = o.doorSwingSide === "left" ? 1 : -1;
+        const hinge = span.offset + (sign === -1 ? span.width : 0);
+        const hx = w.start[0] + ux * hinge, hz = w.start[1] + uz * hinge;
+        const leafX = tx(hx + nx * side * span.width);
+        const leafY = tz(hz + nz * side * span.width);
+        const closedX = tx(hx + ux * sign * span.width);
+        const closedY = tz(hz + uz * sign * span.width);
+        const r = Math.round(span.width * scale * 10) / 10;
+        elems.push(`<line x1="${tx(hx)}" y1="${tz(hz)}" x2="${leafX}" y2="${leafY}" stroke="#15803d" stroke-width="2" />`);
+        elems.push(`<path d="M ${closedX} ${closedY} A ${r} ${r} 0 0 ${sign * side > 0 ? 1 : 0} ${leafX} ${leafY}" fill="none" stroke="#15803d" stroke-width="1.2" stroke-dasharray="3 2" />`);
       } else if (o.openingKind === "window") {
         elems.push(`<line x1="${ox1}" y1="${oy1}" x2="${ox2}" y2="${oy2}" stroke="#ea580c" stroke-width="3" />`);
       } else {

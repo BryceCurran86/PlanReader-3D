@@ -50,6 +50,7 @@ from pb_residential_complete_trades import (
 )
 from pb_residential_ratebook_store import load_saved_ratebook
 from pb_residential_roof_exterior_costing import (
+    apply_costing_review_holds,
     compute_live_trade_costing,
     extract_and_measure_roof_exterior_envelope,
 )
@@ -169,10 +170,6 @@ def _bind_native_room_labels_to_unclassified_regions(
     return out
 
 
-# priced lines measured on the building's outline, which two floor plans of one building share
-_ROOF_OR_SLAB_RATE_RE = re.compile(r"slab_|roof_|eaves_|external_soffit|fascia|gutters|downpipes|insulation_roof")
-
-
 def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None, storey=None, opening_heights=None):
     """Read-only sidecar for a completed, identity-bound candidate page.
 
@@ -286,12 +283,22 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         read_heights={**{str(o.get("opening_id")):{"height_mm":typed_openings[opening_height_kind(o.get("opening_category"))],"height_source":"entered_by_the_estimator"}
                          for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category")) in typed_openings},**read_heights}
     # a door the plans give no height takes the standard height for its ceiling: 2,040 mm, or 2,340 mm under a ceiling of 3,000 mm or more
-    from pb_residential_heights_ceilings import STANDARD_DOOR_SOURCE, entered_wall_height as _entered_wall, standard_door_height_mm
-    door_mm=standard_door_height_mm(heights.get("ceiling_height_mm") or result.get("authenticated_ceiling_height_mm") or heights.get("plate_height_mm")
-                                     or _entered_wall(page_index))
+    from pb_residential_heights_ceilings import (
+        STANDARD_DOOR_SOURCE,
+        STANDARD_GARAGE_DOOR_HEIGHT_MM,
+        STANDARD_GARAGE_DOOR_SOURCE,
+        standard_door_height_mm,
+    )
+    door_ceiling_mm = heights.get("ceiling_height_mm")
+    if heights.get("ceiling_height_basis") == "nominal_datum_difference_TP_minus_floor":
+        door_ceiling_mm = None
+    door_mm=standard_door_height_mm(door_ceiling_mm or result.get("authenticated_ceiling_height_mm"))
     if door_mm:
         read_heights={**{str(o.get("opening_id")):{"height_mm":door_mm,"height_source":STANDARD_DOOR_SOURCE}
                          for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="door"},**read_heights}
+    # a garage door the plans give no height is 2,400 mm
+    read_heights={**{str(o.get("opening_id")):{"height_mm":STANDARD_GARAGE_DOOR_HEIGHT_MM,"height_source":STANDARD_GARAGE_DOOR_SOURCE}
+                     for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="garage_door"},**read_heights}
     if read_heights:
         openings=_audit_openings([
             dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm","opening_category")
@@ -612,8 +619,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         registration=registration,
         floor_plan_page_index=page_index,
     )
-    if not on_ground:    # the electrical sheets cover the whole house: booked once, on the lowest storey
-        elec_plumb["electrical"].update(acknowledged=False, status="COUNTED_ON_LOWEST_STOREY", total_fixture_count=0, counts_by_type={})
+    if not on_ground and elec_plumb["electrical"]["acknowledged"]:
+        elec_plumb["electrical"].update(acknowledged=False, status="DEFERRED_TO_LOWEST_STOREY_UNVERIFIED",
+                                       total_fixture_count=None, counts_by_type={})
     complete_trades = {
         "slab_and_siteworks": slab_sw,
         "roof_details_and_insulation": roof_ins,
@@ -662,8 +670,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             "unit": "m²",
             "notes": (
                 f"floor={wp_takeoff.get('floor_membrane_m2')} m², shower_walls={wp_takeoff.get('shower_wall_membrane_m2')} m², "
-                f"upturn={wp_takeoff.get('wall_floor_upturn_150mm_lm')} lm, waterstops={wp_takeoff.get('doorway_waterstop_angles_lm')} lm"
+                f"upturn={wp_takeoff.get('wall_floor_upturn_150mm_lm')} lm, waterstops={wp_takeoff.get('doorway_waterstop_angles_lm')} lm, "
+                f"shower_basis={wp_takeoff.get('shower_wall_basis')}"
                 + (f", not measured: {'; '.join(wp_takeoff['unresolved_wet_rooms'])}" if wp_takeoff.get("unresolved_wet_rooms") else "")
+                + (f", unclosed wet rooms: {'; '.join(wp_takeoff['unclosed_wet_rooms'])}" if wp_takeoff.get("unclosed_wet_rooms") else "")
             ),
         },
         {
@@ -695,17 +705,18 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         gst_pct=saved_rb.get("gst_pct", 10.0),
     )
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
-    from pb_residential_takeoff_schedule import build_takeoff_schedule, levels_on_one_plan, printed_floor_area
+    from pb_residential_takeoff_schedule import (
+        build_takeoff_schedule,
+        levels_on_one_plan,
+        printed_floor_area,
+    )
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
         openings=result.get("openings") or (),
         storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
         tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or ())
-    if (storey or {}).get("may_count_twice"):
-        for line in live_trade_costing.get("lines") or ():
-            if _ROOF_OR_SLAB_RATE_RE.match(str(line.get("rate_key") or "")):
-                line["check_first"]="May be counted on more than one floor. Check before use."
+    apply_costing_review_holds(live_trade_costing,nine_trade_takeoff)
     with fitz.open(source) as plan_doc:
         levels=levels_on_one_plan((page_text(plan_doc[page_index],"text") or "").splitlines())
     if levels: nine_trade_takeoff["schedule"]["levels_on_this_plan"]=list(levels)

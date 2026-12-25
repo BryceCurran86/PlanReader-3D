@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 import fitz
+import cv2
+import numpy as np
 import openpyxl
 import pytest
 
@@ -651,6 +653,24 @@ def test_t67_t68_t72_t73_ag19_ag20_vr_exporter_guards_recalculate_and_multistore
     assert (Path(pub["workspace_dir"]) / "base_costing.json").is_file()
     svg = make_qr_badge_svg(pub["quest3_url"])
     assert svg.startswith("<svg ") and "</svg>" in svg
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://192.168.10.25:8443/?workspace=ws-example",
+        "http://127.0.0.1:8765/?workspace=" + "a" * 120 + "&mode=client",
+    ],
+)
+def test_vr_launch_badge_decodes_to_exact_url(url: str) -> None:
+    svg = make_qr_badge_svg(url)
+    with fitz.open(stream=svg.encode("utf-8"), filetype="svg") as document:
+        pixmap = document[0].get_pixmap(matrix=fitz.Matrix(3, 3), alpha=False)
+    image = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
+        pixmap.height, pixmap.width, pixmap.n
+    )
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(image)
+    assert decoded == url
 
 
 # ---------------------------------------------------------------------------

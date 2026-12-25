@@ -21,6 +21,7 @@ import { VISIBLE_CONSTRUCTION_STAGES as CONSTRUCTION_STAGES, stageDetails } from
 import type { ConstructionStage } from "./constructionStages.ts";
 import type { ControlMode, HistoryAction } from "./editorControls.ts";
 import { budgetMoney,budgetHeadline } from "./vrAssemblyStudy.ts";
+import {unverifiedOpeningCount} from "./vrDraftTakeoff.ts";
 import type { ImmersiveBudget } from "./vrAssemblyStudy.ts";
 import { WALL_PROFILES, wallAssembly, wallDimensionText } from "./wallProfiles.ts";
 import type { WallAssembly, WallProfileId } from "./wallProfiles.ts";
@@ -535,7 +536,9 @@ export function buildMenuLayout(
     add("Capture baseline",256,520,225,62,questAction("budget-baseline"),{disabled:b.status==="disabled"||b.status==="invalid"});
     add("Clear baseline",492,520,225,62,questAction("budget-clear"),{disabled:!b.hasBaseline});
     add("Next trades "+(page+1)+"/"+pages,728,520,225,62,questAction("budget-page"),{disabled:pages===1});
-    return {buttons,title:"LIVE CONSTRUCTION BUDGET",width:WIDTH,height:650,helpLines:lines,note:"Rates and assumptions are entered in desktop review. Not a customer quote."};
+    return {buttons,title:"LIVE CONSTRUCTION BUDGET",width:WIDTH,height:650,helpLines:lines,
+      note:unverifiedOpeningCount(build)>0?"Unverified opening dimensions affect this draft budget. Not a customer quote.":
+        "Rates and assumptions are entered in desktop review. Not a customer quote."};
   }
   if (quest?.numeric && quest.selectedWall) {
     const { field, digits } = quest.numeric;
@@ -635,7 +638,9 @@ export function buildMenuLayout(
       return {buttons,title:opening.openingKind.toUpperCase()+" · "+
         Math.round(opening.widthM*1000)+"×"+Math.round(opening.heightM*1000)+" mm",
         width:WIDTH,height:510,sections:[{label:"OPENING "+((quest.openingIndex??0)%list.length+1)+"/"+list.length,y:98}],
-        note:"Draft wall opening only. Changes preserve host and reject overlap."};
+        note:opening.widthUnverified||opening.heightUnverified||opening.sillUnverified||opening.doorSwingUnverified||opening.doorMotionUnverified?
+          `${[opening.widthUnverified?"Width unverified":"",opening.heightUnverified?"Height unverified":"",opening.sillUnverified?"Sill unverified":"",opening.doorSwingUnverified?"Door swing unverified; motion disabled":"",opening.doorMotionUnverified?"Door track unverified; motion disabled":""].filter(Boolean).join(" · ")}. Verify against the source before use.`:
+          "Draft wall opening only. Changes preserve host and reject overlap."};
     }
     const wall = quest.selectedWall;
     const length = Math.round(Math.hypot(wall.end[0]-wall.start[0],wall.end[1]-wall.start[1])*1000);

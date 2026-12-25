@@ -61,8 +61,12 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     if(opening.doorHingeEnd!==undefined&&!["start","end"].includes(opening.doorHingeEnd))throw Error("Invalid door hinge");
     if(opening.doorSwingSide!==undefined&&!["left","right"].includes(opening.doorSwingSide))throw Error("Invalid swing side");
     if(opening.doorSwingUnverified!==undefined&&typeof opening.doorSwingUnverified!=="boolean")throw Error("Invalid swing evidence");
+    if(opening.doorMotionUnverified!==undefined&&typeof opening.doorMotionUnverified!=="boolean")throw Error("Invalid door motion evidence");
+    if(opening.widthUnverified!==undefined&&typeof opening.widthUnverified!=="boolean")throw Error("Invalid opening width evidence");
+    if(opening.heightUnverified!==undefined&&typeof opening.heightUnverified!=="boolean")throw Error("Invalid opening height evidence");
+    if(opening.sillUnverified!==undefined&&typeof opening.sillUnverified!=="boolean")throw Error("Invalid opening sill evidence");
     if(opening.doorLeafWidthM!==undefined&&(!Number.isFinite(opening.doorLeafWidthM)||opening.doorLeafWidthM<=0||opening.doorLeafWidthM>opening.widthM+.001))throw Error("Invalid door leaf width");
-    if(opening.openingKind!=="door"&&(opening.doorHingeEnd!==undefined||opening.doorSwingSide!==undefined||opening.doorSwingUnverified!==undefined||opening.doorLeafWidthM!==undefined))throw Error("Door-only evidence");
+    if(opening.openingKind!=="door"&&(opening.doorHingeEnd!==undefined||opening.doorSwingSide!==undefined||opening.doorSwingUnverified!==undefined||opening.doorMotionUnverified!==undefined||opening.doorLeafWidthM!==undefined))throw Error("Door-only evidence");
     ids.add(opening.openingId);
   }
   if(anyOpeningsClash(wall.openings))throw Error("Overlapping draft openings");
@@ -70,8 +74,8 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),...(wall.floorDropM?{floorDropM:wall.floorDropM}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
-      offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
-      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHingeEnd!==undefined?{doorHingeEnd:x.doorHingeEnd}:{}),...(x.doorSwingSide!==undefined?{doorSwingSide:x.doorSwingSide}:{}),...(x.doorSwingUnverified!==undefined?{doorSwingUnverified:x.doorSwingUnverified}:{}),...(x.doorLeafWidthM!==undefined?{doorLeafWidthM:x.doorLeafWidthM}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.coverings!==undefined?{coverings:{...x.coverings}}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
+      offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,...(x.widthUnverified!==undefined?{widthUnverified:x.widthUnverified}:{}),...(x.heightUnverified!==undefined?{heightUnverified:x.heightUnverified}:{}),...(x.sillUnverified!==undefined?{sillUnverified:x.sillUnverified}:{}),
+      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHingeEnd!==undefined?{doorHingeEnd:x.doorHingeEnd}:{}),...(x.doorSwingSide!==undefined?{doorSwingSide:x.doorSwingSide}:{}),...(x.doorSwingUnverified!==undefined?{doorSwingUnverified:x.doorSwingUnverified}:{}),...(x.doorMotionUnverified!==undefined?{doorMotionUnverified:x.doorMotionUnverified}:{}),...(x.doorLeafWidthM!==undefined?{doorLeafWidthM:x.doorLeafWidthM}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.coverings!==undefined?{coverings:{...x.coverings}}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
 }
 function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):CeilingDraft {
   if(!record(value)||value.scopeKey!==key||!string(value.proposalId)||

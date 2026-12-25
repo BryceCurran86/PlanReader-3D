@@ -19,6 +19,7 @@ from pb_shared_pdf_geometry_cache import GeometryCacheKey, SharedPdfGeometryCach
 
 ORDERED_REVIEW = "Residential ordered geometry review"
 EXISTING_TOOLS = "Existing guided and manual measurement tools"
+_REVIEW_CACHE_REVISION = "5"
 REVIEW_MODES = (ORDERED_REVIEW, EXISTING_TOOLS)
 _CACHE_KEY = "_pb_residential_ordered_review_cache_v1"
 
@@ -34,7 +35,7 @@ class ReviewSource:
         return GeometryCacheKey(
             self.digest, page_index,
             f"workspace:{self.workspace_id}:document:{self.document_id}:{CONTROLLER_VERSION}",
-            f"local-review-{CONTROLLER_VERSION}-pymupdf-{fitz.VersionBind}", kind,
+            f"local-review-{CONTROLLER_VERSION}-cache-v{_REVIEW_CACHE_REVISION}-pymupdf-{fitz.VersionBind}", kind,
         )
 
 
@@ -143,13 +144,16 @@ def entered_opening_heights(session, source):
 
 
 def openings_without_a_height(report):
-    """How many openings of each kind have no height on the plans."""
-    from pb_residential_heights_ceilings import opening_height_kind
+    """Count openings needing a height, including assumed heights."""
+    from pb_residential_heights_ceilings import (
+        opening_height_is_assumed,
+        opening_height_kind,
+    )
 
     out = {}
     for page in report["pages"]:
         for o in ((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("openings") or ():
-            if not o.get("opening_height_mm"):
+            if not o.get("opening_height_mm") or opening_height_is_assumed(o):
                 kind = opening_height_kind(o.get("opening_category"))
                 out[kind] = out.get(kind, 0) + 1
     return out
@@ -188,7 +192,11 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     else:
         saved = cache.get(key)
         if saved is not None:
-            return _validated_candidate_report(json.loads(saved), source)
+            from pb_strict_evidence_json import parse_strict_evidence_json
+            decoded = parse_strict_evidence_json(saved.decode("utf-8"))
+            if not isinstance(decoded, dict):
+                raise ValueError("Invalid ordered geometry report.")
+            return _validated_candidate_report(decoded, source)
     if not launch:
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
@@ -239,6 +247,11 @@ def no_floor_plan_message(path):
             "Check that it includes the floor plan sheets, each with its title and scale, and upload the full set.")
 
 
+def _is_cad_review(page):
+    return (page.get("trace_method")=="outlined_vector_cad_review"
+            or page.get("source_route_fallback")=="native_vector_to_cad_review")
+
+
 def render_ordered_geometry_review(st, *, path, workspace_id, document_id, registered_sha,
                                    selected_page_index, on_load_to_workspace=None):
     """Ordered review does not enter the old guided/quantity/VR UI path."""
@@ -259,29 +272,68 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         if report is None:
             st.info("Run the review once. Changing pages will reuse the same document result.")
             return
+        from pb_ordered_review_completeness import (
+            build_ordered_completeness_report, explain_processing_abstention, ordered_completeness_csv, ordered_completeness_pdf,
+        )
+        _validated_candidate_report(report, source)
+        completeness = build_ordered_completeness_report(report, source.digest, source_name=source.path.name)
+        st.warning("Set excluded: complete scope and authorised quantities are not established. "
+                   "The following figures are review-only candidates, not a commercial take-off.")
+        st.write("**Missing evidence and processing holds**")
+        st.dataframe(completeness["issues"], use_container_width=True)
+        if completeness["candidates"]:
+            st.write("**Review-only candidate quantities (not building totals)**")
+            st.dataframe(completeness["candidates"], use_container_width=True)
+        if hasattr(st, "download_button"):
+            st.download_button("Download completeness report CSV (review only)",
+                               ordered_completeness_csv(completeness),
+                               file_name="plan-review-completeness.csv", mime="text/csv",
+                               key=f"ordered_completeness_csv_{workspace_id}_{document_id}")
+            st.download_button("Download completeness report PDF (review only)",
+                               ordered_completeness_pdf(completeness),
+                               file_name="plan-review-completeness.pdf", mime="application/pdf",
+                               key=f"ordered_completeness_pdf_{workspace_id}_{document_id}")
         st.dataframe([{"PDF page": row["page_index"]+1, "Classification": row["classification"],
                        "Source route": row["source_route"] or "Evidence only"}
                       for row in report["page_selection"]], use_container_width=True)
         if not report["pages"]:
             st.warning(no_floor_plan_message(source.path))
+        for page in report["pages"]:
+            if page.get("status")=="CANDIDATE" and _is_cad_review(page):
+                reason=page.get("native_route_abstained_reason")
+                warning=(f"PDF page {page['page_index']+1}: CAD review only; the exterior and rooms are unverified. "
+                         "The take-off and VR may be incomplete; check them against the drawings.")
+                if reason=="exterior_preflight:source_exterior_other_wall_ink_outside_candidate":
+                    warning+=" Other possible walls lie outside the proposed footprint."
+                st.warning(warning)
+                if reason:
+                    st.caption(f"Native exterior check: {reason}")
+                dimension_review=page.get("native_exterior_dimension_review") or {}
+                if dimension_review.get("status")=="REVIEW_CANDIDATE":
+                    st.warning("The rejected native ring overlaps possible dimension markings. This is a review observation, not verified evidence.")
         ms = report.get("multistorey_rollup") or {}
-        if ms.get("is_multistorey"):
+        candidate_count = sum(p.get("status") == "CANDIDATE" for p in report["pages"])
+        if candidate_count > 1:
             st.info(
-                f"Multi-storey building detected ({ms['storey_count']} floor levels"
-                + (" · stairs detected" if ms.get("stairs_detected") else "")
-                + (" · balconies detected" if ms.get("balconies_detected") else "")
-                + f") · Combined Total (Inc GST): ${ms.get('combined_grand_total_inc_gst', 0.0):,.2f} AUD"
+                f"{candidate_count} candidate plans. Storey relationships and physical identities "
+                "are not established; no combined subtotal is shown."
             )
-            st.dataframe(ms.get("levels") or [], use_container_width=True)
+            st.dataframe([dict(level, level_name=f"Candidate plan {i+1}")
+                          for i, level in enumerate(ms.get("levels") or [])], use_container_width=True)
         from pb_residential_takeoff_schedule import building_totals
         _by_page=[(p["page_index"],((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule")) for p in report["pages"]]
         _schedules,_unread=[s for _i,s in _by_page if s],[i for i,s in _by_page if not s]
+        _unreconciled_plans = (len(report["pages"]) != 1 or bool(ms.get("is_multistorey"))
+                               or any(len(s.get("levels_on_this_plan") or ()) > 1 for s in _schedules))
         if _schedules:
-            st.write("**Building totals**")
-            st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
+            if _unreconciled_plans:
+                st.warning("Candidate plans or levels may overlap. Combined totals are held until physical identities are reconciled.")
+            else:
+                st.write("**Single-plan candidate subtotals (review only)**")
+                st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
             _costs=[(p["page_index"],((p["residential_review"].get("unified_nine_trade_takeoff") or {}).get("live_trade_costing") or p["residential_review"].get("live_trade_costing")))
                     for p in report["pages"] if p.get("residential_review")]
-            if callable(on_load_to_workspace) and hasattr(st,"button") and st.button(
+            if not _unreconciled_plans and callable(on_load_to_workspace) and hasattr(st,"button") and st.button(
                     "Put this take-off in the job schedule",type="primary",key=f"ordered_load_all_{workspace_id}_{document_id}"):
                 _n=sum(on_load_to_workspace(cost,int(i)+1) for i,cost in _costs if cost and any(float(l.get("quantity") or 0)>0 for l in cost.get("lines") or ()))
                 st.success(f"{_n} rows are in the job schedule, one set for each plan page. They are for review, and replaced the first-look drafts.")
@@ -303,9 +355,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         if (_bare or _sized) and hasattr(st,"number_input"):
             from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS
             if _bare:
-                st.info("The plans give no height for "+", ".join(f"{_bare[k]} {OPENING_HEIGHT_KINDS[k]}" for k in OPENING_HEIGHT_KINDS if k in _bare)
-                        +". Enter one height for each kind to take them out of the wall areas, or leave 0 and the walls stay marked for review.")
-            _new={k:float(st.number_input(f"Height of the {OPENING_HEIGHT_KINDS[k]} with none printed (mm)",min_value=0.0,max_value=6000.0,value=float(_sized.get(k,0.0)),
+                st.info("No verified height was resolved for "+", ".join(f"{_bare[k]} {OPENING_HEIGHT_KINDS[k]}" for k in OPENING_HEIGHT_KINDS if k in _bare)
+                        +". Enter one height for each kind, or leave 0 and the affected quantities stay marked for review.")
+            _new={k:float(st.number_input(f"Height of the {OPENING_HEIGHT_KINDS[k]} needing verification (mm)",min_value=0.0,max_value=6000.0,value=float(_sized.get(k,0.0)),
                                           step=10.0,key=f"ordered_opening_height_{workspace_id}_{document_id}_{k}")) for k in OPENING_HEIGHT_KINDS if k in _bare or k in _sized}
             _new={k:h for k,h in _new.items() if h>=300.0}
             if _new!=_sized and st.button("Use these heights",key=f"ordered_opening_heights_use_{workspace_id}_{document_id}"):
@@ -316,7 +368,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             _levels=(((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") or {}).get("levels_on_this_plan") or ()
-            if len(_levels)>1: st.info(f"This plan is drawn for levels {', '.join(map(str,_levels))}. The rows below are for one level; the building totals count it {len(_levels)} times.")
+            if len(_levels)>1: st.info(f"This plan is labelled for levels {', '.join(map(str,_levels))}. The rows below are candidates for one plan; no level multiplier is applied.")
             if page["status"] == "CANDIDATE":
                 st.caption(" → ".join(page["pipeline_receipt"]["completed_review_stages"]))
                 cleanup=page.get("source_cleanup") or page.get("baseline",{}).get("source_cleanup")
@@ -339,7 +391,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                         st.caption(f"Raw candidate area: {quantities['raw_floor_candidate_total_m2']:.2f} m²; {len(quantities.get('unmeasured_regions',[]))} unclassified regions retained. Not a finished floor, ceiling or wall takeoff.")
                     nine_trade = evidence.get("unified_nine_trade_takeoff") or {}
                     if nine_trade.get("trade_ledger"):
-                        from pb_residential_roof_exterior_costing import compute_live_trade_costing, export_priced_boq_csv
+                        from pb_residential_roof_exterior_costing import apply_costing_review_holds, compute_live_trade_costing, export_priced_boq_csv
                         from pb_unified_building_takeoff import export_nine_trade_boq_csv
                         from pb_residential_takeoff_schedule import ALL_TRADES, build_takeoff_schedule, display_rows
                         schedule = nine_trade.get("schedule") or build_takeoff_schedule(nine_trade)
@@ -354,7 +406,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                         if failed:
                             st.warning("Check these before using the totals: " + "; ".join(f"{c['check']} (out by {abs(c['difference']):g} {c['unit']})" for c in failed))
                         else:
-                            st.caption(f"All {len(schedule['checks'])} checks passed: every total equals its parts and no two rooms overlap.")
+                            st.caption(f"All {len(schedule['checks'])} applicable checks passed. Unmeasured items remain open.")
                         nt_meas = nine_trade.get("measurements") or {}
                         nt_sk = {r["region_id"]: r for r in ((nine_trade.get("skirting") or {}).get("rooms") or ())}
                         nt_floors = nt_meas.get("floor_measurements") or []
@@ -395,6 +447,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             )
                         live_cost = nine_trade.get("live_trade_costing") or evidence.get("live_trade_costing") or {}
                         if live_cost.get("lines"):
+                            live_cost = dict(live_cost, lines=[dict(line) for line in live_cost["lines"]])
+                            apply_costing_review_holds(live_cost, nine_trade)
                             from pb_residential_ratebook_store import (
                                 get_estimator_signoff,
                                 import_supplier_price_list,
@@ -434,13 +488,14 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     "Unit": ln["unit"],
                                     "Rate (AUD)": overrides.get(ln["rate_key"], ln["unit_rate"]),
                                     "Total (AUD)": ln["line_total"],
+                                    "Check first": ln.get("check_first", ""),
                                 }
                                 for ln in live_cost["lines"]
                             ]
                             if hasattr(st, "data_editor"):
                                 edited = st.data_editor(
                                     edit_rows,
-                                    disabled=["rate_key", "Item", "Qty", "Unit", "Total (AUD)"],
+                                    disabled=["rate_key", "Item", "Qty", "Unit", "Total (AUD)", "Check first"],
                                     hide_index=True,
                                     use_container_width=True,
                                     key=f"ordered_cost_editor_{workspace_id}_{document_id}_{page['page_index']}",
@@ -461,11 +516,22 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 margin_pct=margin_pct,
                                 gst_pct=gst_pct,
                             )
+                            commercial_blocked = (
+                                live_cost.get("quantity_authorized") is False
+                                or live_cost.get("commercial_publishable") is False
+                            )
+                            if commercial_blocked:
+                                st.warning(
+                                    "Review-only quantities cannot be exported as subcontractor orders or accounting imports. "
+                                    "Use the review CSV, workbook or provisional estimate while the quantities are checked."
+                                )
+                            subtotal_label = "Candidate subtotal" if commercial_blocked else "Subtotal"
+                            total_label = "Candidate total" if commercial_blocked else "Grand Total"
                             st.write(
-                                f"**Subtotal (Ex GST):** ${live_cost['subtotal_ex_gst']:,.2f} · "
+                                f"**{subtotal_label} (Ex GST):** ${live_cost['subtotal_ex_gst']:,.2f} · "
                                 f"**Margin ({live_cost['margin_pct']:.0f}%):** ${live_cost['margin_amount']:,.2f} · "
                                 f"**GST ({live_cost['gst_pct']:.0f}%):** ${live_cost['gst_amount']:,.2f} · "
-                                f"**Grand Total (Inc GST):** ${live_cost['grand_total_inc_gst']:,.2f} AUD"
+                                f"**{total_label} (Inc GST):** ${live_cost['grand_total_inc_gst']:,.2f} AUD"
                             )
                             if scoped_db and hasattr(st, "button"):
                                 if st.button("Save My Scoped Company Ratebook", key=f"ordered_save_rb_{workspace_id}_{document_id}_{page['page_index']}"):
@@ -582,6 +648,11 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     f"{_vr_sum.get('placedFixtures', 0)} fixtures · {_vr_sum.get('placedDownlights', 0)} downlights · "
                                     f"{_vr_sum.get('roofMode', 'off')} roof ({_vr_sum.get('roofPitchDeg') or 'n/a'}°)"
                                 )
+                                if _vr_sum.get("unverifiedOpeningDimensions"):
+                                    st.warning(
+                                        f"{_vr_sum['unverifiedOpeningDimensions']} VR openings have unverified height or sill dimensions. "
+                                        "The model and affected quantities are for review, not verified measurements."
+                                    )
                                 st.download_button(
                                     "Download VR Review Scene (review_scene.json)",
                                     data=_vr_json.dumps(_vr_manifest, indent=2),
@@ -633,9 +704,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 }
                                 if live_cost and live_cost.get("lines"):
                                     st.download_button(
-                                        "Download Branded Client Quote (PDF)",
+                                        "Download Provisional Estimate (PDF)" if commercial_blocked else "Download Branded Client Quote (PDF)",
                                         data=generate_client_quote_pdf(live_cost, project_meta=_p_meta, company_profile=saved_rb, signoff=signoff),
-                                        file_name=f"planreader_page_{page['page_index']+1}_client_quote.pdf",
+                                        file_name=f"planreader_page_{page['page_index']+1}_{'provisional_estimate' if commercial_blocked else 'client_quote'}.pdf",
                                         mime="application/pdf",
                                         key=f"ordered_quote_pdf_{workspace_id}_{document_id}_{page['page_index']}",
                                     )
@@ -651,19 +722,20 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                         key=f"ordered_boq_xlsx_{workspace_id}_{document_id}_{page['page_index']}",
                                     )
-                                    _rfq = generate_subcontractor_rfq_packs(
-                                        live_cost,
-                                        purchasing_packs=_deep.get("material_purchasing_packs"),
-                                        project_meta=_p_meta,
-                                        company_profile=saved_rb,
-                                    )
-                                    st.download_button(
-                                        f"Download Subcontractor RFQ Packs ({_rfq['trade_package_count']} Trades · ZIP)",
-                                        data=_rfq["zip_bytes"],
-                                        file_name=f"planreader_page_{page['page_index']+1}_trade_rfqs.zip",
-                                        mime="application/zip",
-                                        key=f"ordered_rfq_zip_{workspace_id}_{document_id}_{page['page_index']}",
-                                    )
+                                    if not commercial_blocked:
+                                        _rfq = generate_subcontractor_rfq_packs(
+                                            live_cost,
+                                            purchasing_packs=_deep.get("material_purchasing_packs"),
+                                            project_meta=_p_meta,
+                                            company_profile=saved_rb,
+                                        )
+                                        st.download_button(
+                                            f"Download Subcontractor RFQ Packs ({_rfq['trade_package_count']} Trades · ZIP)",
+                                            data=_rfq["zip_bytes"],
+                                            file_name=f"planreader_page_{page['page_index']+1}_trade_rfqs.zip",
+                                            mime="application/zip",
+                                            key=f"ordered_rfq_zip_{workspace_id}_{document_id}_{page['page_index']}",
+                                        )
                                     st.download_button(
                                         "Download Visual Audit Evidence Pack (PDF)",
                                         data=generate_visual_audit_evidence_pdf(page, project_meta=_p_meta),
@@ -671,21 +743,22 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                         mime="application/pdf",
                                         key=f"ordered_audit_pdf_{workspace_id}_{document_id}_{page['page_index']}",
                                     )
-                                    _acct = export_accounting_connectors(live_cost, project_meta=_p_meta)
-                                    st.download_button(
-                                        "Export to Buildxact (CSV)",
-                                        data=_acct["buildxact_csv"],
-                                        file_name=f"planreader_page_{page['page_index']+1}_buildxact.csv",
-                                        mime="text/csv",
-                                        key=f"ordered_bx_csv_{workspace_id}_{document_id}_{page['page_index']}",
-                                    )
-                                    st.download_button(
-                                        "Export to Xero (CSV)",
-                                        data=_acct["xero_csv"],
-                                        file_name=f"planreader_page_{page['page_index']+1}_xero.csv",
-                                        mime="text/csv",
-                                        key=f"ordered_xero_csv_{workspace_id}_{document_id}_{page['page_index']}",
-                                    )
+                                    if not commercial_blocked:
+                                        _acct = export_accounting_connectors(live_cost, project_meta=_p_meta)
+                                        st.download_button(
+                                            "Export to Buildxact (CSV)",
+                                            data=_acct["buildxact_csv"],
+                                            file_name=f"planreader_page_{page['page_index']+1}_buildxact.csv",
+                                            mime="text/csv",
+                                            key=f"ordered_bx_csv_{workspace_id}_{document_id}_{page['page_index']}",
+                                        )
+                                        st.download_button(
+                                            "Export to Xero (CSV)",
+                                            data=_acct["xero_csv"],
+                                            file_name=f"planreader_page_{page['page_index']+1}_xero.csv",
+                                            mime="text/csv",
+                                            key=f"ordered_xero_csv_{workspace_id}_{document_id}_{page['page_index']}",
+                                        )
                                     _opts = compare_finish_options(nine_trade, live_cost)
                                     if _opts.get("options") and hasattr(st, "expander"):
                                         with st.expander("Finish Options & Client Variations (Live AUD Delta)", expanded=False):
@@ -734,10 +807,11 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
 
                 st.write(f"{len(page['openings'])} aperture candidates · {len(page['regions'])} bounded regions · "
                          f"{len(page['unbound_labels'])} unresolved recognised labels")
-                if page.get("review_only"):
+                if page.get("review_only") and not _is_cad_review(page):
                     st.warning("Raster topology review only: physical exterior and fixture classification remain unverified.")
             else:
-                st.warning(_NOT_MEASURED.get(str(page.get("reason"))) or page.get("reason") or "Review required")
+                reason = page.get("reason")
+                st.warning(_NOT_MEASURED.get(str(reason)) or (explain_processing_abstention(reason) if reason else "Review required"))
         candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if not candidates:
             st.info("No accepted review candidates. No alternate detector was launched.")
