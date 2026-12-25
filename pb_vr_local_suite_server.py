@@ -412,6 +412,54 @@ def create_vr_handler(
                     return
                 self._send_json(200, json.loads((wdir / "editable_design_copy.json").read_text(encoding="utf-8")))
                 return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/revisions"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/revisions", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                rev_dir = wdir / "saved_revisions"
+                revisions: list[dict[str, Any]] = []
+                if rev_dir.is_dir():
+                    for f in sorted(rev_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:30]:
+                        try:
+                            data = json.loads(f.read_text(encoding="utf-8"))
+                            geom = data.get("geometry") or {}
+                            revisions.append({
+                                "revision_id": f.stem,
+                                "saved_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(f.stat().st_mtime)),
+                                "walls": len(geom.get("walls") or []),
+                                "ceilings": len(geom.get("ceilings") or []),
+                                "items": len(((data.get("catalogue") or {}).get("items")) or []),
+                            })
+                        except Exception:
+                            continue
+                signoffs: list[dict[str, Any]] = []
+                sf = wdir / "client_signoffs.jsonl"
+                if sf.is_file():
+                    for line in sf.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            signoffs.append(json.loads(line))
+                        except Exception:
+                            continue
+                    signoffs.reverse()
+                self._send_json(200, {"workspace": ws, "revisions": revisions, "signoffs": signoffs[:20]})
+                return
+            if path.startswith("/api/editor/workspaces/") and "/revisions/" in path:
+                rest = path.split("/api/editor/workspaces/", 1)[1]
+                ws, rev_id = rest.split("/revisions/", 1)
+                ws = ws.strip("/")
+                rev_clean = "".join(ch for ch in rev_id.strip("/") if ch.isalnum() or ch in ("-", "_"))
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                target = (wdir / "saved_revisions" / f"{rev_clean}.json") if (wdir and rev_clean) else None
+                if not target or not target.is_file():
+                    self._send_json(404, {"error": f"revision '{rev_clean}' not found"})
+                    return
+                self._send_json(200, json.loads(target.read_text(encoding="utf-8")))
+                return
             if path == "/api/workspaces":
                 self._send_json(200, {"workspaces": self._list_workspaces()})
                 return
@@ -483,6 +531,34 @@ def create_vr_handler(
                     with issues_file.open("a", encoding="utf-8") as fh:
                         fh.write(json.dumps(issue, ensure_ascii=False) + "\n")
                     self._send_json(200, {"status": "recorded", "issue": issue})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/signoff"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/signoff", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    approval_id = f"APR-{ws.upper()}-{int(time.time()) % 100000:05d}"
+                    record = {
+                        "approval_id": approval_id,
+                        "workspace": ws,
+                        "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "builder_name": str(body.get("builderName") or "").strip()[:120],
+                        "builder_abn": str(body.get("builderAbn") or "").strip()[:40],
+                        "client_name": str(body.get("clientName") or "").strip()[:120],
+                        "client_email": str(body.get("clientEmail") or "").strip()[:120],
+                        "notes": str(body.get("notes") or "").strip()[:1000],
+                        "grand_total_inc_gst": float(body.get("grandTotalIncGst") or 0.0),
+                        "revision_id": str(body.get("revisionId") or ""),
+                    }
+                    signoff_file = wdir / "client_signoffs.jsonl"
+                    with signoff_file.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    self._send_json(200, {"status": "approved", **record})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return

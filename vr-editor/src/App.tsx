@@ -111,6 +111,7 @@ import {
   type CoPresencePeer,
   type CoPresenceRole,
 } from "./vrCoPresence";
+import { buildCommercialProposalHtml, buildTradeBoqCsv } from "./commercialProposal";
 import type { SurfaceDetail } from "./surfaceDetail";
 import { DEFAULT_INSPECTION, filterEvidence, nextReview, sourceSheets, summarizeEvidence } from "./reviewInspection";
 import { sourceDimensionCount } from "./sourceDimensions";
@@ -212,6 +213,20 @@ export function App() {
   const [bulkCeilingMm, setBulkCeilingMm] = useState<number>(2700);
   const [bulkSyncWalls, setBulkSyncWalls] = useState<boolean>(true);
   const [bulkJunction, setBulkJunction] = useState<"square-set" | "cove" | "shadowline">("square-set");
+  const [proposalDrawerOpen, setProposalDrawerOpen] = useState(false);
+  const [builderName, setBuilderName] = useState("PlanReader Builder");
+  const [builderAbn, setBuilderAbn] = useState("");
+  const [clientNameInput, setClientNameInput] = useState("");
+  const [clientEmailInput, setClientEmailInput] = useState("");
+  const [proposalNotes, setProposalNotes] = useState("");
+  const [clientApproval, setClientApproval] = useState<{ id: string; at: string } | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [savedRevisionAt, setSavedRevisionAt] = useState<string | null>(null);
+  const [unsavedEdits, setUnsavedEdits] = useState(false);
+  const [autosaveRecovery, setAutosaveRecovery] = useState<{ savedAt: string; walls: BuildState["walls"]; ceilings: BuildState["ceilings"] } | null>(null);
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [serverRevisions, setServerRevisions] = useState<Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>>([]);
+  const [serverSignoffs, setServerSignoffs] = useState<Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>>([]);
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
   const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
@@ -225,7 +240,7 @@ export function App() {
   const [costDrawerOpen, setCostDrawerOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
-  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number}>({mode:"isometric",focus:"scene",serial:0});
+  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]}>({mode:"isometric",focus:"scene",serial:0});
   const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
   const [captureSerial,setCaptureSerial]=useState(0);
   const [capture8k,setCapture8k]=useState(false);
@@ -246,8 +261,8 @@ export function App() {
   }, []);
   const inspect = (patch: Partial<InspectionSettings>) =>
     setInspection(current => ({ ...current, ...patch }));
-  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene") =>
-    setCameraRequest(current => ({ mode, focus, serial: current.serial + 1 }));
+  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene", point?: [number, number, number]) =>
+    setCameraRequest(current => ({ mode, focus, point, serial: current.serial + 1 }));
   async function copySelectedRef() {
     const row = manifest?.objects.find(o => o.objectId === selectedId);
     if (!row) return;
@@ -462,6 +477,58 @@ export function App() {
       setCoPresenceDraftRev(r => r + 1);
     }
   }, [coPresenceJoined, coPresenceRoleInput, buildState.walls, buildState.ceilings]);
+  // Commercial auto-save to localStorage so builders never lose edits on accidental refresh
+  useEffect(() => {
+    if (!manifest) return;
+    const key = `planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`;
+    if (buildState.history.length > 0) {
+      setUnsavedEdits(true);
+      try {
+        localStorage.setItem(key, JSON.stringify({
+          savedAt: new Date().toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }),
+          walls: buildState.walls,
+          ceilings: buildState.ceilings,
+        }));
+      } catch {
+        // Ignore quota errors
+      }
+    }
+  }, [manifest, buildState.history.length, buildState.walls, buildState.ceilings]);
+  useEffect(() => {
+    if (!manifest) { setAutosaveRecovery(null); return; }
+    const key = `planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`;
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) { setAutosaveRecovery(null); return; }
+      const parsed = JSON.parse(raw) as { savedAt?: string; walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] };
+      if (Array.isArray(parsed.walls) && Array.isArray(parsed.ceilings) && parsed.walls.length > 0) {
+        setAutosaveRecovery({ savedAt: parsed.savedAt || "recent", walls: parsed.walls, ceilings: parsed.ceilings });
+      }
+    } catch {
+      setAutosaveRecovery(null);
+    }
+  }, [manifest]);
+  // Pro keyboard shortcuts: Ctrl+S save, M toggle mouse mode, 1-5 camera presets, ? help
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void saveDraftToServer();
+        return;
+      }
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "?") { setHelpOpen(v => !v); return; }
+      if (e.key.toLowerCase() === "m") { setDesktopNavMode(m => (m === "navigate" ? "edit" : "navigate")); return; }
+      if (e.key >= "1" && e.key <= "5") {
+        const opt = cameraOptions[Number(e.key) - 1];
+        if (opt) { setPlanPreview(false); requestCamera(opt[0]); }
+      }
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  });
   const sourceLevels=useMemo(()=>[...new Set((manifest?.objects??[]).map(o=>o.levelId).filter((id):id is string=>!!id))].sort(),[manifest]);
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
   const buildLevel=level==="all"?(levels[0]??null):levels.includes(level)?level:null;
@@ -1446,9 +1513,158 @@ export function App() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as { revision_id?: string };
       setLiveQuoteSync(`Saved revision ${d.revision_id ?? "ok"}`);
+      setSavedRevisionAt(new Date().toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }));
+      setUnsavedEdits(false);
+      setAutosaveRecovery(null);
+      try { localStorage.removeItem(`planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`); } catch {}
     } catch {
       setLiveQuoteSync("Server save unavailable.");
     }
+  }
+
+  function exportCommercialProposalPdf() {
+    if (!manifest) return;
+    const canvas = document.querySelector(".scene-canvas canvas") as HTMLCanvasElement | null;
+    let snapshotDataUrl: string | null = null;
+    try { snapshotDataUrl = canvas ? canvas.toDataURL("image/png") : null; } catch {}
+    const scope = scopeKey(manifest);
+    const levelRooms = buildState.ceilings.filter(c => c.scopeKey === scope && (!buildLevel || c.levelId === buildLevel));
+    const rooms = levelRooms.map((c, idx) => ({
+      label: liveRoomSchedule[idx]?.label || `Room ${idx + 1}`,
+      areaM2: liveRoomSchedule[idx]?.areaM2 ?? 0,
+      perimeterM: liveRoomSchedule[idx]?.perimeterM ?? 0,
+      heightM: c.heightM,
+      floorFinish: c.previewFloorFinish ?? "Standard",
+      junction: c.junction ?? "cove",
+    }));
+    const html = buildCommercialProposalHtml({
+      builderName: builderName.trim() || "PlanReader Builder",
+      builderAbn: builderAbn.trim() || undefined,
+      clientName: clientNameInput.trim() || "Valued Client",
+      clientEmail: clientEmailInput.trim() || undefined,
+      projectName: manifest.scope.projectId || manifest.scope.workspaceId,
+      workspaceId: manifest.scope.workspaceId,
+      revisionId: manifest.scope.revisionId,
+      windClass,
+      complianceSummary: auCompliance ? `AS 4055 ${windClass} · ${auCompliance.summary.pass} pass, ${auCompliance.summary.warn} warn, ${auCompliance.summary.fail} fail` : undefined,
+      notes: proposalNotes.trim() || undefined,
+      approvalId: clientApproval?.id ?? null,
+      approvedAt: clientApproval?.at ?? null,
+      snapshotDataUrl,
+      subtotalExGst: liveQuoteData?.subtotal_ex_gst ?? 0,
+      gstAmount: liveQuoteData?.gst_amount ?? 0,
+      grandTotalIncGst: liveQuoteData?.grand_total_inc_gst ?? 0,
+      deltaIncGst: liveQuoteData?.delta_inc_gst ?? 0,
+      lines: liveQuoteData?.lines ?? [],
+      rooms,
+    });
+    const win = window.open("", "_blank", "noopener,noreferrer");
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      setTimeout(() => { try { win.print(); } catch {} }, 350);
+    } else {
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(manifest.scope.workspaceId || "proposal").replace(/[^a-z0-9-_]/gi, "_")}_client_proposal.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+    setToolMessage("Generated print-ready Client Proposal & Cost Schedule.");
+  }
+
+  async function recordClientSignOff() {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/signoff`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          builderName: builderName.trim() || "PlanReader Builder",
+          builderAbn: builderAbn.trim(),
+          clientName: clientNameInput.trim() || "Client",
+          clientEmail: clientEmailInput.trim(),
+          notes: proposalNotes.trim(),
+          grandTotalIncGst: liveQuoteData?.grand_total_inc_gst ?? 0,
+          revisionId: manifest.scope.revisionId,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { approval_id?: string; recorded_at?: string };
+      const id = d.approval_id || `APR-${wsId.toUpperCase()}`;
+      const at = d.recorded_at || new Date().toISOString();
+      setClientApproval({ id, at });
+      setToolMessage(`Client sign-off recorded (${id}).`);
+    } catch {
+      setToolMessage("Unable to record sign-off on server.");
+    }
+  }
+
+  async function loadWorkspaceRevisions() {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/revisions`, { headers: { Accept: "application/json" } });
+      if (!res.ok) return;
+      const d = await res.json() as {
+        revisions?: Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>;
+        signoffs?: Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>;
+      };
+      setServerRevisions(Array.isArray(d.revisions) ? d.revisions : []);
+      setServerSignoffs(Array.isArray(d.signoffs) ? d.signoffs : []);
+    } catch {}
+  }
+
+  async function restoreServerRevision(revId: string) {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/revisions/${encodeURIComponent(revId)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json() as { geometry?: { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] } };
+      if (Array.isArray(data.geometry?.walls) && Array.isArray(data.geometry?.ceilings)) {
+        setPlaced(prev => (prev ? { ...prev, build: { ...prev.build, walls: data.geometry!.walls!, ceilings: data.geometry!.ceilings! } } : prev));
+        setToolMessage(`Restored saved revision ${revId}.`);
+      }
+    } catch {
+      setToolMessage(`Could not restore revision ${revId}.`);
+    }
+  }
+
+  function exportTradeBoqCsv() {
+    if (!manifest || !liveQuoteData) return;
+    const csv = buildTradeBoqCsv(
+      manifest.scope.projectId || manifest.scope.workspaceId,
+      liveQuoteData.lines,
+      liveQuoteData.subtotal_ex_gst,
+      liveQuoteData.gst_amount,
+      liveQuoteData.grand_total_inc_gst,
+    );
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(manifest.scope.workspaceId || "boq").replace(/[^a-z0-9-_]/gi, "_")}_trade_boq.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setToolMessage("Exported live trade Bill of Quantities (CSV).");
+  }
+
+  function teleportToRoomIndex(idx: number) {
+    if (!manifest) return;
+    const scope = scopeKey(manifest);
+    const levelRooms = buildState.ceilings.filter(c => c.scopeKey === scope && (!buildLevel || c.levelId === buildLevel));
+    const room = levelRooms[idx % Math.max(1, levelRooms.length)];
+    if (!room) return;
+    const pts = room.polygon && room.polygon.length >= 3 ? room.polygon : [room.start, room.end];
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+    const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    setPlanPreview(false);
+    requestCamera("walk", "scene", [cx, 1.65, cz]);
   }
 
   async function generateVariationOrder() {
@@ -1577,6 +1793,38 @@ export function App() {
               : "Multi-VR Session"}
           </button>
         )}
+        {manifest && (
+          <button
+            type="button"
+            aria-expanded={proposalDrawerOpen}
+            onClick={() => setProposalDrawerOpen(v => !v)}
+            style={{
+              background: clientApproval ? "#065f46" : proposalDrawerOpen ? "#0369a1" : undefined,
+              color: clientApproval || proposalDrawerOpen ? "#f0f9ff" : undefined,
+              borderColor: clientApproval ? "#10b981" : proposalDrawerOpen ? "#38bdf8" : undefined,
+            }}
+            title="Generate print-ready Client Proposal PDF & record Client Sign-Off"
+          >
+            {clientApproval ? `✓ Approved (${clientApproval.id})` : "Proposal & Sign-Off"}
+          </button>
+        )}
+        {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server">● Unsaved</span>}
+        {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified">✓ Saved {savedRevisionAt}</span>}
+        {manifest && authenticatedSource && !clientMode && (
+          <button
+            type="button"
+            aria-expanded={revisionsOpen}
+            onClick={() => {
+              const next = !revisionsOpen;
+              setRevisionsOpen(next);
+              if (next) void loadWorkspaceRevisions();
+            }}
+            title="View saved revisions and recorded client sign-offs"
+          >
+            Revisions &amp; Approvals
+          </button>
+        )}
+        {manifest && <button type="button" aria-pressed={helpOpen} onClick={() => setHelpOpen(v => !v)} title="Keyboard shortcuts & VR controls (?)">? Help</button>}
         {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
           <select
@@ -1601,13 +1849,108 @@ export function App() {
     </header>
     {busy && <p className="load-message" role="status">Opening scene…</p>}
     {error && <p className="load-message error" role="alert">{error}</p>}
+    {autosaveRecovery && !unsavedEdits && manifest && (
+      <div className="quick-preset-row" style={{ padding: "6px 14px", background: "#422006", color: "#fef3c7", borderBottom: "1px solid #d97706", alignItems: "center", justifyContent: "space-between" }} role="status">
+        <span><strong>Autosave found ({autosaveRecovery.savedAt}):</strong> You have unsaved local edits from your previous session on {manifest.scope.workspaceId}.</span>
+        <div className="quick-preset-row" style={{ margin: 0 }}>
+          <button type="button" style={{ background: "#d97706", color: "#fff" }} onClick={() => {
+            setPlaced(prev => (prev ? { ...prev, build: { ...prev.build, walls: autosaveRecovery.walls, ceilings: autosaveRecovery.ceilings } } : prev));
+            setAutosaveRecovery(null);
+            setUnsavedEdits(true);
+            setToolMessage("Restored autosaved local edits.");
+          }}>Restore Edits</button>
+          <button type="button" onClick={() => {
+            setAutosaveRecovery(null);
+            try { localStorage.removeItem(`planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`); } catch {}
+          }}>Dismiss</button>
+        </div>
+      </div>
+    )}
+    {helpOpen && (
+      <section className="live-cost-drawer" aria-label="Keyboard shortcuts and VR controls" style={{ borderColor: "#38bdf8" }}>
+        <div className="live-cost-drawer-head">
+          <strong>Desktop &amp; Quest 3 VR Quick Reference</strong>
+          <button type="button" onClick={() => setHelpOpen(false)}>Close ✕</button>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "10px", fontSize: "12px" }}>
+          <div><strong>Navigation:</strong> Left-drag orbit anywhere · Right-drag pan · Scroll zoom · Arrows / WASD walk · Q/E height · Shift sprint · Alt slow</div>
+          <div><strong>Shortcuts:</strong> <code>M</code> toggle Orbit / Drag Walls · <code>1–5</code> camera views · <code>Ctrl+S</code> Save Revision · <code>Ctrl+Z / Y</code> Undo/Redo · <code>Esc</code> cancel · <code>?</code> toggle help</div>
+          <div><strong>Quest 3 VR:</strong> Trigger select/place · Hold trigger drag · Left thumbstick walk · Right thumbstick turn · B deselect · Multi-VR links Builder + Clients</div>
+        </div>
+      </section>
+    )}
+    {proposalDrawerOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Client proposal and sign-off panel" style={{ borderColor: "#38bdf8" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Client Proposal PDF &amp; Sign-Off</strong>
+            <span className="muted"> · Generate a branded A4 PDF proposal with live 3D render, room schedule, 17-trade AUD estimate &amp; GST, and record client sign-off.</span>
+          </div>
+          <button type="button" onClick={() => setProposalDrawerOpen(false)}>Close ✕</button>
+        </div>
+        <div className="quick-preset-row" style={{ marginTop: "8px", flexWrap: "wrap", gap: "8px", alignItems: "flex-end" }}>
+          <label>Builder Name<input type="text" value={builderName} onChange={e => setBuilderName(e.currentTarget.value)} style={{ width: "160px" }} /></label>
+          <label>ABN<input type="text" placeholder="12 345 678 901" value={builderAbn} onChange={e => setBuilderAbn(e.currentTarget.value)} style={{ width: "130px" }} /></label>
+          <label>Client Name<input type="text" placeholder="e.g. Jane &amp; John Smith" value={clientNameInput} onChange={e => setClientNameInput(e.currentTarget.value)} style={{ width: "160px" }} /></label>
+          <label>Client Email<input type="email" placeholder="client@email.com" value={clientEmailInput} onChange={e => setClientEmailInput(e.currentTarget.value)} style={{ width: "170px" }} /></label>
+          <label>Proposal Notes<input type="text" placeholder="Raked ceilings, square set, etc." value={proposalNotes} onChange={e => setProposalNotes(e.currentTarget.value)} style={{ width: "220px" }} /></label>
+          <button type="button" style={{ background: "#0284c7", color: "#fff" }} onClick={exportCommercialProposalPdf}>Print / Save PDF Proposal</button>
+          <button type="button" style={{ background: "#059669", color: "#fff" }} onClick={() => void recordClientSignOff()}>Record Client Sign-Off</button>
+        </div>
+        {clientApproval && (
+          <p style={{ marginTop: "6px", color: "#6ee7b7", fontWeight: 600 }}>✓ Client approval recorded on server: {clientApproval.id} ({clientApproval.at})</p>
+        )}
+      </section>
+    )}
 
+    {revisionsOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Saved revisions and client approvals" style={{ borderColor: "#a78bfa" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Saved Revisions &amp; Client Sign-Offs</strong>
+            <span className="muted"> · {serverRevisions.length} saved revisions · {serverSignoffs.length} recorded client approvals</span>
+          </div>
+          <div className="quick-preset-row" style={{ margin: 0 }}>
+            <button type="button" onClick={() => void loadWorkspaceRevisions()}>Refresh</button>
+            <button type="button" onClick={() => setRevisionsOpen(false)}>Close ✕</button>
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "12px", marginTop: "8px", fontSize: "12px" }}>
+          <div>
+            <strong>Saved Revisions</strong>
+            {serverRevisions.length === 0 ? <p className="muted">No saved revisions yet — click Save Revision (Ctrl+S) to snapshot your work.</p> : (
+              <div style={{ maxHeight: "140px", overflowY: "auto", marginTop: "4px" }}>
+                {serverRevisions.map(r => (
+                  <div key={r.revision_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0", borderBottom: "1px solid #1e313c" }}>
+                    <span><code>{r.revision_id}</code> · {r.saved_at} · {r.walls}w / {r.ceilings}r</span>
+                    <button type="button" style={{ padding: "2px 8px", fontSize: "11px" }} onClick={() => void restoreServerRevision(r.revision_id)}>Restore</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <strong>Recorded Client Sign-Offs</strong>
+            {serverSignoffs.length === 0 ? <p className="muted">No client sign-offs recorded yet — use Proposal &amp; Sign-Off to capture approval.</p> : (
+              <div style={{ maxHeight: "140px", overflowY: "auto", marginTop: "4px" }}>
+                {serverSignoffs.map(s => (
+                  <div key={s.approval_id} style={{ padding: "4px 0", borderBottom: "1px solid #1e313c" }}>
+                    <strong style={{ color: "#6ee7b7" }}>{s.approval_id}</strong> · {s.client_name || "Client"} · ${Number(s.grand_total_inc_gst || 0).toLocaleString("en-AU", { minimumFractionDigits: 2 })} inc GST · <span className="muted">{s.recorded_at}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    )}
     {clientMode && manifest && liveRoomSchedule.length > 0 && (
       <div className="quick-preset-row" style={{ padding: "8px 14px", background: "#0f172a", color: "#f8fafc", alignItems: "center", justifyContent: "space-between" }} aria-label="Client walkthrough presentation bar">
         <span><strong>Client Walkthrough:</strong> {liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].label} ({liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].areaM2.toFixed(1)} m²)</span>
         <div className="quick-preset-row" style={{ margin: 0 }}>
-          <button type="button" onClick={() => setTourRoomIdx(i => (i - 1 + liveRoomSchedule.length) % liveRoomSchedule.length)}>◀ Prev Room</button>
-          <button type="button" onClick={() => setTourRoomIdx(i => (i + 1) % liveRoomSchedule.length)}>Next Room ▶</button>
+          <button type="button" onClick={() => { const next = (tourRoomIdx - 1 + liveRoomSchedule.length) % liveRoomSchedule.length; setTourRoomIdx(next); teleportToRoomIndex(next); }}>◀ Prev Room</button>
+          <button type="button" onClick={() => { const next = (tourRoomIdx + 1) % liveRoomSchedule.length; setTourRoomIdx(next); teleportToRoomIndex(next); }}>Next Room ▶</button>
+          <button type="button" onClick={() => teleportToRoomIndex(tourRoomIdx)}>Step Inside Room</button>
           {([8.5, 12.0, 17.0] as const).map((hr, idx) => <button key={hr} type="button" onClick={() => setSunHour(hr)}>{["Morning", "Noon", "Golden Hr"][idx]}</button>)}
           {AU_STYLE_PALETTES.slice(0, 2).map(pal => <button key={pal.id} type="button" onClick={() => editDisplayedFence({ ...displayedSite.fence, color: pal.fenceColour })}>{pal.label}</button>)}
         </div>
@@ -1624,6 +1967,8 @@ export function App() {
             <span>Ex GST: <strong>${liveQuoteData.subtotal_ex_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
             <span>GST (10%): <strong>${liveQuoteData.gst_amount.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
             <span className="grand-pill">Inc GST: <strong>${liveQuoteData.grand_total_inc_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <button type="button" onClick={exportTradeBoqCsv}>Export CSV BOQ</button>
+            <button type="button" onClick={() => { setCostDrawerOpen(false); setProposalDrawerOpen(true); }}>Proposal PDF</button>
             <button type="button" onClick={() => setCostDrawerOpen(false)}>Close</button>
           </div>
         </div>
