@@ -478,6 +478,34 @@ def create_vr_handler(
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/signoff"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/signoff", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    approval_id = f"APR-{ws.upper()}-{int(time.time()) % 100000:05d}"
+                    record = {
+                        "approval_id": approval_id,
+                        "workspace": ws,
+                        "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "builder_name": str(body.get("builderName") or "").strip()[:120],
+                        "builder_abn": str(body.get("builderAbn") or "").strip()[:40],
+                        "client_name": str(body.get("clientName") or "").strip()[:120],
+                        "client_email": str(body.get("clientEmail") or "").strip()[:120],
+                        "notes": str(body.get("notes") or "").strip()[:1000],
+                        "grand_total_inc_gst": float(body.get("grandTotalIncGst") or 0.0),
+                        "revision_id": str(body.get("revisionId") or ""),
+                    }
+                    signoff_file = wdir / "client_signoffs.jsonl"
+                    with signoff_file.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    self._send_json(200, {"status": "approved", **record})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/save"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/save", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
