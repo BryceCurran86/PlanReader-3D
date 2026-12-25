@@ -36,7 +36,7 @@ test("buildDimensionedFloorPlanSvg generates scaled vector floor plan with walls
   assert.ok(svg.includes("2.0 m scale"), "Must include metric scale bar");
 });
 
-test("known non-swing doors and unverified swings do not get swing arcs", () => {
+test("only hinged doors get swing arcs, dotted where the plans do not say which way they swing", () => {
   const wall = {
     proposalId: "opening-wall",
     scopeKey: "opening-test",
@@ -77,7 +77,7 @@ test("known non-swing doors and unverified swings do not get swing arcs", () => 
     heightM: 2.1,
     sillHeightM: 0,
   });
-  assert.doesNotMatch(unverified, /<path d="M [^"]+ A /, "unverified swing must not have an arc");
+  assert.match(unverified, /<path d="M [^"]+ A [^>]*stroke-dasharray="1 3"/);
 });
 
 test("exported swing handing and leaf width match the editor plan", () => {
