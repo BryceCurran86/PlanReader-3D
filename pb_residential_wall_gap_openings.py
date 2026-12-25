@@ -1122,6 +1122,99 @@ def gaps_between_solid_walls(solid_walls, drawings, arcs, *, mm_per_pt: float, e
     return out
 
 
+_PRINTED_SIZE_RE = re.compile(r"^(\d?,?\d{3})\s*[-xX\u00d7]\s*(\d?,?\d{3})$")     # "2,100-600": width, then height
+SIZE_BESIDE_TAG_MM, SIZED_TAG_REACH_MM, SIZED_GAP_MM = 900.0, 1500.0, 40.0
+INSIDE_DOOR_WIDTHS_MM = {620, 670, 720, 770, 820, 870, 920}
+SLIDER_LEAST_MM = 1500.0
+
+
+def _shares_the_gap(a, b, near_pt: float) -> bool:
+    """Two boxes that lie the same way, one against the other's face, along the same length of wall."""
+    k = 0 if a[2] - a[0] >= a[3] - a[1] else 1
+    if k != (0 if b[2] - b[0] >= b[3] - b[1] else 1):
+        return False
+    along = min(a[k + 2], b[k + 2]) - max(a[k], b[k])
+    return along >= 0.85 * max(a[k + 2] - a[k], b[k + 2] - b[k]) and max(a[1 - k], b[1 - k]) - min(a[3 - k], b[3 - k]) <= near_pt
+
+
+def one_record_per_doorway(doors, others, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """Brickwork or cladding is drawn with its own gap in front of the door in the frame wall: both are the one door, which keeps the tag."""
+    kept = []
+    for o in others:
+        door = next((d for d in doors if o["opening_category"] == "open_passage"
+                     and _shares_the_gap(o["bounds_pdf_pts"], d["bounds_pdf_pts"], 60.0 / mm_per_pt)), None)
+        if door is None:
+            kept.append(o)
+        else:
+            # the doorway goes through the whole wall, not its frame alone
+            a, b = door["bounds_pdf_pts"], o["bounds_pdf_pts"]
+            door["bounds_pdf_pts"] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+            if o.get("label") and not door.get("label"):
+                door["label"], door["tag_bound"] = o["label"], True
+    return kept
+
+
+def sizes_at_door_tags(openings, words, *, mm_per_pt: float) -> list[tuple[str, float, float, float]]:
+    """(tag, x, y, printed width) of each wide door the plan tags once, with its size, that no opening carries yet."""
+    mid = lambda w: ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+    sizes = [(float(m.group(1).replace(",", "")), mid(w)) for w in words or () if (m := _PRINTED_SIZE_RE.match(str(w[4]).strip()))]
+    named = {str(o.get("label") or "").upper() for o in openings}
+    tags: dict[str, list[tuple[float, float]]] = {}
+    for w in words or () if sizes else ():
+        tag, at = str(w[4]).strip().upper(), mid(w)
+        if _DOOR_TAG_RE.fullmatch(tag) and tag not in named and not any(math.dist(at, p) <= 2.0 for p in tags.get(tag, ())):
+            tags.setdefault(tag, []).append(at)
+    out = []
+    for tag, places in tags.items():
+        wide, off = min(((s, math.dist(places[0], p)) for s, p in sizes), key=lambda t: t[1])
+        if len(places) == 1 and off * mm_per_pt <= SIZE_BESIDE_TAG_MM and wide >= SLIDER_LEAST_MM:
+            out.append((tag, *places[0], wide))
+    return out
+
+
+def name_by_printed_sizes(openings, words, *, mm_per_pt: float) -> None:
+    """A tag printed with its size, "D04" by "2,100-2,100", names the gap of exactly that width in the wall it stands beside."""
+    mid = lambda w: ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+    sizes = [(float(m.group(1).replace(",", "")), mid(w)) for w in words or () if (m := _PRINTED_SIZE_RE.match(str(w[4]).strip()))]
+    named = {str(o.get("label") or "").upper() for o in openings}
+    for w in words or () if sizes else ():
+        tag, at = str(w[4]).strip().upper(), mid(w)
+        if tag in named or not (_DOOR_TAG_RE.fullmatch(tag) or _WINDOW_TAG_RE.fullmatch(tag)):
+            continue
+        wide, off = min(((s, math.dist(at, p)) for s, p in sizes), key=lambda t: t[1])
+        if off * mm_per_pt > SIZE_BESIDE_TAG_MM:
+            continue
+        fits = []
+        for o in openings:
+            b = o["bounds_pdf_pts"]
+            k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+            away = max(b[1 - k] - at[1 - k], at[1 - k] - b[3 - k], 0.0) * mm_per_pt
+            if not o.get("label") and abs((b[k + 2] - b[k]) * mm_per_pt - wide) <= SIZED_GAP_MM and b[k] <= at[k] <= b[k + 2] and away <= SIZED_TAG_REACH_MM:
+                fits.append((away, id(o), o))
+        if len(fits) == 1:
+            o = fits[0][2]
+            o["label"], o["tag_bound"], o["printed_width_mm"] = tag, True, wide
+            named.add(tag)
+            if tag.startswith("D") and o["opening_category"] == "window":
+                o["opening_category"] = "sliding_door" if wide >= SLIDER_LEAST_MM else "door"
+
+
+def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
+    """On a sheet that tags its windows, a glazed-looking gap with no tag and a door's width printed at it is a sliding leaf, not glass."""
+    if sum(1 for o in openings if _WINDOW_TAG_RE.fullmatch(str(o.get("label") or "").upper())) < FEWEST_TYPED:
+        return
+    widths = [(float(w[4]), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or ()
+              if str(w[4]).strip().isdigit() and int(w[4]) in INSIDE_DOOR_WIDTHS_MM]
+    for o in openings:
+        if o["opening_category"] != "window" or o.get("label"):
+            continue
+        b, near = o["bounds_pdf_pts"], 300.0 / mm_per_pt
+        long = max(b[2] - b[0], b[3] - b[1]) * mm_per_pt
+        at = [v for v, x, y in widths if b[0] - near <= x <= b[2] + near and b[1] - near <= y <= b[3] + near and -40.0 <= long - v <= 100.0]
+        if at:
+            o.update(opening_category="sliding_door", printed_width_mm=at[0], named_by=f"{at[0]:.0f}")
+
+
 def _tag_already_served(word, boxes, reach: float) -> bool:
     """True when an opening already read stands right beside this printed tag."""
     x, y = (float(word[0]) + float(word[2])) / 2, (float(word[1]) + float(word[3])) / 2
@@ -1206,8 +1299,10 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
         glazed = opening.get("gap_kind") == "glazed" and opening.get("opening_category") != "door"
         if glazed and category in ("window", "unclassified_opening"):
             read["window"] += 1
-        elif not glazed and category in door_categories:
+        elif category in door_categories and (not glazed or _DOOR_TAG_RE.fullmatch(str(opening.get("label") or ""))):
             read["door"] += 1
+        elif category == "open_passage" and _DOOR_TAG_RE.fullmatch(str(opening.get("label") or "")):
+            read["door"] += 1                              # named a door on the plan, whatever is drawn in it
     return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags)}
             for kind, tags in printed.items() if len(tags) > read[kind]] + typed
 
@@ -1457,6 +1552,17 @@ def detect_drawn_plan_openings(
         near = 150.0 / mm_per_pt
         abstained = [a for a in abstained if not any(
             b[0] - near <= a["centre_pdf_pts"][0] <= b[2] + near and b[1] - near <= a["centre_pdf_pts"][1] <= b[3] + near for b in hung)]
+    if mm_per_pt and mm_per_pt > 0:
+        others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)
+        name_by_printed_sizes([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
+        at_tags = sizes_at_door_tags([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
+        for g in garage_doors_between_jambs([s[1:5] for s in _axis_segments(drawings, arc_paths)], [t[:3] for t in at_tags], mm_per_pt=mm_per_pt,
+                                            taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
+                                            printed_mm={t[0]: t[3] for t in at_tags}):
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt):
+                # what kind of door it is follows from the room it opens into
+                others.append({**g, "opening_category": "open_passage", "evidence_basis": "wall_ends_as_far_apart_as_the_width_printed_at_the_tag"})
+        sliding_doors_inside(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others

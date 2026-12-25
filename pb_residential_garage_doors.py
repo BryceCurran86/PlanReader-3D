@@ -58,13 +58,17 @@ def name_garage_doors(openings, names, *, mm_per_pt: float) -> list[tuple[str, f
     return left
 
 
-def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
-    """The doorway beside each name: two wall ends facing each other with the door or sill line drawn from one to the other."""
+def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=(), printed_mm=None) -> list[dict[str, Any]]:
+    """The doorway beside each name: two wall ends facing each other with the door or sill line drawn from one to the other.
+
+    ``printed_mm`` gives the width printed with a name: the wall ends must then stand that far apart, and the door may sit in a frame."""
     pt = 1.0 / mm_per_pt
     out: list[dict[str, Any]] = []
     for name, x, y in names:
         fits = []
-        least = _least_width(name)
+        exact = (printed_mm or {}).get(name)
+        least = exact - 40.0 if exact else _least_width(name)
+        most, frame = (exact + 40.0, 60.0 * pt) if exact else (MAX_WIDE_MM, 0.4)
         for axis in (0, 1):
             at, off = (x, y) if axis == 0 else (y, x)
             reach = NAME_REACH_MM * pt + WALL_MM[1] * pt
@@ -76,10 +80,10 @@ def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=()) -> li
                     continue
                 for q, q0, q1 in ends:
                     b0, b1 = max(p0, q0), min(p1, q1)
-                    if q < at or not least <= (q - p) * mm_per_pt <= MAX_WIDE_MM or (b1 - b0) * mm_per_pt < WALL_MM[0]:
+                    if q < at or not least <= (q - p) * mm_per_pt <= most or (b1 - b0) * mm_per_pt < WALL_MM[0]:
                         continue
                     inside = [(k, lo, hi) for k, lo, hi in runs if b0 - 0.4 <= k <= b1 + 0.4]
-                    door = {round(k, 1) for k, lo, hi in inside if abs(lo - p) <= 0.4 and abs(hi - q) <= 0.4}
+                    door = {round(k, 1) for k, lo, hi in inside if abs(lo - p) <= frame and abs(hi - q) <= frame}
                     # wall runs on past both ends, and nothing but the door's own lines crosses between them
                     beyond = [any(lo <= p - 120.0 * pt and hi >= p - 0.4 for _k, lo, hi in inside),
                               any(hi >= q + 120.0 * pt and lo <= q + 0.4 for _k, lo, hi in inside)]
