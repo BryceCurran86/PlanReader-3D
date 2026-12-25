@@ -565,6 +565,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.85;
+    controls.zoomSpeed = 1.15;
+    controls.panSpeed = 1.1;
+    controls.screenSpacePanning = true;
     controls.minDistance = 0.15;
     controls.maxDistance = 2000;
 
@@ -2528,6 +2533,20 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         case "plan": offset.set(0, distance, 0.0001); break;
         case "north": offset.set(0, diagonal * 0.3, distance); break;
         case "east": offset.set(distance, diagonal * 0.3, 0); break;
+        case "walk": {
+          // Eye-level desktop walkthrough (1.65 m) looking into the centre of the house
+          controls.enableRotate = true;
+          controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+          const eyeY = 1.65;
+          camera.position.set(center.x, eyeY, bounds.max.z + 2.2);
+          controls.target.set(center.x, eyeY, center.z);
+          camera.up.set(0, 1, 0);
+          camera.lookAt(controls.target);
+          controls.update();
+          camera.updateMatrixWorld(true);
+          lastCameraSerial = requestedCamera.serial;
+          return;
+        }
         default: offset.set(distance * 0.75, distance * 0.6, distance * 0.75);
       }
       controls.enableRotate=requestedCamera.mode!=="plan";
@@ -3309,16 +3328,71 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         desktopInputUntil=performance.now()+120;
     };
     for(const type of ["pointerdown","pointerup","keydown","input","change"])window.addEventListener(type,yieldDesktopInput,true);
+    // Smooth desktop keyboard walk-around: Arrow keys / WASD to walk & strafe, Q/E for height, Shift to sprint
+    const walkKeys = new Set<string>();
+    const WALK_CODES = new Set([
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+      "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE", "PageUp", "PageDown",
+    ]);
+    let walkShift = false;
+    let walkAlt = false;
+    let lastWalkNow = performance.now();
+    const kbWalkForward = new THREE.Vector3();
+    const kbWalkRight = new THREE.Vector3();
+    const kbWalkDelta = new THREE.Vector3();
+    const isTypingTarget = (target: EventTarget | null) =>
+      target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+    const onWalkKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || isTypingTarget(e.target)) return;
+      if (moveSettings.current.moveMode !== "inspect" && e.code.startsWith("Arrow")) return;
+      if (!WALK_CODES.has(e.code)) return;
+      e.preventDefault();
+      walkKeys.add(e.code);
+      walkShift = e.shiftKey;
+      walkAlt = e.altKey;
+    };
+    const onWalkKeyUp = (e: KeyboardEvent) => {
+      walkKeys.delete(e.code);
+      walkShift = e.shiftKey;
+      walkAlt = e.altKey;
+    };
+    const onWalkBlur = () => { walkKeys.clear(); walkShift = false; walkAlt = false; };
+    window.addEventListener("keydown", onWalkKeyDown);
+    window.addEventListener("keyup", onWalkKeyUp);
+    window.addEventListener("blur", onWalkBlur);
+
     renderer.setAnimationLoop((now) => {
       const presenting=renderer.xr.isPresenting;
       if(!presenting){
         const paused=document.hidden||sceneLoading.current();
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
-        if(performance.now()<desktopInputUntil||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
+        const walking = walkKeys.size > 0;
+        if(walking){
+          const dt = Math.min(0.05, Math.max(0.004, (now - lastWalkNow) / 1000));
+          const speed = walkShift ? 7.5 : walkAlt ? 1.2 : 3.4;
+          camera.getWorldDirection(kbWalkForward);
+          kbWalkForward.y = 0;
+          if (kbWalkForward.lengthSq() < 1e-6) kbWalkForward.set(0, 0, -1);
+          kbWalkForward.normalize();
+          kbWalkRight.crossVectors(kbWalkForward, camera.up).normalize();
+          kbWalkDelta.set(0, 0, 0);
+          if (walkKeys.has("ArrowUp") || walkKeys.has("KeyW")) kbWalkDelta.add(kbWalkForward);
+          if (walkKeys.has("ArrowDown") || walkKeys.has("KeyS")) kbWalkDelta.sub(kbWalkForward);
+          if (walkKeys.has("ArrowRight") || walkKeys.has("KeyD")) kbWalkDelta.add(kbWalkRight);
+          if (walkKeys.has("ArrowLeft") || walkKeys.has("KeyA")) kbWalkDelta.sub(kbWalkRight);
+          if (kbWalkDelta.lengthSq() > 0) kbWalkDelta.normalize().multiplyScalar(speed * dt);
+          if (walkKeys.has("KeyE") || walkKeys.has("PageUp")) kbWalkDelta.y += speed * 0.65 * dt;
+          if (walkKeys.has("KeyQ") || walkKeys.has("PageDown")) kbWalkDelta.y -= speed * 0.65 * dt;
+          if (camera.position.y + kbWalkDelta.y < 0.35) kbWalkDelta.y = Math.max(0, 0.35 - camera.position.y);
+          camera.position.add(kbWalkDelta);
+          controls.target.add(kbWalkDelta);
+        }
+        lastWalkNow = now;
+        if((!walking && performance.now()<desktopInputUntil)||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
         const state=[visualSettings.current.captureSerial,desktopGovernor.cap,flagRevision.current,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
-        if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
+        if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining||walking)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
       const renderStarted=performance.now();
       stationaryNavigation(now);
@@ -3986,6 +4060,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(closingSession)void closingSession.end().catch(()=>{});
       renderer.setAnimationLoop(null);
       for(const type of ["pointerdown","pointerup","keydown","input","change"])window.removeEventListener(type,yieldDesktopInput,true);
+      window.removeEventListener("keydown", onWalkKeyDown);
+      window.removeEventListener("keyup", onWalkKeyUp);
+      window.removeEventListener("blur", onWalkBlur);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("dragover", dragOver);
       renderer.domElement.removeEventListener("drop", dropItem);

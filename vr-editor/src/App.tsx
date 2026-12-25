@@ -1272,7 +1272,7 @@ export function App() {
     "Click an object to select; drag a draft object to move. Top 3D: drag empty space to pan.");
   const planKind = isStarter ? "Editable starter house" : isDemo ? "Example plan" : authenticatedSource ? "PlanReader workspace" : "Local scene";
   const cameraOptions: readonly [CameraView, string][] = [
-    ["isometric", "3D"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
+    ["isometric", "3D"], ["walk", "Walk (Eye Level)"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
   ];
   const panels = manifest ? [["plan", "Plan"], ["build", "Build & Site"], ["items", "Items"], ["review", "Review"], ["settings", "Settings"]] as const :
     [["plan", "Plan"], ["settings", "Settings"]] as const;
@@ -1668,7 +1668,7 @@ export function App() {
             </Suspense>}
           </div>
           <div className="viewer-footer">
-            <span>Drag an object to edit · Top 3D empty drag pans · right drag pans · scroll zooms · Esc / Ctrl+Z</span>
+            <span>Arrow keys / WASD walk · Q/E height · Shift sprint · Drag to orbit · Right-drag pan · Scroll zoom · Esc / Ctrl+Z</span>
             <span>VR · trigger to select or place, hold to drag</span>
           </div>
         </> : <div className="viewer-empty">
