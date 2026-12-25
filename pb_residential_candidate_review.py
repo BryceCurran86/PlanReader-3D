@@ -805,6 +805,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             resolved_regions=consolidated_regions or (result.get("regions") or []),
             structural_wall_segments_pdf_pts=result.get("structural_wall_segments_pdf_pts") or [],
             electrical_page_index=_elec_idx,
+            ocr_words=result.get("ocr_words") or [],
         )
     except Exception:
         source_fixtures_and_electrical = {}

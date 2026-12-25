@@ -817,7 +817,7 @@ def _extract_merged_cad_wall_centerlines(
         LineString([(lo, c), (hi, c)]) if ax == "H" else LineString([(c, lo), (c, hi)])
         for ax, c, lo, hi, _ in segs
     ]
-    touch_tol = 350.0 / mm_per_pt
+    touch_tol = 2600.0 / mm_per_pt
     n = len(lines)
     adj: list[set[int]] = [set() for _ in range(n)]
     for i in range(n):
@@ -1295,6 +1295,9 @@ def trace_outlined_vector_floor_plan(
                             bb = [min(xs), min(ys), max(xs), max(ys)]
                         else:
                             bb = [clip.x0, clip.y0, clip.x1, clip.y1]
+                        if page.rotation:
+                            r_derot = fitz.Rect(bb[0], bb[1], bb[2], bb[3]) * page.derotation_matrix
+                            bb = [float(r_derot.x0), float(r_derot.y0), float(r_derot.x1), float(r_derot.y1)]
                         all_tokens.append({
                             "text": s,
                             "roi": rname,
