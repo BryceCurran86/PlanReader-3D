@@ -514,3 +514,37 @@ def test_a_garage_door_label_gives_its_height_before_any_standard():
     assert read([door], spaced, page_index=2)["g"]["height_mm"] == 2100
     assert read([door], code[:1], page_index=2) == {}                                     # a bare number names no door
     assert read([dict(door, geometric_width_mm=2400)], code, page_index=2) == {}           # another door's label
+
+
+def test_windows_along_one_wall_take_the_heights_of_the_one_elevation_row_that_repeats_them():
+    from pb_residential_opening_heights import heights_along_a_wall_line as read
+    # 1 pt = 50 mm; the outer wall is not traced, so the way the wall faces is not known
+    places = {"a": (100, 118), "b": (150, 174), "c": (230, 242)}
+    storey = {"page_index": 3, "mm_per_pt": 50.0, "openings": [
+        {"opening_id": k, "opening_category": "window", "bounds_pdf_pts": (x0, 400, x1, 404)} for k, (x0, x1) in places.items()]}
+    tall = {"a": 24, "b": 30, "c": 12}
+    frames = [(x0 + 40, 200, x1 + 40, 200 + tall[k]) for k, (x0, x1) in places.items()]
+    mirrored = [(600 - x1, 200, 600 - x0, 200 + tall[k]) for k, (x0, x1) in places.items()]
+    sheet = lambda index, rows: {"page_index": index, "frames": rows, "home": None}
+    for rows in (frames, mirrored):
+        got = read([storey], [sheet(8, rows)])
+        assert {k: got[(3, k)]["height_mm"] for k in places} == {"a": 1200, "b": 1500, "c": 600}
+    assert read([storey], [sheet(8, frames[:2])]) == {}                                       # two places prove nothing
+    other = [(x0, y0, x1, y1 + 8) for x0, y0, x1, y1 in frames]
+    assert read([storey], [sheet(8, frames), sheet(9, other)]) == {}                          # two rows as good, with other heights
+    band = [(x0, y0, x1, y0 + 7) for x0, y0, x1, _y1 in frames]
+    assert read([storey], [sheet(8, band)]) == {}
+    assert read([storey, {**storey, "page_index": 4}], [sheet(8, frames)]) == {}               # one row cannot be on two floors
+
+
+def test_a_window_type_takes_the_one_height_its_tag_is_drawn_at():
+    from pb_residential_opening_heights import heights_by_tag as read
+    window = lambda name, x: {"opening_id": name, "opening_category": "window", "label": "W09", "bounds_pdf_pts": (x, 400, x + 18, 404)}
+    tokens = [("W09", (x, 200, x + 12, 206)) for x in (100, 160, 220)]                        # the tags stand far from the windows
+    storey = {"page_index": 3, "mm_per_pt": 50.0, "tokens": tokens, "home": None, "openings": [window("a", 100), window("b", 160), window("c", 220)]}
+    frame = lambda x, high: (x, 100, x + 16.4, 100 + high)                                    # drawn 40 mm inside the opening each side
+    sheet = lambda *frames: {"page_index": 8, "home": None, "frames": list(frames), "tokens": [("W09", (f[0] + 1, 102, f[0] + 12, 108)) for f in frames]}
+    got = read([storey], [sheet(frame(300, 40), frame(500, 40))])
+    assert {k[1]: r["height_mm"] for k, r in got.items()} == {"a": 2080, "b": 2080, "c": 2080}      # and the 80 mm of trim
+    assert read([storey], [sheet(frame(300, 40), frame(500, 24))]) == {}                      # two sizes under one tag
+    assert read([storey], [sheet(frame(300, 40))]) == {}                                      # drawn once, wanted three times
