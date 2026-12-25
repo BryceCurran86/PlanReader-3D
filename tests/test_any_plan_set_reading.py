@@ -677,3 +677,16 @@ def test_a_wall_type_is_not_a_window_tag():
     said = lambda widths: [w[4] for w in _without_other_types(words, widths)]
     assert said({"W11": 1450.0}) == ["W11", "KITCHEN"] == said(None)      # the set's schedule lists W11 and no such types
     assert said({"WT02": 1300.0}) == ["WT17", "W11", "DT05", "KITCHEN"]  # there they are the types of its windows and doors
+
+
+def test_a_line_round_the_bathroom_alone_is_not_the_home():
+    from pb_residential_wall_envelope import holds_only_a_corner_of_the_home as corner
+
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [(0, 0), (100, 0), (100, 60), (0, 60)]}
+    held = lambda names: corner(wall, names, mm_per_pt=35.278)
+    bath, bed, kitchen = ("BATH", 50, 30), ("BED 2", -40, 30), ("KITCHEN", 50, -40)
+    assert held([bath, bed, kitchen])
+    assert not held([bath, bed, ("BED 1", 140, 30)])                      # one kind alone may be the next home's
+    assert not held([bath, ("LIVING", 20, 20), bed, kitchen])             # a home, with another plan drawn beside it
+    assert not held([bed, kitchen])                                       # nothing named inside: the names may not be this plan's
+    assert not held([bath, ("BED 2", -400, 30), ("KITCHEN", 50, -400)])   # too far off to be the same home

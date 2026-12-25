@@ -688,6 +688,34 @@ def leaves_a_dwelling_outside(envelope, walls, words) -> bool:
     return bool(held[True]) and bool(held[False] - held[True])
 
 
+_MAIN_ROOMS = {"bed": re.compile(r"\bBED|\bMASTER\b", re.I), "kitchen": re.compile(r"\bKIT(?:CHEN)?\b", re.I),
+               "living": re.compile(r"\b(?:LIVING|DINING|FAMILY|LOUNGE|MEALS)\b", re.I)}
+BESIDE_THE_LINE_MM = 3000.0
+
+
+def holds_only_a_corner_of_the_home(envelope, names, *, mm_per_pt: float) -> bool:
+    """True when the traced line holds a named room but no bedroom, kitchen or living room, and two of those kinds stand just outside it.
+
+    A line round a bathroom and its robe closes as well as one round the home. Counting names would not tell them apart: a sheet
+    may draw a second plan beside the first, or print room names again along its dimension lines."""
+    from shapely.geometry import Point
+
+    line = outline_shape(envelope)
+    if line is None or line.is_empty:
+        return False
+    line = line.buffer(1.0)
+    far, inside, beside = BESIDE_THE_LINE_MM / float(mm_per_pt), False, set()
+    for text, x, y in names or ():
+        kinds, gap = {k for k, r in _MAIN_ROOMS.items() if r.search(text)}, line.distance(Point(x, y))
+        if gap == 0.0:
+            if kinds:
+                return False
+            inside = True
+        elif gap <= far:
+            beside |= kinds
+    return inside and len(beside) >= 2
+
+
 def envelope_round_named_dwellings(envelope, walls, openings, words, regions=(), *, mm_per_pt: float, drawings=()) -> dict[str, Any]:
     """The outer walls of a floor drawn in solid fill that prints the name of each dwelling, or of its rooms, whether or not they were read.
 
@@ -978,6 +1006,7 @@ def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float
 __all__ = [
     "envelope_of_printed_units",
     "envelope_round_named_dwellings",
+    "holds_only_a_corner_of_the_home",
     "leaves_a_dwelling_outside",
     "DWELLING_SHADES_BASIS",
     "envelope_of_solid_walls",
