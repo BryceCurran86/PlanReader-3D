@@ -613,7 +613,8 @@ def _two_flats():
     walls = [box(100, 100, 500, 105), box(100, 100, 105, 260), box(298, 100, 303, 260), box(495, 100, 500, 260),
              box(100, 255, 180, 260), box(206, 255, 380, 260), box(406, 255, 500, 260)]
     windows = [{"bounds_pdf_pts": [x, 255.0, x + 26.0, 260.0], "opening_category": "window", "label": "WT02"} for x in (180.0, 380.0)]
-    words = [(150, 150, 160, 156, "APT", 0, 0, 0), (350, 150, 360, 156, "APT", 0, 0, 0)]
+    words = [(150, 150, 160, 156, "APT", 0, 0, 0), (162, 150, 172, 156, "101", 0, 0, 1),
+             (350, 150, 360, 156, "APT", 0, 0, 0), (362, 150, 372, 156, "102", 0, 0, 1)]
     return walls, windows, words
 
 
@@ -643,4 +644,36 @@ def test_an_outline_that_cuts_off_a_room_or_a_flat_is_held():
     got = envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, words, mm_per_pt=50.0, drawings=shade)
     assert got["named_dwelling_reading"] == "part_of_a_shaded_dwelling_is_outside_the_line"
     one = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[100, 100], [303, 100], [303, 260], [100, 260], [100, 100]]}
-    assert leaves_a_dwelling_outside(one, walls, words) and not leaves_a_dwelling_outside(one, walls, words[:1])
+    assert leaves_a_dwelling_outside(one, walls, words) and not leaves_a_dwelling_outside(one, walls, words[:2])
+
+
+def test_a_sheet_of_shading_that_names_no_flat_or_room_is_not_joined_up(monkeypatch):
+    import pytest
+
+    import pb_residential_wall_envelope as envelope
+    walls, windows, _words = _two_flats()
+    monkeypatch.setattr(envelope, "_closed_along_the_walls", lambda *a, **k: pytest.fail("thousands of specks take an hour to join"))
+    assert envelope.envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, [], mm_per_pt=50.0) == {"status": "ABSTAINED"}
+
+
+def test_an_air_conditioner_and_a_window_label_are_not_flats_left_outside():
+    from pb_residential_wall_envelope import leaves_a_dwelling_outside
+    walls, _windows, _words = _two_flats()
+    one = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[100, 100], [303, 100], [303, 260], [100, 260], [100, 100]]}
+    indoor_unit = [(130, 150, 150, 156, "Indoor"), (152, 150, 162, 156, "Unit")]
+    note = [(350, 150, 360, 156, "Unit"), (362, 150, 380, 156, "Deck")]
+    assert not leaves_a_dwelling_outside(one, walls, [*indoor_unit, *note])
+    labels = [w for x in (130, 350) for w in ((x, 150, x + 8, 156, "U2"), (x + 10, 150, x + 22, 156, "W09"))]
+    assert not leaves_a_dwelling_outside(one, walls, labels)
+    # the same flat named inside and beside it is still the one flat; another flat's name outside is not
+    twice = [(x + d, 150, x + d + 8, 156, t) for x in (130, 350) for d, t in ((0, "UNIT"), (10, "2"))]
+    assert not leaves_a_dwelling_outside(one, walls, twice)
+    assert leaves_a_dwelling_outside(one, walls, [*twice[:3], (360, 150, 368, 156, "3")])
+
+
+def test_a_wall_type_is_not_a_window_tag():
+    from pb_residential_wall_gap_openings import _without_other_types
+    words = [(0, 0, 10, 8, "WT17"), (20, 0, 30, 8, "W11"), (40, 0, 50, 8, "DT05"), (60, 0, 70, 8, "KITCHEN")]
+    said = lambda widths: [w[4] for w in _without_other_types(words, widths)]
+    assert said({"W11": 1450.0}) == ["W11", "KITCHEN"] == said(None)      # the set's schedule lists W11 and no such types
+    assert said({"WT02": 1300.0}) == ["WT17", "W11", "DT05", "KITCHEN"]  # there they are the types of its windows and doors

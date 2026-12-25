@@ -645,6 +645,33 @@ FEWEST_NAMES = 4
 MIN_SHADE_M2 = 2.0
 
 
+_OPENING_LABEL_RE = re.compile(r"(?:W|D|SD|SGD|GD)\.?-?\d{1,3}[A-Z]?", re.IGNORECASE)
+
+
+def _named_dwellings(words) -> list[tuple[str, tuple[float, float]]]:
+    """The dwellings a sheet names: APT 101, UNIT 2, DWELLING B or U.03. A word alone ("indoor unit") names none, and U2 W09 is a window's label."""
+    rows = [(str(w[4]).strip(), *(float(v) for v in w[:4])) for w in words or ()]
+    out = []
+    for t, x0, y0, x1, y1 in rows:
+        if not _DWELLING_TAG_RE.fullmatch(t):
+            continue
+        tall = max(1.0, min(x1 - x0, y1 - y0))
+        after = [u for u, a0, b0, a1, b1 in rows if (abs(b0 - y0) < 0.5 * tall and -1.0 < a0 - x1 < 1.2 * tall)
+                 or (abs(a0 - x0) < 0.5 * tall and (-1.0 < y0 - b1 < 1.2 * tall or -1.0 < b0 - y1 < 0.4 * tall))]
+        at = ((x0 + x1) / 2, (y0 + y1) / 2)
+        if any(c.isdigit() for c in t):
+            if not any(_OPENING_LABEL_RE.fullmatch(u) for u in after):
+                out.append((re.sub(r"\D", "", t), at))
+        else:
+            out += [(u.upper(), at) for u in after if re.fullmatch(r"\d{1,4}[A-Z]?|[A-Z]", u, re.IGNORECASE)][:1]
+    return out
+
+
+def _bounds_of(shapes) -> tuple[float, float, float, float]:
+    boxes = [g.bounds for g in shapes]
+    return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
 def leaves_a_dwelling_outside(envelope, walls, words) -> bool:
     """True when the traced line holds some of the dwellings named among the walls and leaves others out: it is one flat, not the floor."""
     from shapely.geometry import Point
@@ -653,10 +680,12 @@ def leaves_a_dwelling_outside(envelope, walls, words) -> bool:
     line, walls = outline_shape(envelope), [w for w in walls or () if not w.is_empty]
     if line is None or line.is_empty or not walls:
         return False
-    x0, y0, x1, y1 = unary_union(walls).bounds
-    at = [Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or () if _DWELLING_TAG_RE.fullmatch(str(w[4]).strip())]
-    held = [line.buffer(1.0).contains(p) for p in at if x0 <= p.x <= x1 and y0 <= p.y <= y1]
-    return any(held) and not all(held)
+    x0, y0, x1, y1 = _bounds_of(walls)
+    held: dict[bool, set[str]] = {True: set(), False: set()}
+    for name, (x, y) in _named_dwellings(words):
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            held[line.buffer(1.0).contains(Point(x, y))].add(name)
+    return bool(held[True]) and bool(held[False] - held[True])
 
 
 def envelope_round_named_dwellings(envelope, walls, openings, words, regions=(), *, mm_per_pt: float, drawings=()) -> dict[str, Any]:
@@ -671,6 +700,14 @@ def envelope_round_named_dwellings(envelope, walls, openings, words, regions=(),
     walls = [w for w in walls or () if not w.is_empty]
     if envelope.get("status") == "CANDIDATE" or not walls or not mm_per_pt:
         return dict(envelope)
+    x0, y0, x1, y1 = _bounds_of(walls)
+    at = [(str(w[4]).strip(), Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)) for w in words or ()]
+    at = [(t, p) for t, p in at if x0 <= p.x <= x1 and y0 <= p.y <= y1]
+    dwellings = [Point(x, y) for _name, (x, y) in _named_dwellings(words) if x0 <= x <= x1 and y0 <= y <= y1]
+    indoors = dwellings + [p for t, p in at if _ROOM_NAME_RE.search(t) and not OUTDOOR_SPACE_RE.search(t)]
+    outdoors = [p for t, p in at if OUTDOOR_SPACE_RE.search(t)]
+    if len(dwellings) < 2 and len(indoors) < FEWEST_NAMES:
+        return dict(envelope)
     s, touch, blade = mm_per_pt / 1000.0, DOOR_REACH_MM / mm_per_pt, WALL_CELL_MM / mm_per_pt
     joined = unary_union([*walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4)])
     # a window with no tag still has its glass drawn along the wall's own line
@@ -678,14 +715,6 @@ def envelope_round_named_dwellings(envelope, walls, openings, words, regions=(),
     closed = joined.buffer(touch, join_style=2).buffer(-touch, join_style=2)
     whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
     whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
-    x0, y0, x1, y1 = unary_union(walls).bounds
-    at = [(str(w[4]).strip(), Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)) for w in words or ()]
-    at = [(t, p) for t, p in at if x0 <= p.x <= x1 and y0 <= p.y <= y1]
-    dwellings = [p for t, p in at if _DWELLING_TAG_RE.fullmatch(t)]
-    indoors = dwellings + [p for t, p in at if _ROOM_NAME_RE.search(t) and not OUTDOOR_SPACE_RE.search(t)]
-    outdoors = [p for t, p in at if OUTDOOR_SPACE_RE.search(t)]
-    if len(dwellings) < 2 and len(indoors) < FEWEST_NAMES:
-        return dict(envelope)
     parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.area * s * s >= MIN_SECOND_OUTLINE_M2
                     and any(g.contains(p) for p in indoors)), key=lambda g: -g.area)
     left_out = sum(not any(g.contains(p) for g in parts) for p in indoors)

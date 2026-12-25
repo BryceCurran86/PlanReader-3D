@@ -1236,6 +1236,13 @@ def _beside(at, box) -> bool:
     return box[along] - 1.0 <= at[along] <= box[along + 2] + 1.0 and off <= max(20.0, box[along + 2] - box[along])
 
 
+def _without_other_types(words, scheduled_widths) -> list[Any]:
+    """WT17 is a wall type on one set and a window type on another: it names openings only where the set's own schedule sizes such types."""
+    if any(_TYPE_TAG_RE.match(str(t).upper()) for t in scheduled_widths or ()):
+        return list(words or ())
+    return [w for w in words or () if not _TYPE_TAG_RE.match(str(w[4]).strip().upper())]
+
+
 def detect_drawn_plan_openings(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -1255,6 +1262,7 @@ def detect_drawn_plan_openings(
     and every remaining gap is classified by what is drawn in it. A gap is
     therefore reported once, either as a door or as a gap opening.
     """
+    words, tag_words = _without_other_types(words, scheduled_widths), _without_other_types(tag_words, scheduled_widths)
     from pb_residential_swing_door_arcs import (
         SWING_ONLY_GAPS,
         _leaf_lines,
