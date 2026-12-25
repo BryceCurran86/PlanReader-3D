@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   isLightingMood, isRenderQuality, maxRenderPixelRatio, mayRenderWallFace,
-  shadowMapSize, xrFramebufferScale, VISUAL_PRESETS,
+  realismBudget, shadowMapSize, xrFramebufferScale, xrFramebufferScaleForMode, VISUAL_PRESETS,
 } from "../src/visualRealism.ts";
 
 test("four bounded illumination presets provide finite plausible values", () => {
@@ -33,6 +33,18 @@ test("render quality caps are bounded and VR never gets a desktop pixel multipli
   assert.equal(maxRenderPixelRatio("high", false), 2);
   assert.equal(maxRenderPixelRatio("high", true), 1);
   assert.deepEqual(["performance", "balanced", "high"].map(xrFramebufferScale), [0.8, 0.9, 1]);
+  assert.equal(xrFramebufferScaleForMode("high", false), 1);
+  assert.equal(xrFramebufferScaleForMode("high", true), 1.2);
+  assert.equal(xrFramebufferScaleForMode("balanced", true), 1.05);
+  assert.equal(xrFramebufferScaleForMode("performance", true), 0.9);
+  const lockedXr = realismBudget("high", true, true);
+  assert.equal(lockedXr.detail, true);
+  assert.equal(lockedXr.shadows, true);
+  assert.equal(lockedXr.landscape, true);
+  assert.equal(lockedXr.shadowRefreshMs, 250);
+  assert.ok(lockedXr.environmentIntensity > 0.85);
+  for (const quality of ["performance", "balanced", "high"])
+    assert.deepEqual(realismBudget(quality, false, true), realismBudget(quality, false, false), "The headset lock leaves the desktop view alone");
   assert.equal(shadowMapSize("high"), 2048);
   assert.equal(shadowMapSize("balanced"), 1024);
 });

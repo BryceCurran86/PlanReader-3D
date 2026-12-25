@@ -57,6 +57,11 @@ export function maxRenderPixelRatio(quality: RenderQuality, isXR: boolean): numb
 export function xrFramebufferScale(quality: RenderQuality): number {
   return quality === "high" ? 1 : quality === "balanced" ? 0.9 : 0.8;
 }
+/** Quest 3 / high-clarity XR framebuffer scale when Lock High VR Quality is enabled. */
+export function xrFramebufferScaleForMode(quality: RenderQuality, lockHighVr: boolean): number {
+  if (!lockHighVr) return xrFramebufferScale(quality);
+  return quality === "high" ? 1.2 : quality === "balanced" ? 1.05 : 0.9;
+}
 
 export function shadowMapSize(quality: RenderQuality): number {
   return quality === "high" ? 2048 : quality==="performance"?512:1024;
@@ -69,8 +74,10 @@ export function mayRenderWallFace(
     Number.isFinite(heightM) && heightM > 0 && heightM < 1000;
 }
 
-export function realismBudget(quality:RenderQuality,xr:boolean){
- return {detail:quality!=="performance",landscape:quality!=="performance",shadows:quality!=="performance",shadowRefreshMs:xr?1000:100,environmentIntensity:quality==="performance"?.45:quality==="high"?.85:.65};
+export function realismBudget(quality:RenderQuality,xr:boolean,lockHighVr=false){
+ const locked=xr&&lockHighVr; // the headset lock never holds the desktop view above what the computer can draw
+ const highFloor=locked||quality!=="performance";
+ return {detail:highFloor,landscape:highFloor,shadows:highFloor,shadowRefreshMs:xr?(locked?250:1000):100,environmentIntensity:locked?(quality==="high"?.92:.78):quality==="performance"?.45:quality==="high"?.85:.65};
 }
 
 /** Render-only image-based fill. Avoid daylight-strength reflections and

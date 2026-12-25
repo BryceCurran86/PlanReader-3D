@@ -102,6 +102,15 @@ import type { MoveMode, WallMoveHistory } from "./wallMoveStudy";
 import type { SceneManifest } from "./types";
 import { VISUAL_PRESETS } from "./visualRealism";
 import type { LightingMood, RenderQuality } from "./visualRealism";
+import {
+  buildClientJoinUrl,
+  generatePeerId,
+  parseSessionUrlParams,
+  sanitizeRoomCode,
+  type CoPresenceConfig,
+  type CoPresencePeer,
+  type CoPresenceRole,
+} from "./vrCoPresence";
 import type { SurfaceDetail } from "./surfaceDetail";
 import { DEFAULT_INSPECTION, filterEvidence, nextReview, sourceSheets, summarizeEvidence } from "./reviewInspection";
 import { sourceDimensionCount } from "./sourceDimensions";
@@ -178,6 +187,24 @@ export function App() {
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
   const [renderQuality, setRenderQuality] = useState<RenderQuality>("high");
+  const [lockHighVr, setLockHighVr] = useState(true);
+  const [desktopNavMode, setDesktopNavMode] = useState<"navigate" | "edit">("navigate");
+  const initialSessionParams = useMemo(() => parseSessionUrlParams(window.location.search), []);
+  const [coPresencePeerId] = useState(() => generatePeerId());
+  const [coPresenceRoomInput, setCoPresenceRoomInput] = useState(
+    () => initialSessionParams.room || sanitizeRoomCode(new URLSearchParams(window.location.search).get("workspace") || "HOUSE1"),
+  );
+  const [coPresenceRoleInput, setCoPresenceRoleInput] = useState<CoPresenceRole>(
+    () => (initialSessionParams.room ? initialSessionParams.role : "builder"),
+  );
+  const [coPresenceNameInput, setCoPresenceNameInput] = useState(
+    () => initialSessionParams.name || (initialSessionParams.room && initialSessionParams.role === "client" ? "Client 1" : "Builder"),
+  );
+  const [coPresenceJoined, setCoPresenceJoined] = useState(() => !!initialSessionParams.room);
+  const [coPresenceDrawerOpen, setCoPresenceDrawerOpen] = useState(false);
+  const [coPresencePeers, setCoPresencePeers] = useState<CoPresencePeer[]>([]);
+  const [questHttpsOrigin, setQuestHttpsOrigin] = useState<string>("");
+  const [coPresenceDraftRev, setCoPresenceDraftRev] = useState(1);
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
   const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
@@ -415,6 +442,19 @@ export function App() {
   }
 
   const buildState = placed && placed.scene === manifest ? placed.build : EMPTY_BUILD;
+  useEffect(() => {
+    void fetch("/api/health")
+      .then(r => (r.ok ? r.json() : null))
+      .then((h: { quest_https_url?: string } | null) => {
+        if (h?.quest_https_url) setQuestHttpsOrigin(h.quest_https_url);
+      })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (coPresenceJoined && coPresenceRoleInput === "builder") {
+      setCoPresenceDraftRev(r => r + 1);
+    }
+  }, [coPresenceJoined, coPresenceRoleInput, buildState.walls, buildState.ceilings]);
   const sourceLevels=useMemo(()=>[...new Set((manifest?.objects??[]).map(o=>o.levelId).filter((id):id is string=>!!id))].sort(),[manifest]);
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
   const buildLevel=level==="all"?(levels[0]??null):levels.includes(level)?level:null;
@@ -1272,7 +1312,7 @@ export function App() {
     "Click an object to select; drag a draft object to move. Top 3D: drag empty space to pan.");
   const planKind = isStarter ? "Editable starter house" : isDemo ? "Example plan" : authenticatedSource ? "PlanReader workspace" : "Local scene";
   const cameraOptions: readonly [CameraView, string][] = [
-    ["isometric", "3D"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
+    ["isometric", "3D"], ["walk", "Walk (Eye Level)"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
   ];
   const panels = manifest ? [["plan", "Plan"], ["build", "Build & Site"], ["items", "Items"], ["review", "Review"], ["settings", "Settings"]] as const :
     [["plan", "Plan"], ["settings", "Settings"]] as const;
@@ -1498,6 +1538,23 @@ export function App() {
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
         {manifest && <button type="button" onClick={export2dFloorPlanSvg}>2D Plan SVG</button>}
         {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
+        {manifest && (
+          <button
+            type="button"
+            aria-expanded={coPresenceDrawerOpen}
+            onClick={() => setCoPresenceDrawerOpen(v => !v)}
+            style={{
+              background: coPresenceJoined ? "#065f46" : undefined,
+              color: coPresenceJoined ? "#ecfdf5" : undefined,
+              borderColor: coPresenceJoined ? "#10b981" : undefined,
+            }}
+            title="Link 2 or more Quest 3 headsets / desktops into the same VR house (Builder + Clients)"
+          >
+            {coPresenceJoined
+              ? `● Multi-VR (${Math.max(1, coPresencePeers.length)} in ${sanitizeRoomCode(coPresenceRoomInput)})`
+              : "Multi-VR Session"}
+          </button>
+        )}
         {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
           <select
@@ -1566,6 +1623,69 @@ export function App() {
         </div>
       </section>
     )}
+    {coPresenceDrawerOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Multi-user VR session panel" style={{ borderColor: "#10b981" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Multi-User VR Session (Builder + Clients)</strong>
+            <span className="muted"> · Link 2, 3, or more Quest 3 headsets &amp; desktops into the same house simultaneously with live 3D avatars, laser pointers &amp; design sync.</span>
+          </div>
+          <button type="button" onClick={() => setCoPresenceDrawerOpen(false)}>Close ✕</button>
+        </div>
+        <div className="quick-preset-row" style={{ marginTop: "8px", alignItems: "flex-end", flexWrap: "wrap", gap: "8px" }}>
+          <label>Room Code
+            <input type="text" value={coPresenceRoomInput} disabled={coPresenceJoined} onChange={e => setCoPresenceRoomInput(e.currentTarget.value)} style={{ width: "120px" }} />
+          </label>
+          <label>Role
+            <select value={coPresenceRoleInput} disabled={coPresenceJoined} onChange={e => setCoPresenceRoleInput(e.currentTarget.value as CoPresenceRole)}>
+              <option value="builder">Builder (Host · syncs edits)</option>
+              <option value="client">Client (Viewer · sees live updates)</option>
+            </select>
+          </label>
+          <label>Your Name
+            <input type="text" value={coPresenceNameInput} disabled={coPresenceJoined} onChange={e => setCoPresenceNameInput(e.currentTarget.value)} style={{ width: "140px" }} />
+          </label>
+          {!coPresenceJoined ? (
+            <button type="button" style={{ background: "#059669", color: "#fff" }} onClick={() => {
+              const code = sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1");
+              setCoPresenceRoomInput(code);
+              setCoPresenceJoined(true);
+              setToolMessage(`Joined Multi-VR room ${code} as ${coPresenceNameInput || coPresenceRoleInput}.`);
+            }}>Start / Join VR Session</button>
+          ) : (
+            <button type="button" onClick={() => {
+              setCoPresenceJoined(false);
+              setCoPresencePeers([]);
+              setToolMessage("Left Multi-VR session.");
+            }}>Leave Session</button>
+          )}
+          <button type="button" onClick={() => {
+            const base = questHttpsOrigin || window.location.origin;
+            const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+            void navigator.clipboard?.writeText(url).catch(() => {});
+            setToolMessage(`Copied Client 1 Quest 3 link: ${url}`);
+          }}>Copy Client 1 Quest 3 Link</button>
+          <button type="button" onClick={() => {
+            const base = questHttpsOrigin || window.location.origin;
+            const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 2", "client");
+            void navigator.clipboard?.writeText(url).catch(() => {});
+            setToolMessage(`Copied Client 2 Quest 3 link: ${url}`);
+          }}>Copy Client 2 Quest 3 Link</button>
+        </div>
+        {coPresenceJoined && (
+          <div style={{ marginTop: "8px", fontSize: "13px" }}>
+            <strong>Connected in {sanitizeRoomCode(coPresenceRoomInput)} ({Math.max(1, coPresencePeers.length)}): </strong>
+            {(coPresencePeers.length ? coPresencePeers : [{ peerId: coPresencePeerId, name: coPresenceNameInput || "You", role: coPresenceRoleInput, color: coPresenceRoleInput === "builder" ? "#f59e0b" : "#38bdf8", inVr: false } as CoPresencePeer]).map(p => (
+              <span key={p.peerId} style={{ display: "inline-block", marginRight: "10px", padding: "2px 8px", borderRadius: "999px", border: `1px solid ${p.color}`, background: "rgba(15,23,42,0.75)", color: "#f8fafc" }}>
+                ● {p.name} ({p.role === "builder" ? "Builder" : "Client"}{p.inVr ? " · VR" : " · Desktop"}){p.peerId === coPresencePeerId ? " [You]" : ""}
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+    )}
     {!clientMode && manifest && levels.length > 1 && (
       <div className="quick-preset-row storey-bar" aria-label="Multi-storey level switcher">
         <span><strong>Storey:</strong></span>
@@ -1612,6 +1732,21 @@ export function App() {
               </select>
             </label>}
             <div className="tool-group" role="group" aria-label="Camera view">
+              <button
+                type="button"
+                aria-pressed={desktopNavMode === "navigate"}
+                onClick={() => setDesktopNavMode(m => (m === "navigate" ? "edit" : "navigate"))}
+                style={{
+                  background: desktopNavMode === "navigate" ? "#1d4ed8" : "#b45309",
+                  color: "#fff",
+                  border: "1px solid rgba(255,255,255,0.25)",
+                }}
+                title={desktopNavMode === "navigate"
+                  ? "Navigate mode: Left-drag rotates view anywhere (even over walls). Click once to select. Switch to Edit Drag or hold Shift+drag to move walls."
+                  : "Edit Drag mode: Left-drag directly moves walls, ceilings & objects. Switch back to Orbit View to look around freely."}
+              >
+                {desktopNavMode === "navigate" ? "Mouse: Orbit View" : "Mouse: Drag Walls"}
+              </button>
               {cameraOptions.map(([orientation, label]) => <button key={orientation} type="button"
                 aria-pressed={cameraRequest.mode === orientation && cameraRequest.focus === "scene"}
                 onClick={() => {setPlanPreview(false);requestCamera(orientation);}}>{label}</button>)}
@@ -1645,7 +1780,14 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} canAddStorey={!!storeySupport&&!projection&&!resizeEnabled} onAddStorey={addDesignLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
+                  if (coPresenceRoleInput === "builder" || !sharedDraft || typeof sharedDraft !== "object") return;
+                  const d = sharedDraft as { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] };
+                  if (Array.isArray(d.walls) && Array.isArray(d.ceilings)) {
+                    setPlaced(prev => (prev ? { ...prev, build: { ...prev.build, walls: d.walls!, ceilings: d.ceilings! } } : prev));
+                    setToolMessage("Synced live design update from Builder.");
+                  }
+                }} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} capture8k={capture8k} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
                 canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}
@@ -1668,8 +1810,8 @@ export function App() {
             </Suspense>}
           </div>
           <div className="viewer-footer">
-            <span>Drag an object to edit · Top 3D empty drag pans · right drag pans · scroll zooms · Esc / Ctrl+Z</span>
-            <span>VR · trigger to select or place, hold to drag</span>
+            <span>{desktopNavMode === "navigate" ? "Left-drag orbit (anywhere) · Click select · Shift+drag move wall · Right-drag pan · Scroll zoom · Arrows/WASD walk · Q/E height" : "Edit Drag: Left-drag moves walls/objects · Right-drag pan · Scroll zoom · Arrows/WASD walk · Switch to Orbit View to rotate over walls"}</span>
+            <span>VR · trigger select/place · Multi-VR links Builder &amp; Clients</span>
           </div>
         </> : <div className="viewer-empty">
           <h2>Open a scene to start</h2>
@@ -2135,6 +2277,9 @@ export function App() {
               <select id="render-quality" value={renderQuality} onChange={event => setRenderQuality(event.currentTarget.value as RenderQuality)}>
                 <option value="performance">Performance · lightest</option><option value="balanced">Realistic · recommended</option><option value="high">Ultra · PC VR</option>
               </select>
+            </label>
+            <label title="Keeps shadows, PBR textures, 1.2x XR resolution scale, and zero edge foveation locked on in standalone Quest 3 VR">
+              <input type="checkbox" checked={lockHighVr} onChange={e => setLockHighVr(e.currentTarget.checked)} /> Lock High VR Quality (Quest 3 boost)
             </label>
             <label htmlFor="surface-detail">Wall surface detail
               <select id="surface-detail" value={surfaceDetail} onChange={event => setSurfaceDetail(event.currentTarget.value as SurfaceDetail)}>
