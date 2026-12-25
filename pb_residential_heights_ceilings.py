@@ -269,6 +269,8 @@ STANDARD_DOOR_HEIGHT_MM = 2040.0
 TALL_DOOR_HEIGHT_MM = 2340.0
 TALL_CEILING_MM = 3000.0
 STANDARD_DOOR_SOURCE = "standard_door_height_for_the_ceiling"
+STANDARD_GARAGE_DOOR_HEIGHT_MM = 2400.0
+STANDARD_GARAGE_DOOR_SOURCE = "standard_garage_door_height"
 
 
 def standard_door_height_mm(ceiling_mm: Any) -> Optional[float]:

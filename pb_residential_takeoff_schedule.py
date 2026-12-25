@@ -552,6 +552,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
                 r["note"] = (f"Doors the plans give no height are taken at the standard {' and '.join(f'{h:,.0f}' for h in standard)} mm "
                              f"(2,040 mm under a ceiling lower than 3,000 mm, 2,340 mm under a higher one). {r['note']}").strip()
+    if any((o.get("height_evidence") or {}).get("height_source") == "standard_garage_door_height" for o in takeoff.get("openings") or ()):
+        for r in t.rows:
+            if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
+                r["note"] = f"Garage doors the plans give no height are taken at the standard 2,400 mm. {r['note']}".strip()
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:

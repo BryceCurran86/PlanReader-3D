@@ -454,3 +454,34 @@ def test_dwellings_shaded_with_their_printed_area_give_their_outline():
     assert got["measured_to"] == "inside_face_of_the_outer_walls"
     lone = envelope_of_printed_units({"status": "ABSTAINED"}, drawings[:1], words[:2], mm_per_pt=50.0)
     assert lone["status"] == "ABSTAINED"                                     # one dwelling alone proves nothing
+
+
+def test_a_size_printed_with_spaces_beside_a_window_gives_its_height():
+    from pb_residential_opening_heights import heights_printed_beside
+    words = [(100, 20, 110, 29, "2100"), (112, 20, 115, 29, "x"), (117, 20, 127, 29, "900"),
+             (200, 20, 210, 29, "900"), (212, 20, 215, 29, "x"), (217, 20, 230, 29, "1500"),
+             (324, 335, 332, 348, "600"), (324, 330, 332, 333, "x"), (324, 315, 332, 328, "1200")]      # turned: reads up the sheet
+    window = lambda name, box, wide: {"opening_id": name, "opening_category": "window", "bounds_pdf_pts": box, "geometric_width_mm": wide}
+    openings = [window("a", (100, 32, 126, 36), 900), window("b", (195, 32, 238, 36), 1500), window("c", (310, 314, 314, 348), 1200)]
+    got = heights_printed_beside(openings, words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"a": 2100, "b": 900, "c": 600}
+
+
+def test_a_garage_door_the_plans_give_no_height_is_noted_at_2400():
+    door = {"opening_id": "g1", "opening_category": "garage_door", "opening_height_mm": 2400, "opening_area_m2": 11.52,
+            "height_evidence": {"height_source": "standard_garage_door_height"}}
+    takeoff = {"openings": [door], "measurements": {"mm_per_pt": 35.0, "wall_measurements": {
+        "total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 11.52, "total_net_wall_area_m2": 68.48}}}
+    row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "inner_wall")
+    assert "Garage doors" in row["note"] and "2,400 mm" in row["note"]
+
+
+def test_a_garage_door_label_gives_its_height_before_any_standard():
+    from pb_residential_opening_heights import garage_door_heights_printed_beside as read
+    door = {"opening_id": "g", "opening_category": "garage_door", "bounds_pdf_pts": (100, 100, 236, 105), "geometric_width_mm": 4800}
+    code = [(150, 110, 166, 118, "2148"), (168, 110, 190, 118, "PANEL"), (192, 110, 205, 118, "LIFT")]
+    assert read([door], code, page_index=2)["g"]["height_mm"] == 2100
+    spaced = [(140, 110, 160, 118, "2,100"), (163, 110, 166, 118, "-"), (169, 110, 189, 118, "4,800"), (192, 110, 212, 118, "Panel")]
+    assert read([door], spaced, page_index=2)["g"]["height_mm"] == 2100
+    assert read([door], code[:1], page_index=2) == {}                                     # a bare number names no door
+    assert read([dict(door, geometric_width_mm=2400)], code, page_index=2) == {}           # another door's label

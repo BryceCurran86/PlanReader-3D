@@ -280,18 +280,24 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         openings=_audit_openings(result["openings"])
     # CL14/CL19: a height the plan does not print is read from the elevation or schedule that shows the opening.
     read_heights=opening_heights(page_index,openings["openings"],words) if opening_heights is not None else {}
+    from pb_residential_opening_heights import garage_door_heights_printed_beside
+    read_heights={**read_heights,**garage_door_heights_printed_beside([o for o in openings["openings"] if not o.get("opening_height_mm")],words,page_index=page_index)}
     from pb_residential_heights_ceilings import entered_opening_heights, opening_height_kind
     typed_openings=entered_opening_heights()
     if typed_openings:
         read_heights={**{str(o.get("opening_id")):{"height_mm":typed_openings[opening_height_kind(o.get("opening_category"))],"height_source":"entered_by_the_estimator"}
                          for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category")) in typed_openings},**read_heights}
     # a door the plans give no height takes the standard height for its ceiling: 2,040 mm, or 2,340 mm under a ceiling of 3,000 mm or more
-    from pb_residential_heights_ceilings import STANDARD_DOOR_SOURCE, entered_wall_height as _entered_wall, standard_door_height_mm
+    from pb_residential_heights_ceilings import (
+        STANDARD_DOOR_SOURCE, STANDARD_GARAGE_DOOR_HEIGHT_MM, STANDARD_GARAGE_DOOR_SOURCE, entered_wall_height as _entered_wall, standard_door_height_mm)
     door_mm=standard_door_height_mm(heights.get("ceiling_height_mm") or result.get("authenticated_ceiling_height_mm") or heights.get("plate_height_mm")
                                      or _entered_wall(page_index))
-    if door_mm:
+    if door_mm and not (heights.get("joinery_head_height_mm") or result.get("authenticated_door_height_mm")):    # a head height the plans print wins
         read_heights={**{str(o.get("opening_id")):{"height_mm":door_mm,"height_source":STANDARD_DOOR_SOURCE}
                          for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="door"},**read_heights}
+    # a garage door the plans give no height is 2,400 mm
+    read_heights={**{str(o.get("opening_id")):{"height_mm":STANDARD_GARAGE_DOOR_HEIGHT_MM,"height_source":STANDARD_GARAGE_DOOR_SOURCE}
+                     for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="garage_door"},**read_heights}
     if read_heights:
         openings=_audit_openings([
             dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm","opening_category")

@@ -776,6 +776,11 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
     return [e for e in out if e["tag"] not in clash or not e["tag"]]
 
 
+_GARAGE_DOOR_WORD_RE = re.compile(r"^(?:PANEL(?:-?LIFT)?|SECTIONAL|ROLLER|TILT|GARAGE|PLD|G\.?D\.?)$")
+GARAGE_NAME_BESIDE_PT = 15.0
+GARAGE_LABEL_BESIDE_PT = 60.0
+
+
 def _tag_beside(op: Mapping[str, Any], printed_tags: Sequence[tuple[str, Sequence[Any]]], allowed: set[str]) -> str:
     """The one tag, of those allowed, printed beside an opening: plainly nearer than any other."""
     b = [float(v) for v in op.get("bounds_pdf_pts") or ()]
@@ -818,6 +823,32 @@ def _stacked_sizes(words: Sequence[Sequence[Any]]) -> list[tuple[list[float], tu
                                               max(figures[i][0][2], figures[j][0][2]), max(figures[i][0][3], figures[j][0][3]))) for i, j in sorted(pairs)]
 
 
+def _spaced_sizes(words: Sequence[Sequence[Any]], between: Sequence[str] = ("x", "X", "\u00d7")) -> list[tuple[list[float], tuple[float, float, float, float]]]:
+    """A size printed with spaces ("900 x 2100"), which the sheet holds as three words, upright or turned to read up the sheet."""
+    rows = [(tuple(float(v) for v in w[:4]), str(w[4]).strip()) for w in words or ()]
+    figures = [(b, _number(t)) for b, t in rows if re.fullmatch(r"\d,?\d{3}|\d{3}", t)]
+    found = []
+    for x, text in rows:
+        if text not in between:
+            continue
+        for along in (0, 1):
+            across, sides = 1 - along, ([], [])
+            tall = x[across + 2] - x[across]
+            for b, value in figures:
+                if (b[across + 2] - b[across] >= b[along + 2] - b[along]) or abs(b[across] + b[across + 2] - x[across] - x[across + 2]) > 0.6 * tall:
+                    continue
+                if -1.0 <= x[along] - b[along + 2] <= 0.8 * tall:
+                    sides[0].append((b, value))
+                elif -1.0 <= b[along] - x[along + 2] <= 0.8 * tall:
+                    sides[1].append((b, value))
+            if len(sides[0]) == len(sides[1]) == 1:
+                (one, first), (two, second) = sides[0][0], sides[1][0]
+                box = (min(one[0], two[0]), min(one[1], two[1]), max(one[2], two[2]), max(one[3], two[3]))
+                found.append(([first, second] if along == 0 else [second, first], box))
+                break
+    return found
+
+
 def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
     """The height in a size or a size code printed beside an opening ("1,800-900", "AF0918"), where one of its figures is the opening's own width.
 
@@ -832,6 +863,7 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
             # a maker's size code: AF0918 or 18-21AW, in hundreds
             pairs.append(([float(v) * 100.0 for v in code.groups() if v], w, TAG_BESIDE_OPENING_PT, CODE_WIDTH_AGREES_MM))
     pairs += [(sizes, box, STACKED_SIZE_BESIDE_PT, WIDTH_AGREES_MM) for sizes, box in _stacked_sizes(words)]
+    pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _spaced_sizes(words)]
     ways: list[dict[str, dict[str, Any]]] = []
     for across in (0, 1):                                          # width first, or height first
         found: dict[str, dict[str, Any]] = {}
@@ -853,6 +885,34 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
         ways.append(found)
     best, other = sorted(ways, key=len, reverse=True)
     return best if len(best) >= 3 and len(best) > len(other) else {}
+
+
+def garage_door_heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
+    """The height in a garage door's own label: "2,100 - 4,800 Panel Lift Door", or the code "2148 SECTIONAL".
+
+    One figure must be the opening's width and the size must sit beside the words that name the door, so one label is enough.
+    """
+    rows = [(tuple(float(v) for v in w[:4]), str(w[4]).strip().upper()) for w in words or ()]
+    names = [b for b, t in rows if _GARAGE_DOOR_WORD_RE.match(t)]
+    away = lambda a, b: math.hypot(max(a[0] - b[2], b[0] - a[2], 0.0), max(a[1] - b[3], b[1] - a[3], 0.0))
+    sizes = [(pair, box, WIDTH_AGREES_MM) for pair, box in _spaced_sizes(words, ("x", "X", "\u00d7", "-", "\u2013"))]
+    for b, t in rows:
+        if (pair := _SIZE_PAIR_RE.match(t)):
+            sizes.append(([_number(v) for v in pair.groups()], b, WIDTH_AGREES_MM))
+        elif (code := re.fullmatch(r"(\d{2})(\d{2})", t)):
+            sizes.append(([float(v) * 100.0 for v in code.groups()], b, 100.0))
+    sizes = [s for s in sizes if None not in s[0] and any(away(s[1], n) <= GARAGE_NAME_BESIDE_PT for n in names)]
+    found: dict[str, dict[str, Any]] = {}
+    for op in openings:
+        box = [float(v) for v in op.get("bounds_pdf_pts") or ()]
+        widths = [op[k] for k in ("printed_width_mm", "geometric_width_mm", "width_mm") if isinstance(op.get(k), (int, float))]
+        if "garage" not in str(op.get("opening_category")) or len(box) != 4:
+            continue
+        heights = {pair[1 - i] for pair, b, give in sizes for i in (0, 1)
+                   if away(box, b) <= GARAGE_LABEL_BESIDE_PT and any(abs(pair[i] - w) <= give for w in widths) and LOWEST_DOOR_MM <= pair[1 - i] <= 3600.0}
+        if len(heights) == 1:
+            found[str(op.get("opening_id"))] = {"height_mm": heights.pop(), "height_source": "garage_door_label_on_the_plan", "height_page_index": page_index}
+    return found
 
 
 def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], *, schedule_page_index: int,
