@@ -113,7 +113,7 @@ import {chooseWallAim,wallAimWithin,MAGNET_ACQUIRE,nextMagnetDistance,magnetRele
 import type {WallAim,WallTarget} from "./wallMagnet";
 import {nextDragGain} from "./editorGestureSettings";
 import type {EditorGestureSettings} from "./editorGestureSettings";
-import {displayedMenuAction,thumbstickSector,adjacentMenuButton} from "./toolWheelInput";
+import {displayedMenuAction,thumbstickSector,adjacentMenuButton,resolveRectMenuFocus} from "./toolWheelInput";
 import {createWallTextureLibrary} from "./wallTextures";
 import {layerVisible,editableSurfaceVisible,draftWallLayerVisible,cycleLayer,itemLayerVisible} from "./constructionLayers";
 import type {LayerOverrides} from "./constructionLayers";
@@ -668,7 +668,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let lastMenuSignature="",lastMenuDraw=0,menuPose:"radial"|"panel"|null=null,lastMenuHover=-2;
     // Only a layout actually displayed can authorize a menu action.
     let displayedMenuLayout: ReturnType<typeof menuLayout> | null = null;
-    let stickNeedsNeutral=false,menuFocus=-1,menuStickArmed=true,menuStickFocus=false;
+    let stickNeedsNeutral=false,menuFocus=-1,menuStickArmed=true,menuStickFocus=false,menuRayAtStick=-1;
     const closeTools=()=>{flagCategory=false;flagClassify=false;flagTargetKind=null;flagTargetId=null;if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;workspace="home";finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;fenceTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;confirmStarterReset=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
     function openSelectedContext(context:FinishContext){
       // Overhead model manipulation never opens an unsolicited panel.
@@ -806,7 +806,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           flagRemoval:flagMode.current==="remove",flagDrawing:flagMode.current&&flagMode.current!=="existing"&&flagMode.current!=="remove"?{kind:flagMode.current,shape:markMode.current,count:markPoints.current.length,saved:batchCount.current,issueLabel:ISSUE_LABELS[issueType.current]}:undefined,flagCategory,flagClassify,flagTargetLabel:flagTargetKind??undefined,
           floorPolygon:floorPolygon?{count:floorPolygon.points.length,itemId:floorPolygon.itemId,materials:floorChoices}:undefined,
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
-          workspace,recentItems,simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
+          workspace,recentItems,simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,canDrawFloorPolygon:!!buildLevel&&!!construction.current.shell&&!resize.current.projection&&!resize.current.enabled&&floorChoices.length>0,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
            selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
@@ -1213,9 +1213,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if (choice.action === "walk-speed") walkSpeed=walkSpeed===.6?1.2:walkSpeed===1.2?2:.6;
         if (choice.action === "elevated-view") {toggleElevatedView();closeTools();}
         if (choice.action === "teleport") {
-          if(teleportSettings.current.teleportAvailable)
+          if(teleportSettings.current.teleportMode||teleportSettings.current.teleportAvailable)
             teleportSettings.current.onTeleportToggle(!teleportSettings.current.teleportMode);
           else reportTool("Teleport requires a verified source-backed floor.");
+          return;
         }
         if (choice.action === "save") exportDraftCallback.current();
         if (choice.action === "review") {
@@ -2709,8 +2710,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     function menuTarget(layout:ReturnType<typeof menuLayout>){
       if(!toolsOpen)return null;
       const rayHit=buildOverlay.menuHit(raycaster,layout);
+      if(!layout.radial&&menuStickFocus){
+        const target=resolveRectMenuFocus(layout,rayHit?.index??-1,menuFocus,menuRayAtStick);
+        menuStickFocus=target.stickFocus;
+        if(target.index>=0)return {index:target.index,action:layout.buttons[target.index].action};
+      }
       if(rayHit?.action)return rayHit;
-      if(!layout.radial&&menuStickFocus&&menuFocus>=0&&!layout.buttons[menuFocus]?.disabled&&layout.buttons[menuFocus])return {index:menuFocus,action:layout.buttons[menuFocus].action};
       if(layout.radial){
         const right=inputSources.find(s=>s?.handedness==="right");
         const i=thumbstickSector(standardThumbstick(right));
@@ -3488,8 +3493,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(toolsOpen){
           const inputs=[workspace,recentItems,buildState,buildLevel,itemControls.current.items,itemControls.current.active,itemControls.current.canUndo,itemControls.current.turn,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt,finishContext,finishGroup,finishPage,cabinetPage,itemBrowser,selectedDraftId,stageMenuOpen,numberPad,budgetOpen,budgetPage,liveBudget.current.summary,visualSettings.current.quality,visualSettings.current.outdoor,
             interaction.current.mode,interaction.current.canUndo,interaction.current.canRedo,
-            visualSettings.current.independentSlabs,construction.current.slabMm,gestures.current.settings,
-            starterReset.current.canResetStarter,confirmStarterReset,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,resize.current.enabled,resize.current.projection];
+            visualSettings.current.independentSlabs,construction.current.slabMm,construction.current.shell,gestures.current.settings,
+            starterReset.current.canResetStarter,confirmStarterReset,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,teleportSettings.current.teleportAvailable,resize.current.enabled,resize.current.projection];
           // Immediate refresh for known changes; bounded fallback covers other live controls.
           if(!cachedMenu||inputs.some((v,i)=>v!==menuModelInputs[i])||now-lastMenuLayoutTime>=100){cachedMenu=menuLayout(prompt);menuModelInputs=inputs;lastMenuLayoutTime=now;}
         }
@@ -3513,7 +3518,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(toolsOpen&&displayedMenuLayout&&!displayedMenuLayout.radial){
           const stick=standardThumbstick(inputSources.find(s=>s?.handedness==="right"));
           if(Math.hypot(...stick)<.25)menuStickArmed=true;
-          else if(menuStickArmed&&Math.hypot(...stick)>.6){menuFocus=adjacentMenuButton(displayedMenuLayout,menuFocus,stick[0],stick[1]);menuStickFocus=true;menuStickArmed=false;}
+          else if(menuStickArmed&&Math.hypot(...stick)>.6){menuFocus=adjacentMenuButton(displayedMenuLayout,menuFocus,stick[0],stick[1]);menuRayAtStick=buildOverlay.menuHit(raycaster,displayedMenuLayout)?.index??-1;menuStickFocus=true;menuStickArmed=false;}
         }
         const hover=toolsOpen&&active>=0&&displayedMenuLayout?menuTarget(displayedMenuLayout):null;
         if(displayedMenuLayout&&(hover?.index??-1)!==lastMenuHover){

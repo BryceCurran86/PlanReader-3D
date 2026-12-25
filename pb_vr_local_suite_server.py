@@ -380,16 +380,20 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/recalculate"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/recalculate", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
-                if not wdir:
-                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
-                    return
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                    base_file = wdir / "base_costing.json"
-                    base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
+                    base_file = (wdir / "base_costing.json") if wdir else None
+                    base_cost = json.loads(base_file.read_text(encoding="utf-8")) if (base_file and base_file.is_file()) else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
                     from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
                     recalc = recalculate_takeoff_from_vr_draft(base_cost, body)
                     self._send_json(200, recalc)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and (path.endswith("/costing/preview") or path.endswith("/commands/preview")):
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    self._send_json(200, {"status": "preview_ok", "preview": True, "request": body})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return

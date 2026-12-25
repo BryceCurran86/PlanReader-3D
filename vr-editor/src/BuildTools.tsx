@@ -50,8 +50,19 @@ export function BuildTools({ state, sizes, levelId, layoutEnabled, onAction, onS
             (id !== "opening-move" || walls.some(wall=>wall.openings.length>0)) &&
             ((id !== "move" && id !== "stretch") || walls.length > 0 ||
               state.ceilings.some(ceiling => ceiling.levelId === levelId));
+          const disabledReason = !levelId
+            ? "Select a single level (not All levels) to edit geometry"
+            : !layoutEnabled
+              ? "Finish or reset footprint resize first"
+              : isOpening && !walls.length
+                ? "Draw a draft wall first"
+                : id === "opening-move" && !walls.some(wall => wall.openings.length > 0)
+                  ? "Place a door or window first"
+                  : (id === "move" || id === "stretch") && !walls.length && !state.ceilings.some(c => c.levelId === levelId)
+                    ? "Draw a wall or ceiling first"
+                    : undefined;
           return <button key={id} type="button" className="build-tool" disabled={!available}
-            title={isOpening && !walls.length ? "Draw a draft wall first" : undefined}
+            title={disabledReason ?? (isOpening ? `Click or drag onto a wall to place ${label.toLowerCase()}` : label)}
             aria-pressed={state.tool === id} draggable={available && isOpening}
             onDragStart={event => {
               if (!available || !isOpening) return;
@@ -64,10 +75,11 @@ export function BuildTools({ state, sizes, levelId, layoutEnabled, onAction, onS
       </div>
       <div className="tool-group" role="group" aria-label="Items and editing history">
         <button type="button" aria-expanded={catalogueOpen} aria-controls="item-catalogue"
+          title="Open 3D fixtures, cabinetry, finishes & furniture catalogue"
           onClick={onCatalogueToggle}>Items</button>
-        <button type="button" disabled={!canUndo} title={"Undo " + undoLabel} onClick={onUndo}>Undo</button>
-        <button type="button" disabled={!canRedo} title={"Redo " + undoLabel} onClick={onRedo}>Redo</button>
-        <button type="button" disabled={!busy} title="Finish editing · Esc" onClick={onDone}>Done</button>
+        <button type="button" disabled={!canUndo} title={canUndo ? "Undo " + undoLabel + " (Ctrl+Z)" : "Nothing to undo"} onClick={onUndo}>Undo</button>
+        <button type="button" disabled={!canRedo} title={canRedo ? "Redo " + undoLabel + " (Ctrl+Y)" : "Nothing to redo"} onClick={onRedo}>Redo</button>
+        <button type="button" disabled={!busy} title={busy ? "Finish active tool · Esc" : "No active tool"} onClick={onDone}>Done</button>
       </div>
     </div>
     <p className="build-hint" id="editor-instructions">{hint}</p>

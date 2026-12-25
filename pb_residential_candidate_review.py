@@ -19,7 +19,7 @@ from pb_residential_cross_sheet_registration import (
     audit_dimension_chain_authority, register_residential_drawing_set,
 )
 from pb_residential_heights_ceilings import (
-    extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features,
+    extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features, extract_rcp_ceiling_evidence,
     ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages, ocr_words_on_a_roof_sheet,
 )
 from pb_residential_storey_footprints import storey_footprint
@@ -321,6 +321,17 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     heights["physical_height_assignment_authenticated"]=False
     openings["nominal_joinery_head_observation_mm"]=heights.get("joinery_head_height_mm")
     features=extract_ceiling_pitches_and_features(source,page_indices=sorted({page_index}|set(height_pages)|roof_pages))
+    try:
+        rcp_pages = [
+            int(r["page_index"])
+            for r in ((registration or {}).get("sheets") or ())
+            if any(k in str(r.get("sheet_role") or r.get("drawing_type") or "").lower() for k in ("rcp", "ceiling"))
+        ]
+        features["rcp_evidence"] = extract_rcp_ceiling_evidence(
+            source, rcp_page_indices=rcp_pages or None, ocr_engine=None
+        )
+    except Exception:
+        features["rcp_evidence"] = {"status": "NOT_PRESENT_IN_SET", "rcp_page_indices": []}
     features["room_pitch_assignment_authenticated"]=False
     # CL28: bulkheads the plan shows by a keyed hatch. The key is often outlined text, so it needs the OCR words.
     from pb_residential_bulkhead_hatch import find_keyed_bulkheads, page_text_reader
@@ -819,6 +830,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             resolved_regions=consolidated_regions or (result.get("regions") or []),
             structural_wall_segments_pdf_pts=result.get("structural_wall_segments_pdf_pts") or [],
             electrical_page_index=_elec_idx,
+            ocr_words=result.get("ocr_words") or [],
         )
     except Exception:
         source_fixtures_and_electrical = {}
