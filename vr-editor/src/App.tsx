@@ -111,7 +111,7 @@ import {
   type CoPresencePeer,
   type CoPresenceRole,
 } from "./vrCoPresence";
-import { buildCommercialProposalHtml } from "./commercialProposal";
+import { buildCommercialProposalHtml, buildTradeBoqCsv } from "./commercialProposal";
 import type { SurfaceDetail } from "./surfaceDetail";
 import { DEFAULT_INSPECTION, filterEvidence, nextReview, sourceSheets, summarizeEvidence } from "./reviewInspection";
 import { sourceDimensionCount } from "./sourceDimensions";
@@ -224,6 +224,9 @@ export function App() {
   const [savedRevisionAt, setSavedRevisionAt] = useState<string | null>(null);
   const [unsavedEdits, setUnsavedEdits] = useState(false);
   const [autosaveRecovery, setAutosaveRecovery] = useState<{ savedAt: string; walls: BuildState["walls"]; ceilings: BuildState["ceilings"] } | null>(null);
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [serverRevisions, setServerRevisions] = useState<Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>>([]);
+  const [serverSignoffs, setServerSignoffs] = useState<Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>>([]);
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
   const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
@@ -237,7 +240,7 @@ export function App() {
   const [costDrawerOpen, setCostDrawerOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
-  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number}>({mode:"isometric",focus:"scene",serial:0});
+  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]}>({mode:"isometric",focus:"scene",serial:0});
   const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
   const [captureSerial,setCaptureSerial]=useState(0);
   const [capture8k,setCapture8k]=useState(false);
@@ -258,8 +261,8 @@ export function App() {
   }, []);
   const inspect = (patch: Partial<InspectionSettings>) =>
     setInspection(current => ({ ...current, ...patch }));
-  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene") =>
-    setCameraRequest(current => ({ mode, focus, serial: current.serial + 1 }));
+  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene", point?: [number, number, number]) =>
+    setCameraRequest(current => ({ mode, focus, point, serial: current.serial + 1 }));
   async function copySelectedRef() {
     const row = manifest?.objects.find(o => o.objectId === selectedId);
     if (!row) return;
@@ -1601,6 +1604,69 @@ export function App() {
     }
   }
 
+  async function loadWorkspaceRevisions() {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/revisions`, { headers: { Accept: "application/json" } });
+      if (!res.ok) return;
+      const d = await res.json() as {
+        revisions?: Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>;
+        signoffs?: Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>;
+      };
+      setServerRevisions(Array.isArray(d.revisions) ? d.revisions : []);
+      setServerSignoffs(Array.isArray(d.signoffs) ? d.signoffs : []);
+    } catch {}
+  }
+
+  async function restoreServerRevision(revId: string) {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/revisions/${encodeURIComponent(revId)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json() as { geometry?: { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] } };
+      if (Array.isArray(data.geometry?.walls) && Array.isArray(data.geometry?.ceilings)) {
+        setPlaced(prev => (prev ? { ...prev, build: { ...prev.build, walls: data.geometry!.walls!, ceilings: data.geometry!.ceilings! } } : prev));
+        setToolMessage(`Restored saved revision ${revId}.`);
+      }
+    } catch {
+      setToolMessage(`Could not restore revision ${revId}.`);
+    }
+  }
+
+  function exportTradeBoqCsv() {
+    if (!manifest || !liveQuoteData) return;
+    const csv = buildTradeBoqCsv(
+      manifest.scope.projectId || manifest.scope.workspaceId,
+      liveQuoteData.lines,
+      liveQuoteData.subtotal_ex_gst,
+      liveQuoteData.gst_amount,
+      liveQuoteData.grand_total_inc_gst,
+    );
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(manifest.scope.workspaceId || "boq").replace(/[^a-z0-9-_]/gi, "_")}_trade_boq.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setToolMessage("Exported live trade Bill of Quantities (CSV).");
+  }
+
+  function teleportToRoomIndex(idx: number) {
+    if (!manifest) return;
+    const scope = scopeKey(manifest);
+    const levelRooms = buildState.ceilings.filter(c => c.scopeKey === scope && (!buildLevel || c.levelId === buildLevel));
+    const room = levelRooms[idx % Math.max(1, levelRooms.length)];
+    if (!room) return;
+    const pts = room.polygon && room.polygon.length >= 3 ? room.polygon : [room.start, room.end];
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+    const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    setPlanPreview(false);
+    requestCamera("walk", "scene", [cx, 1.65, cz]);
+  }
+
   async function generateVariationOrder() {
     if (!manifest || !authenticatedSource) return;
     try {
@@ -1744,6 +1810,20 @@ export function App() {
         )}
         {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server">● Unsaved</span>}
         {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified">✓ Saved {savedRevisionAt}</span>}
+        {manifest && authenticatedSource && !clientMode && (
+          <button
+            type="button"
+            aria-expanded={revisionsOpen}
+            onClick={() => {
+              const next = !revisionsOpen;
+              setRevisionsOpen(next);
+              if (next) void loadWorkspaceRevisions();
+            }}
+            title="View saved revisions and recorded client sign-offs"
+          >
+            Revisions &amp; Approvals
+          </button>
+        )}
         {manifest && <button type="button" aria-pressed={helpOpen} onClick={() => setHelpOpen(v => !v)} title="Keyboard shortcuts & VR controls (?)">? Help</button>}
         {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
@@ -1823,12 +1903,54 @@ export function App() {
       </section>
     )}
 
+    {revisionsOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Saved revisions and client approvals" style={{ borderColor: "#a78bfa" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Saved Revisions &amp; Client Sign-Offs</strong>
+            <span className="muted"> · {serverRevisions.length} saved revisions · {serverSignoffs.length} recorded client approvals</span>
+          </div>
+          <div className="quick-preset-row" style={{ margin: 0 }}>
+            <button type="button" onClick={() => void loadWorkspaceRevisions()}>Refresh</button>
+            <button type="button" onClick={() => setRevisionsOpen(false)}>Close ✕</button>
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "12px", marginTop: "8px", fontSize: "12px" }}>
+          <div>
+            <strong>Saved Revisions</strong>
+            {serverRevisions.length === 0 ? <p className="muted">No saved revisions yet — click Save Revision (Ctrl+S) to snapshot your work.</p> : (
+              <div style={{ maxHeight: "140px", overflowY: "auto", marginTop: "4px" }}>
+                {serverRevisions.map(r => (
+                  <div key={r.revision_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0", borderBottom: "1px solid #1e313c" }}>
+                    <span><code>{r.revision_id}</code> · {r.saved_at} · {r.walls}w / {r.ceilings}r</span>
+                    <button type="button" style={{ padding: "2px 8px", fontSize: "11px" }} onClick={() => void restoreServerRevision(r.revision_id)}>Restore</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <strong>Recorded Client Sign-Offs</strong>
+            {serverSignoffs.length === 0 ? <p className="muted">No client sign-offs recorded yet — use Proposal &amp; Sign-Off to capture approval.</p> : (
+              <div style={{ maxHeight: "140px", overflowY: "auto", marginTop: "4px" }}>
+                {serverSignoffs.map(s => (
+                  <div key={s.approval_id} style={{ padding: "4px 0", borderBottom: "1px solid #1e313c" }}>
+                    <strong style={{ color: "#6ee7b7" }}>{s.approval_id}</strong> · {s.client_name || "Client"} · ${Number(s.grand_total_inc_gst || 0).toLocaleString("en-AU", { minimumFractionDigits: 2 })} inc GST · <span className="muted">{s.recorded_at}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    )}
     {clientMode && manifest && liveRoomSchedule.length > 0 && (
       <div className="quick-preset-row" style={{ padding: "8px 14px", background: "#0f172a", color: "#f8fafc", alignItems: "center", justifyContent: "space-between" }} aria-label="Client walkthrough presentation bar">
         <span><strong>Client Walkthrough:</strong> {liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].label} ({liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].areaM2.toFixed(1)} m²)</span>
         <div className="quick-preset-row" style={{ margin: 0 }}>
-          <button type="button" onClick={() => setTourRoomIdx(i => (i - 1 + liveRoomSchedule.length) % liveRoomSchedule.length)}>◀ Prev Room</button>
-          <button type="button" onClick={() => setTourRoomIdx(i => (i + 1) % liveRoomSchedule.length)}>Next Room ▶</button>
+          <button type="button" onClick={() => { const next = (tourRoomIdx - 1 + liveRoomSchedule.length) % liveRoomSchedule.length; setTourRoomIdx(next); teleportToRoomIndex(next); }}>◀ Prev Room</button>
+          <button type="button" onClick={() => { const next = (tourRoomIdx + 1) % liveRoomSchedule.length; setTourRoomIdx(next); teleportToRoomIndex(next); }}>Next Room ▶</button>
+          <button type="button" onClick={() => teleportToRoomIndex(tourRoomIdx)}>Step Inside Room</button>
           {([8.5, 12.0, 17.0] as const).map((hr, idx) => <button key={hr} type="button" onClick={() => setSunHour(hr)}>{["Morning", "Noon", "Golden Hr"][idx]}</button>)}
           {AU_STYLE_PALETTES.slice(0, 2).map(pal => <button key={pal.id} type="button" onClick={() => editDisplayedFence({ ...displayedSite.fence, color: pal.fenceColour })}>{pal.label}</button>)}
         </div>
@@ -1845,6 +1967,8 @@ export function App() {
             <span>Ex GST: <strong>${liveQuoteData.subtotal_ex_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
             <span>GST (10%): <strong>${liveQuoteData.gst_amount.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
             <span className="grand-pill">Inc GST: <strong>${liveQuoteData.grand_total_inc_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <button type="button" onClick={exportTradeBoqCsv}>Export CSV BOQ</button>
+            <button type="button" onClick={() => { setCostDrawerOpen(false); setProposalDrawerOpen(true); }}>Proposal PDF</button>
             <button type="button" onClick={() => setCostDrawerOpen(false)}>Close</button>
           </div>
         </div>

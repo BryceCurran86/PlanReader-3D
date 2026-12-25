@@ -173,3 +173,37 @@ export function buildCommercialProposalHtml(input: CommercialProposalInput): str
 </body>
 </html>`;
 }
+
+/** Generate RFC-4180 CSV Bill of Quantities for Excel / Buildxact / Xero import. */
+export function buildTradeBoqCsv(
+  projectName: string,
+  lines: readonly ProposalTradeLine[],
+  subtotalExGst: number,
+  gstAmount: number,
+  grandTotalIncGst: number,
+): string {
+  const cell = (v: string | number) => {
+    const s = String(v ?? "");
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows: string[] = [
+    ["Project", "Trade", "Rate Key", "Quantity", "Unit", "Unit Rate (ex GST AUD)", "Line Total (ex GST AUD)"].map(cell).join(","),
+  ];
+  for (const ln of lines) {
+    rows.push(
+      [
+        projectName,
+        ln.trade || ln.rate_key || "General",
+        ln.rate_key || "",
+        Number(ln.quantity ?? 0).toFixed(2),
+        ln.unit || "",
+        Number(ln.unit_rate ?? 0).toFixed(2),
+        Number(ln.line_total ?? 0).toFixed(2),
+      ].map(cell).join(","),
+    );
+  }
+  rows.push(["", "", "", "", "", "Subtotal (ex GST)", subtotalExGst.toFixed(2)].map(cell).join(","));
+  rows.push(["", "", "", "", "", "GST (10%)", gstAmount.toFixed(2)].map(cell).join(","));
+  rows.push(["", "", "", "", "", "Grand Total (inc GST)", grandTotalIncGst.toFixed(2)].map(cell).join(","));
+  return rows.join("\r\n") + "\r\n";
+}

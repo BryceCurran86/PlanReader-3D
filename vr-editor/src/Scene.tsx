@@ -249,7 +249,7 @@ type Props = {
   onCapture: (message:string)=>void;
   onPcVrSessionReport: (status: PcVrSessionReport) => void;
   inspection: InspectionSettings;
-  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number};
+  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]};
 };
 
 function point2(value: unknown): value is [number, number] {
@@ -2574,12 +2574,18 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         case "north": offset.set(0, diagonal * 0.3, distance); break;
         case "east": offset.set(distance, diagonal * 0.3, 0); break;
         case "walk": {
-          // Eye-level desktop walkthrough (1.65 m) looking into the centre of the house
+          // Eye-level desktop walkthrough (1.65 m) — into a specific room if point is provided, otherwise house centre
           controls.enableRotate = true;
           controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
-          const eyeY = 1.65;
-          camera.position.set(center.x, eyeY, bounds.max.z + 2.2);
-          controls.target.set(center.x, eyeY, center.z);
+          const eyeY = requestedCamera.point?.[1] ?? 1.65;
+          if (requestedCamera.point) {
+            const [rx, , rz] = requestedCamera.point;
+            camera.position.set(rx - 0.65, eyeY, rz + 0.65);
+            controls.target.set(rx + 0.85, eyeY, rz - 0.85);
+          } else {
+            camera.position.set(center.x, eyeY, bounds.max.z + 2.2);
+            controls.target.set(center.x, eyeY, center.z);
+          }
           camera.up.set(0, 1, 0);
           camera.lookAt(controls.target);
           controls.update();

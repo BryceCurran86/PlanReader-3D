@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCommercialProposalHtml } from "../src/commercialProposal.ts";
+import { buildCommercialProposalHtml, buildTradeBoqCsv } from "../src/commercialProposal.ts";
 
 test("buildCommercialProposalHtml produces print-ready A4 proposal with XSS escaping, rooms, trades, GST and sign-off", () => {
   const html = buildCommercialProposalHtml({
@@ -35,4 +35,17 @@ test("buildCommercialProposalHtml produces print-ready A4 proposal with XSS esca
   assert.match(html, /Plasterboard &amp; Square Set/);
   assert.match(html, /56\.20 m²/);
   assert.match(html, /square-set/);
+});
+
+test("buildTradeBoqCsv exports RFC-4180 CSV with trade lines, subtotal, GST and grand total", () => {
+  const csv = buildTradeBoqCsv(
+    "Lot 1732, Mangrove",
+    [{ trade: "Plasterboard", rate_key: "pb_wall", quantity: 384.2, unit: "m2", unit_rate: 45, line_total: 17289 }],
+    167920.42,
+    16792.04,
+    184712.46,
+  );
+  assert.match(csv, /"Lot 1732, Mangrove",Plasterboard,pb_wall,384\.20,m2,45\.00,17289\.00/);
+  assert.match(csv, /Subtotal \(ex GST\),167920\.42/);
+  assert.match(csv, /Grand Total \(inc GST\),184712\.46/);
 });
