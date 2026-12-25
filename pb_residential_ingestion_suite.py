@@ -2066,7 +2066,7 @@ def trace_outlined_vector_floor_plan(
         # to wall-band gaps; remaining gaps classified by what is drawn in them).
         # Outlined CAD exports carry no native opening tags, so this is the only
         # opening producer on this route. Review-only; regions are untouched.
-        from pb_residential_wall_gap_openings import detect_drawn_plan_openings
+        from pb_residential_wall_gap_openings import detect_drawn_plan_openings, walls_as_painted
         from pb_residential_opening_heights import scheduled_widths
         widths_by_tag = scheduled_widths(str(pdf_path), Path(pdf_path).stat().st_mtime)
         def _openings_in(ink):
@@ -2113,6 +2113,8 @@ def trace_outlined_vector_floor_plan(
             cross_check_scale_against_printed_overalls,
             envelope_at_sheet_wall_weight,
             envelope_of_printed_units,
+            envelope_round_named_dwellings,
+            leaves_a_dwelling_outside,
             envelope_of_solid_walls,
             indoor_name_points,
             trace_exterior_wall_envelope,
@@ -2155,6 +2157,12 @@ def trace_outlined_vector_floor_plan(
                     mm_per_pt=mm_per_pt, wall_strokes_pt=(0.7, stroke, 0.5, 0.35, 0.25), region_of_interest=(bx0, by0, bx1, by1))
             # a sheet of dwellings that shades each one and prints its area in it proves each outline itself
             traced = envelope_of_printed_units(traced, drw, native_words, mm_per_pt=mm_per_pt)
+            painted = walls_as_painted(drw, mm_per_pt=mm_per_pt)
+            if traced.get("status") == "CANDIDATE" and leaves_a_dwelling_outside(traced, painted, native_words):
+                traced = dict(traced, status="ABSTAINED", reason="dwellings_outside_traced_envelope")
+            if traced.get("status") != "CANDIDATE":
+                traced = envelope_round_named_dwellings(traced, painted, drawn_openings.get("openings") or (),
+                                                        native_words, rooms, mm_per_pt=mm_per_pt, drawings=drw)
             return traced
 
         exterior_wall_envelope = _outer_wall_of(regions)

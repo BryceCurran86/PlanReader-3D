@@ -592,3 +592,55 @@ def test_a_window_beside_any_type_tag_is_kept_and_one_beside_none_is_left_out(mo
     got = gaps.detect_drawn_plan_openings(drawn, mm_per_pt=50.0, tag_words=words, scheduled_widths={"WT02": 1300.0}, angled_walls=False)
     assert sorted(o["bounds_pdf_pts"][0] for o in got["openings"]) == [140.0, 240.0, 340.0, 700.0]
     assert [o["bounds_pdf_pts"][0] for o in got["windows_left_out_for_want_of_a_type"]] == [800.0]
+
+
+def test_a_tagged_window_hard_against_a_corner_is_placed():
+    from shapely.geometry import box
+
+    from pb_residential_wall_gap_openings import tagged_gaps_in_solid_walls
+    # 1 pt = 50 mm: a wall along the top, and a pier below it that stops 26 pt (1300 mm) short of the wall's underside
+    walls = [box(100, 100, 300, 105), box(100, 131, 105, 200)]
+    tag = [(88.0, 114.0, 94.0, 122.0, "WT02", 0, 0, 0)]
+    (got,) = tagged_gaps_in_solid_walls(walls, mm_per_pt=50.0, words=tag, scheduled_widths={"WT02": 1300.0})
+    assert got["bounds_pdf_pts"] == [100.0, 105.0, 105.0, 131.0] and got["label"] == "WT02"
+    assert tagged_gaps_in_solid_walls(walls, mm_per_pt=50.0, words=tag, scheduled_widths={"WT02": 1500.0}) == []
+
+
+def _two_flats():
+    """1 pt = 50 mm. Two flats side by side, 10 m x 8 m and 10 m x 8 m outside, with a window in the front of each."""
+    from shapely.geometry import box
+
+    walls = [box(100, 100, 500, 105), box(100, 100, 105, 260), box(298, 100, 303, 260), box(495, 100, 500, 260),
+             box(100, 255, 180, 260), box(206, 255, 380, 260), box(406, 255, 500, 260)]
+    windows = [{"bounds_pdf_pts": [x, 255.0, x + 26.0, 260.0], "opening_category": "window", "label": "WT02"} for x in (180.0, 380.0)]
+    words = [(150, 150, 160, 156, "APT", 0, 0, 0), (350, 150, 360, 156, "APT", 0, 0, 0)]
+    return walls, windows, words
+
+
+def test_a_floor_of_flats_that_prints_no_room_names_is_outlined_round_every_flat():
+    from pb_residential_wall_envelope import envelope_round_named_dwellings
+    walls, windows, words = _two_flats()
+    got = envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, words, mm_per_pt=50.0)
+    assert (got["status"], got["perimeter_m"], got["footprint_area_m2"]) == ("CANDIDATE", 56.0, 160.0)
+    balcony = [*words, (400, 200, 420, 206, "BALCONY", 0, 0, 0)]
+    assert envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, balcony, mm_per_pt=50.0)["status"] == "ABSTAINED"
+    # one front window not read and nothing drawn in its place: that flat is open, so the floor is held
+    assert envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows[:1], words, mm_per_pt=50.0)["status"] == "ABSTAINED"
+
+
+def test_an_outline_that_cuts_off_a_room_or_a_flat_is_held():
+    from shapely.geometry import box
+
+    from pb_residential_wall_envelope import envelope_round_named_dwellings, leaves_a_dwelling_outside
+    walls, windows, words = _two_flats()
+    # a bedroom on the side with its corner open: its window stands beyond the closed line
+    walls += [box(500, 100, 580, 105), box(575, 126, 580, 160)]
+    beyond = {"bounds_pdf_pts": [575.0, 160.0, 580.0, 186.0], "opening_category": "window", "label": "WT03"}
+    got = envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, [*windows, beyond], words, mm_per_pt=50.0)
+    assert (got["status"], got["named_dwelling_reading"]) == ("ABSTAINED", "a_window_is_outside_the_line")
+    # so does a piece of the flat's own shade
+    shade = [dict(_fill(*at, .5), fill=(.5, .9, .9)) for at in ((303, 105, 495, 255), (500, 105, 575, 200))]
+    got = envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, words, mm_per_pt=50.0, drawings=shade)
+    assert got["named_dwelling_reading"] == "part_of_a_shaded_dwelling_is_outside_the_line"
+    one = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[100, 100], [303, 100], [303, 260], [100, 260], [100, 100]]}
+    assert leaves_a_dwelling_outside(one, walls, words) and not leaves_a_dwelling_outside(one, walls, words[:1])

@@ -722,6 +722,10 @@ def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float,
 
 SIZE_TO_TAG_PT = 25.0
 SAME_GAP_PT = 0.5
+DOOR_GAP_OVER_MM = 160.0    # a door set in a frame both sides, taken only when no closer gap is by its tag
+PIER_FACES_WALL = 0.6
+LAYERS_APART_MM = 100.0    # the cavity between two layers of one wall
+MAX_PIER_MM = 600.0         # the short wall left between two openings at a corner
 _TYPE_TAG_RE = re.compile(r"[WD]T\s*-?\s*\d")   # WT02, DT05: a type, printed at each window or door of it
 FEWEST_TYPED = 3
 GAP_OVER_PRINTED_MM = (-15.0, 90.0)     # a door's gap takes in its frame
@@ -748,14 +752,44 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
         return math.hypot(max(a[0] - b[2], b[0] - a[2], 0.0), max(a[1] - b[3], b[1] - a[3], 0.0))
 
     ends: tuple[list, list] = ([], [])                             # (place along the wall, band across it) of each wall end
+    faces: tuple[list, list] = ([], [])                            # and of each longer side: a wall that runs across
     for wall in solid_walls:
-        pts = list(wall.simplify(0.02).exterior.coords)
-        for (x0, y0), (x1, y1) in pairwise(pts):
+        shape = wall.simplify(0.02)
+        for (x0, y0), (x1, y1) in pairwise(shape.exterior.coords):
             if MIN_WALL_MM <= math.hypot(x1 - x0, y1 - y0) * mm <= MAX_WALL_MM:
                 if abs(x1 - x0) <= _AXIS_TOL_PT:
                     ends[0].append((x0, min(y0, y1), max(y0, y1)))
                 elif abs(y1 - y0) <= _AXIS_TOL_PT:
                     ends[1].append((y0, min(x0, x1), max(x0, x1)))
+        for ring in (shape.exterior, *shape.interiors):
+            for (x0, y0), (x1, y1) in pairwise(ring.coords):
+                if math.hypot(x1 - x0, y1 - y0) * mm > MAX_WALL_MM:
+                    if abs(x1 - x0) <= _AXIS_TOL_PT:
+                        faces[0].append((x0, min(y0, y1), max(y0, y1)))
+                    elif abs(y1 - y0) <= _AXIS_TOL_PT:
+                        faces[1].append((y0, min(x0, x1), max(x0, x1)))
+
+    def in_a_corner(width: float, at, over: float = GAP_OVER_PRINTED_MM[1]) -> list[tuple]:
+        """The gap from a wall's end to the side of the wall it runs into: an opening hard up against a corner."""
+        rows = []
+        for axis in (0, 1):
+            along, off = (at[axis] + at[axis + 2]) / 2, (at[1 - axis] + at[3 - axis]) / 2
+            piers = [v for v in faces[axis] if (v[2] - v[1]) * mm <= MAX_PIER_MM]
+            for e, a0, a1 in [*ends[axis], *piers]:
+                if max(a0 - off, off - a1, 0.0) * mm > TAG_BESIDE_WALL_MM:
+                    continue
+                for f, b0, b1 in [*faces[axis], *ends[axis]]:
+                    p, q = min(e, f), max(e, f)
+                    if p < along < q and GAP_OVER_PRINTED_MM[0] <= (q - p) * mm - width <= over:
+                        c0, c1 = max(a0, b0), min(a1, b1)      # a thin pier may stand a little proud of the wall it faces
+                        if c1 - c0 < max(PIER_FACES_WALL * (a1 - a0), MIN_WALL_MM / mm):
+                            continue
+                        gap = (p, c0, q, c1) if axis == 0 else (c0, p, c1, q)
+                        inside = (p + 1.0, c0 + 0.5, q - 1.0, c1 - 0.5) if axis == 0 else (c0 + 0.5, p + 1.0, c1 - 0.5, q - 1.0)
+                        if not any(w.intersects(shapely_box(*inside)) for w in solid_walls):
+                            rows.append((max(a0 - off, off - a1, 0.0), axis, gap))
+        return rows
+
     out: list[dict[str, Any]] = []
     wanted = []
     for sizes, box in _stacked_sizes(words):
@@ -765,13 +799,14 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
         wanted.append((sizes[0], near[0][1], near[0][2], True))
     sized = {at for _w, _t, at, _p in wanted}
     wanted += [(scheduled_widths[key], t, b, False) for t, b in tags if b not in sized and (key := re.sub(r"[\s-]", "", t)) in (scheduled_widths or {})]
-    for width, tag, at, printed in wanted:
+    def between_ends(width: float, at, over: float = GAP_OVER_PRINTED_MM[1]) -> list[tuple]:
+        """The gaps between two wall ends that face each other, as wide as the opening."""
         found = []
         for axis in (0, 1):
             along, off = (at[axis] + at[axis + 2]) / 2, (at[1 - axis] + at[3 - axis]) / 2
             for p, a0, a1 in ends[axis]:
                 for q, b0, b1 in ends[axis]:
-                    if not (p < along < q and GAP_OVER_PRINTED_MM[0] <= (q - p) * mm - width <= GAP_OVER_PRINTED_MM[1]):
+                    if not (p < along < q and GAP_OVER_PRINTED_MM[0] <= (q - p) * mm - width <= over):
                         continue
                     if abs(a0 - b0) * mm > 30.0 or abs(a1 - b1) * mm > 30.0:
                         continue
@@ -780,14 +815,20 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
                     inside = (gap[0] + 1.0, gap[1] + 0.5, gap[2] - 1.0, gap[3] - 0.5) if axis == 0 else (gap[0] + 0.5, gap[1] + 1.0, gap[2] - 0.5, gap[3] - 1.0)
                     if away * mm <= TAG_BESIDE_WALL_MM and not any(w.intersects(shapely_box(*inside)) for w in solid_walls):
                         found.append((away, axis, gap))
+        return found
+
+    for width, tag, at, printed in wanted:
+        found = between_ends(width, at) or in_a_corner(width, at)
+        if not found and _DOOR_TAG_RE.fullmatch(tag):
+            found = between_ends(width, at, DOOR_GAP_OVER_MM) or in_a_corner(width, at, DOOR_GAP_OVER_MM)
         if not found:
             continue
         # a wall drawn in layers has the one gap in each of them: the face by the tag is taken. Two places settle nothing.
         _away, axis, gap = min(found)
         if any(f[1] != axis or abs(f[2][axis] - gap[axis]) > SAME_GAP_PT or abs(f[2][axis + 2] - gap[axis + 2]) > SAME_GAP_PT
-               or max(f[2][1 - axis], gap[1 - axis]) - min(f[2][3 - axis], gap[3 - axis]) > SAME_GAP_PT for f in found):
+               or max(f[2][1 - axis], gap[1 - axis]) - min(f[2][3 - axis], gap[3 - axis]) > max(SAME_GAP_PT, LAYERS_APART_MM / mm) for f in found):
             continue
-        if any(_boxes_meet(gap, b) for b in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+        if any(_boxes_meet(gap, b) and not _corner_to_corner(gap, b) for b in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
             continue
         window = _WINDOW_TAG_RE.fullmatch(tag) is not None
         out.append({
@@ -1092,6 +1133,11 @@ def _boxes_meet(a, b) -> bool:
     return min(a[2], b[2]) - max(a[0], b[0]) > -1.0 and min(a[3], b[3]) - max(a[1], b[1]) > -1.0
 
 
+def _corner_to_corner(a, b) -> bool:
+    """True for two openings either side of one pier, in walls that turn at it: they touch at a point and overlap nowhere."""
+    return max(min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])) <= 1.0
+
+
 LEAF_MIN_MM, LEAF_MAX_MM = 550.0, 1300.0
 def _centre_inside(box, region, margin: float) -> bool:
     if region is None:
@@ -1339,16 +1385,16 @@ def detect_drawn_plan_openings(
         mm_per_pt=mm_per_pt, words=tag_words, taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
         scheduled_widths=scheduled_widths)
     if scheduled_widths and mm_per_pt and mm_per_pt > 0:
-        served = [o["bounds_pdf_pts"] for o in others if o.get("evidence_basis") == "gap_in_solid_wall_as_wide_as_its_tag_is_scheduled"]
+        served = [(re.sub(r"[\s-]", "", str(o["label"]).upper()), o["bounds_pdf_pts"]) for o in others if o.get("evidence_basis") == "gap_in_solid_wall_as_wide_as_its_tag_is_scheduled"]
         painted = tagged_gaps_in_solid_walls(
             walls_as_painted(drawings, mm_per_pt=mm_per_pt), mm_per_pt=mm_per_pt, scheduled_widths=scheduled_widths,
             words=[w for w in tag_words if _centre_inside(w[:4], region_of_interest, TAG_AROUND_PLAN_MM / mm_per_pt)
-                   and not _tag_already_served(w, served, TAG_BESIDE_WALL_MM / mm_per_pt)])
+                   and not _tag_already_served(w, [b for t, b in served if t == re.sub(r"[\s-]", "", str(w[4]).upper())], TAG_BESIDE_WALL_MM / mm_per_pt)])
         for g in painted:
             box = g["bounds_pdf_pts"]
-            if any(_boxes_meet(box, o["bounds_pdf_pts"]) for o in doors.get("openings") or ()):
+            if any(_boxes_meet(box, o["bounds_pdf_pts"]) and not _corner_to_corner(box, o["bounds_pdf_pts"]) for o in doors.get("openings") or ()):
                 continue
-            same = [o for o in others if _boxes_meet(box, o["bounds_pdf_pts"])]
+            same = [o for o in others if _boxes_meet(box, o["bounds_pdf_pts"]) and not _corner_to_corner(box, o["bounds_pdf_pts"])]
             if not same:
                 others.append(g)
             elif len(same) == 1 and not same[0].get("tag_bound"):      # read already, without its tag

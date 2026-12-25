@@ -641,6 +641,87 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
                 indoor_room_coverage=round(share, 4), closed_opening_count=len(openings or ()))
 
 
+FEWEST_NAMES = 4
+MIN_SHADE_M2 = 2.0
+
+
+def leaves_a_dwelling_outside(envelope, walls, words) -> bool:
+    """True when the traced line holds some of the dwellings named among the walls and leaves others out: it is one flat, not the floor."""
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    line, walls = outline_shape(envelope), [w for w in walls or () if not w.is_empty]
+    if line is None or line.is_empty or not walls:
+        return False
+    x0, y0, x1, y1 = unary_union(walls).bounds
+    at = [Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or () if _DWELLING_TAG_RE.fullmatch(str(w[4]).strip())]
+    held = [line.buffer(1.0).contains(p) for p in at if x0 <= p.x <= x1 and y0 <= p.y <= y1]
+    return any(held) and not all(held)
+
+
+def envelope_round_named_dwellings(envelope, walls, openings, words, regions=(), *, mm_per_pt: float, drawings=()) -> dict[str, Any]:
+    """The outer walls of a floor drawn in solid fill that prints the name of each dwelling, or of its rooms, whether or not they were read.
+
+    The walls and the openings in them must close by themselves. They stand only when every dwelling and room name printed among
+    the walls lies inside the closed line and no patio or balcony does. Blocks that stand apart are outlines of their own.
+    """
+    from shapely.geometry import Point, Polygon, box
+    from shapely.ops import unary_union
+
+    walls = [w for w in walls or () if not w.is_empty]
+    if envelope.get("status") == "CANDIDATE" or not walls or not mm_per_pt:
+        return dict(envelope)
+    s, touch, blade = mm_per_pt / 1000.0, DOOR_REACH_MM / mm_per_pt, WALL_CELL_MM / mm_per_pt
+    joined = unary_union([*walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4)])
+    # a window with no tag still has its glass drawn along the wall's own line
+    joined = _closed_along_the_walls(joined, UNREAD_WINDOW_MM / mm_per_pt, glass=_straight_lines(drawings, joined.buffer(blade)))
+    closed = joined.buffer(touch, join_style=2).buffer(-touch, join_style=2)
+    whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
+    whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
+    x0, y0, x1, y1 = unary_union(walls).bounds
+    at = [(str(w[4]).strip(), Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)) for w in words or ()]
+    at = [(t, p) for t, p in at if x0 <= p.x <= x1 and y0 <= p.y <= y1]
+    dwellings = [p for t, p in at if _DWELLING_TAG_RE.fullmatch(t)]
+    indoors = dwellings + [p for t, p in at if _ROOM_NAME_RE.search(t) and not OUTDOOR_SPACE_RE.search(t)]
+    outdoors = [p for t, p in at if OUTDOOR_SPACE_RE.search(t)]
+    if len(dwellings) < 2 and len(indoors) < FEWEST_NAMES:
+        return dict(envelope)
+    parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.area * s * s >= MIN_SECOND_OUTLINE_M2
+                    and any(g.contains(p) for p in indoors)), key=lambda g: -g.area)
+    left_out = sum(not any(g.contains(p) for g in parts) for p in indoors)
+    rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
+                         and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))])
+    room_share = rooms.intersection(unary_union(parts)).area / rooms.area if parts and rooms.area else 1.0
+    held = unary_union(parts)
+    beyond = [g for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3 and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))
+              for g in (Polygon(r["polygon_pdf_pts"]).buffer(0),) if g.intersection(held).area < 0.5 * g.area]
+    inner = [box(*(float(v) for v in o["bounds_pdf_pts"])).buffer(touch) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and not o.get("label")]
+    # a room outside the line with a door from inside it is a room of the dwelling that the line cuts off
+    cut_off = sum(any(d.intersects(g) and d.intersects(held.buffer(-blade)) for d in inner) for g in beyond)
+    if cut_off:
+        return dict(envelope, named_dwelling_reading="a_room_with_a_door_into_a_dwelling_is_outside_the_line", rooms_cut_off=cut_off)
+    # a window beyond the line, or a piece of a dwelling's shade, shows that a room was cut off
+    around = held.buffer(touch, join_style=2)
+    windows = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("opening_category") == "window"]
+    if any(not around.intersects(w) for w in windows):
+        return dict(envelope, named_dwelling_reading="a_window_is_outside_the_line")
+    shades = [(c, g) for c, g in _filled_shapes(drawings, with_colour=True) if g.area * s * s >= MIN_SHADE_M2 and 0.98 > min(c) and max(c) > 0.5
+              and max(c) - min(c) >= 0.02]
+    colours = {c for c, g in shades if any(g.contains(p) for p in dwellings)}
+    if any(g.difference(around).area > (1.0 - ROOMS_IN_SOLID_WALLS) * g.area for c, g in shades if c in colours):
+        return dict(envelope, named_dwelling_reading="part_of_a_shaded_dwelling_is_outside_the_line")
+    if not parts or left_out or room_share < ROOMS_IN_SOLID_WALLS or any(g.contains(p) for g in parts for p in outdoors):
+        return dict(envelope, named_dwelling_reading="walls_do_not_close_round_every_dwelling", dwellings_or_rooms_left_out=left_out)
+    a0, b0, a1, b1 = parts[0].bounds
+    rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
+    return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
+                basis="outline_of_filled_walls_and_their_openings_round_every_named_dwelling", status="CANDIDATE", reason=None,
+                perimeter_m=round(sum(g.exterior.length for g in parts) * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
+                bbox_m=[round((a1 - a0) * s, 3), round((b1 - b0) * s, 3)], outer_ring_pdf_pts=rings[0],
+                **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
+                named_dwellings=len(dwellings), indoor_room_coverage=None, closed_opening_count=len(openings or ()))
+
+
 MAX_BUILT_IN_M2 = 4.0
 ON_A_WALL_MM = 40.0
 MAX_OFF_THE_WALLS = 0.06
@@ -867,6 +948,8 @@ def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float
 
 __all__ = [
     "envelope_of_printed_units",
+    "envelope_round_named_dwellings",
+    "leaves_a_dwelling_outside",
     "DWELLING_SHADES_BASIS",
     "envelope_of_solid_walls",
     "outline_shape",
