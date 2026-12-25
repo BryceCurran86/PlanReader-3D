@@ -9,7 +9,7 @@ import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
 import {closingWallMesh} from "./closingWallVisual";
 import {sourceRoomFinishBatches,doorwayFinishes,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
-import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
+import {validFloorFinishRegions,finishVertices,snapPointInsideBoundary} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
 import {lowestFloorDrop,wallsFromMainFloor} from "./steppedFloors";
 import {localBuildingShell} from "./connectedDraftShell";
@@ -758,9 +758,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(build.current.buildLevel!==floorPolygon.levelId){floorPolygon=null;updateFloorGuide();reportTool("Floor drawing cancelled: level changed.");return;}
       const hit=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-.002),new THREE.Vector3());
       if(!hit||hit.distanceTo(raycaster.ray.origin)>60){reportTool("Aim down at the floor.");return;}
-      const p:[number,number]=[Math.round(hit.x*100)/100,Math.round(hit.z*100)/100];
+      const p=snapPointInsideBoundary([hit.x,hit.z],build.current.buildState.walls,sceneScope,floorPolygon.levelId,build.current.buildState.floorFinishRegions??[]);
       if(floorPolygon.points.length>=128||floorPolygon.points.some(v=>Math.hypot(v[0]-p[0],v[1]-p[1])<.02)){reportTool("Choose a distinct corner; open toolbox to finish.");return;}
-      floorPolygon.points.push(p);updateFloorGuide();reportTool(floorPolygon.points.length+" corners · open toolbox to apply.");
+      floorPolygon.points.push(p);updateFloorGuide();reportTool(floorPolygon.points.length+" corners (snapped inside boundary) · open toolbox to apply.");
     }
     updateFloorGuide();
     let compactMenu = true;
