@@ -578,3 +578,17 @@ def test_a_schedule_of_types_gives_a_height_only_where_the_type_is_printed():
     op = {"opening_id": "a", "opening_category": "sliding_door", "geometric_width_mm": 3520.0, "bounds_pdf_pts": (0, 0, 70, 5)}
     assert heights_from_schedule([op], rows, page_index=1, schedule_page_index=9) == {}
     assert heights_from_schedule([{**op, "label": "DT06"}], rows, page_index=1, schedule_page_index=9)[(1, "a")]["height_mm"] == 3420.0
+
+
+def test_a_window_beside_any_type_tag_is_kept_and_one_beside_none_is_left_out(monkeypatch):
+    import pb_residential_wall_gap_openings as gaps
+    # 1 pt = 50 mm; three typed windows found by width, one read with a tag the schedule has no size for, and a shower screen
+    glazed = lambda x: {"axis": "horizontal", "bounds_pdf_pts": [x, 200.0, x + 40.0, 205.0], "gap_width_mm": 2000.0, "wall_thickness_mm": 250.0,
+                        "glazing_line_count": 2, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed"}
+    monkeypatch.setattr(gaps, "detect_wall_gap_openings", lambda *a, **k: {"openings": [glazed(700), glazed(800)]})
+    drawn = [_fill(100, 200, 640, 205, .25)] + [_fill(x, 200, x + 26, 205, 1.0) for x in (140, 240, 340)]
+    word = lambda text, x: (x - 6, 188, x + 6, 194, text, 0, 0, 0)
+    words = [word("WT02", 153), word("WT02", 253), word("WT02", 353), word("DT12", 720)]
+    got = gaps.detect_drawn_plan_openings(drawn, mm_per_pt=50.0, tag_words=words, scheduled_widths={"WT02": 1300.0}, angled_walls=False)
+    assert sorted(o["bounds_pdf_pts"][0] for o in got["openings"]) == [140.0, 240.0, 340.0, 700.0]
+    assert [o["bounds_pdf_pts"][0] for o in got["windows_left_out_for_want_of_a_type"]] == [800.0]

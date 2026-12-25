@@ -1354,7 +1354,7 @@ def detect_drawn_plan_openings(
             elif len(same) == 1 and not same[0].get("tag_bound"):      # read already, without its tag
                 same[0].update(g)
         reach = TAG_BESIDE_WALL_MM / mm_per_pt
-        types = [w for w in tag_words if re.sub(r"[\s-]", "", str(w[4]).strip().upper()) in scheduled_widths and _TYPE_TAG_RE.match(str(w[4]).strip().upper())]
+        types = [w for w in tag_words if _TYPE_TAG_RE.match(str(w[4]).strip().upper())]      # also one the schedule gives no size
         if sum(1 for o in others if o.get("tag_bound") and _TYPE_TAG_RE.match(str(o.get("label") or ""))) >= FEWEST_TYPED:
             # the sheet names the type of every window it draws: a duct, a basin or a shower screen has no such name beside it
             untyped = [o for o in others if o["opening_category"] == "window" and not o.get("tag_bound")
