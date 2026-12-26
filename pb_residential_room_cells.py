@@ -270,6 +270,43 @@ def named_rooms_left_inside(outer_wall, regions, names, drawings, openings, *, m
     return out
 
 
+def closed_spaces_nobody_read(cells, outer_wall, regions, openings, names, words, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """Spaces with a wall or an opening on every side and a door into them, inside the outer wall, that no room was read in.
+
+    Their name was not read, or the plan gives none: what they are called is settled afterwards. A space with an outdoor name in it, or a
+    lift, duct or void, is not floor and stays out."""
+    from shapely.geometry import Point, Polygon, box
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    outer = outline_shape(outer_wall)
+    if outer is None:
+        return []
+    m2 = (mm_per_pt / 1000.0) ** 2
+    read = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    doors = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4
+             and o.get("opening_category") in ("door", "hinged_door", "cavity_slider")]
+    printed = [(Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2), str(w[4])) for w in words or ()]
+    out: list[dict[str, Any]] = []
+    for c in sorted(cells, key=lambda g: g.area):
+        if (c.area * m2 < MIN_UNNAMED_ROOM_M2 or c.interiors or c.intersection(outer).area < 0.95 * c.area
+                or c.buffer(-MIN_CLOSED_SPACE_MM / 2.0 / mm_per_pt, join_style=2).is_empty
+                or any(c.intersection(r).area > 0.05 * min(c.area, r.area) for r in read if not r.is_empty)
+                or not any(d.distance(c) * mm_per_pt <= 150.0 for d in doors)
+                or any(c.contains(p) and (NOT_FLOOR_RE.search(t) or OUTDOOR_SPACE_RE.search(t)) for p, t in printed)
+                or any(c.contains(Point(x, y)) for _n, x, y in names)):
+            continue
+        read.append(c)
+        out.append({"region_id": f"closed-space-region-{len(out) + 1}", "labels": [], "display_name": "Unlabelled region — review",
+                    "role": "unclassified_enclosed_region", "area_m2": round(c.area * m2, 3),
+                    "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in c.exterior.coords[:-1]],
+                    "interior_hole_rings_pdf_pts": [], "holes_pdf_pts": [], "finish_hints": [], "room_basis": "closed_space_with_a_door_that_nothing_read"})
+    return out
+
+
+MIN_CLOSED_SPACE_MM = 850.0
+
+
 def _without_outlines_on_the_floor(cells, inside) -> list[Any]:
     """A shape that fills a hole in the space around it exactly, with no wall between them, is drawn on that floor: the two are one space.
     So is one that meets it along most of its edge, unless each has a room name of its own."""

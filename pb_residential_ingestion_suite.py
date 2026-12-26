@@ -2226,6 +2226,9 @@ def trace_outlined_vector_floor_plan(
             regions = [*regions, *late_rooms]
             labelled_net_m2 += sum(r["area_m2"] for r in late_rooms)
 
+        from pb_residential_room_cells import closed_spaces_nobody_read
+        regions = [*regions, *closed_spaces_nobody_read(closed_spaces, exterior_wall_envelope, regions, drawn_openings.get("openings") or (),
+                                                        names_printed, native_words or ocr_words, mm_per_pt=mm_per_pt)]
         # a room's own number, read close up, names it before its doorways do
         from pb_residential_room_cells import rooms_named_from_the_key
         regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine, read_already=[n for n, _x, _y in names_printed])
