@@ -116,15 +116,55 @@ def render_pricing_html() -> str:
     </script></body></html>"""
 
 
-def render_dashboard_html(*, workspaces: list[str], status_payload: dict[str, Any]) -> str:
+def render_dashboard_html(
+    *,
+    workspaces: list[str],
+    status_payload: dict[str, Any],
+    workspace_cards: list[dict[str, Any]] | None = None,
+) -> str:
     """Render the live Builder Dashboard & Project Pipeline UI (/dashboard)."""
-    ws_cards = "".join(
-        f"<div class='ws-card'><div style='display:flex;justify-content:space-between;align-items:center'>"
-        f"<strong style='font-size:17px'>{html.escape(ws.upper())}</strong><span class='badge' style='background:#0f766e'>READY</span></div>"
-        f"<div class='actions'><a class='btn' href='/?workspace={html.escape(ws)}'>Open 3D &amp; VR</a>"
-        f"<a class='btn btn-outline' href='/api/editor/workspaces/{html.escape(ws)}/manifest'>Manifest</a></div></div>"
+    cards_data = workspace_cards if workspace_cards is not None else [
+        {"workspace": ws, "quote_inc_gst": 0.0, "walls": 0, "rooms": 0, "items": 0, "approval_id": None, "approved_client": None, "jobhub_id": None}
         for ws in workspaces
-    ) or "<p>No published VR workspaces yet. Start from a Blank Block in VR Studio!</p>"
+    ]
+    total_pipeline = sum(float(c.get("quote_inc_gst") or 0.0) for c in cards_data)
+    approved_count = sum(1 for c in cards_data if c.get("approval_id"))
+    jobhub_count = sum(1 for c in cards_data if c.get("jobhub_id"))
+
+    card_html_parts: list[str] = []
+    for c in cards_data:
+        ws = str(c["workspace"])
+        ws_esc = html.escape(ws)
+        quote = float(c.get("quote_inc_gst") or 0.0)
+        quote_str = f"${quote:,.2f} inc GST" if quote > 0 else "Estimate ready on open"
+        stats = f"{int(c.get('walls') or 0)} walls · {int(c.get('rooms') or 0)} rooms · {int(c.get('items') or 0)} items"
+        approval_id = c.get("approval_id")
+        jobhub_id = c.get("jobhub_id")
+        status_badge = (
+            f"<span class='badge' style='background:#059669'>✓ {html.escape(str(approval_id))}</span>"
+            if approval_id
+            else "<span class='badge' style='background:#0f766e'>READY</span>"
+        )
+        jh_badge = (
+            f"<span class='badge' style='background:#2563eb;margin-left:6px'>JobHub: {html.escape(str(jobhub_id))}</span>"
+            if jobhub_id
+            else ""
+        )
+        card_html_parts.append(
+            f"<div class='ws-card'>"
+            f"<div style='display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap'>"
+            f"<strong style='font-size:17px'>{ws_esc.upper()}</strong>"
+            f"<div>{status_badge}{jh_badge}</div></div>"
+            f"<div style='font-size:20px;font-weight:800;color:#0f1d27;margin:8px 0 2px'>{html.escape(quote_str)}</div>"
+            f"<div style='font-size:12px;color:#475569;margin-bottom:10px'>{html.escape(stats)}</div>"
+            f"<div class='actions'>"
+            f"<a class='btn' href='/?workspace={ws_esc}'>Open 3D &amp; VR</a>"
+            f"<a class='btn btn-outline' href='/?workspace={ws_esc}&mode=client'>Client Tour</a>"
+            f"<a class='btn btn-outline' href='/?workspace={ws_esc}&room={ws_esc.upper()}&role=builder'>Multi-VR</a>"
+            f"<button class='btn btn-outline' type='button' onclick=\"sendToJobHub('{ws_esc}', this)\">Send to JobHub</button>"
+            f"</div></div>"
+        )
+    ws_cards = "".join(card_html_parts) or "<p>No published VR workspaces yet. Start from a Blank Block in VR Studio!</p>"
 
     db = status_payload.get("database") or {}
     return f"""<!doctype html><html><head><meta charset="utf-8"><title>PlanReader 3D — Builder Dashboard</title>
@@ -133,7 +173,7 @@ def render_dashboard_html(*, workspaces: list[str], status_payload: dict[str, An
     <div class="wrap">
       <div class="hero">
         <h1>Builder Pipeline Dashboard</h1>
-        <p>Launch verified residential 3D &amp; VR models, start a new house from scratch, or manage builder quotes and team onboarding.</p>
+        <p>Launch verified residential 3D &amp; VR models, walk homeowners through multi-headset Quest 3 tours, capture client sign-offs, and publish directly to JobHub.</p>
         <div class="actions">
           <a class="btn" href="/">+ Build a House From Scratch</a>
           <a class="btn btn-outline" href="/onboarding">Onboard New Company</a>
@@ -141,11 +181,30 @@ def render_dashboard_html(*, workspaces: list[str], status_payload: dict[str, An
         </div>
       </div>
       <div class="kpi-grid">
-        <div class="kpi"><small>Platform Status</small><strong style="color:#0f766e">{html.escape(str(status_payload.get('status', 'ok')).upper())}</strong></div>
+        <div class="kpi"><small>Active Pipeline (inc GST)</small><strong style="color:#0f766e">${total_pipeline:,.0f}</strong></div>
         <div class="kpi"><small>Published VR Plans</small><strong>{len(workspaces)}</strong></div>
-        <div class="kpi"><small>Database Backend</small><strong>{html.escape(str(db.get('backend', 'sqlite')).upper())}</strong></div>
-        <div class="kpi"><small>Email Provider</small><strong>{html.escape(str(status_payload.get('email_provider', 'sandbox')).upper())}</strong></div>
+        <div class="kpi"><small>Client Sign-Offs</small><strong style="color:#059669">{approved_count}</strong></div>
+        <div class="kpi"><small>JobHub Published</small><strong style="color:#2563eb">{jobhub_count}</strong></div>
+        <div class="kpi"><small>Platform Health</small><strong style="color:#0f766e">{html.escape(str(status_payload.get('status', 'ok')).upper())} · {html.escape(str(db.get('backend', 'sqlite')).upper())}</strong></div>
       </div>
+      <p id="jhStatus" style="font-weight:700;color:#0f766e"></p>
       <h2>Active Residential 3D &amp; VR Projects</h2>
       <div class="grid">{ws_cards}</div>
-    </div></body></html>"""
+    </div>
+    <script>
+    async function sendToJobHub(ws, btn){{
+      btn.disabled = true; btn.textContent = 'Publishing…';
+      try {{
+        const res = await fetch('/api/editor/workspaces/' + encodeURIComponent(ws) + '/publish-jobhub', {{
+          method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{source: 'dashboard'}})
+        }});
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        btn.textContent = '✓ ' + d.job_id;
+        document.getElementById('jhStatus').textContent = 'Published ' + ws.toUpperCase() + ' to JobHub (' + d.job_id + ' · $' + Number(d.grand_total_inc_gst || 0).toLocaleString('en-AU', {{minimumFractionDigits:2}}) + ' inc GST)';
+      }} catch (err) {{
+        btn.disabled = false; btn.textContent = 'Send to JobHub';
+        document.getElementById('jhStatus').textContent = 'JobHub publish error: ' + err.message;
+      }}
+    }}
+    </script></body></html>"""

@@ -460,6 +460,21 @@ def create_vr_handler(
                     return
                 self._send_json(200, json.loads(target.read_text(encoding="utf-8")))
                 return
+            if path == "/api/editor/jobhub/jobs":
+                jh_file = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs" / "jobs.jsonl"
+                jobs: list[dict[str, Any]] = []
+                if jh_file.is_file():
+                    for line in jh_file.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            jobs.append(json.loads(line))
+                        except Exception:
+                            continue
+                    jobs.reverse()
+                self._send_json(200, {"count": len(jobs), "jobs": jobs[:50]})
+                return
             if path == "/api/workspaces":
                 self._send_json(200, {"workspaces": self._list_workspaces()})
                 return
@@ -531,6 +546,51 @@ def create_vr_handler(
                     with issues_file.open("a", encoding="utf-8") as fh:
                         fh.write(json.dumps(issue, ensure_ascii=False) + "\n")
                     self._send_json(200, {"status": "recorded", "issue": issue})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/publish-jobhub"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/publish-jobhub", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    draft_file = wdir / "editable_design_copy.json"
+                    draft_data = json.loads(draft_file.read_text(encoding="utf-8")) if draft_file.is_file() else {}
+                    base_file = wdir / "base_costing.json"
+                    base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
+                    from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft") or draft_data)
+                    approval_id = None
+                    sf = wdir / "client_signoffs.jsonl"
+                    if sf.is_file():
+                        lines = [ln.strip() for ln in sf.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                        if lines:
+                            approval_id = json.loads(lines[-1]).get("approval_id")
+                    geom = draft_data.get("geometry") or {}
+                    job_id = f"JH-{ws.upper()}-{int(time.time()) % 100000:05d}"
+                    job_record = {
+                        "job_id": job_id,
+                        "workspace": ws,
+                        "status": "ready_for_schedule",
+                        "published_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "approval_id": approval_id,
+                        "client_name": str(body.get("clientName") or "").strip()[:120],
+                        "builder_name": str(body.get("builderName") or "").strip()[:120],
+                        "walls": len(geom.get("walls") or []),
+                        "rooms": len(geom.get("ceilings") or []),
+                        "trades_count": len(recalc.get("lines") or []),
+                        "subtotal_ex_gst": float(recalc.get("subtotal_ex_gst") or 0.0),
+                        "gst_amount": float(recalc.get("gst_amount") or 0.0),
+                        "grand_total_inc_gst": float(recalc.get("grand_total_inc_gst") or 0.0),
+                    }
+                    jh_dir = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs"
+                    jh_dir.mkdir(parents=True, exist_ok=True)
+                    with (jh_dir / "jobs.jsonl").open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(job_record, ensure_ascii=False) + "\n")
+                    self._send_json(200, job_record)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
