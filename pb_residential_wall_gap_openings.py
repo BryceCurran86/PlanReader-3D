@@ -1151,6 +1151,7 @@ _PRINTED_SIZE_RE = re.compile(r"^(\d?,?\d{3})\s*[-xX\u00d7]\s*(\d?,?\d{3})$")   
 SIZE_BESIDE_TAG_MM, SIZED_TAG_REACH_MM, SIZED_GAP_MM = 900.0, 1500.0, 40.0
 INSIDE_DOOR_WIDTHS_MM = {620, 670, 720, 770, 820, 870, 920}
 SLIDER_LEAST_MM = 1500.0
+DOOR_FRAME_MM = 80.0
 TAG_PAST_THE_END_MM = 600.0
 POCKET_MM = 45.0
 LEAST_PASSAGE_MM = 500.0            # the back of a dining chair has a gap too; nobody walks through one
@@ -1303,6 +1304,23 @@ def doors_of_plain_printed_width(walls, words, *, mm_per_pt: float, taken=()) ->
                             "opening_category": "sliding_door" if plain_gap else "cavity_slider",
                             "evidence_basis": "gap_in_painted_wall_as_wide_as_the_door_width_printed_in_it"})
     return out
+
+
+def passages_with_a_door_width(openings, words, *, mm_per_pt: float) -> None:
+    """An open passage with its door's width, "870", printed right in it has a door: drawn half open, its swing is not a quarter circle."""
+    beside = 100.0 / mm_per_pt
+    plain = [((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2, float(w[4])) for w in words or ()
+             if str(w[4]).strip().isdecimal() and int(w[4]) in INSIDE_DOOR_WIDTHS_MM]
+    for o in openings:
+        if o.get("opening_category") != "open_passage" or o.get("label"):
+            continue
+        b = o["bounds_pdf_pts"]
+        k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        clear = (b[k + 2] - b[k]) * mm_per_pt
+        fits = {wide for *at, wide in plain if b[k] <= at[k] <= b[k + 2] and b[1 - k] - beside <= at[1 - k] <= b[3 - k] + beside
+                and -10.0 <= clear - wide <= DOOR_FRAME_MM}
+        if len(fits) == 1:
+            o.update(opening_category="door", named_by=f"{fits.pop():.0f}", evidence_basis="door_width_printed_in_the_passage")
 
 
 def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
@@ -1709,6 +1727,7 @@ def detect_drawn_plan_openings(
                 # what kind of door it is follows from the room it opens into
                 others.append({**g, "opening_category": "open_passage", "evidence_basis": "wall_ends_as_far_apart_as_the_width_printed_at_the_tag"})
         if angled_walls:
+            passages_with_a_door_width(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
             others = [o for o in others if o["opening_category"] != "open_passage" or o.get("label") or (o.get("gap_width_mm") or 1e9) >= LEAST_PASSAGE_MM]
             others += [g for g in doors_of_plain_printed_width(
                 walls_as_painted(drawings, mm_per_pt=mm_per_pt), [*words, *tag_words], mm_per_pt=mm_per_pt,

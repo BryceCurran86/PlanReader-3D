@@ -138,3 +138,16 @@ def test_a_circled_number_is_no_door_width():
     words = [_word("\u2460", 112, 101)]
     assert doors_of_plain_printed_width([box(0, 100, 100, 102.6)], words, mm_per_pt=MM) == []
     sliding_doors_inside([_gap((x, 0, x + 51, 6), "window", f"W0{n}") for n, x in enumerate((0, 100, 200), 1)], words, mm_per_pt=MM)
+
+
+def test_a_passage_with_a_door_width_printed_in_it_has_a_door():
+    from pb_residential_wall_gap_openings import passages_with_a_door_width
+
+    span = 928 / MM
+    passage = lambda: {"opening_category": "open_passage", "label": None, "bounds_pdf_pts": [100, 100, 100 + span, 102.5]}
+    door, wide, beyond = passage(), passage(), passage()
+    middle = 100 + span / 2
+    passages_with_a_door_width([door], [_word("870", middle, 101)], mm_per_pt=MM)
+    passages_with_a_door_width([wide], [_word("720", middle, 101)], mm_per_pt=MM)
+    passages_with_a_door_width([beyond], [_word("870", middle, 101 + 600 / MM)], mm_per_pt=MM)
+    assert [o["opening_category"] for o in (door, wide, beyond)] == ["door", "open_passage", "open_passage"]
