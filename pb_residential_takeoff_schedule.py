@@ -48,6 +48,24 @@ class _Rows:
                           "kind": kind, "of": of, "status": REVIEW if q is None else status, "trades": list(trades), "note": note})
 
 
+def _lines_that_need_room_names(t: "_Rows", regions: Sequence[Mapping[str, Any]] | None, mm_per_pt: Any) -> None:
+    """A room with no name may be tiled, or a kitchen: the lines that turn on it are kept on the list, for review, and never left out."""
+    rooms = [r for r in regions or () if r.get("role") == "named_region" and str(r.get("name_basis") or "") == "a_door_opens_into_it"]
+    if not rooms:
+        return
+    where = f"{len(rooms)} room{'s' if len(rooms) > 1 else ''} ({sum(_num(r.get('area_m2')) or 0.0 for r in rooms):.1f} m²) read here with no name on the plan"
+    for key, section, item, unit, trades, why in (
+            ("skirting", "Skirting, architraves and cornice", "Timber skirting, doorways taken out", "lm", ("Carpentry", "Painting"), "which have timber skirting and which are tiled is not known"),
+            ("membrane", "Wet areas", "Total waterproofing membrane", "m²", ("Waterproofing",), "which are wet rooms is not known"),
+            ("cabinetry", "Cabinetry", "Total cabinetry units", "No.", (), "which have a kitchen or a laundry is not known")):
+        row = next((r for r in t.rows if r["key"] == key), None)
+        if row is None:
+            t.add(key, section, item, None, unit, trades, always=True, note=f"Not measured: {where}, so {why}")
+        else:
+            row["status"] = REVIEW
+            row["note"] = f"May be short: {where}, so {why}. {row['note']}".strip()
+
+
 def _check(name: str, whole: Any, parts: Sequence[Any], unit: str) -> Optional[dict[str, Any]]:
     total, values = _num(whole), [_num(p) or 0.0 for p in parts]
     if total is None:
@@ -470,7 +488,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         add("floor_left", "Floors", "Inside the house but in no room: cupboards, benches or stairs", missing, "m²", (), status=REVIEW,
             note="Not in the floor total. Add it where the floor runs under")
         for r in t.rows:
-            if gaps and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
+            if gaps and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
                 r["status"] = REVIEW
                 r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so this total may be short. {r['note']}".strip()
             elif missing >= A_ROOM_NOT_READ_M2 and r["key"] in ("frame", "frame.inner", "plates"):
@@ -506,8 +524,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     elif outdoor:
         add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
+    _lines_that_need_room_names(t, regions, m.get("mm_per_pt"))
     for r in t.rows:
-        if unread_rooms and r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice"):
+        if unread_rooms and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
             r["status"] = REVIEW
             r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}".strip()
         if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):

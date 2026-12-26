@@ -85,3 +85,15 @@ def test_an_open_leaf_is_no_doorway():
     walls, door, _outer = _floor()
     assert between_two_walls(door["bounds_pdf_pts"], walls, MM)
     assert not between_two_walls([104, 29, 118, 31], walls, MM)
+
+
+def test_lines_that_turn_on_a_rooms_name_stay_on_the_list():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    room = _region("a", 2, 2, 102, 82, role="named_region", display_name="ROOM (no name on plan)", labels=["ROOM"], name_basis="a_door_opens_into_it")
+    takeoff = {"skirting": {"total_net_skirting_lm": 12.0}, "measurements": {"mm_per_pt": MM}}
+    rows = {r["key"]: r for r in build_takeoff_schedule(takeoff, regions=[room])["rows"]}
+    assert (rows["skirting"]["quantity"], rows["skirting"]["status"]) == (12.0, "Needs review")
+    assert rows["membrane"]["quantity"] is None and "no name on the plan" in rows["membrane"]["note"]
+    named = {**room, "display_name": "BED 1", "labels": ["BED 1"], "name_basis": "pdf_text_inside_the_space"}
+    assert "membrane" not in {r["key"] for r in build_takeoff_schedule(takeoff, regions=[named])["rows"]}
