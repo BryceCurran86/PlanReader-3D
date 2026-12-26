@@ -220,6 +220,7 @@ export function App() {
   const [clientEmailInput, setClientEmailInput] = useState("");
   const [proposalNotes, setProposalNotes] = useState("");
   const [clientApproval, setClientApproval] = useState<{ id: string; at: string } | null>(null);
+  const [jobhubPublishedId, setJobhubPublishedId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [savedRevisionAt, setSavedRevisionAt] = useState<string | null>(null);
   const [unsavedEdits, setUnsavedEdits] = useState(false);
@@ -1604,6 +1605,30 @@ export function App() {
     }
   }
 
+  async function publishToJobHub() {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/publish-jobhub`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          builderName: builderName.trim() || "PlanReader Builder",
+          clientName: clientNameInput.trim() || "Client",
+          draft: JSON.parse(draftJson),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { job_id?: string };
+      const jid = d.job_id || `JH-${wsId.toUpperCase()}`;
+      setJobhubPublishedId(jid);
+      setToolMessage(`Published live design & 17-trade take-off to JobHub (${jid}).`);
+    } catch {
+      setToolMessage("Unable to publish to JobHub on server.");
+    }
+  }
+
   async function loadWorkspaceRevisions() {
     if (!manifest) return;
     const wsId = manifest.scope.workspaceId || "local-draft";
@@ -1740,8 +1765,9 @@ export function App() {
 
   return <div className="app-shell">
     <header className="app-header">
-      <h1>PlanReader 3D &amp; VR{clientMode ? " · Client Walkthrough" : ""}</h1>
+      <h1><a href="/dashboard" style={{ color: "inherit", textDecoration: "none" }} title="Back to Builder Pipeline Dashboard">PlanReader 3D &amp; VR</a>{clientMode ? " · Client Walkthrough" : ""}</h1>
       <div className="project-actions">
+        <a href="/dashboard" style={{ color: "#99f6e4", fontSize: "12px", fontWeight: 600, textDecoration: "none", padding: "5px 9px", border: "1px solid #2b4c57", borderRadius: "6px" }}>Dashboard</a>
         {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
         {liveQtyPill && liveQtyPill.wallsCount > 0 && <span className="perf-hud-pill" title="Live local geometry summary & GPU tier">{liveQtyPill.summaryText} · {QUALITY_PRESETS[qualityTier].label}</span>}
         {liveQuoteSync && (
@@ -1896,9 +1922,13 @@ export function App() {
           <label>Proposal Notes<input type="text" placeholder="Raked ceilings, square set, etc." value={proposalNotes} onChange={e => setProposalNotes(e.currentTarget.value)} style={{ width: "220px" }} /></label>
           <button type="button" style={{ background: "#0284c7", color: "#fff" }} onClick={exportCommercialProposalPdf}>Print / Save PDF Proposal</button>
           <button type="button" style={{ background: "#059669", color: "#fff" }} onClick={() => void recordClientSignOff()}>Record Client Sign-Off</button>
+          <button type="button" style={{ background: "#2563eb", color: "#fff" }} onClick={() => void publishToJobHub()}>Send to JobHub</button>
         </div>
         {clientApproval && (
           <p style={{ marginTop: "6px", color: "#6ee7b7", fontWeight: 600 }}>✓ Client approval recorded on server: {clientApproval.id} ({clientApproval.at})</p>
+        )}
+        {jobhubPublishedId && (
+          <p style={{ marginTop: "4px", color: "#93c5fd", fontWeight: 600 }}>✓ Published to JobHub: {jobhubPublishedId} (ready for scheduling)</p>
         )}
       </section>
     )}

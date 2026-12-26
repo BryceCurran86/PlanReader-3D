@@ -109,12 +109,75 @@ class CommercialApiRouter:
                 for p in ws_dir.iterdir()
                 if ws_dir.is_dir() and p.is_dir() and (p / "review_scene.json").is_file()
             ) if ws_dir.is_dir() else []
+            jobhub_by_ws: dict[str, dict[str, Any]] = {}
+            jh_file = self.data_dir / "jobhub_handoffs" / "jobs.jsonl"
+            if jh_file.is_file():
+                for line in jh_file.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                        if rec.get("workspace"):
+                            jobhub_by_ws[str(rec["workspace"])] = rec
+                    except Exception:
+                        continue
+            workspace_cards: list[dict[str, Any]] = []
+            for ws in workspaces:
+                wdir = ws_dir / ws
+                quote_inc_gst = 0.0
+                walls_cnt = 0
+                rooms_cnt = 0
+                items_cnt = 0
+                approval_id = None
+                approved_client = None
+                try:
+                    bc = wdir / "base_costing.json"
+                    if bc.is_file():
+                        quote_inc_gst = float(json.loads(bc.read_text(encoding="utf-8")).get("grand_total_inc_gst") or 0.0)
+                except Exception:
+                    pass
+                try:
+                    ed = wdir / "editable_design_copy.json"
+                    if ed.is_file():
+                        djson = json.loads(ed.read_text(encoding="utf-8"))
+                        geom = djson.get("geometry") or {}
+                        walls_cnt = len(geom.get("walls") or [])
+                        rooms_cnt = len(geom.get("ceilings") or [])
+                        items_cnt = len(((djson.get("catalogue") or {}).get("items")) or [])
+                except Exception:
+                    pass
+                try:
+                    sf = wdir / "client_signoffs.jsonl"
+                    if sf.is_file():
+                        lines = [ln.strip() for ln in sf.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                        if lines:
+                            last = json.loads(lines[-1])
+                            approval_id = last.get("approval_id")
+                            approved_client = last.get("client_name")
+                except Exception:
+                    pass
+                jh = jobhub_by_ws.get(ws)
+                workspace_cards.append({
+                    "workspace": ws,
+                    "quote_inc_gst": quote_inc_gst,
+                    "walls": walls_cnt,
+                    "rooms": rooms_cnt,
+                    "items": items_cnt,
+                    "approval_id": approval_id,
+                    "approved_client": approved_client,
+                    "jobhub_id": jh.get("job_id") if jh else None,
+                })
             status_payload = {
                 "status": "ok" if (pf["ready"] and db_health["ok"]) else "degraded",
                 "database": db_health,
                 "email_provider": self.email.active_provider(),
             }
-            return 200, "text/html; charset=utf-8", render_dashboard_html(workspaces=workspaces, status_payload=status_payload).encode("utf-8")
+            return 200, "text/html; charset=utf-8", render_dashboard_html(
+                workspaces=workspaces,
+                status_payload=status_payload,
+                workspace_cards=workspace_cards,
+            ).encode("utf-8")
 
         if path.startswith("/api/commercial/portal/") and path.endswith("/pdf"):
             token = path.split("/api/commercial/portal/", 1)[1].rsplit("/pdf", 1)[0].strip("/")
