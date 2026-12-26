@@ -574,7 +574,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     from pb_residential_room_geometry import names_the_lists_do_not_know, voids_with_a_hall_in_them, wet_rooms_read_with_a_dry_one
     part_wet = wet_rooms_read_with_a_dry_one(regions)
     unknown, halls = names_the_lists_do_not_know(regions), voids_with_a_hall_in_them(regions, openings, m.get("mm_per_pt"))
+    # several closed rooms and not one way into any of them: the doors were not read, so nothing was taken out for them
+    doorless = sum(r.get("role") == "named_region" for r in regions) >= 3 and not any(o.get("opening_category") != "window" for o in openings)
     for r in t.rows:
+        if doorless and r["key"] in ("skirting", "tile_skirting") and r["quantity"] is not None:
+            r["status"] = REVIEW
+            r["note"] = f"No doors were read on this floor, so no doorways are taken out of this length. {r['note']}".strip()
         if unknown and r["key"] == "skirting" and r["quantity"] is not None:
             r["status"] = REVIEW
             r["note"] = f"Left out, as the name does not say whether it has timber skirting: {', '.join(unknown[:6])}. {r['note']}".strip()

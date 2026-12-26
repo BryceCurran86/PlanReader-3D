@@ -258,6 +258,10 @@ def detect_wall_gap_openings(
                     caps = _jamb_caps(cross_levels.get(1 - axis, {}), (g_lo, g_hi), (l1, l2))
                     if caps < 2:
                         continue
+                    if _between_two_crossing_walls(cross_levels.get(1 - axis, {}), (g_lo, g_hi), (l1, l2)) and not any(
+                            abs(tl - face) <= 0.4 and sum(max(0.0, min(b, g_hi) - max(a, g_lo)) for a, b, _ in rows) >= 0.3 * (g_hi - g_lo)
+                            for (axm, tl), rows in thin_levels.items() if axm == axis for face in (l1, l2)):
+                        continue
                     # A real passage has no wall running alongside it within
                     # one wall thickness: such a band is a symbol beside a wall.
                     if any(
@@ -435,6 +439,16 @@ def _category(gap_kind: str, tag_kind: str | None) -> str:
     if tag_kind in _WINDOW_TAGS or tag_kind is None:
         return "window"
     return "door"
+
+
+def _between_two_crossing_walls(crossing, gap, levels) -> bool:
+    """Both ends of the gap are the face of a wall that runs on past it either way: two walls happen to line up across a room.
+
+    A passage has a wall end of its own at one side at least, or its head drawn across it."""
+    l1, l2 = levels
+    past = l2 - l1
+    return all(any(abs(level - end) <= 0.6 and any(a <= l1 - past and b >= l2 + past for a, b in _merge([(a, b) for a, b, _ in rows], 0.6 + past))
+                   for level, rows in crossing.items()) for end in gap)
 
 
 def _jamb_caps(perp_levels: Mapping[float, list], gap: tuple[float, float], band: tuple[float, float]) -> int:
