@@ -32,6 +32,14 @@ _ONE_FLAT_TITLE_RE = re.compile(r"^\s*(?:TYPICAL\s+)?(?:APARTMENT|UNIT|FLAT|DWEL
 _STOREY_TITLE_RE = re.compile(r"^.*?\b(" + _STOREY_RE.pattern[3:-3] + r")(?:\s+(?:FLOOR|LEVEL))?(?:\s+PLAN)?\s*$", re.IGNORECASE | re.MULTILINE)
 
 
+def draws_several_storeys(page: Mapping[str, Any], text: str) -> bool:
+    """One sheet with an outline for each of two or more storeys: their outlines added together are not one roof or one slab."""
+    if not (page.get("exterior_wall_envelope") or {}).get("other_outer_rings_pdf_pts"):
+        return False
+    named = {m.group(1).upper() for m in re.finditer(_STOREY_RE.pattern + r"\s+(?:FLOOR|FFL|LEVEL|STOREY)\b", str(text or ""), re.IGNORECASE)}
+    return len(named) >= 2
+
+
 def sheets_drawn_twice(sheets: Sequence[tuple[int, str]]) -> dict[int, dict[str, Any]]:
     """Floor plan sheets whose floor another sheet of the set already draws, each with that sheet and why.
 
