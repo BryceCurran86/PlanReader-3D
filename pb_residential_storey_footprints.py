@@ -188,8 +188,11 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     if any(b - a > 1.5 and b < 50.0 for a, b in zip(order, order[1:])):
         return {}                                           # a storey between them is on no plan that was read
     # a basement or ground floor whose outer wall did not close is known to be below the rest: the floors above are stacked without it
-    while levels and (levels[0].get("exterior_wall_envelope") or {}).get("status") != "CANDIDATE":
-        levels, order = levels[1:], order[1:]
+    traced = [(p.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE" for p in levels]
+    first = max((i + 1 for i, ok in enumerate(traced) if not ok), default=0)
+    under_gap, levels, order = levels[:first], levels[first:], order[first:]
+    if any(traced[:first]) and len(levels) < 2:
+        return {}                                           # one floor over the gap: nothing shows the sheets are one building
     if not levels:
         return {}
     scale = float(levels[0].get("mm_per_pt") or 0.0)
@@ -214,6 +217,13 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
         s["stacked_by"] = "outer_walls"
     if order[0] >= 0.5 or len(levels) < len(ranks):         # the first floor is the lowest one read, but it stands on another: no slab under it
         out[int(levels[0]["page_index"])]["storey_below"] = True
+    if any(traced[:first]):
+        # floors under one whose walls did not close have a storey over them, at a place that is not known: no roof, and one slab
+        for i, p in enumerate(under_gap):
+            out[int(p["page_index"])] = {"level": i, "shift_to_lowest_pts": None, "storey_below": i > 0, "storey_above": True, "outline_above": None,
+                                         "stacked_by": "titles_under_a_floor_not_traced"}
+        for p in levels:
+            out[int(p["page_index"])]["level"] += len(under_gap)
     return out
 
 

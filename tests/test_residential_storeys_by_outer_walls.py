@@ -67,3 +67,12 @@ def test_a_basement_with_no_traced_outline_does_not_stop_the_floors_above_being_
     assert set(out) == {3, 4} and out[3]["storey_below"] and out[3]["storey_above"] and not out[4]["storey_above"]
     middle = {**level(3, GROUND), "exterior_wall_envelope": {"status": "ABSTAINED"}}
     assert storeys_by_their_outer_walls([level(2, GROUND), middle, level(4, UPPER)], {2: "BASEMENT PLAN", 3: "GROUND FLOOR", 4: "FIRST FLOOR PLAN"}) == {}
+
+
+def test_a_basement_under_a_floor_that_did_not_close_is_not_a_building_of_its_own():
+    middle = {**level(3, GROUND), "exterior_wall_envelope": {"status": "ABSTAINED"}}
+    out = storeys_by_their_outer_walls([level(2, GROUND), middle, level(4, UPPER), level(5, UPPER)],
+                                       {2: "BASEMENT PLAN", 3: "GROUND FLOOR", 4: "FIRST FLOOR PLAN", 5: "SECOND FLOOR PLAN"})
+    assert [(out[i]["storey_below"], out[i]["storey_above"]) for i in (2, 3, 4, 5)] == [(False, True), (True, True), (True, True), (True, False)]
+    assert [out[i]["level"] for i in (2, 3, 4, 5)] == [0, 1, 2, 3]
+    assert out[2]["outline_above"] is None and out[4]["outline_above"] is not None
