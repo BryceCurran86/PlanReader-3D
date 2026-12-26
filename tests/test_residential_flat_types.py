@@ -70,3 +70,13 @@ def test_a_type_printed_in_two_pieces_is_one():
     page.insert_text((100, 100), "TYP", fontsize=6)
     page.insert_text((100 + fitz.get_text_length("TYP ", fontsize=6), 100), "S_02", fontsize=6.03)
     assert [code for code, _at in flat_type_labels(page)] == ["S_02"]
+
+
+def test_every_flats_kitchen_and_laundry_is_counted_though_the_shown_name_is_short():
+    from pb_unified_building_takeoff import compute_cabinetry_takeoff
+
+    labels = ["LDRY", "ENTRY", "LIVING", "DINING", "KITCHEN"]
+    rooms = [{"region_id": f"r{i}", "display_name": " / ".join(labels[:4]), "labels": labels,
+              "polygon_pdf_pts": [[i * 100, 0], [i * 100 + 90, 0], [i * 100 + 90, 90], [i * 100, 90]]} for i in range(3)]
+    counts = compute_cabinetry_takeoff(rooms, (), (), mm_per_pt=FLOOR_MM)["counts_by_type"]
+    assert counts == {"kitchen_joinery": 3, "laundry_joinery": 3}

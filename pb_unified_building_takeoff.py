@@ -53,7 +53,7 @@ _CABINETRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("kitchen_joinery", re.compile(r"\b(?:KITCHEN|KIT|ISLAND|BENCH\s*TOP|OVERHEAD\s+CUPBOARD|FRIDGE\s+SPACE|COOKTOP|OVEN)\b", re.IGNORECASE)),
     ("pantry_shelving", re.compile(r"\b(?:PANTRY|WIP|BUTLER|SHELV(?:ES|ING))\b", re.IGNORECASE)),
     ("bathroom_vanity", re.compile(r"\b(?:VANITY|UNDERMOUNT\s+SINKS?|SHAVING\s+CABINET|MIRROR\s+CABINET|BASIN|BATH|ENS\.?|ENSUITE)\b", re.IGNORECASE)),
-    ("laundry_joinery", re.compile(r"\b(?:LAUNDRY|L'DRY|TROUGH|WM\s+SPACE|BROOM)\b", re.IGNORECASE)),
+    ("laundry_joinery", re.compile(r"\b(?:LAUNDRY|L['\u2019]?DRY|TROUGH|WM\s+SPACE|BROOM)\b", re.IGNORECASE)),
     ("robe_wir_joinery", re.compile(r"\b(?:ROBE|WIR|BIR|LINEN|LIN|HANGING\s+RAIL)\b", re.IGNORECASE)),
 )
 
@@ -341,7 +341,7 @@ def compute_cabinetry_takeoff(
         poly = _polygon_from_region(reg)
         if poly is None:
             continue
-        room_texts = [name] + [txt for txt, bb in text_items if poly.covers(bb.centroid)]
+        room_texts = [name, *(str(t) for t in reg.get("labels") or ())] + [txt for txt, bb in text_items if poly.covers(bb.centroid)]
         for cab_type, pat in _CABINETRY_PATTERNS:
             hits = [t for t in room_texts if pat.search(t)]
             if hits and (rid, cab_type) not in seen_room_cat:
