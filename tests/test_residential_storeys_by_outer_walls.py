@@ -1,0 +1,56 @@
+"""Storeys stacked by their outer walls where no stair shows how they stand on each other."""
+import pytest
+
+from pb_residential_storey_footprints import storey_rank, storeys_by_their_outer_walls
+
+MM = 100.0
+
+
+def level(i, ring, mm=MM):
+    return {"status": "CANDIDATE", "page_index": i, "mm_per_pt": mm, "regions": [{}], "exterior_wall_envelope": {"status": "CANDIDATE", "outer_ring_pdf_pts": ring}}
+
+
+GROUND = [[0, 0], [150, 0], [150, 60], [100, 60], [100, 100], [0, 100]]
+UPPER = [[0, 0], [100, 0], [100, 100], [0, 100]]
+slid = lambda ring, x, y=0: [[a + x, b + y] for a, b in ring]
+TITLES = {0: "GROUND FLOOR PLAN", 1: "FIRST FLOOR PLAN"}
+
+
+def test_an_upper_floor_at_the_same_place_on_its_sheet_stands_on_the_lower_one():
+    out = storeys_by_their_outer_walls([level(1, UPPER), level(0, GROUND)], TITLES)
+    assert (out[0]["level"], out[1]["level"]) == (0, 1) and out[1]["storey_below"] and not out[0]["storey_below"]
+    assert out[0]["outline_above"].area == pytest.approx(10000)
+
+
+def test_a_floor_of_the_same_walls_drawn_elsewhere_on_its_sheet_is_slid_back():
+    out = storeys_by_their_outer_walls([level(0, GROUND), level(1, slid(GROUND, 40, 25))], TITLES)
+    assert out[0]["outline_above"].bounds == pytest.approx((0, 0, 150, 100), abs=0.7)
+    assert out[1]["shift_to_lowest_pts"] == pytest.approx((-40, -25), abs=0.7)
+
+
+def test_nothing_is_stacked_without_clear_proof():
+    wide = [[0, 0], [300, 0], [300, 100], [0, 100]]
+    for pages, titles in (
+        ([level(0, GROUND), level(1, slid([[0, 0], [70, 0], [70, 70], [0, 70]], 37, 21))], TITLES),                       # few shared walls, and not at the same place
+        ([level(0, UPPER), level(1, GROUND)], TITLES),                                    # hangs out over the lower one
+        ([level(0, GROUND), level(1, GROUND)], {0: "TYPE A", 1: "TYPE B"}),                # two homes, not two storeys
+        ([level(0, GROUND), level(1, GROUND)], {0: "GROUND FLOOR", 1: "GROUND FLOOR"}),
+        ([level(0, GROUND), level(1, GROUND)], {0: "GROUND FLOOR", 1: "LEVEL 4"}),         # the floors between were not read
+        ([level(0, GROUND), level(1, GROUND, 50.0)], TITLES),
+        ([level(0, wide), level(1, slid([[0, 0], [100, 0], [100, 100], [0, 100]], 170))], TITLES),     # fits at either end
+    ):
+        assert storeys_by_their_outer_walls(pages, titles) == {}
+
+
+def test_a_first_floor_that_is_the_lowest_one_read_has_no_slab_and_a_repeat_sheet_is_left_out():
+    pages = [level(4, UPPER), level(5, UPPER), level(9, UPPER)]
+    titles = {4: "FIRST FLOOR PLAN", 5: "SECOND FLOOR PLAN", 9: "SECOND FLOOR"}
+    assert storeys_by_their_outer_walls(pages, titles) == {}
+    out = storeys_by_their_outer_walls(pages, titles, drawn_twice=(9,))
+    assert set(out) == {4, 5} and out[4]["storey_below"]
+
+
+@pytest.mark.parametrize("title, rank", [("GROUND FLOOR PLAN", 0), ("LOWER GROUND FLOOR PLAN", -1), ("Basement 2", -3), ("LEVEL 4 PLAN", 4), ("THIRD FLOOR", 3), ("Floor Plan - Upper", 1),
+                                         ("LEVEL 1, 2 & 3 PLAN", None), ("Level 5-6 (Typical) GA Plan", None), ("FLOOR PLAN", None), ("GROUND AND FIRST FLOOR", None), (None, None)])
+def test_only_a_title_naming_one_storey_ranks_it(title, rank):
+    assert storey_rank(title) == rank

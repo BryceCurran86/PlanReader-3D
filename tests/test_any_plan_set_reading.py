@@ -690,3 +690,18 @@ def test_a_line_round_the_bathroom_alone_is_not_the_home():
     assert not held([bath, ("LIVING", 20, 20), bed, kitchen])             # a home, with another plan drawn beside it
     assert not held([bed, kitchen])                                       # nothing named inside: the names may not be this plan's
     assert not held([bath, ("BED 2", -400, 30), ("KITCHEN", 50, -400)])   # too far off to be the same home
+
+
+def _bare(codes, wide=(1496.0, 596.0, 1796.0)):
+    from pb_residential_opening_heights import heights_printed_beside
+    ops = [{"opening_id": f"w{i}", "opening_category": "window", "gap_width_mm": w, "bounds_pdf_pts": [100.0, 100.0 * i, 140.0, 100.0 * i + 2]} for i, w in enumerate(wide)]
+    words = [(113.0, 100.0 * i - 8, 127.0, 100.0 * i - 1, c) for i, c in enumerate(codes)]
+    return {k: v["height_mm"] for k, v in heights_printed_beside(ops, words, page_index=0).items()}
+
+
+def test_a_bare_code_against_each_window_gives_its_height():
+    assert _bare(("1215", "0906", "1218")) == {"w0": 1200.0, "w1": 900.0, "w2": 1200.0}
+
+
+def test_bare_figures_that_are_not_the_windows_widths_say_nothing():
+    assert _bare(("1215", "3282", "4217")) == {}                # two are dimensions, and one alone is not enough

@@ -864,7 +864,7 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
         pts: list[tuple[float, float]] = []
         for it in d["items"]:
             if it[0] == "l":
-                pts += [(float(q.x), float(q.y)) for q in (it[1], it[2]) if not pts or pts[-1] != (float(q.x), float(q.y))]
+                pts += [(float(q[0]), float(q[1])) for q in (it[1], it[2]) if not pts or pts[-1] != (float(q[0]), float(q[1]))]
             elif it[0] == "re" and len(d["items"]) == 1:
                 pts = list(shapely_box(*(float(v) for v in tuple(it[1])[:4])).exterior.coords)
             else:
@@ -889,6 +889,22 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
         out.append(shape.difference(unary_union(over)) if over else shape)
     seen = unary_union([g for g in out if not g.is_empty])
     return [g for g in (getattr(seen, "geoms", None) or [seen]) if g.geom_type == "Polygon" and g.area > 0]
+
+
+BACKED_MM, BACKED_SHARE = 100.0, 0.85
+
+
+def backed_by_solid_wall(bounds, walls, mm_per_pt: float) -> bool:
+    """Solid wall painted along the whole length of a would-be window, on either side: a bench, a stair or a wall's own cavity, not glass."""
+    from shapely.geometry import box as shapely_box
+
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    k = BACKED_MM / mm_per_pt
+    sides = ((x0, y0 - k, x1, y0), (x0, y1, x1, y1 + k)) if x1 - x0 >= y1 - y0 else ((x0 - k, y0, x0, y1), (x1, y0, x1 + k, y1))
+    for side in map(lambda b: shapely_box(*b), sides):
+        if side.area > 0 and sum(side.intersection(w).area for w in walls if w.intersects(side)) >= BACKED_SHARE * side.area:
+            return True
+    return False
 
 
 FRAME_DEPTH_MM = (40.0, 200.0)     # a stair's treads are further apart
@@ -1622,13 +1638,25 @@ def detect_drawn_plan_openings(
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
         others.append(g)
+    if mm_per_pt and mm_per_pt > 0 and any(o["opening_category"] == "window" and not o["tag_bound"] for o in others):
+        as_painted = walls_as_painted(drawings, mm_per_pt=mm_per_pt)
+        others = [o for o in others if o["opening_category"] != "window" or o["tag_bound"] or not backed_by_solid_wall(o["bounds_pdf_pts"], as_painted, mm_per_pt)]
     others += [{**g, "label": None, "tag_bound": False, "opening_category": "sliding_door", "evidence_basis": "white_leaf_shut_in_the_wall"}
                for g in shut_leaves if not any(_overlap(g["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in [*others, *(doors.get("openings") or ())])]
     # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
     unnamed_panels: list[dict[str, Any]] = []
     if mm_per_pt and mm_per_pt > 0:
-        from pb_residential_sliding_panels import sliding_panel_runs
+        from pb_residential_sliding_panels import leaves_between_solid_walls, robe_beside, sliding_panel_runs
 
+        for o in others:
+            if o["opening_category"] == "window" and not o["tag_bound"] and (robe := robe_beside(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
+                o.update(opening_category="robe_slider", named_by=robe, evidence_basis="gap_in_a_thin_wall_along_a_named_robe")
+        if angled_walls:
+            shut = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *(o for o in others if o["opening_category"] != "open_passage")]]
+            leaves_across = [g for g in leaves_between_solid_walls([s[1:5] for s in _axis_segments(drawings, arc_paths)], walls_as_painted(drawings, mm_per_pt=mm_per_pt),
+                                                                   mm_per_pt=mm_per_pt, words=[*words, *tag_words])
+                             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt) and not any(_boxes_meet(g["bounds_pdf_pts"], b) for b in shut)]
+            others = [o for o in others if not any(_boxes_meet(o["bounds_pdf_pts"], g["bounds_pdf_pts"]) for g in leaves_across)] + leaves_across
         panels = sliding_panel_runs([s[1:5] for s in _axis_segments(drawings, arc_paths)], mm_per_pt=mm_per_pt, words=[*words, *tag_words])
         swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
         for kind, rows in panels.items():

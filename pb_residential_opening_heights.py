@@ -17,7 +17,9 @@ from functools import lru_cache
 from statistics import median
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point, Polygon, box as shapely_box
+
+from pb_residential_opening_rules import DOOR_LEAF_MM
 
 Box = tuple[float, float, float, float]
 Token = tuple[str, Box]
@@ -38,6 +40,7 @@ _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
 _OVERTURNED_TAG_RE = re.compile(r"^([01689]{1,2})M$")
 _BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})$")
 _CODE_BESIDE_RE = re.compile(r"^(?:[A-Z]{1,4}-?(\d{2})(\d{2})[A-Z]{0,2}|(\d{2})-(\d{2})[A-Z]{2,3})$")
+_BARE_CODE_RE = re.compile(r"^(\d{2})(\d{2})$")       # "1215": 1200 high by 1500 wide, with no maker's letters
 SIZE_CODE = "size_code_beside_the_opening"
 NO_MARK = "#"
 _SIZE_PAIR_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[-X\u00d7\u2013]\s*(\d,?\d{3}|\d{3})$")
@@ -45,9 +48,9 @@ SIZE_BESIDE_OPENING_PT = 30.0
 STACKED_SIZE_BESIDE_PT = 45.0     # past the opening's tag, which is printed first
 STACKED_LINE_GAP_PT = 4.0
 LOWEST_DOOR_MM = 1900.0
-DOOR_LEAF_MM = (520, 620, 720, 770, 820, 870, 920, 1020)
 FRAME_ROUND_LEAF_MM = (30.0, 80.0)
 TAG_BESIDE_OPENING_PT = 45.0
+BARE_CODE_BESIDE_PT = 20.0        # a bare figure could be a dimension: it must sit against the opening
 CARRIED_ON_PT = 10.0
 WIDTH_UNDER_PT = 20.0
 SMALLEST_DRAWN_PT = 14.0         # a 500 mm window drawn at 1:100
@@ -964,6 +967,13 @@ def _tag_beside(op: Mapping[str, Any], printed_tags: Sequence[tuple[str, Sequenc
     return near[0][1] if near and all(key == near[0][1] or away > 1.5 * near[0][0] + 5.0 for away, key in near) else ""
 
 
+def _glass_tagged_as_a_door(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]]) -> set[str]:
+    """Glazed openings whose nearest printed tag is a door's (D03), plainly nearer than any other."""
+    tags = [(str(w[4]).strip().upper(), w) for w in words or () if re.fullmatch(r"(?:D|SD|GD|W|GW)-?\d{1,3}[A-Z]?", str(w[4]).strip().upper())]
+    return {str(o.get("opening_id")) for o in openings
+            if re.match(r"(?:D|SD|GD)-?\d", _tag_beside(o, tags, {key for key, _w in tags}))}
+
+
 def is_a_framed_leaf(op: Mapping[str, Any]) -> bool:
     """A gap read as an open passage with a door leaf's width printed in it, drawn a frame wider: the door was drawn standing open."""
     leaf, gap = op.get("printed_width_mm"), op.get("geometric_width_mm")
@@ -1034,6 +1044,8 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
         elif (code := _CODE_BESIDE_RE.match(str(w[4]).strip().upper())):
             # a maker's size code: AF0918 or 18-21AW, in hundreds
             pairs.append(([float(v) * 100.0 for v in code.groups() if v], w, TAG_BESIDE_OPENING_PT, CODE_WIDTH_AGREES_MM))
+        elif (code := _BARE_CODE_RE.match(str(w[4]).strip())):
+            pairs.append(([float(v) * 100.0 for v in code.groups()], w, BARE_CODE_BESIDE_PT, CODE_WIDTH_AGREES_MM))
     pairs += [(sizes, box, STACKED_SIZE_BESIDE_PT, WIDTH_AGREES_MM) for sizes, box in _stacked_sizes(words)]
     pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _spaced_sizes(words)]
     ways: list[dict[str, dict[str, Any]]] = []
@@ -1041,7 +1053,7 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
         found: dict[str, dict[str, Any]] = {}
         for op in openings:
             b = [float(v) for v in op.get("bounds_pdf_pts") or ()]
-            widths = [op.get(k) for k in ("printed_width_mm", "geometric_width_mm", "width_mm") if isinstance(op.get(k), (int, float))]
+            widths = [op.get(k) for k in ("printed_width_mm", "geometric_width_mm", "width_mm", "gap_width_mm") if isinstance(op.get(k), (int, float))]
             if len(b) != 4 or not widths:
                 continue
             near = []
@@ -1222,8 +1234,17 @@ class OpeningHeightReader:
                 continue
             if len(self.reports) > 1 and (stack.get("stacking_unproven") or stack.get("shift_to_lowest_pts") is None):
                 stacked = False
-            rows.append({"page_index": int(r["page_index"]), "mm_per_pt": float(r["mm_per_pt"]), "openings": r["openings"],
-                         "ring": Polygon(ring).buffer(0), "level": stack.get("level") or 0, "shift": stack.get("shift_to_lowest_pts")})
+            # a sheet that draws two floors or two buildings beside each other has an outline round each
+            rings = [Polygon(q).buffer(0) for q in (ring, *(env.get("other_outer_rings_pdf_pts") or ())) if len(q) >= 4]
+            owned: list[list[Mapping[str, Any]]] = [[] for _ in rings]
+            for op in r["openings"]:
+                b = op.get("bounds_pdf_pts")
+                if b and len(b) == 4:
+                    owned[min(range(len(rings)), key=lambda k: rings[k].distance(shapely_box(*b)))].append(op)
+            stacked = stacked and len(rings) == 1
+            for one, ops in zip(rings, owned):
+                rows.append({"page_index": int(r["page_index"]), "mm_per_pt": float(r["mm_per_pt"]), "openings": ops if len(rings) > 1 else r["openings"],
+                             "ring": one, "level": stack.get("level") or 0, "shift": stack.get("shift_to_lowest_pts")})
         return sorted(rows, key=lambda s: s["level"]), stacked
 
     def elevations(self) -> dict[tuple[int, str], dict[str, Any]]:
@@ -1339,7 +1360,7 @@ class OpeningHeightReader:
                 tabled[oid] = row
         outer_bare = {str(o.get("opening_id")) for o in outer} & bare - set(tabled)
         if not outer_bare:
-            return self._named(openings, {oid: row for oid, row in tabled.items() if oid in bare})
+            return self._named(openings, words, {oid: row for oid, row in tabled.items() if oid in bare})
         found: dict[str, dict[str, Any]] = {}
         for (page, oid), row in self.elevations().items():
             if page == page_index:
@@ -1349,11 +1370,14 @@ class OpeningHeightReader:
                                                               words=words, unread=unread).items():
                 if row["height_source"] == "schedule_tag" or oid not in found:
                     found[oid] = row                               # a printed size beats one measured off an elevation
-        return self._named(openings, {oid: row for oid, row in {**{k: v for k, v in found.items() if k in outer_bare}, **tabled}.items() if oid in bare})
+        return self._named(openings, words, {oid: row for oid, row in {**{k: v for k, v in found.items() if k in outer_bare}, **tabled}.items() if oid in bare})
 
     @staticmethod
-    def _named(openings: Sequence[Mapping[str, Any]], got: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """An opening read as a bare gap that carries the tag of a scheduled door is that door."""
+    def _named(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], got: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """An opening read as a bare gap that carries the tag of a scheduled door is that door, and so is glass as high as a door with a door's tag."""
+        glazed_doors = _glass_tagged_as_a_door([o for o in openings if o.get("opening_category") == "window"
+                                                and (got.get(str(o.get("opening_id"))) or {}).get("height_mm", 0.0) >= LOWEST_DOOR_MM], words)
+        got = {oid: dict(row, opening_category="sliding_door") if oid in glazed_doors else row for oid, row in got.items()}
         gaps = {str(o.get("opening_id")) for o in openings if o.get("opening_category") == "open_passage"}
         doors = {str(o.get("opening_id")) for o in openings if o.get("opening_category") in _SWINGING}
         got = {oid: row for oid, row in got.items() if oid not in doors or row["height_mm"] >= LOWEST_DOOR_MM}     # no door is that low
