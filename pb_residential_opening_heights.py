@@ -17,7 +17,7 @@ from functools import lru_cache
 from statistics import median
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point, Polygon, box as shapely_box
 
 Box = tuple[float, float, float, float]
 Token = tuple[str, Box]
@@ -1222,8 +1222,17 @@ class OpeningHeightReader:
                 continue
             if len(self.reports) > 1 and (stack.get("stacking_unproven") or stack.get("shift_to_lowest_pts") is None):
                 stacked = False
-            rows.append({"page_index": int(r["page_index"]), "mm_per_pt": float(r["mm_per_pt"]), "openings": r["openings"],
-                         "ring": Polygon(ring).buffer(0), "level": stack.get("level") or 0, "shift": stack.get("shift_to_lowest_pts")})
+            # a sheet that draws two floors or two buildings beside each other has an outline round each
+            rings = [Polygon(q).buffer(0) for q in (ring, *(env.get("other_outer_rings_pdf_pts") or ())) if len(q) >= 4]
+            owned: list[list[Mapping[str, Any]]] = [[] for _ in rings]
+            for op in r["openings"]:
+                b = op.get("bounds_pdf_pts")
+                if b and len(b) == 4:
+                    owned[min(range(len(rings)), key=lambda k: rings[k].distance(shapely_box(*b)))].append(op)
+            stacked = stacked and len(rings) == 1
+            for one, ops in zip(rings, owned):
+                rows.append({"page_index": int(r["page_index"]), "mm_per_pt": float(r["mm_per_pt"]), "openings": ops if len(rings) > 1 else r["openings"],
+                             "ring": one, "level": stack.get("level") or 0, "shift": stack.get("shift_to_lowest_pts")})
         return sorted(rows, key=lambda s: s["level"]), stacked
 
     def elevations(self) -> dict[tuple[int, str], dict[str, Any]]:

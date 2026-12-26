@@ -891,6 +891,22 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
     return [g for g in (getattr(seen, "geoms", None) or [seen]) if g.geom_type == "Polygon" and g.area > 0]
 
 
+BACKED_MM, BACKED_SHARE = 100.0, 0.85
+
+
+def backed_by_solid_wall(bounds, walls, mm_per_pt: float) -> bool:
+    """Solid wall painted along the whole length of a would-be window, on either side: a bench, a stair or a wall's own cavity, not glass."""
+    from shapely.geometry import box as shapely_box
+
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    k = BACKED_MM / mm_per_pt
+    sides = ((x0, y0 - k, x1, y0), (x0, y1, x1, y1 + k)) if x1 - x0 >= y1 - y0 else ((x0 - k, y0, x0, y1), (x1, y0, x1 + k, y1))
+    for side in map(lambda b: shapely_box(*b), sides):
+        if side.area > 0 and sum(side.intersection(w).area for w in walls if w.intersects(side)) >= BACKED_SHARE * side.area:
+            return True
+    return False
+
+
 FRAME_DEPTH_MM = (40.0, 200.0)     # a stair's treads are further apart
 GLAZED_FRAME_DEPTH_MM = 270.0      # with the glass drawn between them, as deep as the wall
 FRAME_THIN_SHARE = 0.6
@@ -1622,6 +1638,9 @@ def detect_drawn_plan_openings(
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
         others.append(g)
+    if mm_per_pt and mm_per_pt > 0 and any(o["opening_category"] == "window" and not o["tag_bound"] for o in others):
+        as_painted = walls_as_painted(drawings, mm_per_pt=mm_per_pt)
+        others = [o for o in others if o["opening_category"] != "window" or o["tag_bound"] or not backed_by_solid_wall(o["bounds_pdf_pts"], as_painted, mm_per_pt)]
     others += [{**g, "label": None, "tag_bound": False, "opening_category": "sliding_door", "evidence_basis": "white_leaf_shut_in_the_wall"}
                for g in shut_leaves if not any(_overlap(g["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in [*others, *(doors.get("openings") or ())])]
     # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
