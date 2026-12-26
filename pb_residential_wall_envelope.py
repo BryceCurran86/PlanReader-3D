@@ -233,6 +233,30 @@ def _without_attachments(cells, rooms_all, room_names, mm_per_pt: float):
     return spaces + [w for w in walls if w.area > 0]
 
 
+NEAR_THE_HOUSE_MM = 4000.0
+
+
+def named_rooms_just_outside(envelope, names, *, mm_per_pt: float) -> list[tuple[str, float, float]]:
+    """Indoor room names printed close by a traced outline but not in it: the line ran behind a room it could not close."""
+    from shapely.geometry import Point
+
+    outline = outline_shape(envelope)
+    if outline is None:
+        return []
+    # a name on the wall line itself is a label pushed aside, not a room left out
+    return [(t, x, y) for t, x, y in names if not OUTDOOR_SPACE_RE.search(t)
+            and 500.0 < outline.distance(Point(x, y)) * mm_per_pt <= NEAR_THE_HOUSE_MM]
+
+
+def takes_the_named_rooms_in(envelope, left_out, first) -> bool:
+    """Whether another outline holds every room name the first left outside, and all the first one held."""
+    from shapely.geometry import Point
+
+    outline, before = outline_shape(envelope), outline_shape(first)
+    return outline is not None and before is not None and all(outline.contains(Point(x, y)) for _t, x, y in left_out) \
+        and before.difference(outline).area <= 0.02 * before.area
+
+
 def trace_exterior_wall_envelope(
     drawings: Sequence[Mapping[str, Any]],
     *,

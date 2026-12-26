@@ -4,7 +4,14 @@ from shapely.ops import polygonize, unary_union
 
 from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE, _walls_joined_on
 from pb_residential_room_cells import spelled_out
-from pb_residential_wall_envelope import _face_lines, _gaps_closed, _nicks_closed, indoor_name_points
+from pb_residential_wall_envelope import (
+    _face_lines,
+    _gaps_closed,
+    _nicks_closed,
+    indoor_name_points,
+    named_rooms_just_outside,
+    takes_the_named_rooms_in,
+)
 
 MM = 35.277778
 
@@ -60,3 +67,15 @@ def test_toilets_halls_and_plain_rooms_are_indoors():
 def test_a_second_storey_on_the_sheet_keeps_its_own_edge():
     upper, lower, edge = box(100, 100, 600, 107), box(800, 100, 1030, 107), box(1030, 100, 1130, 107)
     assert _walls_joined_on([upper, lower], [edge], MM) == [edge]
+
+
+def ring(x1):
+    return {"status": "CANDIDATE", "outer_ring_pdf_pts": [(0, 0), (x1, 0), (x1, 200), (0, 200), (0, 0)]}
+
+
+def test_an_outline_that_runs_behind_a_named_room_gives_way_to_one_round_it():
+    names = [("BEDROOM 2", 250, 100), ("BALCONY", 260, 50), ("KITCHEN", 100, 100), ("STUDY", 900, 100)]
+    left = named_rooms_just_outside(ring(200), names, mm_per_pt=MM)
+    assert [n for n, _x, _y in left] == ["BEDROOM 2"]
+    assert takes_the_named_rooms_in(ring(320), left, ring(200))
+    assert not takes_the_named_rooms_in(ring(210), left, ring(200))

@@ -2162,6 +2162,8 @@ def trace_outlined_vector_floor_plan(
             outline_without_decks,
             envelope_of_solid_walls,
             indoor_name_points,
+            named_rooms_just_outside,
+            takes_the_named_rooms_in,
             trace_exterior_wall_envelope,
             envelope_round_rooms_and_walls,
         )
@@ -2170,6 +2172,14 @@ def trace_outlined_vector_floor_plan(
         sheet_stroke_pt = (drawn_openings.get("wall_line_reading") or {}).get("stroke_pt")
 
         def _outer_wall_of(rooms):
+            first = _outer_wall_by_steps(rooms)
+            left_out = named_rooms_just_outside(first, names_printed, mm_per_pt=mm_per_pt) if first.get("status") == "CANDIDATE" else []
+            if not left_out:
+                return first
+            other = _outer_wall_by_steps(rooms, past_the_first=True)
+            return other if other.get("status") == "CANDIDATE" and takes_the_named_rooms_in(other, left_out, first) else first
+
+        def _outer_wall_by_steps(rooms, past_the_first=False):
             across_gaps = [r["polygon_pdf_pts"] for r in rooms if r.get("room_basis") == "wall_lines_carried_across_an_unread_gap"
                            and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
             traced = trace_exterior_wall_envelope(
@@ -2182,6 +2192,9 @@ def trace_outlined_vector_floor_plan(
                 room_names=indoor_name_points(printed_words),
                 rooms_closed_across_gaps=across_gaps,
             )
+            if past_the_first and traced.get("status") == "CANDIDATE":
+                traced = {"schema_version": traced.get("schema_version"), "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
+                          "status": "ABSTAINED", "reason": "named_rooms_just_outside_the_first_outline"}
             if wall_tone > SOLID_WALL_FILL_MAX_LUM:
                 traced = envelope_of_solid_walls(
                     traced, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), drawn_openings.get("openings") or (), rooms,
