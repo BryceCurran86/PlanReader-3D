@@ -1074,6 +1074,15 @@ def extract_floor_and_ceiling_heights(
                             notes.append(note)
                         if value is not None:
                             ceil_h, basis = value, "floor_and_ceiling_lines_measured_on_the_drawing"
+                        elif not drawn and floor_plan_page_index is not None:
+                            from pb_residential_numbered_storey_heights import height_of_numbered_storeys, storeys_and_sizes
+                            from pb_source_floor_plan_page_scope import drawn_floor_plan_title
+                            sheets = {idx: storeys_and_sizes(doc[idx]) for idx in range(len(doc))}
+                            value, note = height_of_numbered_storeys(list(sheets.values()), drawn_floor_plan_title(doc[floor_plan_page_index]))
+                            if value is not None:
+                                ceil_h, basis = value, "size_drawn_between_floor_and_ceiling_levels"
+                                used_pages.update(idx for idx, (_levels, sized) in sheets.items() if sized)
+                                notes.append(note)
 
     joinery_h: Optional[float] = None
     if jl_lvl is not None and floor_lvl is not None and 1800 <= jl_lvl - floor_lvl <= 3000:
