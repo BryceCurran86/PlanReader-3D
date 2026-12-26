@@ -123,3 +123,12 @@ def test_a_round_column_closes_a_wall_and_a_big_dark_disc_does_not():
     disc = lambda size: {"fill": (0.2, 0.2, 0.2), "rect": (0, 0, size, size), "items": [("c",)] * 4}
     assert len(round_columns([disc(8)], mm_per_pt=MM)) == 1
     assert round_columns([disc(40), {**disc(8), "fill": (1, 1, 1)}, {**disc(8), "items": [("l",)] * 4}], mm_per_pt=MM) == []
+
+
+def test_a_shower_screens_thin_stub_is_no_wall_for_a_doorway():
+    from pb_residential_wall_gap_openings import between_two_walls
+
+    party_wall, stub, wall = box(50, 0, 60, 60), box(27.4, 20, 28, 23), box(20, 40, 28, 43)
+    ends = {"deep_mm": 40.0, "share": 0.75}
+    assert between_two_walls((28, 40, 50, 43), [party_wall, wall], 35.28, **ends)
+    assert not between_two_walls((28, 20, 50, 23), [party_wall, stub], 35.28, **ends)

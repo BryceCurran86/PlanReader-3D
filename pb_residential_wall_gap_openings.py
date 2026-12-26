@@ -1254,15 +1254,15 @@ def name_by_printed_sizes(openings, words, *, mm_per_pt: float) -> None:
                 o["opening_category"] = "sliding_door" if wide >= SLIDER_LEAST_MM else "door"
 
 
-def between_two_walls(bounds, walls, mm_per_pt: float) -> bool:
+def between_two_walls(bounds, walls, mm_per_pt: float, *, deep_mm: float = 60.0, share: float = 0.4) -> bool:
     """A doorway has solid wall at both its ends; an open door leaf has it at one."""
     from shapely.geometry import box
 
     x0, y0, x1, y1 = (float(v) for v in bounds)
-    reach = 60.0 / mm_per_pt
+    reach = deep_mm / mm_per_pt
     ends = ((box(x0 - reach, y0, x0, y1), box(x1, y0, x1 + reach, y1)) if x1 - x0 >= y1 - y0
             else (box(x0, y0 - reach, x1, y0), box(x0, y1, x1, y1 + reach)))
-    return all(sum(w.intersection(e).area for w in walls) >= 0.4 * e.area for e in ends)
+    return all(sum(w.intersection(e).area for w in walls) >= share * e.area for e in ends)
 
 
 COLUMN_MM = (150.0, 700.0)
@@ -1588,7 +1588,9 @@ def detect_drawn_plan_openings(
              or hung_at(a, doubtful) and not hung_at(a, sound)],
             mm_per_pt=mm_per_pt, exclude_paths=arc_paths | leaf_paths, leaves=white_leaves(drawings),
             taken=[*sound, *(g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] == "glazed")])
-            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)
+            # the thin stub a glass shower screen hangs on is no wall: its door is no doorway
+            and between_two_walls(g["bounds_pdf_pts"], painted, mm_per_pt, deep_mm=40.0, share=0.75)]
         swung = [g for g in extra if g["gap_kind"] == "between_drawn_jambs"]
         if swung:
             shut_leaves = [g for g in extra if g["gap_kind"] == "leaf_shut_in_the_wall"]      # the walls read this way: so do their sliding doors
