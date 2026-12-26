@@ -115,28 +115,14 @@ def _spaces_against_the_house(drawings, house: Any, mm_per_pt: float) -> tuple[l
 VIEW_PT, STEP_PT, MOST_VIEWS = 60.0, 30.0, 60
 
 
-def outdoor_numbers_read_close_up(page, key: Mapping[str, str], found: Sequence[str], drawings, outer_wall, regions, ocr_engine, *, mm_per_pt: float) -> list[tuple[str, float, float]]:
-    """(name, x, y) of outdoor places the sheet's key numbers but nothing read: their numbers, looked for in the spaces drawn against the house.
-
-    A lone figure among deck boards is missed on the whole sheet and read surely in a small view. It counts only when it is read
-    surely at one place, and at no other.
-    """
+def numbers_in_small_views(page, spaces, missing: Mapping[str, str], ocr_engine) -> list[tuple[str, float, float]]:
+    """(name, x, y) of the key's numbers read surely at one place in ``spaces``, looked at a small piece at a time."""
     import fitz
     import numpy as np
 
-    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
-
-    have = {str(n).upper() for n in found} | {str(n).upper() for r in regions for n in r.get("labels") or ()}
-    missing = {k: n for k, n in key.items() if OUTDOOR_SPACE_RE.search(n) and n.upper() not in have}
-    house = outline_shape(outer_wall) if missing and ocr_engine is not None else None
-    if house is None or house.is_empty:
-        return []
-    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
-    free = [f for f in _spaces_against_the_house(drawings, house, mm_per_pt)[0]
-            if SMALLEST_M2 <= f.area * mm_per_pt ** 2 / 1e6 <= LARGEST_M2 and all(f.intersection(r).area < 0.5 * min(f.area, r.area) for r in rooms)]
     at: dict[str, list[tuple[float, float]]] = {}
     views = 0
-    for face in free:
+    for face in spaces:
         x0, y0, x1, y1 = face.bounds
         for i in range(math.ceil((x1 - x0) / STEP_PT)):
             for j in range(math.ceil((y1 - y0) / STEP_PT)):
@@ -155,6 +141,25 @@ def outdoor_numbers_read_close_up(page, key: Mapping[str, str], found: Sequence[
                     if name and float(sure) >= 0.95 and whole and face.contains(Point(x, y)) and not any(abs(x - a) + abs(y - b) < 6.0 for a, b in at.setdefault(name, [])):
                         at[name].append((x, y))
     return [(n, *spots[0]) for n, spots in at.items() if len(spots) == 1]
+
+
+def outdoor_numbers_read_close_up(page, key: Mapping[str, str], found: Sequence[str], drawings, outer_wall, regions, ocr_engine, *, mm_per_pt: float) -> list[tuple[str, float, float]]:
+    """(name, x, y) of outdoor places the sheet's key numbers but nothing read: their numbers, looked for in the spaces drawn against the house.
+
+    A lone figure among deck boards is missed on the whole sheet and read surely in a small view. It counts only when it is read
+    surely at one place, and at no other.
+    """
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    have = {str(n).upper() for n in found} | {str(n).upper() for r in regions for n in r.get("labels") or ()}
+    missing = {k: n for k, n in key.items() if OUTDOOR_SPACE_RE.search(n) and n.upper() not in have}
+    house = outline_shape(outer_wall) if missing and ocr_engine is not None else None
+    if house is None or house.is_empty:
+        return []
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    free = [f for f in _spaces_against_the_house(drawings, house, mm_per_pt)[0]
+            if SMALLEST_M2 <= f.area * mm_per_pt ** 2 / 1e6 <= LARGEST_M2 and all(f.intersection(r).area < 0.5 * min(f.area, r.area) for r in rooms)]
+    return numbers_in_small_views(page, free, missing, ocr_engine)
 
 
 def outdoors_closed_by_drawn_edges(names: Sequence[tuple[str, float, float]], drawings, house: Any, taken: Sequence[Polygon] = (),

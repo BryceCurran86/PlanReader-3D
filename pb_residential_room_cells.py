@@ -166,6 +166,50 @@ def _between_solid_walls(solid_walls, openings, mm_per_pt: float):
     return [Polygon(ring) for g in getattr(solid, "geoms", [solid]) if g.geom_type == "Polygon" for ring in g.interiors]
 
 
+POST_BETWEEN_GLASS_MM = 250.0
+
+
+def _posts_between_openings(openings, mm_per_pt: float) -> list[Any]:
+    """The two faces of the slim post between openings that stand end to end in one wall: too short to be drawn as wall."""
+    from shapely.geometry import LineString
+
+    rows: dict[int, list] = {0: [], 1: []}
+    for o in openings or ():
+        b = o.get("bounds_pdf_pts")
+        if isinstance(b, (list, tuple)) and len(b) == 4 and o.get("axis") in ("horizontal", "vertical"):
+            k = 0 if o["axis"] == "horizontal" else 1
+            rows[k].append((float(b[k]), float(b[k + 2]), float(b[1 - k]), float(b[3 - k])))
+    out = []
+    for k, line in rows.items():
+        line.sort()
+        for i, (_a, end, m, n) in enumerate(line):
+            for start, _e, m2, n2 in line[i + 1:]:
+                if 0 < (start - end) * mm_per_pt <= POST_BETWEEN_GLASS_MM and abs(m - m2) <= 1.0 and abs(n - n2) <= 1.0:
+                    out += [LineString([(end, p), (start, q)] if k == 0 else [(p, end), (q, start)]) for p, q in ((m, m2), (n, n2))]
+    return out
+
+
+def numbers_of_closed_spaces(page, cells, names, key, ocr_engine) -> list[tuple[str, float, float]]:
+    """(name, x, y) for closed spaces with no name in them, on a sheet that numbers its rooms: each is read close up for its number."""
+    from shapely.geometry import Point
+
+    found = {str(n).upper() for n, _x, _y in names}
+    left = {k: n for k, n in key.items() if str(n).upper() not in found}
+    empty = [c for c in cells if not any(c.contains(Point(x, y)) for _n, x, y in names)]
+    if not left or not empty:
+        return []
+    read = rooms_named_from_the_key(page, [{"polygon_pdf_pts": [list(p) for p in c.exterior.coords[:-1]]} for c in empty], left, ocr_engine)
+    places = [(r["labels"][0], *c.representative_point().coords[0]) for c, r in zip(empty, read) if r.get("labels")]
+    named = {n for n, _x, _y in places}
+    left, empty = {k: n for k, n in left.items() if n not in named}, [c for c, r in zip(empty, read) if not r.get("labels")]
+    if left and empty:                    # a lone 1 or 6 is read surely only with next to nothing else in view
+        from pb_residential_outdoor_edges import numbers_in_small_views
+
+        seen = numbers_in_small_views(page, empty, left, ocr_engine)
+        places += [s for s in seen if not any(c.contains(Point(s[1], s[2])) and c.contains(Point(o[1], o[2])) for c in empty for o in seen if o is not s)]
+    return places
+
+
 def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None, solid_walls=(), names=()):
     """Spaces closed by wall face lines, or by the edges of walls drawn as solid shapes, and by the openings between them.
 
@@ -176,6 +220,7 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
     from pb_residential_wall_envelope import _face_lines, _opening_closures
 
     lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings, SOLID_TOUCH_MM / mm_per_pt)
+    lines += _posts_between_openings(openings, mm_per_pt)
     spaces = list(polygonize(unary_union(lines))) if len(lines) >= 4 else []
     # a wall drawn filled and outlined gives the same space twice; a space is kept once
     spaces += [c for c in _between_solid_walls(solid_walls, openings, mm_per_pt)
@@ -416,8 +461,8 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
             if c.area * m2 < MIN_LIVING_SPACE_M2 and any(_LIVED_IN_RE.search(t) for t in found):
                 continue                                              # the mattress or the table the name is printed on
             c = clear_of(c, [*others, *shut])
-            if (c.geom_type == "Polygon" and c.area * m2 >= MIN_ROOM_M2 and inside(c) and c.intersection(shape).area >= INSIDE * c.area
-                    and c.area <= 0.8 * shape.area):
+            if (c.geom_type == "Polygon" and c.area * m2 >= MIN_ROOM_M2 and inside(c) and c.intersection(shape).area >= MOSTLY * c.area
+                    and c.area < shape.area):
                 shut.append(c)
         if not shut:
             return []

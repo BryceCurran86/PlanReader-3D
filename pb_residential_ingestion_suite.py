@@ -2090,7 +2090,7 @@ def trace_outlined_vector_floor_plan(
                 drawn_openings = _openings_in(drw)
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
-        from pb_residential_room_cells import faded_text_boxes, names_on_dimension_lines, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
+        from pb_residential_room_cells import faded_text_boxes, names_on_dimension_lines, numbers_of_closed_spaces, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
@@ -2099,14 +2099,19 @@ def trace_outlined_vector_floor_plan(
         if use_key_legend and len({ra["name"] for ra in room_anchors if ra["source"] == "key_legend"}) >= 3:
             # a sheet that numbers its rooms: each number on the plan is that room's printed name
             names_printed += [(ra["name"], ra["cx"], ra["cy"]) for ra in room_anchors if ra["source"] == "key_legend"]
+            from pb_residential_key_numbers import numbers_from_their_shapes
+            names_printed += numbers_from_their_shapes(
+                page, drw, [(ra["name"], ra["cx"], ra["cy"]) for ra in room_anchors if ra["source"] == "key_legend"], key_map, ocr_engine)
         on_dimension_lines = names_on_dimension_lines(names_printed, native_words)
         names_printed = [n for n in names_printed if n not in on_dimension_lines]
+        closed_spaces = wall_cells(
+            drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1),
+            wall_stroke_pt=float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or 0.7),
+            solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), names=names_printed)
+        if use_key_legend and ocr_engine is not None:
+            names_printed += numbers_of_closed_spaces(page, closed_spaces, names_printed, key_map, ocr_engine)
         settled = rooms_from_wall_cells(
-            regions,
-            wall_cells(drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1),
-                       wall_stroke_pt=float((drawn_openings.get("wall_line_reading") or {}).get("stroke_pt") or 0.7),
-                       solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), names=names_printed),
-            names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
+            regions, closed_spaces, names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
         settled = outdoors_parted_at_the_glass(settled, drawn_openings.get("openings") or (), names_printed, mm_per_pt=mm_per_pt)
         from pb_residential_room_cells import outdoors_named_by_an_arrow

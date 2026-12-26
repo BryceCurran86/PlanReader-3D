@@ -160,6 +160,26 @@ def shared_reader() -> Any:
     return ReaderThatRemembers(RapidOCR())
 
 
+_READER_STEPS = ("use_det", "use_cls", "use_rec")
+
+
+def read_without_looking_for_text(engine: Any, image: Any) -> Any:
+    """Read an image that is nothing but one piece of text. The reader keeps such a setting for good, so its own are put back."""
+    if isinstance(engine, ParallelReader):
+        one = engine._idle.get()
+        try:
+            return read_without_looking_for_text(one, image)
+        finally:
+            engine._idle.put(one)
+    one = vars(engine).get("_engine", engine) if hasattr(engine, "__dict__") else engine
+    own = {step: getattr(one, step) for step in _READER_STEPS if hasattr(one, step)}
+    try:
+        return one(image, use_det=False, use_cls=False, use_rec=True)
+    finally:
+        for step, value in own.items():
+            setattr(one, step, value)
+
+
 def read_all(engine: Any, images: Sequence[Any]) -> list[Any]:
     """Read every image with ``engine``, side by side when it can; an unreadable image gives ``None``."""
     if isinstance(engine, ParallelReader):

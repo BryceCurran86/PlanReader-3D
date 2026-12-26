@@ -948,6 +948,25 @@ GLASS_SHARE = 0.7
 GLASS_IN_MM = 30.0                  # a line closer to the wall's face is a screen on it
 
 
+LEAF_ACROSS_MM = 55.0
+
+
+def _joined_over_a_leaf(spans, level: float, crossing, mm_per_pt: float) -> list[tuple[float, float]]:
+    """A frame line stops where the open leaf passes over it: the two parts are one line when both edges of the leaf are drawn at the break."""
+    places = [c[0] for c in crossing]
+
+    def edge(at: float) -> bool:
+        return any(c[1] <= level + 0.1 and c[2] >= level - 0.1 for c in crossing[bisect_left(places, at - 0.15):bisect_right(places, at + 0.15)])
+
+    out: list[tuple[float, float]] = []
+    for a, b in spans:
+        if out and 0 < (a - out[-1][1]) * mm_per_pt <= LEAF_ACROSS_MM and edge(out[-1][1]) and edge(a):
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+    return out
+
+
 def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: float, exclude_paths=(), taken=()) -> list[dict[str, Any]]:
     """Glass drawn between walls that do not end square to each other: at a corner, or between two fins.
 
@@ -956,7 +975,11 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
     pt = 1.0 / mm_per_pt
     heavy: dict[int, list] = {0: [], 1: []}
     thin: dict[int, dict[float, list]] = {0: {}, 1: {}}
-    for w, ax, level, lo, hi, _i in _axis_segments(drawings, set(exclude_paths)):
+    every_line = _axis_segments(drawings, set())            # the leaf itself is among the paths left out
+    left_out = set(exclude_paths)
+    for w, ax, level, lo, hi, i in every_line:
+        if i in left_out:
+            continue
         if w >= 0.97 * wall_stroke_pt:
             heavy[ax].append((level, lo, hi))
         elif w <= FRAME_THIN_SHARE * wall_stroke_pt:
@@ -967,7 +990,8 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
         places = [c[0] for c in across]
         along = sorted(heavy[axis])
         levels = [a[0] for a in along]
-        runs = sorted((level, a, b) for level, spans in thin[axis].items() for a, b in _merge(spans, 0.3)
+        leaf_edges = sorted((level, a, b) for w, ax, level, a, b, _i in every_line if ax != axis and w <= FRAME_THIN_SHARE * wall_stroke_pt)
+        runs = sorted((level, a, b) for level, spans in thin[axis].items() for a, b in _joined_over_a_leaf(_merge(spans, 0.3), level, leaf_edges, mm_per_pt)
                       if MIN_GAP_MM * 1.5 <= (b - a) * mm_per_pt <= MAX_GAP_MM)
         starts = [r[0] for r in runs]
         thin_levels = sorted(thin[axis])
@@ -987,6 +1011,9 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
                 if p is None or q is None or q <= p:
                     continue
                 glass = _merge([span for lv in thin_levels[bisect_left(thin_levels, m + GLASS_IN_MM * pt):bisect_right(thin_levels, n - GLASS_IN_MM * pt)] for span in thin[axis][lv]], 0.3)
+                post = DOOR_FRAME_MM * pt                      # the glass lines stop at each post of the frame
+                panes = _merge([(max(g, p) - post / 2, min(h, q) + post / 2) for g, h in glass if min(h, q) > max(g, p)], 0.3)
+                panes = [(p if g - p <= post / 2 else g, q if q - h <= post / 2 else h) for g, h in panes]
                 glass = sum(min(h, q) - max(g, p) for g, h in glass if min(h, q) > max(g, p)) >= GLASS_SHARE * (q - p)
                 if not glass and (n - m) > FRAME_DEPTH_MM[1] * pt:
                     continue
@@ -1002,8 +1029,8 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
                        for lv, g, h in wide):
                     continue
                 if any(on):
-                    found.append((n - m, (p, m, q, n) if axis == 0 else (m, p, n, q)))
-        for _depth, box in sorted(found, reverse=True):
+                    found.append((n - m, (p, m, q, n) if axis == 0 else (m, p, n, q), panes if glass else []))
+        for _depth, box, panes in sorted(found, reverse=True):
             if any(min(box[2], o[2]) - max(box[0], o[0]) > 0.3 and min(box[3], o[3]) - max(box[1], o[1]) > 0.3
                    for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
                 continue      # one that only touches it stands round the corner
@@ -1011,7 +1038,67 @@ def frames_between_heavy_walls(drawings, *, mm_per_pt: float, wall_stroke_pt: fl
                 "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
                 "gap_width_mm": round((box[2 + axis] - box[axis]) * mm_per_pt, 1),
                 "wall_thickness_mm": round((box[3 - axis] - box[1 - axis]) * mm_per_pt, 1),
-                "glazing_line_count": 2, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed",
+                "glazing_line_count": 2, "inner_line_intervals_pdf_pts": [[round(v, 3) for v in pane] for pane in panes], "gap_kind": "glazed",
+            })
+    return out
+
+
+POCKET_WALL_SHARE = 0.4          # the wall may step out part way along the leaf
+LEAF_PAST_THE_WALL_MM = (5.0, 200.0)
+
+
+def sliders_out_of_a_pocket(drawings, *, mm_per_pt: float, wall_stroke_pt: float, exclude_paths=(), taken=()) -> list[dict[str, Any]]:
+    """Sliding doors drawn open: a leaf inside a wall, its end just past the wall's end, that shuts against a wall standing across.
+
+    A wall face runs along both sides of the leaf. From the wall's end to the first heavy line across its way is the leaf's own length,
+    and nothing heavy runs along inside that space."""
+    pt = 1.0 / mm_per_pt
+    segs = _axis_segments(drawings, set(exclude_paths))
+    heavy: dict[int, list] = {0: [], 1: []}
+    for w, ax, level, lo, hi, _i in segs:
+        if w >= 0.97 * wall_stroke_pt:
+            heavy[ax].append((level, lo, hi))
+    leaves = _leaf_boxes([(ax, level, lo, hi) for w, ax, level, lo, hi, _i in segs if w <= FRAME_THIN_SHARE * wall_stroke_pt], mm_per_pt)
+    out: list[dict[str, Any]] = []
+    for ax, l1, l2, a, b in leaves:
+        mid, length = (l1 + l2) / 2, b - a
+
+        def wall_beside(levels) -> tuple[float, list] | None:
+            """The nearest face on one side of the leaf, when it covers most of its length."""
+            for level in levels:
+                spans = _merge([(g, h) for lv, g, h in heavy[ax] if abs(lv - level) <= 0.4], 0.3)
+                if sum(max(0.0, min(h, b) - max(g, a)) for g, h in spans) >= POCKET_WALL_SHARE * length:
+                    return level, spans
+            return None
+
+        reach = MAX_WALL_MM * pt
+        below = wall_beside(sorted({lv for lv, _g, _h in heavy[ax] if mid - reach <= lv <= l1 + 0.2}, reverse=True))
+        above = wall_beside(sorted({lv for lv, _g, _h in heavy[ax] if l2 - 0.2 <= lv <= mid + reach}))
+        if not below or not above or not MIN_WALL_MM <= (above[0] - below[0]) * mm_per_pt <= MAX_WALL_MM:
+            continue
+        m, n = below[0], above[0]
+        for tip, way in ((b, 1.0), (a, -1.0)):
+            stops = [max((h if way > 0 else -g) for g, h in spans if (g if way > 0 else -h) < tip * way) for _lv, spans in (below, above)
+                     if any((g if way > 0 else -h) < tip * way for g, h in spans)]
+            if len(stops) < 2:
+                continue
+            mouth = max(stops) * way
+            if not LEAF_PAST_THE_WALL_MM[0] <= (tip - mouth) * way * mm_per_pt <= LEAF_PAST_THE_WALL_MM[1]:
+                continue
+            far = min(((lv - mouth) * way for lv, g, h in heavy[1 - ax]
+                       if (lv - tip) * way > 0 and min(h, n) - max(g, m) >= 0.5 * (n - m)), default=None)
+            if far is None or abs(far - length) * mm_per_pt > LEAF_TO_OPENING_MM:
+                continue
+            g_lo, g_hi = sorted((mouth, mouth + far * way))
+            if any(m - 0.4 <= lv <= n + 0.4 and min(h, g_hi) - max(g, g_lo) > 0.2 * (g_hi - g_lo) for lv, g, h in heavy[ax]):
+                continue
+            box = (g_lo, m, g_hi, n) if ax == 0 else (m, g_lo, n, g_hi)
+            if any(_boxes_meet(box, o) and not _corner_to_corner(box, o) for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
+                continue
+            out.append({
+                "axis": "horizontal" if ax == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                "gap_width_mm": round((g_hi - g_lo) * mm_per_pt, 1), "wall_thickness_mm": round((n - m) * mm_per_pt, 1),
+                "glazing_line_count": 0, "inner_line_intervals_pdf_pts": [], "gap_kind": "cavity_slider",
             })
     return out
 
@@ -1665,10 +1752,20 @@ def detect_drawn_plan_openings(
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
     if mm_per_pt and mm_per_pt > 0:
-        gap_rows = gap_rows + [g for g in frames_between_heavy_walls(
+        framed = [g for g in frames_between_heavy_walls(
             drawings, mm_per_pt=mm_per_pt, wall_stroke_pt=weight, exclude_paths=arc_paths | leaf_paths,
             taken=[*(g["bounds_pdf_pts"] for g in gap_rows), *(o["bounds_pdf_pts"] for o in doors.get("openings") or ())])
             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        gap_rows = gap_rows + framed + [g for g in sliders_out_of_a_pocket(
+            drawings, mm_per_pt=mm_per_pt, wall_stroke_pt=weight, exclude_paths=arc_paths | leaf_paths,
+            taken=[*(g["bounds_pdf_pts"] for g in [*gap_rows, *framed] if g["gap_kind"] not in ("open", *SWING_ONLY_GAPS)), *(o["bounds_pdf_pts"] for o in doors.get("openings") or ())])
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        if framed and any(a.get("reason") == "no_unique_wall_gap_for_closed_leaf" for a in doors.get("abstained_arcs") or ()):
+            # a frame a swing shuts in is a door, with whatever glass stands beside it
+            hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
+                                      region_of_interest=region_of_interest, id_prefix="door")
+            if resolved(hung) > resolved(doors):
+                doors = hung
         gap_rows = gap_rows + [g for g in windows_cut_into_solid_walls(
             drawings, mm_per_pt=mm_per_pt,
             taken=[*(g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] not in ("open", *SWING_ONLY_GAPS)), *(o["bounds_pdf_pts"] for o in doors.get("openings") or ())])
