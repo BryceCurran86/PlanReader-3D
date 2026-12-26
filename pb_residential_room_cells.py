@@ -378,6 +378,41 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
         whole[first] = (c, found)
         pieces |= {k for k in own if k != first}
 
+    def rooms_shut_off(shape, others) -> list[Any]:
+        """A traced space that runs over closed rooms as well as the open floor beside them: the rooms, then what is left of it.
+
+        Each room is a wall-to-wall space with a name printed in it, nearly all of it in the traced space. The floor left has to
+        carry a name of its own, or there is nothing to say the space was more than one room."""
+        shut: list[Any] = []
+        for c, found in sorted(named_cells, key=lambda p: p[0].area):
+            if not found or c.intersection(shape).area < 0.3 * c.area:
+                continue
+            c = clear_of(c, [*others, *shut])
+            if (c.geom_type == "Polygon" and c.area * m2 >= MIN_ROOM_M2 and inside(c) and c.intersection(shape).area >= INSIDE * c.area
+                    and c.area <= 0.8 * shape.area):
+                shut.append(c)
+        if not shut:
+            return []
+        thin = WALL_STRIP_MM / mm_per_pt
+        left = shape.difference(unary_union(shut).buffer(0.01, join_style=2)).buffer(-thin, join_style=2).buffer(thin, join_style=2)
+        rest = []
+        for g in getattr(left, "geoms", [left]):
+            if g.is_empty or g.area * m2 < MIN_ROOM_M2:
+                continue
+            # a porch or deck past the closed front door is not the hall behind it
+            for c, _found in named_cells:
+                within, beyond = g.intersection(c), g.difference(c).buffer(-thin, join_style=2).buffer(thin, join_style=2)
+                parts = [max(getattr(q, "geoms", [q]), key=lambda s: s.area) for q in (within, beyond) if not q.is_empty]
+                if len(parts) == 2 and all(q.geom_type == "Polygon" and q.area * m2 >= MIN_ROOM_M2 for q in parts):
+                    names_out = inside(parts[1])
+                    if inside(parts[0]) and names_out and all(OUTDOOR_SPACE_RE.search(t) for t in names_out):
+                        rest += parts
+                        break
+            else:
+                rest.append(g)
+        own = {t for c in shut for t in inside(c)}
+        return [*sorted(shut, key=lambda c: -c.area), *rest] if any(t not in own for g in rest for t in inside(g)) else []
+
     out: list[dict[str, Any]] = []
     used: list[Any] = [c for c, _f in whole.values()]
     for k, (r, shape) in enumerate(zip(regions, shapes)):
@@ -427,6 +462,11 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
                 out.append(made(rest, outside, f"{rid}-2", "outdoor_part_beyond_the_closed_wall"))
                 used += [c, rest]
                 continue
+        if split := rooms_shut_off(shape, [o for j, o in enumerate(shapes) if j != k]):
+            for n, part in enumerate(split, 1):
+                out.append(made(part, inside(part), f"{rid}-{n}", "parted_by_wall_faces_closed_across_openings"))
+                used.append(part)
+            continue
         row = dict(r)
         if row.get("role") == "named_region" and row.get("labels") and not any(same_name(t, p) for t in row["labels"] for p in inside(shape)):
             # the name it carries is not printed in it: take the one that is, and never one printed in another space

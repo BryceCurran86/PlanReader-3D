@@ -864,7 +864,7 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
         pts: list[tuple[float, float]] = []
         for it in d["items"]:
             if it[0] == "l":
-                pts += [(float(q.x), float(q.y)) for q in (it[1], it[2]) if not pts or pts[-1] != (float(q.x), float(q.y))]
+                pts += [(float(q[0]), float(q[1])) for q in (it[1], it[2]) if not pts or pts[-1] != (float(q[0]), float(q[1]))]
             elif it[0] == "re" and len(d["items"]) == 1:
                 pts = list(shapely_box(*(float(v) for v in tuple(it[1])[:4])).exterior.coords)
             else:

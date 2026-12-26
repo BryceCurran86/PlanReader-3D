@@ -44,3 +44,12 @@ def test_openings_go_to_the_outline_they_stand_in():
     rows, stacked = OpeningHeightReader(None, [report], {}, {})._plans()
     assert [[o["opening_id"] for o in r["openings"]] for r in rows] == [["a"], ["b"]] and not stacked
     assert rows[1]["ring"].equals(Polygon(ring(300)))
+
+
+def test_painted_walls_read_the_same_when_the_sheet_has_been_turned():
+    """A sheet turned to read angled walls carries plain pairs, not PDF points; it used to stop the whole page."""
+    from pb_residential_wall_gap_openings import walls_as_painted
+
+    corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 6.0), (0.0, 6.0)]
+    lines = [("l", corners[k], corners[(k + 1) % 4]) for k in range(4)]
+    assert [round(w.area) for w in walls_as_painted([{"fill": (0, 0, 0), "rect": (0, 0, 100, 6), "items": lines}], mm_per_pt=35.28)] == [600]
