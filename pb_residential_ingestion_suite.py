@@ -2199,6 +2199,11 @@ def trace_outlined_vector_floor_plan(
                 if retraced.get("status") != "CANDIDATE":
                     gap_rooms, retraced = [], before
             regions, exterior_wall_envelope = [*regions, *gap_rooms], retraced
+        # the printed dimension marks settle the outside wall before the rooms are finished inside it
+        from pb_residential_outline_on_marks import outside_wall_by_the_marks
+        from pb_residential_scale_chains import dimension_intervals
+        exterior_wall_envelope, regions = outside_wall_by_the_marks(
+            exterior_wall_envelope, lambda: _outer_wall_of([]), regions, dimension_intervals(figures, drw), mm_per_pt=mm_per_pt)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
         from pb_residential_room_cells import halls_by_their_doorways, named_rooms_left_inside
         late_rooms = named_rooms_left_inside(
