@@ -259,8 +259,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if floors:
         total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
         no_area = [str(r.get("display_name") or r.get("region_id") or "unnamed room") for r in floors if _num(r.get("finished_installation_area_m2")) is None]
+        from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+        outdoors = [(str(r.get("display_name")), _num(r.get("finished_installation_area_m2"))) for r in floors if OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
+        outdoors = [(name, area) for name, area in outdoors if area]
+        said_outdoors = (f"Includes {sum(a for _n, a in outdoors):,.1f} m² outdoors: " + ", ".join(f"{n} {a:,.1f}" for n, a in outdoors[:6]) + ". ") if outdoors else ""
         add("floor", "Floors", "Total floor area", total, "m²", (), status=REVIEW if no_area else MEASURED,
-            note=(f"No floor area could be measured in: {', '.join(no_area[:6])}. " if no_area else "") + "Inside wall faces, with the lap under the plaster and at doorways")
+            note=(f"No floor area could be measured in: {', '.join(no_area[:6])}. " if no_area else "") + said_outdoors + "Inside wall faces, with the lap under the plaster and at doorways")
         for finish, area in sorted(by_finish.items(), key=lambda p: -p[1]):
             unknown = finish in ("unspecified", "unknown", "")
             trade = "Tiling" if "til" in finish else "Concreting" if finish in ("concrete", "epoxy") else "Flooring"
