@@ -500,6 +500,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
                 if (outer_wall or {}).get("status") == "ABSTAINED":
                     r["status"] = REVIEW
+            elif (outer_wall or {}).get("status") == "ABSTAINED" and r["quantity"] is not None and (
+                    r["kind"] == "total" and r["key"] in ("inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
+                r["status"] = REVIEW                               # it runs round the same rooms, so it is short wherever the floor is
+                r["note"] = f"Outer wall not traced here, so rooms missed could not be checked. {r['note']}".strip()
     if beyond := house_outside_the_wall(outer_wall, regions, openings, m.get("mm_per_pt")):
         for r in t.rows:
             # a named room out there is in the totals that add the rooms up; only what the outer wall gives is short
@@ -539,7 +543,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if unread_rooms and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
             r["status"] = REVIEW
             r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}".strip()
-        if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
+        if shared and r["quantity"] is not None and (
+                r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice", "frame", "plates") or r["of"] in ("cornice", "frame")
+                and r["key"] != "frame.outer"):
             r["status"] = REVIEW
             r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
     outline_m2 = _num((outer_wall or {}).get("footprint_area_m2")) if (outer_wall or {}).get("status") == "CANDIDATE" else None

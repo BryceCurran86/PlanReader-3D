@@ -28,3 +28,19 @@ def test_a_void_with_doors_into_it_holds_a_hall():
     door = lambda y: {"opening_category": "internal_door", "bounds_pdf_pts": [100, y, 103, y + 20]}
     assert voids_with_a_hall_in_them([_room("VOID BELOW")], [door(10), door(60)], 35.28) == [("VOID BELOW", 12.4)]
     assert voids_with_a_hall_in_them([_room("VOID BELOW")], [door(10)], 35.28) == []
+
+
+def _rows(outer_wall, regions):
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    floors = [{"region_id": r["region_id"], "display_name": r["display_name"], "finished_installation_area_m2": 10.0} for r in regions]
+    out = build_takeoff_schedule({"measurements": {"mm_per_pt": 35.28, "floor_measurements": floors}, "skirting": {"total_net_skirting_lm": 20.0}},
+                                 regions=regions, outer_wall=outer_wall)
+    return {r["key"]: r for r in out["rows"]}
+
+
+def test_skirting_is_held_wherever_the_floor_it_runs_round_is_held():
+    apart = [_room("BED 1"), _room("BED 2", 200)]
+    assert _rows(None, apart)["skirting"]["status"] == "Measured"
+    assert _rows({"status": "ABSTAINED"}, apart)["skirting"]["status"] == "Needs review"
+    assert _rows(None, [_room("BED 1"), _room("BED 2", 50)])["skirting"]["status"] == "Needs review"
