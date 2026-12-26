@@ -40,7 +40,7 @@ def sheets_drawn_twice(sheets: Sequence[tuple[int, str]]) -> dict[int, dict[str,
     """
     flats = {i: frozenset(n.upper() for n in _NUMBERED_FLAT_RE.findall(text or "")) for i, text in sheets}
     dwellings = {i: frozenset(n.upper() for n in _ANY_DWELLING_RE.findall(text or "")) for i, text in sheets}
-    storeys = {i: {m[0].upper() for m in _STOREY_TITLE_RE.findall(text or "")} for i, text in sheets}
+    storeys = {i: {m.upper() for m in _STOREY_TITLE_RE.findall(text or "")} for i, text in sheets}
     other_storey = lambda i, j: bool(storeys[i] and storeys[j]) and not storeys[i] & storeys[j]       # a flat on two storeys keeps its number on both
     out: dict[int, dict[str, Any]] = {}
     for k, (i, text) in enumerate(sheets):
@@ -105,6 +105,105 @@ def stacked_storeys(pages: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, A
         levels, corners, marks = levels[::-1], corners[::-1], marks[::-1]
     if any("UP" not in m for m in marks[:-1]) or any("DN" not in m for m in marks[1:]):
         return unproven
+    return _stacked(levels, corners)
+
+
+_ORDINALS = ("GROUND", "FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH")
+
+
+def storey_rank(title: Optional[str]) -> Optional[float]:
+    """How high a plan's title says its storey is, ground at nought; None when it names no storey, or more than one."""
+    found = {m.upper() for m in _STOREY_RE.findall(str(title or ""))}
+    # "LEVEL 1, 2 & 3" and "LEVEL 5-6" are several storeys drawn once
+    if len(found) != 1 or re.search(r"\bTYPICAL\b|\d\s*(?:,|&|\+|-|–|\bAND\b|\bTO\b)\s*\d", str(title), re.IGNORECASE):
+        return None
+    name = found.pop()
+    number = int(m.group()) if (m := re.search(r"\d+$", name)) else None
+    if name.startswith("BASEMENT"):
+        return -1.0 - (number or 1)
+    if name.startswith(("LEVEL", "STOREY")):
+        return float(number or 0)
+    return {"LOWER GROUND": -1.0, "UPPER GROUND": 0.5, "MEZZANINE": 0.5, "LOFT": 50.0, "ATTIC": 50.0, "LOWER": -0.5, "UPPER": 1.0}.get(
+        name, float(_ORDINALS.index(name)) if name in _ORDINALS else None)
+
+
+EDGE_ON_EDGE_MM = 120.0
+SAME_WALLS, WALLS_AT_THE_SAME_PLACE = 0.85, 0.30      # share of the upper storey's outer wall standing on the lower one's
+CLEARLY_BEST = 0.80
+INSIDE_THE_LOWER = 0.95
+MOST_PLACES = 20000
+
+
+def place_on(lower, upper, mm_per_pt: float) -> Optional[tuple[float, float]]:
+    """How far to slide the upper outline, in points, so that it stands on the lower one, or None unless one place is clearly the one."""
+    import numpy as np
+    import shapely
+    from shapely.affinity import translate
+
+    a, b = (g.simplify(30.0 / mm_per_pt) for g in (lower, upper))
+    ring_points = lambda g: [p for x in getattr(g, "geoms", [g]) for p in x.exterior.coords[:-1]]
+    places = np.array([(p[0] - q[0], p[1] - q[1]) for p in ring_points(a) for q in ring_points(b)] + [(0.0, 0.0)])
+    places = places[np.unique(np.round(places * mm_per_pt / 60.0).astype(int), axis=0, return_index=True)[1]]
+    if len(places) > MOST_PLACES:
+        return None
+    near = a.boundary.buffer(EDGE_ON_EDGE_MM / mm_per_pt)
+    shapely.prepare(near)
+    on_edge = []
+    for ring in (x.exterior for x in getattr(b, "geoms", [b])):
+        n = max(4, int(ring.length * mm_per_pt / 250.0))
+        on_edge += [ring.interpolate(k / n, normalized=True).coords[0] for k in range(n)]
+    pts = np.array(on_edge)
+    share = np.array([shapely.contains_xy(near, pts[:, 0] + x, pts[:, 1] + y).mean() for x, y in places])
+    top = int(np.argmax(share))
+    away = np.hypot(*(places - places[top]).T) * mm_per_pt > 600.0
+    if away.any() and share[away].max() > CLEARLY_BEST * share[top]:
+        return None
+    dx, dy = (float(v) for v in places[top])
+    # sheets of one set put every storey at the same place on the page: then fewer shared walls are proof enough
+    if float(np.hypot(dx, dy)) * mm_per_pt <= 150.0 and share[top] >= WALLS_AT_THE_SAME_PLACE:
+        dx = dy = 0.0
+    elif share[top] < SAME_WALLS:
+        return None
+    moved = translate(b, dx, dy)
+    return (dx, dy) if moved.intersection(a).area >= INSIDE_THE_LOWER * moved.area else None
+
+
+def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Mapping[int, Optional[str]], *, drawn_twice: Sequence[int] = ()) -> dict[int, dict[str, Any]]:
+    """Storeys stacked where no stair shows it: each titled as a storey of its own, and its outer wall standing on the one below at one clear place."""
+    levels = [p for p in pages if p.get("status") == "CANDIDATE" and p.get("regions") and int(p["page_index"]) not in drawn_twice]
+    ranks = {int(p["page_index"]): storey_rank(titles.get(int(p["page_index"]))) for p in levels}
+    if len(levels) < 2 or None in ranks.values() or len(set(ranks.values())) != len(ranks):
+        return {}
+    levels = sorted(levels, key=lambda p: ranks[int(p["page_index"])])
+    order = sorted(ranks.values())
+    if any(b - a > 1.5 and b < 50.0 for a, b in zip(order, order[1:])):
+        return {}                                           # a storey between them is on no plan that was read
+    scale = float(levels[0].get("mm_per_pt") or 0.0)
+    if not scale or any(abs(float(p.get("mm_per_pt") or 0.0) / scale - 1.0) > 0.01 for p in levels):
+        return {}
+    outlines = []
+    for p in levels:
+        e = p.get("exterior_wall_envelope") or {}
+        parts = [_polygon(r) for r in (e.get("outer_ring_pdf_pts"), *(e.get("other_outer_rings_pdf_pts") or ()))] if e.get("status") == "CANDIDATE" else []
+        if not parts or None in parts:
+            return {}
+        outlines.append(unary_union(parts))
+    at = [(0.0, 0.0)]
+    for lower, upper in zip(outlines, outlines[1:]):
+        step = place_on(lower, upper, scale)
+        if step is None:
+            return {}
+        at.append((at[-1][0] + step[0], at[-1][1] + step[1]))
+    # the same point of the building on every sheet, in metres
+    out = _stacked(levels, [(-x * scale / 1000.0, -y * scale / 1000.0) for x, y in at])
+    for s in out.values():
+        s["stacked_by"] = "outer_walls"
+    if order[0] >= 0.5:                                     # the first floor is the lowest one read, but it stands on another: no slab under it
+        out[int(levels[0]["page_index"])]["storey_below"] = True
+    return out
+
+
+def _stacked(levels: Sequence[Mapping[str, Any]], corners: Sequence[tuple[float, float]]) -> dict[int, dict[str, Any]]:
     out: dict[int, dict[str, Any]] = {}
     for i, page in enumerate(levels):
         above = None

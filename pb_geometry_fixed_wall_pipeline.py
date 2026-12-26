@@ -510,16 +510,20 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     # Evidence waits until every storey is traced: a lower roof stops where the storey above stands on it.
     storeys={}
     try:
-        from pb_residential_storey_footprints import may_be_storeys_of_one_building, stacked_storeys
+        from pb_residential_storey_footprints import may_be_storeys_of_one_building, stacked_storeys, storeys_by_their_outer_walls
         storeys=stacked_storeys(reports)
         unproven=[i for i,s in storeys.items() if s.get('stacking_unproven')]
         if unproven:
             from pb_source_floor_plan_page_scope import drawn_floor_plan_title
             titles={d.page_index:d.title for d in decisions}
+            from pb_residential_storey_footprints import sheets_drawn_twice
             with fitz.open(stream=payload,filetype='pdf') as title_doc:
                 storey_titles=[titles.get(i) or drawn_floor_plan_title(title_doc[i]) for i in unproven]
+                twice=sheets_drawn_twice([(i,title_doc[i].get_text()) for i in unproven])
+            by_walls=storeys_by_their_outer_walls(reports,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice))
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
+            storeys.update(by_walls)
     except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
         raise RuntimeError('ordered_geometry_storey_reconciliation_failed') from exc
     opening_heights=None
