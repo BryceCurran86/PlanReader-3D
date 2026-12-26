@@ -58,6 +58,7 @@ _DOOR_HHWW_CODE_RE = re.compile(
     r"\b(\d{2})(\d{2})\s+(SGD|ASD|ASSD|SECTIONAL|PANEL(?:\s+LIFT)?|ROLLER|BIFOLD|STACKER|SD)\b",
     re.IGNORECASE,
 )
+DOOR_LEAF_MM = (520, 620, 720, 770, 820, 870, 920, 1020)
 _DOOR_SINGLE_WIDTH_RE = re.compile(
     r"^(?:\d,?\d{3}|[5-9]\d{2})(?:\s*(?:CS|CSD|VSD|RSD|ROBE|SLD|DRS|DOOR|EXT|PANEL|LIFT|ROLLER|SQ\s*SET))?$",
     re.IGNORECASE,
@@ -210,13 +211,16 @@ def bind_nearest_opening_labels(
                 elif _DOOR_SINGLE_WIDTH_RE.match(txt.strip()):
                     t_clean = txt.strip()
                     m_num = re.search(r"(\d,?\d{3}|[5-9]\d{2})", t_clean)
-                    if m_num:
+                    # glass drawn in the wall is a window: a figure alone makes it a door only when it is a door leaf's width,
+                    # as a step, a bench or a setting-out size is printed beside windows too
+                    said_a_door = bool(re.search(r"[A-Z]", t_clean, re.IGNORECASE))
+                    if m_num and (said_a_door or int(m_num.group(1).replace(",", "")) in DOOR_LEAF_MM):
                         w_val = float(int(m_num.group(1).replace(",", "")))
                         if 520.0 <= w_val <= 1500.0 and abs(w_val - geom_w_mm) <= max(130.0, 0.14 * w_val):
                             u = t_clean.upper()
                             up_cat = (
                                 "cavity_slider" if ("CSD" in u or re.search(r"\bCS\b", u))
-                                else ("open_passage" if "SQ" in u else "hinged_door")
+                                else ("open_passage" if "SQ" in u else "robe_slider" if re.search(r"VSD|RSD|ROBE", u) else "sliding_door" if "SLD" in u else "hinged_door")
                             )
                             score = dist + abs(w_val - geom_w_mm) / 100.0 + 0.5
                             if best is None or score < best[0]:

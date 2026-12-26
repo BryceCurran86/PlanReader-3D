@@ -19,6 +19,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from shapely.geometry import Point, Polygon, box as shapely_box
 
+from pb_residential_opening_rules import DOOR_LEAF_MM
+
 Box = tuple[float, float, float, float]
 Token = tuple[str, Box]
 
@@ -38,6 +40,7 @@ _SIZE_CODE_RE = re.compile(r"^[A-Z$]{1,4}(\d{2})(\d{2})(?!\d)")
 _OVERTURNED_TAG_RE = re.compile(r"^([01689]{1,2})M$")
 _BOTH_SIZES_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[X\u00d7]\s*(\d,?\d{3}|\d{3})$")
 _CODE_BESIDE_RE = re.compile(r"^(?:[A-Z]{1,4}-?(\d{2})(\d{2})[A-Z]{0,2}|(\d{2})-(\d{2})[A-Z]{2,3})$")
+_BARE_CODE_RE = re.compile(r"^(\d{2})(\d{2})$")       # "1215": 1200 high by 1500 wide, with no maker's letters
 SIZE_CODE = "size_code_beside_the_opening"
 NO_MARK = "#"
 _SIZE_PAIR_RE = re.compile(r"^(\d,?\d{3}|\d{3})\s*[-X\u00d7\u2013]\s*(\d,?\d{3}|\d{3})$")
@@ -45,9 +48,9 @@ SIZE_BESIDE_OPENING_PT = 30.0
 STACKED_SIZE_BESIDE_PT = 45.0     # past the opening's tag, which is printed first
 STACKED_LINE_GAP_PT = 4.0
 LOWEST_DOOR_MM = 1900.0
-DOOR_LEAF_MM = (520, 620, 720, 770, 820, 870, 920, 1020)
 FRAME_ROUND_LEAF_MM = (30.0, 80.0)
 TAG_BESIDE_OPENING_PT = 45.0
+BARE_CODE_BESIDE_PT = 20.0        # a bare figure could be a dimension: it must sit against the opening
 CARRIED_ON_PT = 10.0
 WIDTH_UNDER_PT = 20.0
 SMALLEST_DRAWN_PT = 14.0         # a 500 mm window drawn at 1:100
@@ -1034,6 +1037,8 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
         elif (code := _CODE_BESIDE_RE.match(str(w[4]).strip().upper())):
             # a maker's size code: AF0918 or 18-21AW, in hundreds
             pairs.append(([float(v) * 100.0 for v in code.groups() if v], w, TAG_BESIDE_OPENING_PT, CODE_WIDTH_AGREES_MM))
+        elif (code := _BARE_CODE_RE.match(str(w[4]).strip())):
+            pairs.append(([float(v) * 100.0 for v in code.groups()], w, BARE_CODE_BESIDE_PT, CODE_WIDTH_AGREES_MM))
     pairs += [(sizes, box, STACKED_SIZE_BESIDE_PT, WIDTH_AGREES_MM) for sizes, box in _stacked_sizes(words)]
     pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _spaced_sizes(words)]
     ways: list[dict[str, dict[str, Any]]] = []
@@ -1041,7 +1046,7 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
         found: dict[str, dict[str, Any]] = {}
         for op in openings:
             b = [float(v) for v in op.get("bounds_pdf_pts") or ()]
-            widths = [op.get(k) for k in ("printed_width_mm", "geometric_width_mm", "width_mm") if isinstance(op.get(k), (int, float))]
+            widths = [op.get(k) for k in ("printed_width_mm", "geometric_width_mm", "width_mm", "gap_width_mm") if isinstance(op.get(k), (int, float))]
             if len(b) != 4 or not widths:
                 continue
             near = []
