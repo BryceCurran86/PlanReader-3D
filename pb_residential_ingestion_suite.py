@@ -2144,8 +2144,9 @@ def trace_outlined_vector_floor_plan(
             regions, closed_spaces, names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
         settled = outdoors_parted_at_the_glass(settled, drawn_openings.get("openings") or (), names_printed, mm_per_pt=mm_per_pt)
-        from pb_residential_room_cells import outdoors_named_by_an_arrow
+        from pb_residential_room_cells import beds_given_back_to_their_room, outdoors_named_by_an_arrow
         settled = outdoors_named_by_an_arrow(settled, drw, native_words)
+        settled = beds_given_back_to_their_room(settled, mm_per_pt=mm_per_pt)
         if settled != regions:
             regions = settled
             labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))

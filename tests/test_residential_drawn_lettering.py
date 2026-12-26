@@ -41,3 +41,20 @@ def test_room_names_an_alteration_plan_prints():
     assert names("Flexible") == ["FLEXIBLE ROOM"]
     assert names("Ex Loung") == ["EX LOUNGE"]
     assert names("Flexible duct") == names("use flexible") == []
+
+
+def test_a_name_printed_on_the_bed_takes_the_floor_round_it():
+    from pb_residential_room_cells import beds_given_back_to_their_room
+
+    def region(name, pts):
+        return {"role": "named_region" if name else "unclassified_enclosed_region", "labels": [name] if name else [], "display_name": name or "Unlabelled",
+                "area_m2": 1.0, "polygon_pdf_pts": pts, "interior_hole_rings_pdf_pts": []}
+
+    bed = [(40, 0), (80, 0), (80, 55), (40, 55)]
+    floor = [(0, 0), (37, 0), (37, 58), (83, 58), (83, 0), (110, 0), (110, 100), (0, 100)]
+    room, = beds_given_back_to_their_room([region("BEDROOM", bed), region(None, floor)], mm_per_pt=35.277778)
+    assert room["labels"] == ["BEDROOM"] and 13.0 < room["area_m2"] < 13.8
+    # a robe is that small, and a wall away is another space
+    assert len(beds_given_back_to_their_room([region("ROBE", bed), region(None, floor)], mm_per_pt=35.277778)) == 2
+    apart = [(0, 0), (30, 0), (30, 65), (90, 65), (90, 0), (110, 0), (110, 100), (0, 100)]
+    assert len(beds_given_back_to_their_room([region("BEDROOM", bed), region(None, apart)], mm_per_pt=35.277778)) == 2

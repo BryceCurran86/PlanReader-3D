@@ -651,6 +651,44 @@ ONE_LINE_MM = 60.0
 ROOF_WORD_RE = re.compile(r"\bROOF\b", re.IGNORECASE)
 
 
+BESIDE_THE_BED_MM = 200.0
+
+
+def beds_given_back_to_their_room(regions, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """The bed or table a room's name is printed on, joined with the floor with no name that lies right round it.
+
+    A space far too small for the bedroom or living room it is named as, with one nameless floor against at least half of its
+    edge and no wall between them, is a piece of furniture on that floor."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    m2, reach = (mm_per_pt / 1000.0) ** 2, BESIDE_THE_BED_MM / 2.0 / mm_per_pt
+    shapes = [Polygon(r["polygon_pdf_pts"], r.get("interior_hole_rings_pdf_pts") or ()).buffer(0) if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon()
+              for r in regions]
+    out, gone = [dict(r) for r in regions], set()
+    for i, r in enumerate(regions):
+        bed = shapes[i]
+        if r.get("role") != "named_region" or bed.is_empty or bed.area * m2 >= MIN_LIVING_SPACE_M2 \
+                or not any(_LIVED_IN_RE.search(str(t)) for t in r.get("labels") or ()):
+            continue
+        near = [j for j, s in enumerate(shapes) if j != i and j not in gone and regions[j].get("role") != "named_region" and not s.is_empty
+                and bed.exterior.intersection(s.buffer(2.0 * reach)).length >= 0.5 * bed.exterior.length]
+        if len(near) != 1 or shapes[near[0]].area < bed.area:
+            continue
+        whole = unary_union([bed, shapes[near[0]]]).buffer(reach, join_style=2).buffer(-reach, join_style=2)
+        whole = whole.difference(unary_union([s for k, s in enumerate(shapes) if k not in (i, near[0])]))
+        whole = max(getattr(whole, "geoms", [whole]), key=lambda g: g.area)
+        if whole.area < 0.98 * (bed.area + shapes[near[0]].area):
+            continue
+        gone.add(near[0])
+        shapes[i] = whole
+        out[i].update(area_m2=round(whole.area * m2, 3), polygon_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in whole.exterior.coords[:-1]],
+                      interior_hole_rings_pdf_pts=[[[round(x, 3), round(y, 3)] for x, y in ring.coords[:-1]] for ring in whole.interiors],
+                      room_basis="floor_round_the_bed_its_name_is_printed_on",
+                      finish_hints=list(r.get("finish_hints") or ()) or list(regions[near[0]].get("finish_hints") or ()))
+    return [r for k, r in enumerate(out) if k not in gone]
+
+
 def roofs_seen_below(regions, words, *, mm_per_pt: float) -> list[dict[str, Any]]:
     """Unnamed spaces with "ROOF" printed in them are the roof of the storey below, seen past the edge of this one."""
     from shapely.geometry import Point, Polygon
