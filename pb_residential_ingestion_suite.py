@@ -2170,6 +2170,10 @@ def trace_outlined_vector_floor_plan(
             if traced.get("status") != "CANDIDATE":
                 from pb_residential_shaded_floor_outline import envelope_of_tinted_floors
                 traced = envelope_of_tinted_floors(traced, drw, native_words, mm_per_pt=mm_per_pt)
+            if traced.get("status") != "CANDIDATE":
+                from pb_residential_wall_strip_outline import envelope_of_wall_strips
+                traced = envelope_of_wall_strips(traced, drw, drawn_openings.get("openings") or (), rooms, native_words, mm_per_pt=mm_per_pt,
+                                                 region_of_interest=(bx0, by0, bx1, by1))
             if traced.get("status") == "CANDIDATE" and holds_only_a_corner_of_the_home(traced, names_printed, mm_per_pt=mm_per_pt):
                 traced = {k: v for k, v in dict(traced, status="ABSTAINED", reason="holds_only_a_corner_of_the_home").items()
                           if k not in ("outer_ring_pdf_pts", "other_outer_rings_pdf_pts", "perimeter_m", "footprint_area_m2", "bbox_m")}
