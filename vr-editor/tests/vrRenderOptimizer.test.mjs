@@ -103,5 +103,6 @@ test("createStaticArchitectureBatch preserves vertexColors color attribute so pa
   assert.ok(mergedColor, "merged geometry must retain vertex color attribute");
   assert.ok(mergedColor.getX(0) > 0.9, "vertex color R must remain bright, not black");
   assert.equal(batchMesh.material.vertexColors, true);
+  assert.equal(batchMesh.frustumCulled, false, "merged architectural batches must not frustum-cull in stereo XR");
   batcher.dispose();
 });
