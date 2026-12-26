@@ -5,6 +5,7 @@ wall only if something is drawn all the way across the gap: the glass of a windo
 room named on the plan is inside it and no porch, balcony or alfresco is."""
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from typing import Any
@@ -21,7 +22,7 @@ LEAST_SOLID_RUN_M = 15.0
 FIGURE_BESIDE_MM = 700.0
 BESIDE_MM = 6000.0                # a room named this near the line belongs to the house
 MOST_LINES = 6000
-OTHER_ROOM_RE = re.compile(r"^(?:FLEX(?:IBLE)?|OFFICE|MEDIA|SITTING|RETREAT|ROBE|WIP|PANTRY|SCULLERY|SCUL|KIT|MUD|GYM|WORKSHOP|HALL|HALLWAY|FOYER|STUDIO|PDR|P'DR|LDY|LDRY)$", re.I)
+OTHER_ROOM_RE = re.compile(r"^(?:FLEX(?:IBLE)?|OFFICE|MEDIA|SITTING|RETREAT|ROBE|WIP|PANTRY|SCULLERY|SCUL|KIT|MUD|GYM|WORKSHOP|HALL|HALLWAY|FOYER|STUDIO|PDR|P'DR|LDY|LDRY)$", re.IGNORECASE)
 FEWEST_READ_NAMES = 3             # where the names had to be read off the picture
 ROOMS_INSIDE = 0.97
 
@@ -74,7 +75,7 @@ def solid_wall_faces(drawings, mm_per_pt: float, region_of_interest=None) -> lis
         for part in getattr(g, "geoms", [g]):
             for ring in (part.exterior, *part.interiors):
                 c = [tuple(p) for p in ring.simplify(0.05).coords]
-                out += [(99.0, a, b, math.dist(a, b)) for a, b in zip(c, c[1:]) if math.dist(a, b) * mm_per_pt >= LEAST_LINE_MM]
+                out += [(99.0, a, b, math.dist(a, b)) for a, b in itertools.pairwise(c) if math.dist(a, b) * mm_per_pt >= LEAST_LINE_MM]
     return out
 
 
@@ -89,7 +90,7 @@ def wall_strips(lines, mm_per_pt: float) -> list[tuple[Any, tuple[float, float],
     for _w, a, b, n in lines:
         ux, uy = (b[0] - a[0]) / n, (b[1] - a[1]) / n
 
-        def at(s, t):
+        def at(s, t, a=a, ux=ux, uy=uy):
             return a[0] + s * ux - t * uy, a[1] + s * uy + t * ux
 
         for j in tree.query(LineString((a, b)).buffer((THICK_MM + 10.0) * pt)):
@@ -118,10 +119,10 @@ def _drawn_gaps(strips, body, light, mm_per_pt: float) -> list[Any]:
     for shape, (ux, uy), thick, n in strips:
         c, h = shape.centroid, thick / 2.0
         for way in (1.0, -1.0):
-            def at(s, t):
+            def at(s, t, way=way, c=c, ux=ux, uy=uy):
                 return c.x + way * s * ux - t * uy, c.y + way * s * uy + t * ux
 
-            def seen(p):
+            def seen(p, way=way, c=c, ux=ux, uy=uy):
                 return way * ((p[0] - c.x) * ux + (p[1] - c.y) * uy), (p[1] - c.y) * ux - (p[0] - c.x) * uy
 
             # butted into a wall across it, this wall may go on beyond that one
@@ -177,7 +178,11 @@ def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: flo
     from shapely.ops import unary_union
 
     from pb_residential_shaded_floor_outline import doors_and_glass_between_walls
-    from pb_residential_wall_envelope import _ROOM_NAME_RE, FEWEST_NAMES, OUTDOOR_SPACE_RE
+    from pb_residential_wall_envelope import (
+        _ROOM_NAME_RE,
+        FEWEST_NAMES,
+        OUTDOOR_SPACE_RE,
+    )
 
     if envelope.get("status") == "CANDIDATE" or not mm_per_pt:
         return dict(envelope)

@@ -11,9 +11,9 @@ from typing import Any
 
 BASIS = "outline_of_solid_walls_and_the_tinted_floors_between_them"
 FLAT_TAG_RE = re.compile(r"^(?!NO\.|RL|IL|FL|FFL)(?:[A-Z]{1,3}\d?\.\d{2}|(?:APT|UNIT)\.?\d{1,3})$")     # not a neighbour's number or a level
-SHARED_RE = re.compile(r"^(?:LOBBY|CORRIDOR|FOYER|STAIRS?|LIFT(?:-?\d+)?|[BF]S-?\d+|SERVICES)$", re.I)
-ROOM_RE = re.compile(r"^(?:MEETING|FITNESS|GYM|MULTI-FUNCTION|LOUNGE|BICYCLE|WC-SHOWER|CHANGE|OFFICE|RETAIL)$", re.I)
-OUTSIDE_RE = re.compile(r"BALCONY|TERRACE|FORECOURT|COURTYARD|GARDEN|PATIO|LAWN|OPEN|\bPOS\b|DECK", re.I)
+SHARED_RE = re.compile(r"^(?:LOBBY|CORRIDOR|FOYER|STAIRS?|LIFT(?:-?\d+)?|[BF]S-?\d+|SERVICES)$", re.IGNORECASE)
+ROOM_RE = re.compile(r"^(?:MEETING|FITNESS|GYM|MULTI-FUNCTION|LOUNGE|BICYCLE|WC-SHOWER|CHANGE|OFFICE|RETAIL)$", re.IGNORECASE)
+OUTSIDE_RE = re.compile(r"BALCONY|TERRACE|FORECOURT|COURTYARD|GARDEN|PATIO|LAWN|OPEN|\bPOS\b|DECK", re.IGNORECASE)
 MAX_WALL_MM = 700.0                 # a basement's retaining wall
 LEAST_WALL_RUN_M = 60.0
 TOUCH_MM = 150.0                    # a floor's tint stops at the wall's face, or at the glass
@@ -101,7 +101,7 @@ def straight_across_steps(ring, mm_per_pt: float, *, outside=None, open_air=(), 
                 continue
             ux, uy = (b[0] - a[0]) / run, (b[1] - a[1]) / run
 
-            def seen(p):
+            def seen(p, b=b, ux=ux, uy=uy):
                 return ((p[0] - b[0]) * ux + (p[1] - b[1]) * uy) * mm_per_pt, ((p[1] - b[1]) * ux - (p[0] - b[0]) * uy) * mm_per_pt
 
             for k in range(2, min(60, n - 2)):

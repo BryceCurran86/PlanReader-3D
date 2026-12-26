@@ -2,7 +2,11 @@
 import fitz
 import pytest
 
-from pb_residential_numbered_storey_heights import height_of_numbered_storeys, storeys_and_sizes, storeys_titled
+from pb_residential_numbered_storey_heights import (
+    height_of_numbered_storeys,
+    storeys_and_sizes,
+    storeys_titled,
+)
 
 PT = 72.0 / 25.4 / 50.0      # 1:50, points per mm
 

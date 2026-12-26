@@ -6,7 +6,8 @@ held against the outline: they never move it.
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 ON_THE_MARK_MM = 60.0
 SAME_LINE_PT = 1.0
@@ -67,7 +68,11 @@ def outside_wall_by_the_marks(
     """
     from shapely.geometry import Polygon
 
-    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape, outline_without_decks
+    from pb_residential_wall_envelope import (
+        OUTDOOR_SPACE_RE,
+        outline_shape,
+        outline_without_decks,
+    )
 
     kept = dict(with_rooms)
     sizes = [s for s in sizes if abs(s["mm_per_pt"] / mm_per_pt - 1.0) <= SCALE_AGREES]

@@ -7,7 +7,8 @@ same rise from floor to floor, and only when those all agree.
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import fitz
 
@@ -75,7 +76,7 @@ def storeys_and_sizes(page: Any) -> tuple[dict[int, float], dict[int, set[int]]]
     return {k: v.pop() for k, v in levels.items() if len(v) == 1}, sized
 
 
-def storeys_titled(title: Optional[str]) -> set[int]:
+def storeys_titled(title: str | None) -> set[int]:
     """The storeys a plan's title names: "LEVEL 1, 2 & 3 PLAN" is three, "Level 5-6 (Typical)" is two."""
     plain = " ".join(str(title or "").upper().replace("\u2013", "-").split())
     found = {0} if re.search(r"\bGROUND\b", plain) and not re.search(r"\b(?:LOWER|UPPER)\s+GROUND\b", plain) else set()
@@ -87,7 +88,7 @@ def storeys_titled(title: Optional[str]) -> set[int]:
     return found
 
 
-def height_of_numbered_storeys(sheets: Sequence[tuple[Mapping[int, float], Mapping[int, set[int]]]], title: Optional[str]) -> tuple[Optional[float], str]:
+def height_of_numbered_storeys(sheets: Sequence[tuple[Mapping[int, float], Mapping[int, set[int]]]], title: str | None) -> tuple[float | None, str]:
     """(ceiling height, how) for the storeys the plan is titled, or (None, "")."""
     levels: dict[int, set[float]] = {}
     sized: dict[int, set[int]] = {}

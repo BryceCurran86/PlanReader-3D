@@ -1,5 +1,7 @@
 """An apartment block's basement: thick retaining walls, service rooms named on two lines, and one large car park."""
 
+import itertools
+
 from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
 from pb_residential_room_cells import printed_room_names, rooms_between_painted_walls
 from pb_residential_wall_envelope import envelope_round_named_dwellings
@@ -10,7 +12,7 @@ MM = 70.56                                                                      
 
 def fill(x0, y0, x1, y1):
     corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
-    return {"type": "f", "fill": (0.25, 0.25, 0.25), "rect": (x0, y0, x1, y1), "items": [("l", a, b) for a, b in zip(corners, corners[1:])]}
+    return {"type": "f", "fill": (0.25, 0.25, 0.25), "rect": (x0, y0, x1, y1), "items": [("l", a, b) for a, b in itertools.pairwise(corners)]}
 
 
 def text(name, x, y, block):

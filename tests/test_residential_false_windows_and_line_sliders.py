@@ -1,5 +1,4 @@
 """Solid wall along a would-be window, single-line sliding doors, and a sheet with two outlines."""
-import fitz
 from shapely.geometry import Polygon, box
 
 from pb_residential_opening_heights import OpeningHeightReader

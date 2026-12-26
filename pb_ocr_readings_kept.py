@@ -11,6 +11,7 @@ import io
 import json
 import os
 import tempfile
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,12 +35,10 @@ def _reader_identity() -> str:
     models = sorted((Path(rapidocr.__file__).parent / "models").glob("*"))
     parts = [getattr(rapidocr, "__version__", ""), onnxruntime.__version__]
     parts += [hashlib.sha256(p.read_bytes()).hexdigest() for p in models if p.is_file()]
-    try:
-        from importlib.metadata import version
+    from importlib.metadata import PackageNotFoundError, version
 
+    with suppress(PackageNotFoundError):  # the model files already say which reader this is
         parts.append(version("rapidocr"))
-    except Exception:  # noqa: BLE001 - the model files already say which reader this is
-        pass
     return "|".join(parts)
 
 

@@ -4,7 +4,11 @@ import math
 import fitz
 import pytest
 
-from pb_residential_shaded_floor_outline import BASIS, envelope_of_tinted_floors, straight_across_steps
+from pb_residential_shaded_floor_outline import (
+    BASIS,
+    envelope_of_tinted_floors,
+    straight_across_steps,
+)
 
 MM = 35.277778          # 1:100
 GREY, TINT, OTHER = (0.58, 0.60, 0.63), (0.85, 0.83, 0.77), (0.70, 0.76, 0.78)

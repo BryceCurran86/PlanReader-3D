@@ -8,8 +8,8 @@ import os
 import re
 from typing import Any
 
-_TYPE_RE = re.compile(r"^(?:TYP|TYPE)\.?\s+([A-Z0-9][A-Z0-9_-]{0,7})$", re.I)
-_CODE_RE = re.compile(r"^([A-Z0-9][A-Z0-9_-]{0,7})\+*$", re.I)
+_TYPE_RE = re.compile(r"^(?:TYP|TYPE)\.?\s+([A-Z0-9][A-Z0-9_-]{0,7})$", re.IGNORECASE)
+_CODE_RE = re.compile(r"^([A-Z0-9][A-Z0-9_-]{0,7})\+*$", re.IGNORECASE)
 _SCALE_RE = re.compile(r"\b1\s*:\s*(\d{2,3})\b")
 CELL_MM = 50.0
 REACH_MM = 14000.0                  # from the flat's label to the far side of the flat

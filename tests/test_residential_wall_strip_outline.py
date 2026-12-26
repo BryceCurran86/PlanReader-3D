@@ -1,4 +1,6 @@
 """Outer wall read from pairs of heavy lines, carried on across openings that are drawn but were not read."""
+import itertools
+
 import fitz
 import pytest
 
@@ -14,7 +16,7 @@ def _sheet(*, sill=True, porch=False, note=False, outside_room=False):
     doc = fitz.open()
     page = doc.new_page(width=900, height=700)
     at = lambda x, y: fitz.Point(150 + x * M, 150 + y * M)
-    heavy = lambda *pts: [page.draw_line(at(*a), at(*b), color=(0, 0, 0), width=1.0) for a, b in zip(pts, pts[1:])]
+    heavy = lambda *pts: [page.draw_line(at(*a), at(*b), color=(0, 0, 0), width=1.0) for a, b in itertools.pairwise(pts)]
     light = lambda a, b: page.draw_line(at(*a), at(*b), color=(0, 0, 0), width=0.24)
     heavy((4, 8), (0, 8), (0, 0), (12, 0), (14, 8), (7, 8), (7, 7.75), (13.68, 7.75), (11.8, 0.25), (0.25, 0.25), (0.25, 7.75), (4, 7.75), (4, 8))
     heavy((6, 0.25), (6, 6))
@@ -86,7 +88,7 @@ def _altered(*, glass=True, office=False, dimension=False):
     at = lambda x, y: fitz.Point(150 + x * M, 150 + y * M)
     for x0, y0, x1, y1 in ((0, 0, 8, .25), (0, 7.75, 8, 8), (0, 0, .25, 8), (7.75, 0, 8, 8), (4, 0, 4.1, 8)):
         page.draw_rect(fitz.Rect(at(x0, y0), at(x1, y1)), color=None, fill=(.5, .5, .5))
-    heavy = lambda *pts: [page.draw_line(at(*a), at(*b), color=(0, 0, 0), width=1.0) for a, b in zip(pts, pts[1:])]
+    heavy = lambda *pts: [page.draw_line(at(*a), at(*b), color=(0, 0, 0), width=1.0) for a, b in itertools.pairwise(pts)]
     heavy((8, 0), (12, 0), (12, 8), (11.75, 8), (11.75, .25), (8, .25))
     heavy((10.5, .25), (10.5, 6))
     heavy((10.6, .25), (10.6, 6))

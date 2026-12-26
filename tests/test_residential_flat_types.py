@@ -30,7 +30,7 @@ def _set(plans, floor_type="TYP 1B_01"):
 
 
 def _names(plans, on_floor, floor_type="TYP 1B_01", **how):
-    doc, floor = _set(plans, floor_type)
+    _doc, floor = _set(plans, floor_type)
     return names_from_flat_types(
         floor, _walls(on_floor, FLOOR_MM, (250, 180), **how), mm_per_pt=FLOOR_MM,
         walls_of=lambda sheet, mm: _walls(plans[sheet.number - 1][1], mm, (150, 150)),
@@ -60,7 +60,7 @@ def test_no_names_when_no_sheet_has_these_walls():
 
 
 def test_a_sentence_about_a_type_is_no_flat():
-    doc, floor = _set([], "TYPE AND")
+    _doc, floor = _set([], "TYPE AND")
     assert flat_type_labels(floor) == []
 
 

@@ -71,8 +71,9 @@ def test_the_last_word_says_a_space_is_outdoors():
 
 
 def test_a_numbered_deck_missed_on_the_whole_sheet_is_read_close_up():
-    import fitz
     from types import SimpleNamespace
+
+    import fitz
 
     from pb_residential_outdoor_edges import outdoor_numbers_read_close_up
 

@@ -1,7 +1,11 @@
 """Rooms are sorted by the names plans really print, and a name nobody knows holds the skirting instead of dropping out of it."""
 import pytest
 
-from pb_residential_room_geometry import _classify_space, names_the_lists_do_not_know, voids_with_a_hall_in_them
+from pb_residential_room_geometry import (
+    _classify_space,
+    names_the_lists_do_not_know,
+    voids_with_a_hall_in_them,
+)
 
 
 @pytest.mark.parametrize("name, kind", [
