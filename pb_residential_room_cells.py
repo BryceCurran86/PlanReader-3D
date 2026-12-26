@@ -789,13 +789,26 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
     wall_side = solid.buffer(25.0 * mm, join_style=2)
     made = 0
     boards = strips.buffer(-half, join_style=2).buffer(half, join_style=2)
+
+    def as_one(k, piece):
+        others = unary_union([s for j, s in enumerate(shapes) if j != k])
+        one = unary_union([shapes[k], piece]).buffer(gap / 2.0 + 0.01, join_style=2).buffer(-gap / 2.0 - 0.01, join_style=2)
+        one = unary_union([one.difference(unary_union([solid, others])), shapes[k], piece.difference(others)]).buffer(0)
+        return max(getattr(one, "geoms", [one]), key=lambda g: g.area)
+
+    def touches_by_a_hair(one, room, piece) -> bool:
+        """The two hold together only at a neck far too narrow to walk or reach through: a thin wall stands between them."""
+        core = one.buffer(-HAIR_NECK_MM / 2.0 * mm, join_style=2)
+        return one.area >= room.area + 0.9 * piece.area and not any(
+            g.intersection(room).area >= 0.5 * room.area and g.intersection(piece).area >= 0.3 * piece.area for g in getattr(core, "geoms", [core]))
+
     # first parted at every wall line, then, for what is left behind sinks and bench fronts, at walls alone
     for parted_by in (line.difference(boards), Polygon()):
         left = outline.difference(unary_union([*shapes, solid, parted_by]))
         left = left.buffer(-thin, join_style=2).buffer(thin, join_style=2)
         pieces = sorted((g for g in getattr(left, "geoms", [left]) if g.area * m2 >= MIN_CUPBOARD_M2), key=lambda g: -g.area)
         for piece in pieces:
-            best, length = None, OPEN_TO_A_ROOM_MM * mm
+            best, length, joined = None, OPEN_TO_A_ROOM_MM * mm, Polygon()
             for k, room in enumerate(shapes):
                 if room.is_empty or piece.distance(room) > gap:
                     continue
@@ -803,8 +816,8 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                 near = piece.exterior.intersection(room.buffer(gap, join_style=2))
                 between = unary_union([piece, room]).buffer(gap / 2.0, join_style=2).buffer(-gap / 2.0, join_style=2).difference(unary_union([piece, room]))
                 met = max(near.difference(wall_side).length, near.difference(between.intersection(drawn).buffer(gap * 1.1)).length)
-                if met >= length:
-                    best, length = k, met
+                if met >= length and not touches_by_a_hair(one := as_one(k, piece), room, piece):
+                    best, length, joined = k, met, one
             # floor with a room name of its own printed in it is that room, not more of the one beside it
             own = [] if piece.area * m2 < MIN_ROOM_M2 else [n for n in dict.fromkeys(t for t, x, y in names if piece.contains(Point(x, y))
                    and not OUTDOOR_SPACE_RE.search(t)) if best is None or n not in (out[best].get("labels") or ())]
@@ -816,10 +829,7 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                 is_void = any(re.search(r"\bVOID\b", str(n), re.IGNORECASE) for n in out[best].get("labels") or ())       # open air with little drawn in it
                 if given > had and given * m2 >= MOST_GIVEN_TO_A_SMALLER_ROOM_M2 and not is_void:
                     continue
-                others = unary_union([s for j, s in enumerate(shapes) if j != best])
-                one = unary_union([shapes[best], piece]).buffer(gap / 2.0 + 0.01, join_style=2).buffer(-gap / 2.0 - 0.01, join_style=2)
-                one = unary_union([one.difference(unary_union([solid, others])), shapes[best], piece.difference(others)]).buffer(0)
-                one = max(getattr(one, "geoms", [one]), key=lambda g: g.area)
+                one = joined
                 if one.area < shapes[best].area + 0.9 * piece.area:
                     continue
                 shapes[best] = one
@@ -857,6 +867,7 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
 
 
 HALL_DOORWAYS = 3
+HAIR_NECK_MM = 50.0           # two spaces that hold together at no more than this are not open to each other
 MIN_HALL_M2 = 1.5
 
 
