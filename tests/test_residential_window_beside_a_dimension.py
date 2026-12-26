@@ -22,3 +22,17 @@ def test_a_door_leafs_width_still_does():
 @pytest.mark.parametrize("text,kind", [("1,500 VSD", "robe_slider"), ("1,500 RSD", "robe_slider"), ("1,500 SLD", "sliding_door")])
 def test_a_width_said_to_be_a_sliding_door_is_one_and_not_a_swinging_door(text, kind):
     assert read(text, 49.9) == kind
+
+
+def _named(tag, height, other=("W10", 60.0)):
+    from pb_residential_opening_heights import OpeningHeightReader
+    glass = {"opening_id": "g", "opening_category": "window", "bounds_pdf_pts": [100.0, 100.0, 142.0, 103.0]}
+    words = [(115.0, 125.0, 127.0, 131.0, tag), (115.0, 103.0 + other[1], 127.0, 110.0 + other[1], other[0])]
+    return OpeningHeightReader._named([glass], words, {"g": {"height_mm": height}})["g"].get("opening_category")
+
+
+def test_glass_as_high_as_a_door_with_a_doors_tag_is_a_sliding_door():
+    assert _named("D03", 2100.0) == "sliding_door"
+    assert _named("W03", 2100.0) is None                       # a full-height window
+    assert _named("D03", 1200.0) is None                       # no door is that low
+    assert _named("D03", 2100.0, ("W10", 24.0)) is None        # two tags as near as each other

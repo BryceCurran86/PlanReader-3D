@@ -967,6 +967,13 @@ def _tag_beside(op: Mapping[str, Any], printed_tags: Sequence[tuple[str, Sequenc
     return near[0][1] if near and all(key == near[0][1] or away > 1.5 * near[0][0] + 5.0 for away, key in near) else ""
 
 
+def _glass_tagged_as_a_door(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]]) -> set[str]:
+    """Glazed openings whose nearest printed tag is a door's (D03), plainly nearer than any other."""
+    tags = [(str(w[4]).strip().upper(), w) for w in words or () if re.fullmatch(r"(?:D|SD|GD|W|GW)-?\d{1,3}[A-Z]?", str(w[4]).strip().upper())]
+    return {str(o.get("opening_id")) for o in openings
+            if re.match(r"(?:D|SD|GD)-?\d", _tag_beside(o, tags, {key for key, _w in tags}))}
+
+
 def is_a_framed_leaf(op: Mapping[str, Any]) -> bool:
     """A gap read as an open passage with a door leaf's width printed in it, drawn a frame wider: the door was drawn standing open."""
     leaf, gap = op.get("printed_width_mm"), op.get("geometric_width_mm")
@@ -1353,7 +1360,7 @@ class OpeningHeightReader:
                 tabled[oid] = row
         outer_bare = {str(o.get("opening_id")) for o in outer} & bare - set(tabled)
         if not outer_bare:
-            return self._named(openings, {oid: row for oid, row in tabled.items() if oid in bare})
+            return self._named(openings, words, {oid: row for oid, row in tabled.items() if oid in bare})
         found: dict[str, dict[str, Any]] = {}
         for (page, oid), row in self.elevations().items():
             if page == page_index:
@@ -1363,11 +1370,14 @@ class OpeningHeightReader:
                                                               words=words, unread=unread).items():
                 if row["height_source"] == "schedule_tag" or oid not in found:
                     found[oid] = row                               # a printed size beats one measured off an elevation
-        return self._named(openings, {oid: row for oid, row in {**{k: v for k, v in found.items() if k in outer_bare}, **tabled}.items() if oid in bare})
+        return self._named(openings, words, {oid: row for oid, row in {**{k: v for k, v in found.items() if k in outer_bare}, **tabled}.items() if oid in bare})
 
     @staticmethod
-    def _named(openings: Sequence[Mapping[str, Any]], got: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """An opening read as a bare gap that carries the tag of a scheduled door is that door."""
+    def _named(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], got: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """An opening read as a bare gap that carries the tag of a scheduled door is that door, and so is glass as high as a door with a door's tag."""
+        glazed_doors = _glass_tagged_as_a_door([o for o in openings if o.get("opening_category") == "window"
+                                                and (got.get(str(o.get("opening_id"))) or {}).get("height_mm", 0.0) >= LOWEST_DOOR_MM], words)
+        got = {oid: dict(row, opening_category="sliding_door") if oid in glazed_doors else row for oid, row in got.items()}
         gaps = {str(o.get("opening_id")) for o in openings if o.get("opening_category") == "open_passage"}
         doors = {str(o.get("opening_id")) for o in openings if o.get("opening_category") in _SWINGING}
         got = {oid: row for oid, row in got.items() if oid not in doors or row["height_mm"] >= LOWEST_DOOR_MM}     # no door is that low
