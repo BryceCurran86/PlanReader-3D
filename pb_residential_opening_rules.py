@@ -333,12 +333,22 @@ def room_is_at_opening(poly: Polygon, opening_box: Any, mm_per_pt: Optional[floa
     return False
 
 
+SET_BACK_MM = 150.0
+
+
 def _place_on_outer_wall(row: dict[str, Any], outer_wall: Any, regions, mm_per_pt: float) -> None:
     """Outside or inside wall by the traced outer wall line, not by how many named rooms were found beside the opening."""
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
     opening = box(*row["bounds_pdf_pts"])
-    outside = outer_wall.boundary.distance(opening) * mm_per_pt <= 60.0
+    away = outer_wall.boundary.distance(opening) * mm_per_pt
+    outside = away <= 60.0
+    if not outside and away <= SET_BACK_MM and row.get("opening_category") in ("window", "sliding_door", "stacker"):
+        # glass set back in a thick wall is in the outer wall when the open air is on one side of it
+        from pb_residential_opening_heights import _outward_side
+
+        homes = list(getattr(outer_wall, "geoms", [outer_wall]))
+        outside = _outward_side(tuple(row["bounds_pdf_pts"]), min(homes, key=lambda h: h.distance(opening)), mm_per_pt) is not None
     for reg in regions:
         name = str(reg.get("display_name") or "")
         if not outside and OUTDOOR_SPACE_RE.search(name) and not _INDOOR_ROOM_RE.search(name) and len(reg.get("polygon_pdf_pts") or ()) >= 3:

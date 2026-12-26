@@ -53,3 +53,26 @@ def test_painted_walls_read_the_same_when_the_sheet_has_been_turned():
     corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 6.0), (0.0, 6.0)]
     lines = [("l", corners[k], corners[(k + 1) % 4]) for k in range(4)]
     assert [round(w.area) for w in walls_as_painted([{"fill": (0, 0, 0), "rect": (0, 0, 100, 6), "items": lines}], mm_per_pt=35.28)] == [600]
+
+
+def test_a_window_set_back_in_a_thick_outer_wall_is_an_outside_window():
+    from shapely.geometry import box
+
+    from pb_residential_opening_rules import _place_on_outer_wall
+
+    home, mm = box(0, 0, 300, 200), 35.28
+    row = {"opening_category": "window", "bounds_pdf_pts": [2.3, 50, 7, 70], "wall_location": "internal", "adjacent_room_ids": ["a", "b"]}
+    _place_on_outer_wall(row, home, [], mm)
+    assert row["wall_location"] == "external"
+    inside = {"opening_category": "window", "bounds_pdf_pts": [40, 50, 44, 70], "wall_location": "internal"}
+    _place_on_outer_wall(inside, home, [], mm)
+    assert inside["wall_location"] == "internal"
+
+
+def test_a_gap_in_a_thin_wall_along_a_named_robe_is_the_robe_door():
+    from pb_residential_sliding_panels import robe_beside
+
+    word = (40, 8, 60, 14, "robe")
+    assert robe_beside([0, 0, 85, 2.7], [word], mm_per_pt=35.28) == "robe"
+    assert robe_beside([0, 0, 85, 7.0], [word], mm_per_pt=35.28) is None          # an outside wall's thickness: a window
+    assert robe_beside([0, 0, 85, 2.7], [(40, 30, 60, 36, "robe")], mm_per_pt=35.28) is None

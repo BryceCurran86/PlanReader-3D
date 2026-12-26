@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 PANEL_THICK_MM = (15.0, 60.0)
 PANEL_LONG_MM = (350.0, 2600.0)
@@ -184,6 +184,24 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
 LEAF_STEP_MM = (10.0, 100.0)          # one leaf's line beside the next
 LEAF_TO_WALL_MM = 400.0             # the leaves may be drawn standing a little open
 LEAF_LAP_SHARE = 0.4
+
+
+THIN_WALL_MM = 120.0              # an inside wall; an outside window sits in a thicker one
+ROBE_BESIDE_MM = 700.0            # a robe's depth: its name stands within it
+
+
+def robe_beside(bounds, words: Sequence[Sequence[Any]], *, mm_per_pt: float) -> Optional[str]:
+    """The robe name printed in the shallow space along a gap in a thin wall, or None."""
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    level = x1 - x0 >= y1 - y0
+    if min(x1 - x0, y1 - y0) * mm_per_pt > THIN_WALL_MM:
+        return None
+    for w in words or ():
+        x, y = (w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0
+        along, off = (x0 <= x <= x1, max(y0 - y, y - y1)) if level else (y0 <= y <= y1, max(x0 - x, x - x1))
+        if along and 0 < off * mm_per_pt <= ROBE_BESIDE_MM and _ROBE_RE.match(str(w[4]).strip().strip(".,()").upper()):
+            return str(w[4])
+    return None
 
 
 def leaves_between_solid_walls(segs, walls, *, mm_per_pt: float, words: Sequence[Sequence[Any]] = ()) -> list[dict[str, Any]]:

@@ -1646,8 +1646,11 @@ def detect_drawn_plan_openings(
     # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
     unnamed_panels: list[dict[str, Any]] = []
     if mm_per_pt and mm_per_pt > 0:
-        from pb_residential_sliding_panels import leaves_between_solid_walls, sliding_panel_runs
+        from pb_residential_sliding_panels import leaves_between_solid_walls, robe_beside, sliding_panel_runs
 
+        for o in others:
+            if o["opening_category"] == "window" and not o["tag_bound"] and (robe := robe_beside(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
+                o.update(opening_category="robe_slider", named_by=robe, evidence_basis="gap_in_a_thin_wall_along_a_named_robe")
         if angled_walls:
             shut = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *(o for o in others if o["opening_category"] != "open_passage")]]
             leaves_across = [g for g in leaves_between_solid_walls([s[1:5] for s in _axis_segments(drawings, arc_paths)], walls_as_painted(drawings, mm_per_pt=mm_per_pt),
