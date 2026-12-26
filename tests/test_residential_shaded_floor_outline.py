@@ -92,3 +92,52 @@ def test_a_neighbours_number_and_a_drain_level_are_not_flats():
     from pb_residential_shaded_floor_outline import FLAT_TAG_RE
 
     assert [bool(FLAT_TAG_RE.fullmatch(t)) for t in ("L1.04", "G.01", "B1.22", "NO.23", "IL94.14", "RL95.20")] == [True] * 3 + [False] * 3
+
+
+def _basement(door, *, bay_outside=False, balcony=False):
+    """A 20 x 12 m basement in solid grey with a 5 m way in on its south side; ``door`` draws what stands in it."""
+    doc = fitz.open()
+    page = doc.new_page(width=1400, height=1000)
+    m = 1000.0 / MM
+    at = lambda x, y: fitz.Point(300 + x * m, 200 + y * m)
+    for x0, y0, x1, y1 in ((0, 0, 20, .3), (0, 0, .3, 12), (19.7, 0, 20, 12), (0, 11.7, 8, 12), (13, 11.7, 20, 12)):
+        page.draw_rect(fitz.Rect(at(x0, y0), at(x1, y1)), color=None, fill=GREY)
+    for k in range(4):                                # blade walls between the bays
+        page.draw_rect(fitz.Rect(at(3 + 4 * k, 2), at(3.2 + 4 * k, 5)), color=None, fill=GREY)
+    line = lambda *p: page.draw_line(at(*p[:2]), at(*p[2:]), color=(0, 0, 0), width=0.25)
+    if door == "roller":
+        line(8, 11.75, 13, 11.75)
+        line(8, 11.85, 13, 11.85)
+    elif door == "one line":
+        line(8, 11.8, 13, 11.8)
+    page.insert_text(at(2, 8), "B1.01", fontsize=8)
+    page.insert_text(at(14, 8), "B1.02", fontsize=8)
+    if balcony:
+        page.insert_text(at(8, 8), "TERRACE", fontsize=8)
+    if bay_outside:
+        page.insert_text(at(10, 15), "B1.03", fontsize=8)
+    return doc
+
+
+def test_a_basement_closes_at_the_roller_door_drawn_across_its_ramp():
+    out = _read(_basement("roller"))
+    assert out["status"] == "CANDIDATE" and out["perimeter_m"] == pytest.approx(64.0, abs=0.6)
+    assert out["footprint_area_m2"] == pytest.approx(240.0, abs=2.0)
+
+
+@pytest.mark.parametrize("sheet", ({"door": None}, {"door": "one line"}, {"door": "roller", "bay_outside": True}, {"door": "roller", "balcony": True}))
+def test_an_open_way_in_one_loose_line_or_a_name_on_the_wrong_side_holds_it(sheet):
+    assert _read(_basement(**sheet))["status"] == "ABSTAINED"
+
+
+def test_a_swing_door_in_a_single_line_closes_the_wall_only_with_its_leaf():
+    from shapely.geometry import LineString, box
+    from shapely.ops import unary_union
+
+    from pb_residential_shaded_floor_outline import doors_and_glass_between_walls
+
+    m = 1000.0 / MM
+    walls = unary_union([box(0, 0, 3 * m, .25 * m), box(4 * m, 0, 7 * m, .25 * m)])
+    sill, leaf = LineString([(3 * m, .2 * m), (4 * m, .2 * m)]), LineString([(4 * m, .2 * m), (4 * m, 1.15 * m)])
+    assert doors_and_glass_between_walls([sill], walls, MM) == []
+    assert len(doors_and_glass_between_walls([sill, leaf], walls, MM)) == 1

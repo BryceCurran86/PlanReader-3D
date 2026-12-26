@@ -23,6 +23,8 @@ STEP_MM, STEP_SPAN_MM = 450.0, 7500.0
 POCKET_MM, MAX_POCKET_M2 = 6000.0, 25.0
 LEAST_BUILDING_M2 = 60.0
 FEWEST_FLATS = 2
+SWING_DOOR_MM = 1300.0
+DOOR_ENDS_MM, DOOR_SPAN_MM, DOOR_DEEP_MM = 120.0, (600.0, 7000.0), (30.0, 320.0)      # a car park's roller door is the widest
 
 
 def _shape_of(drawing):
@@ -159,7 +161,54 @@ def _up_to_its_window(space, mouth, lines, named, mm_per_pt: float):
     return rotate(g.intersection(box(x0 - 1, min(y, y + inward * 1e4), x1 + 1, max(y, y + inward * 1e4))), turn, origin=a)
 
 
+def doors_and_glass_between_walls(lines, walls, mm_per_pt: float) -> list[Any]:
+    """Two lines close together that both run from one solid wall to another: the door, roller door or glass that closes the opening.
+
+    One line alone may be a tile joint, a step or a slab's edge, so it closes nothing, unless a door leaf as long as it stands open at its end."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    pt = 1.0 / mm_per_pt
+    near = walls.buffer(DOOR_ENDS_MM * pt, join_style=2)
+    spans = [ln for ln in lines if DOOR_SPAN_MM[0] <= ln.length * mm_per_pt <= DOOR_SPAN_MM[1]
+             and near.covers(Point(ln.coords[0])) and near.covers(Point(ln.coords[-1])) and ln.intersection(walls.buffer(1.0)).length <= 0.25 * ln.length]
+    if not spans:
+        return []
+    tree, out = STRtree(spans), []
+    ends = STRtree([Point(c) for ln in lines for c in (ln.coords[0], ln.coords[-1])])
+    for i, a in enumerate(spans):
+        (ax, ay), (bx, by) = a.coords[0], a.coords[-1]
+        ux, uy = (bx - ax) / a.length, (by - ay) / a.length
+        if a.length * mm_per_pt <= SWING_DOOR_MM:
+            leaves = (lines[k // 2] for c in (a.coords[0], a.coords[-1]) for k in ends.query(Point(c).buffer(DOOR_ENDS_MM * pt), predicate="intersects"))
+            if any(0.7 * a.length <= g.length <= 1.1 * a.length
+                   and abs((g.coords[-1][0] - g.coords[0][0]) * ux + (g.coords[-1][1] - g.coords[0][1]) * uy) <= 0.5 * g.length for g in leaves):
+                out.append(a.buffer(20.0 * pt, cap_style=2))
+        for j in tree.query(a.buffer(DOOR_DEEP_MM[1] * pt)):
+            if j <= i:
+                continue
+            along = [((x - ax) * ux + (y - ay) * uy, (y - ay) * ux - (x - ax) * uy) for x, y in (spans[j].coords[0], spans[j].coords[-1])]
+            off = [abs(v) * mm_per_pt for _u, v in along]
+            if abs(along[0][1] - along[1][1]) > 0.02 * spans[j].length or not all(DOOR_DEEP_MM[0] <= v <= DOOR_DEEP_MM[1] for v in off):
+                continue
+            lo, hi = sorted(u for u, _v in along)
+            if min(hi, a.length) - max(lo, 0.0) >= 0.9 * max(a.length, spans[j].length):
+                q = list(spans[j].coords)
+                out.append(unary_union([a, spans[j], LineString([a.coords[0], q[0]]), LineString([a.coords[-1], q[-1]])]).convex_hull)
+    return out
+
+
 def envelope_of_tinted_floors(envelope, drawings, words, *, mm_per_pt: float) -> dict[str, Any]:
+    """Read from walls and floors alone; where that leaves something named outside the line, read again with the doors drawn in the walls."""
+    first = _read(envelope, drawings, words, mm_per_pt=mm_per_pt)
+    if first.get("tinted_floor_reading") != "a_name_or_floor_is_outside_the_line":
+        return first
+    again = _read(envelope, drawings, words, mm_per_pt=mm_per_pt, close_at_doors=True)
+    return again if again.get("status") == "CANDIDATE" else first
+
+
+def _read(envelope, drawings, words, *, mm_per_pt: float, close_at_doors: bool = False) -> dict[str, Any]:
     from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import linemerge, unary_union
 
@@ -196,10 +245,17 @@ def envelope_of_tinted_floors(envelope, drawings, words, *, mm_per_pt: float) ->
     def closed(g, r, join):
         return _whole(g.buffer(r, join_style=join).buffer(-r, join_style=join))
 
-    body = closed(unary_union([walls, *floors]), TOUCH_MM * pt, 2)
-    body = body.buffer(-BLADE_MM * pt, join_style=2).buffer(BLADE_MM * pt, join_style=2)
     lines = [LineString([(float(it[1][0]), float(it[1][1])), (float(it[2][0]), float(it[2][1]))]) for d in drawings or () for it in d.get("items") or ()
              if it[0] == "l" and math.dist((it[1][0], it[1][1]), (it[2][0], it[2][1])) * mm_per_pt >= 100.0]
+    doors = doors_and_glass_between_walls(lines, walls, mm_per_pt) if close_at_doors else []
+    while True:
+        body = closed(unary_union([walls, *floors, *doors]), TOUCH_MM * pt, 2)
+        rooms_of_air = [g for g in _parts(body.difference(unary_union([walls, *floors, *doors]).buffer(TOUCH_MM * pt, join_style=2))) if any(g.contains(p) for p in outside)]
+        kept = [d for d in doors if not any(g.distance(d) <= 2.0 * TOUCH_MM * pt for g in rooms_of_air)]
+        if len(kept) == len(doors):
+            break
+        doors = kept                          # glass round a balcony closes the balcony, not the building
+    body = body.buffer(-BLADE_MM * pt, join_style=2).buffer(BLADE_MM * pt, join_style=2)
     at_windows = straight = 0
     open_air: list[Any] = []
     for way in WAYS_IN_MM:
@@ -237,4 +293,4 @@ def envelope_of_tinted_floors(envelope, drawings, words, *, mm_per_pt: float) ->
                 footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3), bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)],
                 outer_ring_pdf_pts=rings[0], **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
                 named_dwellings=len(flats), indoor_room_coverage=None, closed_opening_count=0,
-                shared_ends_closed_at_their_window=at_windows, shared_ends_closed_straight_across=straight)
+                shared_ends_closed_at_their_window=at_windows, shared_ends_closed_straight_across=straight, doors_drawn_between_walls=len(doors))
