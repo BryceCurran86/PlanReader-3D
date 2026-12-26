@@ -44,3 +44,9 @@ def test_skirting_is_held_wherever_the_floor_it_runs_round_is_held():
     assert _rows(None, apart)["skirting"]["status"] == "Measured"
     assert _rows({"status": "ABSTAINED"}, apart)["skirting"]["status"] == "Needs review"
     assert _rows(None, [_room("BED 1"), _room("BED 2", 50)])["skirting"]["status"] == "Needs review"
+
+
+def test_a_wet_room_read_with_a_dry_one_is_found():
+    from pb_residential_room_geometry import wet_rooms_read_with_a_dry_one
+    names = ["M.BED / ENS", "LIVING / KIT / LDRY", "BATH / WC", "BED 1", "DINING / LIVING", "LDRY CPD"]
+    assert wet_rooms_read_with_a_dry_one([{"display_name": n} for n in names]) == ["M.BED / ENS", "LIVING / KIT / LDRY"]
