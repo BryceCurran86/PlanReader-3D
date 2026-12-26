@@ -668,6 +668,8 @@ def compute_material_purchasing_packs(
     if cut.get("total_studs_count") and cut.get("stud_stock_length_m"):
         packs.append({"trade": "Framing", "product": f"Wall studs at {cut['stud_spacing_mm']} mm centres", "net_qty": cut["total_studs_count"], "waste_pct": 0.0,
                       "order_packs": cut["total_studs_count"], "pack_unit": f"{cut['stud_stock_length_m']:g} m lengths", "status": "Estimate"})
+    elif "studs" in rows:
+        order("Framing", "Wall studs at the printed centres, before extras at corners and openings", ["studs"], 0.0, 1.0, "studs")
     elif "frame" in rows:
         held.append({"trade": "Framing", "product": "Wall studs", "why": "The plans do not print the stud spacing or the wall height"})
     return {

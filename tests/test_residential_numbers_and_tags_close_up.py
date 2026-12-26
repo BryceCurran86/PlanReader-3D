@@ -67,3 +67,13 @@ def test_a_missed_tag_is_read_beside_its_window(page):
     known = [(0, 0, 1, 1, "SD5")]
     assert tags_read_close_up(page, [*tagged, _window(300)], known, _reader({"SD5": 51}), mm_per_pt=35.0) == []
     assert tags_read_close_up(page, [_window(300)], [], _reader({"SD5": 51}), mm_per_pt=35.0) == []     # the sheet does not tag its windows
+
+
+def test_a_door_numbered_with_the_windows_is_not_a_missed_window():
+    from pb_residential_wall_gap_openings import printed_tag_shortfall
+
+    door = {"opening_category": "door", "kind": "hinged_door", "bounds_pdf_pts": [100, 50, 124, 57]}
+    beside, away = [(103, 40, 121, 50, "W10")], [(160, 40, 178, 50, "W10")]
+    assert printed_tag_shortfall(beside, [door]) == []
+    assert [r["kind"] for r in printed_tag_shortfall(away, [door])] == ["window"]
+    assert [r["kind"] for r in printed_tag_shortfall(beside, [{**door, "label": "D4"}])] == ["window"]

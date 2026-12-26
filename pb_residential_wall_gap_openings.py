@@ -30,6 +30,8 @@ from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from typing import Any
 
+from pb_once_per_drawing import once_per_drawing
+
 WALL_GAP_OPENINGS_SCHEMA_VERSION = "pb_residential_wall_gap_openings.v1"
 
 MIN_WALL_MM = 70.0
@@ -64,6 +66,7 @@ def _is_dark(color: Any) -> bool:
         return False
 
 
+@once_per_drawing
 def _axis_segments(drawings, exclude: set[int]):
     """(width_pt, axis, level, lo, hi, path_index) for axis-aligned dark lines."""
     out = []
@@ -598,6 +601,9 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
                 if item[0] == "re":
                     x0, y0, x1, y1 = (float(v) for v in tuple(item[1])[:4])
                     segs += [(0, y0, x0, x1), (0, y1, x0, x1), (1, x0, y0, y1), (1, x1, y0, y1)]
+    import numpy as np
+
+    table = np.array(segs, dtype=float).reshape(-1, 4)
     best: dict[tuple, tuple] = {}
     for w in words or ():
         text = str(w[4]).strip().upper()
@@ -608,8 +614,10 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
         for axis in (0, 1):
             along, off = at[axis], at[1 - axis]
             reach, deep = (MAX_WINDOW_MM + 500.0) * pt, (TAG_AROUND_PLAN_MM + MAX_WALL_MM) * pt
-            local = [s for s in segs if (s[0] == axis and abs(s[1] - off) <= deep and s[3] > along - reach and s[2] < along + reach)
-                     or (s[0] != axis and abs(s[1] - along) <= reach and s[3] > off - deep and s[2] < off + deep)]
+            same, level, lo_at, hi_at = table[:, 0] == axis, table[:, 1], table[:, 2], table[:, 3]
+            local = [segs[i] for i in np.flatnonzero(
+                (same & (np.abs(level - off) <= deep) & (hi_at > along - reach) & (lo_at < along + reach))
+                | (~same & (np.abs(level - along) <= reach) & (hi_at > off - deep) & (lo_at < off + deep)))]
             lines = [s[1:] for s in local if s[0] == axis]
             across: dict[float, list] = {}
             for s in sorted((s for s in local if s[0] != axis), key=lambda s: s[1]):
@@ -651,8 +659,8 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
             for a, a0, a1 in jambs:
                 for b, c0, c1 in jambs:
                     joins = abs(a - q) * mm_per_pt <= 60.0 and b > q or abs(b - p) * mm_per_pt <= 60.0 and a < p
-                    if joins and more_than_wall(a, b, first[0] - 45.0 * pt if b > q else first[1] + 45.0 * pt) \
-                            and (max(b, q) - min(a, p)) * mm_per_pt <= MAX_WINDOW_MM \
+                    if joins and (max(b, q) - min(a, p)) * mm_per_pt <= MAX_WINDOW_MM \
+                            and more_than_wall(a, b, first[0] - 45.0 * pt if b > q else first[1] + 45.0 * pt) \
                             and _frame_between_jambs(lines, jambs, a, b, max(a0, c0, b0), min(a1, c1, b1), mm_per_pt):
                         p, q, grown = min(a, p), max(b, q), True
         box = (p, b0, q, b1) if axis == 0 else (b0, p, b1, q)
@@ -846,6 +854,7 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
     return out
 
 
+@once_per_drawing
 def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
     """The dark fills as they show on the sheet: a later white shape laid over one, as a window or doorway is, is cut out of it."""
     from shapely import STRtree
@@ -1442,6 +1451,7 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
     from pb_residential_opening_rules import classify_opening_category
 
     printed: dict[str, set[str]] = {"window": set(), "door": set()}
+    at: dict[str, list[tuple[float, float, float, float]]] = {}
     for w in words or ():
         m = re.fullmatch(r"(W|D)\s*-?\s*(\d{1,3})([A-Z]?)", str(w[4]).strip().upper())
         if not m:
@@ -1450,6 +1460,7 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
         if region_of_interest and not (region_of_interest[0] <= x <= region_of_interest[2] and region_of_interest[1] <= y <= region_of_interest[3]):
             continue
         printed["window" if m.group(1) == "W" else "door"].add(f"{m.group(1)}{m.group(2)}{m.group(3)}")
+        at.setdefault(f"{m.group(1)}{m.group(2)}{m.group(3)}", []).append(tuple(float(v) for v in w[:4]))
     typed = _types_not_placed(words, openings, region_of_interest)
     read = {"window": 0, "door": 0}
     door_categories = {"door", "hinged_door", "sliding_door", "cavity_slider", "garage_door", "robe_slider",
@@ -1465,8 +1476,22 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
             read["door"] += 1
         elif category == "open_passage" and _DOOR_TAG_RE.fullmatch(str(opening.get("label") or "")):
             read["door"] += 1                              # named a door on the plan, whatever is drawn in it
+        if category in ("door", "hinged_door") and not opening.get("label") and any(
+                _tag_sits_on(opening, box) for tag in printed["window"] for box in at[tag]):
+            read["window"] += 1                            # a glazed door numbered along with the windows
     return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags)}
             for kind, tags in printed.items() if len(tags) > read[kind]] + typed
+
+
+def _tag_sits_on(opening, tag) -> bool:
+    """True when the tag is printed right beside the opening, level with it: not merely somewhere near."""
+    b = opening.get("bounds_pdf_pts")
+    if not b:
+        return False
+    along, across = (0, 1) if b[2] - b[0] >= b[3] - b[1] else (1, 0)
+    height = min(tag[2] - tag[0], tag[3] - tag[1])
+    apart = max(b[across], tag[across]) - min(b[across + 2], tag[across + 2])
+    return b[along] <= (tag[along] + tag[along + 2]) / 2 <= b[along + 2] and apart <= height
 
 
 def _types_not_placed(words, openings, region) -> list[dict[str, Any]]:

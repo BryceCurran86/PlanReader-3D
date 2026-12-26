@@ -583,6 +583,8 @@ def extract_and_measure_bracing_and_steel(
     wall_height_mm: Optional[float],
     source_stud_spacing_mm: Optional[int] = None,
     builder_stud_spacing_override_mm: Optional[int] = None,
+    spacing_by_wall_mm: Optional[Mapping[str, int]] = None,
+    run_by_wall_lm: Optional[Mapping[str, Optional[float]]] = None,
 ) -> dict[str, Any]:
     """Item #6: Wall bracing schedules (kN), structural steel/LVL callouts & stud/nogging calculation."""
     bracing_schedules: list[dict[str, Any]] = []
@@ -627,10 +629,17 @@ def extract_and_measure_bracing_and_steel(
         nogging_rows = 2 if wall_h_m >= 2.4 else 1
         nogging_lm = round(float(wall_frame_run_lm) * nogging_rows, 2)
 
+    by_wall: dict[str, int] = {}
+    if not eff_spacing and spacing_by_wall_mm and all((run_by_wall_lm or {}).get(k) for k in spacing_by_wall_mm):
+        by_wall = {k: int(math.ceil(round(float(run_by_wall_lm[k]) * 1000.0 / mm, 6))) for k, mm in spacing_by_wall_mm.items()}
+        stud_count = sum(by_wall.values())
+
     return {
+        "stud_spacing_by_wall_mm": dict(spacing_by_wall_mm) if by_wall else None,
+        "stud_count_by_wall": by_wall or None,
         "effective_stud_spacing_mm": eff_spacing,
         "stud_spacing_source": (
-            "source_sheet" if source_stud_spacing_mm else ("builder_override" if builder_stud_spacing_override_mm else "not_printed_select_450_or_600_in_ui")
+            "source_sheet" if source_stud_spacing_mm or by_wall else ("builder_override" if builder_stud_spacing_override_mm else "not_printed_select_450_or_600_in_ui")
         ),
         "estimated_stud_count": stud_count,
         "nogging_run_lm": nogging_lm,

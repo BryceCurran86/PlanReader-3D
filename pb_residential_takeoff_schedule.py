@@ -228,12 +228,25 @@ def _covered_floor_under_roof(names: Sequence[str], roof: Mapping[str, Any], reg
     return 0.0 if left else round(total, 2)
 
 
+_NICHE_RE = re.compile(r"(?:(?:SHOWER|TILED?|WALL)\s+)?NICHE(?:\s+TO(?:\s+SHOWER)?)?", re.IGNORECASE)
+
+
+def niches_on_the_plan(words: Sequence[Sequence[Any]]) -> int:
+    """Niches labelled on the floor plan: a line that says only "NICHE", never a note about niches."""
+    lines: dict[tuple[Any, Any], list[str]] = {}
+    for w in words:
+        if len(w) >= 7:
+            lines.setdefault((w[5], w[6]), []).append(str(w[4]))
+    return sum(1 for line in lines.values() if _NICHE_RE.fullmatch(" ".join(line)))
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
                            printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
-                           tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                           tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
+                           niches: int = 0) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
 
@@ -293,6 +306,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 add(f"ceiling.{shape}", "Ceilings", f"{_words(shape).capitalize()} ceilings", area, "m²", (), kind="part", of="ceiling")
         checks.append(_check("Rooms add up to the ceiling total", m.get("known_ceiling_projection_subtotal_m2"),
                              [r.get("measured_ceiling_area_m2") for r in ceilings], "m²"))
+
+    drops = bulkheads or {}
+    add("bulkheads", "Ceilings", "Bulkheads", drops.get("total_length_lm"), "lm", ("Plastering",), status=ESTIMATE,
+        note=f"{drops.get('bulkhead_count')} drawn, {drops.get('printed_depth_mm')} mm deep. Their faces are not in the ceiling or wall areas")
 
     # Internal walls: one lining, then who finishes it.
     if w:
@@ -396,6 +413,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if length is not None:
             checks.append(_check("Membrane floors, showers and turn-ups add up", whole, [floor_part, shower_part, length * 0.15], "m²"))
     add("tile_skirting", "Wet areas", "Tile skirting", sk.get("total_wet_area_tile_skirting_lm"), "lm", ("Tiling",))
+    add("niches", "Wet areas", "Wall niches", niches or None, "No.", ("Tiling",), status=REVIEW,
+        note="Labelled on the floor plan. Their sides are not in the wall tiles, so check the size")
     add("waterstop", "Wet areas", "Doorway waterstop angles", wet.get("doorway_waterstop_angles_lm"), "lm", ("Waterproofing",))
 
     if cab.get("counts_by_type"):
@@ -414,7 +433,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add("plates", "Framing", "Wall plates, one bottom and two top", fr.get("total_wall_plates_lm"), "lm", ("Carpentry",), status=outline_status)
     add("lintels", "Framing", "Lintels, with 150 mm bearing each end", fr.get("total_lintel_order_length_lm"), "lm", ("Carpentry",),
         note=f"{fr.get('lintel_count')} openings")
-    add("studs", "Framing", "Studs", steel.get("estimated_stud_count"), "No.", ("Carpentry",), status=ESTIMATE)
+    at = steel.get("stud_spacing_by_wall_mm") or {}
+    add("studs", "Framing", "Studs", steel.get("estimated_stud_count"), "No.", ("Carpentry",), status=ESTIMATE,
+        note=f"Outside walls at {at['external']} mm and inside walls at {at['internal']} mm centres, as printed. Extra studs at corners and openings are not in it"
+             if at else "")
     add("trusses", "Framing", "Roof trusses", fr.get("estimated_truss_count"), "No.", ("Carpentry",), status=ESTIMATE,
         note=f"At {fr.get('source_truss_spacing_mm')} mm centres" if fr.get("source_truss_spacing_mm") else "")
 

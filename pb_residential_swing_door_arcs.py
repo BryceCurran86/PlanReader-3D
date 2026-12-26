@@ -31,6 +31,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from pb_once_per_drawing import once_per_drawing
+
 SWING_DOOR_ARCS_SCHEMA_VERSION = "pb_residential_swing_door_arcs.v1"
 
 MIN_LEAF_MM = 450.0
@@ -325,6 +327,7 @@ def _sweep_deg(cx: float, cy: float, pts: Sequence[tuple[float, float]]) -> floa
     return abs(math.degrees(total))
 
 
+@once_per_drawing
 def find_swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[SwingArc]:
     """Door swings drawn as dark quarter circles; on a sheet that draws none dark, those drawn in pale grey."""
     return _swing_arcs(drawings, mm_per_pt) or _swing_arcs(drawings, mm_per_pt, PALE_SWING_LIGHTEST)
@@ -364,6 +367,7 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightes
     return arcs
 
 
+@once_per_drawing
 def _straight_segments(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[int, tuple[float, float], tuple[float, float]]]:
     segs = []
     for idx, d in enumerate(drawings):

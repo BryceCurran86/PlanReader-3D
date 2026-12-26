@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Sequence
 
+from pb_ocr_readings_kept import ReaderThatRemembers, read
+
 MAX_READERS = 3
 THREADS_PER_READER = 2
 # Three readers peaked 1.6 GB above start-up on A3 title strips and a whole sheet; keep half a gigabyte spare.
@@ -119,7 +121,7 @@ class ParallelReader:
     def _read_now(self, image: Any) -> Any:
         engine = self._idle.get()
         try:
-            return engine(image)
+            return read(engine, image, "side_by_side")
         finally:
             self._idle.put(engine)
 
@@ -155,7 +157,7 @@ def shared_reader() -> Any:
         return pool
     from rapidocr import RapidOCR
 
-    return RapidOCR()
+    return ReaderThatRemembers(RapidOCR())
 
 
 def read_all(engine: Any, images: Sequence[Any]) -> list[Any]:

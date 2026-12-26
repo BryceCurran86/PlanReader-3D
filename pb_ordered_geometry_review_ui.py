@@ -48,7 +48,7 @@ _NOT_MEASURED = {
 }
 
 
-_REVIEW_CACHE_REVISION = "6"    # raise it when the reading changes, so a saved review is read again
+_REVIEW_CACHE_REVISION = "7"    # raise it when the reading changes, so a saved review is read again
 
 
 def registered_review_source(path, *, workspace_id, document_id, registered_sha):
@@ -96,6 +96,14 @@ def _validated_candidate_report(report, source):
         elif page.get("status") != "ABSTAINED" or receipt.get("accepted_candidate") is not False:
             raise ValueError("Unexpected ordered geometry page status.")
     return report
+
+
+def _with_kept_readings(run):
+    """Text already read from this very drawing is not read again, however often the plan is opened."""
+    from pb_ocr_readings_kept import keep_in
+
+    keep_in(Path(os.environ.get("PLANREADER_DATA_DIR", Path.cwd() / "planreader_data")) / "text_readings")
+    return run
 
 
 def _usual_heights_path():
@@ -219,7 +227,7 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
     with wall_heights_entered(typed), opening_heights_entered(typed_openings):
         result = _validated_candidate_report(
-            run_ordered_geometry(source.path, expected_source_sha256=source.digest, progress=progress),
+            _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
             source,
         )
     payload = json.dumps(result, allow_nan=False, separators=(",", ":")).encode()

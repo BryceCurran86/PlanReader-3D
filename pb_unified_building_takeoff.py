@@ -58,6 +58,10 @@ _CABINETRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _STUD_SPACING_RE = re.compile(r"\bSTUDS?\s*(?:@|AT)\s*(450|600)\s*(?:MM)?\s*(?:CRS|CENTRES|CENTERS|CTS)?\b", re.IGNORECASE)
+# "EXTERNAL STUD WALLS ... 90mm THICKNESS U.N.O. @ 450 MAX. CRS": outside and inside walls spaced on their own
+_STUD_WALL_NOTE_RE = re.compile(
+    r"\b(EXTERNAL|INTERNAL)\s+(?:TIMBER\s+)?STUD\s+WALLS?\b(?:(?!\bSTUD\b)[\s\S]){0,110}?(?:@|\bAT)\s*(300|400|450|600)\s*(?:MM)?\s*(?:MAX\.?)?\s*(?:CRS|CENTRES|CENTERS|CTS|C/C)\b",
+    re.IGNORECASE)
 _TRUSS_SPACING_RE = re.compile(r"\bTRUSS(?:ES)?\s*(?:@|AT)\s*(600|900|1200)\s*(?:MM)?\s*(?:CRS|CENTRES|CENTERS|CTS)?\b", re.IGNORECASE)
 _BATTEN_SPACING_RE = re.compile(r"\bBATTENS?\s*(?:SPACED\s+AT|@|AT)\s*(450|600|900|1200)\s*(?:MM)?\s*(?:CRS|CENTRES|CENTERS|CTS)?\b", re.IGNORECASE)
 
@@ -799,6 +803,7 @@ def extract_framing_specs_from_sheets(
 ) -> dict[str, Any]:
     """T25: extract genuine stud/truss spacing, timber frame sizes, grades & wind class."""
     studs: Counter[int] = Counter()
+    by_wall: dict[str, set[int]] = {"external": set(), "internal": set()}
     trusses: Counter[int] = Counter()
     battens: Counter[int] = Counter()
     sizes: Counter[str] = Counter()
@@ -813,6 +818,8 @@ def extract_framing_specs_from_sheets(
             txt = page_text(doc[idx], "text") or ""
             for m in _STUD_SPACING_RE.finditer(txt):
                 studs[int(m.group(1))] += 1
+            for m in _STUD_WALL_NOTE_RE.finditer(txt):
+                by_wall[m.group(1).lower()].add(int(m.group(2)))
             for m in _TRUSS_SPACING_RE.finditer(txt):
                 trusses[int(m.group(1))] += 1
             for m in _BATTEN_SPACING_RE.finditer(txt):
@@ -828,6 +835,8 @@ def extract_framing_specs_from_sheets(
 
     return {
         "stud_spacing_mm": studs.most_common(1)[0][0] if studs else None,
+        # only when both kinds of wall are printed, each with one figure: two that differ are not chosen between
+        "stud_spacing_by_wall_mm": {k: min(v) for k, v in by_wall.items()} if all(len(v) == 1 for v in by_wall.values()) else None,
         "truss_spacing_mm": trusses.most_common(1)[0][0] if trusses else None,
         "batten_spacing_mm": battens.most_common(1)[0][0] if battens else None,
         "timber_frame_sizes_mm": [k for k, _ in sizes.most_common(5)],
