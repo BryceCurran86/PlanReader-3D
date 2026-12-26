@@ -2220,6 +2220,9 @@ def trace_outlined_vector_floor_plan(
             exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
             wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
             stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
+        from pb_residential_room_cells import rooms_between_painted_walls
+        regions = rooms_between_painted_walls(exterior_wall_envelope, regions, walls_as_painted(drw, mm_per_pt=mm_per_pt), drawn_openings.get("openings") or (),
+                                              native_words or ocr_words, mm_per_pt=mm_per_pt, keep=set(figured_room_matches))
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
         regions = floor_without_the_stairs(regions, stair_wells, mm_per_pt)

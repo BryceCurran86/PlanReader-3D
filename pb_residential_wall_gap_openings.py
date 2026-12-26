@@ -1045,7 +1045,25 @@ def _lines_of_any_ink(drawings, exclude: set[int]) -> list[tuple[int, float, flo
     return out
 
 
-def gaps_between_solid_walls(solid_walls, drawings, arcs, *, mm_per_pt: float, exclude_paths=(), taken=()) -> list[dict[str, Any]]:
+LEAF_WALL_MM = 200.0
+LEAF_WIDTHS_MM = (600.0, 1300.0)
+
+
+def white_leaves(drawings) -> list[tuple[float, float, float, float]]:
+    """White shapes with a drawn edge: a sliding door shut in its wall is one of them."""
+    return [tuple(float(v) for v in tuple(d["rect"])[:4]) for d in drawings
+            if d.get("fill") is not None and min(d["fill"]) >= 0.98 and d.get("rect") is not None]
+
+
+def _leaf_shut_in(gap, axis: int, leaves, mm_per_pt: float) -> bool:
+    """A white shape fills the gap from wall end to wall end, and is no thicker than the wall."""
+    slack = 40.0 / mm_per_pt
+    return any(abs(b[axis] - gap[axis]) <= slack and abs(b[axis + 2] - gap[axis + 2]) <= slack
+               and b[1 - axis] >= gap[1 - axis] - slack and b[3 - axis] <= gap[3 - axis] + slack
+               and b[3 - axis] - b[1 - axis] >= 0.5 * (gap[3 - axis] - gap[1 - axis]) for b in leaves)
+
+
+def gaps_between_solid_walls(solid_walls, drawings, arcs, *, mm_per_pt: float, exclude_paths=(), taken=(), leaves=()) -> list[dict[str, Any]]:
     """Gaps between walls drawn as solid shapes: a wall's end, and the wall it faces across the gap.
 
     Only a gap something is drawn in counts: a swing hung at one end that closes to the other, or glass lines running through it.
@@ -1104,6 +1122,9 @@ def gaps_between_solid_walls(solid_walls, drawings, arcs, *, mm_per_pt: float, e
                             and abs(arc.radius_pt - (q - p)) <= 160.0 * pt):
                         kind = "between_drawn_jambs"
                 levels: dict[float, list] = {}
+                if (kind is None and leaves and LEAF_WIDTHS_MM[0] <= width * mm_per_pt <= LEAF_WIDTHS_MM[1] and (n - m) * mm_per_pt <= LEAF_WALL_MM
+                        and _leaf_shut_in(gap, axis, leaves, mm_per_pt)):
+                    kind = "leaf_shut_in_the_wall"
                 if kind is None:
                     for ax, level, lo, hi in lines:
                         if ax == axis and m - 0.1 <= level <= n + 0.1 and min(hi, q) > max(lo, p) and lo >= p - 1.0 and hi <= q + 1.0:
@@ -1232,13 +1253,33 @@ def name_by_printed_sizes(openings, words, *, mm_per_pt: float) -> None:
                 o["opening_category"] = "sliding_door" if wide >= SLIDER_LEAST_MM else "door"
 
 
+def between_two_walls(bounds, walls, mm_per_pt: float) -> bool:
+    """A doorway has solid wall at both its ends; an open door leaf has it at one."""
+    from shapely.geometry import box
+
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    reach = 60.0 / mm_per_pt
+    ends = ((box(x0 - reach, y0, x0, y1), box(x1, y0, x1 + reach, y1)) if x1 - x0 >= y1 - y0
+            else (box(x0, y0 - reach, x1, y0), box(x0, y1, x1, y1 + reach)))
+    return all(sum(w.intersection(e).area for w in walls) >= 0.4 * e.area for e in ends)
+
+
+def pockets_filled(walls, mm_per_pt: float) -> list[Any]:
+    """The walls with the pocket of each cavity door filled: it splits the end of the wall the door slides into."""
+    from shapely.ops import unary_union
+
+    if not walls:
+        return []
+    slit = POCKET_MM / 2 / mm_per_pt
+    joined = unary_union(list(walls)).buffer(slit, join_style=2).buffer(-slit, join_style=2)
+    return [g for g in getattr(joined, "geoms", [joined]) if not g.is_empty]
+
+
 def doors_of_plain_printed_width(walls, words, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
     """Doors that slide: a gap in the wall with its door's width, "870", printed in it and no swing.
 
     The pocket of a cavity door splits the end of the wall it slides into: with that slit filled the wall ends square again."""
-    from shapely.ops import unary_union
-
-    near, slit = 300.0 / mm_per_pt, POCKET_MM / 2 / mm_per_pt
+    near = 300.0 / mm_per_pt
     plain, seen = [], []
     for w in words or ():
         at = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
@@ -1248,8 +1289,7 @@ def doors_of_plain_printed_width(walls, words, *, mm_per_pt: float, taken=()) ->
     out: list[dict[str, Any]] = []
     if not plain or not walls:
         return out
-    joined = unary_union(list(walls)).buffer(slit, join_style=2).buffer(-slit, join_style=2)
-    filled = [g for g in getattr(joined, "geoms", [joined]) if not g.is_empty]
+    filled = pockets_filled(walls, mm_per_pt)
     for at, wide, w in plain:
         if any(x0 - near <= at[0] <= x1 + near and y0 - near <= at[1] <= y1 + near for x0, y0, x1, y1 in taken):
             continue                                       # the width of a door already read
@@ -1492,6 +1532,33 @@ def detect_drawn_plan_openings(
             gap_rows = [g for g in gap_rows if not any(_overlap(g["bounds_pdf_pts"], e["bounds_pdf_pts"]) for e in extra)] + extra
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
+    shut_leaves: list[dict[str, Any]] = []
+    loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
+    if angled_walls and loose and mm_per_pt and mm_per_pt > 0:
+        # doorways cut into solid walls by painting white over them, as the sheet shows them
+        painted = pockets_filled(walls_as_painted(drawings, mm_per_pt=mm_per_pt), mm_per_pt)
+        sound = [o["bounds_pdf_pts"] for o in doors.get("openings") or () if between_two_walls(o["bounds_pdf_pts"], painted, mm_per_pt)]
+        doubtful = [o["bounds_pdf_pts"] for o in doors.get("openings") or () if o["bounds_pdf_pts"] not in sound]
+        beside = 150.0 / mm_per_pt
+
+        def hung_at(arc, boxes) -> bool:
+            return any(b[0] - beside <= arc.centre[0] <= b[2] + beside and b[1] - beside <= arc.centre[1] <= b[3] + beside for b in boxes)
+
+        extra = [g for g in gaps_between_solid_walls(
+            painted, drawings,
+            [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)
+             or hung_at(a, doubtful) and not hung_at(a, sound)],
+            mm_per_pt=mm_per_pt, exclude_paths=arc_paths | leaf_paths, leaves=white_leaves(drawings),
+            taken=[*sound, *(g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] == "glazed")])
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        swung = [g for g in extra if g["gap_kind"] == "between_drawn_jambs"]
+        if swung:
+            shut_leaves = [g for g in extra if g["gap_kind"] == "leaf_shut_in_the_wall"]      # the walls read this way: so do their sliding doors
+            # a door read across its own open leaf gives way to the doorway in the wall
+            leaves_read = [b for b in doubtful if any(hung_at(a, [b]) and hung_at(a, [g["bounds_pdf_pts"] for g in swung]) for a in arcs)]
+            gap_rows = [g for g in gap_rows if not any(_overlap(g["bounds_pdf_pts"], e) for e in (*leaves_read, *(e["bounds_pdf_pts"] for e in swung)))] + swung
+            doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
+                                       region_of_interest=region_of_interest, id_prefix="door")
     if mm_per_pt and mm_per_pt > 0:
         gap_rows = gap_rows + [g for g in frames_between_heavy_walls(
             drawings, mm_per_pt=mm_per_pt, wall_stroke_pt=weight, exclude_paths=arc_paths | leaf_paths,
@@ -1515,6 +1582,8 @@ def detect_drawn_plan_openings(
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
         others.append(g)
+    others += [{**g, "label": None, "tag_bound": False, "opening_category": "sliding_door", "evidence_basis": "white_leaf_shut_in_the_wall"}
+               for g in shut_leaves if not any(_overlap(g["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in [*others, *(doors.get("openings") or ())])]
     # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
     unnamed_panels: list[dict[str, Any]] = []
     if mm_per_pt and mm_per_pt > 0:
@@ -1569,7 +1638,10 @@ def detect_drawn_plan_openings(
                    and not _tag_already_served(w, [b for t, b in served if t == re.sub(r"[\s-]", "", str(w[4]).upper())], TAG_BESIDE_WALL_MM / mm_per_pt)])
         for g in painted:
             box = g["bounds_pdf_pts"]
-            if any(_boxes_meet(box, o["bounds_pdf_pts"]) and not _corner_to_corner(box, o["bounds_pdf_pts"]) for o in doors.get("openings") or ()):
+            hung = [o for o in doors.get("openings") or () if _boxes_meet(box, o["bounds_pdf_pts"]) and not _corner_to_corner(box, o["bounds_pdf_pts"])]
+            if hung:
+                if len(hung) == 1 and not hung[0].get("label"):      # its swing was read; the tag says which door it is
+                    hung[0].update(label=g["label"], tag_bound=True)
                 continue
             same = [o for o in others if _boxes_meet(box, o["bounds_pdf_pts"]) and not _corner_to_corner(box, o["bounds_pdf_pts"])]
             if not same:
