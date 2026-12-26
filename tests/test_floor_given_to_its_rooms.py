@@ -108,3 +108,21 @@ def test_a_space_larger_than_the_room_beside_it_is_not_added_to_that_room():
 def test_a_void_still_takes_the_open_space_round_its_name():
     void = {**room(0, 0, 400, 100), "display_name": "VOID", "labels": ["VOID"]}
     assert abs(given([void])[0]["area_m2"] - 48.0) < 0.1
+
+
+def test_floor_beyond_a_thin_wall_is_not_joined_to_the_room_by_a_hair():
+    """The thin wall between them stops a hair short of the end: that is no way through. The other room is open to that floor."""
+    from shapely.geometry import Polygon, box
+
+    left, right = room(0, 0, 196, 300, "a"), room(250, 0, 400, 200, "b")
+    a, b = given([left, right], solid_walls=[box(196, 0.05, 201, 300), box(250, 200, 400, 300)])[:2]
+    assert Polygon(a["polygon_pdf_pts"]).is_valid and a["area_m2"] == left["area_m2"]
+    assert b["area_m2"] > right["area_m2"] + 5.0
+
+
+def test_a_room_whose_outline_crosses_itself_holds_the_floor_total():
+    good = room(0, 0, 200, 300, "a")
+    crossed = {**room(200, 0, 400, 300, "b"), "display_name": "LAUNDRY", "labels": ["LAUNDRY"], "polygon_pdf_pts": [[200, 0], [400, 300], [400, 0], [200, 300]]}
+    takeoff = {"measurements": {"floor_measurements": [{"region_id": "a", "display_name": "BED 1", "finished_installation_area_m2": 24.0}]}}
+    row = next(r for r in build_takeoff_schedule(takeoff, regions=[good, crossed])["rows"] if r["key"] == "floor")
+    assert row["status"] == "Needs review" and "LAUNDRY" in row["note"]

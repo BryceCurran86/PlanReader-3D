@@ -240,6 +240,20 @@ def niches_on_the_plan(words: Sequence[Sequence[Any]]) -> int:
     return sum(1 for line in lines.values() if _NICHE_RE.fullmatch(" ".join(line)))
 
 
+def _outline_is_broken(region: Mapping[str, Any]) -> bool:
+    """The outline crosses itself so that the measuring steps see only part of the room, or none of it."""
+    from shapely import make_valid
+    from shapely.geometry import Polygon
+
+    from pb_residential_materials_measurements import _polygon_from_region
+
+    points = region.get("polygon_pdf_pts") or ()
+    if len(points) < 3 or (drawn := Polygon(points)).is_valid:
+        return False
+    read = _polygon_from_region({"polygon_pdf_pts": points})
+    return read is None or read.area < 0.98 * make_valid(drawn).area
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
@@ -262,6 +276,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     sk, arch, fr, cab = (takeoff.get(k) or {} for k in ("skirting", "architraves", "framing", "cabinetry"))
     t, checks = _Rows(), []
     add = t.add
+    # a room whose outline crosses itself cannot be measured: it is said to be missing, never left out in silence
+    unread_rooms = [*unread_rooms, *(str(r.get("display_name")) for r in regions if r.get("role") == "named_region" and _outline_is_broken(r))]
 
     # Floors. A cupboard measured inside its room is not listed again.
     floors = [r for r in m.get("floor_measurements") or () if not r.get("included_in_parent_figured_region_id")]
