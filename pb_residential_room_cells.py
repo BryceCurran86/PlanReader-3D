@@ -806,6 +806,10 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
         return one.area >= room.area + 0.9 * piece.area and not any(
             g.intersection(room).area >= 0.5 * room.area and g.intersection(piece).area >= 0.3 * piece.area for g in getattr(core, "geoms", [core]))
 
+    def is_sound(one) -> bool:
+        """The outline as it is written down does not cross itself."""
+        return Polygon([(round(x, 3), round(y, 3)) for x, y in one.exterior.coords]).is_valid
+
     # first parted at every wall line, then, for what is left behind sinks and bench fronts, at walls alone
     for parted_by in (line.difference(boards), Polygon()):
         left = outline.difference(unary_union([*shapes, solid, parted_by]))
@@ -813,6 +817,7 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
         pieces = sorted((g for g in getattr(left, "geoms", [left]) if g.area * m2 >= MIN_CUPBOARD_M2), key=lambda g: -g.area)
         for piece in pieces:
             best, length, joined = None, OPEN_TO_A_ROOM_MM * mm, Polygon()
+            by_a_hair = None
             for k, room in enumerate(shapes):
                 if room.is_empty or piece.distance(room) > gap:
                     continue
@@ -820,8 +825,15 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                 near = piece.exterior.intersection(room.buffer(gap, join_style=2))
                 between = unary_union([piece, room]).buffer(gap / 2.0, join_style=2).buffer(-gap / 2.0, join_style=2).difference(unary_union([piece, room]))
                 met = max(near.difference(wall_side).length, near.difference(between.intersection(drawn).buffer(gap * 1.1)).length)
-                if met >= length and not touches_by_a_hair(one := as_one(k, piece), room, piece):
-                    best, length, joined = k, met, one
+                if met >= length:
+                    one = as_one(k, piece)
+                    if not touches_by_a_hair(one, room, piece):
+                        best, length, joined = k, met, one
+                    elif piece.area * m2 < MAX_CUPBOARD_M2 and (by_a_hair is None or met > by_a_hair[1]) and is_sound(one):
+                        by_a_hair = (k, met, one)
+            # a shower behind its glass: no other room can take it, as those beside it are across a wall, so it is part of this one
+            if by_a_hair is not None and (best is None or joined.area < shapes[best].area + 0.9 * piece.area):
+                best, length, joined = by_a_hair
             # floor with a room name of its own printed in it is that room, not more of the one beside it
             own = [] if piece.area * m2 < MIN_ROOM_M2 else [n for n in dict.fromkeys(t for t, x, y in names if piece.contains(Point(x, y))
                    and not OUTDOOR_SPACE_RE.search(t)) if best is None or n not in (out[best].get("labels") or ())]
