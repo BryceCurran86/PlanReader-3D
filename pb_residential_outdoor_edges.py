@@ -6,6 +6,7 @@ the house round the name, closed by the house and those drawn lines, and nothing
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -87,11 +88,8 @@ def _without_boards(lines: Sequence[tuple[float, float, float]], per: float) -> 
     return [r for k, r in enumerate(lines) if k not in inner], {r for k, r in enumerate(lines) if k in maybe - inner}
 
 
-def outdoors_closed_by_drawn_edges(names: Sequence[tuple[str, float, float]], drawings, house: Any, taken: Sequence[Polygon] = (),
-                                   *, mm_per_pt: float, printed_m2: Mapping[str, float] = {}) -> list[tuple[str, Polygon]]:
-    """(name, shape) for each named place outside the house that drawn lines and the house close in."""
-    if house is None or house.is_empty or not names:
-        return []
+def _spaces_against_the_house(drawings, house: Any, mm_per_pt: float) -> tuple[list[Polygon], list[LineString], Any]:
+    """The spaces drawn lines close against the house, the edges among them that may only be paving, and the house's walls."""
     per = 1.0 / mm_per_pt
     walls = unary_union([g.exterior for g in getattr(house, "geoms", [house]) if g.geom_type == "Polygon"])
     reach = box(*house.bounds).buffer(8000.0 * per, join_style=2)
@@ -111,7 +109,61 @@ def outdoors_closed_by_drawn_edges(names: Sequence[tuple[str, float, float]], dr
         joined += near
         wait = [ln for ln in wait if not ln.intersects(edge)]
         edge = unary_union(near)
-    faces = [f for f in polygonize(unary_union([*joined, walls])) if not house.contains(f.representative_point())]
+    return [f for f in polygonize(unary_union([*joined, walls])) if not house.contains(f.representative_point())], unsure, walls
+
+
+VIEW_PT, STEP_PT, MOST_VIEWS = 60.0, 30.0, 60
+
+
+def outdoor_numbers_read_close_up(page, key: Mapping[str, str], found: Sequence[str], drawings, outer_wall, regions, ocr_engine, *, mm_per_pt: float) -> list[tuple[str, float, float]]:
+    """(name, x, y) of outdoor places the sheet's key numbers but nothing read: their numbers, looked for in the spaces drawn against the house.
+
+    A lone figure among deck boards is missed on the whole sheet and read surely in a small view. It counts only when it is read
+    surely at one place, and at no other.
+    """
+    import fitz
+    import numpy as np
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    have = {str(n).upper() for n in found} | {str(n).upper() for r in regions for n in r.get("labels") or ()}
+    missing = {k: n for k, n in key.items() if OUTDOOR_SPACE_RE.search(n) and n.upper() not in have}
+    house = outline_shape(outer_wall) if missing and ocr_engine is not None else None
+    if house is None or house.is_empty:
+        return []
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    free = [f for f in _spaces_against_the_house(drawings, house, mm_per_pt)[0]
+            if SMALLEST_M2 <= f.area * mm_per_pt ** 2 / 1e6 <= LARGEST_M2 and all(f.intersection(r).area < 0.5 * min(f.area, r.area) for r in rooms)]
+    at: dict[str, list[tuple[float, float]]] = {}
+    views = 0
+    for face in free:
+        x0, y0, x1, y1 = face.bounds
+        for i in range(math.ceil((x1 - x0) / STEP_PT)):
+            for j in range(math.ceil((y1 - y0) / STEP_PT)):
+                cx, cy = x0 + (i + 0.5) * STEP_PT, y0 + (j + 0.5) * STEP_PT
+                if views >= MOST_VIEWS or not face.intersects(Point(cx, cy).buffer(STEP_PT / 2, cap_style=3)):
+                    continue
+                views += 1
+                clip = fitz.Rect(cx - VIEW_PT / 2, cy - VIEW_PT / 2, cx + VIEW_PT / 2, cy + VIEW_PT / 2) & page.rect
+                pix = page.get_pixmap(dpi=300, clip=clip, alpha=False)
+                read = ocr_engine(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+                boxes = getattr(read, "boxes", None)
+                for text, quad, sure in zip(getattr(read, "txts", None) or (), () if boxes is None else boxes, getattr(read, "scores", None) or ()):
+                    name = missing.get(str(text).strip())
+                    x, y = (clip[k] + sum(float(q[k]) for q in quad) / len(quad) * 72.0 / 300 for k in (0, 1))
+                    whole = min(x - clip.x0, clip.x1 - x, y - clip.y0, clip.y1 - y) > 8.0      # not the end of a longer figure cut by the view
+                    if name and float(sure) >= 0.95 and whole and face.contains(Point(x, y)) and not any(abs(x - a) + abs(y - b) < 6.0 for a, b in at.setdefault(name, [])):
+                        at[name].append((x, y))
+    return [(n, *spots[0]) for n, spots in at.items() if len(spots) == 1]
+
+
+def outdoors_closed_by_drawn_edges(names: Sequence[tuple[str, float, float]], drawings, house: Any, taken: Sequence[Polygon] = (),
+                                   *, mm_per_pt: float, printed_m2: Mapping[str, float] = {}) -> list[tuple[str, Polygon]]:
+    """(name, shape) for each named place outside the house that drawn lines and the house close in."""
+    if house is None or house.is_empty or not names:
+        return []
+    per = 1.0 / mm_per_pt
+    faces, unsure, walls = _spaces_against_the_house(drawings, house, mm_per_pt)
     out = []
     for name, x, y in names:
         at = Point(x, y)

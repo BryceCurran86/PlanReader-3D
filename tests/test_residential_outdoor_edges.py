@@ -66,5 +66,44 @@ def test_a_printed_area_is_left_to_stand():
 def test_the_last_word_says_a_space_is_outdoors():
     from pb_residential_room_geometry import _classify_space
 
-    assert {_classify_space(n, "") for n in ("LIVING COURT", "DINING TERRACE", "MASTER BALCONY", "COURT 2", "CARPORT")} == {"outdoor_covered"}
+    assert {_classify_space(n, "") for n in ("LIVING COURT", "DINING TERRACE", "MASTER BALCONY", "COURT 2", "CARPORT", "ENTRY PORTICO", "LIVING VERANDA")} == {"outdoor_covered"}
     assert _classify_space("LIVING / DECK", "") == "living_open_plan" and _classify_space("GARDEN BEDROOM", "") == "bedroom"
+
+
+def test_a_numbered_deck_missed_on_the_whole_sheet_is_read_close_up():
+    import fitz
+    from types import SimpleNamespace
+
+    from pb_residential_outdoor_edges import outdoor_numbers_read_close_up
+
+    page = fitz.open().new_page(width=600, height=500)
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [list(p) for p in HOUSE.exterior.coords]}
+    views = []
+
+    def reader(spots):
+        def read(image):
+            clip = views.pop(0)
+            seen = [(t, (x - clip.x0) * 300 / 72, (y - clip.y0) * 300 / 72) for t, x, y in spots if clip.contains(fitz.Point(x, y))]
+            return SimpleNamespace(txts=[t for t, _x, _y in seen], scores=[0.99] * len(seen), boxes=[[(x, y)] * 4 for _t, x, y in seen])
+        return read
+
+    class Page:
+        rect = page.rect
+
+        def get_pixmap(self, dpi, clip, alpha):
+            views.append(clip)
+            return page.get_pixmap(dpi=dpi, clip=clip, alpha=alpha)
+
+    ask = lambda spots, key=None, found=(): outdoor_numbers_read_close_up(Page(), key or {"1": "ENTRY PORTICO", "2": "ENTRY"}, found, _porch(), wall, [], reader(spots), mm_per_pt=MM)
+    (name, x, y), = ask([("1", 260, 330), ("2", 290, 330)])
+    assert name == "ENTRY PORTICO" and abs(x - 260) < 0.1 and abs(y - 330) < 0.1
+    assert ask([("1", 220, 330), ("1", 300, 330)]) == []          # two of them: which is the deck's?
+    assert ask([("1", 450, 330)]) == [] and views == []            # out in the garden
+    assert ask([("1", 260, 330)], found=("Entry Portico",)) == [] and views == []
+
+
+def test_an_entry_portico_has_no_inside_walls():
+    rooms = [{"region_id": n, "labels": [n], "display_name": n, "role": "named_region", "area_m2": 9.0, "polygon_pdf_pts": [list(p) for p in shape.exterior.coords]}
+             for n, shape in (("LIVING", box(104, 104, 396, 296)), ("ENTRY PORTICO", box(200, 300, 320, 360)))]
+    walls = compute_independent_residential_measurements(rooms, [], mm_per_pt=MM, wall_height_mm=2700.0)["wall_measurements"]
+    assert [r["display_name"] for r in walls["rooms"]] == ["LIVING"]

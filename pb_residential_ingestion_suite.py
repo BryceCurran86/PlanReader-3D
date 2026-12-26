@@ -2228,7 +2228,8 @@ def trace_outlined_vector_floor_plan(
         unlabelled_roof_or_void_m2 -= hall_m2
 
         # a deck, porch or carport has no wall on its open sides: the slab, deck or roof edge drawn there closes it
-        from pb_residential_outdoor_edges import with_outdoors_closed_by_drawn_edges
+        from pb_residential_outdoor_edges import outdoor_numbers_read_close_up, with_outdoors_closed_by_drawn_edges
+        names_printed = [*names_printed, *outdoor_numbers_read_close_up(page, key_map, [n for n, _x, _y in names_printed], drw, exterior_wall_envelope, regions, ocr_engine, mm_per_pt=mm_per_pt)]
         regions = with_outdoors_closed_by_drawn_edges(regions, names_printed, drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, printed_m2=ocr_area_table)
 
         scale_cross_check = cross_check_scale_against_printed_overalls(

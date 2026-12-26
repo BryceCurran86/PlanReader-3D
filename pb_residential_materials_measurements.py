@@ -476,11 +476,13 @@ def compute_independent_residential_measurements(
                 "per_room_threshold_extension_m2": half_area_m2,
             })
 
+    from pb_residential_room_geometry import _classify_space
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
     inside_parent = zones_inside_their_parent(regions, figured_room_matches)
     outdoor = {str(r.get("region_id") or "") for r in regions if OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))
-               and not re.search(r"\b(?:LIVING|KITCHEN|MEALS|DINING|FAMILY|ENTRY)\b(?!\s+COURT)", str(r.get("display_name") or ""), re.IGNORECASE)}
+               and (_classify_space(str(r.get("display_name") or ""), "") == "outdoor_covered"          # "ENTRY PORTICO" is a porch, not an entry
+                    or not re.search(r"\b(?:LIVING|KITCHEN|MEALS|DINING|FAMILY|ENTRY)\b(?!\s+COURT)", str(r.get("display_name") or ""), re.IGNORECASE))}
     open_to_sky = {str(r.get("region_id") or "") for r in regions if str(r.get("region_id") or "") in outdoor
                    and re.search(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+SKY)\b", str(r.get("display_name") or ""), re.IGNORECASE)}
     open_sided = {str(r.get("region_id") or "") for r in regions if r.get("room_basis") == "drawn_edges_round_an_open_side"}
