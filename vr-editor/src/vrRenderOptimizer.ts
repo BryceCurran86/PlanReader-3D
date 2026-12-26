@@ -266,6 +266,8 @@ export function createStaticArchitectureBatch(scene: THREE.Scene, tileSizeM = 18
       batchMesh.castShadow = included[0].castShadow;
       batchMesh.receiveShadow = included[0].receiveShadow;
       batchMesh.layers.mask = included[0].layers.mask;
+      // Keep merged architectural tiles always visible in stereo XR cameras so side walls never cull on head turn.
+      batchMesh.frustumCulled = false;
       batchMesh.matrixAutoUpdate = false;
       batchMesh.updateMatrix();
       layer.add(batchMesh);

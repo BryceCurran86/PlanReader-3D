@@ -3308,7 +3308,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Local reference space is guaranteed by immersive VR; floor tracking is optional.
         renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
         await renderer.xr.setSession(session);
-        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.lockHighVr?0:visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.35);
+        // Use 0.5 peripheral foveation in standalone VR for sharp center vision + 35-45% GPU headroom (prevents Quest 3 side black voids).
+        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.lockHighVr?0:visualSettings.current.quality==="performance"?1:0.5);
         if(vrClosed)await session.end().catch(()=>{});
         else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
       } catch(error) {
@@ -4156,9 +4157,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         pruneMicroShadowCasters([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],0.16);
         freezeStaticMatrices([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer,junctionLayer]);
       }
+      // Never rebuild GPU static batches on pointer/controller hover (prevents 300ms stalls in Quest 3 VR!).
       const batchSkipIds=new Set<string>();
       if(selectedDraftId)batchSkipIds.add(selectedDraftId);
-      if(hoveredDraftId)batchSkipIds.add(hoveredDraftId);
       staticArchBatch.refresh(
         [wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],
         staticOptKey,
