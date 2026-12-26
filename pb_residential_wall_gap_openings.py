@@ -598,6 +598,9 @@ WALL_AT_FRAME_MM = 60.0
 MIN_WINDOW_MM, MAX_WINDOW_MM = 300.0, 4500.0
 
 
+THICKEST_USUAL_WALL_MM, SQUARE_FITTING = 330.0, 1.25
+
+
 def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_of_interest=None, taken=(), tag_re=None, category="window") -> list[dict[str, Any]]:
     """Windows drawn between two jamb lines in a wall whose faces are not broken there.
 
@@ -689,6 +692,9 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
     for _near, text, axis, box, count in sorted(best.values(), key=lambda r: (r[0], r[1])):
         if any(_boxes_meet(box, o) for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
             continue
+        long, deep = ((box[2 + axis] - box[axis]) * mm_per_pt, (box[3 - axis] - box[1 - axis]) * mm_per_pt)
+        if deep > THICKEST_USUAL_WALL_MM and long < SQUARE_FITTING * deep:
+            continue                                  # a square this deep is a tub or a sink with its code beside it, not glass in a wall
         out.append({
             "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
             "gap_width_mm": round((box[2 + axis] - box[axis]) * mm_per_pt, 1),

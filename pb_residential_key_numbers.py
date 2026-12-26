@@ -60,11 +60,41 @@ def numbers_from_their_shapes(page: Any, drawings: Sequence[Mapping[str, Any]], 
         near.append(b) if near else groups.append([b])
     out = []
     for g in groups:
+        if any(g[0][0] - 6.0 <= x <= g[-1][2] + 6.0 and g[0][1] - 1.0 <= y <= g[0][3] + 1.0 for _n, x, y in known):
+            continue                                              # this one is read already
         digits = [_figure(page, b, ocr_engine) for b in g]
         name = missing.get("".join(digits)) if all(digits) else None
         if name and not any(abs((g[0][0] + g[-1][2]) / 2.0 - x) <= 2 * IN_THE_KEY_PT for x in column):
             out.append((name, (g[0][0] + g[-1][2]) / 2.0, (g[0][1] + g[0][3]) / 2.0))
     return out
+
+
+def without_misread_twins(page: Any, drawings: Sequence[Mapping[str, Any]], read: Sequence[tuple[str, float, float]], key: Mapping[str, str],
+                         ocr_engine: Any) -> list[tuple[str, float, float]]:
+    """The numbers read on the plan, less those read as a number that stands elsewhere: a room's number stands once.
+
+    Of two places read as one number, the one whose own figures say another number goes, and only when the other's own figures agree."""
+    number = {str(n).upper(): k for k, n in key.items()}
+    column = [x for _n, x, _y in read if sum(abs(x - q) <= IN_THE_KEY_PT for _m, q, _z in read) >= FEWEST_IN_THE_KEY]
+    places: dict[str, list[int]] = {}
+    for i, (n, x, _y) in enumerate(read):
+        if x not in column:
+            places.setdefault(str(n).upper(), []).append(i)
+    twins = {n: at for n, at in places.items() if len(at) > 1 and n in number}
+    if not twins or ocr_engine is None or page.rotation:
+        return list(read)
+    shapes = _shapes(drawings)
+    gone = set()
+    for name, at in twins.items():
+        said = {}
+        for i in at:
+            _n, x, y = read[i]
+            boxes = sorted({b for _c, b in shapes if b[0] - 6.0 <= x <= b[2] + 6.0 and b[1] - 1.0 <= y <= b[3] + 1.0})
+            digits = [_figure(page, b, ocr_engine) for b in boxes]
+            said[i] = "".join(digits) if digits and all(digits) else ""
+        if sum(s == number[name] for s in said.values()) == 1:
+            gone |= {i for i, s in said.items() if s and s != number[name]}
+    return [r for i, r in enumerate(read) if i not in gone]
 
 
 def _figure(page: Any, box, ocr_engine) -> str:

@@ -2096,12 +2096,16 @@ def trace_outlined_vector_floor_plan(
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
         if len(native_words) < 20:
             names_printed += printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
+        numbers_read: list[Any] = []
         if use_key_legend and len({ra["name"] for ra in room_anchors if ra["source"] == "key_legend"}) >= 3:
             # a sheet that numbers its rooms: each number on the plan is that room's printed name
-            names_printed += [(ra["name"], ra["cx"], ra["cy"]) for ra in room_anchors if ra["source"] == "key_legend"]
-            from pb_residential_key_numbers import numbers_from_their_shapes
-            names_printed += numbers_from_their_shapes(
-                page, drw, [(ra["name"], ra["cx"], ra["cy"]) for ra in room_anchors if ra["source"] == "key_legend"], key_map, ocr_engine)
+            from pb_residential_key_numbers import numbers_from_their_shapes, without_misread_twins
+            on_plan = [(ra["name"], ra["cx"], ra["cy"]) for ra in room_anchors if ra["source"] == "key_legend"]
+            sure = without_misread_twins(page, drw, on_plan, key_map, ocr_engine)
+            names_printed += sure
+            numbers_read = numbers_from_their_shapes(
+                page, drw, sure, key_map, ocr_engine)
+            names_printed += numbers_read
         on_dimension_lines = names_on_dimension_lines(names_printed, native_words)
         names_printed = [n for n in names_printed if n not in on_dimension_lines]
         closed_spaces = wall_cells(
@@ -2230,7 +2234,8 @@ def trace_outlined_vector_floor_plan(
         regions = [*regions, *closed_spaces_nobody_read(closed_spaces, exterior_wall_envelope, regions, drawn_openings.get("openings") or (),
                                                         names_printed, native_words or ocr_words, mm_per_pt=mm_per_pt)]
         # a room's own number, read close up, names it before its doorways do
-        from pb_residential_room_cells import rooms_named_from_the_key
+        from pb_residential_room_cells import open_plans_take_their_numbers, rooms_named_from_the_key
+        regions = open_plans_take_their_numbers(regions, numbers_read)
         regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine, read_already=[n for n, _x, _y in names_printed])
         regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope)
         hall_m2 = sum(r["area_m2"] for r in regions if r.get("name_basis") == "three_or_more_doorways_open_into_it")

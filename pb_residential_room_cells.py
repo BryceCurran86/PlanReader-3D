@@ -478,7 +478,7 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
                 whole[k] = (full, inside(full))
             continue
         named.sort(key=lambda k: -shapes[k].area)
-        if not found and (len(own) > 1 or named):
+        if not found and (named or len(own) > 1 and max(c.intersection(shapes[k]).area for k in own) < MOSTLY * c.area):
             continue
         if named and not any(same_name(t, f) for t in read_as[named[0]] for f in found):
             continue
@@ -490,7 +490,7 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
         """A traced space that runs over closed rooms as well as the open floor beside them: the rooms, then what is left of it.
 
         Each room is a wall-to-wall space with a name printed in it, nearly all of it in the traced space. The floor left has to
-        carry a name of its own, or there is nothing to say the space was more than one room."""
+        carry a name of its own, unless two closed rooms of different names are in it, or there is nothing to say the space was more than one room."""
         shut: list[Any] = []
         for c, found in sorted(named_cells, key=lambda p: p[0].area):
             if not found or c.intersection(shape).area < 0.3 * c.area:
@@ -521,7 +521,8 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
             else:
                 rest.append(g)
         own = {t for c in shut for t in inside(c)}
-        return [*sorted(shut, key=lambda c: -c.area), *rest] if any(t not in own for g in rest for t in inside(g)) else []
+        more_than_one = len({tuple(inside(c)) for c in shut}) > 1 or any(t not in own for g in rest for t in inside(g))
+        return [*sorted(shut, key=lambda c: -c.area), *rest] if more_than_one else []
 
     out: list[dict[str, Any]] = []
     used: list[Any] = [c for c, _f in whole.values()]
@@ -796,7 +797,7 @@ def key_numbers_by_row(key: Mapping[str, str], tokens) -> dict[str, str]:
 
     Used only when every number that was read already agrees with its row, so a key in any other order is left alone."""
     out = dict(key)
-    if len(out) < 5:
+    if len(out) < 3:                      # the first and last set the rows; a third has to agree with them
         return out
     clean = [(str(t["text"]).strip().strip('"').upper(), float(t["cx"]), float(t["cy"])) for t in tokens]
     rows: list[tuple[float, str]] = []
@@ -888,6 +889,28 @@ def rooms_named_from_the_key(page, regions, key, ocr_engine, dpis=(200, 300), re
             used |= {n.upper() for n in more}
             r["labels"] = [*(r.get("labels") or ()), *more]
             r["display_name"] = " / ".join([str(r.get("display_name")), *more])
+    return out
+
+
+def open_plans_take_their_numbers(regions, numbers) -> list[dict[str, Any]]:
+    """An open plan already named by one number takes the others that stand in it. ``numbers`` are (name, x, y) read on the plan."""
+    from shapely.geometry import Point, Polygon
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    out = [dict(r) for r in regions]
+    used = {str(n).upper() for r in out for n in r.get("labels") or ()}
+    for name, x, y in numbers:
+        if name.upper() in used or OUTDOOR_SPACE_RE.search(name):
+            continue
+        around = [r for r in out if len(r.get("polygon_pdf_pts") or ()) >= 3 and Polygon(r["polygon_pdf_pts"]).buffer(0).contains(Point(x, y))]
+        r = min(around, key=lambda r: float(r.get("area_m2") or 0.0), default=None)
+        if (r is None or r.get("role") != "named_region" or float(r.get("area_m2") or 0.0) < OPEN_PLAN_M2
+                or OUTDOOR_SPACE_RE.search(str(r.get("display_name")))):
+            continue
+        used.add(name.upper())
+        r["labels"] = [*(r.get("labels") or ()), name]
+        r["display_name"] = " / ".join([str(r.get("display_name")), name])
     return out
 
 

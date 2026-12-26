@@ -75,3 +75,14 @@ def test_the_list_of_rooms_beside_the_plan_is_not_the_plan():
     seen = [*listed, *((KEY[k], AT[k][0] + 1, AT[k][1] + 3) for k in ("1", "2", "3"))]
     out = numbers_from_their_shapes(page, page.get_drawings(), seen, KEY, Reader())
     assert {name for name, _x, _y in out} == {"BEDROOM 2", "GARAGE"}
+
+
+def test_a_number_read_twice_is_kept_where_its_own_figure_says_it():
+    from pb_residential_key_numbers import without_misread_twins
+    page = sheet()
+    places = [(KEY[k], AT[k][0] + 1, AT[k][1] + 3) for k in ("1", "2", "3")]
+    wrong = (KEY["1"], AT["6"][0] + 1, AT["6"][1] + 3)                 # the 6 read as a 1
+    out = without_misread_twins(page, page.get_drawings(), [*places, wrong], KEY, Reader())
+    assert out == places
+    unsure = without_misread_twins(page, page.get_drawings(), [*places, wrong], KEY, Reader(sure=0.8))
+    assert unsure == [*places, wrong]

@@ -78,3 +78,11 @@ def test_a_misread_tag_is_not_asked_for_when_the_pdf_text_has_the_tags():
     plan = wall() + [jamb(200), jamb(380)] + frame(203, 377)
     r = detect_drawn_plan_openings(plan, mm_per_pt=MM, words=[tag(290, "W1"), tag(600, "W00")], tag_words=[tag(290, "W1")])
     assert [o["label"] for o in r["openings"]] == ["W1"] and r["printed_tags_exceed_openings"] == []
+
+
+def test_a_square_tub_with_its_code_beside_it_is_not_a_window():
+    def boxed(x1):
+        faces = [line((0, 100), (900, 100)), line((0, 147), (900, 147))]
+        return faces + [line((200, 100), (200, 147)), line((x1, 100), (x1, 147))] + frame(203, x1 - 3, ys=(110, 120, 130))
+    assert read(boxed(250), [tag(225, "W1")]) == []
+    assert len(read(boxed(380), [tag(290, "W1")])) == 1                                  # as long as a window, in a wall as deep
