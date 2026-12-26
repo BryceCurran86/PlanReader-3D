@@ -50,7 +50,12 @@ def test_a_first_floor_that_is_the_lowest_one_read_has_no_slab_and_a_repeat_shee
     assert set(out) == {4, 5} and out[4]["storey_below"]
 
 
-@pytest.mark.parametrize("title, rank", [("GROUND FLOOR PLAN", 0), ("LOWER GROUND FLOOR PLAN", -1), ("Basement 2", -3), ("LEVEL 4 PLAN", 4), ("THIRD FLOOR", 3), ("Floor Plan - Upper", 1),
+@pytest.mark.parametrize("title, rank", [("GROUND FLOOR PLAN", 0), ("LOWER GROUND FLOOR PLAN", -0.5), ("BASEMENT PLAN", -1), ("Basement 2", -2), ("LEVEL 4 PLAN", 4), ("THIRD FLOOR", 3), ("Floor Plan - Upper", 1),
                                          ("LEVEL 1, 2 & 3 PLAN", None), ("Level 5-6 (Typical) GA Plan", None), ("FLOOR PLAN", None), ("GROUND AND FIRST FLOOR", None), (None, None)])
 def test_only_a_title_naming_one_storey_ranks_it(title, rank):
     assert storey_rank(title) == rank
+
+
+def test_a_ground_floor_stands_on_the_basement_below_it():
+    out = storeys_by_their_outer_walls([level(2, GROUND), level(3, GROUND), level(4, UPPER)], {2: "BASEMENT PLAN", 3: "GROUND FLOOR -", 4: "FIRST FLOOR PLAN"})
+    assert [out[i]["level"] for i in (2, 3, 4)] == [0, 1, 2]

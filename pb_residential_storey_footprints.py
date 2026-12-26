@@ -129,10 +129,10 @@ def storey_rank(title: Optional[str]) -> Optional[float]:
     name = found.pop()
     number = int(m.group()) if (m := re.search(r"\d+$", name)) else None
     if name.startswith("BASEMENT"):
-        return -1.0 - (number or 1)
+        return -float(number or 1)
     if name.startswith(("LEVEL", "STOREY")):
         return float(number or 0)
-    return {"LOWER GROUND": -1.0, "UPPER GROUND": 0.5, "MEZZANINE": 0.5, "LOFT": 50.0, "ATTIC": 50.0, "LOWER": -0.5, "UPPER": 1.0}.get(
+    return {"LOWER GROUND": -0.5, "UPPER GROUND": 0.5, "MEZZANINE": 0.5, "LOFT": 50.0, "ATTIC": 50.0, "LOWER": -0.5, "UPPER": 1.0}.get(
         name, float(_ORDINALS.index(name)) if name in _ORDINALS else None)
 
 
