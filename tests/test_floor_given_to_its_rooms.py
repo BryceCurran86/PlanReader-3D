@@ -1,6 +1,8 @@
 """Floor behind beds and benches belongs to the room; a space with wall all round it is a cupboard; a line alone is no wall."""
 from types import SimpleNamespace
 
+import pytest
+
 from pb_residential_room_cells import floor_given_to_its_rooms
 from pb_residential_takeoff_schedule import build_takeoff_schedule, unread_floor
 
@@ -118,6 +120,22 @@ def test_floor_beyond_a_thin_wall_is_not_joined_to_the_room_by_a_hair():
     a, b = given([left, right], solid_walls=[box(196, 0.05, 201, 300), box(250, 200, 400, 300)])[:2]
     assert Polygon(a["polygon_pdf_pts"]).is_valid and a["area_m2"] == left["area_m2"]
     assert b["area_m2"] > right["area_m2"] + 5.0
+
+
+def test_a_shower_behind_its_glass_screen_goes_back_to_the_bathroom():
+    """The screen is as thick as a thin wall, and the bathroom runs on past it only in a sliver 35 mm wide along the outer wall."""
+    from shapely.geometry import box
+
+    # in mm: the shower is 985 x 1,205, the screen 50 thick, and the bedroom is across a wall from both rooms
+    pts = lambda *mm: [[x / MM, y / MM] for x, y in mm]
+    bath = {**room(0, 0, 150, 64.5), "display_name": "BATH", "labels": ["BATH"], "area_m2": 2.571,
+            "polygon_pdf_pts": pts((0, 1255), (0, 1290), (3000, 1290), (3000, 0), (1035, 0), (1035, 1255))}
+    bed = {**room(0, 70, 150, 200, "r2")}
+    outer = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [150, 0], [150, 200], [0, 200]]}
+    screen = [box(*(v / MM for v in b)) for b in ((985, 0, 1035, 1255), (0, 0, 985, 50), (0, 1290, 3000, 1400))]
+    out = floor_given_to_its_rooms(outer, [bath, bed], [], [], [], mm_per_pt=MM, wall_stroke_pt=1.0, solid_walls=screen)
+    assert [r["display_name"] for r in out] == ["BATH", "BED 1"]
+    assert out[0]["area_m2"] == pytest.approx(3.79, abs=0.06) and out[1]["area_m2"] == bed["area_m2"]
 
 
 def test_a_room_whose_outline_crosses_itself_holds_the_floor_total():
