@@ -26,6 +26,8 @@ SAME_SPACE = 0.9
 WHOLE_ROOM_READ = 0.5
 BITE_MM = 650.0
 DRAWN_ON_FLOOR = 0.6
+MIN_LIVING_SPACE_M2 = 4.5      # a king size mattress is 3.7 m2, and no bedroom or living room is near that small
+_LIVED_IN_RE = re.compile(r"\b(?:BED\s?(?:ROOM)?|MASTER|LIVING|LOUNGE|DINING|FAMILY|RUMPUS|MEALS|SITTING)\b(?!.*\b(?:ROBE|ENS|BATH|W\.?I\.?R)\b)", re.IGNORECASE)
 SKIN_MM = 150.0
 MAX_ROOM_M2 = 150.0
 
@@ -387,6 +389,8 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
         for c, found in sorted(named_cells, key=lambda p: p[0].area):
             if not found or c.intersection(shape).area < 0.3 * c.area:
                 continue
+            if c.area * m2 < MIN_LIVING_SPACE_M2 and any(_LIVED_IN_RE.search(t) for t in found):
+                continue                                              # the mattress or the table the name is printed on
             c = clear_of(c, [*others, *shut])
             if (c.geom_type == "Polygon" and c.area * m2 >= MIN_ROOM_M2 and inside(c) and c.intersection(shape).area >= INSIDE * c.area
                     and c.area <= 0.8 * shape.area):

@@ -33,3 +33,9 @@ def test_a_porch_past_the_front_door_is_parted_from_the_entry():
 def test_a_space_with_no_other_name_left_in_it_stays_whole():
     out = rooms_from_wall_cells([_region(MERGED, ["BED 1"])], [BED], [("BED 1", 50, 90)], mm_per_pt=MM)
     assert [r["display_name"] for r in out] == ["BED 1"] and len(out) == 1
+
+
+def test_the_mattress_a_bedroom_name_is_printed_on_is_not_the_bedroom():
+    bed = box(30, 60, 72, 104)                                            # 1.5 x 1.55 m, with the name on the quilt
+    out = rooms_from_wall_cells([_region(MERGED, ["ROBE", "BED 1"])], [bed], [("BED 1", 50, 90), ("ROBE", 200, 20)], mm_per_pt=MM)
+    assert len(out) == 1 and abs(out[0]["area_m2"] - MERGED.area * (MM / 1000) ** 2) < 0.05
