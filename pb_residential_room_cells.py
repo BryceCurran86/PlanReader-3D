@@ -971,6 +971,9 @@ OPEN_PLAN_M2 = 18.0
 MOST_GIVEN_TO_A_SMALLER_ROOM_M2 = 10.0
 
 
+OUTER_WALL_MM = 450.0
+
+
 def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, solid_walls=(), stairs=(),
                              keep=(), names=()) -> list[dict[str, Any]]:
     """The regions, with the floor inside the outer wall that no room reached given to the room it lies open to.
@@ -988,7 +991,8 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
         return [dict(r) for r in regions]
     m2, mm = (mm_per_pt / 1000.0) ** 2, 1.0 / mm_per_pt
     faces = _face_lines(drawings, None, 0.97 * wall_stroke_pt) + _opening_closures(openings)
-    faces += _nicks_closed(faces, mm_per_pt)          # an outer wall open at a nick in one corner is no wall at all to what follows
+    # an outer wall open at a nick in one corner is no wall at all to what follows; nicks indoors are benches, treads and ducts
+    faces += [line for line in _nicks_closed(faces, mm_per_pt) if outline.boundary.distance(line) * mm_per_pt <= OUTER_WALL_MM]
     drawn = unary_union(faces) if faces else Polygon()
     half = WALL_CELL_MM / 2.0 * mm
     strips = unary_union([c for c in polygonize(drawn) if c.buffer(-half, join_style=2).is_empty])

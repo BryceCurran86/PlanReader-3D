@@ -79,3 +79,25 @@ def test_an_outline_that_runs_behind_a_named_room_gives_way_to_one_round_it():
     assert [n for n, _x, _y in left] == ["BEDROOM 2"]
     assert takes_the_named_rooms_in(ring(320), left, ring(200))
     assert not takes_the_named_rooms_in(ring(210), left, ring(200))
+
+
+def test_a_nick_indoors_is_left_open(monkeypatch):
+    import pb_residential_room_cells as cells
+    import pb_residential_wall_envelope as env
+    from shapely.geometry import LineString
+
+    asked = {}
+
+    def nicks(faces, mm_per_pt):
+        return [LineString([(2, 100), (4, 100)]), LineString([(150, 100), (152, 100)])]     # one in the outside wall, one at a bench
+
+    monkeypatch.setattr(env, "_nicks_closed", nicks)
+    import shapely.ops
+    union = shapely.ops.unary_union
+    monkeypatch.setattr(shapely.ops, "unary_union", lambda shapes: (asked.setdefault("first", list(shapes)), union(shapes))[1])
+    room = {"region_id": "a", "role": "named_region", "labels": ["LIVING"], "display_name": "LIVING", "area_m2": 60.0,
+            "polygon_pdf_pts": [(5, 5), (295, 5), (295, 195), (5, 195)]}
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [(0, 0), (300, 0), (300, 200), (0, 200), (0, 0)]}
+    cells.floor_given_to_its_rooms(wall, [room], [], heavy((0, 0, 300, 0), (0, 200, 300, 200)), [], mm_per_pt=MM, wall_stroke_pt=0.7)
+    ends = [tuple(g.coords[0]) for g in asked["first"] if g.geom_type == "LineString"]
+    assert (2.0, 100.0) in ends and (150.0, 100.0) not in ends
