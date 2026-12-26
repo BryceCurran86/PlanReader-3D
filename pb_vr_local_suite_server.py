@@ -151,8 +151,61 @@ class VRCoPresenceHub:
             room_data = self._rooms.get(room_key)
             if room_data and pid in room_data["peers"]:
                 room_data["peers"].pop(pid, None)
+            if room_data and "signals" in room_data:
+                room_data["signals"].pop(pid, None)
             count = len(room_data["peers"]) if room_data else 0
             return {"room": room_key, "left": pid, "count": count}
+
+    def push_signal(self, room: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        to_peer = str(payload.get("to") or "").strip()[:64]
+        from_peer = str(payload.get("from") or "").strip()[:64]
+        kind = str(payload.get("kind") or "").strip()
+        if not to_peer or not from_peer or kind not in ("offer", "answer", "ice"):
+            raise ValueError("Invalid WebRTC signal payload")
+        with self._lock:
+            room_data = self._rooms.setdefault(
+                room_key,
+                {"peers": {}, "sharedDraft": None, "sharedDraftRevision": 0, "colorIndex": 0},
+            )
+            queues = room_data.setdefault("signals", {})
+            q = queues.setdefault(to_peer, [])
+            q.append({"from": from_peer, "to": to_peer, "kind": kind, "data": payload.get("data")})
+            if len(q) > 64:
+                del q[:-64]
+            return {"queued": True, "room": room_key, "to": to_peer}
+
+    def drain_signals(self, room: str, peer_id: str) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        pid = str(peer_id or "").strip()[:64]
+        with self._lock:
+            room_data = self._rooms.get(room_key)
+            if not room_data or "signals" not in room_data:
+                return {"room": room_key, "signals": []}
+            msgs = room_data["signals"].pop(pid, [])
+            return {"room": room_key, "signals": msgs}
+
+
+def _render_qr_svg(data: str) -> bytes:
+    """Render an ISO-standard scannable QR code SVG using segno (with clean SVG fallback)."""
+    text = str(data or "").strip()[:512]
+    try:
+        import io
+        import segno  # type: ignore
+
+        buf = io.BytesIO()
+        segno.make(text, error="m").save(buf, kind="svg", scale=4, border=2, dark="#0f172a", light="#ffffff")
+        return buf.getvalue()
+    except Exception:
+        import html as _html
+
+        safe = _html.escape(text)
+        return (
+            f"<svg xmlns='http://www.w3.org/2000/svg' width='180' height='60' viewBox='0 0 180 60'>"
+            f"<rect width='180' height='60' fill='#ffffff' stroke='#0f172a'/>"
+            f"<text x='10' y='26' font-family='sans-serif' font-size='10' fill='#0f172a'>Open on Quest 3:</text>"
+            f"<text x='10' y='44' font-family='monospace' font-size='8' fill='#334155'>{safe[:28]}</text></svg>"
+        ).encode("utf-8")
 
 
 _GLOBAL_CO_PRESENCE_HUB = VRCoPresenceHub()
@@ -392,6 +445,18 @@ def create_vr_handler(
                     },
                 )
                 return
+            if path == "/api/vr-studio/qr.svg":
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                target = (qs.get("data") or [""])[0]
+                svg_bytes = _render_qr_svg(target)
+                self._send_bytes(200, "image/svg+xml; charset=utf-8", svg_bytes, cache_control="no-store")
+                return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/signals"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/signals", 1)[0].strip("/")
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                peer_id = (qs.get("peerId") or [""])[0]
+                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.drain_signals(room, peer_id))
+                return
             if path.startswith("/api/vr-studio/session/") and path.endswith("/state"):
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/state", 1)[0].strip("/")
                 self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.get_state(room))
@@ -522,6 +587,14 @@ def create_vr_handler(
                 self.end_headers()
                 self.wfile.write(raw)
                 return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/signal"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/signal", 1)[0].strip("/")
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.push_signal(room, body))
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
             if path.startswith("/api/vr-studio/session/") and path.endswith("/presence"):
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/presence", 1)[0].strip("/")
                 try:
@@ -585,6 +658,7 @@ def create_vr_handler(
                         "subtotal_ex_gst": float(recalc.get("subtotal_ex_gst") or 0.0),
                         "gst_amount": float(recalc.get("gst_amount") or 0.0),
                         "grand_total_inc_gst": float(recalc.get("grand_total_inc_gst") or 0.0),
+                        "trades": list(recalc.get("lines") or []),
                     }
                     jh_dir = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs"
                     jh_dir.mkdir(parents=True, exist_ok=True)
