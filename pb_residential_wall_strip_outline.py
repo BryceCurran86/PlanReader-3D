@@ -119,6 +119,14 @@ def _drawn_gaps(strips, body, light, mm_per_pt: float) -> list[Any]:
 
 
 def envelope_of_wall_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: float, region_of_interest=None) -> dict[str, Any]:
+    out = _read_strips(envelope, drawings, openings, regions, words, mm_per_pt=mm_per_pt, region_of_interest=region_of_interest)
+    if region_of_interest and out.get("status") != "CANDIDATE":
+        # the part of the sheet looked at stops at the rooms that were read; one that was not read lies beyond it
+        out = _read_strips(envelope, drawings, openings, regions, words, mm_per_pt=mm_per_pt)
+    return out
+
+
+def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: float, region_of_interest=None) -> dict[str, Any]:
     from shapely.geometry import LineString, Point, Polygon, box
     from shapely.ops import unary_union
 
@@ -188,6 +196,8 @@ def envelope_of_wall_strips(envelope, drawings, openings, regions, words, *, mm_
         around = whole.buffer(150.0 * pt)
         if held(parts, outdoors):
             fault = "a_porch_or_balcony_is_inside_the_line"
+        elif any(g.intersection(room).area < 0.1 * g.area for g in parts):
+            fault = "a_building_with_no_room_read_in_it"
         elif held(parts, indoors) < len(indoors):
             fault = "a_room_name_is_outside_the_line"
         elif room.intersection(whole).area < ROOMS_INSIDE * room.area:
