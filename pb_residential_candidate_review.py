@@ -726,7 +726,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         openings=result.get("openings") or (),
         storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
         tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or (),
-        bulkheads=features.get("keyed_bulkheads"),niches=niches_on_the_plan(words))
+        bulkheads=features.get("keyed_bulkheads"),niches=niches_on_the_plan(words),stands_on_the_ground=on_ground)
     apply_costing_review_holds(live_trade_costing,nine_trade_takeoff)
     with fitz.open(source) as plan_doc:
         levels=levels_on_one_plan((page_text(plan_doc[page_index],"text") or "").splitlines())

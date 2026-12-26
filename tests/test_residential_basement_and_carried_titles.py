@@ -25,3 +25,8 @@ def test_a_storey_carried_on_to_a_second_line_is_its_title():
 ])
 def test_an_alternative_a_note_or_a_mark_is_not(lines):
     assert _leading_floor_plan_title(sheet(*lines)) is None
+
+
+def test_a_title_that_leads_into_its_storey_on_the_second_line_is_kept():
+    lines = sheet(("DWELLING 1 - PROPOSED", 100), ("LOWER FLOOR", 111), ("1 : 100", 135))
+    assert _leading_floor_plan_title(lines) == "LOWER FLOOR"

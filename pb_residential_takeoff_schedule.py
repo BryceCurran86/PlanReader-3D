@@ -260,7 +260,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
-                           niches: int = 0) -> dict[str, Any]:
+                           niches: int = 0, stands_on_the_ground: bool = False) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
 
@@ -490,7 +490,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
 
     slab_total = slab.get("total_slab_area_m2")
     slab_status = MEASURED if roof.get("roof_outline_basis") not in ("joined_rooms", None) else ESTIMATE
-    add("slab", "Slab", "Total slab area", slab_total, "m²", ("Concreting",), status=slab_status)
+    slab_held = not _num(slab_total) and stands_on_the_ground and (outer_wall or {}).get("status") == "ABSTAINED"
+    add("slab", "Slab", "Total slab area", None if slab_held else slab_total, "m²", ("Concreting",), status=slab_status, always=slab_held,
+        note="The outside wall did not close on this floor, so its slab is not measured. Where a floor above reaches past it onto the ground, "
+             "that part needs a slab too" if slab_held else "")
     if slab.get("outdoor_poured_with_main_slab_m2"):
         add("slab.house", "Slab", "Under the house", slab.get("dwelling_slab_area_m2"), "m²", (), kind="part", of="slab", status=slab_status)
         add("slab.outdoor", "Slab", "Outdoor, poured with the main slab", slab.get("outdoor_poured_with_main_slab_m2"), "m²", (), kind="part", of="slab",

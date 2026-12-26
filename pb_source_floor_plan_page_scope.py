@@ -914,6 +914,12 @@ _STOREY_ALONE_RE = re.compile(r"(?:(?:PROPOSED|NEW|EXISTING) )?(?:" + "|".join(s
 _DRAWING_SCALE_RE = re.compile(r"(?:SCALE)?[\s:@]*1\s*:\s*(?:50|75|100|125|150|200)\b.*", re.IGNORECASE)
 
 
+def _only_plan_title_words(raw: str) -> bool:
+    """A line that reads on into a storey name: "DWELLING 1 - PROPOSED" over "LOWER FLOOR"."""
+    words = re.sub(r"[^A-Z0-9]", " ", raw.upper()).split()
+    return bool(words) and all(w in _PLAN_TITLE_WORDS or re.fullmatch(r"\d{1,3}|[A-Z]\d{0,2}|\d[A-Z]", w) for w in words)
+
+
 def _leading_floor_plan_title(lines: Sequence[tuple[float, str, tuple[float, float, float, float]]]) -> Optional[str]:
     plans: list[tuple[float, str]] = []
     others: dict[str, float] = {}
@@ -928,8 +934,9 @@ def _leading_floor_plan_title(lines: Sequence[tuple[float, str, tuple[float, flo
                 and all(w in _PLAN_TITLE_WORDS or re.fullmatch(r"\d{1,3}|[A-Z]\d{0,2}|\d[A-Z]", w) for w in words)
                 and not ("SITE" in named and "FLOOR" not in named)):
             plans.append((size, raw))
-        elif _STOREY_ALONE_RE.fullmatch(text) and not any(     # the second line of a longer title ("ALT. GROUND FLOOR -" / "BASEMENT") is no title
-                q is not box and abs(z - size) <= 0.5 and abs(q[0] - box[0]) <= 0.5 * size and -0.5 * size <= box[1] - q[3] <= 0.8 * size for z, _t, q in lines) and any(
+        elif _STOREY_ALONE_RE.fullmatch(text) and not any(     # the second line of another title ("ALT. GROUND FLOOR -" / "BASEMENT") is no title
+                q is not box and abs(z - size) <= 0.5 and abs(q[0] - box[0]) <= 0.5 * size and -0.5 * size <= box[1] - q[3] <= 0.8 * size
+                and not _only_plan_title_words(t) for z, t, q in lines) and any(
                 abs(q[0] - box[0]) <= 2 * size and -size <= q[1] - box[3] <= 2 * size
                 # a title carried over to a second line ("GROUND FLOOR -" / "BASEMENT | RETAIL") above the scale in one title-block column
                 or raw.rstrip().endswith(("-", "\u2013")) and abs(q[0] - box[0]) <= 0.5 * size and 0 < q[1] - box[3] <= 5 * size for q in scales):
