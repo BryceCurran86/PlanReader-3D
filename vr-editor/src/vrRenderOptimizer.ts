@@ -172,7 +172,7 @@ export function createStaticArchitectureBatch(scene: THREE.Scene, tileSizeM = 18
       if (!root.visible) continue;
       root.updateWorldMatrix(true, true);
       root.traverse(obj => {
-        if (!(obj instanceof THREE.Mesh)) return;
+        if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
         if (!obj.visible) return;
         // Ensure every ancestor up to root is visible
         for (let p: THREE.Object3D | null = obj.parent; p && p !== root; p = p.parent) {
@@ -184,6 +184,8 @@ export function createStaticArchitectureBatch(scene: THREE.Scene, tileSizeM = 18
         const mat = obj.material;
         if (!(mat instanceof THREE.MeshStandardMaterial)) return;
         if (!mat.visible || mat.transparent || mat.opacity < 0.99 || mat.emissive.getHex() !== 0) return;
+        // Never hide a shared/pooled material that may also be used by InstancedMesh frames or unbatched objects.
+        if (mat.userData?.pooledMaterial || obj.userData.nominalOpeningFrame || obj.userData.openingComponent) return;
         if (!obj.geometry.getAttribute("position")) return;
 
         if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();

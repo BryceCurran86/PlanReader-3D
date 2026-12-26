@@ -106,3 +106,23 @@ test("createStaticArchitectureBatch preserves vertexColors color attribute so pa
   assert.equal(batchMesh.frustumCulled, false, "merged architectural batches must not frustum-cull in stereo XR");
   batcher.dispose();
 });
+
+test("createStaticArchitectureBatch never batches or hides InstancedMesh window frames or opening components", () => {
+  const scene = new THREE.Scene();
+  const root = new THREE.Group();
+  scene.add(root);
+
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x31373c, roughness: 0.3, metalness: 0.58 });
+  const win1 = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), frameMat, 4);
+  win1.userData.nominalOpeningFrame = true;
+  const win2 = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), frameMat, 4);
+  win2.userData.nominalOpeningFrame = true;
+  root.add(win1, win2);
+
+  const batcher = createStaticArchitectureBatch(scene, 18);
+  batcher.refresh([root], ["win1"], true);
+  assert.equal(batcher.batchCount(), 0);
+  assert.equal(batcher.saved(), 0);
+  assert.equal(frameMat.visible, true, "window frame InstancedMesh material must remain visible");
+  batcher.dispose();
+});
