@@ -483,6 +483,7 @@ def compute_independent_residential_measurements(
                and not re.search(r"\b(?:LIVING|KITCHEN|MEALS|DINING|FAMILY|ENTRY)\b(?!\s+COURT)", str(r.get("display_name") or ""), re.IGNORECASE)}
     open_to_sky = {str(r.get("region_id") or "") for r in regions if str(r.get("region_id") or "") in outdoor
                    and re.search(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+SKY)\b", str(r.get("display_name") or ""), re.IGNORECASE)}
+    open_sided = {str(r.get("region_id") or "") for r in regions if r.get("room_basis") == "drawn_edges_round_an_open_side"}
     unlined_walls: list[dict[str, Any]] = []
     floor_rows: list[dict[str, Any]] = []
     ceiling_rows: list[dict[str, Any]] = []
@@ -567,7 +568,7 @@ def compute_independent_residential_measurements(
         floor_rows.append(floor_row)
 
         # AG22: independent ceiling measurement
-        is_excluded = _only_names(_UNLINED_ROOM_RE, name) or rid in open_to_sky
+        is_excluded = _only_names(_UNLINED_ROOM_RE, name) or rid in open_to_sky or rid in open_sided      # its lining is measured with the eaves
         has_raked = any(poly.covers(pt) for pt in raked_pts)
         has_flat = any(poly.covers(pt) for pt in flat_pts)
         fig_ceil_profile = str(fig_info.get("ceiling_profile") or "").lower()

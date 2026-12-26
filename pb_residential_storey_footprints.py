@@ -87,6 +87,7 @@ def storey_footprint(envelope: Mapping[str, Any] | None, regions: Sequence[Mappi
         return None
     names = [(r, str(r.get("display_name") or "")) for r in regions]
     spaces = [p for r, name in names if r.get("role") == "named_region" and not _OPEN_TO_SKY_RE.search(name)
+              and r.get("room_basis") != "drawn_edges_round_an_open_side"      # open at the side: the house stops at its wall
               and (p := _polygon(r.get("polygon_pdf_pts"))) is not None]
     reach = OUTLINE_TOLERANCE_MM / 2.0 / mm_per_pt
     joined = unary_union([outer, *spaces]).buffer(reach, join_style=2).buffer(-reach, join_style=2)

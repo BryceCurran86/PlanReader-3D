@@ -2080,6 +2080,12 @@ def trace_outlined_vector_floor_plan(
             in_black = _openings_in(_grey_sheet_in_black(drw, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone)))
             if len(in_black.get("openings") or ()) >= len(drawn_openings.get("openings") or ()) + MORE_OPENINGS_IN_BLACK:
                 drawn_openings = in_black
+        if ocr_engine is not None and len(page_text(page, "words") or ()) < 20:
+            from pb_residential_tags_close_up import tags_read_close_up
+            missed = tags_read_close_up(page, drawn_openings.get("openings") or (), ocr_words, ocr_engine, mm_per_pt=mm_per_pt)
+            if missed:
+                ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(missed)]
+                drawn_openings = _openings_in(drw)
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
         from pb_residential_room_cells import faded_text_boxes, names_on_dimension_lines, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells

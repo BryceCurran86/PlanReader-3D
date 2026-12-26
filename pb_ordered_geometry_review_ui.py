@@ -264,6 +264,55 @@ def no_floor_plan_message(path):
             "Check that it includes the floor plan sheets, each with its title and scale, and upload the full set.")
 
 
+def ordered_audit_picture(session, source, report, page_index, item, close_up):
+    """One measured item lit up on its own page of the original drawing."""
+    from pb_residential_audit_view import draw_item
+    from pb_sheet_orientation import drawn_upright
+
+    payload = source.path.read_bytes()
+    if sha256(payload).hexdigest() != source.digest:
+        raise ValueError("Original PDF changed since review selection.")
+    what = sha256(json.dumps([item, bool(close_up)], sort_keys=True).encode()).hexdigest()
+
+    def draw():
+        with fitz.open(stream=drawn_upright(payload, report), filetype="pdf") as doc:
+            return draw_item(doc[page_index], item, close_up=close_up)
+    return _session_cache(session).get_or_compute(source.cache_key("ordered-audit-item-" + what, page_index), draw)
+
+
+def _import_rates(st, company_db, saved_rb, key):
+    """A price list read, checked on screen, then saved for this company only."""
+    from pb_company_ratebook import changes_from, import_history, price_list_template, read_price_list, save_price_list
+
+    with st.expander("Import rates, waste and margins (CSV or Excel)"):
+        st.caption("Only your company sees these rates. Download the current list, change it, and import it back, or use a supplier's own list.")
+        st.download_button("Download your current rates (CSV)", price_list_template(company_db), file_name="company-rates.csv", mime="text/csv",
+                           key=f"company_rates_template_{key}")
+        given = st.file_uploader("Price list", type=["csv", "xlsx"], key=f"ordered_sup_upload_{key}")
+        if given is not None:
+            try:
+                read = read_price_list(given.getvalue(), given.name, supplier=st.text_input("Supplier (optional)", key=f"company_rates_supplier_{key}"))
+            except ValueError as exc:
+                st.error(str(exc))
+                read = None
+            if read and read["problems"]:
+                st.warning(f"{len(read['problems'])} rows will not be used:")
+                st.dataframe(read["problems"], hide_index=True, use_container_width=True)
+            if read and (read["rates"] or read["margin_pct"] is not None):
+                st.dataframe(changes_from(read, saved_rb), hide_index=True, use_container_width=True)
+                if read["margin_pct"] is not None:
+                    st.write(f"Margin on the whole job: {saved_rb.get('margin_pct', 0.0):g}% now, {read['margin_pct']:g}% after import")
+                if st.button(f"Save {len(read['rates'])} rates for my company", key=f"ordered_sup_apply_{key}"):
+                    st.success(f"Saved {save_price_list(company_db, read)} rates.")
+                    st.rerun()
+            elif read:
+                st.info("Nothing in that file can be used.")
+        past = import_history(company_db)
+        if past:
+            st.caption("Past imports")
+            st.dataframe(past, hide_index=True, use_container_width=True)
+
+
 def render_ordered_geometry_review(st, *, path, workspace_id, document_id, registered_sha,
                                    selected_page_index, on_load_to_workspace=None):
     """Ordered review does not enter the old guided/quantity/VR UI path."""
@@ -428,21 +477,23 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                         if live_cost.get("lines"):
                             from pb_residential_ratebook_store import (
                                 get_estimator_signoff,
-                                import_supplier_price_list,
                                 list_estimator_review_actions,
                                 load_saved_ratebook,
                                 record_estimator_review_action,
                                 record_estimator_signoff,
-                                save_company_ratebook,
                             )
                             from pb_ordered_review_security import review_fingerprint, review_scope, scoped_ratebook_path
                             import os
                             _sess_user = st.session_state.get("planreader_user") if hasattr(st, "session_state") else {}
                             scope = review_scope(_sess_user or {}, configured_company=os.environ.get("PLANREADER_COMPANY_ID"))
                             scoped_db = scoped_ratebook_path(scope) if scope else None
-                            saved_rb = load_saved_ratebook(db_path=scoped_db) if scoped_db else {}
+                            from pb_company_ratebook import company_ratebook_path, save_rates
+                            company_db = company_ratebook_path(scope) if scope else None
+                            saved_rb = load_saved_ratebook(db_path=company_db) if company_db else {}
+                            if scoped_db and not saved_rb["rate_overrides"]:
+                                saved_rb = load_saved_ratebook(db_path=scoped_db)      # rates saved before companies had their own book
                             if not scoped_db:
-                                st.caption("Persistent pricing and review acknowledgement require an authenticated estimator and company scope.")
+                                st.caption("Persistent pricing and review acknowledgement require an authenticated estimator and company scope. Sign in with a company login to save or import rates.")
                             st.caption("Live Editable Trade Costing (AUD — edit any Unit Rate; save as Company Ratebook to persist across jobs):")
                             margin_pct = float(saved_rb.get("margin_pct", 0.0))
                             gst_pct = float(saved_rb.get("gst_pct", 10.0))
@@ -498,33 +549,18 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 f"**GST ({live_cost['gst_pct']:.0f}%):** ${live_cost['gst_amount']:,.2f} · "
                                 f"**Grand Total (Inc GST):** ${live_cost['grand_total_inc_gst']:,.2f} AUD"
                             )
-                            if scoped_db and hasattr(st, "button"):
-                                if st.button("Save My Scoped Company Ratebook", key=f"ordered_save_rb_{workspace_id}_{document_id}_{page['page_index']}"):
-                                    n_saved = save_company_ratebook(
-                                        overrides,
-                                        margin_pct=margin_pct,
-                                        gst_pct=gst_pct,
-                                        stud_spacing_override_mm=stud_override,
-                                        db_path=scoped_db,
-                                    )
-                                    st.success(f"Saved {n_saved} trade rates + margin ({margin_pct:.0f}%) + GST ({gst_pct:.0f}%) to your scoped company ratebook.")
-                            if scoped_db and hasattr(st, "file_uploader"):
-                                _sup_file = st.file_uploader(
-                                    "Import Supplier Price List (CSV or Excel .xlsx)",
-                                    type=["csv", "xlsx"],
-                                    key=f"ordered_sup_upload_{workspace_id}_{document_id}_{page['page_index']}",
-                                )
-                                if _sup_file is not None and hasattr(st, "button") and st.button(
-                                    "Apply Imported Supplier Rates",
-                                    key=f"ordered_sup_apply_{workspace_id}_{document_id}_{page['page_index']}",
-                                ):
-                                    _imp = import_supplier_price_list(
-                                        _sup_file.getvalue(),
-                                        _sup_file.name,
-                                        supplier_name=getattr(_sup_file, "name", "Supplier"),
-                                        db_path=scoped_db,
-                                    )
-                                    st.success(f"Imported {_imp['rows_imported']} supplier rates from {_imp['file_name']} into your scoped Company Ratebook.")
+                            if company_db and hasattr(st, "button"):
+                                if st.button("Save these rates for my company", key=f"ordered_save_rb_{workspace_id}_{document_id}_{page['page_index']}"):
+                                    known_rates = {ln["rate_key"]: ln["unit_rate"] for ln in (nine_trade.get("live_trade_costing") or evidence.get("live_trade_costing") or {})["lines"]}
+                                    kept = {k: {**((saved_rb.get("lms_splits") or {}).get(k) or {}), "unit_rate": v} for k, v in overrides.items()
+                                            if k in (saved_rb.get("rate_overrides") or {}) or v != known_rates.get(k)}
+                                    for k, row in kept.items():
+                                        if row["unit_rate"] != (saved_rb.get("rate_overrides") or {}).get(k):
+                                            row.update(labour_rate=None, material_rate=None, subcontract_rate=None)
+                                    n_saved = save_rates(company_db, kept, settings={"margin_pct": margin_pct, "gst_pct": gst_pct, "stud_spacing_override_mm": stud_override})
+                                    st.success(f"Saved {n_saved} rates, {margin_pct:g}% margin and {gst_pct:g}% GST for your company.")
+                            if company_db and hasattr(st, "file_uploader") and hasattr(st, "expander"):
+                                _import_rates(st, company_db, saved_rb, f"{workspace_id}_{document_id}_{page['page_index']}")
                             # Ordered geometry remains provisional; acknowledgement binds exact SHA + costing fingerprint and never approves a firm quote.
                             signoff: dict[str, Any] = {"status": "REVIEW_ONLY", "approved_for_quote": False}
                             if scoped_db:
@@ -785,6 +821,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         st.image(ordered_review_overlay(st.session_state, source, report, chosen), use_container_width=True)
         st.caption("Colour-coded trace overlay: Walls (blue) · Doors (green) · Windows (orange) · Openings (yellow) · Unmatched hashes (red-magenta)")
         st.image(ordered_review_overlay(st.session_state, source, report, chosen, colour_coded=True), use_container_width=True)
+        from pb_residential_audit_view import render_audit_view
+        render_audit_view(st, row, lambda item, close_up: ordered_audit_picture(st.session_state, source, report, chosen, item, close_up),
+                          key=f"{workspace_id}_{document_id}_{chosen}")
         st.dataframe([{"Region": r["display_name"], "Review role": r["role"]}
                       for r in row["regions"]], use_container_width=True)
     except (ValueError, RuntimeError, OSError) as exc:

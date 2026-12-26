@@ -6,7 +6,8 @@ the house round the name, closed by the house and those drawn lines, and nothing
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize, unary_union
@@ -71,7 +72,7 @@ def _without_boards(lines: Sequence[tuple[float, float, float]], per: float) -> 
     for k, (lo, hi, at) in enumerate(lines):
         off = sorted({round(r[2] - at, 2) for r in lines if abs(r[2] - at) <= tile * BOARDS and min(hi, r[1]) - max(lo, r[0]) >= 0.5 * min(hi - lo, r[1] - r[0])})
         for step in {abs(o) for o in off if 1.0 <= abs(o) <= tile}:
-            def at_its_spacing(offs) -> bool:
+            def at_its_spacing(offs, step=step, apart=apart) -> bool:
                 on = {n for n in range(-BOARDS, BOARDS + 1) if n and any(abs(o - n * step) <= max(0.3, 0.06 * step) for o in offs)}
                 return len(on) >= (BOARDS if step <= apart else TILES) and bool(on & {1, 2}) and bool(on & {-1, -2})
 
@@ -142,7 +143,8 @@ def with_outdoors_closed_by_drawn_edges(regions: Sequence[Mapping[str, Any]], na
 
     out = [dict(r) for r in regions]
     taken = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in out if len(r.get("polygon_pdf_pts") or ()) >= 3]
-    wanted = [(str(t), x, y) for t, x, y in names if OUTDOOR_SPACE_RE.search(str(t))]
+    printed = {str(n).upper() for n, v in printed_m2.items() if v}      # an area the sheet prints is used as it stands
+    wanted = [(str(t), x, y) for t, x, y in names if OUTDOOR_SPACE_RE.search(str(t)) and str(t).upper() not in printed]
     for name, shape in outdoors_closed_by_drawn_edges(wanted, drawings, outline_shape(outer_wall), taken, mm_per_pt=mm_per_pt, printed_m2=printed_m2):
         for t in taken:
             if shape.intersects(t):

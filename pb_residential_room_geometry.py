@@ -26,6 +26,8 @@ _SPACE_CLASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("circulation", re.compile(r"\b(?:HALL|HALLWAY|ENTRY|FOYER|PASSAGE|CORRIDOR|STAIRS?|LOBBY|LANDING)\b", re.IGNORECASE)),
     ("outdoor_covered", re.compile(r"\b(?:ALFRESCO|CARPORT|PORCH|POR['\u2019]|PATIO|VERANDAH|BALCONY|DECK|TERRACE|COURT\s?YARD|COURT|GARDEN|OPEN\s+SPACE|POS)(?![A-Z])", re.IGNORECASE)),
 )
+# "Living Court", "Dining Terrace", "Master Balcony": the last word says what it is, the first only what it belongs to
+_ENDS_OUTDOORS_RE = re.compile(r"\b(?:ALFRESCO|CARPORT|PORCH|PATIO|VERANDAH|BALCONY|DECK|TERRACE|COURT\s?YARD|COURT|GARDEN)\s*\d*\s*$", re.IGNORECASE)
 _LETTERS_WITH_STOPS_RE = re.compile(r"\b(?:[A-Z]\.){1,3}[A-Z]\b\.?", re.IGNORECASE)
 # floor nobody walks on: open air, a shaft, or a lift
 _NO_FLOOR_RE = re.compile(r"\b(?:VOID|LIFT|DUCT|RISER|SHAFT|SERVICES?)\b", re.IGNORECASE)
@@ -89,6 +91,8 @@ def reconcile_wall_faces(
 def _classify_space(name: str, role: str) -> str:
     name = _LETTERS_WITH_STOPS_RE.sub(lambda m: m.group(0).replace(".", ""), name)          # W.I.R, M.P.R
     parts = [next((c for c, pat in _SPACE_CLASS_PATTERNS if pat.search(part)), None) for part in name.split("/")]
+    if all(_ENDS_OUTDOORS_RE.search(part) for part in name.split("/")):
+        return "outdoor_covered"
     found = next((c for c, pat in _SPACE_CLASS_PATTERNS if pat.search(name)), None)
     if found in ("wet_area", "wc_toilet") and (dry := next((c for c in parts if c in ("living_open_plan", "circulation", "bedroom")), None)):
         return dry                                          # a laundry read together with the living room it opens into

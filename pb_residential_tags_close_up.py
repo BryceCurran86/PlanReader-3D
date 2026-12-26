@@ -1,0 +1,51 @@
+"""Window and door tags the whole sheet's reading missed, read again close up.
+
+Only for sheets whose lettering is drawn as lines, where a small tag is easily missed when the whole plan is read at once. Only
+glazed openings left without a tag are looked at, on a sheet that tags its others, and a tag is used only when it is read surely,
+whole, and nowhere else on the plan.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import fitz
+import numpy as np
+
+_TAG_RE = re.compile(r"(?:W|WD|SD|SGD|D)\d{1,2}[A-Z]?")
+TAGGED_AT_LEAST, LOOK_AT_MOST = 3, 14
+AROUND_MM, CUT_OFF_PT, SURE = 1200.0, 2.0, 0.9
+
+
+def tags_read_close_up(page: Any, openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], engine: Any, *, mm_per_pt: float,
+                       dpis: Sequence[int] = (300, 400)) -> list[tuple[Any, ...]]:
+    """The tags found, as words in the page's points."""
+    bare = [o for o in openings if o.get("opening_category") == "window" and not o.get("label")]
+    if engine is None or not bare or len(bare) > LOOK_AT_MOST or sum(bool(o.get("label")) for o in openings) < TAGGED_AT_LEAST:
+        return []
+    have = {str(w[4]).strip().upper().replace(" ", "") for w in words}
+    found: dict[str, list[tuple[float, float, float, float]]] = {}
+    reach = AROUND_MM / mm_per_pt
+    for o in bare:
+        view = fitz.Rect(*o["bounds_pdf_pts"]) + (-reach, -reach, reach, reach)
+        for dpi in dpis:
+            seen = page.get_pixmap(dpi=dpi, clip=view, alpha=False)
+            read = engine(np.frombuffer(seen.samples, dtype=np.uint8).reshape(seen.height, seen.width, seen.n))
+            boxes = getattr(read, "boxes", None)
+            got = False
+            for text, corners, sure in zip(getattr(read, "txts", None) or (), boxes if boxes is not None else (), getattr(read, "scores", None) or (), strict=False):
+                tag = str(text).strip().upper().replace(" ", "")
+                if float(sure) < SURE or not _TAG_RE.fullmatch(tag) or tag in have:
+                    continue
+                xs = [seen.x * 72.0 / dpi + float(p[0]) * 72.0 / dpi for p in corners]
+                ys = [seen.y * 72.0 / dpi + float(p[1]) * 72.0 / dpi for p in corners]
+                box = (min(xs), min(ys), max(xs), max(ys))
+                if box[0] < view.x0 + CUT_OFF_PT or box[1] < view.y0 + CUT_OFF_PT or box[2] > view.x1 - CUT_OFF_PT or box[3] > view.y1 - CUT_OFF_PT:
+                    continue                                    # part of a longer tag cut by the edge of the view
+                got = True
+                if not any(abs(box[0] - b[0]) + abs(box[1] - b[1]) < 8.0 for b in found.setdefault(tag, [])):
+                    found[tag].append(box)
+            if got:
+                break
+    return [(*(round(v, 2) for v in boxes[0]), tag, 0, 0, 0) for tag, boxes in sorted(found.items()) if len(boxes) == 1]

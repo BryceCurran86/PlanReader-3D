@@ -334,7 +334,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                  "From the outline round the rooms" if outline else "From the drawn outer wall")
         add("outer_wall", "External walls", "Total external wall area, openings taken out", check_net if untraced else net, "m²", ("Cladding", "Painting"), always=True,
             status=REVIEW if untraced else ESTIMATE if outline else MEASURED,
-            note=f"{to_check}. {_num(w.get('review_outside_wall_opening_deduction_m2')) or 0.0:,.2f} m² of doors and windows taken out" if check_net is not None else f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. Finish: "
+            note=f"{to_check}. {_num(w.get('review_outside_wall_opening_deduction_m2')) or 0.0:,.2f} m² of doors and windows taken out" if check_net is not None else (f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. " if gross is not None and cut is not None else "") + "Finish: "
                  f"{_words(outside.get('primary_cladding_system')) or 'not printed'}" if net is not None else
                  "Held until the outside wall length and the wall height are both known")
         if net is not None:
