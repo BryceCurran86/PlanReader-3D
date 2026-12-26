@@ -213,6 +213,14 @@ def _under_stair(regions: Sequence[Mapping[str, Any]], parts: Sequence[Box], axi
     return out
 
 
+FEWEST_TREADS_TO_A_STOREY = 10
+
+
+def opening_only_part_read(wells: Sequence[Mapping[str, Any]]) -> bool:
+    """A stair with no DN mark and too few treads read to climb a storey: the opening it comes up through is larger than what was read."""
+    return any("DN" not in (w.get("directions") or ()) and sum(w.get("tread_lines") or ()) < FEWEST_TREADS_TO_A_STOREY for w in wells or ())
+
+
 def open_floor_overlap_m2(wells: Sequence[Mapping[str, Any]], counted: Sequence[Any], mm_per_pt: float) -> tuple[float, float]:
     """(opening area, the part of it inside ``counted`` page-point polygons), both in square metres."""
     holes = [box(*w["bbox_pdf_pts"]) for w in wells if w.get("floor_is_open")]

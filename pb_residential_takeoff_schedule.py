@@ -261,7 +261,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
                            niches: int = 0, stands_on_the_ground: bool = False,
-                           floor_above_past_m2: float = 0.0) -> dict[str, Any]:
+                           floor_above_past_m2: float = 0.0, stands_on_a_storey: bool = False) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
 
@@ -525,6 +525,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if regions:
         checks.append({"check": "No two rooms cover the same floor", "total": 0, "sum_of_parts": round(sum(s["shared_floor_m2"] for s in shared), 3),
                        "difference": round(sum(s["shared_floor_m2"] for s in shared), 3), "unit": "m²", "passed": not shared, "spaces": shared})
+    from pb_residential_stair_wells import opening_only_part_read
+    if stands_on_a_storey and opening_only_part_read(stairs):
+        for r in t.rows:
+            if r["key"] == "floor" or r["of"] == "floor":
+                r["status"] = REVIEW
+                r["note"] = f"Only part of the stair could be read, so the opening it comes up through may still be counted here. {r['note']}".strip()
     gaps = unread_floor(outer_wall, [r for r in regions or () if r.get("role") != "unclassified_enclosed_region"], m.get("mm_per_pt"), stairs)     # no name, so in no total
     add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (), note="Left out of the floor and ceiling totals")
     if (outer_wall or {}).get("status") == "CANDIDATE" and regions:

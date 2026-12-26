@@ -313,6 +313,7 @@ def detect_wall_gap_openings(
                         "gap_width_mm": round(gap_mm, 1), "wall_thickness_mm": round(sep * mm_per_pt, 1),
                         "glazing_line_count": 0, "inner_line_intervals_pdf_pts": [], "gap_kind": "beside_cross_wall",
                     })
+    _drop_beams_drawn_across_the_floor(found, mm_per_pt)
     # Prefer the thickest band per gap (faces of a cavity wall pair up twice).
     rows = sorted(found.values(), key=lambda r: (r["gap_kind"] == "beside_cross_wall", -r["wall_thickness_mm"]))
     kept: list[dict[str, Any]] = []
@@ -439,6 +440,26 @@ def _category(gap_kind: str, tag_kind: str | None) -> str:
     if tag_kind in _WINDOW_TAGS or tag_kind is None:
         return "window"
     return "door"
+
+
+BEAM_BAY_MM, LEAST_PIER_MM = 2000.0, 120.0
+
+
+def _drop_beams_drawn_across_the_floor(found, mm_per_pt: float) -> None:
+    """Wide passages end to end in one band with no pier between them are a beam or portal frame drawn over the floor, not a wall."""
+    wide = [(key, r) for key, r in found.items() if r["gap_kind"] == "open" and r["gap_width_mm"] >= BEAM_BAY_MM]
+    beams = set()
+    for i, (key, r) in enumerate(wide):
+        for other, q in wide[i + 1:]:
+            if r["axis"] != q["axis"]:
+                continue
+            k = 0 if r["axis"] == "horizontal" else 1
+            a, b = r["bounds_pdf_pts"], q["bounds_pdf_pts"]
+            pier = (max(a[k], b[k]) - min(a[k + 2], b[k + 2])) * mm_per_pt
+            if abs(a[1 - k] - b[1 - k]) <= 0.5 and abs(a[3 - k] - b[3 - k]) <= 0.5 and 0.0 <= pier < LEAST_PIER_MM:
+                beams |= {key, other}
+    for key in beams:
+        del found[key]
 
 
 def _between_two_crossing_walls(crossing, gap, levels) -> bool:
