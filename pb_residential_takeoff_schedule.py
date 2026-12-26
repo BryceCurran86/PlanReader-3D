@@ -228,12 +228,39 @@ def _covered_floor_under_roof(names: Sequence[str], roof: Mapping[str, Any], reg
     return 0.0 if left else round(total, 2)
 
 
+_NICHE_RE = re.compile(r"(?:(?:SHOWER|TILED?|WALL)\s+)?NICHE(?:\s+TO(?:\s+SHOWER)?)?", re.IGNORECASE)
+
+
+def niches_on_the_plan(words: Sequence[Sequence[Any]]) -> int:
+    """Niches labelled on the floor plan: a line that says only "NICHE", never a note about niches."""
+    lines: dict[tuple[Any, Any], list[str]] = {}
+    for w in words:
+        if len(w) >= 7:
+            lines.setdefault((w[5], w[6]), []).append(str(w[4]))
+    return sum(1 for line in lines.values() if _NICHE_RE.fullmatch(" ".join(line)))
+
+
+def _outline_is_broken(region: Mapping[str, Any]) -> bool:
+    """The outline crosses itself so that the measuring steps see only part of the room, or none of it."""
+    from shapely import make_valid
+    from shapely.geometry import Polygon
+
+    from pb_residential_materials_measurements import _polygon_from_region
+
+    points = region.get("polygon_pdf_pts") or ()
+    if len(points) < 3 or (drawn := Polygon(points)).is_valid:
+        return False
+    read = _polygon_from_region({"polygon_pdf_pts": points})
+    return read is None or read.area < 0.98 * make_valid(drawn).area
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
                            printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
-                           tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                           tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
+                           niches: int = 0, stands_on_the_ground: bool = False) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
 
@@ -249,6 +276,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     sk, arch, fr, cab = (takeoff.get(k) or {} for k in ("skirting", "architraves", "framing", "cabinetry"))
     t, checks = _Rows(), []
     add = t.add
+    # a room whose outline crosses itself cannot be measured: it is said to be missing, never left out in silence
+    unread_rooms = [*unread_rooms, *(str(r.get("display_name")) for r in regions if r.get("role") == "named_region" and _outline_is_broken(r))]
 
     # Floors. A cupboard measured inside its room is not listed again.
     floors = [r for r in m.get("floor_measurements") or () if not r.get("included_in_parent_figured_region_id")]
@@ -259,8 +288,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if floors:
         total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
         no_area = [str(r.get("display_name") or r.get("region_id") or "unnamed room") for r in floors if _num(r.get("finished_installation_area_m2")) is None]
+        from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+        outdoors = [(str(r.get("display_name")), _num(r.get("finished_installation_area_m2"))) for r in floors if OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
+        outdoors = [(name, area) for name, area in outdoors if area]
+        said_outdoors = (f"Includes {sum(a for _n, a in outdoors):,.1f} m² outdoors: " + ", ".join(f"{n} {a:,.1f}" for n, a in outdoors[:6]) + ". ") if outdoors else ""
         add("floor", "Floors", "Total floor area", total, "m²", (), status=REVIEW if no_area else MEASURED,
-            note=(f"No floor area could be measured in: {', '.join(no_area[:6])}. " if no_area else "") + "Inside wall faces, with the lap under the plaster and at doorways")
+            note=(f"No floor area could be measured in: {', '.join(no_area[:6])}. " if no_area else "") + said_outdoors + "Inside wall faces, with the lap under the plaster and at doorways")
         for finish, area in sorted(by_finish.items(), key=lambda p: -p[1]):
             unknown = finish in ("unspecified", "unknown", "")
             trade = "Tiling" if "til" in finish else "Concreting" if finish in ("concrete", "epoxy") else "Flooring"
@@ -289,6 +322,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 add(f"ceiling.{shape}", "Ceilings", f"{_words(shape).capitalize()} ceilings", area, "m²", (), kind="part", of="ceiling")
         checks.append(_check("Rooms add up to the ceiling total", m.get("known_ceiling_projection_subtotal_m2"),
                              [r.get("measured_ceiling_area_m2") for r in ceilings], "m²"))
+
+    drops = bulkheads or {}
+    add("bulkheads", "Ceilings", "Bulkheads", drops.get("total_length_lm"), "lm", ("Plastering",), status=ESTIMATE,
+        note=f"{drops.get('bulkhead_count')} drawn, {drops.get('printed_depth_mm')} mm deep. Their faces are not in the ceiling or wall areas")
 
     # Internal walls: one lining, then who finishes it.
     if w:
@@ -330,7 +367,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                  "From the outline round the rooms" if outline else "From the drawn outer wall")
         add("outer_wall", "External walls", "Total external wall area, openings taken out", check_net if untraced else net, "m²", ("Cladding", "Painting"), always=True,
             status=REVIEW if untraced else ESTIMATE if outline else MEASURED,
-            note=f"{to_check}. {_num(w.get('review_outside_wall_opening_deduction_m2')) or 0.0:,.2f} m² of doors and windows taken out" if check_net is not None else f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. Finish: "
+            note=f"{to_check}. {_num(w.get('review_outside_wall_opening_deduction_m2')) or 0.0:,.2f} m² of doors and windows taken out" if check_net is not None else (f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. " if gross is not None and cut is not None else "") + "Finish: "
                  f"{_words(outside.get('primary_cladding_system')) or 'not printed'}" if net is not None else
                  "Held until the outside wall length and the wall height are both known")
         if net is not None:
@@ -392,6 +429,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if length is not None:
             checks.append(_check("Membrane floors, showers and turn-ups add up", whole, [floor_part, shower_part, length * 0.15], "m²"))
     add("tile_skirting", "Wet areas", "Tile skirting", sk.get("total_wet_area_tile_skirting_lm"), "lm", ("Tiling",))
+    add("niches", "Wet areas", "Wall niches", niches or None, "No.", ("Tiling",), status=REVIEW,
+        note="Labelled on the floor plan. Their sides are not in the wall tiles, so check the size")
     add("waterstop", "Wet areas", "Doorway waterstop angles", wet.get("doorway_waterstop_angles_lm"), "lm", ("Waterproofing",))
 
     if cab.get("counts_by_type"):
@@ -410,7 +449,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add("plates", "Framing", "Wall plates, one bottom and two top", fr.get("total_wall_plates_lm"), "lm", ("Carpentry",), status=outline_status)
     add("lintels", "Framing", "Lintels, with 150 mm bearing each end", fr.get("total_lintel_order_length_lm"), "lm", ("Carpentry",),
         note=f"{fr.get('lintel_count')} openings")
-    add("studs", "Framing", "Studs", steel.get("estimated_stud_count"), "No.", ("Carpentry",), status=ESTIMATE)
+    at = steel.get("stud_spacing_by_wall_mm") or {}
+    add("studs", "Framing", "Studs", steel.get("estimated_stud_count"), "No.", ("Carpentry",), status=ESTIMATE,
+        note=f"Outside walls at {at['external']} mm and inside walls at {at['internal']} mm centres, as printed. Extra studs at corners and openings are not in it"
+             if at else "")
     add("trusses", "Framing", "Roof trusses", fr.get("estimated_truss_count"), "No.", ("Carpentry",), status=ESTIMATE,
         note=f"At {fr.get('source_truss_spacing_mm')} mm centres" if fr.get("source_truss_spacing_mm") else "")
 
@@ -448,7 +490,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
 
     slab_total = slab.get("total_slab_area_m2")
     slab_status = MEASURED if roof.get("roof_outline_basis") not in ("joined_rooms", None) else ESTIMATE
-    add("slab", "Slab", "Total slab area", slab_total, "m²", ("Concreting",), status=slab_status)
+    slab_held = not _num(slab_total) and stands_on_the_ground and (outer_wall or {}).get("status") == "ABSTAINED"
+    add("slab", "Slab", "Total slab area", None if slab_held else slab_total, "m²", ("Concreting",), status=slab_status, always=slab_held,
+        note="The outside wall did not close on this floor, so its slab is not measured. Where a floor above reaches past it onto the ground, "
+             "that part needs a slab too" if slab_held else "")
     if slab.get("outdoor_poured_with_main_slab_m2"):
         add("slab.house", "Slab", "Under the house", slab.get("dwelling_slab_area_m2"), "m²", (), kind="part", of="slab", status=slab_status)
         add("slab.outdoor", "Slab", "Outdoor, poured with the main slab", slab.get("outdoor_poured_with_main_slab_m2"), "m²", (), kind="part", of="slab",
@@ -500,6 +545,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
                 if (outer_wall or {}).get("status") == "ABSTAINED":
                     r["status"] = REVIEW
+            elif (outer_wall or {}).get("status") == "ABSTAINED" and r["quantity"] is not None and (
+                    r["kind"] == "total" and r["key"] in ("inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
+                r["status"] = REVIEW                               # it runs round the same rooms, so it is short wherever the floor is
+                r["note"] = f"Outer wall not traced here, so rooms missed could not be checked. {r['note']}".strip()
     if beyond := house_outside_the_wall(outer_wall, regions, openings, m.get("mm_per_pt")):
         for r in t.rows:
             # a named room out there is in the totals that add the rooms up; only what the outer wall gives is short
@@ -525,11 +574,32 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
     _lines_that_need_room_names(t, regions, m.get("mm_per_pt"))
+    from pb_residential_room_geometry import names_the_lists_do_not_know, voids_with_a_hall_in_them, wet_rooms_read_with_a_dry_one
+    part_wet = wet_rooms_read_with_a_dry_one(regions)
+    unknown, halls = names_the_lists_do_not_know(regions), voids_with_a_hall_in_them(regions, openings, m.get("mm_per_pt"))
+    # several closed rooms and not one way into any of them: the doors were not read, so nothing was taken out for them
+    doorless = sum(r.get("role") == "named_region" for r in regions) >= 3 and not any(o.get("opening_category") != "window" for o in openings)
+    for r in t.rows:
+        if doorless and r["key"] in ("skirting", "tile_skirting") and r["quantity"] is not None:
+            r["status"] = REVIEW
+            r["note"] = f"No doors were read on this floor, so no doorways are taken out of this length. {r['note']}".strip()
+        if unknown and r["key"] == "skirting" and r["quantity"] is not None:
+            r["status"] = REVIEW
+            r["note"] = f"Left out, as the name does not say whether it has timber skirting: {', '.join(unknown[:6])}. {r['note']}".strip()
+        if part_wet and r["kind"] == "total" and r["key"] in ("skirting", "tile_skirting", "membrane", "waterstop") and r["quantity"] is not None:
+            r["status"] = REVIEW
+            r["note"] = f"Read as one room, so its wet part could not be told from the rest: {', '.join(part_wet[:6])}. {r['note']}".strip()
+        if halls and r["quantity"] is not None and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "skirting", "cornice") or r["of"] == "cornice"):
+            r["status"] = REVIEW
+            r["note"] = (f"{halls[0][0]} ({halls[0][1]} m²) has doors opening into it, so a hall or landing was read with the void and is not in this total. "
+                         f"{r['note']}").strip()
     for r in t.rows:
         if unread_rooms and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
             r["status"] = REVIEW
             r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}".strip()
-        if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
+        if shared and r["quantity"] is not None and (
+                r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice", "frame", "plates") or r["of"] in ("cornice", "frame")
+                and r["key"] != "frame.outer"):
             r["status"] = REVIEW
             r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
     outline_m2 = _num((outer_wall or {}).get("footprint_area_m2")) if (outer_wall or {}).get("status") == "CANDIDATE" else None

@@ -270,9 +270,11 @@ def generate_subcontractor_rfq_packs(
         if purchasing_packs and purchasing_packs.get("packs"):
             pbuf = io.StringIO()
             pw = csv.writer(pbuf)
-            pw.writerow(["Trade", "Product", "Net Qty", "Waste %", "Order Packs", "Pack Unit"])
+            pw.writerow(["Trade", "Product", "Net Qty", "Waste %", "Order Packs", "Pack Unit", "How sure"])
             for pk in purchasing_packs["packs"]:
-                pw.writerow([pk["trade"], pk["product"], pk["net_qty"], pk["waste_pct"], pk["order_packs"], pk["pack_unit"]])
+                pw.writerow([pk["trade"], pk["product"], pk["net_qty"], pk["waste_pct"], pk["order_packs"], pk["pack_unit"], pk.get("status", "")])
+            for pk in purchasing_packs.get("not_ordered") or ():
+                pw.writerow([pk["trade"], pk["product"], "", "", "", "", "Not ordered. " + pk["why"]])
             zf.writestr("Material_Purchasing_Packs.csv", pbuf.getvalue().encode("utf-8"))
 
     return {
@@ -450,12 +452,14 @@ def export_formula_boq_xlsx(
 
     # Sheet 4: Purchasing Packs
     ws_packs = wb.create_sheet("Purchasing Packs")
-    ws_packs.append(["Trade", "Product", "Net Qty", "Waste %", "Order Packs", "Pack Unit"])
+    ws_packs.append(["Trade", "Product", "Net Qty", "Waste %", "Order Packs", "Pack Unit", "How sure"])
     for cell in ws_packs[1]:
         cell.fill = hdr_fill
         cell.font = hdr_font
     for pk in (purchasing_packs or {}).get("packs") or ():
-        ws_packs.append([pk["trade"], pk["product"], pk["net_qty"], pk["waste_pct"] / 100.0, pk["order_packs"], pk["pack_unit"]])
+        ws_packs.append([pk["trade"], pk["product"], pk["net_qty"], pk["waste_pct"] / 100.0, pk["order_packs"], pk["pack_unit"], pk.get("status", "")])
+    for pk in (purchasing_packs or {}).get("not_ordered") or ():
+        ws_packs.append([pk["trade"], pk["product"], None, None, None, None, "Not ordered. " + pk["why"]])
 
     # Sheet 5: Hardware & Screens
     ws_hw = wb.create_sheet("Openings & Hardware")

@@ -328,7 +328,8 @@ def build_framing_cutting_list(
     lintel_order_lm = 0.0
     opening_count = 0
     for op in openings:
-        w_mm = op.get("measured_opening_width_mm") or op.get("opening_width_mm") or op.get("width_mm")
+        w_mm = (op.get("takeoff_width_mm") or op.get("printed_width_mm") or op.get("measured_opening_width_mm") or op.get("opening_width_mm")
+                or op.get("width_mm") or op.get("geometric_width_mm"))
         if not isinstance(w_mm, (int, float)) or w_mm <= 0:
             continue
         opening_count += 1
@@ -366,17 +367,17 @@ def build_framing_cutting_list(
     king_jack_studs = opening_count * 4
     total_studs = common_studs + junction_studs + king_jack_studs
 
-    h_mm = float(wall_height_mm or 2400.0)
-    nogging_rows = 2 if h_mm > 2440.0 else 1
-    noggings_lm = round(total_run * nogging_rows, 3)
-    nogging_stock_3600 = int(math.ceil((noggings_lm * 1.05) / 3.6))
-    stud_stock_len_m = 2.7 if h_mm <= 2700.0 else (3.0 if h_mm <= 3000.0 else 3.6)
+    h_mm = float(wall_height_mm) if wall_height_mm else None      # no height read: no stud length or nogging rows are made up
+    nogging_rows = None if h_mm is None else 2 if h_mm > 2440.0 else 1
+    noggings_lm = None if nogging_rows is None else round(total_run * nogging_rows, 3)
+    nogging_stock_3600 = None if noggings_lm is None else int(math.ceil((noggings_lm * 1.05) / 3.6))
+    stud_stock_len_m = None if h_mm is None else next((n for n in (2.7, 3.0, 3.6, 4.2, 4.8, 5.4, 6.0) if h_mm <= n * 1000.0), None)
 
     return {
         "schema_version": DEEP_TRADES_SCHEMA_VERSION,
         "status": "COMPUTED",
         "stud_spacing_mm": int(stud_spacing_mm),
-        "wall_height_mm": round(h_mm, 1),
+        "wall_height_mm": None if h_mm is None else round(h_mm, 1),
         "common_studs": common_studs,
         "corner_and_junction_studs": junction_studs,
         "king_and_jack_studs": king_jack_studs,
@@ -611,188 +612,77 @@ def compute_material_purchasing_packs(
     *,
     framing_cutting_list: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Convert net m²/lm into real orderable supplier packs (drums, sheets, tile boxes, timber lengths)."""
-    trades = nine_trade.get("trades") or {}
-    walls = trades.get("1_walls") or {}
-    ceilings = trades.get("4_ceilings") or {}
-    floors = trades.get("5_floors") or {}
-    skirting = trades.get("6_skirting") or {}
-    architraves = trades.get("7_architraves") or {}
-    roof_ext = nine_trade.get("roof_and_exterior") or {}
-    junc = roof_ext.get("ceiling_wall_junctions") or {}
+    """The take-off's own quantities turned into whole packs to order. Waste is added once and each line is rounded up once.
 
-    wt = complete_trades.get("wall_tiling_and_painting_split") or {}
-    insul = complete_trades.get("insulation_and_roof_capping") or {}
-    wp = complete_trades.get("waterproofing_membrane") or {}
+    Every line says how sure its quantity is, and a quantity the take-off holds back is listed as not ordered rather than left out."""
+    schedule = nine_trade.get("schedule")
+    if not schedule:
+        from pb_residential_takeoff_schedule import build_takeoff_schedule
 
-    int_paint_wall_m2 = float(wt.get("total_internal_wall_painting_m2") or walls.get("internal_net_wall_area_m2") or 0.0)
-    int_tile_wall_m2 = float(wt.get("internal_wall_tiling_m2") or 0.0)
-    ext_wall_m2 = float(walls.get("external_facade_net_area_m2") or 0.0)
-    ceil_m2 = float(ceilings.get("total_ceiling_area_m2") or 0.0)
-    by_finish = floors.get("totals_by_finish_m2") or {}
-    floor_tile_m2 = float(by_finish.get("tiles") or 0.0)
-    floor_vinyl_m2 = float(by_finish.get("vinyl") or 0.0)
-    floor_timber_m2 = float(by_finish.get("timber") or 0.0)
-    dry_wall_m2 = float(walls.get("internal_dry_plasterboard_net_m2") or 0.0) + float(walls.get("internal_garage_net_m2") or 0.0)
-    wet_wall_m2 = float(walls.get("internal_wet_area_net_m2") or 0.0)
-    skirting_lm = float(skirting.get("total_timber_skirting_lm") or 0.0)
-    arch_lm = float(architraves.get("total_architrave_lm") or 0.0)
-    cornice_lm = float(junc.get("cornice_lm") or 0.0)
-    wp_m2 = float(wp.get("total_waterproofing_membrane_m2") or 0.0)
-    ceil_insul_m2 = float(insul.get("ceiling_insulation_area_m2") or 0.0)
-    wall_insul_m2 = float(insul.get("external_wall_insulation_area_m2") or 0.0)
-    sarking_m2 = float(insul.get("roof_sarking_area_m2") or 0.0)
+        schedule = build_takeoff_schedule(nine_trade)
+    rows = {r["key"]: r for r in schedule.get("rows") or ()}
+    exterior = nine_trade.get("roof_and_exterior") or {}
+    cladding = set((exterior.get("external_finishes") or {}).get("all_detected_cladding_systems") or {})
+    painted_outside = bool(cladding) and not cladding & {"brick_veneer", "stone_clad_piers"}
+    surest = ("Measured", "Estimate", "Needs review")
+    packs: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
 
-    def _ceil(val: float) -> int:
-        return int(math.ceil(val)) if val > 0 else 0
+    def order(trade: str, product: str, keys: Sequence[str], waste_pct: float, per_pack: float, pack_unit: str, coats: float = 1.0) -> None:
+        found = [rows[k] for k in keys if k in rows]
+        if not found:
+            return
+        if any(r["quantity"] is None for r in found):
+            held.append({"trade": trade, "product": product, "why": "Not measured: " + ", ".join(r["item"] for r in found if r["quantity"] is None)})
+            return
+        net = sum(float(r["quantity"]) for r in found)
+        if net <= 0:
+            return
+        packs.append({"trade": trade, "product": product, "net_qty": round(net, 2), "waste_pct": waste_pct,
+                      "order_packs": _whole_packs(net * coats * (1.0 + waste_pct / 100.0), per_pack), "pack_unit": pack_unit,
+                      "status": max((r["status"] for r in found), key=surest.index)})
 
-    packs: list[dict[str, Any]] = [
-        {
-            "trade": "Painting",
-            "product": "Interior Wall Sealer/Undercoat (15 L Drum, 1 coat @ 14 m²/L)",
-            "net_qty": round(int_paint_wall_m2, 2),
-            "waste_pct": 5.0,
-            "order_packs": _ceil((int_paint_wall_m2 * 1.05) / (14.0 * 15.0)),
-            "pack_unit": "15 L drums",
-        },
-        {
-            "trade": "Painting",
-            "product": "Interior Low-Sheen Wall Paint (15 L Drum, 2 coats @ 14 m²/L)",
-            "net_qty": round(int_paint_wall_m2, 2),
-            "waste_pct": 5.0,
-            "order_packs": _ceil((int_paint_wall_m2 * 2.0 * 1.05) / (14.0 * 15.0)),
-            "pack_unit": "15 L drums",
-        },
-        {
-            "trade": "Painting",
-            "product": "Ceiling Flat White Paint (15 L Drum, 2 coats @ 12 m²/L)",
-            "net_qty": round(ceil_m2, 2),
-            "waste_pct": 5.0,
-            "order_packs": _ceil((ceil_m2 * 2.0 * 1.05) / (12.0 * 15.0)),
-            "pack_unit": "15 L drums",
-        },
-        {
-            "trade": "Painting",
-            "product": "Exterior WeatherShield Acrylic (15 L Drum, 2 coats @ 12 m²/L)",
-            "net_qty": round(ext_wall_m2, 2),
-            "waste_pct": 8.0,
-            "order_packs": _ceil((ext_wall_m2 * 2.0 * 1.08) / (12.0 * 15.0)),
-            "pack_unit": "15 L drums",
-        },
-        {
-            "trade": "Plasterboard",
-            "product": "10 mm Standard Plasterboard Sheets (2400×1200 mm = 2.88 m²)",
-            "net_qty": round(dry_wall_m2 + ceil_m2, 2),
-            "waste_pct": 10.0,
-            "order_packs": _ceil(((dry_wall_m2 + ceil_m2) * 1.10) / 2.88),
-            "pack_unit": "sheets",
-        },
-        {
-            "trade": "Plasterboard",
-            "product": "10 mm Wet-Area WR Plasterboard Sheets (2400×1200 mm = 2.88 m²)",
-            "net_qty": round(wet_wall_m2, 2),
-            "waste_pct": 10.0,
-            "order_packs": _ceil((wet_wall_m2 * 1.10) / 2.88),
-            "pack_unit": "sheets",
-        },
-        {
-            "trade": "Plasterboard",
-            "product": "Cornice Standard Lengths (3.6 m lengths)",
-            "net_qty": round(cornice_lm, 2),
-            "waste_pct": 10.0,
-            "order_packs": _ceil((cornice_lm * 1.10) / 3.6),
-            "pack_unit": "3.6 m lengths",
-        },
-        {
-            "trade": "Tiling",
-            "product": "Floor Tiles (1.44 m²/box + 10% waste)",
-            "net_qty": round(floor_tile_m2, 2),
-            "waste_pct": 10.0,
-            "order_packs": _ceil((floor_tile_m2 * 1.10) / 1.44),
-            "pack_unit": "boxes",
-        },
-        {
-            "trade": "Tiling",
-            "product": "Wall Tiles (1.44 m²/box + 12% waste)",
-            "net_qty": round(int_tile_wall_m2, 2),
-            "waste_pct": 12.0,
-            "order_packs": _ceil((int_tile_wall_m2 * 1.12) / 1.44),
-            "pack_unit": "boxes",
-        },
-        {
-            "trade": "Tiling",
-            "product": "Flexible Tile Adhesive (20 kg bag @ 5 m²/bag)",
-            "net_qty": round(floor_tile_m2 + int_tile_wall_m2, 2),
-            "waste_pct": 5.0,
-            "order_packs": _ceil(((floor_tile_m2 + int_tile_wall_m2) * 1.05) / 5.0),
-            "pack_unit": "20 kg bags",
-        },
-        {
-            "trade": "Flooring",
-            "product": "Hybrid / Vinyl Plank Flooring Packs (2.2 m²/box + 8% waste)",
-            "net_qty": round(floor_vinyl_m2 + floor_timber_m2, 2),
-            "waste_pct": 8.0,
-            "order_packs": _ceil(((floor_vinyl_m2 + floor_timber_m2) * 1.08) / 2.2),
-            "pack_unit": "boxes",
-        },
-        {
-            "trade": "Carpentry Trim",
-            "product": "Skirting & Architrave Lengths (5.4 m primed MDF/FJ pine + 10% mitre waste)",
-            "net_qty": round(skirting_lm + arch_lm, 2),
-            "waste_pct": 10.0,
-            "order_packs": _ceil(((skirting_lm + arch_lm) * 1.10) / 5.4),
-            "pack_unit": "5.4 m lengths",
-        },
-        {
-            "trade": "Waterproofing",
-            "product": "NCC 2022 Membrane Pails (15 L pail @ 10 m² two-coat coverage)",
-            "net_qty": round(wp_m2, 2),
-            "waste_pct": 10.0,
-            "order_packs": _ceil((wp_m2 * 1.10) / 10.0),
-            "pack_unit": "15 L pails",
-        },
-        {
-            "trade": "Insulation",
-            "product": "Ceiling Batts R4.0 Packs (7.0 m²/pack + 5% waste)",
-            "net_qty": round(ceil_insul_m2, 2),
-            "waste_pct": 5.0,
-            "order_packs": _ceil((ceil_insul_m2 * 1.05) / 7.0),
-            "pack_unit": "batt packs",
-        },
-        {
-            "trade": "Insulation",
-            "product": "External Wall Batts R2.0 Packs (8.6 m²/pack + 5% waste)",
-            "net_qty": round(wall_insul_m2, 2),
-            "waste_pct": 5.0,
-            "order_packs": _ceil((wall_insul_m2 * 1.05) / 8.6),
-            "pack_unit": "batt packs",
-        },
-        {
-            "trade": "Insulation",
-            "product": "Roof Sarking / Anticon Blanket Rolls (60 m²/roll + 10% lap)",
-            "net_qty": round(sarking_m2, 2),
-            "waste_pct": 10.0,
-            "order_packs": _ceil((sarking_m2 * 1.10) / 60.0),
-            "pack_unit": "60 m² rolls",
-        },
-    ]
-
-    if framing_cutting_list and framing_cutting_list.get("plates_order_4800mm_lengths"):
-        packs.append({
-            "trade": "Framing",
-            "product": "Top & Bottom Wall Plates 90×45 MGP10 (4.8 m lengths + 8% waste)",
-            "net_qty": framing_cutting_list["plates_net_lm"],
-            "waste_pct": 8.0,
-            "order_packs": framing_cutting_list["plates_order_4800mm_lengths"],
-            "pack_unit": "4.8 m lengths",
-        })
-
-    active_packs = [p for p in packs if p["order_packs"] > 0]
+    drum, sheet = "15 L drums", "sheets"
+    order("Painting", "Interior wall sealer (15 L drum, 1 coat at 14 m²/L)", ["inner_wall.painted"], 5.0, 210.0, drum)
+    order("Painting", "Interior wall paint (15 L drum, 2 coats at 14 m²/L)", ["inner_wall.painted"], 5.0, 210.0, drum, 2.0)
+    order("Painting", "Ceiling paint (15 L drum, 2 coats at 12 m²/L)", ["ceiling"], 5.0, 180.0, drum, 2.0)
+    if painted_outside:
+        order("Painting", "Exterior paint (15 L drum, 2 coats at 12 m²/L)", ["outer_wall"], 8.0, 180.0, drum, 2.0)
+    elif "outer_wall" in rows:
+        held.append({"trade": "Painting", "product": "Exterior paint", "why": "The plans do not say that all the outside walls are painted"})
+    order("Plasterboard", "10 mm standard plasterboard (2400 x 1200 mm sheet)", ["inner_wall.dry", "inner_wall.garage", "ceiling"], 10.0, 2.88, sheet)
+    order("Plasterboard", "10 mm wet-area plasterboard (2400 x 1200 mm sheet)", ["inner_wall.wet"], 10.0, 2.88, sheet)
+    order("Plasterboard", "Cornice (3.6 m lengths)", ["cornice.cornice"], 10.0, 3.6, "3.6 m lengths")
+    order("Tiling", "Floor tiles (1.44 m² box)", ["floor.tiles"], 10.0, 1.44, "boxes")
+    order("Tiling", "Wall tiles (1.44 m² box)", ["inner_wall.tiled"], 12.0, 1.44, "boxes")
+    order("Tiling", "Tile adhesive (20 kg bag at 5 m²)", ["floor.tiles", "inner_wall.tiled"], 5.0, 5.0, "20 kg bags")
+    order("Flooring", "Vinyl or timber boards (2.2 m² box)", ["floor.vinyl", "floor.timber"], 8.0, 2.2, "boxes")
+    order("Carpentry Trim", "Skirting (5.4 m lengths)", ["skirting"], 10.0, 5.4, "5.4 m lengths")
+    order("Carpentry Trim", "Architraves (5.4 m lengths)", ["architrave"], 10.0, 5.4, "5.4 m lengths")
+    order("Waterproofing", "Waterproofing membrane (15 L pail at 10 m², two coats)", ["membrane"], 10.0, 10.0, "15 L pails")
+    order("Insulation", "Ceiling batts (7.0 m² pack)", ["insulation.ceiling"], 5.0, 7.0, "batt packs")
+    order("Insulation", "Outside wall batts (8.6 m² pack)", ["insulation.wall"], 5.0, 8.6, "batt packs")
+    order("Insulation", "Roof blanket (60 m² roll)", ["insulation.roof"], 10.0, 60.0, "60 m² rolls")
+    order("Framing", "Wall plates, one bottom and two top (4.8 m lengths)", ["plates"], 8.0, 4.8, "4.8 m lengths")
+    cut = framing_cutting_list or {}
+    if cut.get("total_studs_count") and cut.get("stud_stock_length_m"):
+        packs.append({"trade": "Framing", "product": f"Wall studs at {cut['stud_spacing_mm']} mm centres", "net_qty": cut["total_studs_count"], "waste_pct": 0.0,
+                      "order_packs": cut["total_studs_count"], "pack_unit": f"{cut['stud_stock_length_m']:g} m lengths", "status": "Estimate"})
+    elif "studs" in rows:
+        order("Framing", "Wall studs at the printed centres, before extras at corners and openings", ["studs"], 0.0, 1.0, "studs")
+    elif "frame" in rows:
+        held.append({"trade": "Framing", "product": "Wall studs", "why": "The plans do not print the stud spacing or the wall height"})
     return {
         "schema_version": DEEP_TRADES_SCHEMA_VERSION,
-        "pack_line_count": len(active_packs),
-        "packs": active_packs,
+        "pack_line_count": len(packs),
+        "packs": packs,
+        "not_ordered": held,
     }
+
+
+def _whole_packs(quantity: float, per_pack: float) -> int:
+    """Packs to cover the quantity: rounded up once, and never one more for a rounding error in the last decimal place."""
+    return int(math.ceil(round(quantity / per_pack, 6)))
 
 
 # ---------------------------------------------------------------------------

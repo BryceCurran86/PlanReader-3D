@@ -30,6 +30,8 @@ from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from typing import Any
 
+from pb_once_per_drawing import once_per_drawing
+
 WALL_GAP_OPENINGS_SCHEMA_VERSION = "pb_residential_wall_gap_openings.v1"
 
 MIN_WALL_MM = 70.0
@@ -64,6 +66,7 @@ def _is_dark(color: Any) -> bool:
         return False
 
 
+@once_per_drawing
 def _axis_segments(drawings, exclude: set[int]):
     """(width_pt, axis, level, lo, hi, path_index) for axis-aligned dark lines."""
     out = []
@@ -255,6 +258,10 @@ def detect_wall_gap_openings(
                     caps = _jamb_caps(cross_levels.get(1 - axis, {}), (g_lo, g_hi), (l1, l2))
                     if caps < 2:
                         continue
+                    if _between_two_crossing_walls(cross_levels.get(1 - axis, {}), (g_lo, g_hi), (l1, l2)) and not any(
+                            abs(tl - face) <= 0.4 and sum(max(0.0, min(b, g_hi) - max(a, g_lo)) for a, b, _ in rows) >= 0.3 * (g_hi - g_lo)
+                            for (axm, tl), rows in thin_levels.items() if axm == axis for face in (l1, l2)):
+                        continue
                     # A real passage has no wall running alongside it within
                     # one wall thickness: such a band is a symbol beside a wall.
                     if any(
@@ -434,6 +441,16 @@ def _category(gap_kind: str, tag_kind: str | None) -> str:
     return "door"
 
 
+def _between_two_crossing_walls(crossing, gap, levels) -> bool:
+    """Both ends of the gap are the face of a wall that runs on past it either way: two walls happen to line up across a room.
+
+    A passage has a wall end of its own at one side at least, or its head drawn across it."""
+    l1, l2 = levels
+    past = l2 - l1
+    return all(any(abs(level - end) <= 0.6 and any(a <= l1 - past and b >= l2 + past for a, b in _merge([(a, b) for a, b, _ in rows], 0.6 + past))
+                   for level, rows in crossing.items()) for end in gap)
+
+
 def _jamb_caps(perp_levels: Mapping[float, list], gap: tuple[float, float], band: tuple[float, float]) -> int:
     """Number of gap ends closed by a drawn jamb cap spanning the wall band."""
     sep = band[1] - band[0]
@@ -598,6 +615,9 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
                 if item[0] == "re":
                     x0, y0, x1, y1 = (float(v) for v in tuple(item[1])[:4])
                     segs += [(0, y0, x0, x1), (0, y1, x0, x1), (1, x0, y0, y1), (1, x1, y0, y1)]
+    import numpy as np
+
+    table = np.array(segs, dtype=float).reshape(-1, 4)
     best: dict[tuple, tuple] = {}
     for w in words or ():
         text = str(w[4]).strip().upper()
@@ -608,8 +628,10 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
         for axis in (0, 1):
             along, off = at[axis], at[1 - axis]
             reach, deep = (MAX_WINDOW_MM + 500.0) * pt, (TAG_AROUND_PLAN_MM + MAX_WALL_MM) * pt
-            local = [s for s in segs if (s[0] == axis and abs(s[1] - off) <= deep and s[3] > along - reach and s[2] < along + reach)
-                     or (s[0] != axis and abs(s[1] - along) <= reach and s[3] > off - deep and s[2] < off + deep)]
+            same, level, lo_at, hi_at = table[:, 0] == axis, table[:, 1], table[:, 2], table[:, 3]
+            local = [segs[i] for i in np.flatnonzero(
+                (same & (np.abs(level - off) <= deep) & (hi_at > along - reach) & (lo_at < along + reach))
+                | (~same & (np.abs(level - along) <= reach) & (hi_at > off - deep) & (lo_at < off + deep)))]
             lines = [s[1:] for s in local if s[0] == axis]
             across: dict[float, list] = {}
             for s in sorted((s for s in local if s[0] != axis), key=lambda s: s[1]):
@@ -651,8 +673,8 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
             for a, a0, a1 in jambs:
                 for b, c0, c1 in jambs:
                     joins = abs(a - q) * mm_per_pt <= 60.0 and b > q or abs(b - p) * mm_per_pt <= 60.0 and a < p
-                    if joins and more_than_wall(a, b, first[0] - 45.0 * pt if b > q else first[1] + 45.0 * pt) \
-                            and (max(b, q) - min(a, p)) * mm_per_pt <= MAX_WINDOW_MM \
+                    if joins and (max(b, q) - min(a, p)) * mm_per_pt <= MAX_WINDOW_MM \
+                            and more_than_wall(a, b, first[0] - 45.0 * pt if b > q else first[1] + 45.0 * pt) \
                             and _frame_between_jambs(lines, jambs, a, b, max(a0, c0, b0), min(a1, c1, b1), mm_per_pt):
                         p, q, grown = min(a, p), max(b, q), True
         box = (p, b0, q, b1) if axis == 0 else (b0, p, b1, q)
@@ -846,6 +868,17 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
     return out
 
 
+RETAINING_WALL_MM, LEAST_RETAINING_RUN = 700.0, 6.0
+
+
+def _is_a_retaining_wall(shape, mm_per_pt: float) -> bool:
+    """A straight solid strip thicker than a house wall and many times as long as it is thick: a basement's outer wall."""
+    x0, y0, x1, y1 = shape.bounds
+    thick, run = sorted((x1 - x0, y1 - y0))
+    return thick * mm_per_pt <= RETAINING_WALL_MM and run >= LEAST_RETAINING_RUN * thick and shape.area >= 0.98 * thick * run
+
+
+@once_per_drawing
 def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
     """The dark fills as they show on the sheet: a later white shape laid over one, as a window or doorway is, is cut out of it."""
     from shapely import STRtree
@@ -864,7 +897,7 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
         pts: list[tuple[float, float]] = []
         for it in d["items"]:
             if it[0] == "l":
-                pts += [(float(q.x), float(q.y)) for q in (it[1], it[2]) if not pts or pts[-1] != (float(q.x), float(q.y))]
+                pts += [(float(q[0]), float(q[1])) for q in (it[1], it[2]) if not pts or pts[-1] != (float(q[0]), float(q[1]))]
             elif it[0] == "re" and len(d["items"]) == 1:
                 pts = list(shapely_box(*(float(v) for v in tuple(it[1])[:4])).exterior.coords)
             else:
@@ -878,7 +911,7 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
             continue
         if white:
             light.append((i, shape))
-        elif 2.0 * shape.area / shape.length * mm_per_pt <= MAX_WALL_MM:
+        elif 2.0 * shape.area / shape.length * mm_per_pt <= MAX_WALL_MM or _is_a_retaining_wall(shape, mm_per_pt):
             dark.append((i, shape))
     if not dark:
         return []
@@ -889,6 +922,22 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
         out.append(shape.difference(unary_union(over)) if over else shape)
     seen = unary_union([g for g in out if not g.is_empty])
     return [g for g in (getattr(seen, "geoms", None) or [seen]) if g.geom_type == "Polygon" and g.area > 0]
+
+
+BACKED_MM, BACKED_SHARE = 100.0, 0.85
+
+
+def backed_by_solid_wall(bounds, walls, mm_per_pt: float) -> bool:
+    """Solid wall painted along the whole length of a would-be window, on either side: a bench, a stair or a wall's own cavity, not glass."""
+    from shapely.geometry import box as shapely_box
+
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    k = BACKED_MM / mm_per_pt
+    sides = ((x0, y0 - k, x1, y0), (x0, y1, x1, y1 + k)) if x1 - x0 >= y1 - y0 else ((x0 - k, y0, x0, y1), (x1, y0, x1 + k, y1))
+    for side in map(lambda b: shapely_box(*b), sides):
+        if side.area > 0 and sum(side.intersection(w).area for w in walls if w.intersects(side)) >= BACKED_SHARE * side.area:
+            return True
+    return False
 
 
 FRAME_DEPTH_MM = (40.0, 200.0)     # a stair's treads are further apart
@@ -1426,6 +1475,7 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
     from pb_residential_opening_rules import classify_opening_category
 
     printed: dict[str, set[str]] = {"window": set(), "door": set()}
+    at: dict[str, list[tuple[float, float, float, float]]] = {}
     for w in words or ():
         m = re.fullmatch(r"(W|D)\s*-?\s*(\d{1,3})([A-Z]?)", str(w[4]).strip().upper())
         if not m:
@@ -1434,6 +1484,7 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
         if region_of_interest and not (region_of_interest[0] <= x <= region_of_interest[2] and region_of_interest[1] <= y <= region_of_interest[3]):
             continue
         printed["window" if m.group(1) == "W" else "door"].add(f"{m.group(1)}{m.group(2)}{m.group(3)}")
+        at.setdefault(f"{m.group(1)}{m.group(2)}{m.group(3)}", []).append(tuple(float(v) for v in w[:4]))
     typed = _types_not_placed(words, openings, region_of_interest)
     read = {"window": 0, "door": 0}
     door_categories = {"door", "hinged_door", "sliding_door", "cavity_slider", "garage_door", "robe_slider",
@@ -1449,8 +1500,22 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
             read["door"] += 1
         elif category == "open_passage" and _DOOR_TAG_RE.fullmatch(str(opening.get("label") or "")):
             read["door"] += 1                              # named a door on the plan, whatever is drawn in it
+        if category in ("door", "hinged_door") and not opening.get("label") and any(
+                _tag_sits_on(opening, box) for tag in printed["window"] for box in at[tag]):
+            read["window"] += 1                            # a glazed door numbered along with the windows
     return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags)}
             for kind, tags in printed.items() if len(tags) > read[kind]] + typed
+
+
+def _tag_sits_on(opening, tag) -> bool:
+    """True when the tag is printed right beside the opening, level with it: not merely somewhere near."""
+    b = opening.get("bounds_pdf_pts")
+    if not b:
+        return False
+    along, across = (0, 1) if b[2] - b[0] >= b[3] - b[1] else (1, 0)
+    height = min(tag[2] - tag[0], tag[3] - tag[1])
+    apart = max(b[across], tag[across]) - min(b[across + 2], tag[across + 2])
+    return b[along] <= (tag[along] + tag[along + 2]) / 2 <= b[along + 2] and apart <= height
 
 
 def _types_not_placed(words, openings, region) -> list[dict[str, Any]]:
@@ -1622,13 +1687,25 @@ def detect_drawn_plan_openings(
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
         others.append(g)
+    if mm_per_pt and mm_per_pt > 0 and any(o["opening_category"] == "window" and not o["tag_bound"] for o in others):
+        as_painted = walls_as_painted(drawings, mm_per_pt=mm_per_pt)
+        others = [o for o in others if o["opening_category"] != "window" or o["tag_bound"] or not backed_by_solid_wall(o["bounds_pdf_pts"], as_painted, mm_per_pt)]
     others += [{**g, "label": None, "tag_bound": False, "opening_category": "sliding_door", "evidence_basis": "white_leaf_shut_in_the_wall"}
                for g in shut_leaves if not any(_overlap(g["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in [*others, *(doors.get("openings") or ())])]
     # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
     unnamed_panels: list[dict[str, Any]] = []
     if mm_per_pt and mm_per_pt > 0:
-        from pb_residential_sliding_panels import sliding_panel_runs
+        from pb_residential_sliding_panels import leaves_between_solid_walls, robe_beside, sliding_panel_runs
 
+        for o in others:
+            if o["opening_category"] == "window" and not o["tag_bound"] and (robe := robe_beside(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
+                o.update(opening_category="robe_slider", named_by=robe, evidence_basis="gap_in_a_thin_wall_along_a_named_robe")
+        if angled_walls:
+            shut = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *(o for o in others if o["opening_category"] != "open_passage")]]
+            leaves_across = [g for g in leaves_between_solid_walls([s[1:5] for s in _axis_segments(drawings, arc_paths)], walls_as_painted(drawings, mm_per_pt=mm_per_pt),
+                                                                   mm_per_pt=mm_per_pt, words=[*words, *tag_words])
+                             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt) and not any(_boxes_meet(g["bounds_pdf_pts"], b) for b in shut)]
+            others = [o for o in others if not any(_boxes_meet(o["bounds_pdf_pts"], g["bounds_pdf_pts"]) for g in leaves_across)] + leaves_across
         panels = sliding_panel_runs([s[1:5] for s in _axis_segments(drawings, arc_paths)], mm_per_pt=mm_per_pt, words=[*words, *tag_words])
         swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
         for kind, rows in panels.items():

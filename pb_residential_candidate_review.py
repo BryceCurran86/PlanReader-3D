@@ -620,6 +620,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
         source_stud_spacing_mm=fr_nt.get("source_stud_spacing_mm"),
         builder_stud_spacing_override_mm=saved_rb.get("stud_spacing_override_mm"),
+        spacing_by_wall_mm=framing_sheet_specs.get("stud_spacing_by_wall_mm"),
+        run_by_wall_lm={"external":fr_nt.get("exterior_wall_frame_run_lm"),"internal":fr_nt.get("internal_wall_frame_run_lm")},
     )
     elec_plumb = extract_electrical_and_plumbing_fixtures(
         source,
@@ -715,6 +717,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     from pb_residential_takeoff_schedule import (
         build_takeoff_schedule,
         levels_on_one_plan,
+        niches_on_the_plan,
         printed_floor_area,
     )
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
@@ -722,7 +725,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
         openings=result.get("openings") or (),
         storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
-        tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or ())
+        tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or (),
+        bulkheads=features.get("keyed_bulkheads"),niches=niches_on_the_plan(words),stands_on_the_ground=on_ground)
     apply_costing_review_holds(live_trade_costing,nine_trade_takeoff)
     with fitz.open(source) as plan_doc:
         levels=levels_on_one_plan((page_text(plan_doc[page_index],"text") or "").splitlines())

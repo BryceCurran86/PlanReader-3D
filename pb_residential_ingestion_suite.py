@@ -741,7 +741,8 @@ _OUTLINED_ROOM_RE = re.compile(
     r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|"
     r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
-    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM)\b",
+    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|FLEX(?:IBLE)?\s+ROOM|"
+    r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?)\b",
     re.IGNORECASE,
 )
 _ROOM_ABBREVIATIONS = {"POR": "PORCH", "ALF": "ALFRESCO", "VER": "VERANDAH"}
@@ -2080,6 +2081,12 @@ def trace_outlined_vector_floor_plan(
             in_black = _openings_in(_grey_sheet_in_black(drw, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone)))
             if len(in_black.get("openings") or ()) >= len(drawn_openings.get("openings") or ()) + MORE_OPENINGS_IN_BLACK:
                 drawn_openings = in_black
+        if ocr_engine is not None and len(page_text(page, "words") or ()) < 20:
+            from pb_residential_tags_close_up import tags_read_close_up
+            missed = tags_read_close_up(page, drawn_openings.get("openings") or (), ocr_words, ocr_engine, mm_per_pt=mm_per_pt)
+            if missed:
+                ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(missed)]
+                drawn_openings = _openings_in(drw)
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
         from pb_residential_room_cells import faded_text_boxes, names_on_dimension_lines, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
@@ -2167,6 +2174,13 @@ def trace_outlined_vector_floor_plan(
             if traced.get("status") != "CANDIDATE":
                 traced = envelope_round_named_dwellings(traced, painted, drawn_openings.get("openings") or (),
                                                         native_words, rooms, mm_per_pt=mm_per_pt, drawings=drw)
+            if traced.get("status") != "CANDIDATE":
+                from pb_residential_shaded_floor_outline import envelope_of_tinted_floors
+                traced = envelope_of_tinted_floors(traced, drw, native_words, mm_per_pt=mm_per_pt)
+            if traced.get("status") != "CANDIDATE":
+                from pb_residential_wall_strip_outline import envelope_of_wall_strips
+                traced = envelope_of_wall_strips(traced, drw, drawn_openings.get("openings") or (), rooms, native_words, mm_per_pt=mm_per_pt,
+                                                 region_of_interest=(bx0, by0, bx1, by1))
             if traced.get("status") == "CANDIDATE" and holds_only_a_corner_of_the_home(traced, names_printed, mm_per_pt=mm_per_pt):
                 traced = {k: v for k, v in dict(traced, status="ABSTAINED", reason="holds_only_a_corner_of_the_home").items()
                           if k not in ("outer_ring_pdf_pts", "other_outer_rings_pdf_pts", "perimeter_m", "footprint_area_m2", "bbox_m")}
@@ -2192,6 +2206,11 @@ def trace_outlined_vector_floor_plan(
                 if retraced.get("status") != "CANDIDATE":
                     gap_rooms, retraced = [], before
             regions, exterior_wall_envelope = [*regions, *gap_rooms], retraced
+        # the printed dimension marks settle the outside wall before the rooms are finished inside it
+        from pb_residential_outline_on_marks import outside_wall_by_the_marks
+        from pb_residential_scale_chains import dimension_intervals
+        exterior_wall_envelope, regions = outside_wall_by_the_marks(
+            exterior_wall_envelope, lambda: _outer_wall_of([]), regions, dimension_intervals(figures, drw), mm_per_pt=mm_per_pt)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
         from pb_residential_room_cells import halls_by_their_doorways, named_rooms_left_inside
         late_rooms = named_rooms_left_inside(
@@ -2203,11 +2222,16 @@ def trace_outlined_vector_floor_plan(
 
         # a room's own number, read close up, names it before its doorways do
         from pb_residential_room_cells import rooms_named_from_the_key
-        regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine)
+        regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine, read_already=[n for n, _x, _y in names_printed])
         regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope)
         hall_m2 = sum(r["area_m2"] for r in regions if r.get("name_basis") == "three_or_more_doorways_open_into_it")
         labelled_net_m2 += hall_m2
         unlabelled_roof_or_void_m2 -= hall_m2
+
+        # a deck, porch or carport has no wall on its open sides: the slab, deck or roof edge drawn there closes it
+        from pb_residential_outdoor_edges import outdoor_numbers_read_close_up, with_outdoors_closed_by_drawn_edges
+        names_printed = [*names_printed, *outdoor_numbers_read_close_up(page, key_map, [n for n, _x, _y in names_printed], drw, exterior_wall_envelope, regions, ocr_engine, mm_per_pt=mm_per_pt)]
+        regions = with_outdoors_closed_by_drawn_edges(regions, names_printed, drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, printed_m2=ocr_area_table)
 
         scale_cross_check = cross_check_scale_against_printed_overalls(
             exterior_wall_envelope, ocr_words, mm_per_pt=mm_per_pt,
@@ -2225,10 +2249,15 @@ def trace_outlined_vector_floor_plan(
             exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
             wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
             stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
-        from pb_residential_room_cells import rooms_between_painted_walls
-        regions = rooms_between_painted_walls(exterior_wall_envelope, regions, walls_as_painted(drw, mm_per_pt=mm_per_pt), drawn_openings.get("openings") or (),
+        from pb_residential_flat_types import names_from_flat_types
+        from pb_residential_room_cells import PAINTED_FLOOR_BASIS, rooms_between_painted_walls
+        painted_walls = walls_as_painted(drw, mm_per_pt=mm_per_pt)
+        flat_names = names_from_flat_types(
+            page, painted_walls, mm_per_pt=mm_per_pt, walls_of=lambda sheet, mm: walls_as_painted(shared_native_drawings(sheet), mm_per_pt=mm),
+            room_names=lambda sheet: printed_room_names(page_text(sheet, "words") or (), _OUTLINED_ROOM_RE)) if exterior_wall_envelope.get("basis") == PAINTED_FLOOR_BASIS else ()
+        regions = rooms_between_painted_walls(exterior_wall_envelope, regions, painted_walls, drawn_openings.get("openings") or (),
                                               native_words or ocr_words, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), names=names_printed,
-                                              columns=round_columns(drw, mm_per_pt=mm_per_pt))
+                                              columns=round_columns(drw, mm_per_pt=mm_per_pt), names_elsewhere=flat_names)
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
         regions = floor_without_the_stairs(regions, stair_wells, mm_per_pt)

@@ -659,7 +659,10 @@ class RapidOCRBackend(RasterOCRBackend):
     @staticmethod
     def _infer_lines(engine, array, dpi, detect) -> tuple[OCRLine, ...]:
         if detect:
-            result = engine(array)
+            from pb_ocr_readings_kept import read
+
+            # a finished reading handed over by preread_lines is a plain function and is not kept twice
+            result = read(engine, array, "page_title") if hasattr(engine, "text_det") else engine(array)
         else:
             # RapidOCR keeps use_det on the shared engine. A word crop must
             # not leave the next page search without its detector.

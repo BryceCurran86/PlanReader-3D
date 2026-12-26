@@ -125,3 +125,10 @@ def test_a_room_with_no_floor_area_holds_the_floor_total_and_is_named():
     rooms = [{"region_id": "a", "display_name": "A", "finished_installation_area_m2": 12.0}, {"region_id": "b", "display_name": "B", "finished_installation_area_m2": None}]
     row = next(r for r in build_takeoff_schedule({"measurements": {"floor_measurements": rooms}})["rows"] if r["key"] == "floor")
     assert row["quantity"] == 12.0 and row["status"] == "Needs review" and "B" in row["note"]
+
+
+def test_the_floor_total_names_the_outdoor_areas_in_it():
+    def decked(t):
+        t["measurements"]["floor_measurements"][1]["display_name"] = "DECK"
+    assert "Includes 12.5 m² outdoors: DECK 12.5." in row(build(decked), "floor")["note"]
+    assert "outdoors" not in row(build(), "floor")["note"]

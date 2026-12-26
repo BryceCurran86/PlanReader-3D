@@ -58,6 +58,7 @@ _DOOR_HHWW_CODE_RE = re.compile(
     r"\b(\d{2})(\d{2})\s+(SGD|ASD|ASSD|SECTIONAL|PANEL(?:\s+LIFT)?|ROLLER|BIFOLD|STACKER|SD)\b",
     re.IGNORECASE,
 )
+DOOR_LEAF_MM = (520, 620, 720, 770, 820, 870, 920, 1020)
 _DOOR_SINGLE_WIDTH_RE = re.compile(
     r"^(?:\d,?\d{3}|[5-9]\d{2})(?:\s*(?:CS|CSD|VSD|RSD|ROBE|SLD|DRS|DOOR|EXT|PANEL|LIFT|ROLLER|SQ\s*SET))?$",
     re.IGNORECASE,
@@ -210,13 +211,16 @@ def bind_nearest_opening_labels(
                 elif _DOOR_SINGLE_WIDTH_RE.match(txt.strip()):
                     t_clean = txt.strip()
                     m_num = re.search(r"(\d,?\d{3}|[5-9]\d{2})", t_clean)
-                    if m_num:
+                    # glass drawn in the wall is a window: a figure alone makes it a door only when it is a door leaf's width,
+                    # as a step, a bench or a setting-out size is printed beside windows too
+                    said_a_door = bool(re.search(r"[A-Z]", t_clean, re.IGNORECASE))
+                    if m_num and (said_a_door or int(m_num.group(1).replace(",", "")) in DOOR_LEAF_MM):
                         w_val = float(int(m_num.group(1).replace(",", "")))
                         if 520.0 <= w_val <= 1500.0 and abs(w_val - geom_w_mm) <= max(130.0, 0.14 * w_val):
                             u = t_clean.upper()
                             up_cat = (
                                 "cavity_slider" if ("CSD" in u or re.search(r"\bCS\b", u))
-                                else ("open_passage" if "SQ" in u else "hinged_door")
+                                else ("open_passage" if "SQ" in u else "robe_slider" if re.search(r"VSD|RSD|ROBE", u) else "sliding_door" if "SLD" in u else "hinged_door")
                             )
                             score = dist + abs(w_val - geom_w_mm) / 100.0 + 0.5
                             if best is None or score < best[0]:
@@ -333,12 +337,22 @@ def room_is_at_opening(poly: Polygon, opening_box: Any, mm_per_pt: Optional[floa
     return False
 
 
+SET_BACK_MM = 150.0
+
+
 def _place_on_outer_wall(row: dict[str, Any], outer_wall: Any, regions, mm_per_pt: float) -> None:
     """Outside or inside wall by the traced outer wall line, not by how many named rooms were found beside the opening."""
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
     opening = box(*row["bounds_pdf_pts"])
-    outside = outer_wall.boundary.distance(opening) * mm_per_pt <= 60.0
+    away = outer_wall.boundary.distance(opening) * mm_per_pt
+    outside = away <= 60.0
+    if not outside and away <= SET_BACK_MM and row.get("opening_category") in ("window", "sliding_door", "stacker"):
+        # glass set back in a thick wall is in the outer wall when the open air is on one side of it
+        from pb_residential_opening_heights import _outward_side
+
+        homes = list(getattr(outer_wall, "geoms", [outer_wall]))
+        outside = _outward_side(tuple(row["bounds_pdf_pts"]), min(homes, key=lambda h: h.distance(opening)), mm_per_pt) is not None
     for reg in regions:
         name = str(reg.get("display_name") or "")
         if not outside and OUTDOOR_SPACE_RE.search(name) and not _INDOOR_ROOM_RE.search(name) and len(reg.get("polygon_pdf_pts") or ()) >= 3:

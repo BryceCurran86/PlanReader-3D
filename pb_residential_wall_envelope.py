@@ -327,8 +327,10 @@ def trace_exterior_wall_envelope(
 
 
 SCALE_AGREEMENT_FRACTION = 0.005
-_ROOM_NAME_RE = re.compile(r"^(?:BED|BATH|ENS|KITCHEN|LIVING|FAMILY|DINING|LOUNGE|GARAGE|LAUNDRY|L'?DRY|WIR|STORE|STUDY|PORCH|PATIO|"
+_ROOM_NAME_RE = re.compile(r"^(?:BED|BATH|ENS|KITCHEN|LIVING|FAMILY|DINING|LOUNGE|GARAGE|LAUNDRY|L'?DRY|WIR|STORE(?!Y)|STUDY|PORCH|PATIO|"
                            r"ALFRESCO|ENTRY|MASTER|THEATRE|MEALS|SUNROOM|RUMPUS)", re.IGNORECASE)
+# the rooms of an apartment block's basement or ground floor; each takes two words, so the line they stand on is read
+_BUILDING_ROOM_RE = re.compile(r"^(?:MAIN\s+)?(?:COMMS|SWITCH|PUMP|FIRE\s+PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE|STORAGE)\s+(?:ROOM|STORE)\b|^CAR\s?PARK(?:ING)?$", re.IGNORECASE)
 _OVERALL_FIGURE_RE = re.compile(r"^\d{1,2},?\d{3}$")
 _CHAIN_FIGURE_RE = re.compile(r"^(?:\d{1,2},?\d{3}|\d{2,3})$")
 CHAIN_PLACE_MM = 450.0          # a size too small for its space is printed a little to one side
@@ -773,6 +775,8 @@ def envelope_round_named_dwellings(envelope, walls, openings, words, regions=(),
     at = [(t, p) for t, p in at if x0 <= p.x <= x1 and y0 <= p.y <= y1]
     dwellings = [Point(x, y) for _name, (x, y) in _named_dwellings(words) if x0 <= x <= x1 and y0 <= y <= y1]
     indoors = dwellings + [p for t, p in at if _ROOM_NAME_RE.search(t) and not OUTDOOR_SPACE_RE.search(t)]
+    from pb_residential_room_cells import _lines, _with_room_below
+    indoors += [Point(x, y) for t, x, y, _h in _with_room_below(_lines(words or ())) if _BUILDING_ROOM_RE.search(t) and x0 <= x <= x1 and y0 <= y <= y1]
     outdoors = [p for t, p in at if OUTDOOR_SPACE_RE.search(t)]
     if len(dwellings) < 2 and len(indoors) < FEWEST_NAMES:
         return dict(envelope)
