@@ -521,10 +521,13 @@ def extract_and_measure_roof_exterior_envelope(
         if getattr(under_roof, "geom_type", "") == "MultiPolygon":      # a patio that stands clear of the house
             house = max(under_roof.geoms, key=lambda g: g.area)
             under_roof = house if house.area >= 0.85 * under_roof.area else under_roof
-        if mm_per_pt and one_storey and getattr(under_roof, "geom_type", "") == "Polygon":
+        top_storey = bool((storey or {}).get("storey_below") and not (storey or {}).get("storey_above"))
+        if mm_per_pt and (one_storey or top_storey) and getattr(under_roof, "geom_type", "") == "Polygon":
             from pb_residential_roof_plan_faces import roof_over_house
 
             drawn_roof = roof_over_house(doc, under_roof, mm_per_pt=float(mm_per_pt), pages=all_pages, skip_page=floor_plan_page_index, read_picture=read_picture)
+            if top_storey and drawn_roof and not roof_is_only_over(under_roof, drawn_roof, float(mm_per_pt)):
+                drawn_roof = None
         if not elev_sec_pages:
             elev_sec_pages = [i for i in all_pages if i != floor_plan_page_index]
 
@@ -916,6 +919,15 @@ DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
     "electrical_fixtures": {"label": "Electrical Points & Fixtures Allowance", "unit": "No.", "rate": 145.00, "source": "Editable trade default"},
     "plumbing_fixtures": {"label": "Plumbing Points & Fixtures Allowance", "unit": "No.", "rate": 420.00, "source": "Editable trade default"},
 }
+
+
+def roof_is_only_over(outline: Any, drawn_roof: Mapping[str, Any], mm_per_pt: float) -> bool:
+    """The drawn roof is this top storey's own: a roof plan that shows the lower roofs too would count what the storey below already has."""
+    if not drawn_roof.get("laid_over_floor_plan"):
+        return False
+    eave_mm = max([float(v) for v in drawn_roof.get("eave_widths_mm") or ()], default=600.0)
+    most = outline.buffer((eave_mm + 150.0) / mm_per_pt, join_style=2).area * (mm_per_pt / 1000.0) ** 2
+    return float(drawn_roof["roof_plan_m2"]) <= 1.05 * most
 
 
 ROOF_OR_SLAB_RATES = ("slab_", "roof_", "eaves_", "external_soffit", "fascia", "gutters", "downpipes", "insulation_roof")

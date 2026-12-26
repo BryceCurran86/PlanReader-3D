@@ -310,6 +310,19 @@ def _stacked(levels: Sequence[Mapping[str, Any]], corners: Sequence[tuple[float,
     return out
 
 
+PAST_THE_LOWER_M2 = 10.0
+
+
+def floor_above_past_this_one_m2(footprint, storey: Mapping[str, Any] | None, mm_per_pt: float) -> float:
+    """How much of the storey above stands past the lowest one: over a slope it is on the ground, and needs a slab of its own."""
+    above = (storey or {}).get("outline_above")
+    if footprint is None or above is None or (storey or {}).get("storey_below") or not mm_per_pt:
+        return 0.0
+    reach = OUTLINE_TOLERANCE_MM / mm_per_pt
+    past = above.difference(footprint).buffer(-reach, join_style=2).buffer(reach, join_style=2).area * (mm_per_pt / 1000.0) ** 2
+    return round(past, 1) if past >= PAST_THE_LOWER_M2 else 0.0
+
+
 def roof_of_storey(footprint, outline_above, eave_mm: float, mm_per_pt: float) -> dict[str, Any]:
     """Roof outline, its plan area, the eaves length and the soffit area, leaving out what the storey above covers."""
     from shapely.geometry import MultiPolygon

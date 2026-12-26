@@ -260,7 +260,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
-                           niches: int = 0, stands_on_the_ground: bool = False) -> dict[str, Any]:
+                           niches: int = 0, stands_on_the_ground: bool = False,
+                           floor_above_past_m2: float = 0.0) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
 
@@ -627,6 +628,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 r["note"] = ("Measured round the inside face of the units' outer walls, along the shading the plan draws in each unit; the outside "
                              f"face is one wall thickness further out, and stairs, lifts and lobbies are not in it. {r['note']}").strip()
+    if floor_above_past_m2:
+        for r in t.rows:
+            if r["key"] in ("slab", "slab_edge") and r["quantity"] is not None:
+                r["status"] = REVIEW
+                if r["key"] == "slab":
+                    r["note"] = (f"The floor above reaches {floor_above_past_m2:,.1f} m² past this one. If that part stands on the ground, "
+                                 f"it needs a slab that is not counted here. {r['note']}").strip()
     if storeys_may_overlap:
         for r in t.rows:
             if r["section"] in ("Roof", "Slab") and r["quantity"] is not None:
