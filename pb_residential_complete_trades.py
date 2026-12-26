@@ -361,7 +361,7 @@ def compute_wall_tiling_painting_and_cladding_split(
                 net_val = float(wr.get("net_wall_area_m2") or 0.0)
                 if re.search(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE)\b", dn, re.IGNORECASE):
                     tiled_sum += net_val  # Full height to ceiling in bath & ensuite
-                elif re.search(r"\b(?:LAUNDRY|L'DRY)\b", dn, re.IGNORECASE):
+                elif re.search(r"\b(?:LAUNDRY|L['\u2019]?DRY)\b", dn, re.IGNORECASE):
                     tiled_sum += min(net_val, net_val * (0.6 / wall_h_m) * 0.45)  # Splashback band
             wall_tile_m2 = round(min(wet_net_m2, tiled_sum), 4)
             tile_basis = "full_height_tiles_in_bath_and_ensuite_per_drawings"
@@ -501,7 +501,7 @@ def compute_ncc_waterproofing_takeoff(
         dn = str(reg.get("display_name") or rid)
         sclass = class_by_id.get(rid, "")
         is_bath_ens = bool(re.search(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE)\b", dn, re.IGNORECASE))
-        is_laundry = bool(re.search(r"\b(?:LAUNDRY|L'DRY)\b", dn, re.IGNORECASE))
+        is_laundry = bool(re.search(r"\b(?:LAUNDRY|L['\u2019]?DRY)\b", dn, re.IGNORECASE))
         if not (is_bath_ens or is_laundry or sclass == "wet_area"):
             continue
         poly = _polygon_from_region(reg)

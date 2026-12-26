@@ -43,7 +43,7 @@ def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[st
         if len(text) > 30 or not pattern.search(text) or any(c in text for c in ":=") or _NOT_A_ROOM_RE.match(text) \
                 or NOTE_ABOUT_A_ROOM_RE.search(text):
             continue
-        out.append((text.upper().strip(" ,."), x, y))
+        out.append((text.upper().strip(" ,./"), x, y))
     return out
 
 
@@ -852,7 +852,7 @@ MAX_ROBE_M2 = 12.0
 STRANGER_SHARE = 0.03
 
 
-def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *, mm_per_pt: float, keep=(), names=(), columns=()) -> list[dict[str, Any]]:
+def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *, mm_per_pt: float, keep=(), names=(), columns=(), names_elsewhere=()) -> list[dict[str, Any]]:
     """The regions of a floor whose solid walls close round every dwelling, with each unnamed space given as the whole of what its walls close.
 
     Benches, beds and tiles drawn on the floor part a room into pieces, or hide it. The outer wall here was proved from the same solid
@@ -915,6 +915,8 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
         found = sorted(dict.fromkeys(t for t, x, y in names if cell.contains(Point(x, y)) and not OUTDOOR_SPACE_RE.search(t)), key=lambda t: bool(CUPBOARD_RE.match(t)))
         if found and not (all(CUPBOARD_RE.match(t) for t in found) and cell.area * m2 > MAX_ROBE_M2):       # a robe is one corner of a room that size
             row.update(labels=found, display_name=" / ".join(found[:4]), role="named_region", name_basis="pdf_text_inside_the_space")
+        elif other := sorted(dict.fromkeys(t for t, x, y in names_elsewhere if cell.contains(Point(x, y)) and not OUTDOOR_SPACE_RE.search(t)), key=lambda t: bool(CUPBOARD_RE.match(t))):
+            row.update(labels=other, display_name=" / ".join(other[:4]), role="named_region", name_basis="named_on_the_sheet_that_draws_this_flat")
         made.append(row)
     return [dict(r) for i, r in enumerate(regions) if i not in gone] + made
 

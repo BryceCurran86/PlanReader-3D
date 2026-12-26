@@ -520,6 +520,11 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 storey_titles=[titles.get(i) or drawn_floor_plan_title(title_doc[i]) for i in unproven]
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
+        from pb_residential_storey_footprints import draws_several_storeys
+        with fitz.open(stream=payload,filetype='pdf') as storey_doc:
+            for r in reports:
+                if r.get('status')=='CANDIDATE' and draws_several_storeys(r,storey_doc[r['page_index']].get_text()):
+                    storeys.setdefault(int(r['page_index']),{})['may_count_twice']=True
     except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
         raise RuntimeError('ordered_geometry_storey_reconciliation_failed') from exc
     opening_heights=None
