@@ -58,6 +58,7 @@ resolution.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
@@ -1128,7 +1129,14 @@ _WANTED = threading.local()
 
 def _page_identity(pdf_page: Any) -> Optional[tuple]:
     try:
-        name = str(pdf_page.parent.name or "")
+        doc = pdf_page.parent
+        name = str(doc.name or "")
+        if not name and isinstance(doc.stream, bytes) and not doc.is_dirty:
+            # opened from bytes, as the take-off does: the bytes themselves say which document it is
+            digest = getattr(doc, "_pb_bytes_digest", None)
+            if digest is None:
+                digest = doc._pb_bytes_digest = hashlib.sha256(doc.stream).hexdigest()
+            return ("bytes:" + digest, len(doc.stream), 0, int(pdf_page.number))
         if not name or not os.path.isfile(name):
             return None
         stat = os.stat(name)
