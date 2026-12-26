@@ -188,7 +188,8 @@ export function App() {
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
   const [renderQuality, setRenderQuality] = useState<RenderQuality>("high");
-  const [lockHighVr, setLockHighVr] = useState(true);
+  // Default OFF so standalone Quest 3 runs smoothly at 72Hz with peripheral foveation & adaptive headroom; enable for PC VR Link.
+  const [lockHighVr, setLockHighVr] = useState(false);
   const [desktopNavMode, setDesktopNavMode] = useState<"navigate" | "edit">("navigate");
   const initialSessionParams = useMemo(() => parseSessionUrlParams(window.location.search), []);
   const [coPresencePeerId] = useState(() => generatePeerId());
@@ -2807,8 +2808,8 @@ export function App() {
                 <option value="performance">Performance · lightest</option><option value="balanced">Realistic · recommended</option><option value="high">Ultra · PC VR</option>
               </select>
             </label>
-            <label title="Keeps shadows, PBR textures, 1.2x XR resolution scale, and zero edge foveation locked on in standalone Quest 3 VR">
-              <input type="checkbox" checked={lockHighVr} onChange={e => setLockHighVr(e.currentTarget.checked)} /> Lock High VR Quality (Quest 3 boost)
+            <label title="For PC VR (Link / Air Link) only: forces 1.2x XR scale & zero foveation. Leave unticked on standalone Quest 3 for smooth 72Hz.">
+              <input type="checkbox" checked={lockHighVr} onChange={e => setLockHighVr(e.currentTarget.checked)} /> Lock Ultra VR Quality (PC VR Link only)
             </label>
             <label htmlFor="surface-detail">Wall surface detail
               <select id="surface-detail" value={surfaceDetail} onChange={event => setSurfaceDetail(event.currentTarget.value as SurfaceDetail)}>
