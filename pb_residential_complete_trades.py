@@ -459,7 +459,7 @@ def compute_detailed_cabinetry_measurements(
 
 _DRY_ROOM_RE = re.compile(
     r"\b(?:BED(?:ROOM)?\s*\d*|MASTER|LIVING|LOUNGE|DINING|FAMILY|MEALS|KITCHEN|KIT|WIR|W\.I\.R|WIP|PANTRY|ROBE|LINEN|STUDY|OFFICE|GARAGE|"
-    r"ENTRY|HALL(?:WAY)?|PASSAGE|RUMPUS|THEATRE|MEDIA|STORE)\b", re.IGNORECASE)
+    r"ENTRY|HALL(?:WAY)?|PASSAGE|RUMPUS|THEATRE|MEDIA|STORE|ENTERTAINMENT|RECEPTION)\b", re.IGNORECASE)
 
 
 def wet_room_holds_dry_rooms(region: Mapping[str, Any]) -> bool:
@@ -721,8 +721,13 @@ def extract_electrical_and_plumbing_fixtures(
     }
 
 
+_ONCE_A_BUILDING = ("10_roof", "13_slab", "14_insulation")      # a plan drawn for three levels still has one roof and one slab
+
+
 def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[str, Any]:
     """Item #8: Aggregate all candidate floor-plan sheets (Ground + Upper + Mezzanine + Stairs/Balconies) into one building rollup."""
+    from pb_residential_roof_exterior_costing import cost_for_levels
+
     pages = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on")]
     levels: list[dict[str, Any]] = []
     totals_by_trade: dict[str, dict[str, Any]] = {}
@@ -743,12 +748,18 @@ def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[st
                 stairs_detected = True
             if any(k in dn for k in ("BALCONY", "TERRACE", "DECK")):
                 balconies_detected = True
-        cost = ev.get("live_trade_costing") or {}
+        drawn_for = list((nt.get("schedule") or {}).get("levels_on_this_plan") or ())
+        times = max(1, len(drawn_for))
+        cost = cost_for_levels(ev.get("live_trade_costing") or {}, drawn_for)
+        if times > 1:
+            lvl_name = f"Levels {', '.join(map(str, drawn_for))} (PDF page {int(page.get('page_index', idx)) + 1})"
+        floor = next((r.get("primary_quantity") for r in (nt.get("trade_ledger") or ()) if r.get("trade") == "5_floors"), None)
         levels.append({
             "level_name": lvl_name,
             "page_index": page.get("page_index"),
             "room_count": len((nt.get("measurements") or {}).get("floor_measurements") or ()),
-            "floor_m2": next((r.get("primary_quantity") for r in (nt.get("trade_ledger") or ()) if r.get("trade") == "5_floors"), None),
+            "levels_drawn": times,
+            "floor_m2": round(float(floor) * times, 3) if times > 1 and isinstance(floor, (int, float)) else floor,
             "subtotal_ex_gst": cost.get("subtotal_ex_gst"),
             "grand_total_inc_gst": cost.get("grand_total_inc_gst"),
         })
@@ -759,13 +770,14 @@ def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[st
             if t not in totals_by_trade:
                 totals_by_trade[t] = {"trade": t, "unit": u, "quantity": 0.0, "levels_counted": 0}
             if isinstance(q, (int, float)):
-                totals_by_trade[t]["quantity"] = round(totals_by_trade[t]["quantity"] + float(q), 3)
-                totals_by_trade[t]["levels_counted"] += 1
+                n = 1 if t.startswith(_ONCE_A_BUILDING) else times
+                totals_by_trade[t]["quantity"] = round(totals_by_trade[t]["quantity"] + float(q) * n, 3)
+                totals_by_trade[t]["levels_counted"] += n
 
     return {
         "schema_version": COMPLETE_TRADES_SCHEMA_VERSION,
-        "storey_count": len(levels),
-        "is_multistorey": len(levels) > 1,
+        "storey_count": sum(l["levels_drawn"] for l in levels),
+        "is_multistorey": sum(l["levels_drawn"] for l in levels) > 1,
         "stairs_detected": stairs_detected,
         "balconies_detected": balconies_detected,
         "levels": levels,

@@ -49,6 +49,16 @@ def _with_room_below(lines, named_already=None) -> list[tuple[str, float, float,
     return out
 
 
+_SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"))
+
+
+def spelled_out(name: str) -> str:
+    """The room name in full where the plan prints it short, so every trade sorts the room the same way."""
+    for short, full in _SHORT_FOR:
+        name = short.sub(full, name)
+    return name
+
+
 def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float]]:
     """Room names as printed, a number kept with its word: "BED 01"."""
     out = []
@@ -59,7 +69,7 @@ def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[st
         if len(text) > 30 or not pattern.search(text) or any(c in text for c in ":=") or _NOT_A_ROOM_RE.match(text) \
                 or NOTE_ABOUT_A_ROOM_RE.search(text):
             continue
-        out.append((text.upper().strip(" ,./"), x, y))
+        out.append((spelled_out(text.upper().strip(" ,./")), x, y))
     return out
 
 

@@ -918,6 +918,41 @@ DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
 }
 
 
+ROOF_OR_SLAB_RATES = ("slab_", "roof_", "eaves_", "external_soffit", "fascia", "gutters", "downpipes", "insulation_roof")
+
+
+def cost_for_levels(live_costing: Mapping[str, Any], levels: Sequence[int]) -> dict[str, Any]:
+    """The cost of every level one plan is drawn for. Its roof and slab are there once, however many levels the plan stands for."""
+    from copy import deepcopy
+
+    out = deepcopy(dict(live_costing))
+    n = len(levels)
+    if n < 2 or not out.get("lines"):
+        return out
+    subtotal, extra = Decimal("0.00"), {k: Decimal("0.00") for k in ("labour", "material", "subcontract")}
+    for line in out["lines"]:
+        if not str(line.get("rate_key") or "").startswith(ROOF_OR_SLAB_RATES):
+            before = Decimal(str(line["line_total"]))
+            unit = sum(Decimal(str(line.get(f"{k}_rate") or 0)) for k in extra)
+            for k in extra:
+                if unit:
+                    extra[k] += before * (n - 1) * Decimal(str(line.get(f"{k}_rate") or 0)) / unit
+            line["line_total"] = float(_money(before * n))
+            for field in ("quantity", "effective_quantity"):
+                if isinstance(line.get(field), (int, float)):
+                    line[field] = round(line[field] * n, 3)
+            said = f"Counted for levels {', '.join(map(str, levels))}, which this one plan is drawn for"
+            line["check_first"] = ". ".join(filter(None, (str(line.get("check_first") or ""), said)))
+        subtotal += Decimal(str(line["line_total"]))
+    for k, more in extra.items():
+        out[f"{k}_subtotal_ex_gst"] = float(_money(Decimal(str(out.get(f"{k}_subtotal_ex_gst") or 0)) + more))
+    margin = _money(subtotal * Decimal(str(out.get("margin_pct") or 0)) / _HUNDRED)
+    gst = _money((subtotal + margin) * Decimal(str(out.get("gst_pct") or 0)) / _HUNDRED)
+    out.update(subtotal_ex_gst=float(subtotal), margin_amount=float(margin), total_ex_gst=float(subtotal + margin), gst_amount=float(gst),
+               grand_total_inc_gst=float(subtotal + margin + gst), levels_counted=list(levels))
+    return out
+
+
 def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeoff: Mapping[str, Any]) -> None:
     """Keep schedule holds on review pricing, including after rates are changed."""
     schedule = nine_trade_takeoff.get("schedule") or {}
@@ -960,7 +995,6 @@ def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeo
         "ceiling_junction_shadowline": "cornice.shadowline",
         "ceiling_junction_cornice": "cornice.cornice",
     }
-    roof_or_slab = ("slab_", "roof_", "eaves_", "external_soffit", "fascia", "gutters", "downpipes", "insulation_roof")
     for line in live_costing.get("lines") or ():
         key = str(line.get("rate_key") or "")
         reasons = []
@@ -973,7 +1007,7 @@ def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeo
                            if parent.startswith("floor.") and parent not in ("floor.tiles", "floor.epoxy", "floor.concrete"))
         if key in ("doors_supply_hang", "windows_supply_finish", "framing_lintels", "architraves") and "openings" in review_notes:
             reasons.append(review_notes["openings"])
-        if schedule.get("storeys_may_overlap") and key.startswith(roof_or_slab):
+        if schedule.get("storeys_may_overlap") and key.startswith(ROOF_OR_SLAB_RATES):
             reasons.append("May be counted on more than one floor. Check before use")
         existing = str(line.get("check_first") or "")
         for reason in reasons:

@@ -738,8 +738,9 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
-    r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
-    r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|"
+    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
+    r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
+    r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
     r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|FLEX(?:IBLE)?\s+ROOM|"
     r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?)\b",
@@ -1429,7 +1430,7 @@ def trace_outlined_vector_floor_plan(
                             key_map[tk["text"].strip()] = tk2["text"].strip().strip('"').upper()
                             break
 
-        from pb_residential_room_cells import key_numbers_by_row
+        from pb_residential_room_cells import key_numbers_by_row, spelled_out
         key_map = key_numbers_by_row(key_map, key_tokens)
         use_key_legend = len(key_map) >= 3
         if not use_key_legend:
@@ -1463,7 +1464,7 @@ def trace_outlined_vector_floor_plan(
                 r"NOTE:|CONFORM|REFER|BEAMS|PIER|LINTEL|STACK|PROVI|WATER|CONDUIT|DIMENSION|SPACE BETWEEN|PAINTED",
                 txt, re.IGNORECASE,
             ) and not NOTE_ABOUT_A_ROOM_RE.search(txt):
-                room_anchors.append({"name": txt.upper(), "cx": tk["cx"], "cy": tk["cy"], "source": "direct_ocr"})
+                room_anchors.append({"name": spelled_out(txt.upper()), "cx": tk["cx"], "cy": tk["cy"], "source": "direct_ocr"})
 
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
         drw = shared_native_drawings(page)

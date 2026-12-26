@@ -328,7 +328,7 @@ def trace_exterior_wall_envelope(
 
 SCALE_AGREEMENT_FRACTION = 0.005
 _ROOM_NAME_RE = re.compile(r"^(?:BED|BATH|ENS|KITCHEN|LIVING|FAMILY|DINING|LOUNGE|GARAGE|LAUNDRY|L'?DRY|WIR|STORE(?!Y)|STUDY|PORCH|PATIO|"
-                           r"ALFRESCO|ENTRY|MASTER|THEATRE|MEALS|SUNROOM|RUMPUS)", re.IGNORECASE)
+                           r"ALFRESCO|ENTRY|MASTER|THEATRE|MEALS|SUNROOM|RUMPUS|ENTERTAINMENT)", re.IGNORECASE)
 # the rooms of an apartment block's basement or ground floor; each takes two words, so the line they stand on is read
 _BUILDING_ROOM_RE = re.compile(r"^(?:MAIN\s+)?(?:COMMS|SWITCH|PUMP|FIRE\s+PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE|STORAGE)\s+(?:ROOM|STORE)\b|^CAR\s?PARK(?:ING)?$", re.IGNORECASE)
 _OVERALL_FIGURE_RE = re.compile(r"^\d{1,2},?\d{3}$")

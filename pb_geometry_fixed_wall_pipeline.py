@@ -518,9 +518,21 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             titles={d.page_index:d.title for d in decisions}
             from pb_residential_storey_footprints import sheets_drawn_twice
             with fitz.open(stream=payload,filetype='pdf') as title_doc:
+                from pb_residential_shared_sheet_lines import sheet_frame, sheet_lines
+                from pb_residential_storey_footprints import sheet_storey_title
                 storey_titles=[titles.get(i) or drawn_floor_plan_title(title_doc[i]) for i in unproven]
+                storey_titles=[sheet_storey_title((title_doc[i].get_text() or '').splitlines()) or t for i,t in zip(unproven,storey_titles)]
                 twice=sheets_drawn_twice([(i,title_doc[i].get_text()) for i in unproven])
-            by_walls=storeys_by_their_outer_walls(reports,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice))
+                others=[i for i in range(len(title_doc)) if i not in storeys]
+                seen={}
+                def _lines_on(lower,upper):
+                    if 'frame' not in seen:
+                        some=others[::max(1,len(others)//4)][:4]
+                        seen['frame']=sheet_frame(sheet_lines(title_doc[i]) for i in some)
+                    for i in (lower,upper):
+                        if i not in seen: seen[i]=sheet_lines(title_doc[i])
+                    return seen[lower],seen[upper],seen['frame']
+                by_walls=storeys_by_their_outer_walls(reports,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on)
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)

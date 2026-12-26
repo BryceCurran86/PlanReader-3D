@@ -368,6 +368,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                     else f"the same flats as PDF page {p['already_drawn_on']['page_index']+1}")+")" for p in _twice)+".")
             _costs=[(p["page_index"],((p["residential_review"].get("unified_nine_trade_takeoff") or {}).get("live_trade_costing") or p["residential_review"].get("live_trade_costing")))
                     for p in report["pages"] if p.get("residential_review") and not p.get("already_drawn_on")]
+            from pb_residential_roof_exterior_costing import cost_for_levels
+            _drawn_for={i:(s or {}).get("levels_on_this_plan") or () for i,s in _by_page}
+            _costs=[(i,cost_for_levels(c,_drawn_for.get(i,())) if c else c) for i,c in _costs]
             if callable(on_load_to_workspace) and hasattr(st,"button") and st.button(
                     "Put this take-off in the job schedule",type="primary",key=f"ordered_load_all_{workspace_id}_{document_id}"):
                 _n=sum(on_load_to_workspace(cost,int(i)+1) for i,cost in _costs if cost and any(float(l.get("quantity") or 0)>0 for l in cost.get("lines") or ()))
@@ -404,7 +407,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             _levels=(((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") or {}).get("levels_on_this_plan") or ()
-            if len(_levels)>1: st.info(f"This plan is drawn for levels {', '.join(map(str,_levels))}. The rows below are for one level; the building totals count it {len(_levels)} times.")
+            if len(_levels)>1: st.info(f"This plan is drawn for levels {', '.join(map(str,_levels))}. The rows below are for one level; the building totals and the job schedule count it {len(_levels)} times.")
             if page["status"] == "CANDIDATE":
                 st.caption(" → ".join(page["pipeline_receipt"]["completed_review_stages"]))
                 cleanup=page.get("source_cleanup") or page.get("baseline",{}).get("source_cleanup")
@@ -615,7 +618,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     type="primary",
                                     key=f"ordered_load_ws_{workspace_id}_{document_id}_{page['page_index']}",
                                 ):
-                                    loaded_count = on_load_to_workspace(live_cost, int(page["page_index"]) + 1)
+                                    loaded_count = on_load_to_workspace(cost_for_levels(live_cost, _levels), int(page["page_index"]) + 1)
                                     st.success(
                                         f"Loaded {loaded_count} provisional trade rows into the Workspace Take-off Schedule for review only."
                                     )
