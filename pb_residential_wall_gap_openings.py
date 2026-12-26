@@ -1646,8 +1646,14 @@ def detect_drawn_plan_openings(
     # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
     unnamed_panels: list[dict[str, Any]] = []
     if mm_per_pt and mm_per_pt > 0:
-        from pb_residential_sliding_panels import sliding_panel_runs
+        from pb_residential_sliding_panels import leaves_between_solid_walls, sliding_panel_runs
 
+        if angled_walls:
+            shut = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *(o for o in others if o["opening_category"] != "open_passage")]]
+            leaves_across = [g for g in leaves_between_solid_walls([s[1:5] for s in _axis_segments(drawings, arc_paths)], walls_as_painted(drawings, mm_per_pt=mm_per_pt),
+                                                                   mm_per_pt=mm_per_pt, words=[*words, *tag_words])
+                             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt) and not any(_boxes_meet(g["bounds_pdf_pts"], b) for b in shut)]
+            others = [o for o in others if not any(_boxes_meet(o["bounds_pdf_pts"], g["bounds_pdf_pts"]) for g in leaves_across)] + leaves_across
         panels = sliding_panel_runs([s[1:5] for s in _axis_segments(drawings, arc_paths)], mm_per_pt=mm_per_pt, words=[*words, *tag_words])
         swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
         for kind, rows in panels.items():

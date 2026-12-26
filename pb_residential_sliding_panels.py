@@ -181,6 +181,77 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
     return {"named": named, "unnamed": unnamed}
 
 
+LEAF_STEP_MM = (10.0, 100.0)          # one leaf's line beside the next
+LEAF_TO_WALL_MM = 400.0             # the leaves may be drawn standing a little open
+LEAF_LAP_SHARE = 0.4
+
+
+def leaves_between_solid_walls(segs, walls, *, mm_per_pt: float, words: Sequence[Sequence[Any]] = ()) -> list[dict[str, Any]]:
+    """Sliding doors drawn with one line a leaf, each lapping the next, from the end of one solid painted wall to the end of another."""
+    from shapely.geometry import box as shapely_box
+    from shapely.ops import unary_union
+
+    if not mm_per_pt or mm_per_pt <= 0 or not walls:
+        return []
+    mm, rows = mm_per_pt, []
+    solid = unary_union(list(walls))
+    for axis in (0, 1):
+        lines = sorted({(round(lo, 2), round(hi, 2), round(level, 2)) for ax, level, lo, hi in segs if ax == axis})
+        leaves = [s for s in lines if PANEL_LONG_MM[0] <= (s[1] - s[0]) * mm <= PANEL_LONG_MM[1]]
+
+        def follows(a, b) -> bool:
+            long_a, long_b = a[1] - a[0], b[1] - b[0]
+            return (abs(long_a - long_b) <= 0.05 * max(long_a, long_b) and LAP_MM[0] <= (a[1] - b[0]) * mm <= LEAF_LAP_SHARE * long_a * mm
+                    and LEAF_STEP_MM[0] <= abs(a[2] - b[2]) * mm <= LEAF_STEP_MM[1])
+
+        def wall_end(at: float, out: float, level: float):
+            """The span across the wall that stands at a leaf's end, or None."""
+            reach, deep = LEAF_TO_WALL_MM / mm, JAMB_MM[1] / mm
+            a, b = sorted((at, at + out * reach))
+            strip = (a, level - deep, b, level + deep) if axis == 0 else (level - deep, a, level + deep, b)
+            for g in getattr(solid.intersection(shapely_box(*strip)), "geoms", None) or [solid.intersection(shapely_box(*strip))]:
+                if g.is_empty or g.geom_type != "Polygon":
+                    continue
+                b0, b1 = (g.bounds[1], g.bounds[3]) if axis == 0 else (g.bounds[0], g.bounds[2])
+                if b0 - 0.5 <= level <= b1 + 0.5 and JAMB_MM[0] <= (b1 - b0) * mm <= JAMB_MM[1]:
+                    face = (g.bounds[0] if out > 0 else g.bounds[2]) if axis == 0 else (g.bounds[1] if out > 0 else g.bounds[3])
+                    return face, b0, b1
+            return None
+
+        for first in leaves:
+            start = wall_end(first[0], -1.0, first[2])
+            if start is None:
+                continue
+            chain = [first]
+            while len(chain) < 7 and (nxt := [s for s in leaves if follows(chain[-1], s)]):
+                chain.append(min(nxt, key=lambda s: abs(s[2] - chain[-1][2])))
+            while len(chain) >= 2:
+                end = wall_end(chain[-1][1], 1.0, chain[-1][2])
+                if end is not None and min(start[2], end[2]) - max(start[1], end[1]) >= JAMB_MM[0] / mm:
+                    break
+                chain.pop()
+            else:
+                continue
+            p, q, w0, w1 = start[0], end[0], max(start[1], end[1]), min(start[2], end[2])
+            if any(not w0 - 0.5 <= s[2] <= w1 + 0.5 for s in chain):
+                continue
+            # glass drawn right across, twice, is a window
+            if sum(1 for lo, hi, level in lines if w0 + 0.5 < level < w1 - 0.5 and lo <= p + 1.0 and hi >= q - 1.0) >= 2:
+                continue
+            box = (p, w0, q, w1) if axis == 0 else (w0, p, w1, q)
+            robe = any(_ROBE_RE.match(str(w[4]).strip().strip(".,()").upper()) and p <= (w[axis] + w[axis + 2]) / 2 <= q
+                       and max(w0 - (w[1 - axis] + w[3 - axis]) / 2, (w[1 - axis] + w[3 - axis]) / 2 - w1, 0.0) * mm <= ROBE_REACH_MM for w in words or ())
+            rows.append({"axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                         "gap_width_mm": round((q - p) * mm, 1), "wall_thickness_mm": round((w1 - w0) * mm, 1), "glazing_line_count": 0,
+                         "inner_line_intervals_pdf_pts": [], "gap_kind": "sliding_panels", "panel_count": len(chain), "label": None, "tag_bound": False,
+                         "opening_category": "robe_slider" if robe else "sliding_door", "evidence_basis": "single_line_leaves_lapping_between_solid_walls"})
+    out: list[dict[str, Any]] = []
+    for r in sorted(rows, key=lambda r: -r["panel_count"]):
+        if not any(_meet(r["bounds_pdf_pts"], k["bounds_pdf_pts"]) for k in out):
+            out.append(r)
+    return out
+
+
 _SIZE_CODE_RE = re.compile(r"^(\d{2})(\d{2})$")
 _SLIDER_CODE_RE = re.compile(r"^(SGD|SSD|ASSD|ASD)$")
 PRINTED_SIZE_SHARE = (0.93, 1.03)     # the frame as drawn against the printed width
