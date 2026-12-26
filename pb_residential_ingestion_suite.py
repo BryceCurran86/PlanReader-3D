@@ -741,7 +741,7 @@ _OUTLINED_ROOM_RE = re.compile(
     r"BATH(?:ROOM)?|ENS(?:UITE)?|W\.?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|"
     r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
-    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM)\b",
+    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|FLEX(?:IBLE)?\s+ROOM)\b",
     re.IGNORECASE,
 )
 _ROOM_ABBREVIATIONS = {"POR": "PORCH", "ALF": "ALFRESCO", "VER": "VERANDAH"}
@@ -2225,10 +2225,15 @@ def trace_outlined_vector_floor_plan(
             exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
             wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
             stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
-        from pb_residential_room_cells import rooms_between_painted_walls
-        regions = rooms_between_painted_walls(exterior_wall_envelope, regions, walls_as_painted(drw, mm_per_pt=mm_per_pt), drawn_openings.get("openings") or (),
+        from pb_residential_flat_types import names_from_flat_types
+        from pb_residential_room_cells import PAINTED_FLOOR_BASIS, rooms_between_painted_walls
+        painted_walls = walls_as_painted(drw, mm_per_pt=mm_per_pt)
+        flat_names = names_from_flat_types(
+            page, painted_walls, mm_per_pt=mm_per_pt, walls_of=lambda sheet, mm: walls_as_painted(shared_native_drawings(sheet), mm_per_pt=mm),
+            room_names=lambda sheet: printed_room_names(page_text(sheet, "words") or (), _OUTLINED_ROOM_RE)) if exterior_wall_envelope.get("basis") == PAINTED_FLOOR_BASIS else ()
+        regions = rooms_between_painted_walls(exterior_wall_envelope, regions, painted_walls, drawn_openings.get("openings") or (),
                                               native_words or ocr_words, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), names=names_printed,
-                                              columns=round_columns(drw, mm_per_pt=mm_per_pt))
+                                              columns=round_columns(drw, mm_per_pt=mm_per_pt), names_elsewhere=flat_names)
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
         regions = floor_without_the_stairs(regions, stair_wells, mm_per_pt)
