@@ -49,7 +49,8 @@ def _with_room_below(lines, named_already=None) -> list[tuple[str, float, float,
     return out
 
 
-_SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"))
+_SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"),
+              (re.compile(r"\bTOI\b\.?"), "TOILET"))
 
 
 def spelled_out(name: str) -> str:
@@ -932,13 +933,14 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
     from shapely.geometry import Point, Polygon, box
     from shapely.ops import polygonize, unary_union
 
-    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, WALL_CELL_MM, _face_lines, _opening_closures, outline_shape
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, WALL_CELL_MM, _face_lines, _nicks_closed, _opening_closures, outline_shape
 
     outline = outline_shape(outer_wall)
     if outline is None or not regions:
         return [dict(r) for r in regions]
     m2, mm = (mm_per_pt / 1000.0) ** 2, 1.0 / mm_per_pt
     faces = _face_lines(drawings, None, 0.97 * wall_stroke_pt) + _opening_closures(openings)
+    faces += _nicks_closed(faces, mm_per_pt)          # an outer wall open at a nick in one corner is no wall at all to what follows
     drawn = unary_union(faces) if faces else Polygon()
     half = WALL_CELL_MM / 2.0 * mm
     strips = unary_union([c for c in polygonize(drawn) if c.buffer(-half, join_style=2).is_empty])

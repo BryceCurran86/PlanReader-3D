@@ -1,0 +1,62 @@
+"""Walls in the title-block strip that join the building, wall faces drawn a hair apart, and corners open by a nick."""
+from shapely.geometry import box
+from shapely.ops import polygonize, unary_union
+
+from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE, _walls_joined_on
+from pb_residential_room_cells import spelled_out
+from pb_residential_wall_envelope import _face_lines, _gaps_closed, _nicks_closed, indoor_name_points
+
+MM = 35.277778
+
+
+def heavy(*lines):
+    return [{"color": (0, 0, 0), "width": 1.0, "items": [("l", (x0, y0), (x1, y1)) for x0, y0, x1, y1 in lines]}]
+
+
+def spaces(lines):
+    return sorted(round(c.area) for c in polygonize(unary_union(lines)))
+
+
+def test_a_wall_in_the_title_strip_comes_back_only_when_it_joins_the_building():
+    house = [box(100, 100, 1000, 107)]
+    first, second, title_block = box(1000, 100, 1120, 107), box(1113, 107, 1120, 400), box(1150, 20, 1153, 800)
+    assert _walls_joined_on(house, [second, title_block, first], MM) == [first, second]
+    assert _walls_joined_on(house, [title_block], MM) == []
+
+
+def test_the_borders_of_a_note_box_are_not_walls_of_the_building():
+    house, note, more = [box(100, 100, 900, 107)], box(1155, 20, 1159, 65), box(1155, 65, 1159, 145)
+    assert _walls_joined_on([*house, note], [more], MM) == []
+
+
+def test_pieces_of_one_face_drawn_a_hair_apart_still_close_the_room():
+    room = heavy((0, 0, 100, 0), (100, 0, 100, 80), (100, 80, 50, 80), (50, 80.0003, 0, 80.0003), (0, 80, 0, 0))
+    assert spaces(_face_lines(room, None, 0.7)) == [8000]
+
+
+def test_two_faces_of_a_thin_wall_are_never_put_on_one_level():
+    levels = {line.coords[0][1] for line in _face_lines(heavy((0, 0, 100, 0), (0, 2.5, 100, 2.5)), None, 0.7)}
+    assert levels == {0, 2.5}
+
+
+def test_a_corner_open_by_a_nick_is_closed_and_a_real_gap_is_not():
+    def outline(gap):
+        return _face_lines(heavy((0, 0, 200, 0), (200, 0, 200, 100), (200, 100, 0, 100), (0, 100, 0, gap)), None, 0.7)
+    assert spaces(_gaps_closed(outline(2.8), 0.0, MM)) == [20000]
+    assert _nicks_closed(outline(20.0), MM) == []
+
+
+def test_a_short_line_is_not_carried_on():
+    assert _nicks_closed(_face_lines(heavy((0, 0, 200, 0), (50, 3, 50, 20)), None, 0.7), MM) == []
+
+
+def test_toilets_halls_and_plain_rooms_are_indoors():
+    words = [(0, 0, 10, 10, t) for t in ("TOI.", "ROOM", "HALL", "WC", "NOTE", "DECK")]
+    assert len(indoor_name_points(words)) == 4
+    assert _OUTLINED_ROOM_RE.search("EX. TOI.") and not _OUTLINED_ROOM_RE.search("TOITLE")
+    assert "TOILET" in spelled_out("TOI")
+
+
+def test_a_second_storey_on_the_sheet_keeps_its_own_edge():
+    upper, lower, edge = box(100, 100, 600, 107), box(800, 100, 1030, 107), box(1030, 100, 1130, 107)
+    assert _walls_joined_on([upper, lower], [edge], MM) == [edge]

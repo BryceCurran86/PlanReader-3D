@@ -738,7 +738,7 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
-    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOILET|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
+    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
     r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
     r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
@@ -1256,6 +1256,31 @@ def plan_sheet_images(page: Any, dpi: int = 180) -> list[tuple[str, Any, Any]]:
     return out
 
 
+A_BUILDING_SHARE = 0.25
+
+
+def _walls_joined_on(walls, others, mm_per_pt: float) -> list[Any]:
+    """The walls drawn where a title block usually sits that join on to the building's own, one after another.
+
+    A building is a large group of walls no more than a doorway apart, and a sheet can draw two storeys: the borders of note
+    boxes stand off by themselves in small ones."""
+    from shapely.ops import unary_union
+
+    if not walls or not others:
+        return []
+    groups = unary_union([p.buffer(500.0 / mm_per_pt, join_style=2) for p in walls])
+    groups = [[p for p in walls if g.contains(p)] for g in getattr(groups, "geoms", [groups])]
+    biggest = max(sum(p.area for p in g) for g in groups)
+    reach, out, left = 60.0 / mm_per_pt, [], list(others)
+    edge = [p for g in groups if sum(p.area for p in g) >= A_BUILDING_SHARE * biggest for p in g]
+    while edge and left:
+        near = [p for p in left if any(p.distance(q) <= reach for q in edge)]
+        out += near
+        left = [p for p in left if not any(p is n for n in near)]
+        edge = near
+    return out
+
+
 def trace_outlined_vector_floor_plan(
     pdf_path: str | Path,
     page_index: int,
@@ -1478,6 +1503,7 @@ def trace_outlined_vector_floor_plan(
         raw_bars = named + dark + paired + thick + cavity + wide_pairs
 
         bars: list[Polygon] = []
+        in_title_strip: list[Polygon] = []
         for b in raw_bars:
             p = b.polygon
             if p is None or p.is_empty or not p.is_valid:
@@ -1485,11 +1511,8 @@ def trace_outlined_vector_floor_plan(
             x0, y0, x1, y1 = p.bounds
             if (x1 - x0) > drw_w * 0.65 or (y1 - y0) > drw_h * 0.65:
                 continue
-            if int(getattr(page, "rotation", 0) or 0) in (90, 270):
-                if x0 > drw_w * 0.84:
-                    continue
-            elif y0 > drw_h * 0.78 or x0 > drw_w * 0.86:
-                continue
+            turned = int(getattr(page, "rotation", 0) or 0) in (90, 270)
+            title_strip = x0 > drw_w * 0.84 if turned else y0 > drw_h * 0.78 or x0 > drw_w * 0.86
             if max(x1 - x0, y1 - y0) * mm_per_pt < 120.0:
                 continue
             # Reject wide cabinetry/robe/vanity/bench/island rectangles (> 340 mm thick)
@@ -1497,7 +1520,8 @@ def trace_outlined_vector_floor_plan(
             # filled solid as fake structural masonry blocks.
             if min(x1 - x0, y1 - y0) * mm_per_pt > 340.0:
                 continue
-            bars.append(p)
+            (in_title_strip if title_strip else bars).append(p)
+        bars += _walls_joined_on(bars, in_title_strip, mm_per_pt)
         wall_tone = _solid_wall_tone(drw, mm_per_pt, drw_w, drw_h)
         for sp in _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone):
             sx0, sy0, sx1, sy1 = sp.bounds

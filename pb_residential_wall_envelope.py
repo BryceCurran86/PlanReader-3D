@@ -33,15 +33,27 @@ MIN_ROOM_COVERAGE = 0.95
 _EXTEND_PT = 0.3
 
 
+SAME_LEVEL_PT = 0.02
+
+
+def _one_level(segments):
+    """Pieces of one wall face drawn a hair apart, put on one level: two parallel lines never meet, so the face would not close."""
+    levels: dict[tuple[int, float], float] = {}
+    last: dict[int, float] = {}
+    for axis, lvl in sorted({(s[1], s[2]) for s in segments}):
+        if axis not in last or lvl - last[axis] > SAME_LEVEL_PT:
+            last[axis] = lvl
+        levels[(axis, lvl)] = last[axis]
+    return [(w, axis, levels[(axis, lvl)], lo, hi, idx) for w, axis, lvl, lo, hi, idx in segments]
+
+
 def _face_lines(drawings, roi, heavy_wall_stroke_pt):
     from shapely.geometry import LineString
 
     from pb_residential_wall_gap_openings import _axis_segments
 
     lines = []
-    for w, axis, lvl, lo, hi, _idx in _axis_segments(drawings, set()):
-        if w < heavy_wall_stroke_pt:
-            continue
+    for w, axis, lvl, lo, hi, _idx in _one_level([s for s in _axis_segments(drawings, set()) if s[0] >= heavy_wall_stroke_pt]):
         if roi is not None:
             x0, y0, x1, y1 = roi
             if axis == 0 and not (y0 <= lvl <= y1 and hi >= x0 and lo <= x1):
@@ -328,7 +340,7 @@ def trace_exterior_wall_envelope(
 
 SCALE_AGREEMENT_FRACTION = 0.005
 _ROOM_NAME_RE = re.compile(r"^(?:BED|BATH|ENS|KITCHEN|LIVING|FAMILY|DINING|LOUNGE|GARAGE|LAUNDRY|L'?DRY|WIR|STORE(?!Y)|STUDY|PORCH|PATIO|"
-                           r"ALFRESCO|ENTRY|MASTER|THEATRE|MEALS|SUNROOM|RUMPUS|ENTERTAINMENT)", re.IGNORECASE)
+                           r"ALFRESCO|ENTRY|MASTER|THEATRE|MEALS|SUNROOM|RUMPUS|ENTERTAINMENT|OFFICE|(?:TOI(?:LET)?|W\.?C|HALL|ROOM)\.?$)", re.IGNORECASE)
 # the rooms of an apartment block's basement or ground floor; each takes two words, so the line they stand on is read
 _BUILDING_ROOM_RE = re.compile(r"^(?:MAIN\s+)?(?:COMMS|SWITCH|PUMP|FIRE\s+PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE|STORAGE)\s+(?:ROOM|STORE)\b|^CAR\s?PARK(?:ING)?$", re.IGNORECASE)
 _OVERALL_FIGURE_RE = re.compile(r"^\d{1,2},?\d{3}$")
@@ -945,6 +957,32 @@ def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, re
     return dict(envelope)
 
 
+NICK_MM = 150.0
+
+
+def _nicks_closed(lines, mm_per_pt: float):
+    """A long wall face that stops a nick short of the wall it runs into, carried on to it: nothing opens in less than a wall's thickness."""
+    from shapely.geometry import LineString
+
+    runs: tuple[list, list] = ([], [])
+    for line in lines:
+        (x0, y0), (x1, y1) = line.coords[0], line.coords[-1]
+        axis = 0 if abs(y1 - y0) < abs(x1 - x0) else 1
+        runs[axis].append((min(x0, x1), max(x0, x1), y0) if axis == 0 else (min(y0, y1), max(y0, y1), x0))
+    reach, long, out = NICK_MM / mm_per_pt, MIN_CORNER_WALL_MM / mm_per_pt, []
+    for axis in (0, 1):
+        for lo, hi, level in runs[axis]:
+            if hi - lo < long:
+                continue
+            crossing = [at for a, b, at in runs[1 - axis] if a - 0.01 <= level <= b + 0.01]
+            for end, way in ((lo, -1), (hi, 1)):
+                ahead = [way * (at - end) for at in crossing if 0.0 < way * (at - end) <= reach]
+                if ahead and not any(abs(at - end) <= _EXTEND_PT for at in crossing):
+                    to = end + way * (min(ahead) + _EXTEND_PT)
+                    out.append(LineString([(end, level), (to, level)] if axis == 0 else [(level, end), (level, to)]))
+    return out
+
+
 def _gaps_closed(lines, reach_mm: float, mm_per_pt: float):
     """The wall lines, with each line carried across the gaps in it: a window or garage door that was not read leaves one."""
     from shapely.geometry import LineString
@@ -964,7 +1002,7 @@ def _gaps_closed(lines, reach_mm: float, mm_per_pt: float):
                 a, b = end - _EXTEND_PT, lo + _EXTEND_PT
                 out.append(LineString([(a, level), (b, level)] if axis == 0 else [(level, a), (level, b)]))
             end = max(end, hi)
-    return out
+    return out + _nicks_closed(out, mm_per_pt)
 
 
 MIN_CORNER_WALL_MM = 1000.0
