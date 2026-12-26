@@ -2210,11 +2210,15 @@ def trace_outlined_vector_floor_plan(
 
         # a room's own number, read close up, names it before its doorways do
         from pb_residential_room_cells import rooms_named_from_the_key
-        regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine)
+        regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine, read_already=[n for n, _x, _y in names_printed])
         regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope)
         hall_m2 = sum(r["area_m2"] for r in regions if r.get("name_basis") == "three_or_more_doorways_open_into_it")
         labelled_net_m2 += hall_m2
         unlabelled_roof_or_void_m2 -= hall_m2
+
+        # a deck, porch or carport has no wall on its open sides: the slab, deck or roof edge drawn there closes it
+        from pb_residential_outdoor_edges import with_outdoors_closed_by_drawn_edges
+        regions = with_outdoors_closed_by_drawn_edges(regions, names_printed, drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, printed_m2=ocr_area_table)
 
         scale_cross_check = cross_check_scale_against_printed_overalls(
             exterior_wall_envelope, ocr_words, mm_per_pt=mm_per_pt,

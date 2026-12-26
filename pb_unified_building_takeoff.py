@@ -52,7 +52,7 @@ _SKIRTING_EXCLUDED_CLASSES = frozenset({
 _CABINETRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("kitchen_joinery", re.compile(r"\b(?:KITCHEN|KIT|ISLAND|BENCH\s*TOP|OVERHEAD\s+CUPBOARD|FRIDGE\s+SPACE|COOKTOP|OVEN)\b", re.IGNORECASE)),
     ("pantry_shelving", re.compile(r"\b(?:PANTRY|WIP|BUTLER|SHELV(?:ES|ING))\b", re.IGNORECASE)),
-    ("bathroom_vanity", re.compile(r"\b(?:VANITY|UNDERMOUNT\s+SINKS?|SHAVING\s+CABINET|MIRROR\s+CABINET|BASIN|BATH|ENS\.?|ENSUITE)\b", re.IGNORECASE)),
+    ("bathroom_vanity", re.compile(r"\b(?:VANITY|UNDERMOUNT\s+SINKS?|SHAVING\s+CABINET|MIRROR\s+CABINET|BASIN|BATH(?:ROOM)?|ENS\.?|ENSUITE)\b", re.IGNORECASE)),
     ("laundry_joinery", re.compile(r"\b(?:LAUNDRY|L['\u2019]?DRY|TROUGH|WM\s+SPACE|BROOM)\b", re.IGNORECASE)),
     ("robe_wir_joinery", re.compile(r"\b(?:ROBE|WIR|BIR|LINEN|LIN|HANGING\s+RAIL)\b", re.IGNORECASE)),
 )

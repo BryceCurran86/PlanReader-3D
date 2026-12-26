@@ -7,6 +7,7 @@ to name spaces from the PDF's own text. A space already traced on its own keeps 
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Mapping, Sequence
 
@@ -674,41 +675,75 @@ def key_numbers_by_row(key: Mapping[str, str], tokens) -> dict[str, str]:
     return out
 
 
-def rooms_named_from_the_key(page, regions, key, ocr_engine, dpis=(200, 300)) -> list[dict[str, Any]]:
-    """Rooms left without a name on a sheet that numbers its rooms: each is read again close up for its own number.
+def rooms_named_from_the_key(page, regions, key, ocr_engine, dpis=(200, 300), read_already=()) -> list[dict[str, Any]]:
+    """Rooms on a sheet that numbers its rooms, read again close up for the numbers the whole sheet's reading missed.
 
-    A number alone on the sheet is easily missed when the whole plan is read at once. It names the room only when it is read surely,
-    stands in the room, is in the sheet's key, and is the only such number there; a number that already names a room is not used twice."""
+    A number alone on the sheet is easily missed when the whole plan is read at once. It names a room left without one only when it
+    is read surely, stands in the room, is in the sheet's key, and is the only such number there; a number that already names a room is
+    not used twice. While names in the key are still not found, the larger named rooms are read for them too: an open plan holds several.
+    ``read_already`` are the names already found on the plan, in a room or not."""
     import fitz
     import numpy as np
-    from shapely.geometry import Point, Polygon
+    from shapely.geometry import Point, Polygon, box
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
     out = [dict(r) for r in regions]
     if not key or ocr_engine is None:
         return out
     used = {str(n).upper() for r in out for n in r.get("labels") or ()}
-    for r in out:
-        ring = r.get("polygon_pdf_pts") or ()
-        if r.get("role") == "named_region" or len(ring) < 3:
-            continue
-        shape = Polygon(ring).buffer(0)
-        clip = fitz.Rect(*shape.bounds)
+
+    def numbers_in(view, within=None) -> Any:
+        shape = view if within is None else within
+        clip = fitz.Rect(*view.bounds)
         for dpi in dpis:
             pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
             read = ocr_engine(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
-            found = set()
+            found = {}
             for text, corners, sure in zip(getattr(read, "txts", None) or (), getattr(read, "boxes", None) if getattr(read, "boxes", None) is not None else (),
                                            getattr(read, "scores", None) or ()):
                 x, y = (clip[i] + sum(float(p[i]) for p in corners) / len(corners) * 72.0 / dpi for i in (0, 1))
                 name = key.get(str(text).strip())
                 if name and float(sure) >= 0.9 and name.upper() not in used and shape.contains(Point(x, y)):
-                    found.add(name)
+                    found[name] = (x, y)
+            yield found
+
+    shapes = [(r, Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in out if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    for r, shape in shapes:
+        if r.get("role") == "named_region":
+            continue
+        for found in numbers_in(shape):
             if len(found) == 1:
-                name = found.pop()
+                name = next(iter(found))
                 used.add(name.upper())
                 r.update(labels=[name], display_name=name, role="named_region", name_basis="number_read_close_up_and_named_in_the_room_key")
                 break
+    used |= {str(n).upper() for n in read_already}
+    for r, shape in sorted(shapes, key=lambda t: -float(t[0].get("area_m2") or 0.0)):
+        if r.get("role") != "named_region" or float(r.get("area_m2") or 0.0) < OPEN_PLAN_M2 or OUTDOOR_SPACE_RE.search(str(r.get("display_name"))):
+            continue
+        if not {str(n).upper() for n in key.values()} - used:
+            break
+        # a small figure is read surely only with little else in view, so a large room is read a piece at a time
+        x0, y0, x1, y1 = shape.bounds
+        found: dict[str, list[tuple[float, float]]] = {}
+        for i in range(max(1, math.ceil((x1 - x0) / CLOSE_UP_PT))):
+            for j in range(max(1, math.ceil((y1 - y0) / CLOSE_UP_PT))):
+                part = box(x0 + i * CLOSE_UP_PT, y0 + j * CLOSE_UP_PT, x0 + (i + 1) * CLOSE_UP_PT, y0 + (j + 1) * CLOSE_UP_PT).buffer(CLOSE_UP_PT / 4.0, join_style=2)
+                inner = part.buffer(-CUT_OFF_PT, join_style=2)      # a tag cut by the edge of the view leaves its number standing alone
+                for name, at in next(numbers_in(part, shape.intersection(inner)), {}).items():
+                    if not any(abs(at[0] - q[0]) + abs(at[1] - q[1]) < 6.0 for q in found.setdefault(name, [])):
+                        found[name].append(at)
+        more = [n for n, at in found.items() if len(at) == 1 and n not in (r.get("labels") or ()) and not OUTDOOR_SPACE_RE.search(n)]
+        if more:
+            used |= {n.upper() for n in more}
+            r["labels"] = [*(r.get("labels") or ()), *more]
+            r["display_name"] = " / ".join([str(r.get("display_name")), *more])
     return out
+
+
+CLOSE_UP_PT, CUT_OFF_PT = 110.0, 12.0
+OPEN_PLAN_M2 = 18.0
 
 
 # floor this large, and larger than the room it lies open to, is a space nobody named: a void or a room whose name was not read

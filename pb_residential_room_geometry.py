@@ -22,9 +22,9 @@ _SPACE_CLASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("wet_area", re.compile(r"\b(?:BATH\d*|BATHROOM\d*|ENS\d*|ENSUITE\d*|LAUNDRY|L['\u2019]?DRY|SHOWER)\b", re.IGNORECASE)),
     ("bedroom", re.compile(r"\b(?:BED\d*|BEDROOM\d*|MASTER|GUEST|STUDY|OFFICE|NURSERY)\b", re.IGNORECASE)),
     ("living_open_plan", re.compile(r"\b(?:LIVING|DINING|KITCHEN|KIT|FAMILY|MEALS|MEDIA|LOUNGE|RUMPUS|THEATRE|SITTING|RETREAT|MPR|MULTI-?\s*PURPOSE|FLEX(?:IBLE)?\s+ROOM|ACTIVITY|GAMES)\b", re.IGNORECASE)),
-    ("garage", re.compile(r"\b(?:GARAGE|CARPORT)\b", re.IGNORECASE)),
+    ("garage", re.compile(r"\bGARAGE\b", re.IGNORECASE)),
     ("circulation", re.compile(r"\b(?:HALL|HALLWAY|ENTRY|FOYER|PASSAGE|CORRIDOR|STAIRS?|LOBBY|LANDING)\b", re.IGNORECASE)),
-    ("outdoor_covered", re.compile(r"\b(?:ALFRESCO|PORCH|POR['\u2019]|PATIO|VERANDAH|BALCONY|DECK|TERRACE|COURT\s?YARD|COURT|GARDEN|OPEN\s+SPACE|POS)(?![A-Z])", re.IGNORECASE)),
+    ("outdoor_covered", re.compile(r"\b(?:ALFRESCO|CARPORT|PORCH|POR['\u2019]|PATIO|VERANDAH|BALCONY|DECK|TERRACE|COURT\s?YARD|COURT|GARDEN|OPEN\s+SPACE|POS)(?![A-Z])", re.IGNORECASE)),
 )
 _LETTERS_WITH_STOPS_RE = re.compile(r"\b(?:[A-Z]\.){1,3}[A-Z]\b\.?", re.IGNORECASE)
 # floor nobody walks on: open air, a shaft, or a lift

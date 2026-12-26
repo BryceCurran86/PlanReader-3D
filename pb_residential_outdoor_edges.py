@@ -1,0 +1,155 @@
+"""Outdoor floors closed by the edges drawn round them.
+
+A deck, porch, carport or court is named on the plan but has no wall on its open sides, so the wall trace never closes it.
+Its edge is still drawn: the slab or deck edge, or the roof line over it, solid or dashed. The space is the ground outside
+the house round the name, closed by the house and those drawn lines, and nothing is closed by a line that is not there.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import polygonize, unary_union
+
+SHORTEST_EDGE_MM = 900.0
+DASH_GAP_MM = 420.0            # between two dashes of one line
+MEETS_MM = 110.0               # how far an edge may stop short of the next one, or of the house
+BOARDS_APART_MM = 460.0        # boards, tiles and battens repeat this closely; an edge does not
+BOARDS = 4
+TILES_APART_MM, TILES = 620.0, 3      # paving squares are larger, so fewer fit
+SMALLEST_M2, LARGEST_M2 = 1.0, 150.0
+PRINTED_AGREES = 0.12
+ON_THE_HOUSE = 0.12            # share of its edge that is the house's own wall
+
+
+def _straight(drawings: Sequence[Mapping[str, Any]]) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """Level and upright strokes as (from, to, at)."""
+    level, upright = [], []
+    for d in drawings or ():
+        if d.get("type") == "f" or d.get("color") is None:
+            continue
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                sides = [(it[1], it[2])]
+            elif it[0] == "re":
+                r = it[1]
+                sides = [(r.tl, r.tr), (r.bl, r.br), (r.tl, r.bl), (r.tr, r.br)]
+            else:
+                continue
+            for a, b in sides:
+                if abs(a[1] - b[1]) < 0.2 < abs(a[0] - b[0]):
+                    level.append((min(a[0], b[0]), max(a[0], b[0]), (a[1] + b[1]) / 2.0))
+                elif abs(a[0] - b[0]) < 0.2 < abs(a[1] - b[1]):
+                    upright.append((min(a[1], b[1]), max(a[1], b[1]), (a[0] + b[0]) / 2.0))
+    return level, upright
+
+
+def _whole_lines(parts: Sequence[tuple[float, float, float]], gap: float, shortest: float) -> list[tuple[float, float, float]]:
+    """Dashes in line joined to one stroke, short ones dropped."""
+    rows: dict[int, list[tuple[float, float, float]]] = {}
+    for lo, hi, at in parts:
+        rows.setdefault(round(at * 2.0), []).append((lo, hi, at))
+    out = []
+    for row in rows.values():
+        row.sort()
+        lo, hi, at = row[0]
+        for a, b, _at in row[1:]:
+            if a - hi <= gap:
+                hi = max(hi, b)
+            else:
+                out.append((lo, hi, at))
+                lo, hi = a, b
+        out.append((lo, hi, at))
+    return sorted({(round(a, 2), round(b, 2), round(c, 2)) for a, b, c in out if b - a >= shortest}, key=lambda r: r[2])
+
+
+def _without_boards(lines: Sequence[tuple[float, float, float]], per: float) -> tuple[list[tuple[float, float, float]], set[tuple[float, float, float]]]:
+    """Lines repeating at one close spacing are boards or tiles. The first and last of a run stay: they can be its edge.
+
+    Also returns those kept that still stand at the paving's spacing on both sides, which may be one more paving line."""
+    inner, maybe, apart, tile = set(), set(), BOARDS_APART_MM * per, TILES_APART_MM * per
+    for k, (lo, hi, at) in enumerate(lines):
+        off = sorted({round(r[2] - at, 2) for r in lines if abs(r[2] - at) <= tile * BOARDS and min(hi, r[1]) - max(lo, r[0]) >= 0.5 * min(hi - lo, r[1] - r[0])})
+        for step in {abs(o) for o in off if 1.0 <= abs(o) <= tile}:
+            def at_its_spacing(offs) -> bool:
+                on = {n for n in range(-BOARDS, BOARDS + 1) if n and any(abs(o - n * step) <= max(0.3, 0.06 * step) for o in offs)}
+                return len(on) >= (BOARDS if step <= apart else TILES) and bool(on & {1, 2}) and bool(on & {-1, -2})
+
+            beside = off if step <= apart else [o for o in off if any(abs(r[2] - at - o) <= 0.01 and min(hi, r[1]) - max(lo, r[0]) >= 0.5 * (hi - lo) for r in lines)]
+            if not at_its_spacing(beside):
+                continue
+            # paving lines stop together where the paving stops; a line one square further on that does not is something else
+            if step <= apart or at_its_spacing(sorted({round(r[2] - at, 2) for r in lines if abs(r[0] - lo) <= 1.5 or abs(r[1] - hi) <= 1.5})):
+                inner.add(k)
+                break
+            maybe.add(k)
+    return [r for k, r in enumerate(lines) if k not in inner], {r for k, r in enumerate(lines) if k in maybe - inner}
+
+
+def outdoors_closed_by_drawn_edges(names: Sequence[tuple[str, float, float]], drawings, house: Any, taken: Sequence[Polygon] = (),
+                                   *, mm_per_pt: float, printed_m2: Mapping[str, float] = {}) -> list[tuple[str, Polygon]]:
+    """(name, shape) for each named place outside the house that drawn lines and the house close in."""
+    if house is None or house.is_empty or not names:
+        return []
+    per = 1.0 / mm_per_pt
+    walls = unary_union([g.exterior for g in getattr(house, "geoms", [house]) if g.geom_type == "Polygon"])
+    reach = box(*house.bounds).buffer(8000.0 * per, join_style=2)
+    level, upright = _straight(drawings)
+    lines, unsure = [], []
+    for parts, lay in ((level, lambda a, b, c: LineString([(a, c), (b, c)])), (upright, lambda a, b, c: LineString([(c, a), (c, b)]))):
+        kept, maybe = _without_boards(_whole_lines(parts, DASH_GAP_MM * per, SHORTEST_EDGE_MM * per), per)
+        lines += [ln for a, b, c in kept if (ln := lay(a - MEETS_MM * per, b + MEETS_MM * per, c)).intersects(reach)]
+        unsure += [lay(a, b, c) for a, b, c in maybe]
+    outside = [part for ln in lines for part in _parts(ln.difference(house.buffer(-MEETS_MM * per)))]
+    # only edges that lead back to the house close a space against it: a rug, a table or an opening over stands alone
+    joined, wait, edge = [], outside, walls.buffer(MEETS_MM * per)
+    while True:
+        near = [ln for ln in wait if ln.intersects(edge)]
+        if not near:
+            break
+        joined += near
+        wait = [ln for ln in wait if not ln.intersects(edge)]
+        edge = unary_union(near)
+    faces = [f for f in polygonize(unary_union([*joined, walls])) if not house.contains(f.representative_point())]
+    out = []
+    for name, x, y in names:
+        at = Point(x, y)
+        if house.contains(at) or any(t.contains(at) for t in taken):
+            continue
+        face = next((f for f in faces if f.contains(at)), None)
+        if face is None or any(face is f for _n, f in out):
+            continue
+        m2 = face.area * mm_per_pt ** 2 / 1e6
+        said = printed_m2.get(name)
+        if said and abs(m2 - said) > PRINTED_AGREES * said:
+            continue                                              # the sheet gives its area, and this is not it
+        if not said and any(face.exterior.intersection(ln.buffer(0.5)).length > SHORTEST_EDGE_MM * per / 3.0 for ln in unsure):
+            continue                                              # that edge may only be a line in the paving
+        touching = face.exterior.intersection(walls.buffer(1.0)).length / face.exterior.length
+        if SMALLEST_M2 <= m2 <= LARGEST_M2 and touching >= ON_THE_HOUSE and sum(face.contains(Point(a, b)) and n != name for n, a, b in names) == 0:
+            out.append((name, face))
+    return out
+
+
+def _parts(shape) -> list[LineString]:
+    return [g for g in getattr(shape, "geoms", [shape]) if g.geom_type == "LineString" and g.length > 0.5]
+
+
+def with_outdoors_closed_by_drawn_edges(regions: Sequence[Mapping[str, Any]], names, drawings, outer_wall, *, mm_per_pt: float,
+                                        printed_m2: Mapping[str, float] = {}) -> list[dict[str, Any]]:
+    """The rooms, with each named outdoor place that has none added where drawn edges close it."""
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    out = [dict(r) for r in regions]
+    taken = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in out if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    wanted = [(str(t), x, y) for t, x, y in names if OUTDOOR_SPACE_RE.search(str(t))]
+    for name, shape in outdoors_closed_by_drawn_edges(wanted, drawings, outline_shape(outer_wall), taken, mm_per_pt=mm_per_pt, printed_m2=printed_m2):
+        for t in taken:
+            if shape.intersects(t):
+                shape = shape.difference(t.buffer(0.05))
+        shape = max(getattr(shape, "geoms", [shape]), key=lambda g: g.area)
+        taken.append(shape)
+        out.append({"region_id": f"outlined-outdoor-{len(out) + 1}", "labels": [name], "display_name": name, "role": "named_region",
+                    "area_m2": round(shape.area * mm_per_pt ** 2 / 1e6, 3), "polygon_pdf_pts": [[round(a, 3), round(b, 3)] for a, b in shape.exterior.coords],
+                    "interior_hole_rings_pdf_pts": [], "holes_pdf_pts": [], "finish_hints": [], "room_basis": "drawn_edges_round_an_open_side"})
+    return out
