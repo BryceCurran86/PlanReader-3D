@@ -132,3 +132,9 @@ def test_a_shower_screens_thin_stub_is_no_wall_for_a_doorway():
     ends = {"deep_mm": 40.0, "share": 0.75}
     assert between_two_walls((28, 40, 50, 43), [party_wall, wall], 35.28, **ends)
     assert not between_two_walls((28, 20, 50, 23), [party_wall, stub], 35.28, **ends)
+
+
+def test_a_name_from_the_flats_own_sheet_is_used_only_where_the_plan_prints_none():
+    walls, door, outer = _floor()
+    rows = rooms_between_painted_walls(outer, [], walls, [door], (), mm_per_pt=MM, names=[("STUDY", 20, 60)], names_elsewhere=[("BED 1", 20, 60), ("LIVING", 150, 60)])
+    assert sorted((r["display_name"], r["name_basis"]) for r in rows) == [("LIVING", "named_on_the_sheet_that_draws_this_flat"), ("STUDY", "pdf_text_inside_the_space")]

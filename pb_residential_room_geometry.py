@@ -16,16 +16,19 @@ from shapely.geometry import Polygon
 RESIDENTIAL_ROOM_GEOMETRY_SCHEMA_VERSION = "1.0.0"
 
 _SPACE_CLASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("wc_toilet", re.compile(r"\b(?:WC|TOILET|PWD|POWDER)\b", re.IGNORECASE)),
-    ("robe_storage", re.compile(r"\b(?:ROBE|WIR|BIR|LINEN|LIN|STORE|STORAGE|COAT)\b", re.IGNORECASE)),
-    ("pantry", re.compile(r"\b(?:PANTRY|WIP|BUTLER)\b", re.IGNORECASE)),
-    ("wet_area", re.compile(r"\b(?:BATH|ENS|ENSUITE|LAUNDRY|L'DRY|SHOWER)\b", re.IGNORECASE)),
-    ("bedroom", re.compile(r"\b(?:BED|MASTER|GUEST|STUDY)\b", re.IGNORECASE)),
-    ("living_open_plan", re.compile(r"\b(?:LIVING|DINING|KITCHEN|KIT|FAMILY|MEALS|MEDIA|LOUNGE|RUMPUS)\b", re.IGNORECASE)),
+    ("wc_toilet", re.compile(r"\b(?:WC\d*|TOILET|TOI|PWD|PWDR|PDR|P['\u2019]DR|POWDER)\b", re.IGNORECASE)),
+    ("robe_storage", re.compile(r"\b(?:ROBES?|WIR|WIL|BIR|LINEN|LIN|STORE|STOREROOM|STORAGE|COATS?|CUPBOARD|CPD|CPBD)\b", re.IGNORECASE)),
+    ("pantry", re.compile(r"\b(?:PANTRY|WIP|BUTLER'?S?|SCULLERY)\b", re.IGNORECASE)),
+    ("wet_area", re.compile(r"\b(?:BATH\d*|BATHROOM\d*|ENS\d*|ENSUITE\d*|LAUNDRY|L['\u2019]?DRY|SHOWER)\b", re.IGNORECASE)),
+    ("bedroom", re.compile(r"\b(?:BED\d*|BEDROOM\d*|MASTER|GUEST|STUDY|OFFICE|NURSERY)\b", re.IGNORECASE)),
+    ("living_open_plan", re.compile(r"\b(?:LIVING|DINING|KITCHEN|KIT|FAMILY|MEALS|MEDIA|LOUNGE|RUMPUS|THEATRE|SITTING|RETREAT|MPR|MULTI-?\s*PURPOSE|FLEX(?:IBLE)?\s+ROOM|ACTIVITY|GAMES)\b", re.IGNORECASE)),
     ("garage", re.compile(r"\b(?:GARAGE|CARPORT)\b", re.IGNORECASE)),
-    ("circulation", re.compile(r"\b(?:HALL|HALLWAY|ENTRY|FOYER|PASSAGE|CORRIDOR|STAIR)\b", re.IGNORECASE)),
-    ("outdoor_covered", re.compile(r"\b(?:ALFRESCO|PORCH|PATIO|VERANDAH|BALCONY|DECK)\b", re.IGNORECASE)),
+    ("circulation", re.compile(r"\b(?:HALL|HALLWAY|ENTRY|FOYER|PASSAGE|CORRIDOR|STAIRS?|LOBBY|LANDING)\b", re.IGNORECASE)),
+    ("outdoor_covered", re.compile(r"\b(?:ALFRESCO|PORCH|POR['\u2019]|PATIO|VERANDAH|BALCONY|DECK|TERRACE|COURT\s?YARD|COURT|GARDEN|OPEN\s+SPACE|POS)(?![A-Z])", re.IGNORECASE)),
 )
+_LETTERS_WITH_STOPS_RE = re.compile(r"\b(?:[A-Z]\.){1,3}[A-Z]\b\.?", re.IGNORECASE)
+# floor nobody walks on: open air, a shaft, or a lift
+_NO_FLOOR_RE = re.compile(r"\b(?:VOID|LIFT|DUCT|RISER|SHAFT|SERVICES?)\b", re.IGNORECASE)
 
 
 def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
@@ -84,9 +87,13 @@ def reconcile_wall_faces(
 
 
 def _classify_space(name: str, role: str) -> str:
-    for cls_name, pat in _SPACE_CLASS_PATTERNS:
-        if pat.search(name):
-            return cls_name
+    name = _LETTERS_WITH_STOPS_RE.sub(lambda m: m.group(0).replace(".", ""), name)          # W.I.R, M.P.R
+    parts = [next((c for c, pat in _SPACE_CLASS_PATTERNS if pat.search(part)), None) for part in name.split("/")]
+    found = next((c for c, pat in _SPACE_CLASS_PATTERNS if pat.search(name)), None)
+    if found in ("wet_area", "wc_toilet") and (dry := next((c for c in parts if c in ("living_open_plan", "circulation", "bedroom")), None)):
+        return dry                                          # a laundry read together with the living room it opens into
+    if found:
+        return found
     if role == "fixture_supported_wc_candidate":
         return "wc_toilet"
     if role == "circulation_candidate":
@@ -94,6 +101,36 @@ def _classify_space(name: str, role: str) -> str:
     if role == "narrow_void_review":
         return "narrow_residual_unresolved"
     return "unresolved_enclosed_space"
+
+
+def names_the_lists_do_not_know(regions: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Rooms printed with a name that says neither what kind of room they are nor that they have no floor."""
+    out = []
+    for r in regions or ():
+        name = str(r.get("display_name") or "")
+        if r.get("role") == "named_region" and r.get("labels") and not _NO_FLOOR_RE.search(name) and _classify_space(name, "") == "unresolved_enclosed_space":
+            out.append(name)
+    return list(dict.fromkeys(out))
+
+
+def voids_with_a_hall_in_them(regions: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]], mm_per_pt: Optional[float]) -> list[tuple[str, float]]:
+    """A space named only as a void that two or more doors open into: the landing or hall beside the void was read with it."""
+    from shapely.geometry import box
+
+    out = []
+    if not mm_per_pt:
+        return out
+    for r in regions or ():
+        name = str(r.get("display_name") or "")
+        poly = _polygon_from_region(r) if re.search(r"\bVOID\b", name, re.IGNORECASE) and _classify_space(name, "") == "unresolved_enclosed_space" else None
+        if poly is None:
+            continue
+        near = poly.buffer(200.0 / mm_per_pt)
+        doors = sum(near.intersects(box(*(float(v) for v in o["bounds_pdf_pts"]))) for o in openings or ()
+                    if len(o.get("bounds_pdf_pts") or ()) == 4 and "door" in str(o.get("opening_category") or ""))
+        if doors >= 2:
+            out.append((name, round(poly.area * (mm_per_pt / 1000.0) ** 2, 1)))
+    return out
 
 
 def _space_key(name: str) -> str:

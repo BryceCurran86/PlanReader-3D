@@ -500,6 +500,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["note"] = f"{r['note']}. Outer wall not traced here, so floor missed between rooms could not be checked".lstrip(". ")
                 if (outer_wall or {}).get("status") == "ABSTAINED":
                     r["status"] = REVIEW
+            elif (outer_wall or {}).get("status") == "ABSTAINED" and r["quantity"] is not None and (
+                    r["kind"] == "total" and r["key"] in ("inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
+                r["status"] = REVIEW                               # it runs round the same rooms, so it is short wherever the floor is
+                r["note"] = f"Outer wall not traced here, so rooms missed could not be checked. {r['note']}".strip()
     if beyond := house_outside_the_wall(outer_wall, regions, openings, m.get("mm_per_pt")):
         for r in t.rows:
             # a named room out there is in the totals that add the rooms up; only what the outer wall gives is short
@@ -525,11 +529,23 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
     _lines_that_need_room_names(t, regions, m.get("mm_per_pt"))
+    from pb_residential_room_geometry import names_the_lists_do_not_know, voids_with_a_hall_in_them
+    unknown, halls = names_the_lists_do_not_know(regions), voids_with_a_hall_in_them(regions, openings, m.get("mm_per_pt"))
+    for r in t.rows:
+        if unknown and r["key"] == "skirting" and r["quantity"] is not None:
+            r["status"] = REVIEW
+            r["note"] = f"Left out, as the name does not say whether it has timber skirting: {', '.join(unknown[:6])}. {r['note']}".strip()
+        if halls and r["quantity"] is not None and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "skirting", "cornice") or r["of"] == "cornice"):
+            r["status"] = REVIEW
+            r["note"] = (f"{halls[0][0]} ({halls[0][1]} m²) has doors opening into it, so a hall or landing was read with the void and is not in this total. "
+                         f"{r['note']}").strip()
     for r in t.rows:
         if unread_rooms and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
             r["status"] = REVIEW
             r["note"] = f"Named on the plan but not read as a room: {', '.join(unread_rooms[:6])}. {r['note']}".strip()
-        if shared and r["kind"] == "total" and r["key"] in ("floor", "ceiling"):
+        if shared and r["quantity"] is not None and (
+                r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice", "frame", "plates") or r["of"] in ("cornice", "frame")
+                and r["key"] != "frame.outer"):
             r["status"] = REVIEW
             r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
     outline_m2 = _num((outer_wall or {}).get("footprint_area_m2")) if (outer_wall or {}).get("status") == "CANDIDATE" else None
