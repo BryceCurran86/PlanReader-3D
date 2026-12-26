@@ -49,8 +49,18 @@ def _with_room_below(lines, named_already=None) -> list[tuple[str, float, float,
     return out
 
 
+FEWEST_PRINTED_WORDS = 20
+
+
+def lettering_is_drawn(words: Sequence[Sequence[Any]], box: Sequence[float]) -> bool:
+    """Whether a plan's lettering is drawn as shapes, so only a picture of it can be read: hardly any real text stands on the
+    plan itself. A title block can still carry plenty of its own."""
+    on_plan = [w for w in words if box[0] <= (w[0] + w[2]) / 2.0 <= box[2] and box[1] <= (w[1] + w[3]) / 2.0 <= box[3]]
+    return len(on_plan) < FEWEST_PRINTED_WORDS
+
+
 _SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"),
-              (re.compile(r"\bTOI\b\.?"), "TOILET"))
+              (re.compile(r"\bTOI\b\.?"), "TOILET"), (re.compile(r"\bLOUNG\b"), "LOUNGE"), (re.compile(r"^FLEXIBLE$"), "FLEXIBLE ROOM"))
 
 
 def spelled_out(name: str) -> str:
@@ -1048,12 +1058,15 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
 
 
 HALL_DOORWAYS = 3
+HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
 HAIR_NECK_MM = 50.0           # two spaces that hold together at no more than this are not open to each other
 MIN_HALL_M2 = 1.5
 
 
 def halls_by_their_doorways(regions, openings, outer_ring, *, mm_per_pt: float, outer_wall=None) -> list[dict[str, Any]]:
-    """A space with no name on the plan, inside the outer wall and with three or more doorways into it, is the hall between those rooms."""
+    """A space with no name on the plan, inside the outer wall and with three or more doorways into it, is the hall between those rooms.
+
+    So is a floor named only after the linen or broom cupboard along it, when it is too big to be the cupboard."""
     from shapely.geometry import Polygon, box
 
     from pb_residential_wall_envelope import outline_shape
@@ -1064,11 +1077,14 @@ def halls_by_their_doorways(regions, openings, outer_ring, *, mm_per_pt: float, 
     out = []
     for r in regions:
         row = dict(r)
-        if row.get("role") == "unclassified_enclosed_region" and outer is not None and len(row.get("polygon_pdf_pts") or ()) >= 3:
+        cupboards = [str(t).upper() for t in row.get("labels") or ()]
+        named_for_a_cupboard = bool(cupboards) and all(HALL_CUPBOARD_RE.match(t) for t in cupboards) and float(row.get("area_m2") or 0) > MAX_CUPBOARD_M2
+        if (row.get("role") == "unclassified_enclosed_region" or named_for_a_cupboard) and outer is not None and len(row.get("polygon_pdf_pts") or ()) >= 3:
             shape = Polygon(row["polygon_pdf_pts"]).buffer(0)
             if (shape.area * (mm_per_pt / 1000.0) ** 2 >= MIN_HALL_M2 and shape.intersection(outer).area >= 0.95 * shape.area
                     and sum(d.distance(shape) * mm_per_pt <= 150.0 for d in doorways) >= HALL_DOORWAYS):
-                row.update(labels=["HALL"], display_name="HALL (no name on plan)", role="named_region", name_basis="three_or_more_doorways_open_into_it")
+                row.update(labels=["HALL", *cupboards] if named_for_a_cupboard else ["HALL"],
+                           display_name=f"HALL / {cupboards[0]}" if named_for_a_cupboard else "HALL (no name on plan)", role="named_region", name_basis="three_or_more_doorways_open_into_it")
         out.append(row)
     return out
 

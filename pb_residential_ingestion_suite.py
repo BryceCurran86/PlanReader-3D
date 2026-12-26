@@ -737,12 +737,12 @@ def diff_ordered_geometry_revisions(
 # T41 / AG05 / AG08: General ISO-128 CAD Lineweight + Outlined-Vector Floor Plan Review
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
-    r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE|"
+    r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE?|"
     r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
     r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
     r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
-    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|FLEX(?:IBLE)?\s+ROOM|"
+    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|FLEX(?:IBLE)?\s+ROOM|(?<!\S\s)FLEXIBLE(?=\s*$)|"
     r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?)\b",
     re.IGNORECASE,
 )
@@ -2106,7 +2106,9 @@ def trace_outlined_vector_floor_plan(
             in_black = _openings_in(_grey_sheet_in_black(drw, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone)))
             if len(in_black.get("openings") or ()) >= len(drawn_openings.get("openings") or ()) + MORE_OPENINGS_IN_BLACK:
                 drawn_openings = in_black
-        if ocr_engine is not None and len(page_text(page, "words") or ()) < 20:
+        from pb_residential_room_cells import lettering_is_drawn
+        drawn_lettering = lettering_is_drawn(page_text(page, "words") or (), (bx0, by0, bx1, by1))
+        if ocr_engine is not None and drawn_lettering:
             from pb_residential_tags_close_up import tags_read_close_up
             missed = tags_read_close_up(page, drawn_openings.get("openings") or (), ocr_words, ocr_engine, mm_per_pt=mm_per_pt)
             if missed:
@@ -2118,7 +2120,7 @@ def trace_outlined_vector_floor_plan(
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
-        if len(native_words) < 20:
+        if drawn_lettering:
             names_printed += printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
         numbers_read: list[Any] = []
         if use_key_legend and len({ra["name"] for ra in room_anchors if ra["source"] == "key_legend"}) >= 3:
@@ -2168,7 +2170,7 @@ def trace_outlined_vector_floor_plan(
             envelope_round_rooms_and_walls,
         )
         printed_words = [*ocr_words, *(page_text(page, "words") or ())]
-        regions = roofs_seen_below(regions, native_words if len(native_words) >= 20 else [w[:5] for w in ocr_words], mm_per_pt=mm_per_pt)
+        regions = roofs_seen_below(regions, native_words if not drawn_lettering else [w[:5] for w in ocr_words], mm_per_pt=mm_per_pt)
         sheet_stroke_pt = (drawn_openings.get("wall_line_reading") or {}).get("stroke_pt")
 
         def _outer_wall_of(rooms):
@@ -2341,7 +2343,7 @@ def trace_outlined_vector_floor_plan(
             ceiling_height_mm = float(sorted(ceiling_heights_mm)[len(ceiling_heights_mm) // 2])
 
         # The scale printed in a title block can be another drawing's, or the sheet saved at another size: something on the plan must agree.
-        printed_sizes = native_words if len(native_words) >= 20 else [w[:5] for w in ocr_words]
+        printed_sizes = native_words if not drawn_lettering else [w[:5] for w in ocr_words]
         printed_scales = [(25.4 / 72.0) * n for n in printed_ratios]
         by_rooms = scale_from_room_sizes(printed_sizes, regions, printed_scales)
         scale_confirmed_by = (
