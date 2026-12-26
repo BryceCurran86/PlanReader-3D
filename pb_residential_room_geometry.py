@@ -113,6 +113,16 @@ def names_the_lists_do_not_know(regions: Sequence[Mapping[str, Any]]) -> list[st
     return list(dict.fromkeys(out))
 
 
+def wet_rooms_read_with_a_dry_one(regions: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Rooms measured as one that name both a wet room and a living room, bedroom or hall: how much of them is tiled is not known."""
+    out = []
+    for r in regions or ():
+        kinds = {_classify_space(part.strip(), "") for part in str(r.get("display_name") or "").split("/")}
+        if kinds & {"wet_area", "wc_toilet"} and kinds & {"living_open_plan", "circulation", "bedroom"}:
+            out.append(str(r["display_name"]))
+    return list(dict.fromkeys(out))
+
+
 def voids_with_a_hall_in_them(regions: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]], mm_per_pt: Optional[float]) -> list[tuple[str, float]]:
     """A space named only as a void that two or more doors open into: the landing or hall beside the void was read with it."""
     from shapely.geometry import box

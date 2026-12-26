@@ -529,12 +529,16 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
     _lines_that_need_room_names(t, regions, m.get("mm_per_pt"))
-    from pb_residential_room_geometry import names_the_lists_do_not_know, voids_with_a_hall_in_them
+    from pb_residential_room_geometry import names_the_lists_do_not_know, voids_with_a_hall_in_them, wet_rooms_read_with_a_dry_one
+    part_wet = wet_rooms_read_with_a_dry_one(regions)
     unknown, halls = names_the_lists_do_not_know(regions), voids_with_a_hall_in_them(regions, openings, m.get("mm_per_pt"))
     for r in t.rows:
         if unknown and r["key"] == "skirting" and r["quantity"] is not None:
             r["status"] = REVIEW
             r["note"] = f"Left out, as the name does not say whether it has timber skirting: {', '.join(unknown[:6])}. {r['note']}".strip()
+        if part_wet and r["kind"] == "total" and r["key"] in ("skirting", "tile_skirting", "membrane", "waterstop") and r["quantity"] is not None:
+            r["status"] = REVIEW
+            r["note"] = f"Read as one room, so its wet part could not be told from the rest: {', '.join(part_wet[:6])}. {r['note']}".strip()
         if halls and r["quantity"] is not None and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "skirting", "cornice") or r["of"] == "cornice"):
             r["status"] = REVIEW
             r["note"] = (f"{halls[0][0]} ({halls[0][1]} m²) has doors opening into it, so a hall or landing was read with the void and is not in this total. "
