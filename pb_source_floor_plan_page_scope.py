@@ -897,7 +897,7 @@ def _apply_corroborated_ocr_title_fallback(
 
 # A sheet's title need not stand in a labelled title block: most offices print it under the drawing or in a plain corner box
 # ("UNIT 1 - FLOOR PLAN", "Floor Plan - Upper", "PROPOSED FLOOR PLAN 1:100"). Every word of such a title is one of these.
-_STOREY_WORDS = frozenset("GROUND GRD FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH UPPER LOWER MAIN TOP MEZZANINE LOFT UPSTAIRS DOWNSTAIRS".split())
+_STOREY_WORDS = frozenset("GROUND GRD FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH UPPER LOWER MAIN TOP MEZZANINE LOFT BASEMENT UPSTAIRS DOWNSTAIRS".split())
 _PLAN_TITLE_WORDS = _STOREY_WORDS | frozenset(
     "FLOOR FLOORS LEVEL LEVELS PLAN PLANS LAYOUT LAYOUTS PROPOSED NEW EXISTING TYPICAL OVERALL GENERAL ARRANGEMENT GA UNIT UNITS DWELLING DWELLINGS "
     "HOUSE RESIDENCE TOWNHOUSE TOWNHOUSES TERRACE TERRACES TH APARTMENT APARTMENTS BLOCK BUILDING STAGE LOT TYPE SITE SHEET OF AND SCALE DIMENSION DIMENSIONED "
@@ -928,7 +928,11 @@ def _leading_floor_plan_title(lines: Sequence[tuple[float, str, tuple[float, flo
                 and all(w in _PLAN_TITLE_WORDS or re.fullmatch(r"\d{1,3}|[A-Z]\d{0,2}|\d[A-Z]", w) for w in words)
                 and not ("SITE" in named and "FLOOR" not in named)):
             plans.append((size, raw))
-        elif _STOREY_ALONE_RE.fullmatch(text) and any(abs(q[0] - box[0]) <= 2 * size and -size <= q[1] - box[3] <= 2 * size for q in scales):
+        elif _STOREY_ALONE_RE.fullmatch(text) and not any(     # the second line of a longer title ("ALT. GROUND FLOOR -" / "BASEMENT") is no title
+                q is not box and abs(z - size) <= 0.5 and abs(q[0] - box[0]) <= 0.5 * size and -0.5 * size <= box[1] - q[3] <= 0.8 * size for z, _t, q in lines) and any(
+                abs(q[0] - box[0]) <= 2 * size and -size <= q[1] - box[3] <= 2 * size
+                # a title carried over to a second line ("GROUND FLOOR -" / "BASEMENT | RETAIL") above the scale in one title-block column
+                or raw.rstrip().endswith(("-", "\u2013")) and abs(q[0] - box[0]) <= 0.5 * size and 0 < q[1] - box[3] <= 5 * size for q in scales):
             plans.append((size, raw))
         elif _OTHER_DRAWING_TITLE_RE.fullmatch(text):      # "ELEVATIONS" alone labels the key of numbered view marks, so its size says nothing
             others[text] = 0.0 if text == "ELEVATIONS" else max(size, others.get(text, 0.0))
