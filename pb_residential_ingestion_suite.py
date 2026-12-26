@@ -2066,7 +2066,7 @@ def trace_outlined_vector_floor_plan(
         # to wall-band gaps; remaining gaps classified by what is drawn in them).
         # Outlined CAD exports carry no native opening tags, so this is the only
         # opening producer on this route. Review-only; regions are untouched.
-        from pb_residential_wall_gap_openings import detect_drawn_plan_openings, walls_as_painted
+        from pb_residential_wall_gap_openings import detect_drawn_plan_openings, round_columns, walls_as_painted
         from pb_residential_opening_heights import scheduled_widths
         widths_by_tag = scheduled_widths(str(pdf_path), Path(pdf_path).stat().st_mtime)
         def _openings_in(ink):
@@ -2168,8 +2168,13 @@ def trace_outlined_vector_floor_plan(
                 traced = envelope_round_named_dwellings(traced, painted, drawn_openings.get("openings") or (),
                                                         native_words, rooms, mm_per_pt=mm_per_pt, drawings=drw)
             if traced.get("status") == "CANDIDATE" and holds_only_a_corner_of_the_home(traced, names_printed, mm_per_pt=mm_per_pt):
-                return {k: v for k, v in dict(traced, status="ABSTAINED", reason="holds_only_a_corner_of_the_home").items()
-                        if k not in ("outer_ring_pdf_pts", "other_outer_rings_pdf_pts", "perimeter_m", "footprint_area_m2", "bbox_m")}
+                traced = {k: v for k, v in dict(traced, status="ABSTAINED", reason="holds_only_a_corner_of_the_home").items()
+                          if k not in ("outer_ring_pdf_pts", "other_outer_rings_pdf_pts", "perimeter_m", "footprint_area_m2", "bbox_m")}
+                # the solid walls themselves may still close round every room the sheet names
+                again = envelope_round_named_dwellings(traced, painted, drawn_openings.get("openings") or (), native_words, rooms, mm_per_pt=mm_per_pt, drawings=drw)
+                if again.get("status") != "CANDIDATE" or holds_only_a_corner_of_the_home(again, names_printed, mm_per_pt=mm_per_pt):
+                    return traced
+                traced = again
             return outline_without_decks(traced, rooms, mm_per_pt=mm_per_pt) if traced.get("status") == "CANDIDATE" else traced
 
         exterior_wall_envelope = _outer_wall_of(regions)
@@ -2222,7 +2227,8 @@ def trace_outlined_vector_floor_plan(
             stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
         from pb_residential_room_cells import rooms_between_painted_walls
         regions = rooms_between_painted_walls(exterior_wall_envelope, regions, walls_as_painted(drw, mm_per_pt=mm_per_pt), drawn_openings.get("openings") or (),
-                                              native_words or ocr_words, mm_per_pt=mm_per_pt, keep=set(figured_room_matches))
+                                              native_words or ocr_words, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), names=names_printed,
+                                              columns=round_columns(drw, mm_per_pt=mm_per_pt))
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
         regions = floor_without_the_stairs(regions, stair_wells, mm_per_pt)

@@ -852,7 +852,7 @@ MAX_ROBE_M2 = 12.0
 STRANGER_SHARE = 0.03
 
 
-def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *, mm_per_pt: float, keep=()) -> list[dict[str, Any]]:
+def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *, mm_per_pt: float, keep=(), names=(), columns=()) -> list[dict[str, Any]]:
     """The regions of a floor whose solid walls close round every dwelling, with each unnamed space given as the whole of what its walls close.
 
     Benches, beds and tiles drawn on the floor part a room into pieces, or hide it. The outer wall here was proved from the same solid
@@ -868,7 +868,7 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
     m2, touch = (mm_per_pt / 1000.0) ** 2, SOLID_TOUCH_MM / mm_per_pt
     thin = MIN_CUPBOARD_WIDTH_MM / 2.0 / mm_per_pt
     boxes = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
-    solid = unary_union([g.buffer(touch, join_style=2) for g in (*painted, *boxes)]).buffer(-touch, join_style=2)
+    solid = unary_union([g.buffer(touch, join_style=2) for g in (*painted, *boxes, *columns)]).buffer(-touch, join_style=2)
     left = outline.difference(solid).buffer(-thin, join_style=2).buffer(thin, join_style=2)
     cells = sorted((g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and LEAST_CELL_M2 <= g.area * m2 <= MAX_ROOM_M2), key=lambda g: -g.area)
 
@@ -880,12 +880,28 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
                 and (r.get("role") != "named_region" or r.get("name_basis") in NAMED_WITHOUT_A_NAME or "no name on plan" in str(r.get("display_name") or "")))
 
     shapes = [Polygon(r["polygon_pdf_pts"]).buffer(0) if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon() for r in regions]
-    named = [s for r, s in zip(regions, shapes) if not nameless(r) and not s.is_empty]
+    # one traced space over two or more rooms, each with its name in it and closed by the walls, is those rooms
+    with_name = [c for c in cells if any(c.contains(Point(x, y)) for _t, x, y in names)]
+    merged = {i for i, s in enumerate(shapes) if not s.is_empty and str(regions[i].get("region_id") or "") not in keep
+              and len(inner := [c for c in with_name if c.intersection(s).area >= MOSTLY * c.area]) >= 2
+              and sum(c.area for c in inner) >= COVERED * s.area}
+    named = [s for i, (r, s) in enumerate(zip(regions, shapes)) if not nameless(r) and i not in merged and not s.is_empty]
     dwellings = [(name, Point(at)) for name, at in _named_dwellings(words)]
     printed = [(str(w[4]).strip(), Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words or ()]
-    gone: set[int] = set()
+    gone: set[int] = set(merged)
     made: list[dict[str, Any]] = []
-    for cell in cells:
+    split = unary_union([shapes[i] for i in merged])
+    queue = list(cells)
+    for cell in queue:
+        if merged and cell.intersection(split).area > STRANGER_SHARE * cell.area:
+            # a laundry or an entry read as a room of its own keeps its floor; the rest of the space is still a room
+            own = [s for s in named if cell.intersection(s).area >= INSIDE * s.area]
+            rest = cell.difference(unary_union(own).buffer(0.01, join_style=2)).buffer(-thin, join_style=2).buffer(thin, join_style=2) if own else cell
+            cell, *others = sorted(getattr(rest, "geoms", [rest]), key=lambda g: -g.area)
+            if own:                                                # a laundry nook cut off from it by the entry is read by its own name
+                queue += [g for g in others if g.area * m2 >= MIN_CUPBOARD_M2 and any(g.contains(Point(x, y)) for _t, x, y in names)]
+            if cell.is_empty or cell.area * m2 < MIN_CUPBOARD_M2:
+                continue
         if any(cell.intersection(s).area > STRANGER_SHARE * cell.area for s in named) or any(OUTDOOR_SPACE_RE.search(t) and cell.contains(p) for t, p in printed):
             continue
         gone |= {i for i, s in enumerate(shapes) if nameless(regions[i]) and not s.is_empty and cell.intersection(s).area >= MOSTLY * s.area}
@@ -896,6 +912,9 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
                "holes_pdf_pts": [], "finish_hints": [], "room_basis": "closed_by_the_painted_walls_and_their_openings"}
         if inside := [name for name, p in dwellings if cell.contains(p)]:
             row["dwelling"] = inside[0]
+        found = sorted(dict.fromkeys(t for t, x, y in names if cell.contains(Point(x, y)) and not OUTDOOR_SPACE_RE.search(t)), key=lambda t: bool(CUPBOARD_RE.match(t)))
+        if found and not (all(CUPBOARD_RE.match(t) for t in found) and cell.area * m2 > MAX_ROBE_M2):       # a robe is one corner of a room that size
+            row.update(labels=found, display_name=" / ".join(found[:4]), role="named_region", name_basis="pdf_text_inside_the_space")
         made.append(row)
     return [dict(r) for i, r in enumerate(regions) if i not in gone] + made
 

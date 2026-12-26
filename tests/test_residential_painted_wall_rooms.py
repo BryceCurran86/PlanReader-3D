@@ -48,7 +48,7 @@ def test_a_room_with_a_printed_name_stays_as_read():
 def test_a_robe_does_not_name_a_whole_flat():
     walls, door, outer = _floor()
     robe = _region("a", 2, 2, 102, 82, role="named_region", display_name="ROBE", labels=["ROBE"], name_basis="pdf_text_inside_the_space")
-    assert "ROBE" not in [r["display_name"] for r in rooms_between_painted_walls(outer, [robe], walls, [door], (), mm_per_pt=MM)]
+    assert "ROBE" not in [r["display_name"] for r in rooms_between_painted_walls(outer, [robe], walls, [door], (), mm_per_pt=MM, names=[("ROBE", 20, 60)])]
 
 
 def test_an_outer_wall_proved_another_way_changes_nothing():
@@ -97,6 +97,32 @@ def test_lines_that_turn_on_a_rooms_name_stay_on_the_list():
     assert rows["membrane"]["quantity"] is None and "no name on the plan" in rows["membrane"]["note"]
     named = {**room, "display_name": "BED 1", "labels": ["BED 1"], "name_basis": "pdf_text_inside_the_space"}
     assert "membrane" not in {r["key"] for r in build_takeoff_schedule(takeoff, regions=[named])["rows"]}
+
+
+NAMES = [("BED 1", 20, 60), ("LIVING", 150, 60)]
+
+
+def test_one_space_over_two_named_rooms_is_parted_at_the_walls():
+    walls, door, outer = _floor()
+    both = _region("a", 2, 2, 204, 82, role="named_region", display_name="BED 1 / LIVING", labels=["BED 1", "LIVING"], name_basis="pdf_text_inside_the_space")
+    rows = rooms_between_painted_walls(outer, [both], walls, [door], (), mm_per_pt=MM, names=NAMES)
+    assert sorted((r["display_name"], round(r["area_m2"], 1)) for r in rows) == [("BED 1", 20.0), ("LIVING", 20.0)]
+
+
+def test_a_laundry_inside_the_living_space_keeps_its_floor():
+    walls, door, outer = _floor()
+    both = _region("a", 2, 2, 204, 82, role="named_region", display_name="BED 1 / LIVING", labels=["BED 1", "LIVING"], name_basis="pdf_text_inside_the_space")
+    laundry = _region("b", 184, 2, 204, 22, role="named_region", display_name="LDRY", labels=["LDRY"], name_basis="pdf_text_inside_the_space")
+    rows = rooms_between_painted_walls(outer, [both, laundry], walls, [door], (), mm_per_pt=MM, names=[*NAMES, ("LDRY", 194, 12)])
+    assert sorted((r["display_name"], round(r["area_m2"], 1)) for r in rows) == [("BED 1", 20.0), ("LDRY", 1.0), ("LIVING", 19.0)]
+
+
+def test_a_round_column_closes_a_wall_and_a_big_dark_disc_does_not():
+    from pb_residential_wall_gap_openings import round_columns
+
+    disc = lambda size: {"fill": (0.2, 0.2, 0.2), "rect": (0, 0, size, size), "items": [("c",)] * 4}
+    assert len(round_columns([disc(8)], mm_per_pt=MM)) == 1
+    assert round_columns([disc(40), {**disc(8), "fill": (1, 1, 1)}, {**disc(8), "items": [("l",)] * 4}], mm_per_pt=MM) == []
 
 
 def test_a_shower_screens_thin_stub_is_no_wall_for_a_doorway():

@@ -1265,6 +1265,26 @@ def between_two_walls(bounds, walls, mm_per_pt: float, *, deep_mm: float = 60.0,
     return all(sum(w.intersection(e).area for w in walls) >= share * e.area for e in ends)
 
 
+COLUMN_MM = (150.0, 700.0)
+
+
+def round_columns(drawings, *, mm_per_pt: float) -> list[Any]:
+    """Round columns drawn in solid dark fill: a wall runs up to one as it does to another wall."""
+    from shapely.geometry import Point
+
+    out = []
+    for d in drawings:
+        if d.get("fill") is None or not _is_dark(d["fill"]) or d.get("rect") is None or not d.get("items") or any(it[0] not in ("c", "l") for it in d["items"]):
+            continue
+        if sum(it[0] == "c" for it in d["items"]) < 4:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in tuple(d["rect"])[:4])
+        wide, high = (x1 - x0) * mm_per_pt, (y1 - y0) * mm_per_pt
+        if COLUMN_MM[0] <= wide <= COLUMN_MM[1] and abs(wide - high) <= 0.03 * wide:
+            out.append(Point((x0 + x1) / 2, (y0 + y1) / 2).buffer((x1 - x0) / 2))
+    return out
+
+
 def pockets_filled(walls, mm_per_pt: float) -> list[Any]:
     """The walls with the pocket of each cavity door filled: it splits the end of the wall the door slides into."""
     from shapely.ops import unary_union
