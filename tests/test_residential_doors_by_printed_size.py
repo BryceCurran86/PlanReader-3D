@@ -128,3 +128,13 @@ def test_a_deck_at_the_edge_is_left_out_of_the_outer_wall_and_a_courtyard_is_not
     assert out["decks_left_out"] and out["bbox_m"] == [10.583, 10.583]
     assert "decks_left_out" not in outline_without_decks(wall, [living, _room("COURTYARD", 100, 100, 200, 200)], mm_per_pt=MM)
     assert "decks_left_out" not in outline_without_decks(wall, [living, _room("LIVING / DECK", 3, 300, 197, 397)], mm_per_pt=MM)
+
+
+def test_a_circled_number_is_no_door_width():
+    from shapely.geometry import box
+
+    from pb_residential_wall_gap_openings import doors_of_plain_printed_width
+
+    words = [_word("\u2460", 112, 101)]
+    assert doors_of_plain_printed_width([box(0, 100, 100, 102.6)], words, mm_per_pt=MM) == []
+    sliding_doors_inside([_gap((x, 0, x + 51, 6), "window", f"W0{n}") for n, x in enumerate((0, 100, 200), 1)], words, mm_per_pt=MM)

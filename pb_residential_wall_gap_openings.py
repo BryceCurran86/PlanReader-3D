@@ -1242,7 +1242,7 @@ def doors_of_plain_printed_width(walls, words, *, mm_per_pt: float, taken=()) ->
     plain, seen = [], []
     for w in words or ():
         at = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
-        if str(w[4]).strip().isdigit() and int(w[4]) in INSIDE_DOOR_WIDTHS_MM and not any(math.dist(at, q) <= 2.0 for q in seen):
+        if str(w[4]).strip().isdecimal() and int(w[4]) in INSIDE_DOOR_WIDTHS_MM and not any(math.dist(at, q) <= 2.0 for q in seen):
             seen.append(at)
             plain.append((at, float(w[4]), w))
     out: list[dict[str, Any]] = []
@@ -1270,7 +1270,7 @@ def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
     if sum(1 for o in openings if _WINDOW_TAG_RE.fullmatch(str(o.get("label") or "").upper())) < FEWEST_TYPED:
         return
     widths = [(float(w[4]), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or ()
-              if str(w[4]).strip().isdigit() and int(w[4]) in INSIDE_DOOR_WIDTHS_MM]
+              if str(w[4]).strip().isdecimal() and int(w[4]) in INSIDE_DOOR_WIDTHS_MM]
     for o in openings:
         if o["opening_category"] != "window" or o.get("label"):
             continue
