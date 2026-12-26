@@ -20,9 +20,18 @@ _MAX_OBJECTS = 4000
 _MAX_STREAM_BYTES = 16_000_000
 
 
+def has_optional_content(page: Any) -> bool:
+    """Visibility can change without altering source bytes or marking the PDF dirty."""
+    doc = getattr(page, "parent", None)
+    try:
+        return doc is None or doc.is_closed or doc.xref_get_key(doc.pdf_catalog(), "OCProperties")[0] != "null"
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return True
+
+
 def page_source_digest(page: Any) -> Optional[bytes]:
-    """Digest of the page's own source, or None when it cannot be read completely."""
-    if not isinstance(page, fitz.Page):
+    """Digest of page source, or None when completeness or live visibility is unknown."""
+    if not isinstance(page, fitz.Page) or has_optional_content(page):
         return None
     document = getattr(page, "parent", None)
     try:

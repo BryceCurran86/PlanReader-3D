@@ -1,3 +1,4 @@
+import {openingsClash} from "./openingOverlap.ts";
 import {validFloorFinishRegions} from "./floorFinishRegions.ts";
 import {ceilingProfileOffset,validCeilingFeatures} from "./ceilingFeatures.ts";
 import type {CeilingFeature,CeilingProfile} from "./ceilingFeatures.ts";
@@ -6,7 +7,7 @@ import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditi
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
 import type { ExactWallField, OpeningField } from "./vrDraftGeometry.ts";
 import { editConnectedOutline,outlineArea,localOutline,outlineBoundary } from "./localOutline.ts";
-import {connectedWallEdit} from "./connectedWallEdit.ts";
+import {connectedWallEdit,looseWallEdit} from "./connectedWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
 import type {WallAssembly} from "./wallProfiles.ts";
@@ -31,11 +32,11 @@ export const STARTING_SIZES: BuildSizes = { wallHeightM: 2.4, widthM: 0.9, heigh
 export const MAX_DRAFT_WALLS = 500;
 export const MAX_POLYGON_VERTICES = 128;
 
-export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly };
-export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
+export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number };
+export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
+  start: PlanPoint; end: PlanPoint; heightM: number; floorDropM?:number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; junction?:"cove"|"square-set"|"shadowline"; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
 };
 type DraftGeometry = { floorFinishRegions?:import("./floorFinishRegions.ts").FloorFinishRegion[]; walls: PlacedWall[]; ceilings: CeilingDraft[]; designStoreys?:import("./designStoreys.ts").DesignStorey[] };
 type StartPoint = { levelId: string; point: PlanPoint };
@@ -81,7 +82,16 @@ export type BuildAction =
       field: OpeningField; valueMm: number }
   | { kind: "add-room-box"; walls: PlacedWall[] }
   | { kind: "sync-auto-ceilings" }
-  | { kind: "batch-wall-height"; heightM: number };
+  | { kind: "batch-wall-height"; heightM: number }
+  | {
+      kind: "batch-room-properties";
+      ceilingIds: string[];
+      allRooms?: boolean;
+      floorFinish?: import("./sourceRoomAppearance.ts").RoomFinishHint;
+      ceilingHeightM?: number;
+      junction?: "cove" | "square-set" | "shadowline";
+      syncWallHeights?: boolean;
+    };
 
 const EPSILON = 0.000001;
 const HOST_TOLERANCE_M = 0.22;
@@ -95,6 +105,10 @@ export function newPlacementId(kind: string) {
 
 export function planLength(start: PlanPoint, end: PlanPoint) {
   return Math.hypot(end[0] - start[0], end[1] - start[1]);
+}
+
+export function wallGrossFaceArea(wall: WallAdditionSketch) {
+  return planLength(wall.start, wall.end) * (wall.heightM + (wall.endHeightM ?? wall.heightM)) / 2;
 }
 
 export function validWallLength(length: number) {
@@ -143,10 +157,7 @@ export function aimOpening(
   };
   if (!openingFits(wall, opening)) return { opening, error: "Opening is larger than this wall." };
   if (wall.openings.length >= 100) return { opening, error: "This draft has 100 openings." };
-  if (wall.openings.some(other =>
-    Math.min(other.offsetM + other.widthM, opening.offsetM + opening.widthM) -
-      Math.max(other.offsetM, opening.offsetM) > EPSILON
-  )) return { opening, error: "That position overlaps another opening." };
+  if (wall.openings.some(other => openingsClash(other, opening, EPSILON))) return { opening, error: "That position overlaps another opening." };
   return { opening, error: null };
 }
 
@@ -329,6 +340,37 @@ export function validEditedWall(wall: PlacedWall) {
     wall.openings.every(opening => openingFits(wall, opening)) && validLocalDoorMechanisms(wall);
 }
 
+/** Ceiling corners that lie along a wall move as far as the wall does. A ceiling that would fold over itself is left as it was. */
+export function ceilingsBesideMovedWall(ceilings:CeilingDraft[],previous:PlacedWall,wall:PlacedWall):CeilingDraft[]{
+ const old=planLength(previous.start,previous.end),length=planLength(wall.start,wall.end);if(!(old>.05)||!(length>.05))return ceilings;
+ const ux=(previous.end[0]-previous.start[0])/old,uz=(previous.end[1]-previous.start[1])/old,ex=(wall.end[0]-wall.start[0])/length,ez=(wall.end[1]-wall.start[1])/length;
+ const reach=wallAssembly(previous.assembly).thicknessMm/2000+.09;let moved=false;
+ const next=ceilings.map(c=>{
+  if(c.scopeKey!==previous.scopeKey||c.levelId!==previous.levelId||!c.polygon)return c;
+  const polygon=c.polygon.map(p=>{
+   const t=(p[0]-previous.start[0])*ux+(p[1]-previous.start[1])*uz,off=-(p[0]-previous.start[0])*uz+(p[1]-previous.start[1])*ux;
+   if(t<-reach||t>old+reach||Math.abs(off)>reach)return p;
+   // only across the wall: sliding or stretching it along its own line changes no room beside it
+   const s=(p[0]-wall.start[0])*ex+(p[1]-wall.start[1])*ez,now=-(p[0]-wall.start[0])*ez+(p[1]-wall.start[1])*ex,d=off-now;
+   if(s<-reach-Math.abs(d)||s>length+reach+Math.abs(d)||Math.abs(d)<1e-6)return p;
+   return [Math.round((p[0]-ez*d)*1e4)/1e4,Math.round((p[1]+ex*d)*1e4)/1e4] as PlanPoint;
+  });
+  if(polygon.every((p,i)=>p===c.polygon![i])||outlineArea(polygon)===null)return c;
+  moved=true;const xs=polygon.map(p=>p[0]),zs=polygon.map(p=>p[1]);
+  return {...c,polygon,start:[Math.min(...xs),Math.min(...zs)] as PlanPoint,end:[Math.max(...xs),Math.max(...zs)] as PlanPoint};
+ });
+ return moved?next:ceilings;
+}
+/** The walls after one of them is edited with its junctions kept. Drawn walls that meet exactly follow exactly; walls read off a plan,
+ * which only nearly meet, are carried along as far as their own doors and windows allow. */
+export function joinedWallEdit(state:BuildState,previous:PlacedWall,wall:PlacedWall,allowT=false):PlacedWall[]|null{
+ const fits=(walls:PlacedWall[]|null)=>walls&&walls.every(w=>state.walls.includes(w)||validEditedWall(w))?walls:null;
+ const exact=fits(connectedWallEdit(state.walls,previous,wall,allowT));
+ if(exact&&followCeilingOutline(state.ceilings,state.walls,exact,true)!==null)return exact;
+ if(!previous.proposalId.startsWith("design-"))return null;                  // walls drawn here meet exactly, so a refusal is a real clash
+ const loose=looseWallEdit(state.walls,previous,wall);
+ return loose&&fits(loose.map((w,i)=>w===state.walls[i]||w===wall||validEditedWall(w)?w:state.walls[i]));
+}
 // Reversible draft-only edits: callers must dispatch an "adjust" action with
 // the original object reference, which is checked against the current scope.
 export function translatedDraftWall(wall: PlacedWall, dx: number, dz: number): PlacedWall | null {
@@ -562,10 +604,9 @@ export function updateBuild(
     if(!levelId||wall.scopeKey!==scopeKey||wall.levelId!==levelId||!state.walls.includes(wall))return state;
     const next=rotateDraftWallTo(wall,action.angleDeg+(action.relative?wallAngleDegrees(wall):0),action.pivot);
     if(!next||Math.hypot(next.start[0]-wall.start[0],next.start[1]-wall.start[1])<1e-8&&Math.hypot(next.end[0]-wall.end[0],next.end[1]-wall.end[1])<1e-8)return state;
-    const walls=action.connected?connectedWallEdit(state.walls,wall,next):state.walls.map(w=>w===wall?next:w);
-    if(!walls||walls.some(w=>!validEditedWall(w)))return state;
-    const ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true):state.ceilings;
-    if(!ceilings)return state;
+    const walls=action.connected?joinedWallEdit(state,wall,next):state.walls.map(w=>w===wall?next:w);
+    if(!walls||walls.some(w=>!state.walls.includes(w)&&!validEditedWall(w)))return state;
+    const ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true)??state.ceilings:state.ceilings;
     return checkpoint(state,{walls,ceilings});
   }
   if (action.kind === "adjust") {
@@ -575,15 +616,17 @@ export function updateBuild(
         wall.levelId !== previous.levelId || !state.walls.includes(previous) ||
         !validEditedWall(wall)) return state;
     const walls = action.connected
-      ? connectedWallEdit(state.walls,previous,wall,action.allowTJunctions)
+      ? joinedWallEdit(state,previous,wall,action.allowTJunctions)
       : state.walls.map(item => item === previous ? wall : item);
-    if (!walls || walls.some(w => !validEditedWall(w))) return state;
-    let ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true):state.ceilings;
-    if(!ceilings)return state;
+    if (!walls || walls.some(w => !state.walls.includes(w)&&!validEditedWall(w))) return state;
+    let ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true)??state.ceilings:state.ceilings;
     // If walls moved/extended and strict 1e-6 vertex matching didn't update existing ceilings
     // (or a new room loop formed), auto-sync room ceilings & floors to the live wall graph!
     const movedGeometry = previous.start[0] !== wall.start[0] || previous.start[1] !== wall.start[1] || previous.end[0] !== wall.end[0] || previous.end[1] !== wall.end[1];
-    if (movedGeometry && ceilings === state.ceilings && state.ceilings.some(c => c.scopeKey === scopeKey && c.levelId === levelId)) {
+    const read=state.ceilings.some(c=>c.scopeKey===scopeKey&&c.levelId===levelId&&c.proposalId.startsWith("design-"));
+    // Ceilings read off a plan stop at the wall faces, so their edges follow the wall instead of being made again from the wall lines.
+    if(movedGeometry&&ceilings===state.ceilings&&read)ceilings=ceilingsBesideMovedWall(state.ceilings,previous,wall);
+    else if (movedGeometry && ceilings === state.ceilings && state.ceilings.some(c => c.scopeKey === scopeKey && c.levelId === levelId)) {
       ceilings = syncAutoRoomCeilingsToWalls(walls, state.ceilings, scopeKey, levelId, sizes.ceilingHeightM ?? sizes.wallHeightM, { createMissingRooms: false });
     }
     return checkpoint(state, { walls, ceilings });
@@ -680,8 +723,8 @@ export function updateBuild(
   if(action.kind==="set-door-mechanism"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
     const opening=wall?.openings.find(o=>o.openingId===action.openingId);
-    if(!wall||!opening||opening.openingKind!=="door"||((opening.doorMechanism??"swing")===action.mechanism&&!opening.doorSwingUnverified))return state;
-    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,doorMechanism:action.mechanism,doorSwingUnverified:undefined,doorHingeEnd:undefined,doorSwingSide:undefined}:o)};
+    if(!wall||!opening||opening.openingKind!=="door"||((opening.doorMechanism??"swing")===action.mechanism&&!opening.doorSwingUnverified&&!opening.doorMotionUnverified))return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,doorMechanism:action.mechanism,doorSwingUnverified:undefined,doorMotionUnverified:undefined,doorHingeEnd:undefined,doorSwingSide:undefined}:o)};
     if(!validEditedWall(next))return state;
     return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }
@@ -729,6 +772,52 @@ export function updateBuild(
     const nextCeilings = state.ceilings.map(c =>
       c.scopeKey === scopeKey && c.levelId === levelId ? { ...c, heightM: targetH } : c,
     );
+    return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
+  }
+  if (action.kind === "batch-room-properties") {
+    if (!levelId) return state;
+    const idSet = new Set(action.ceilingIds);
+    const matchesRoom = (c: CeilingDraft) =>
+      c.scopeKey === scopeKey && c.levelId === levelId && (action.allRooms || idSet.has(c.proposalId));
+    const targeted = state.ceilings.filter(matchesRoom);
+    if (!targeted.length) return state;
+    const targetH =
+      action.ceilingHeightM !== undefined && Number.isFinite(action.ceilingHeightM) && action.ceilingHeightM >= 2.0 && action.ceilingHeightM <= 6.0
+        ? Math.round(action.ceilingHeightM * 1000) / 1000
+        : undefined;
+    const nextCeilings = state.ceilings.map(c => {
+      if (!matchesRoom(c)) return c;
+      return {
+        ...c,
+        ...(action.floorFinish !== undefined ? { previewFloorFinish: action.floorFinish } : {}),
+        ...(targetH !== undefined ? { heightM: targetH } : {}),
+        ...(action.junction !== undefined ? { junction: action.junction } : {}),
+      };
+    });
+    let nextWalls = state.walls;
+    if (targetH !== undefined && action.syncWallHeights) {
+      const roomBoxes = targeted.map(c => {
+        const pts = c.polygon && c.polygon.length >= 3 ? c.polygon : [c.start, c.end];
+        return {
+          minX: Math.min(...pts.map(p => p[0])) - 0.35,
+          maxX: Math.max(...pts.map(p => p[0])) + 0.35,
+          minZ: Math.min(...pts.map(p => p[1])) - 0.35,
+          maxZ: Math.max(...pts.map(p => p[1])) + 0.35,
+        };
+      });
+      nextWalls = state.walls.map(w => {
+        if (w.scopeKey !== scopeKey || w.levelId !== levelId) return w;
+        const midX = (w.start[0] + w.end[0]) / 2;
+        const midZ = (w.start[1] + w.end[1]) / 2;
+        const touchesRoom =
+          action.allRooms ||
+          roomBoxes.some(b => midX >= b.minX && midX <= b.maxX && midZ >= b.minZ && midZ <= b.maxZ);
+        if (!touchesRoom) return w;
+        const minNeeded = w.openings.reduce((acc, o) => Math.max(acc, o.sillHeightM + o.heightM + 0.05), 2.0);
+        const safeH = Math.max(targetH, Math.round(minNeeded * 1000) / 1000);
+        return { ...w, heightM: safeH, ...(w.endHeightM !== undefined ? { endHeightM: safeH } : {}) };
+      });
+    }
     return checkpoint(state, { walls: nextWalls, ceilings: nextCeilings });
   }
   if (action.kind === "sync-auto-ceilings") {

@@ -358,6 +358,9 @@ def _place_on_outer_wall(row: dict[str, Any], outer_wall: Any, regions, mm_per_p
             row["host_wall_id"] = f"wall-host:{rooms[0]}|UNNAMED_SPACE"
 
 
+_PLAIN_DOOR_TAG_RE = re.compile(r"D\s*-?\s*\d{1,3}[A-Z]?")
+
+
 def bind_opening_wall_hosts(
     openings: Sequence[Mapping[str, Any]],
     regions: Sequence[Mapping[str, Any]],
@@ -437,6 +440,9 @@ def bind_opening_wall_hosts(
         elif len(adj_ids) == 1:
             row["host_wall_id"] = f"wall-host:{adj_ids[0]}|EXTERIOR"
             row["wall_location"] = "external"
+            wide = float(row.get("width_mm") or row.get("measured_opening_width_mm") or 0.0)
+            if row.get("opening_category") == "open_passage" and "GARAGE" in adj_names[0].upper() and 2100.0 <= wide <= 6500.0:
+                row.update(opening_category="garage_door", named_by="GARAGE")      # the way in for the car, whatever kind of door is fitted
             row["adjacent_room_ids"] = adj_ids
             row["adjacent_room_names"] = adj_names
             row["host_wall_bound"] = True
@@ -461,6 +467,10 @@ def bind_opening_wall_hosts(
             row.setdefault("adjacent_room_names", [])
             row["host_wall_bound"] = False
             row.setdefault("facade_orientation", "unresolved")
+        if row.get("opening_category") == "open_passage" and _PLAIN_DOOR_TAG_RE.fullmatch(str(row.get("label") or "").strip().upper()):
+            # the plan names it a door and draws no leaf: a wide one slides
+            wide = float(row.get("width_mm") or row.get("measured_opening_width_mm") or 0.0)
+            row["opening_category"] = "sliding_door" if wide >= 1500.0 else "door"
         if outer_wall is not None and mm_per_pt:
             _place_on_outer_wall(row, outer_wall, regions, float(mm_per_pt))
         hosted.append(row)

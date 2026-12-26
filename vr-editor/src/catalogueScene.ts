@@ -1,3 +1,4 @@
+import {openingsApart} from "./openingOverlap.ts";
 import {updateFixtureMicroDetail} from "./fixtureMicroDetail.ts";
 import {createPhotoFurnitureInstances} from "./photoFurnitureInstances.ts";
 import {createRoomReflectionLighting} from "./roomReflectionLighting.ts";
@@ -68,12 +69,9 @@ export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group,cornerJ
     ? [[child.userData.catalogueDoorLeaf as string, child] as const] : []));
   const start = xy(wall.start), end = xy(wall.end);
   const tangent = end.clone().sub(start).normalize();
-  const openings = (wall.openings ?? []).filter(opening => openingFits(wall, opening))
-    .sort((a, b) => a.offsetM - b.offsetM);
-  let lastEnd = 0;
+  const openings = openingsApart((wall.openings ?? []).filter(opening => openingFits(wall, opening)));
   for (const opening of openings) {
-    if (opening.offsetM < lastEnd - 0.000001) continue;
-    lastEnd = opening.offsetM + opening.widthM;
+    const lastEnd = opening.offsetM + opening.widthM;
     const bottom = opening.sillHeightM, top = bottom + opening.heightM;
     apertures.push({ from: opening.offsetM, to: lastEnd, bottom, top });
     if (bottom < 0.001) floorGaps.push([opening.offsetM, lastEnd]);

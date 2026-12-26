@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 import fitz
+import pytest
 
 from pb_residential_commercial_outputs import (
     export_accounting_connectors,
@@ -29,6 +30,27 @@ from pb_vr_ordered_geometry_exporter import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _FORBIDDEN_BRAND_RE = re.compile(r"premier\s*brushworks", re.IGNORECASE)
+
+
+def test_review_workbook_does_not_bind_ambiguous_room_id_or_execute_room_name() -> None:
+    import openpyxl
+
+    takeoff = {"measurements": {
+        "floor_measurements": [{"region_id": "r", "display_name": "=1+1", "finished_installation_area_m2": 1.0}],
+        "ceiling_measurements": [{"region_id": "r", "measured_ceiling_area_m2": 1.0},
+                                 {"region_id": "r", "measured_ceiling_area_m2": 2.0}],
+        "wall_measurements": {"rooms": [{"region_id": "r", "net_wall_area_m2": 3.0}]},
+    }}
+    cost = compute_live_trade_costing(takeoff)
+    cost["lines"] = [{"rate_key": "test", "item": "Item", "quantity": 1.0, "unit": "No.",
+                      "check_first": "=1+1"}]
+    workbook = openpyxl.load_workbook(io.BytesIO(export_formula_boq_xlsx(takeoff, cost)))
+    rooms = workbook["Room Schedule"]
+    assert rooms["A2"].value == "=1+1" and rooms["A2"].data_type == "s"
+    assert rooms["E2"].value is None and rooms["F2"].value == 3.0
+    assert "ambiguous" in rooms["H2"].value.lower()
+    assert workbook["Trade Costing"]["M2"].value == "=1+1"
+    assert workbook["Trade Costing"]["M2"].data_type == "s"
 
 
 def test_t79_zero_prohibited_branding_in_user_facing_files_and_outputs() -> None:

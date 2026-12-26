@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 import fitz
+import cv2
+import numpy as np
 import openpyxl
 import pytest
 
@@ -634,6 +636,14 @@ def test_t67_t68_t72_t73_ag19_ag20_vr_exporter_guards_recalculate_and_multistore
     assert recalc["recalculated_from_vr_draft"] is True
     assert recalc["grand_total_inc_gst"] > 0.0
     assert recalc["delta_inc_gst"] != 0.0
+    # nothing edited: every measured quantity stands; a longer wall only adds what it adds
+    lines = lambda cost: {ln["rate_key"]: ln["quantity"] for ln in cost["lines"]}
+    same = recalculate_takeoff_from_vr_draft(base_cost, d_ok, published_vr_draft=d_ok)
+    assert lines(same) == {k: round(float(q), 3) for k, q in lines(base_cost).items() if q and q > 0}
+    longer = lines(recalculate_takeoff_from_vr_draft(base_cost, edited, published_vr_draft=d_ok))
+    assert {k for k, q in longer.items() if q != lines(same)[k]} <= {"framing_wall_plates", "external_facade_cladding", "internal_walls_dry_plasterboard",
+                                                                     "insulation_wall_batts", "fascia", "gutters"}
+    assert longer != lines(same)
 
     # T73: Multi-storey designStoreys ID format matches vr-editor /^design-level-[a-f0-9]{32}$/
     p_lvl2, _, _, _ = _make_sample_nine_trade_and_page(ceiling_height_mm=2590.0, roof_pitch_deg=22.5)
@@ -651,6 +661,24 @@ def test_t67_t68_t72_t73_ag19_ag20_vr_exporter_guards_recalculate_and_multistore
     assert (Path(pub["workspace_dir"]) / "base_costing.json").is_file()
     svg = make_qr_badge_svg(pub["quest3_url"])
     assert svg.startswith("<svg ") and "</svg>" in svg
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://192.168.10.25:8443/?workspace=ws-example",
+        "http://127.0.0.1:8765/?workspace=" + "a" * 120 + "&mode=client",
+    ],
+)
+def test_vr_launch_badge_decodes_to_exact_url(url: str) -> None:
+    svg = make_qr_badge_svg(url)
+    with fitz.open(stream=svg.encode("utf-8"), filetype="svg") as document:
+        pixmap = document[0].get_pixmap(matrix=fitz.Matrix(3, 3), alpha=False)
+    image = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
+        pixmap.height, pixmap.width, pixmap.n
+    )
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(image)
+    assert decoded == url
 
 
 # ---------------------------------------------------------------------------

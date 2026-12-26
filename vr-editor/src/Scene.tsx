@@ -6,10 +6,12 @@ import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
 import {xrQualityWindow,xrQualityLimit,adaptiveRenderQuality,type XrQualityState} from "./visualRealism";
 import {bakeFloorDaylight} from "./floorDaylightBake";
 import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
-import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
+import {closingWallMesh} from "./closingWallVisual";
+import {sourceRoomFinishBatches,doorwayFinishes,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
-import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
+import {validFloorFinishRegions,finishVertices,snapPointInsideBoundary} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
+import {lowestFloorDrop,wallsFromMainFloor} from "./steppedFloors";
 import {localBuildingShell} from "./connectedDraftShell";
 import {installSkylights} from "./skylightGeometry";
 import {featureBounds,ceilingProfileOffset,placeCeilingFeature,editCeilingFeatureFinish} from "./ceilingFeatures";
@@ -25,7 +27,9 @@ import type { EditorObject, SceneManifest } from "./types";
 import { studyColor } from "./finishStudy";
 import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
-import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScale,indirectEnvironmentIntensity } from "./visualRealism";
+import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScaleForMode,indirectEnvironmentIntensity } from "./visualRealism";
+import { CoPresenceAvatarLayer, type CoPresenceConfig, type CoPresencePeer, type CoPresenceResponse } from "./vrCoPresence";
+import { createStaticArchitectureBatch, freezeStaticMatrices, pruneMicroShadowCasters } from "./vrRenderOptimizer";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
@@ -57,7 +61,7 @@ import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, VISIBLE_CONSTRUCTION_STAGES as 
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
 import {roofJoinTrim,roofGutterMeshes} from "./roofSectionUnion";
-import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions,upsertRoofSection} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -111,7 +115,7 @@ import {chooseWallAim,wallAimWithin,MAGNET_ACQUIRE,nextMagnetDistance,magnetRele
 import type {WallAim,WallTarget} from "./wallMagnet";
 import {nextDragGain} from "./editorGestureSettings";
 import type {EditorGestureSettings} from "./editorGestureSettings";
-import {displayedMenuAction,thumbstickSector,adjacentMenuButton} from "./toolWheelInput";
+import {displayedMenuAction,thumbstickSector,adjacentMenuButton,resolveRectMenuFocus} from "./toolWheelInput";
 import {createWallTextureLibrary} from "./wallTextures";
 import {layerVisible,editableSurfaceVisible,draftWallLayerVisible,cycleLayer,itemLayerVisible} from "./constructionLayers";
 import type {LayerOverrides} from "./constructionLayers";
@@ -181,6 +185,13 @@ type Props = {
   onPreviewLights:(enabled:boolean)=>void;
   quality: RenderQuality;
   onQuality:(quality:RenderQuality)=>void;
+  lockHighVr?: boolean;
+  desktopNavMode?: "navigate" | "edit";
+  coPresence?: CoPresenceConfig | null;
+  coPresenceDraft?: unknown;
+  coPresenceDraftRevision?: number;
+  onCoPresencePeers?: (peers: CoPresencePeer[]) => void;
+  onCoPresenceSharedDraft?: (draft: unknown, revision: number) => void;
   detail: SurfaceDetail;
   moveMode: MoveMode;
   addedWallSketch: WallVisual | null;
@@ -238,7 +249,7 @@ type Props = {
   onCapture: (message:string)=>void;
   onPcVrSessionReport: (status: PcVrSessionReport) => void;
   inspection: InspectionSettings;
-  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number};
+  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]};
 };
 
 function point2(value: unknown): value is [number, number] {
@@ -344,7 +355,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, desktopNavMode = "navigate", coPresence = null, coPresenceDraft = null, coPresenceDraftRevision = 0, onCoPresencePeers, onCoPresenceSharedDraft, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -455,8 +466,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   moveSettings.current = { moveMode, wallMoveState, onMoveDelta };
   const sessionReportCallback = useRef(onPcVrSessionReport);
   sessionReportCallback.current = onPcVrSessionReport;
-  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture });
-  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture };
+  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr, desktopNavMode, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture });
+  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr, desktopNavMode, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture };
+  const coPresenceRef = useRef({ config: coPresence, draft: coPresenceDraft, draftRevision: coPresenceDraftRevision, onPeers: onCoPresencePeers, onSharedDraft: onCoPresenceSharedDraft });
+  coPresenceRef.current = { config: coPresence, draft: coPresenceDraft, draftRevision: coPresenceDraftRevision, onPeers: onCoPresencePeers, onSharedDraft: onCoPresenceSharedDraft };
   const picked = useRef(selectedId);
   picked.current = selectedId;
   const mappedDrafts=useMemo(()=>new Map<string,WallDraft>((draftState?safeDrafts(draftState,manifest):[])
@@ -495,8 +508,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const details=createMaterialDetailLibrary(!softwareDesktop);
     const initialPreset = VISUAL_PRESETS[visualSettings.current.mood];
     scene.background = new THREE.Color(initialPreset.background);
-    const environment=createOutdoorEnvironment(scene);
-    const siteFence=createSiteFence(scene);
+    const ground=new THREE.Group();ground.name="Ground";scene.add(ground);
+    const environment=createOutdoorEnvironment(ground);
+    const siteFence=createSiteFence(ground);
     const slabsView=createIndependentSlabs(scene);
     const ambient = new THREE.HemisphereLight(
       initialPreset.ambientSky, initialPreset.ambientGround, initialPreset.ambientIntensity,
@@ -562,8 +576,23 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.minDistance = 0.15;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.85;
+    controls.zoomSpeed = 1.25;
+    controls.panSpeed = 1.1;
+    controls.screenSpacePanning = true;
+    controls.minDistance = 0.25;
     controls.maxDistance = 2000;
+    const onCanvasWheel = (event: WheelEvent) => {
+      if (renderer.xr.isPresenting || event.deltaY >= 0) return;
+      // When zooming inward inside a room, keep the orbit target ahead of the camera so zoom never stalls.
+      if (camera.position.distanceTo(controls.target) < 1.0) {
+        const fwd = new THREE.Vector3();
+        camera.getWorldDirection(fwd);
+        controls.target.addScaledVector(fwd, 1.5);
+      }
+    };
+    renderer.domElement.addEventListener("wheel", onCanvasWheel, { passive: true });
 
     // Shared, deterministic micro-roughness texture: strictly illustrative,
     // unrelated to source finish schedules, plaster specification or rates.
@@ -576,6 +605,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     roughTile.needsUpdate = true;
 
     const itemView = createCatalogueScene(scene,compressedAssets.loader);
+    const coPresenceLayer = new CoPresenceAvatarLayer();
+    scene.add(coPresenceLayer.group);
+    let coPresenceInFlight = false;
+    let lastCoPresenceSync = 0;
+    let lastCoPresenceRoom: string | null = null;
+    let lastCoPresencePeerId: string | null = null;
+    let lastCoPresenceKnownDraftRev = 0;
+    let lastCoPresenceSentDraftRev = -1;
+    let lastAvatarTick = 0;
+    const cpHeadPos = new THREE.Vector3();
+    const cpHeadQuat = new THREE.Quaternion();
+    const cpHeadEuler = new THREE.Euler(0, 0, 0, "YXZ");
+    const cpHandPos = new THREE.Vector3();
+    const cpLaserDir = new THREE.Vector3();
+    const cpLaserTarget = new THREE.Vector3();
     const sourceItemHosts = itemControls.current.demo ? demoCatalogueHosts(scene) : [];
     sourceItemHosts.push(draftSiteHost(scene));
     let renderHosts = sourceItemHosts;
@@ -665,7 +709,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let lastMenuSignature="",lastMenuDraw=0,menuPose:"radial"|"panel"|null=null,lastMenuHover=-2;
     // Only a layout actually displayed can authorize a menu action.
     let displayedMenuLayout: ReturnType<typeof menuLayout> | null = null;
-    let stickNeedsNeutral=false,menuFocus=-1,menuStickArmed=true,menuStickFocus=false;
+    let stickNeedsNeutral=false,menuFocus=-1,menuStickArmed=true,menuStickFocus=false,menuRayAtStick=-1;
     const closeTools=()=>{flagCategory=false;flagClassify=false;flagTargetKind=null;flagTargetId=null;if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;workspace="home";finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;fenceTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;confirmStarterReset=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
     function openSelectedContext(context:FinishContext){
       // Overhead model manipulation never opens an unsolicited panel.
@@ -714,9 +758,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(build.current.buildLevel!==floorPolygon.levelId){floorPolygon=null;updateFloorGuide();reportTool("Floor drawing cancelled: level changed.");return;}
       const hit=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-.002),new THREE.Vector3());
       if(!hit||hit.distanceTo(raycaster.ray.origin)>60){reportTool("Aim down at the floor.");return;}
-      const p:[number,number]=[Math.round(hit.x*100)/100,Math.round(hit.z*100)/100];
+      const p=snapPointInsideBoundary([hit.x,hit.z],build.current.buildState.walls,sceneScope,floorPolygon.levelId,build.current.buildState.floorFinishRegions??[]);
       if(floorPolygon.points.length>=128||floorPolygon.points.some(v=>Math.hypot(v[0]-p[0],v[1]-p[1])<.02)){reportTool("Choose a distinct corner; open toolbox to finish.");return;}
-      floorPolygon.points.push(p);updateFloorGuide();reportTool(floorPolygon.points.length+" corners · open toolbox to apply.");
+      floorPolygon.points.push(p);updateFloorGuide();reportTool(floorPolygon.points.length+" corners (snapped inside boundary) · open toolbox to apply.");
     }
     updateFloorGuide();
     let compactMenu = true;
@@ -803,7 +847,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           flagRemoval:flagMode.current==="remove",flagDrawing:flagMode.current&&flagMode.current!=="existing"&&flagMode.current!=="remove"?{kind:flagMode.current,shape:markMode.current,count:markPoints.current.length,saved:batchCount.current,issueLabel:ISSUE_LABELS[issueType.current]}:undefined,flagCategory,flagClassify,flagTargetLabel:flagTargetKind??undefined,
           floorPolygon:floorPolygon?{count:floorPolygon.points.length,itemId:floorPolygon.itemId,materials:floorChoices}:undefined,
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
-          workspace,recentItems,simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
+          workspace,recentItems,simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,canDrawFloorPolygon:!!buildLevel&&!!construction.current.shell&&!resize.current.projection&&!resize.current.enabled&&floorChoices.length>0,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
            selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
@@ -1210,9 +1254,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if (choice.action === "walk-speed") walkSpeed=walkSpeed===.6?1.2:walkSpeed===1.2?2:.6;
         if (choice.action === "elevated-view") {toggleElevatedView();closeTools();}
         if (choice.action === "teleport") {
-          if(teleportSettings.current.teleportAvailable)
+          if(teleportSettings.current.teleportMode||teleportSettings.current.teleportAvailable)
             teleportSettings.current.onTeleportToggle(!teleportSettings.current.teleportMode);
           else reportTool("Teleport requires a verified source-backed floor.");
+          return;
         }
         if (choice.action === "save") exportDraftCallback.current();
         if (choice.action === "review") {
@@ -1407,6 +1452,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // Never insert them into pickables, original source witness, or quantity DTO.
     const wallAdditionLayer = new THREE.Group();
     const finishedCornices=createFinishedCorniceBatch(scene);
+    const staticArchBatch=createStaticArchitectureBatch(scene, 18);
+    let lastStaticOptKey:readonly unknown[]=[];
+    let lastBatchSaved=0;
     wallAdditionLayer.name = "UnapprovedNewWallStudy";
     scene.add(wallAdditionLayer);
     const serviceLayer=new THREE.Group();serviceLayer.name="Provisional service routes";scene.add(serviceLayer);
@@ -1531,6 +1579,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let wallDaylight:THREE.DataTexture|null=null,ceilingDaylight:THREE.DataTexture|null=null;
     const litSurfaces=new Set<THREE.MeshStandardMaterial>();
     function clearSurfaceDaylight(){
+      staticArchBatch.clear();
       for(const m of litSurfaces){m.lightMap=null;m.needsUpdate=true;}
       litSurfaces.clear();wallDaylight?.dispose();ceilingDaylight?.dispose();wallDaylight=ceilingDaylight=null;
     }
@@ -1589,6 +1638,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }else{roomContactLight?.texture.dispose();roomDaylight?.dispose();roomContactLight=null;roomDaylight=null;roomBakeKey=[];}
       const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded,state.walls),details,roomContactLight);
       if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.16:0;}
+      // a slim metal strip covers the join where two different floors meet under a door
+      const joins=doorwayFinishes(state.ceilings,level,sceneScope,excluded,state.walls).filter((d,i,all)=>d.meets&&all[i-1]?.middle[0][0]!==d.middle[0][0]);
+      for(const {middle:[a,b]} of joins){
+        const length=Math.hypot(b[0]-a[0],b[1]-a[1]),strip=new THREE.Mesh(new THREE.BoxGeometry(length,.004,.028),new THREE.MeshStandardMaterial({color:0xa9adb0,metalness:.75,roughness:.35}));
+        strip.position.set((a[0]+b[0])/2,.009,(a[1]+b[1])/2);strip.rotation.y=-Math.atan2(b[1]-a[1],b[0]-a[0]);strip.name="Floor join strip";strip.userData.surfaceKind="floor";strip.userData.previewOnly=true;strip.receiveShadow=true;layer.add(strip);
+      }
       renderer.domElement.dataset.bakedDaylight=roomDaylight?"ready":"none";
       renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
       renderer.domElement.dataset.draftWalls=String(state.walls.length);
@@ -1663,6 +1718,24 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
           registerShellComponent(mesh,next!.levelId+":"+section.id,"Independent roof "+section.id);
         }
+        for(const section of next?.roofSections?.some(s=>s.outline)?next?.roofUnion?.meshes??[]:[]){
+          // The lined underside shows over eaves, patios and porches. Indoors it is hidden by the ceilings.
+          const down=section.vertices.map(v=>[v[0],v[1]-roofOptions.fasciaM,v[2]] as [number,number,number]);
+          const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(down.flat(),3));g.computeVertexNormals();
+          const maps=details.get("plaster"),paint=roofOptions.materials.soffit;
+          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:paint?.color??0xf4f2ec,roughness:.88,side:THREE.DoubleSide,normalMap:maps.normalMap??null,roughnessMap:maps.roughnessMap??null}));
+          m.name="Sloping soffit lining";m.userData.surfaceKind="roof";m.receiveShadow=true;m.castShadow=false;shellGroup.add(m);
+        }
+        for(const post of (roofOptions.posts??[]).filter(p=>p.levelId===next?.levelId)){
+          const m=new THREE.Mesh(new THREE.BoxGeometry(post.widthM,post.heightM,post.widthM),colorbondMetalTrimMaterial(roofOptions.materials["verandah-post"]?.color??0x3a4046));
+          m.position.set(post.x,post.heightM/2,post.z);m.name="Patio post";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);
+        }
+        for(const beam of (roofOptions.beams??[]).filter(b=>b.levelId===next?.levelId)){
+          const a=new THREE.Vector3(...beam.from),b=new THREE.Vector3(...beam.to),along=b.clone().sub(a),length=along.length();if(length<.05)continue;
+          const m=new THREE.Mesh(new THREE.BoxGeometry(beam.widthM,beam.depthM,length),colorbondMetalTrimMaterial(roofOptions.materials["verandah-beam"]?.color??0x3a4046));
+          const z=along.normalize(),x=new THREE.Vector3(z.z,0,-z.x).normalize();m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,new THREE.Vector3().crossVectors(z,x),z));
+          m.position.copy(a).lerp(b,.5);m.name="Patio beam";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);
+        }
         for(const join of next?.roofUnion?.joins??[]){
           const vertices=roofJoinTrim(join,roofOptions.fasciaM);if(!vertices.length)continue;
           const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
@@ -1672,9 +1745,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const junctionGutters=roofGutterMeshes(next?.roofUnion?.joins??[],roofOptions.gutterWidthM,roofOptions.gutterDepthM);
         if(junctionGutters.length){const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(junctionGutters.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,colorbondMetalTrimMaterial(roofOptions.materials.gutter?.color??0x383e43));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);}
         for(const component of next?.gableDrafts??[]){
-          const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
-          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));
-          m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Independent gable "+component.id.split("@")[1]);
+          const m=closingWallMesh(component,walls.filter(w=>w.levelId===next!.levelId),wallTextures,roofComponentMaterial(roofOptions,component.id)?.color);
+          shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Independent gable "+component.id.split("@")[1]);
         }
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
@@ -1684,6 +1756,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
               const {geometry,material}=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(roofOptions,face.id),false,roofRelief.get(face.id));
               const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
               registerShellComponent(mesh,next.levelId+":"+face.id,"Roof face "+(face.id.split("@")[1]??""));
+            }
+            if(!next.gableDrafts?.length){
+              const gableVerts=split.gables.length?split.gables:(next.gableCandidates??[]).flatMap(g=>g.vertices);
+              for(const gable of gableComponents(gableVerts)){
+                const {geometry,material}=roofSurfaceVisual(gable.vertices,details,roofComponentMaterial(roofOptions,gable.id)??{color:0xe3ddd1,material:"painted"},true);
+                const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.userData.autoGable=true;mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
+                registerShellComponent(mesh,next.levelId+":"+gable.id,"Gable "+(gable.id.split("@")[1]??""));
+              }
             }
             continue;
           }
@@ -1784,8 +1864,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const junctionParts=[...(local?.roofUnion?.joins??[]).map(j=>({vertices:roofJoinTrim(j,options.fasciaM),color:options.materials.flashing?.color??0x666b70})),{vertices:roofGutterMeshes(local?.roofUnion?.joins??[],options.gutterWidthM,options.gutterDepthM),color:options.materials.gutter?.color??0x555b60}];
         for(const part of junctionParts){if(!part.vertices.length)continue;const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));g.computeVertexNormals();const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:part.color,side:THREE.DoubleSide,roughness:.65}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);}
             for(const component of local?.gableDrafts??[]){
-              const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
-              const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(settings.roofOptions??DEFAULT_ROOF_OPTIONS,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);
+              const mesh=closingWallMesh(component,state.walls.filter(w=>w.levelId===id),wallTextures,roofComponentMaterial(settings.roofOptions??DEFAULT_ROOF_OPTIONS,component.id)?.color);mesh.position.y=y;stackedShells.add(mesh);
             }
         for(const s of local?.surfaces??[]){
           if(s.kind==="ceiling")continue;
@@ -1794,6 +1873,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             for(const face of roofFaceComponents(split.skin)){
               const visual=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(options,face.id),false);
               const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+            }
+            if(!local?.gableDrafts?.length){
+              const gableVerts=split.gables.length?split.gables:(local?.gableCandidates??[]).flatMap(g=>g.vertices);
+              for(const gable of gableComponents(gableVerts)){
+                const visual=roofSurfaceVisual(gable.vertices,details,roofComponentMaterial(options,gable.id)??{color:0xe3ddd1,material:"painted"},true);
+                const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.userData.autoGable=true;mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+              }
             }
             stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));continue;
           }
@@ -1845,7 +1931,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
       for(const child of [...junctionLayer.children]){junctionLayer.remove(child);if(child instanceof THREE.Mesh){child.geometry.dispose();(Array.isArray(child.material)?child.material:[child.material]).forEach(m=>m.dispose());}}
-      for(const id of new Set(active.map(w=>w.levelId))){const junctions=junctionBackingMesh(active.filter(w=>w.levelId===id));if(junctions){junctions.position.y=offset(id);junctionLayer.add(junctions);}}
+      for(const id of new Set(active.map(w=>w.levelId))){const here=active.filter(w=>w.levelId===id),drops=[...new Set(here.map(w=>w.floorDropM??0))];for(const drop of drops){const junctions=junctionBackingMesh(drop?here.filter(w=>w.floorDropM===drop).map(w=>({...w,heightM:drop,endHeightM:undefined,openings:[]})):wallsFromMainFloor(here));if(junctions){junctions.position.y=offset(id)-drop;junctionLayer.add(junctions);}}}
       itemView.clear();
       draftItemHosts = [];
       const joins=new Map([...new Set(active.map(w=>w.levelId))].flatMap(id=>[...wallCornerJoins(active.filter(w=>w.levelId===id)).entries()]));
@@ -1868,8 +1954,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const id=doorKey(wall.proposalId,opening.openingId);
           if(openDoors.has(id))nextOpenDoors.add(id);
         }
-        group.position.y=offset(wall.levelId);
-        const runs=corniceContactRuns(wall,ceilings.filter(c=>c.levelId===wall.levelId)),corniceKey=JSON.stringify(runs);
+        group.position.y=offset(wall.levelId)-(wall.floorDropM??0);
+        const runs=corniceContactRuns(wall,ceilings.filter(c=>c.levelId===wall.levelId).map(c=>wall.floorDropM?{...c,heightM:c.heightM+wall.floorDropM}:c)),corniceKey=JSON.stringify(runs);
         if(group.userData.corniceKey!==corniceKey){
           const old=group.children.find(c=>c.userData.nominalCornice);
           if(old instanceof THREE.Mesh){group.remove(old);old.geometry.dispose();(Array.isArray(old.material)?old.material:[old.material]).forEach(m=>m.dispose());}
@@ -2487,6 +2573,26 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         case "plan": offset.set(0, distance, 0.0001); break;
         case "north": offset.set(0, diagonal * 0.3, distance); break;
         case "east": offset.set(distance, diagonal * 0.3, 0); break;
+        case "walk": {
+          // Eye-level desktop walkthrough (1.65 m) — into a specific room if point is provided, otherwise house centre
+          controls.enableRotate = true;
+          controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+          const eyeY = requestedCamera.point?.[1] ?? 1.65;
+          if (requestedCamera.point) {
+            const [rx, , rz] = requestedCamera.point;
+            camera.position.set(rx - 0.65, eyeY, rz + 0.65);
+            controls.target.set(rx + 0.85, eyeY, rz - 0.85);
+          } else {
+            camera.position.set(center.x, eyeY, bounds.max.z + 2.2);
+            controls.target.set(center.x, eyeY, center.z);
+          }
+          camera.up.set(0, 1, 0);
+          camera.lookAt(controls.target);
+          controls.update();
+          camera.updateMatrixWorld(true);
+          lastCameraSerial = requestedCamera.serial;
+          return;
+        }
         default: offset.set(distance * 0.75, distance * 0.6, distance * 0.75);
       }
       controls.enableRotate=requestedCamera.mode!=="plan";
@@ -2500,10 +2606,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       controls.update();
       camera.updateMatrixWorld(true);
       lastCameraSerial = requestedCamera.serial;
+      // A link can open the house from one standing point: ?view=x,y,z,toX,toY,toZ in metres.
+      const standing=(new URLSearchParams(window.location.search).get("view")??"").split(",").map(Number);
+      if(standing.length===6&&standing.every(Number.isFinite)&&requestedCamera.mode==="isometric"){
+        camera.position.set(standing[0],standing[1],standing[2]);controls.target.set(standing[3],standing[4],standing[5]);
+        camera.lookAt(controls.target);controls.update();camera.updateMatrixWorld(true);
+      }
     }
     function pointerDown(e: PointerEvent) {
       if (renderer.xr.isPresenting || e.button !== 0 || !e.isPrimary ||
-          e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !trackPointer(e)) return;
+          e.altKey || e.ctrlKey || e.metaKey || !trackPointer(e)) return;
       // A throttled frame can still be displaying the previous view or selection.
       // Apply pending input state before taking the ray for a new gesture.
       applyRequestedCamera();
@@ -2512,14 +2624,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       if(captureFlag())return;
+      const directDragAllowed = visualSettings.current.desktopNavMode === "edit" || e.shiftKey;
       const resizing = startResize();
-      // An explicit draft pick takes precedence over stale object handles.
-      const explicitDraft=!resizing&&!slabPlacement ? stackedGesture()??selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null) : null;
-      let object=resizing||explicitDraft||slabPlacement?null:startObject();
-      let target=resizing||object||explicitDraft||slabPlacement?null:pickObject();
-      if(target?.kind==="slab"){object=beginSlabBodyDrag(target,raycaster.ray);if(object)target=null;}
-      const gesture = explicitDraft ?? (resizing||object||target||slabPlacement ? null : draftGesture());
-      startPointer = { id: e.pointerId, x: e.clientX, y: e.clientY, gesture, resize: resizing, object,target,context: pointerContext() };
+      // In Navigate mode (default), left-drag rotates the camera even over walls/objects.
+      // Only explicit resize/grip handles or Edit Drag mode (or Shift+drag) hijack the mouse to move geometry.
+      const explicitGrip = !resizing && !slabPlacement ? selectedDraftGrip() : null;
+      const explicitDraft = !resizing && !slabPlacement
+        ? explicitGrip ?? (directDragAllowed ? (stackedGesture() ?? (directSelection.current.kind !== "auto" ? draftGesture() : null)) : null)
+        : null;
+      let object = !directDragAllowed || resizing || explicitDraft || slabPlacement ? null : startObject();
+      let target = !directDragAllowed || resizing || object || explicitDraft || slabPlacement ? null : pickObject();
+      if (target?.kind === "slab") { object = beginSlabBodyDrag(target, raycaster.ray); if (object) target = null; }
+      const gesture = explicitDraft ?? (!directDragAllowed || resizing || object || target || slabPlacement ? null : draftGesture());
+      startPointer = { id: e.pointerId, x: e.clientX, y: e.clientY, gesture, resize: resizing, object, target, context: pointerContext() };
       if (gesture || resizing || object || target || slabPlacement) {
         // Do not change the DOM selection bar while a pointer is held: its layout
         // can move the canvas and invalidate the drag ray. Select on release.
@@ -2574,6 +2691,17 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(start.gesture.direct&&"previous" in start.gesture){updateDraftSelection(start.gesture.previous.proposalId);select(null);}
         }
         return;
+      }
+      if (!start.gesture && !start.object && !start.target && visualSettings.current.desktopNavMode === "navigate") {
+        const clickedTarget = pickObject();
+        if (clickedTarget) { chooseObject(clickedTarget); return; }
+        const clickedDraft = draftGesture();
+        if (clickedDraft?.direct && "previous" in clickedDraft) {
+          updateDraftSelection(clickedDraft.previous.proposalId);
+          select(null);
+          reportTool("Selected " + clickedDraft.kind + " · drag handles, hold Shift+drag, or switch to Edit Drag to move.");
+          return;
+        }
       }
       if(start.gesture?.direct&&"previous" in start.gesture){updateDraftSelection(start.gesture.previous.proposalId);select(null);reportTool("Selected draft "+start.gesture.kind+" · drag to move or use object details.");return;}
       const active = itemControls.current.active;
@@ -2678,8 +2806,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     function menuTarget(layout:ReturnType<typeof menuLayout>){
       if(!toolsOpen)return null;
       const rayHit=buildOverlay.menuHit(raycaster,layout);
+      if(!layout.radial&&menuStickFocus){
+        const target=resolveRectMenuFocus(layout,rayHit?.index??-1,menuFocus,menuRayAtStick);
+        menuStickFocus=target.stickFocus;
+        if(target.index>=0)return {index:target.index,action:layout.buttons[target.index].action};
+      }
       if(rayHit?.action)return rayHit;
-      if(!layout.radial&&menuStickFocus&&menuFocus>=0&&!layout.buttons[menuFocus]?.disabled&&layout.buttons[menuFocus])return {index:menuFocus,action:layout.buttons[menuFocus].action};
       if(layout.radial){
         const right=inputSources.find(s=>s?.handedness==="right");
         const i=thumbstickSector(standardThumbstick(right));
@@ -3168,7 +3300,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       try {
         const existing=renderer.xr.getSession();
         if(existing){await existing.end();return;}
-        renderer.xr.setFramebufferScaleFactor(xrFramebufferScale(visualSettings.current.quality));
+        renderer.xr.setFramebufferScaleFactor(xrFramebufferScaleForMode(visualSettings.current.quality, !!visualSettings.current.lockHighVr));
         session=await xr.requestSession("immersive-vr",{optionalFeatures:["local-floor","bounded-floor"]});
         if(vrClosed){await session.end();return;}
         requestedSession=session;
@@ -3176,7 +3308,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Local reference space is guaranteed by immersive VR; floor tracking is optional.
         renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
         await renderer.xr.setSession(session);
-        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.35);
+        // Use 0.5 peripheral foveation in standalone VR for sharp center vision + 35-45% GPU headroom (prevents Quest 3 side black voids).
+        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.lockHighVr?0:visualSettings.current.quality==="performance"?1:0.5);
         if(vrClosed)await session.end().catch(()=>{});
         else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
       } catch(error) {
@@ -3258,25 +3391,189 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         desktopInputUntil=performance.now()+120;
     };
     for(const type of ["pointerdown","pointerup","keydown","input","change"])window.addEventListener(type,yieldDesktopInput,true);
+    // Smooth desktop keyboard walk-around: Arrow keys / WASD to walk & strafe, Q/E for height, Shift to sprint
+    const walkKeys = new Set<string>();
+    const WALK_CODES = new Set([
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+      "KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE", "PageUp", "PageDown",
+    ]);
+    let walkShift = false;
+    let walkAlt = false;
+    let lastWalkNow = performance.now();
+    const kbWalkForward = new THREE.Vector3();
+    const kbWalkRight = new THREE.Vector3();
+    const kbWalkDelta = new THREE.Vector3();
+    const isTypingTarget = (target: EventTarget | null) =>
+      target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+    const onWalkKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || isTypingTarget(e.target)) return;
+      if (moveSettings.current.moveMode !== "inspect" && e.code.startsWith("Arrow")) return;
+      if (!WALK_CODES.has(e.code)) return;
+      e.preventDefault();
+      walkKeys.add(e.code);
+      walkShift = e.shiftKey;
+      walkAlt = e.altKey;
+    };
+    const onWalkKeyUp = (e: KeyboardEvent) => {
+      walkKeys.delete(e.code);
+      walkShift = e.shiftKey;
+      walkAlt = e.altKey;
+    };
+    const onWalkBlur = () => { walkKeys.clear(); walkShift = false; walkAlt = false; };
+    window.addEventListener("keydown", onWalkKeyDown);
+    window.addEventListener("keyup", onWalkKeyUp);
+    window.addEventListener("blur", onWalkBlur);
+
     renderer.setAnimationLoop((now) => {
       const presenting=renderer.xr.isPresenting;
       if(!presenting){
         const paused=document.hidden||sceneLoading.current();
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
-        if(performance.now()<desktopInputUntil||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
+        const walking = walkKeys.size > 0;
+        if(walking){
+          const dt = Math.min(0.05, Math.max(0.004, (now - lastWalkNow) / 1000));
+          const speed = walkShift ? 7.5 : walkAlt ? 1.2 : 3.4;
+          camera.getWorldDirection(kbWalkForward);
+          kbWalkForward.y = 0;
+          if (kbWalkForward.lengthSq() < 1e-6) kbWalkForward.set(0, 0, -1);
+          kbWalkForward.normalize();
+          kbWalkRight.crossVectors(kbWalkForward, camera.up).normalize();
+          kbWalkDelta.set(0, 0, 0);
+          if (walkKeys.has("ArrowUp") || walkKeys.has("KeyW")) kbWalkDelta.add(kbWalkForward);
+          if (walkKeys.has("ArrowDown") || walkKeys.has("KeyS")) kbWalkDelta.sub(kbWalkForward);
+          if (walkKeys.has("ArrowRight") || walkKeys.has("KeyD")) kbWalkDelta.add(kbWalkRight);
+          if (walkKeys.has("ArrowLeft") || walkKeys.has("KeyA")) kbWalkDelta.sub(kbWalkRight);
+          if (kbWalkDelta.lengthSq() > 0) kbWalkDelta.normalize().multiplyScalar(speed * dt);
+          if (walkKeys.has("KeyE") || walkKeys.has("PageUp")) kbWalkDelta.y += speed * 0.65 * dt;
+          if (walkKeys.has("KeyQ") || walkKeys.has("PageDown")) kbWalkDelta.y -= speed * 0.65 * dt;
+          if (camera.position.y + kbWalkDelta.y < 0.35) kbWalkDelta.y = Math.max(0, 0.35 - camera.position.y);
+          camera.position.add(kbWalkDelta);
+          controls.target.add(kbWalkDelta);
+        }
+        lastWalkNow = now;
+        if((!walking && performance.now()<desktopInputUntil)||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
         const state=[visualSettings.current.captureSerial,desktopGovernor.cap,flagRevision.current,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
-        if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
+        if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining||walking)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
       const renderStarted=performance.now();
       stationaryNavigation(now);
+      // Multi-user VR co-presence: animate remote Builder/Client avatars smoothly and sync poses over LAN/HTTPS.
+      const cpState = coPresenceRef.current;
+      const cpDt = lastAvatarTick ? Math.min(0.1, Math.max(0.001, (now - lastAvatarTick) / 1000)) : 0.016;
+      lastAvatarTick = now;
+      if (cpState.config) {
+        coPresenceLayer.tick(cpDt);
+        if (lastCoPresenceRoom && lastCoPresenceRoom !== cpState.config.room && lastCoPresencePeerId) {
+          void fetch(`/api/vr-studio/session/${encodeURIComponent(lastCoPresenceRoom)}/leave`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ peerId: lastCoPresencePeerId }),
+          }).catch(() => {});
+          coPresenceLayer.clear();
+          lastCoPresenceKnownDraftRev = 0;
+          lastCoPresenceSentDraftRev = -1;
+        }
+        lastCoPresenceRoom = cpState.config.room;
+        lastCoPresencePeerId = cpState.config.peerId;
+        if (!coPresenceInFlight && now - lastCoPresenceSync >= 140) {
+          coPresenceInFlight = true;
+          lastCoPresenceSync = now;
+          const activeCam = presenting ? renderer.xr.getCamera() : camera;
+          activeCam.getWorldPosition(cpHeadPos);
+          activeCam.getWorldQuaternion(cpHeadQuat);
+          cpHeadEuler.setFromQuaternion(cpHeadQuat, "YXZ");
+          let leftHand: [number, number, number] | null = null;
+          let rightHand: [number, number, number] | null = null;
+          let laser: { origin: [number, number, number]; target: [number, number, number] } | null = null;
+          if (presenting) {
+            for (let i = 0; i < controllers.length; i++) {
+              const src = inputSources[i];
+              if (!src) continue;
+              controllers[i].getWorldPosition(cpHandPos);
+              const pt: [number, number, number] = [
+                Math.round(cpHandPos.x * 1000) / 1000,
+                Math.round(cpHandPos.y * 1000) / 1000,
+                Math.round(cpHandPos.z * 1000) / 1000,
+              ];
+              if (src.handedness === "left") leftHand = pt;
+              else {
+                rightHand = pt;
+                controllers[i].getWorldDirection(cpLaserDir).negate();
+                cpLaserTarget.copy(cpHandPos).addScaledVector(cpLaserDir, 5.5);
+                laser = {
+                  origin: pt,
+                  target: [
+                    Math.round(cpLaserTarget.x * 1000) / 1000,
+                    Math.round(cpLaserTarget.y * 1000) / 1000,
+                    Math.round(cpLaserTarget.z * 1000) / 1000,
+                  ],
+                };
+              }
+            }
+          }
+          const cfg = cpState.config;
+          const sendDraft = cfg.role === "builder" && cpState.draft && cpState.draftRevision > lastCoPresenceSentDraftRev;
+          const payload = {
+            peerId: cfg.peerId,
+            name: cfg.name,
+            role: cfg.role,
+            workspace: cfg.workspace,
+            inVr: presenting,
+            head: [
+              Math.round(cpHeadPos.x * 1000) / 1000,
+              Math.round(cpHeadPos.y * 1000) / 1000,
+              Math.round(cpHeadPos.z * 1000) / 1000,
+            ],
+            yaw: Math.round(cpHeadEuler.y * 1000) / 1000,
+            pitch: Math.round(cpHeadEuler.x * 1000) / 1000,
+            leftHand,
+            rightHand,
+            laser,
+            knownDraftRevision: lastCoPresenceKnownDraftRev,
+            ...(sendDraft ? { draftRevision: cpState.draftRevision, draft: cpState.draft } : {}),
+          };
+          if (sendDraft) lastCoPresenceSentDraftRev = cpState.draftRevision;
+          void fetch(`/api/vr-studio/session/${encodeURIComponent(cfg.room)}/presence`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          })
+            .then(r => (r.ok ? (r.json() as Promise<CoPresenceResponse>) : null))
+            .then(data => {
+              if (!data || disposedScene) return;
+              coPresenceLayer.syncPeers(data.peers ?? [], cfg.peerId);
+              coPresenceRef.current.onPeers?.(data.peers ?? []);
+              if (data.sharedDraft && data.sharedDraftRevision > lastCoPresenceKnownDraftRev) {
+                lastCoPresenceKnownDraftRev = data.sharedDraftRevision;
+                coPresenceRef.current.onSharedDraft?.(data.sharedDraft, data.sharedDraftRevision);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              coPresenceInFlight = false;
+            });
+        }
+      } else if (lastCoPresenceRoom && lastCoPresencePeerId) {
+        const leaveRoom = lastCoPresenceRoom;
+        const leavePeer = lastCoPresencePeerId;
+        lastCoPresenceRoom = null;
+        lastCoPresencePeerId = null;
+        coPresenceLayer.clear();
+        void fetch(`/api/vr-studio/session/${encodeURIComponent(leaveRoom)}/leave`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ peerId: leavePeer }),
+        }).catch(() => {});
+      }
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
       if(presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;xrBudget={cap:xrQualityLimit(requestedQuality),slow:0,fast:0};}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?xrBudget.cap:softwareDesktop?0:desktopGovernor.cap);
+      const lockVr=!!visualSettings.current.lockHighVr;
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:presenting&&lockVr?requestedQuality:adaptiveRenderQuality(requestedQuality,presenting?xrBudget.cap:softwareDesktop?0:desktopGovernor.cap);
       renderer.domElement.dataset.effectiveQuality=activeQuality;renderer.domElement.dataset.activeRenderQuality=activeQuality;
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
@@ -3457,8 +3754,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(toolsOpen){
           const inputs=[workspace,recentItems,buildState,buildLevel,itemControls.current.items,itemControls.current.active,itemControls.current.canUndo,itemControls.current.turn,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt,finishContext,finishGroup,finishPage,cabinetPage,itemBrowser,selectedDraftId,stageMenuOpen,numberPad,budgetOpen,budgetPage,liveBudget.current.summary,visualSettings.current.quality,visualSettings.current.outdoor,
             interaction.current.mode,interaction.current.canUndo,interaction.current.canRedo,
-            visualSettings.current.independentSlabs,construction.current.slabMm,gestures.current.settings,
-            starterReset.current.canResetStarter,confirmStarterReset,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,resize.current.enabled,resize.current.projection];
+            visualSettings.current.independentSlabs,construction.current.slabMm,construction.current.shell,gestures.current.settings,
+            starterReset.current.canResetStarter,confirmStarterReset,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,teleportSettings.current.teleportAvailable,resize.current.enabled,resize.current.projection];
           // Immediate refresh for known changes; bounded fallback covers other live controls.
           if(!cachedMenu||inputs.some((v,i)=>v!==menuModelInputs[i])||now-lastMenuLayoutTime>=100){cachedMenu=menuLayout(prompt);menuModelInputs=inputs;lastMenuLayoutTime=now;}
         }
@@ -3482,7 +3779,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(toolsOpen&&displayedMenuLayout&&!displayedMenuLayout.radial){
           const stick=standardThumbstick(inputSources.find(s=>s?.handedness==="right"));
           if(Math.hypot(...stick)<.25)menuStickArmed=true;
-          else if(menuStickArmed&&Math.hypot(...stick)>.6){menuFocus=adjacentMenuButton(displayedMenuLayout,menuFocus,stick[0],stick[1]);menuStickFocus=true;menuStickArmed=false;}
+          else if(menuStickArmed&&Math.hypot(...stick)>.6){menuFocus=adjacentMenuButton(displayedMenuLayout,menuFocus,stick[0],stick[1]);menuRayAtStick=buildOverlay.menuHit(raycaster,displayedMenuLayout)?.index??-1;menuStickFocus=true;menuStickArmed=false;}
         }
         const hover=toolsOpen&&active>=0&&displayedMenuLayout?menuTarget(displayedMenuLayout):null;
         if(displayedMenuLayout&&(hover?.index??-1)!==lastMenuHover){
@@ -3654,9 +3951,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const outdoor=visualSettings.current.outdoor&&!topEditing();
       // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
       if(activeQuality!=="performance"&&activeMood==="daylight"&&buildState.walls.length)ensureArchitecturalHDR();
-      const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
+      const photographicSky=outdoor&&activeMood==="daylight"&&outdoorHdr!==null;
+      ground.position.y=-lowestFloorDrop(build.current.buildState.ceilings);presentationFloor.position.y=ground.position.y-.01;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance",VISUAL_PRESETS[activeMood].sunPosition);
-      const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
+      const budget=realismBudget(activeQuality,renderer.xr.isPresenting,lockVr);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
       const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
       const daylightChanged=!daylightKey.every((v,i)=>v===windowLightKey[i]);
@@ -3852,10 +4150,28 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());renderer.domElement.dataset.lodTriangleSavings=String(itemView.lodTriangleSavings());
       finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
       renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
+      const staticOptKey=[surfaceVisibilityKey,lastAddedWall,currentShell,roomFinishInputs,currentStage,activeMood,activeQuality,wallDaylight,ceilingDaylight];
+      const staticOptChanged=staticOptKey.length!==lastStaticOptKey.length||!staticOptKey.every((v,i)=>Object.is(v,lastStaticOptKey[i]));
+      if(staticOptChanged){
+        lastStaticOptKey=staticOptKey;
+        pruneMicroShadowCasters([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],0.16);
+        freezeStaticMatrices([wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer,junctionLayer]);
+      }
+      // Never rebuild GPU static batches on pointer/controller hover (prevents 300ms stalls in Quest 3 VR!).
+      const batchSkipIds=new Set<string>();
+      if(selectedDraftId)batchSkipIds.add(selectedDraftId);
+      staticArchBatch.refresh(
+        [wallAdditionLayer,shellGroup,stackedShells,roomFinishLayer],
+        staticOptKey,
+        !topEditing()&&!appliedProjection&&!modelDragActive(),
+        batchSkipIds,
+      );
+      lastBatchSaved=staticArchBatch.saved();
+      renderer.domElement.dataset.staticBatchDrawSavings=String(lastBatchSaved);
       refreshFlags();
       renderer.render(scene, camera);
       const frameWorkMs=performance.now()-renderStarted;
-      if(!presenting)desktopGovernor.complete(now,frameWorkMs);
+      if(!presenting&&!staticOptChanged)desktopGovernor.complete(now,frameWorkMs);
       // P15: Rolling live performance & pool telemetry exposed for Desktop & Quest 3 diagnostics
       const perfSnap=perfTelemetry.recordFrame(now,frameWorkMs,renderer.info);
       if(perfSnap){
@@ -3877,9 +4193,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
             const target=(renderer.xr.getSession() as (XRSession&{frameRate?:number})|null)?.frameRate??72;
-            const adaptation=xrQualityWindow(requestedQuality,xrBudget,fps,target,renderer.xr.getFoveation());
-            xrBudget=adaptation;
-            if(adaptation.nextFoveation!==undefined)renderer.xr.setFoveation(adaptation.nextFoveation);
+            if(visualSettings.current.lockHighVr){
+              xrBudget={cap:xrQualityLimit(requestedQuality),slow:0,fast:0};
+              if(renderer.xr.getFoveation()!==undefined&&renderer.xr.getFoveation()!==0)renderer.xr.setFoveation(0);
+            }else{
+              const adaptation=xrQualityWindow(requestedQuality,xrBudget,fps,target,renderer.xr.getFoveation());
+              xrBudget=adaptation;
+              if(adaptation.nextFoveation!==undefined)renderer.xr.setFoveation(adaptation.nextFoveation);
+            }
 
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
@@ -3934,9 +4255,22 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(closingSession)void closingSession.end().catch(()=>{});
       renderer.setAnimationLoop(null);
       for(const type of ["pointerdown","pointerup","keydown","input","change"])window.removeEventListener(type,yieldDesktopInput,true);
+      window.removeEventListener("keydown", onWalkKeyDown);
+      window.removeEventListener("keyup", onWalkKeyUp);
+      window.removeEventListener("blur", onWalkBlur);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("dragover", dragOver);
       renderer.domElement.removeEventListener("drop", dropItem);
+      if (lastCoPresenceRoom && lastCoPresencePeerId) {
+        void fetch(`/api/vr-studio/session/${encodeURIComponent(lastCoPresenceRoom)}/leave`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ peerId: lastCoPresencePeerId }),
+        }).catch(() => {});
+      }
+      coPresenceLayer.dispose();
+      staticArchBatch.dispose();
+      renderer.domElement.removeEventListener("wheel", onCanvasWheel);
       renderer.domElement.removeEventListener("pointerdown", pointerDown, true);
       renderer.domElement.removeEventListener("pointerup", pointerUp);
       renderer.domElement.removeEventListener("pointermove", trackPointer);

@@ -46,5 +46,8 @@ test("visible menu dispatch rejects stale, disabled, moved or hidden targets",()
  assert.equal(displayedMenuAction(modify({disabled:true}),layout,index),null);
  assert.equal(displayedMenuAction(layout,modify({x:button.x+1}),index),null);
  assert.equal(displayedMenuAction(layout,modify({action:{area:"quest",action:"hide-tools"}}),index),null);
+ assert.equal(displayedMenuAction(layout,modify({label:button.label+" changed"}),index),null);
+ assert.equal(displayedMenuAction(layout,modify({active:!button.active}),index),null);
+ assert.equal(displayedMenuAction(layout,modify({swatch:123}),index),null);
  assert.deepEqual(displayedMenuAction(layout,{...layout,note:"New status"},index),button.action);
 });

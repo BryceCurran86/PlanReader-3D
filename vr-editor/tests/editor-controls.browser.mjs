@@ -63,7 +63,7 @@ try {
   const selection=page.locator("#selected-draft-object");
   // Distinct sibling panel keys must survive repeated selection updates.
   const outlinePanels=page.locator("details > summary").filter({hasText:/^Irregular local footprint/});
-  const finishPanels=page.locator("details > summary").filter({hasText:/^Custom floor coverings$/});
+  const finishPanels=page.locator("details > summary").filter({hasText:/^Custom floor coverings\b/});
   assert.equal(await outlinePanels.count(),1,"One active-level footprint editor");
   assert.equal(await finishPanels.count(),1,"One active-level floor finish editor");
   for(let i=0;i<8;i++){
@@ -117,7 +117,7 @@ try {
   assert.equal(await thickness.inputValue(),nextSlab);
   const shellUndo=page.locator(".build-tools").getByRole("button",{name:"Undo",exact:true});
   const shellRedo=page.locator(".build-tools").getByRole("button",{name:"Redo",exact:true});
-  assert.equal(await shellUndo.getAttribute("title"),"Undo roof and main slab");
+  assert.equal(await shellUndo.getAttribute("title"),"Undo roof and main slab (Ctrl+Z)");
   await shellUndo.click();
   assert.equal(await thickness.inputValue(),priorSlab,"Undo must restore the actual slab setting");
   assert.equal(await pitch.inputValue(),nextPitch,"Slab undo must retain the roof edit");

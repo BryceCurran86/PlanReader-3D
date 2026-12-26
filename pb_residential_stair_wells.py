@@ -1,7 +1,8 @@
 """CL24: stairs read from drawn treads, so an upper floor can leave the stair opening out of its floor area.
 
 A flight is a run of evenly spaced, equally wide tread lines at a stair going; an UP or DN beside it is required, so
-tiles, decking and hatching are not stairs. The well reaches the walls the drawing shows round the flights, never a
+tiles, decking and hatching are not stairs. Where the sheet prints neither, the one walking line drawn up the middle of the
+treads stands in for it: a tile grid has many lines that way and decking has none. The well reaches the walls the drawing shows round the flights, never a
 guessed size. ``DN`` means the floor is open over the stair; ``UP`` alone means the floor runs under it.
 """
 from __future__ import annotations
@@ -23,6 +24,8 @@ SIDE_GAP_MM = 250.0
 LANDING_MM = 1500.0
 LABEL_REACH_MM = 500.0
 SAME_STAIR_TOL = 0.05
+UNMARKED_GOING_MM = 292.0
+WALKING_LINE_SHARE = 0.6
 _DIRECTION = re.compile(r"^(UP|DN|DOWN)\b\.?", re.IGNORECASE)
 
 Box = tuple[float, float, float, float]
@@ -110,15 +113,53 @@ def _to_wall(page_box: Box, side: int, reach: float, walls: Sequence[Any]) -> fl
     return level if best is None else level - best if side < 2 else level + best
 
 
+def _page_box(group: Sequence[Any], axis: str) -> tuple[list[Box], Box]:
+    parts = [_extent(g) if axis == "h" else (_extent(g)[1], _extent(g)[0], _extent(g)[3], _extent(g)[2]) for g in group]
+    return parts, (min(p[0] for p in parts), min(p[1] for p in parts), max(p[2] for p in parts), max(p[3] for p in parts))
+
+
+def _has_one_walking_line(run: Sequence[tuple[float, float, float]], axis: str, drawings: Any, mm: float) -> bool:
+    """One line, and only one, crosses the treads along the flight; 300 mm treads could be tiles, so they need a printed mark."""
+    if (run[-1][0] - run[0][0]) / (len(run) - 1) * mm > UNMARKED_GOING_MM:
+        return False
+    lo, first, hi, last = _extent(run)
+    inset, lengths = 0.06 * (hi - lo), {}
+    for drawing in drawings:
+        for item in drawing.get("items") or ():
+            if item[0] != "l":
+                continue
+            a, b = item[1], item[2]
+            p, q = ((a.x, a.y), (b.x, b.y)) if axis == "h" else ((a.y, a.x), (b.y, b.x))
+            shared = min(max(p[1], q[1]), last) - max(min(p[1], q[1]), first)
+            if abs(p[0] - q[0]) <= 0.3 and lo + inset < p[0] < hi - inset and shared > 0:
+                key = round(p[0] * mm / 60.0)
+                lengths[key] = lengths.get(key, 0.0) + shared
+    return sum(v >= WALKING_LINE_SHARE * (last - first) for v in lengths.values()) == 1
+
+
+def floor_without_the_stairs(regions: Sequence[Mapping[str, Any]], wells: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[dict[str, Any]]:
+    """The rooms with the area of a stair known by its walking line alone left out of their floor; the walls round them stay as they are."""
+    holes = [box(*w["bbox_pdf_pts"]) for w in wells if not w.get("directions")]
+    out = [dict(r) for r in regions]
+    if not holes:
+        return out
+    stairs, m2 = unary_union(holes), (mm_per_pt / 1000.0) ** 2
+    for row in out:
+        if len(row.get("polygon_pdf_pts") or ()) < 3:
+            continue
+        shared = Polygon(row["polygon_pdf_pts"]).buffer(0).intersection(stairs).area * m2
+        if shared >= 0.05 and shared < float(row["area_m2"]):
+            row.update(area_m2=round(float(row["area_m2"]) - shared, 3), stair_left_out_m2=round(shared, 3))
+    return out
+
+
 def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Sequence[Any], mm_per_pt: float | None,
                      regions: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
-    """Every stair on the page that is drawn with treads and marked UP or DN."""
+    """Every stair on the page that is drawn with treads and marked UP or DN, or has its walking line drawn."""
     if not mm_per_pt or mm_per_pt <= 0:
         return []
     marks = [(m.group(1).upper().replace("DOWN", "DN"), 0.5 * (float(w[0]) + float(w[2])), 0.5 * (float(w[1]) + float(w[3])))
              for w in words for m in [_DIRECTION.match(str(w[4]).strip())] if m and len(str(w[4]).split()) == 1]
-    if not marks:
-        return []
     wells = []
     for axis, lines in _tread_lines(drawings, mm_per_pt).items():
         runs = _flights(lines, mm_per_pt)
@@ -129,14 +170,17 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
             runs = rest
             if len(group[0]) < MIN_TREADS or any(len(g) > MAX_TREADS for g in group):
                 continue
-            parts = [_extent(g) if axis == "h" else (_extent(g)[1], _extent(g)[0], _extent(g)[3], _extent(g)[2]) for g in group]
-            b: Box = (min(p[0] for p in parts), min(p[1] for p in parts), max(p[2] for p in parts), max(p[3] for p in parts))
             near = LABEL_REACH_MM / mm_per_pt
+            parts, b = _page_box(group, axis)
             found = sorted({d for d, x, y in marks if b[0] - near <= x <= b[2] + near and b[1] - near <= y <= b[3] + near})
             if not found:
-                continue
+                # no mark: only the flights with a walking line of their own, never the tiles next door
+                group = [g for g in group if _has_one_walking_line(g, axis, drawings, mm_per_pt)]
+                if not group or max(map(len, group)) < MIN_TREADS:
+                    continue
+                parts, b = _page_box(group, axis)
             ends = {1, 3} if axis == "h" else {0, 2}
-            reach = [(LANDING_MM if side in ends and len(group) > 1 else SIDE_GAP_MM) / mm_per_pt for side in range(4)]
+            reach = [(LANDING_MM if side in ends and len(group) > 1 and found else SIDE_GAP_MM) / mm_per_pt for side in range(4)]
             well: Box = tuple(_to_wall(b, side, reach[side], walls) for side in range(4))  # type: ignore[assignment]
             wells.append({
                 "bbox_pdf_pts": [round(v, 2) for v in well],
@@ -145,8 +189,8 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
                 "directions": found, "floor_is_open": "DN" in found,
                 "tread_lines": [len(g) for g in group],
                 "going_mm": round((group[0][-1][0] - group[0][0][0]) / (len(group[0]) - 1) * mm_per_pt),
-                "under_stair_region_ids": [] if "DN" in found else _under_stair(regions, parts, axis, mm_per_pt),
-                "basis": "drawn_treads_with_up_dn_mark_bounded_by_drawn_walls", "quantity_authorized": False,
+                "under_stair_region_ids": [] if "DN" in found or not found else _under_stair(regions, parts, axis, mm_per_pt),
+                "basis": "drawn_treads_with_up_dn_mark_bounded_by_drawn_walls" if found else "drawn_treads_with_walking_line_bounded_by_drawn_walls", "quantity_authorized": False,
             })
     return wells
 

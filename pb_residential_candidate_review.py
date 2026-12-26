@@ -19,8 +19,8 @@ from pb_residential_cross_sheet_registration import (
     audit_dimension_chain_authority, register_residential_drawing_set,
 )
 from pb_residential_heights_ceilings import (
-    extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features,
-    ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages,
+    extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features, extract_rcp_ceiling_evidence,
+    ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages, ocr_words_on_a_roof_sheet,
 )
 from pb_residential_storey_footprints import storey_footprint
 from pb_residential_materials_measurements import (
@@ -50,6 +50,7 @@ from pb_residential_complete_trades import (
 )
 from pb_residential_ratebook_store import load_saved_ratebook
 from pb_residential_roof_exterior_costing import (
+    apply_costing_review_holds,
     compute_live_trade_costing,
     extract_and_measure_roof_exterior_envelope,
 )
@@ -169,10 +170,6 @@ def _bind_native_room_labels_to_unclassified_regions(
     return out
 
 
-# priced lines measured on the building's outline, which two floor plans of one building share
-_ROOF_OR_SLAB_RATE_RE = re.compile(r"slab_|roof_|eaves_|external_soffit|fascia|gutters|downpipes|insulation_roof")
-
-
 def collect_candidate_evidence(source, digest, result, dimension_stage, registration, *, progress=lambda _:None, storey=None, opening_heights=None):
     """Read-only sidecar for a completed, identity-bound candidate page.
 
@@ -280,11 +277,24 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         openings=_audit_openings(result["openings"])
     # CL14/CL19: a height the plan does not print is read from the elevation or schedule that shows the opening.
     read_heights=opening_heights(page_index,openings["openings"],words) if opening_heights is not None else {}
+    from pb_residential_opening_heights import garage_door_heights_printed_beside
+    read_heights={**read_heights,**garage_door_heights_printed_beside([o for o in openings["openings"] if not o.get("opening_height_mm")],words,page_index=page_index)}
     from pb_residential_heights_ceilings import entered_opening_heights, opening_height_kind
     typed_openings=entered_opening_heights()
     if typed_openings:
         read_heights={**{str(o.get("opening_id")):{"height_mm":typed_openings[opening_height_kind(o.get("opening_category"))],"height_source":"entered_by_the_estimator"}
                          for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category")) in typed_openings},**read_heights}
+    # a door the plans give no height takes the standard height for its ceiling: 2,040 mm, or 2,340 mm under a ceiling of 3,000 mm or more
+    from pb_residential_heights_ceilings import (
+        STANDARD_DOOR_SOURCE, STANDARD_GARAGE_DOOR_HEIGHT_MM, STANDARD_GARAGE_DOOR_SOURCE, entered_wall_height as _entered_wall, standard_door_height_mm)
+    door_mm=standard_door_height_mm(heights.get("ceiling_height_mm") or result.get("authenticated_ceiling_height_mm") or heights.get("plate_height_mm")
+                                     or _entered_wall(page_index))
+    if door_mm and not (heights.get("joinery_head_height_mm") or result.get("authenticated_door_height_mm")):    # a head height the plans print wins
+        read_heights={**{str(o.get("opening_id")):{"height_mm":door_mm,"height_source":STANDARD_DOOR_SOURCE}
+                         for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="door"},**read_heights}
+    # a garage door the plans give no height is 2,400 mm
+    read_heights={**{str(o.get("opening_id")):{"height_mm":STANDARD_GARAGE_DOOR_HEIGHT_MM,"height_source":STANDARD_GARAGE_DOOR_SOURCE}
+                     for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="garage_door"},**read_heights}
     if read_heights:
         openings=_audit_openings([
             dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm","opening_category")
@@ -311,6 +321,17 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     heights["physical_height_assignment_authenticated"]=False
     openings["nominal_joinery_head_observation_mm"]=heights.get("joinery_head_height_mm")
     features=extract_ceiling_pitches_and_features(source,page_indices=sorted({page_index}|set(height_pages)|roof_pages))
+    try:
+        rcp_pages = [
+            int(r["page_index"])
+            for r in ((registration or {}).get("sheets") or ())
+            if any(k in str(r.get("sheet_role") or r.get("drawing_type") or "").lower() for k in ("rcp", "ceiling"))
+        ]
+        features["rcp_evidence"] = extract_rcp_ceiling_evidence(
+            source, rcp_page_indices=rcp_pages or None, ocr_engine=None
+        )
+    except Exception:
+        features["rcp_evidence"] = {"status": "NOT_PRESENT_IN_SET", "rcp_page_indices": []}
     features["room_pitch_assignment_authenticated"]=False
     # CL28: bulkheads the plan shows by a keyed hatch. The key is often outlined text, so it needs the OCR words.
     from pb_residential_bulkhead_hatch import find_keyed_bulkheads, page_text_reader
@@ -480,6 +501,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         registration=registration,
         floor_plan_page_index=page_index,
         ocr_page_text=ocr_text_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else None,
+        read_picture=lambda sheet: ocr_words_on_a_roof_sheet(source, sheet, height_ocr or _height_ocr_engine()),
         external_wall_net_area_m2=wall_m_nt.get("external_wall_net_area_m2"),
         external_wall_gross_area_m2=wall_m_nt.get("external_wall_gross_area_m2"),
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
@@ -495,6 +517,11 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     cj=roof_exterior["ceiling_wall_junctions"]
     ef=roof_exterior["external_finishes"]
     nine_trade_takeoff["roof_and_exterior"]=roof_exterior
+    from pb_residential_high_windows import HIGH_RE, read_high_windows
+    if any(HIGH_RE.search(str(w[4])) for w in words) and scale:
+        with fitz.open(source) as doc:
+            sheets = [page_text(doc[i], "words") for i in range(len(doc)) if i != page_index]
+        nine_trade_takeoff["high_windows"] = read_high_windows(words, included, mm_per_pt=float(scale), other_sheets=sheets)
     nine_trade_takeoff["trade_ledger"].extend([
         {
             "trade": "10_roof_gables_fascia_gutters",
@@ -599,8 +626,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         registration=registration,
         floor_plan_page_index=page_index,
     )
-    if not on_ground:    # the electrical sheets cover the whole house: booked once, on the lowest storey
-        elec_plumb["electrical"].update(acknowledged=False, status="COUNTED_ON_LOWEST_STOREY", total_fixture_count=0, counts_by_type={})
+    if not on_ground and elec_plumb["electrical"]["acknowledged"]:
+        elec_plumb["electrical"].update(acknowledged=False, status="DEFERRED_TO_LOWEST_STOREY_UNVERIFIED",
+                                       total_fixture_count=None, counts_by_type={})
     complete_trades = {
         "slab_and_siteworks": slab_sw,
         "roof_details_and_insulation": roof_ins,
@@ -649,8 +677,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             "unit": "m²",
             "notes": (
                 f"floor={wp_takeoff.get('floor_membrane_m2')} m², shower_walls={wp_takeoff.get('shower_wall_membrane_m2')} m², "
-                f"upturn={wp_takeoff.get('wall_floor_upturn_150mm_lm')} lm, waterstops={wp_takeoff.get('doorway_waterstop_angles_lm')} lm"
+                f"upturn={wp_takeoff.get('wall_floor_upturn_150mm_lm')} lm, waterstops={wp_takeoff.get('doorway_waterstop_angles_lm')} lm, "
+                f"shower_basis={wp_takeoff.get('shower_wall_basis')}"
                 + (f", not measured: {'; '.join(wp_takeoff['unresolved_wet_rooms'])}" if wp_takeoff.get("unresolved_wet_rooms") else "")
+                + (f", unclosed wet rooms: {'; '.join(wp_takeoff['unclosed_wet_rooms'])}" if wp_takeoff.get("unclosed_wet_rooms") else "")
             ),
         },
         {
@@ -682,17 +712,18 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         gst_pct=saved_rb.get("gst_pct", 10.0),
     )
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
-    from pb_residential_takeoff_schedule import build_takeoff_schedule, levels_on_one_plan, printed_floor_area
+    from pb_residential_takeoff_schedule import (
+        build_takeoff_schedule,
+        levels_on_one_plan,
+        printed_floor_area,
+    )
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
         openings=result.get("openings") or (),
         storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
         tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or ())
-    if (storey or {}).get("may_count_twice"):
-        for line in live_trade_costing.get("lines") or ():
-            if _ROOF_OR_SLAB_RATE_RE.match(str(line.get("rate_key") or "")):
-                line["check_first"]="May be counted on more than one floor. Check before use."
+    apply_costing_review_holds(live_trade_costing,nine_trade_takeoff)
     with fitz.open(source) as plan_doc:
         levels=levels_on_one_plan((page_text(plan_doc[page_index],"text") or "").splitlines())
     if levels: nine_trade_takeoff["schedule"]["levels_on_this_plan"]=list(levels)
@@ -799,6 +830,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             resolved_regions=consolidated_regions or (result.get("regions") or []),
             structural_wall_segments_pdf_pts=result.get("structural_wall_segments_pdf_pts") or [],
             electrical_page_index=_elec_idx,
+            ocr_words=result.get("ocr_words") or [],
         )
     except Exception:
         source_fixtures_and_electrical = {}

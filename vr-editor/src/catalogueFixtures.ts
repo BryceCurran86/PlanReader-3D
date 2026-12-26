@@ -355,6 +355,16 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "alarm":
     case "downlight":
     case "fan":
+      if(shape==="downlight"&&w<.2){
+        // Recessed: the can sits up inside the ceiling, so only a thin trim ring shows below the plasterboard.
+        const trim=mesh(new THREE.RingGeometry(w*.39,w*.5,40),0,0,.003,white);trim.name="Downlight bezel";trim.castShadow=false;
+        const lip=mesh(new THREE.CylinderGeometry(w*.5,w*.5,.003,40,1,true),0,0,.0015,white);lip.rotation.x=Math.PI/2;lip.name="Downlight trim edge";lip.castShadow=false;
+        const diffuser=mesh(new THREE.CircleGeometry(w*.39,32),0,0,.0035,lens);diffuser.name="Downlight luminous diffuser";diffuser.castShadow=false;
+        const halo=new THREE.Mesh(sharedUnitQuad(),recessedDownlightHaloMaterial());
+        halo.position.set(0,0,.004);halo.scale.set(w*2.6,w*2.6,1);
+        halo.name="Downlight warm halo";halo.castShadow=false;halo.receiveShadow=false;group.add(halo);
+        break;
+      }
       disk(w / 2, d * 0.65, 0, 0, d * 0.35);
       disk(w * 0.39, d * 0.28, 0, 0, d * 0.76, shape === "downlight" ? lens : detail);
       if (shape === "alarm") {

@@ -87,3 +87,16 @@ def test_tags_printed_without_an_opening_are_reported():
     words = [(x, 0, x + 5, 5, t) for x, t in ((0, "W01"), (10, "W02"), (20, "W-03"), (30, "W01"), (40, "D1"), (50, "WM"))]
     rows = printed_tag_shortfall(words, [{"gap_kind": "glazed"}, {"kind": "swing"}])
     assert rows == [{"kind": "window", "tags_printed": 3, "openings_read": 1, "tags": ["W01", "W02", "W03"]}]
+
+
+def test_unrelated_openings_do_not_hide_distinct_tag_shortfalls():
+    words = [(x, 0, x + 5, 5, tag) for x, tag in ((0, "W1"), (10, "W2"), (20, "D1"), (30, "D2"))]
+    candidates = [
+        {"gap_kind": "glazed"},
+        {"kind": "swing"},
+        {"opening_category": "open_passage"},
+        {"opening_category": "sliding_door", "gap_kind": "glazed"},
+    ]
+    rows = {r["kind"]: r for r in printed_tag_shortfall(words, candidates)}
+    assert rows["window"]["openings_read"] == 1
+    assert rows["door"]["openings_read"] == 1

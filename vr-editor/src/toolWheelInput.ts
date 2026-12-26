@@ -35,8 +35,15 @@ export function menuButtonAt(layout:MenuLayout,x:number,y:number):number {
 export function displayedMenuAction(shown:MenuLayout|null,current:MenuLayout,index:number):MenuLayout["buttons"][number]["action"]|null {
  if(!shown||shown.width!==current.width||shown.height!==current.height||shown.radial!==current.radial||!Number.isInteger(index)||index<0)return null;
  const before=shown.buttons[index],after=current.buttons[index];
- if(!before||!after||before.disabled||after.disabled||before.x!==after.x||before.y!==after.y||before.w!==after.w||before.h!==after.h||JSON.stringify(before.action)!==JSON.stringify(after.action))return null;
+ if(!before||!after||before.disabled||after.disabled||before.x!==after.x||before.y!==after.y||before.w!==after.w||before.h!==after.h||before.label!==after.label||!!before.active!==!!after.active||before.swatch!==after.swatch||JSON.stringify(before.action)!==JSON.stringify(after.action))return null;
  return before.action;
+}
+
+/** Stick focus wins until the pointer moves onto a different button. */
+export function resolveRectMenuFocus(layout:MenuLayout,rayIndex:number,stickIndex:number,rayAtStick:number):{index:number;stickFocus:boolean}{
+ const enabled=(i:number)=>Number.isInteger(i)&&i>=0&&!!layout.buttons[i]&&!layout.buttons[i].disabled;
+ if(enabled(stickIndex)&&(!enabled(rayIndex)||rayIndex===rayAtStick))return {index:stickIndex,stickFocus:true};
+ return {index:enabled(rayIndex)?rayIndex:-1,stickFocus:false};
 }
 
 /** Move one enabled rectangular key in the requested direction; stay at an edge. */

@@ -87,6 +87,23 @@ def test_two_bare_level_names_take_the_size_drawn_between_them():
     assert [h["value_mm"] for h in read_named_level_heights(page)] == [2550]
 
 
+def test_levels_named_for_each_dwelling_and_storey_with_their_level_underneath():
+    gap = 2980 / 100 / 25.4 * 72
+    page = fitz.open().new_page(width=1190, height=842)
+    for y, name, level in ((300, "D1 - LFCL", "33.71"), (300 + gap, "D1 - LFFL", "30.73")):
+        page.insert_text((100, y), name, fontsize=7)
+        page.insert_text((112, y + 8), level, fontsize=7)
+    assert [(h["value_mm"], h["storey"]) for h in read_named_level_heights(page)] == [(2980, "L")]
+
+
+def test_the_floor_level_printed_on_a_plan_picks_its_own_storeys_height():
+    spans = [{"value_mm": 2980, "kind": "ceiling", "storey": "L", "level": "30730.0"}, {"value_mm": 2700, "kind": "ceiling", "storey": "L", "level": "30500.0"},
+             {"value_mm": 2400, "kind": "ceiling", "storey": "U", "level": "33500.0"}]
+    assert height_for_storey(spans, "UNIT 1 FLOOR PLAN FFL AHD: 30.725")[0] == 2980
+    assert height_for_storey(spans, "UNIT 2 FLOOR PLAN FFL AHD: 30.500")[0] == 2700
+    assert height_for_storey(spans, "UNIT 2 FLOOR PLAN")[0] is None                # nothing says which storey
+
+
 ROOM = {"region_id": "a", "labels": ["LIVING"], "display_name": "LIVING", "role": "named_region", "polygon_pdf_pts": SQ(0, 0, 100, 100)}
 TABLE = {"region_id": "b", "labels": ["DINING"], "display_name": "DINING", "role": "named_region", "polygon_pdf_pts": SQ(20, 20, 50, 40)}
 
@@ -103,6 +120,10 @@ def test_a_room_name_in_no_room_holds_the_totals():
     find = lambda names, **kw: room_names_without_a_room([ROOM], names, _OUTLINED_ROOM_RE, mm_per_pt=35.0, **kw)
     assert find([("LIVING", 50, 50), ("BED 1", 150, 50), ("LIVING", 110, 50)]) == ["BED 1"]
     assert find([("BED 2", 900, 50), ("3,000 BED 2", 150, 50), ("DECK OVER", 150, 50)]) == []      # a table, a size string, a note
+    assert find([("VOID", 150, 50), ("LIFT", 150, 60)]) == []                                   # no floor to leave out
+    faded = [(140, 40, 170, 60)]                                                                 # the house as it stands, printed in grey
+    assert find([("EX. BED", 150, 50), ("LIVING", 50, 50)], faded=faded) == []
+    assert find([("EX. BED", 150, 50)], faded=faded) == ["EX. BED"]                             # every name grey: none is faded
     assert find([("BED 1", 150, 50)], outer_wall={"status": "CANDIDATE", "outer_ring_pdf_pts": SQ(-3, -3, 103, 103)}) == []
     takeoff = {"measurements": {"mm_per_pt": 35.0, "floor_measurements": [{"region_id": "a", "finished_installation_area_m2": 12.0}]}}
     floor = lambda **kw: next(r for r in build_takeoff_schedule(takeoff, regions=[ROOM], **kw)["rows"] if r["key"] == "floor")
@@ -187,6 +208,14 @@ def test_filled_walls_that_close_give_the_outer_wall_and_a_missing_wall_holds_it
     got = envelope_of_solid_walls(held, walls, window, rooms, mm_per_pt=50.0)
     assert got["status"] == "CANDIDATE" and abs(got["perimeter_m"] - 36.0) < 0.05 and abs(got["footprint_area_m2"] - 80.0) < 0.1
     assert envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0)["status"] == "ABSTAINED"
+    # a window nobody read: its glass is drawn along the wall across the break, so the wall line carries on over it
+    glass = [{"items": [("l", (197.5, 60.0), (197.5, 100.0))]}]
+    got = envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0, drawings=glass)
+    assert got["status"] == "CANDIDATE" and abs(got["perimeter_m"] - 36.0) < 0.05
+    # a line across the break only, or a break wider than a window, stays open
+    assert envelope_of_solid_walls(held, walls, [], rooms, mm_per_pt=50.0, drawings=[{"items": [("l", (190, 80), (205, 80))]}])["status"] == "ABSTAINED"
+    wide = [box(0, 0, 200, 5), box(0, 155, 200, 160), box(0, 0, 5, 160), box(195, 0, 200, 40), box(195, 100, 200, 160)]
+    assert envelope_of_solid_walls(held, wide, [], rooms, mm_per_pt=50.0, drawings=[{"items": [("l", (197.5, 40.0), (197.5, 100.0))]}])["status"] == "ABSTAINED"
 
 
 def test_an_outer_wall_that_does_not_close_is_offered_round_the_rooms_for_review():
@@ -393,3 +422,271 @@ def test_typed_opening_heights_apply_only_while_entered_and_are_named_on_the_row
     walls = {"total_net_wall_area_m2": 90.0, "total_gross_wall_area_m2": 91.7, "total_opening_deduction_m2": 1.7}
     row = next(r for r in build_takeoff_schedule({"measurements": {"wall_measurements": walls}, "openings": [sized]})["rows"] if r["key"] == "inner_wall")
     assert row["status"] == "Measured" and "doors 2,040 mm" in row["note"]
+
+
+def test_a_door_the_plans_give_no_height_takes_the_standard_height_for_its_ceiling():
+    from pb_residential_heights_ceilings import standard_door_height_mm
+    assert standard_door_height_mm(2700) == 2040 and standard_door_height_mm(2999) == 2040
+    assert standard_door_height_mm(3000) == 2340 and standard_door_height_mm(3600) == 2340
+    assert standard_door_height_mm(None) is None                                    # no ceiling height: no door height either
+    door = {"opening_id": "d1", "opening_category": "door", "opening_height_mm": 2040, "opening_area_m2": 1.67,
+            "height_evidence": {"height_source": "standard_door_height_for_the_ceiling"}}
+    takeoff = {"openings": [door], "measurements": {"mm_per_pt": 35.0, "wall_measurements": {
+        "total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 1.67, "total_net_wall_area_m2": 78.33}}}
+    row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "inner_wall")
+    assert "standard 2,040 mm" in row["note"]
+
+
+def test_the_owners_standard_heights_leave_the_lines_measured():
+    from pb_ordered_geometry_review_ui import openings_without_a_height
+
+    walls = {
+        "total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 1.67, "total_net_wall_area_m2": 78.33,
+        "internal_dry_plasterboard_net_m2": 78.33,
+        "external_wall_gross_area_m2": 40.0, "external_wall_opening_deduction_m2": 1.67,
+        "external_wall_net_area_m2": 38.33, "exterior_perimeter_m": 20.0,
+    }
+    door = {"opening_id": "d", "opening_category": "door", "wall_location": "internal",
+            "opening_height_mm": 2040, "opening_area_m2": 1.67,
+            "height_evidence": {"height_source": "standard_door_height_for_the_ceiling"}}
+    garage = {"opening_id": "g", "opening_category": "garage_door", "wall_location": "external",
+              "opening_height_mm": 2400, "opening_area_m2": 5.0,
+              "height_evidence": {"height_source": "standard_garage_door_height"}}
+    takeoff = {"openings": [door], "measurements": {"wall_measurements": walls},
+               "architraves": {"total_architrave_lm": 10.0},
+               "complete_trades": {"roof_details_and_insulation": {"insulation": {"external_wall_batts_area_m2": 38.33}}}}
+
+    def rows(openings):
+        return {r["key"]: r for r in build_takeoff_schedule({**takeoff, "openings": openings})["rows"]}
+
+    for row in (rows([door]), rows([garage]), rows([door, garage])):
+        assert row["inner_wall"]["status"] == row["outer_wall"]["status"] == row["architrave"]["status"] == "Measured"
+    assert "standard 2,040 mm" in rows([door])["inner_wall"]["note"] and "standard 2,400 mm" in rows([garage])["inner_wall"]["note"]
+    report = {"pages": [{"residential_review": {"unified_nine_trade_takeoff": {"openings": [door, garage]}}}]}
+    assert openings_without_a_height(report) == {}                       # nothing left to ask for
+
+
+def test_dwellings_shaded_with_their_printed_area_give_their_outline():
+    from pb_residential_wall_envelope import envelope_of_printed_units
+
+    def shade(x0, y0, x1, y1, fill=(0.9, 0.95, 0.95)):
+        return {"fill": fill, "items": [("l", (x0, y0), (x1, y0)), ("l", (x1, y0), (x1, y1)), ("l", (x1, y1), (x0, y1)), ("l", (x0, y1), (x0, y0))]}
+
+    # 1 pt = 50 mm: two 10 m x 8 m dwellings either side of a 250 mm wall, a third shaded alike, and a bin room with no dwelling tag
+    drawings = [shade(0, 0, 200, 160), shade(205, 0, 405, 160), shade(0, 300, 200, 460), shade(300, 300, 400, 400, (1.0, 1.0, 1.0))]
+    words = [(90, 70, 110, 80, "80m²"), (90, 90, 110, 100, "U.01"), (295, 70, 315, 80, "80m²"), (295, 90, 315, 100, "U.02"),
+             (90, 370, 110, 380, "75m²"), (90, 390, 110, 400, "U.03"), (340, 340, 360, 350, "25m²")]
+    got = envelope_of_printed_units({"status": "ABSTAINED"}, drawings, words, mm_per_pt=50.0)
+    assert got["status"] == "CANDIDATE" and got["dwellings_proved_by_printed_area"] == 2 and got["dwellings_shaded_alike"] == 1
+    assert len(got["other_outer_rings_pdf_pts"]) == 1                     # the two either side of the wall are one outline
+    assert abs(got["perimeter_m"] - (2 * (20.25 + 8.0) + 36.0)) < 0.1      # the bin room is in neither
+    assert got["measured_to"] == "inside_face_of_the_outer_walls"
+    lone = envelope_of_printed_units({"status": "ABSTAINED"}, drawings[:1], words[:2], mm_per_pt=50.0)
+    assert lone["status"] == "ABSTAINED"                                     # one dwelling alone proves nothing
+
+
+def test_a_size_printed_with_spaces_beside_a_window_gives_its_height():
+    from pb_residential_opening_heights import heights_printed_beside
+    words = [(100, 20, 110, 29, "2100"), (112, 20, 115, 29, "x"), (117, 20, 127, 29, "900"),
+             (200, 20, 210, 29, "900"), (212, 20, 215, 29, "x"), (217, 20, 230, 29, "1500"),
+             (324, 335, 332, 348, "600"), (324, 330, 332, 333, "x"), (324, 315, 332, 328, "1200")]      # turned: reads up the sheet
+    window = lambda name, box, wide: {"opening_id": name, "opening_category": "window", "bounds_pdf_pts": box, "geometric_width_mm": wide}
+    openings = [window("a", (100, 32, 126, 36), 900), window("b", (195, 32, 238, 36), 1500), window("c", (310, 314, 314, 348), 1200)]
+    got = heights_printed_beside(openings, words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"a": 2100, "b": 900, "c": 600}
+
+
+def test_a_garage_door_the_plans_give_no_height_is_noted_at_2400():
+    door = {"opening_id": "g1", "opening_category": "garage_door", "opening_height_mm": 2400, "opening_area_m2": 11.52,
+            "height_evidence": {"height_source": "standard_garage_door_height"}}
+    takeoff = {"openings": [door], "measurements": {"mm_per_pt": 35.0, "wall_measurements": {
+        "total_gross_wall_area_m2": 80.0, "total_opening_deduction_m2": 11.52, "total_net_wall_area_m2": 68.48}}}
+    row = next(r for r in build_takeoff_schedule(takeoff)["rows"] if r["key"] == "inner_wall")
+    assert "Garage doors" in row["note"] and "2,400 mm" in row["note"]
+
+
+def test_a_garage_door_label_gives_its_height_before_any_standard():
+    from pb_residential_opening_heights import garage_door_heights_printed_beside as read
+    door = {"opening_id": "g", "opening_category": "garage_door", "bounds_pdf_pts": (100, 100, 236, 105), "geometric_width_mm": 4800}
+    code = [(150, 110, 166, 118, "2148"), (168, 110, 190, 118, "PANEL"), (192, 110, 205, 118, "LIFT")]
+    assert read([door], code, page_index=2)["g"]["height_mm"] == 2100
+    spaced = [(140, 110, 160, 118, "2,100"), (163, 110, 166, 118, "-"), (169, 110, 189, 118, "4,800"), (192, 110, 212, 118, "Panel")]
+    assert read([door], spaced, page_index=2)["g"]["height_mm"] == 2100
+    assert read([door], code[:1], page_index=2) == {}                                     # a bare number names no door
+    assert read([dict(door, geometric_width_mm=2400)], code, page_index=2) == {}           # another door's label
+
+
+def test_windows_along_one_wall_take_the_heights_of_the_one_elevation_row_that_repeats_them():
+    from pb_residential_opening_heights import heights_along_a_wall_line as read
+    # 1 pt = 50 mm; the outer wall is not traced, so the way the wall faces is not known
+    places = {"a": (100, 118), "b": (150, 174), "c": (230, 242)}
+    storey = {"page_index": 3, "mm_per_pt": 50.0, "openings": [
+        {"opening_id": k, "opening_category": "window", "bounds_pdf_pts": (x0, 400, x1, 404)} for k, (x0, x1) in places.items()]}
+    tall = {"a": 24, "b": 30, "c": 12}
+    frames = [(x0 + 40, 200, x1 + 40, 200 + tall[k]) for k, (x0, x1) in places.items()]
+    mirrored = [(600 - x1, 200, 600 - x0, 200 + tall[k]) for k, (x0, x1) in places.items()]
+    sheet = lambda index, rows: {"page_index": index, "frames": rows, "home": None}
+    for rows in (frames, mirrored):
+        got = read([storey], [sheet(8, rows)])
+        assert {k: got[(3, k)]["height_mm"] for k in places} == {"a": 1200, "b": 1500, "c": 600}
+    assert read([storey], [sheet(8, frames[:2])]) == {}                                       # two places prove nothing
+    other = [(x0, y0, x1, y1 + 8) for x0, y0, x1, y1 in frames]
+    assert read([storey], [sheet(8, frames), sheet(9, other)]) == {}                          # two rows as good, with other heights
+    band = [(x0, y0, x1, y0 + 7) for x0, y0, x1, _y1 in frames]
+    assert read([storey], [sheet(8, band)]) == {}
+    assert read([storey, {**storey, "page_index": 4}], [sheet(8, frames)]) == {}               # one row cannot be on two floors
+
+
+def test_a_window_type_takes_the_one_height_its_tag_is_drawn_at():
+    from pb_residential_opening_heights import heights_by_tag as read
+    window = lambda name, x: {"opening_id": name, "opening_category": "window", "label": "W09", "bounds_pdf_pts": (x, 400, x + 18, 404)}
+    tokens = [("W09", (x, 200, x + 12, 206)) for x in (100, 160, 220)]                        # the tags stand far from the windows
+    storey = {"page_index": 3, "mm_per_pt": 50.0, "tokens": tokens, "home": None, "openings": [window("a", 100), window("b", 160), window("c", 220)]}
+    frame = lambda x, high: (x, 100, x + 16.4, 100 + high)                                    # drawn 40 mm inside the opening each side
+    sheet = lambda *frames: {"page_index": 8, "home": None, "frames": list(frames), "tokens": [("W09", (f[0] + 1, 102, f[0] + 12, 108)) for f in frames]}
+    got = read([storey], [sheet(frame(300, 40), frame(500, 40))])
+    assert {k[1]: r["height_mm"] for k, r in got.items()} == {"a": 2080, "b": 2080, "c": 2080}      # and the 80 mm of trim
+    assert read([storey], [sheet(frame(300, 40), frame(500, 24))]) == {}                      # two sizes under one tag
+    assert read([storey], [sheet(frame(300, 40))]) == {}                                      # drawn once, wanted three times
+
+
+def _fill(x0, y0, x1, y1, grey):
+    import fitz
+    r = fitz.Rect(x0, y0, x1, y1)
+    return {"type": "f", "fill": (grey, grey, grey), "color": None, "width": None, "rect": r, "items": [("re", r, 1)]}
+
+
+def test_a_type_tag_finds_the_gap_of_its_scheduled_width_in_a_wall_painted_over_in_white():
+    from pb_residential_wall_gap_openings import _types_not_placed, tagged_gaps_in_solid_walls, walls_as_painted
+    # 1 pt = 50 mm: a 250 mm wall drawn as one dark bar, with a 1300 mm window and a 900 mm hatch laid over it in white
+    drawn = [_fill(100, 200, 300, 205, .25), _fill(140, 200, 166, 205, 1.0), _fill(220, 200, 238, 205, 1.0)]
+    walls = walls_as_painted(drawn, mm_per_pt=50.0)
+    assert sorted(round(w.bounds[2] - w.bounds[0]) for w in walls) == [40, 54, 62]
+    assert len(walls_as_painted(drawn[1:] + drawn[:1], mm_per_pt=50.0)) == 1               # white under the wall cuts nothing
+    word = lambda text, x: (x - 6, 188, x + 6, 194, text, 0, 0, 0)
+    read = lambda words, widths: tagged_gaps_in_solid_walls(walls, mm_per_pt=50.0, words=words, scheduled_widths=widths)
+    got = read([word("WT02", 153), word("WT03", 229)], {"WT02": 1300.0, "WT03": 1540.0})
+    assert [(o["label"], o["opening_category"], o["gap_width_mm"], o["width_mm"]) for o in got] == [("WT02", "window", 1300.0, 1300.0)]
+    assert read([word("WT02", 153)], {}) == []                                              # the schedule gives the width, nothing else does
+    lost = _types_not_placed([word("WT02", 153), word("WT03", 229)], got, None)
+    assert lost == [{"kind": "window", "tags_printed": 2, "openings_read": 1, "tags": ["WT03"]}]
+
+
+def test_a_schedule_of_types_gives_a_height_only_where_the_type_is_printed():
+    from pb_residential_opening_heights import heights_from_schedule
+    rows = {"DT06": {"width_mm": 3525.0, "height_mm": 3420.0, "frame_pdf_pts": [0, 0, 1, 1], "tags_on_frame": 1}}
+    op = {"opening_id": "a", "opening_category": "sliding_door", "geometric_width_mm": 3520.0, "bounds_pdf_pts": (0, 0, 70, 5)}
+    assert heights_from_schedule([op], rows, page_index=1, schedule_page_index=9) == {}
+    assert heights_from_schedule([{**op, "label": "DT06"}], rows, page_index=1, schedule_page_index=9)[(1, "a")]["height_mm"] == 3420.0
+
+
+def test_a_window_beside_any_type_tag_is_kept_and_one_beside_none_is_left_out(monkeypatch):
+    import pb_residential_wall_gap_openings as gaps
+    # 1 pt = 50 mm; three typed windows found by width, one read with a tag the schedule has no size for, and a shower screen
+    glazed = lambda x: {"axis": "horizontal", "bounds_pdf_pts": [x, 200.0, x + 40.0, 205.0], "gap_width_mm": 2000.0, "wall_thickness_mm": 250.0,
+                        "glazing_line_count": 2, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed"}
+    monkeypatch.setattr(gaps, "detect_wall_gap_openings", lambda *a, **k: {"openings": [glazed(700), glazed(800)]})
+    drawn = [_fill(100, 200, 640, 205, .25)] + [_fill(x, 200, x + 26, 205, 1.0) for x in (140, 240, 340)]
+    word = lambda text, x: (x - 6, 188, x + 6, 194, text, 0, 0, 0)
+    words = [word("WT02", 153), word("WT02", 253), word("WT02", 353), word("DT12", 720)]
+    got = gaps.detect_drawn_plan_openings(drawn, mm_per_pt=50.0, tag_words=words, scheduled_widths={"WT02": 1300.0}, angled_walls=False)
+    assert sorted(o["bounds_pdf_pts"][0] for o in got["openings"]) == [140.0, 240.0, 340.0, 700.0]
+    assert [o["bounds_pdf_pts"][0] for o in got["windows_left_out_for_want_of_a_type"]] == [800.0]
+
+
+def test_a_tagged_window_hard_against_a_corner_is_placed():
+    from shapely.geometry import box
+
+    from pb_residential_wall_gap_openings import tagged_gaps_in_solid_walls
+    # 1 pt = 50 mm: a wall along the top, and a pier below it that stops 26 pt (1300 mm) short of the wall's underside
+    walls = [box(100, 100, 300, 105), box(100, 131, 105, 200)]
+    tag = [(88.0, 114.0, 94.0, 122.0, "WT02", 0, 0, 0)]
+    (got,) = tagged_gaps_in_solid_walls(walls, mm_per_pt=50.0, words=tag, scheduled_widths={"WT02": 1300.0})
+    assert got["bounds_pdf_pts"] == [100.0, 105.0, 105.0, 131.0] and got["label"] == "WT02"
+    assert tagged_gaps_in_solid_walls(walls, mm_per_pt=50.0, words=tag, scheduled_widths={"WT02": 1500.0}) == []
+
+
+def _two_flats():
+    """1 pt = 50 mm. Two flats side by side, 10 m x 8 m and 10 m x 8 m outside, with a window in the front of each."""
+    from shapely.geometry import box
+
+    walls = [box(100, 100, 500, 105), box(100, 100, 105, 260), box(298, 100, 303, 260), box(495, 100, 500, 260),
+             box(100, 255, 180, 260), box(206, 255, 380, 260), box(406, 255, 500, 260)]
+    windows = [{"bounds_pdf_pts": [x, 255.0, x + 26.0, 260.0], "opening_category": "window", "label": "WT02"} for x in (180.0, 380.0)]
+    words = [(150, 150, 160, 156, "APT", 0, 0, 0), (162, 150, 172, 156, "101", 0, 0, 1),
+             (350, 150, 360, 156, "APT", 0, 0, 0), (362, 150, 372, 156, "102", 0, 0, 1)]
+    return walls, windows, words
+
+
+def test_a_floor_of_flats_that_prints_no_room_names_is_outlined_round_every_flat():
+    from pb_residential_wall_envelope import envelope_round_named_dwellings
+    walls, windows, words = _two_flats()
+    got = envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, words, mm_per_pt=50.0)
+    assert (got["status"], got["perimeter_m"], got["footprint_area_m2"]) == ("CANDIDATE", 56.0, 160.0)
+    balcony = [*words, (400, 200, 420, 206, "BALCONY", 0, 0, 0)]
+    assert envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, balcony, mm_per_pt=50.0)["status"] == "ABSTAINED"
+    # one front window not read and nothing drawn in its place: that flat is open, so the floor is held
+    assert envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows[:1], words, mm_per_pt=50.0)["status"] == "ABSTAINED"
+
+
+def test_an_outline_that_cuts_off_a_room_or_a_flat_is_held():
+    from shapely.geometry import box
+
+    from pb_residential_wall_envelope import envelope_round_named_dwellings, leaves_a_dwelling_outside
+    walls, windows, words = _two_flats()
+    # a bedroom on the side with its corner open: its window stands beyond the closed line
+    walls += [box(500, 100, 580, 105), box(575, 126, 580, 160)]
+    beyond = {"bounds_pdf_pts": [575.0, 160.0, 580.0, 186.0], "opening_category": "window", "label": "WT03"}
+    got = envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, [*windows, beyond], words, mm_per_pt=50.0)
+    assert (got["status"], got["named_dwelling_reading"]) == ("ABSTAINED", "a_window_is_outside_the_line")
+    # so does a piece of the flat's own shade
+    shade = [dict(_fill(*at, .5), fill=(.5, .9, .9)) for at in ((303, 105, 495, 255), (500, 105, 575, 200))]
+    got = envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, words, mm_per_pt=50.0, drawings=shade)
+    assert got["named_dwelling_reading"] == "part_of_a_shaded_dwelling_is_outside_the_line"
+    one = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[100, 100], [303, 100], [303, 260], [100, 260], [100, 100]]}
+    assert leaves_a_dwelling_outside(one, walls, words) and not leaves_a_dwelling_outside(one, walls, words[:2])
+
+
+def test_a_sheet_of_shading_that_names_no_flat_or_room_is_not_joined_up(monkeypatch):
+    import pytest
+
+    import pb_residential_wall_envelope as envelope
+    walls, windows, _words = _two_flats()
+    monkeypatch.setattr(envelope, "_closed_along_the_walls", lambda *a, **k: pytest.fail("thousands of specks take an hour to join"))
+    assert envelope.envelope_round_named_dwellings({"status": "ABSTAINED"}, walls, windows, [], mm_per_pt=50.0) == {"status": "ABSTAINED"}
+
+
+def test_an_air_conditioner_and_a_window_label_are_not_flats_left_outside():
+    from pb_residential_wall_envelope import leaves_a_dwelling_outside
+    walls, _windows, _words = _two_flats()
+    one = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[100, 100], [303, 100], [303, 260], [100, 260], [100, 100]]}
+    indoor_unit = [(130, 150, 150, 156, "Indoor"), (152, 150, 162, 156, "Unit")]
+    note = [(350, 150, 360, 156, "Unit"), (362, 150, 380, 156, "Deck")]
+    assert not leaves_a_dwelling_outside(one, walls, [*indoor_unit, *note])
+    labels = [w for x in (130, 350) for w in ((x, 150, x + 8, 156, "U2"), (x + 10, 150, x + 22, 156, "W09"))]
+    assert not leaves_a_dwelling_outside(one, walls, labels)
+    # the same flat named inside and beside it is still the one flat; another flat's name outside is not
+    twice = [(x + d, 150, x + d + 8, 156, t) for x in (130, 350) for d, t in ((0, "UNIT"), (10, "2"))]
+    assert not leaves_a_dwelling_outside(one, walls, twice)
+    assert leaves_a_dwelling_outside(one, walls, [*twice[:3], (360, 150, 368, 156, "3")])
+
+
+def test_a_wall_type_is_not_a_window_tag():
+    from pb_residential_wall_gap_openings import _without_other_types
+    words = [(0, 0, 10, 8, "WT17"), (20, 0, 30, 8, "W11"), (40, 0, 50, 8, "DT05"), (60, 0, 70, 8, "KITCHEN")]
+    said = lambda widths: [w[4] for w in _without_other_types(words, widths)]
+    assert said({"W11": 1450.0}) == ["W11", "KITCHEN"] == said(None)      # the set's schedule lists W11 and no such types
+    assert said({"WT02": 1300.0}) == ["WT17", "W11", "DT05", "KITCHEN"]  # there they are the types of its windows and doors
+
+
+def test_a_line_round_the_bathroom_alone_is_not_the_home():
+    from pb_residential_wall_envelope import holds_only_a_corner_of_the_home as corner
+
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [(0, 0), (100, 0), (100, 60), (0, 60)]}
+    held = lambda names: corner(wall, names, mm_per_pt=35.278)
+    bath, bed, kitchen = ("BATH", 50, 30), ("BED 2", -40, 30), ("KITCHEN", 50, -40)
+    assert held([bath, bed, kitchen])
+    assert not held([bath, bed, ("BED 1", 140, 30)])                      # one kind alone may be the next home's
+    assert not held([bath, ("LIVING", 20, 20), bed, kitchen])             # a home, with another plan drawn beside it
+    assert not held([bed, kitchen])                                       # nothing named inside: the names may not be this plan's
+    assert not held([bath, ("BED 2", -400, 30), ("KITCHEN", 50, -400)])   # too far off to be the same home

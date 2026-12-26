@@ -76,6 +76,36 @@ This completes the architecture-level donor audit, not every implementation
 audit or historic acceptance check. Downstream producer audit and production
 reconnection are distinct assigned tasks. Reuse forward, not wholesale merge.
 
+### Ordered-review completeness report
+
+The ordered-review screen provides a per-document completeness report and
+review-only CSV and PDF downloads. It lists the existing candidate schedule
+rows and unresolved review observations without adding page or storey totals.
+The source SHA and page or plan identity are retained. Even a schedule row
+labelled `Measured` is a candidate here, not an authorised quantity. Every
+set is excluded in this report because full source scope, applicable items,
+physical and measurement authority, and customer acceptance are not established
+by ordered review. An empty candidate list is not proof of zero work. Failed
+schedule checks and potential storey overlaps remain visible as review holds.
+When no electrical or plumbing fixtures are detected, the candidate count
+remains unresolved rather than zero. Electrical observations deferred from an
+upper storey remain unverified until their lower-storey accounting is checked.
+Pages with unproven roles and classified floor-plan pages without a review
+result are also listed as unresolved; neither implies that work is absent.
+Classified non-floor-plan pages are listed because their applicable trade
+evidence has not been independently reconciled in this report, even when some
+evidence from those pages informed automatic review.
+The screen does not combine candidate pages or multiply repeated-level plans
+without reconciled physical identities, and does not offer bulk staging for
+those unreconciled plans. The raw multi-page review also leaves storey
+relationships and combined quantities unresolved; candidate page count does
+not establish a building or storey count. Empty door, window and floor
+observations remain unresolved rather than zero, and an opening area total is
+withheld if any candidate opening lacks dimensions. Missing wet-room evidence
+also remains unresolved; a mixed or unclosed wet room holds the waterproofing
+total while retaining other room-level review candidates. Shower-wall
+allowances and assumed heights remain estimates, not measured dimensions.
+
 ## GPT05 — controlling stage contract
 
 `run_ordered_geometry` is the sole new residential ordered-review controller
@@ -159,12 +189,15 @@ Implemented:
 - The same ordered document controller runs once on explicit launch. Page
   selection, display reruns and repeat requests reuse a session-private,
   bounded cache (existing SharedPdfGeometryCache, 6 entries/32 MiB). Report
-  keys include exact source SHA, workspace/document scope, controller version
-  and runtime library version; cached JSON is immutable and decoded to a
+  keys include exact source SHA, workspace/document scope, controller version,
+  review-cache revision and runtime library version; cached JSON is immutable and decoded to a
   fresh object on read. An explicit Refresh intentionally recomputes; source
   changes invalidate admission. Only the selected candidate overlay is
   rendered, and repeated rendering is cached with the exact page-receipt
   digest. On abstention no competing geometry detector is called.
+- Where storey stacking is unproven, fallback title reads use the same
+  SHA-bound PDF bytes as the controller. A failed storey reconciliation
+  stops the review instead of silently removing the overlap hold.
 - Reused the existing bounded shared-native-inventory scope over the full
   ordered document execution (rather than only within the source preview).
   Exact untouched ordinary drawing/word extraction can now be shared across
@@ -278,6 +311,9 @@ openings or region polygons. No quantities are authorised merely by a scale
 consensus, a proposed jamb box, or a printed height. Independent physical
 authentication remains the next gate. Nominal plate datums are not a
 finished ceiling assignment; roof pitch alone is not room-ceiling pitch.
+When equally supported dimension chains cannot agree on one scale, the
+outlined-vector review abstains instead of selecting by input order or falling
+back to a printed ratio, second reading, or scale bar.
 No default plasterboard deduction, doorway threshold extension, or flat
 ceiling fallback is enabled for ordered review. Existing donor math is
 retained for future authenticated inputs.

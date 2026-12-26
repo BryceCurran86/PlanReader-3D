@@ -1,3 +1,4 @@
+import {anyOpeningsClash} from "./openingOverlap.ts";
 import type {PlacedWall,PlanPoint} from "./buildPlacement.ts";
 import {localOutline,outlineBoundary} from "./localOutline.ts";
 
@@ -43,9 +44,37 @@ function reshape(w:PlacedWall,start:PlanPoint,end:PlanPoint):PlacedWall|null{
  if(openings.some(o=>o.offsetM< -EPS||o.offsetM+o.widthM>length+EPS||
    ![o.offsetM,o.widthM,o.heightM,o.sillHeightM].every(Number.isFinite)))return null;
  for(const o of openings)if(o.offsetM<0)o.offsetM=0;
- const sorted=[...openings].sort((a,b)=>a.offsetM-b.offsetM);
- if(sorted.some((o,i)=>i>0&&o.offsetM<sorted[i-1].offsetM+sorted[i-1].widthM-EPS))return null;
+ if(anyOpeningsClash(openings))return null;
  return {...w,start,end,openings};
+}
+const TOUCH_M=.16;
+/** An edit of walls read off a plan, whose ends only nearly meet. Walls ending on the moved wall stretch or shorten to stay on it, along their
+ * own line; one that cannot (a door would no longer fit) is left where it was. Only the moved wall itself can refuse. */
+export function looseWallEdit(walls:readonly PlacedWall[],previous:PlacedWall,edited:PlacedWall):PlacedWall[]|null{
+ if(!walls.includes(previous)||edited.proposalId!==previous.proposalId||edited.scopeKey!==previous.scopeKey||edited.levelId!==previous.levelId)return null;
+ const length=distance(edited.start,edited.end),old=distance(previous.start,previous.end);
+ if(!(length>=.05)||!(old>=.05)||[...edited.start,...edited.end].some(v=>!Number.isFinite(v)||Math.abs(v)>10000))return null;
+ const ux=(previous.end[0]-previous.start[0])/old,uz=(previous.end[1]-previous.start[1])/old,ex=(edited.end[0]-edited.start[0])/length,ez=(edited.end[1]-edited.start[1])/length;
+ const follow=(p:PlanPoint,other:PlanPoint):PlanPoint=>{
+  const t=(p[0]-previous.start[0])*ux+(p[1]-previous.start[1])*uz,off=-(p[0]-previous.start[0])*uz+(p[1]-previous.start[1])*ux;
+  if(t<-TOUCH_M||t>old+TOUCH_M||Math.abs(off)>TOUCH_M)return p;
+  const run=distance(p,other),dx=(p[0]-other[0])/run,dz=(p[1]-other[1])/run,across=dx*ez-dz*ex;
+  if(Math.abs(across)<.2){                                                  // in line with the moved wall: its end goes where that end went
+   const end=t<old/2?["start",0] as const:["end",old] as const;
+   return [p[0]+edited[end[0]][0]-previous[end[0]][0],p[1]+edited[end[0]][1]-previous[end[0]][1]];
+  }
+  // keep the same small gap or overlap it had, measured along its own line
+  const reach=(s:PlanPoint,vx:number,vz:number)=>((s[0]-other[0])*vz-(s[1]-other[1])*vx)/(dx*vz-dz*vx);
+  const was=Math.abs(dx*uz-dz*ux)<.2?run:reach(previous.start,ux,uz),now=reach(edited.start,ex,ez);
+  const next=run+now-was;return next>.05?[other[0]+dx*next,other[1]+dz*next]:p;
+ };
+ return walls.map(w=>{
+  if(w===previous)return edited;
+  if(w.scopeKey!==previous.scopeKey||w.levelId!==previous.levelId||distance(w.start,w.end)<.05)return w;
+  const start=follow(w.start,w.end),end=follow(w.end,w.start);
+  if(same(start,w.start)&&same(end,w.end))return w;
+  return reshape(w,start,end)??w;
+ });
 }
 /** Propagate exact endpoint changes to adjoining walls in the same local level/scope.
  * This is atomic. Optional exact T attachments are preserved; ambiguous intersections fail closed. */

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 import fitz
+import numpy as np
 
 from pb_gpt1_documented_raked_ceiling_shadow import (
     DocumentedSourceCeilingPitch,
@@ -204,6 +205,7 @@ _STOREY_PLAN_RE = re.compile(r"\b(GROUND|LOWER|UPPER|FIRST)\s+FLOOR\s+PLAN\b", r
 _LEVEL_VALUE_RE = re.compile(r"[+]?(\d{1,3}\.\d{2,3}|\d{1,3},\d{3}|\d{4,6})(?:\s*(?:MM|M|AHD))?(?![\d.,])")
 _FLOOR_LEVEL_NAME_RE = re.compile(r"\b(?:FFL|FSL|FL|FLOOR LEVEL|FINISHED FLOOR)\b|\b(?:GROUND|FIRST|SECOND|THIRD|UPPER|LOWER) FLOOR$")
 _CEILING_LEVEL_NAME_RE = re.compile(r"\b(?:FCL|CFL|CL|CEILING(?: (?:LEVEL|HEIGHT|LINE|RL))?)$")
+_LEVEL_ONLY_RE = re.compile(r"[+]?\d{1,3}\.\d{2,3}")
 _PLATE_LEVEL_NAME_RE = re.compile(r"\b(?:TOP OF (?:WALL|PLATE)|TOP PLATE|TP|PLATE LEVEL)$")
 _STOREY_NAMES = (("G", r"\bGROUND\b|^GF\b|^G\b"), ("F", r"\bFIRST\b|^FF\b|^F\b"), ("U", r"\bUPPER\b|^UF\b|^U\b"), ("L", r"\bLOWER\b|^LF\b|^L\b"))
 _USUAL_SCALES = (20, 25, 50, 75, 100, 125, 150, 200)
@@ -220,7 +222,9 @@ def _named_level(text: str) -> Optional[tuple[str, str, Optional[float]]]:
         plain = " ".join((plain[:found[0].start()] + " " + plain[found[0].end():]).split())
     elif found:
         return None
-    plain = re.sub(r"^(?:RL\b|(?:UNIT|TH|LOT) ?\w{1,2}\b|U\d{1,2}\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*|\s*\b(?:RL|AHD)$", "", plain).strip(" .")
+    plain = re.sub(r"^(?:RL\b|(?:UNIT|TH|LOT) ?\w{1,2}\b|[UD]\d{1,2}\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*|\s*\b(?:RL|AHD)$", "", plain).strip(" .")
+    if joined := re.fullmatch(r"([LUGF])F(FL|CL)", plain):          # "LFCL": the lower floor's ceiling level
+        plain = {"L": "LOWER", "U": "UPPER", "G": "GROUND", "F": "FIRST"}[joined[1]] + " " + ("FFL" if joined[2] == "FL" else "FCL")
     plain = re.sub(r"^(?:RL\b|EX\b\.?|EXISTING\b|PROPOSED\b)\s*", "", plain)
     if not plain or len(plain) > 34:
         return None
@@ -231,6 +235,7 @@ def _named_level(text: str) -> Optional[tuple[str, str, Optional[float]]]:
     return kind, next((letter for letter, pattern in _STOREY_NAMES if re.search(pattern, plain)), ""), value
 
 
+ANY_PAGE = -1        # the key of a height meant for every page whose plans print none
 _ENTERED_WALL_HEIGHTS: ContextVar[Mapping[int, float]] = ContextVar("entered_wall_heights", default={})
 
 
@@ -246,7 +251,8 @@ def wall_heights_entered(by_page: Optional[Mapping[int, float]]):
 
 
 def entered_wall_height(page_index: int) -> Optional[float]:
-    return _ENTERED_WALL_HEIGHTS.get().get(int(page_index))
+    typed = _ENTERED_WALL_HEIGHTS.get()
+    return typed.get(int(page_index), typed.get(ANY_PAGE))
 
 
 # What the estimator is asked for when the plans print no height, in the words used on screen.
@@ -257,6 +263,30 @@ _ENTERED_OPENING_HEIGHTS: ContextVar[Mapping[str, float]] = ContextVar("entered_
 def opening_height_kind(category: Any) -> str:
     text = str(category or "").lower()
     return "garage_door" if "garage" in text else "open_passage" if "passage" in text else "window" if "window" in text or "glaz" in text else "door"
+
+
+STANDARD_DOOR_HEIGHT_MM = 2040.0
+TALL_DOOR_HEIGHT_MM = 2340.0
+TALL_CEILING_MM = 3000.0
+STANDARD_DOOR_SOURCE = "standard_door_height_for_the_ceiling"
+STANDARD_GARAGE_DOOR_HEIGHT_MM = 2400.0
+STANDARD_GARAGE_DOOR_SOURCE = "standard_garage_door_height"
+
+
+def opening_height_is_assumed(opening: Mapping[str, Any]) -> bool:
+    evidence = opening.get("height_evidence") or {}
+    return evidence.get("height_source") in (STANDARD_DOOR_SOURCE, STANDARD_GARAGE_DOOR_SOURCE)
+
+
+def standard_door_height_mm(ceiling_mm: Any) -> Optional[float]:
+    """The owner's rule for a door the plans give no height: 2,040 mm under a ceiling lower than 3,000 mm, else 2,340 mm."""
+    try:
+        ceiling = float(ceiling_mm)
+    except (TypeError, ValueError):
+        return None
+    if not 2000.0 <= ceiling <= 9000.0:
+        return None
+    return TALL_DOOR_HEIGHT_MM if ceiling >= TALL_CEILING_MM else STANDARD_DOOR_HEIGHT_MM
 
 
 @contextmanager
@@ -293,6 +323,12 @@ def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
     matrix = page.rotation_matrix
     levels: dict[str, list[tuple[float, float, str, Optional[float]]]] = {"floor": [], "ceiling": [], "plate": []}
     sizes: list[tuple[float, float, int]] = []
+    lines = []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            lines.append((text, fitz.Rect(line["bbox"]) * matrix))
+    values = [(r, float(t.lstrip("+")) * 1000.0) for t, r in lines if _LEVEL_ONLY_RE.fullmatch(t)]
     for block in page.get_text("dict").get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
@@ -307,7 +343,11 @@ def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
                 continue
             named = _named_level(text)
             if named:
-                levels[named[0]].append((*at, named[1], named[2]))
+                value = named[2]
+                if value is None:                          # its level printed on the next line down, under the name
+                    under = [v for q, v in values if 0 <= q.y0 - r.y0 <= 1.6 * r.height and abs((q.x0 + q.x1) / 2 - at[0]) <= max(r.width, q.width)]
+                    value = under[0] if len(under) == 1 else None
+                levels[named[0]].append((*at, named[1], value))
 
     def fits(height: float, paper: float, give: float) -> bool:
         ratio = height / (paper * 25.4 / 72.0)
@@ -381,6 +421,76 @@ def read_labelled_height_spans(page: Any) -> list[dict[str, Any]]:
     return found
 
 
+_SCALE_PRINTED_RE = re.compile(r"(?<![\d:])1\s*:\s*(\d{2,3})(?![\d:])")
+_FLOOR_STRUCTURE_MM = (150.0, 450.0)
+_LINE_REACH_PT = 14.0
+
+
+def read_heights_drawn_to_scale(page: Any) -> list[dict[str, Any]]:
+    """Ceiling heights on sections and elevations that print no height beside the names of their levels.
+
+    Two ways, both taken from what is drawn: a floor and a ceiling named on their own level lines, measured at the sheet's one
+    printed scale; or a size standing on a floor's level line whose top stops a floor's thickness short of the next floor level.
+    """
+    matrix = page.rotation_matrix
+    floors, tops, sizes = [], [], []
+    for block in page.get_text("dict").get("blocks", ()):
+        for line in block.get("lines", ()):
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            if not 2 <= len(text) <= 48:
+                continue
+            r = fitz.Rect(line["bbox"]) * matrix
+            if _VERTICAL_HEIGHT_NUM_RE.fullmatch(text):
+                value = int(text.replace(",", ""))
+                if r.height > r.width and 2100 <= value <= 3600:
+                    sizes.append((r, value))
+                continue
+            named = _named_level(text)
+            if named and named[0] == "floor":
+                floors.append((r, named[1], named[2]))
+            elif named and named[0] == "ceiling":
+                tops.append((r, named[1], named[2]))
+    found: list[dict[str, Any]] = []
+    levelled = [f for f in floors if f[2] is not None]
+    for low in levelled:
+        above = [(low[0].y1 - f[0].y1, f[2] - low[2]) for f in levelled if abs(f[0].x0 - low[0].x0) <= 45.0 and 2300.0 <= f[2] - low[2] <= 4200.0
+                 and f[0].y1 < low[0].y1]
+        for paper, rise in above[:1] if len({round(a[1]) for a in above}) == 1 else ():
+            pt_per_mm = paper / rise
+            if min(abs(rise / (paper * 25.4 / 72.0) / n - 1.0) for n in _USUAL_SCALES) > 0.03:
+                continue
+            for r, value in sizes:
+                foot = (r.y0 + r.y1) / 2 + value * pt_per_mm / 2
+                if (abs(r.x0 - low[0].x0) <= 120.0 and low[0].y0 <= foot <= low[0].y1 + low[0].height
+                        and _FLOOR_STRUCTURE_MM[0] <= rise - value <= _FLOOR_STRUCTURE_MM[1]):
+                    found.append({"value_mm": value, "kind": "ceiling", "storey": low[1], "level": str(low[2])})
+    scales = {int(m.group(1)) for m in _SCALE_PRINTED_RE.finditer(page_text(page, "text") or "")} & set(_USUAL_SCALES)
+    bare = [(t, min((f for f in floors if f[2] is None and abs(f[0].x0 - t[0].x0) <= 30.0 and 20.0 <= f[0].y1 - t[0].y1 <= 260.0),
+                    key=lambda f: f[0].y1, default=None)) for t in tops if t[2] is None]
+    bare = [(t, f) for t, f in bare if f is not None]
+    if not bare or len(scales) != 1:
+        return found
+    mm_per_pt = 25.4 / 72.0 * scales.pop()
+    lines = []
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            if item[0] == "l":
+                a, b = item[1] * matrix, item[2] * matrix
+                if abs(a.y - b.y) <= 0.2 and abs(a.x - b.x) >= 1.0:
+                    lines.append((a.y, min(a.x, b.x), max(a.x, b.x)))
+
+    def offsets(r: Any) -> list[float]:
+        return [y - r.y1 for y, x0, x1 in lines if r.y0 - _LINE_REACH_PT <= y <= r.y1 + _LINE_REACH_PT and x0 <= r.x1 + 60.0 and x1 >= r.x0 - 60.0]
+
+    for t, f in bare:
+        # both names must stand the same way on a line of their own, or the paper between the names is not the height
+        here, there = offsets(t[0]), offsets(f[0])
+        height = (f[0].y1 - t[0].y1) * mm_per_pt
+        if 2100.0 <= height <= 3600.0 and abs(height - 10.0 * round(height / 10.0)) <= 1.5 and any(abs(a - b) <= 0.3 for a in here for b in there):
+            found.append({"value_mm": int(10 * round(height / 10.0)), "kind": "ceiling", "storey": f[1], "level": None})
+    return found
+
+
 def height_for_storey(spans: Sequence[Mapping[str, Any]], plan_text: str) -> tuple[Optional[float], Optional[str], str]:
     """(height, "ceiling" or "plate", note) for the storey a floor plan is titled; nothing when the sheets disagree."""
     if not spans:
@@ -395,6 +505,11 @@ def height_for_storey(spans: Sequence[Mapping[str, Any]], plan_text: str) -> tup
     if len({s["value_mm"] for s in rows}) == 1:
         return float(rows[0]["value_mm"]), kind, "every_labelled_height_agrees"
     flat = " ".join(plan_text.split())
+    on_plan = {round(float(m) * 1000.0) for m in re.findall(r"\bFFL(?:\s*(?:AHD|RL))?\s*[:=]?\s*\+?(\d{1,3}\.\d{2,3})\b", flat)}
+    if on_plan:                                      # the floor level this plan prints: the height of the storey that stands on it
+        own = [s for s in rows if s["level"] and re.fullmatch(r"\d+(?:\.\d+)?", str(s["level"])) and any(abs(float(s["level"]) - v) <= 30 for v in on_plan)]
+        if own and (value := settled(own)) is not None:
+            return value, kind, "labelled_height_of_the_storey_at_the_plans_own_floor_level"
     # the drawing's own title carries its scale; a title block may name another sheet's storey
     titles = {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat) if re.match(r"\s*(?:SCALE\s*)?1\s*:\s*\d", flat[m.end():], re.IGNORECASE)}
     titles = titles or {m.group(1).upper() for m in _STOREY_PLAN_RE.finditer(flat)}
@@ -485,6 +600,69 @@ def _cached_ocr_page_tokens(source: Path, page: Any, ocr_engine: Any) -> list[tu
     return tokens
 
 
+def ocr_words_on_the_sheet(source: str | Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float]]]:
+    """The words the height reader's OCR finds on a sheet, each with its middle in the sheet's own (turned) points."""
+    out = []
+    for text, (x0, y0, x1, y1), rot in _cached_ocr_page_tokens(Path(source), page, ocr_engine) if ocr_engine is not None else ():
+        way = fitz.Matrix(170 / 72.0, 170 / 72.0).prerotate(rot)
+        corner = (page.rect * way).irect
+        p = fitz.Point((x0 + x1) / 2 + corner.x0, (y0 + y1) / 2 + corner.y0) * ~way
+        out.append((text, (p.x, p.y)))
+    return out
+
+
+def fall_read_from(reads: Sequence[Sequence[str]]) -> Optional[float]:
+    """The fall in degrees several close-up reads of one note agree on. The raised degree mark is often read as a nought, joined to the
+    figure (220 for 22\u00b0) or on its own, so a round ten is taken only when the mark was seen as well as its own nought. A read can drop
+    a digit but not make one up, so a part of a longer figure read twice counts for that figure."""
+    votes: dict[str, int] = {}
+    marks = 0
+    for texts in reads:
+        for t in (str(x).strip().rstrip("\u00b0\u00ba").replace(",", ".") for x in texts):
+            if t == "0":
+                marks += 1
+            elif m := re.fullmatch(r"(\d{1,2}\.\d)(0?)", t):
+                votes[m[1]] = votes.get(m[1], 0) + 1
+            elif re.fullmatch(r"\d{1,3}", t):
+                v = int(t)
+                if v > 45 and v % 10 == 0:
+                    v, marks = v // 10, marks + 1
+                votes[str(v)] = votes.get(str(v), 0) + 1
+    votes = {k: n for k, n in votes.items() if 0.0 < float(k) <= 45.0}
+    part = lambda a, b: len(a) < len(b) and b != a + "0" and a in b.replace(".", "")
+    total = {k: n + (sum(m for a, m in votes.items() if part(a, k)) if n >= 2 else 0) for k, n in votes.items()}
+    ranked = sorted(total.items(), key=lambda q: (-q[1], -len(q[0])))
+    if not ranked or ranked[0][1] < 3:
+        return None
+    best = ranked[0][0]
+    if any(2 * n > ranked[0][1] for k, n in ranked[1:] if not part(k, best)):
+        return None
+    if float(best) % 10 == 0 and (not marks or str(int(float(best)) // 10) in votes):
+        return None
+    return float(best)
+
+
+def ocr_words_on_a_roof_sheet(source: str | Path, page: Any, ocr_engine: Any) -> list[tuple[str, tuple[float, float]]]:
+    """The words on a roof plan lettered in outline, with the fall beside each FALL read again from close up where it was not read whole."""
+    words = ocr_words_on_the_sheet(source, page, ocr_engine)
+    places: list[tuple[float, float]] = []
+    for text, at in words:
+        if text.strip().upper() == "FALL" and all(math.dist(at, p) > 20.0 for p in places):
+            places.append(at)
+    for x, y in places[:16]:
+        if any(re.match(r"\d{1,2}(?:\.\d)?\s*(?:\u00b0|DEG)", t, re.I) and math.dist(at, (x, y)) < 30.0 for t, at in words):
+            continue
+        near, images = fitz.Rect(x - 30, y - 30, x + 30, y + 30) & page.rect, []
+        for dpi in (300, 450, 600):
+            for rot in (0, 90, 270):
+                pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0).prerotate(rot), clip=near, alpha=False)
+                images.append(np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n))
+        results = ocr_engine.read_all(images) if isinstance(ocr_engine, ParallelReader) else [ocr_engine(i) for i in images]
+        if (fall := fall_read_from([list(getattr(r, "txts", None) or ()) for r in results])) is not None:
+            words.append((f"{fall:g}\u00b0", (x, y)))
+    return words
+
+
 def ocr_text_of_outlined_pages(pdf_path: str | Path, page_indices: Sequence[int], ocr_engine: Any) -> dict[int, str]:
     """OCR text (one token per line, both rotations) of sheets with no native text.
 
@@ -564,6 +742,134 @@ def ocr_labelled_plate_heights(tokens: Sequence[tuple[str, tuple[float, float, f
         if nearest is not None and nearest[0] <= 1.5 * h and _OCR_PLATE_LABEL_RE.search(nearest[1]):
             found.append(val)
     return found
+
+
+_OCR_CEILING_LABEL_RE = re.compile(r"\b(?:CEILING|CLG|FCL|FLOOR\s*TO\s*CEILING)\b", re.IGNORECASE)
+_OCR_HEAD_LABEL_RE = re.compile(r"\b(?:HEAD|JOINERY|LINTEL|DOOR\s*HEAD|WINDOW\s*HEAD)\b", re.IGNORECASE)
+_OCR_SILL_LABEL_RE = re.compile(r"\b(?:SILL|WINDOW\s*SILL)\b", re.IGNORECASE)
+_RCP_TITLE_RE = re.compile(r"\b(?:REFLECTED\s+CEILING|CEILING\s+PLAN|RCP)\b", re.IGNORECASE)
+_RCP_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("plasterboard", re.compile(r"\b(?:PLASTERBOARD|GYPROCK|10\s*MM\s*PB|13\s*MM\s*PB)\b", re.IGNORECASE)),
+    ("villaboard", re.compile(r"\b(?:VILLABOARD|FIBRE\s*CEMENT|FC\s*SHEET)\b", re.IGNORECASE)),
+    ("acoustic", re.compile(r"\b(?:ACOUSTIC\s+CEILING|PERFORATED\s+PLASTERBOARD)\b", re.IGNORECASE)),
+    ("timber_lining", re.compile(r"\b(?:TIMBER\s+LINING|VJ\s+LINING|V-GROOVE|CEDAR\s+LINING)\b", re.IGNORECASE)),
+    ("square_set", re.compile(r"\bSQUARE[\s-]*SET\b", re.IGNORECASE)),
+    ("shadowline", re.compile(r"\b(?:SHADOW[\s-]*LINE|P50)\b", re.IGNORECASE)),
+    ("cornice", re.compile(r"\b(?:CORNICE|COVE\s*90|COVE\s*75|COVE\s*55)\b", re.IGNORECASE)),
+)
+_RCP_FEATURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bulkhead", re.compile(r"\bBULKHEAD\b", re.IGNORECASE)),
+    ("raked", re.compile(r"\b(?:RAKED|PITCHED|CATHEDRAL)\s+CEILING\b", re.IGNORECASE)),
+    ("coffered", re.compile(r"\b(?:COFFERED|RECESSED)\s+CEILING\b", re.IGNORECASE)),
+    ("skylight", re.compile(r"\b(?:SKYLIGHT|VELUX|ROOF\s*WINDOW)\b", re.IGNORECASE)),
+)
+
+
+def ocr_labelled_ceiling_heights(tokens: Sequence[tuple[str, tuple[float, float, float, float], int]]) -> list[int]:
+    """CU75: ceiling heights (2100-4500 mm) paired with CEILING/CLG/FCL OCR labels."""
+    found: list[int] = []
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        m = _OCR_HEIGHT_NUM_RE.fullmatch(txt.replace(" ", ""))
+        if not m:
+            continue
+        val = int(m.group(1) + m.group(2))
+        if not 2100 <= val <= 4500:
+            continue
+        h = max(1.0, y1 - y0)
+        nearest = None
+        for t2, (a0, b0, a1, b1), r2 in tokens:
+            if r2 != rot or (t2 == txt and (a0, b0) == (x0, y0)):
+                continue
+            dx = max(0.0, max(a0, x0) - min(a1, x1))
+            dy = max(0.0, max(b0, y0) - min(b1, y1))
+            d = math.hypot(dx, dy)
+            if nearest is None or d < nearest[0]:
+                nearest = (d, t2)
+        if nearest is not None and nearest[0] <= 1.5 * h and _OCR_CEILING_LABEL_RE.search(nearest[1]):
+            found.append(val)
+    return found
+
+
+def ocr_labelled_opening_head_and_sill_heights(
+    tokens: Sequence[tuple[str, tuple[float, float, float, float], int]],
+) -> tuple[list[int], list[int]]:
+    """CU58: window/door head (1800-3000 mm) & sill (0-1800 mm) heights paired with OCR labels."""
+    heads: list[int] = []
+    sills: list[int] = []
+    for txt, (x0, y0, x1, y1), rot in tokens:
+        cleaned = txt.replace(",", "").replace(" ", "")
+        if not cleaned.isdigit():
+            continue
+        val = int(cleaned)
+        if not (0 <= val <= 3000):
+            continue
+        h = max(1.0, y1 - y0)
+        nearest = None
+        for t2, (a0, b0, a1, b1), r2 in tokens:
+            if r2 != rot or (t2 == txt and (a0, b0) == (x0, y0)):
+                continue
+            dx = max(0.0, max(a0, x0) - min(a1, x1))
+            dy = max(0.0, max(b0, y0) - min(b1, y1))
+            d = math.hypot(dx, dy)
+            if nearest is None or d < nearest[0]:
+                nearest = (d, t2)
+        if nearest is None or nearest[0] > 1.5 * h:
+            continue
+        if 1800 <= val <= 3000 and _OCR_HEAD_LABEL_RE.search(nearest[1]):
+            heads.append(val)
+        elif 0 <= val <= 1800 and _OCR_SILL_LABEL_RE.search(nearest[1]):
+            sills.append(val)
+    return heads, sills
+
+
+def extract_rcp_ceiling_evidence(
+    pdf_path: str | Path,
+    *,
+    rcp_page_indices: Optional[Sequence[int]] = None,
+    ocr_engine: Any = None,
+) -> dict[str, Any]:
+    """CU76: recover independent Reflected Ceiling Plan (RCP) material, feature & height evidence."""
+    materials: set[str] = set()
+    features: set[str] = set()
+    heights_mm: Counter[int] = Counter()
+    rcp_pages: list[int] = []
+
+    with fitz.open(pdf_path) as doc:
+        cand_indices = list(rcp_page_indices) if rcp_page_indices is not None else list(range(len(doc)))
+        for idx in cand_indices:
+            if not (0 <= idx < len(doc)):
+                continue
+            text = page_text(doc[idx], "text") or ""
+            is_explicit = rcp_page_indices is not None
+            if not is_explicit and not _RCP_TITLE_RE.search(text):
+                continue
+            if ocr_engine is not None and len(page_text(doc[idx], "words")) < OUTLINED_PAGE_MAX_NATIVE_WORDS:
+                tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
+                text = text + "\n" + "\n".join(t for t, _, rot in tokens if rot == 0)
+                for ch in ocr_labelled_ceiling_heights(tokens):
+                    heights_mm[ch] += 1
+            if not is_explicit and not _RCP_TITLE_RE.search(text):
+                continue
+            rcp_pages.append(idx)
+            for name, pat in _RCP_MATERIAL_PATTERNS:
+                if pat.search(text):
+                    materials.add(name)
+            for name, pat in _RCP_FEATURE_PATTERNS:
+                if pat.search(text):
+                    features.add(name)
+            for m in _DIRECT_CEILING_HEIGHT_RE.finditer(text):
+                raw = next((g for g in m.groups() if g), None)
+                if raw and 2100 <= int(raw) <= 4500:
+                    heights_mm[int(raw)] += 1
+
+    return {
+        "status": "EVIDENCED" if rcp_pages else "NOT_PRESENT_IN_SET",
+        "rcp_page_indices": rcp_pages,
+        "materials_evidenced": sorted(materials),
+        "features_evidenced": sorted(features),
+        "heights_mm": sorted(heights_mm.keys()),
+        "authority": "independent_rcp_evidence",
+    }
 
 
 def extract_floor_and_ceiling_heights(
@@ -646,6 +952,13 @@ def extract_floor_and_ceiling_heights(
                 tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[idx], ocr_engine)
                 for vp in ocr_labelled_plate_heights(tokens):
                     ocr_plates[vp] += 1
+                    page_hit = True
+                for ch in ocr_labelled_ceiling_heights(tokens):
+                    direct_ceilings[ch] += 1
+                    page_hit = True
+                ocr_heads, _ocr_sills = ocr_labelled_opening_head_and_sill_heights(tokens)
+                for oh in ocr_heads:
+                    direct_heads[oh] += 1
                     page_hit = True
                 ocr_text = "\n".join(t for t, _, rot in tokens if rot == 0)
                 for m in _DIRECT_CEILING_HEIGHT_RE.finditer(ocr_text):
@@ -750,6 +1063,17 @@ def extract_floor_and_ceiling_heights(
                         used_pages.add(idx)
                         basis = "nominal_datum_difference_TP_minus_floor"
                         notes.append("printed_pitching_height_of_the_frame")
+                    elif not pitching and not (floor_plan_page_index is not None and _HEIGHT_ON_PLAN_RE.search(" ".join(plan_text.split()))):
+                        drawn: list[dict[str, Any]] = []
+                        for idx in range(len(doc)):
+                            if got := read_heights_drawn_to_scale(doc[idx]):
+                                used_pages.add(idx)
+                                drawn += got
+                        value, _kind, note = height_for_storey(drawn, plan_text)
+                        if note:
+                            notes.append(note)
+                        if value is not None:
+                            ceil_h, basis = value, "floor_and_ceiling_lines_measured_on_the_drawing"
 
     joinery_h: Optional[float] = None
     if jl_lvl is not None and floor_lvl is not None and 1800 <= jl_lvl - floor_lvl <= 3000:

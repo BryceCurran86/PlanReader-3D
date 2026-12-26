@@ -90,6 +90,13 @@ def test_a_figure_that_could_not_be_read_is_shown_open_and_never_as_zero():
                                        "Notes": row(s, "inner_wall")["note"]}
 
 
+def test_missing_area_of_a_room_already_included_in_its_parent_does_not_hold_floor_total():
+    def included_unknown(t):
+        t["measurements"]["floor_measurements"][2]["finished_installation_area_m2"] = None
+
+    assert row(build(included_unknown), "floor")["quantity"] == 24.5
+
+
 def test_the_csv_carries_the_rows_and_the_checks():
     text = export_schedule_csv(build())
     assert "Same surface as: Total internal wall area" in text and "No two rooms cover the same floor,OK" in text
@@ -112,3 +119,9 @@ def test_a_part_stands_alone_when_its_total_could_not_be_measured():
     def outdoor_only(t):
         t["complete_trades"]["slab_and_siteworks"] = {"alfresco_and_porch_concrete_slab_m2": 9.0, "alfresco_porch_slab_area_m2": 9.0}
     assert schedule_problems(build(outdoor_only)["rows"]) == []
+
+
+def test_a_room_with_no_floor_area_holds_the_floor_total_and_is_named():
+    rooms = [{"region_id": "a", "display_name": "A", "finished_installation_area_m2": 12.0}, {"region_id": "b", "display_name": "B", "finished_installation_area_m2": None}]
+    row = next(r for r in build_takeoff_schedule({"measurements": {"floor_measurements": rooms}})["rows"] if r["key"] == "floor")
+    assert row["quantity"] == 12.0 and row["status"] == "Needs review" and "B" in row["note"]

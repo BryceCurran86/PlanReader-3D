@@ -2,7 +2,7 @@
 import type { EditorObject, SceneManifest } from "./types";
 
 export type ReviewFilter = "all" | "verified" | "review" | "source-lines";
-export type CameraView = "isometric" | "plan" | "north" | "east";
+export type CameraView = "isometric" | "plan" | "north" | "east" | "walk";
 export type FocusTarget = "scene" | "selected";
 export interface InspectionSettings {
   reviewFilter: ReviewFilter;

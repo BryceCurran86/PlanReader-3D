@@ -1,0 +1,123 @@
+"""Opening heights from elevations: tags, storeys that cannot be shown to stack, split panes, size codes; and courtyards parted at the glass."""
+import fitz
+from shapely.geometry import Polygon
+
+from pb_residential_opening_heights import (
+    drawn_frames, heights_by_tag, heights_printed_beside, heights_storey_by_storey)
+from pb_residential_room_cells import outdoors_parted_at_the_glass
+
+MM = 35.2778
+
+
+def _rect(x, y, w, h):
+    return (x, y, x + w / MM, y + h / MM)
+
+
+def _lines(*segs):
+    return [{"type": "s", "items": [("l", fitz.Point(a), fitz.Point(b)) for a, b in segs]}]
+
+
+def _box_lines(x0, y0, x1, y1):
+    return [((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))]
+
+
+def test_a_side_cut_up_by_cladding_is_still_one_side():
+    segs = [((100, 100), (150, 100)), ((100, 140), (150, 140)), ((150, 100), (150, 140)), ((100, 100), (100, 112)), ((100, 112), (100, 127)), ((100, 127), (100, 140))]
+    assert drawn_frames(_lines(*segs), MM) == [(100, 100, 150, 140)]
+
+
+def test_panes_side_by_side_and_one_over_another_make_the_whole_window():
+    frames = drawn_frames(_lines(*_box_lines(100, 100, 120, 130), *_box_lines(121, 100, 141, 130), *_box_lines(200, 100, 220, 130), *_box_lines(200, 131, 220, 145)), MM)
+    assert (100, 100, 141, 130) in frames and (200, 100, 220, 145) in frames
+
+
+def test_a_sill_strip_is_not_part_of_the_height():
+    assert drawn_frames(_lines(*_box_lines(100, 100, 150, 140), *_box_lines(100, 140, 150, 143)), MM) == [(100, 100, 150, 140)]
+
+
+def test_the_schedule_reader_does_not_join_windows():
+    assert len(drawn_frames(_lines(*_box_lines(100, 100, 150, 140), *_box_lines(160, 100, 210, 140)), 1.0, min_mm=18, max_w_mm=400, max_h_mm=400, in_pieces=False)) == 2
+
+
+RING = Polygon([(0, 0), (600, 0), (600, 300), (0, 300)])
+
+
+def _storey(page, places):
+    return {"page_index": page, "mm_per_pt": MM, "ring": RING, "openings": [
+        {"opening_id": f"o{i}", "bounds_pdf_pts": (x, 296, x + w / MM, 300)} for i, (x, w) in enumerate(places)]}
+
+
+def test_each_storey_finds_its_own_row_without_the_storeys_being_stacked():
+    low = [(50, 900), (200, 1500), (420, 2100)]
+    high = [(90, 600), (260, 1800), (500, 1200)]
+    frames = [_rect(x + 30, 400, w, 1800) for x, w in low] + [_rect(x + 30, 300, w, 1200) for x, w in high]
+    got = heights_storey_by_storey([_storey(0, low), _storey(1, high)], [{"page_index": 9, "frames": frames, "tokens": ()}])
+    assert {round(got[(0, f"o{i}")]["height_mm"]) for i in range(3)} == {1800}
+    assert {round(got[(1, f"o{i}")]["height_mm"]) for i in range(3)} == {1200}
+
+
+def test_two_rows_that_fit_equally_give_nothing():
+    low = [(50, 900), (200, 1500), (420, 2100)]
+    frames = [_rect(x + 30, y, w, h) for x, w in low for y, h in ((400, 1800), (300, 1200))]
+    assert heights_storey_by_storey([_storey(0, low)], [{"page_index": 9, "frames": frames, "tokens": ()}]) == {}
+
+
+def test_a_frame_inside_its_trim_all_along_the_wall():
+    ops = [(50, 1500), (200, 1500), (420, 1500)]
+    frames = [_rect(x + 30 + 36 / MM, 400, w - 72, 1130) for x, w in ops]
+    got = heights_storey_by_storey([_storey(0, ops)], [{"page_index": 9, "frames": frames, "tokens": ()}])
+    assert len(got) == 3
+
+
+def test_a_tag_on_the_plan_and_the_elevation():
+    st = dict(_storey(0, [(100, 1800)]), tokens=[("W03", (110, 280, 125, 290))])
+    sheet = {"page_index": 5, "frames": [_rect(300, 200, 1800, 900), _rect(400, 200, 1800, 1500)], "tokens": [("W3", (310, 205, 320, 212))]}
+    got = heights_by_tag([st], [sheet])
+    assert round(got[(0, "o0")]["height_mm"]) == 900 and got[(0, "o0")]["elevation_tag"] == "W3"
+
+
+def test_another_home_s_elevation_is_not_used_and_two_heights_settle_nothing():
+    st = dict(_storey(0, [(100, 1800)]), tokens=[("W03", (110, 280, 125, 290))], home={"UNIT 1"})
+    one = {"page_index": 5, "home": {"UNIT 1"}, "frames": [_rect(300, 200, 1800, 900)], "tokens": [("W03", (310, 205, 320, 212))]}
+    two = {"page_index": 6, "home": {"UNIT 2"}, "frames": [_rect(300, 200, 1800, 1500)], "tokens": [("W03", (310, 205, 320, 212))]}
+    assert round(heights_by_tag([st], [one, two])[(0, "o0")]["height_mm"]) == 900
+    assert heights_by_tag([dict(st, home=set())], [one, two]) == {}
+
+
+def test_size_codes_beside_windows_on_the_plan():
+    ops = [{"opening_id": f"w{i}", "opening_category": "window", "width_mm": w + 10.0, "bounds_pdf_pts": (x, 100, x + w / MM, 104)}
+           for i, (x, w) in enumerate(((50, 1800), (200, 600), (320, 2100)))]
+    words = [(x, 110, x + 20, 116, t) for x, t in ((60, "AF0918"), (205, "18-06AW"), (330, "SF1221"))]
+    got = heights_printed_beside(ops, words, page_index=0)
+    assert [got[f"w{i}"]["height_mm"] for i in range(3)] == [900.0, 1800.0, 1200.0]
+
+
+def test_a_courtyard_is_parted_from_the_rooms_at_its_sliding_doors():
+    space = {"region_id": "r1", "role": "named_region", "labels": ["LIVING", "CENTRAL COURTYARD"], "display_name": "LIVING / CENTRAL COURTYARD", "area_m2": 1.0,
+             "polygon_pdf_pts": [[0, 0], [300, 0], [300, 200], [0, 200]]}
+    doors = [{"opening_category": "sliding_door", "bounds_pdf_pts": (0, 100, 120, 105)}, {"opening_category": "sliding_door", "bounds_pdf_pts": (180, 100, 300, 105)}]
+    names = [("LIVING", 100, 50), ("CENTRAL COURTYARD", 100, 150)]
+    got = outdoors_parted_at_the_glass([space], doors, names, mm_per_pt=MM)
+    assert [r["labels"] for r in got] == [["LIVING"], ["CENTRAL COURTYARD"]] or [r["labels"] for r in got] == [["CENTRAL COURTYARD"], ["LIVING"]]
+    both_rooms = dict(space, labels=["LIVING", "DINING"])
+    assert outdoors_parted_at_the_glass([both_rooms], doors, names, mm_per_pt=MM) == [both_rooms]
+
+
+def test_a_tagged_sliding_door_may_run_hard_against_a_cross_wall():
+    from pb_residential_wall_gap_openings import _SLIDER_TAG_RE, tagged_windows_in_drawn_walls
+
+    def wall(p0, p1, weight=0.24):
+        return {"type": "s", "color": (0, 0, 0), "width": weight, "items": [("l", fitz.Point(p0), fitz.Point(p1))]}
+
+    frame = [wall((100, 186), (197, 186)), wall((100, 190), (197, 190)), wall((100, 186), (100, 190)), wall((197, 186), (197, 190)),
+             wall((102, 188.5), (149, 188.5)), wall((102, 187.4), (149, 187.4)), wall((151, 189.5), (195, 189.5)), wall((151, 188.5), (195, 188.5))]
+    beyond = [wall((197, 186), (260, 186)), wall((197, 190), (260, 190))]
+    cross = [wall((99, 186), (99, 290), 0.8), wall((96, 186), (96, 290), 0.8)]
+    tag = [(140, 193, 152, 200, "SD1")]
+
+    def read(drawn):
+        return tagged_windows_in_drawn_walls(drawn, mm_per_pt=MM, words=tag, tag_re=_SLIDER_TAG_RE, category="sliding_door")
+
+    got = read(frame + beyond + cross)
+    assert len(got) == 1 and got[0]["opening_category"] == "sliding_door" and abs(got[0]["gap_width_mm"] - 97 * MM) < 60
+    assert read(frame + beyond) == []          # nothing to stop it at that end: no wall, no door

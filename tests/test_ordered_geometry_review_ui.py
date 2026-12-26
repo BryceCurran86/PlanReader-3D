@@ -69,6 +69,30 @@ def test_session_deduplicates_document_runs_and_overlays(tmp_path, monkeypatch):
     assert renderer.call_count==2
 
 
+@pytest.mark.parametrize("old_revision", [None, "2", "3", "4"])
+def test_pre_fix_session_cache_is_not_reused(tmp_path, monkeypatch, old_revision):
+    import json
+
+    source = source_for(original(tmp_path))
+    session = {}
+    monkeypatch.setattr(ui, "usual_heights", lambda: {})
+    monkeypatch.setattr(ui, "entered_wall_heights", lambda *_: {})
+    monkeypatch.setattr(ui, "entered_opening_heights", lambda *_: {})
+    old_key = ui.GeometryCacheKey(
+        source.digest, 0,
+        f"workspace:1:document:2:{ui.CONTROLLER_VERSION}",
+        (f"local-review-{ui.CONTROLLER_VERSION}-pymupdf-{fitz.VersionBind}" if old_revision is None else
+         f"local-review-{ui.CONTROLLER_VERSION}-cache-v{old_revision}-pymupdf-{fitz.VersionBind}"),
+        "ordered-document-review",
+    )
+    ui._session_cache(session).put(old_key, json.dumps(candidate(source)).encode())
+    producer = Mock(return_value=candidate(source))
+    monkeypatch.setattr(ui, "run_ordered_geometry", producer)
+    assert ui.ordered_review_report(session, source) is None
+    ui.ordered_review_report(session, source, launch=True)
+    producer.assert_called_once()
+
+
 def test_cache_is_scoped_and_rejects_stale_original(tmp_path,monkeypatch):
     path=original(tmp_path)
     source=source_for(path)
@@ -100,6 +124,30 @@ def test_abstention_is_cached_without_fallback_and_bad_report_not_cached(tmp_pat
     with pytest.raises(ValueError,match="authority"):
         ui.ordered_review_report(session,source,launch=True,refresh=True)
     assert ui.ordered_review_report(session,source) is None
+
+
+def test_scale_conflict_is_explained_in_the_app(tmp_path, monkeypatch):
+    source = source_for(original(tmp_path))
+    report = candidate(source, status="ABSTAINED")
+    report["pages"][0]["reason"] = "outlined_vector_scale_conflicting_dimension_chains"
+    monkeypatch.setattr(ui, "registered_review_source", lambda *a, **k: source)
+    monkeypatch.setattr(ui, "render_usual_heights", lambda *a, **k: None)
+    monkeypatch.setattr(ui, "ordered_review_report", lambda *a, **k: report)
+    st = SimpleNamespace(session_state={}, caption=Mock(), button=Mock(return_value=False), dataframe=Mock(),
+                         write=Mock(), warning=Mock(), info=Mock(), error=Mock())
+    ui.render_ordered_geometry_review(st, path=source.path, workspace_id=1, document_id=2,
+                                      registered_sha=source.digest, selected_page_index=1)
+    st.error.assert_not_called()
+    assert any("conflicting scales" in str(call.args[0]) for call in st.warning.call_args_list)
+
+
+def test_cached_report_rejects_duplicate_nested_json_keys(tmp_path, monkeypatch):
+    source = source_for(original(tmp_path))
+    cache = Mock()
+    cache.get.return_value = b'{"pages":[{"status":"CANDIDATE","status":"ABSTAINED"}]}'
+    monkeypatch.setattr(ui, "_session_cache", lambda _: cache)
+    with pytest.raises(ValueError, match="duplicate JSON key: status"):
+        ui.ordered_review_report({}, source)
 
 
 @pytest.mark.parametrize("mode", [ui.ORDERED_REVIEW, ui.EXISTING_TOOLS, "invalid"])

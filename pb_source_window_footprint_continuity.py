@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 from shapely.geometry import box
 
 # A bare one/two digit number is a dimension, grid/room key or legend item
@@ -281,10 +282,57 @@ def detect_exterior_window_footprint_bridges(
         ]
     results: list[WindowFootprintBridge] = []
     seen_hosts: set[tuple[int, int]] = set()
+    ruled: dict[tuple[str, tuple[float, float, float, float]], bool] = {}
+
+    def line_along(axis: str, other: tuple[float, float, float, float]) -> bool:
+        """A frame line runs the whole length of it: part of the window, not a wall across the opening."""
+        if (axis, other) not in ruled:
+            ruled[(axis, other)] = any(
+                (
+                    abs((ln[0][1] + ln[1][1]) / 2 - (other[1] + other[3]) / 2) < 1.0
+                    and min(ln[0][0], ln[1][0]) <= other[0] + 1.0
+                    and max(ln[0][0], ln[1][0]) >= other[2] - 1.0
+                )
+                if axis == "h"
+                else (
+                    abs((ln[0][0] + ln[1][0]) / 2 - (other[0] + other[2]) / 2) < 1.0
+                    and min(ln[0][1], ln[1][1]) <= other[1] + 1.0
+                    and max(ln[0][1], ln[1][1]) >= other[3] - 1.0
+                )
+                for _, _, ln in frame_lines
+            )
+        return ruled[(axis, other)]
+
+    # only strokes that meet at an end can be a pair, and only walls within one opening's width of it can be its hosts
+    cell = 0.1
+    ends_at: dict[tuple[str, int, int], list[int]] = {}
+    for k, (_path, layer, ends) in enumerate(marker_lines):
+        for end in ends:
+            ends_at.setdefault((layer, math.floor(end[0] / cell), math.floor(end[1] / cell)), []).append(k)
+    walls_on: dict[str, list[tuple[int, str, tuple[float, float, float, float]]]] = {}
+    for wall in walls:
+        walls_on.setdefault(wall[1], []).append(wall)
+    edges_on = {layer: np.array([w[2] for w in hosts], float).reshape(-1, 4) for layer, hosts in walls_on.items()}
+
+    def hosts_beside(layer: str, k: int, at: float, across: float) -> tuple[list, list]:
+        """The walls ending before and starting after a symbol on its own wall line. The tests below reject one whose band is further
+        to the side than three thicknesses of the thicker host, which is at most 8 pt thicker than the other."""
+        hosts, e = walls_on.get(layer, ()), edges_on.get(layer)
+        if not len(hosts):
+            return [], []
+        lo, hi = e[:, 1 - k], e[:, 3 - k]
+        along, wide = e[:, k + 2] - e[:, k], hi - lo
+        aside = np.maximum(np.maximum(lo - across, across - hi), 0.0)
+        close = aside <= np.where(wide > 1.2 * along, 4.0 * (along + 8.0) + 2.0, 3.0 * (wide + 8.0) + 1.0)
+        before = np.flatnonzero(close & (e[:, k + 2] >= at - 160.5) & (e[:, k + 2] < at))
+        if not len(before):
+            return [], []
+        return [hosts[n] for n in before], [hosts[n] for n in np.flatnonzero(close & (e[:, k] > at) & (e[:, k] <= at + 160.5))]
+
     for a_idx, (a_path, a_layer, (a0, a1)) in enumerate(marker_lines):
-        for b_path, b_layer, (b0, b1) in marker_lines[a_idx+1:]:
-            if a_layer != b_layer:
-                continue
+        near = {k for end in (a0, a1) for gx in (-1, 0, 1) for gy in (-1, 0, 1)
+                for k in ends_at.get((a_layer, math.floor(end[0] / cell) + gx, math.floor(end[1] / cell) + gy), ()) if k > a_idx}
+        for b_path, b_layer, (b0, b1) in (marker_lines[k] for k in sorted(near)):
             # A pair of short native strokes sharing one endpoint: the
             # standard paired chevron witness, not arbitrary nearby ink.
             pair = None
@@ -305,11 +353,10 @@ def detect_exterior_window_footprint_bridges(
             if axis == "v" and delta_y < 1:
                 continue
             candidates: list[tuple[int, int, tuple[float, float, float, float], str]] = []
-            for i, layer_i, first in walls:
-                if layer_i != a_layer:
-                    continue
-                for j, layer_j, second in walls:
-                    if i == j or layer_j != a_layer:
+            befores, afters = hosts_beside(a_layer, 0, mx, my) if axis == "h" else hosts_beside(a_layer, 1, my, mx)
+            for i, layer_i, first in befores:
+                for j, layer_j, second in afters:
+                    if i == j:
                         continue
                     if axis == "h":
                         if first[2] >= mx or second[0] <= mx:
@@ -422,20 +469,7 @@ def detect_exterior_window_footprint_bridges(
                                 )
                             if cross_span < .8*host_span and inset:
                                 continue
-                            if any(
-                                (
-                                    abs((ln[0][1] + ln[1][1]) / 2 - (other[1] + other[3]) / 2) < 1.0
-                                    and min(ln[0][0], ln[1][0]) <= other[0] + 1.0
-                                    and max(ln[0][0], ln[1][0]) >= other[2] - 1.0
-                                )
-                                if axis == "h"
-                                else (
-                                    abs((ln[0][0] + ln[1][0]) / 2 - (other[0] + other[2]) / 2) < 1.0
-                                    and min(ln[0][1], ln[1][1]) <= other[1] + 1.0
-                                    and max(ln[0][1], ln[1][1]) >= other[3] - 1.0
-                                )
-                                for _, _, ln in frame_lines
-                            ):
+                            if line_along(axis, other):
                                 continue
                             intervening = True
                             break

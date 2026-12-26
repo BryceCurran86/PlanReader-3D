@@ -4449,24 +4449,12 @@ def _project_openings_onto_walls(
             }
             if op.door_mechanism == "swing":
                 row["doorMechanism"] = "swing"
-            elif op.door_mechanism == "garage" and op_h >= 1.9:
+            elif op.door_mechanism == "garage":
                 row["doorMechanism"] = "garage"
             elif op.door_mechanism in ("sliding", "cavity"):
-                # Sliding/cavity doors require a clear full-width adjacent track on their host wall.
-                has_right_track = (offset_m + 2.0 * width_m) <= length + 1e-6 and not any(
-                    e["offsetM"] < (offset_m + 2.0 * width_m - 1e-6)
-                    and (e["offsetM"] + e["widthM"]) > (offset_m + width_m + 1e-6)
-                    for e in existing
-                )
-                has_left_track = (offset_m - width_m) >= -1e-6 and not any(
-                    e["offsetM"] < (offset_m - 1e-6)
-                    and (e["offsetM"] + e["widthM"]) > (offset_m - width_m + 1e-6)
-                    for e in existing
-                )
-                if has_right_track or has_left_track:
-                    row["doorMechanism"] = op.door_mechanism
-                elif width_m >= 1.5:
-                    row["doorMechanism"] = "stacker"
+                row["doorMechanism"] = op.door_mechanism
+            if row["openingKind"] == "door" and row.get("doorMechanism") in (None, "swing"):
+                row["doorSwingUnverified"] = True
         existing.append(row)
         if host_diagnostics_out is not None:
             changed = abs(width_m-op.width_m) > .001 or abs(offset_m-best_offset) > .001
@@ -4495,11 +4483,7 @@ def _project_openings_onto_walls(
                 for e in others
             )
             if not (has_right or has_left):
-                if wid_m >= 1.5:
-                    row["doorMechanism"] = "stacker"
-                else:
-                    row.pop("doorMechanism",None)
-                    row["doorSwingUnverified"] = True
+                row["doorMotionUnverified"] = True
     return hosted
 
 

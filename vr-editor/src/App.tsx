@@ -64,7 +64,7 @@ import { CataloguePricingPanel } from "./CataloguePricingPanel";
 import { isRoughIn } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
 import { ItemCataloguePanel } from "./ItemCataloguePanel";
-import { getCatalogueItem, itemCanRotate } from "./itemCatalogue";
+import { ITEM_CATALOGUE, getCatalogueItem, itemCanRotate } from "./itemCatalogue";
 import { applyWallPaintBatch, restoreSurfaceFinishes, originalLocalFixture, restoreLocalFloorFixture, currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
 import type { ItemDraft, ItemHit, PlacedItem } from "./itemPlacement";
 import type { ItemAction } from "./catalogueMenu";
@@ -102,6 +102,16 @@ import type { MoveMode, WallMoveHistory } from "./wallMoveStudy";
 import type { SceneManifest } from "./types";
 import { VISUAL_PRESETS } from "./visualRealism";
 import type { LightingMood, RenderQuality } from "./visualRealism";
+import {
+  buildClientJoinUrl,
+  generatePeerId,
+  parseSessionUrlParams,
+  sanitizeRoomCode,
+  type CoPresenceConfig,
+  type CoPresencePeer,
+  type CoPresenceRole,
+} from "./vrCoPresence";
+import { buildCommercialProposalHtml, buildTradeBoqCsv } from "./commercialProposal";
 import type { SurfaceDetail } from "./surfaceDetail";
 import { DEFAULT_INSPECTION, filterEvidence, nextReview, sourceSheets, summarizeEvidence } from "./reviewInspection";
 import { sourceDimensionCount } from "./sourceDimensions";
@@ -178,12 +188,61 @@ export function App() {
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
   const [renderQuality, setRenderQuality] = useState<RenderQuality>("high");
+  // Default OFF so standalone Quest 3 runs smoothly at 72Hz with peripheral foveation & adaptive headroom; enable for PC VR Link.
+  const [lockHighVr, setLockHighVr] = useState(false);
+  const [desktopNavMode, setDesktopNavMode] = useState<"navigate" | "edit">("navigate");
+  const initialSessionParams = useMemo(() => parseSessionUrlParams(window.location.search), []);
+  const [coPresencePeerId] = useState(() => generatePeerId());
+  const [coPresenceRoomInput, setCoPresenceRoomInput] = useState(
+    () => initialSessionParams.room || sanitizeRoomCode(new URLSearchParams(window.location.search).get("workspace") || "HOUSE1"),
+  );
+  const [coPresenceRoleInput, setCoPresenceRoleInput] = useState<CoPresenceRole>(
+    () => (initialSessionParams.room ? initialSessionParams.role : "builder"),
+  );
+  const [coPresenceNameInput, setCoPresenceNameInput] = useState(
+    () => initialSessionParams.name || (initialSessionParams.room && initialSessionParams.role === "client" ? "Client 1" : "Builder"),
+  );
+  const [coPresenceJoined, setCoPresenceJoined] = useState(() => !!initialSessionParams.room);
+  const [coPresenceDrawerOpen, setCoPresenceDrawerOpen] = useState(false);
+  const [coPresencePeers, setCoPresencePeers] = useState<CoPresencePeer[]>([]);
+  const [questHttpsOrigin, setQuestHttpsOrigin] = useState<string>("");
+  const [coPresenceDraftRev, setCoPresenceDraftRev] = useState(1);
+  const [roomsBulkOpen, setRoomsBulkOpen] = useState(false);
+  const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
+  const [bulkPaintId, setBulkPaintId] = useState<string>(() => ITEM_CATALOGUE.find(i => i.group === "paint" && i.visual.kind === "surface")?.id ?? "");
+  const [bulkFloorFinish, setBulkFloorFinish] = useState<"timber" | "tile" | "carpet" | "vinyl" | "concrete">("timber");
+  const [bulkCeilingMm, setBulkCeilingMm] = useState<number>(2700);
+  const [bulkSyncWalls, setBulkSyncWalls] = useState<boolean>(true);
+  const [bulkJunction, setBulkJunction] = useState<"square-set" | "cove" | "shadowline">("square-set");
+  const [proposalDrawerOpen, setProposalDrawerOpen] = useState(false);
+  const [builderName, setBuilderName] = useState("PlanReader Builder");
+  const [builderAbn, setBuilderAbn] = useState("");
+  const [clientNameInput, setClientNameInput] = useState("");
+  const [clientEmailInput, setClientEmailInput] = useState("");
+  const [proposalNotes, setProposalNotes] = useState("");
+  const [clientApproval, setClientApproval] = useState<{ id: string; at: string } | null>(null);
+  const [jobhubPublishedId, setJobhubPublishedId] = useState<string | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [savedRevisionAt, setSavedRevisionAt] = useState<string | null>(null);
+  const [unsavedEdits, setUnsavedEdits] = useState(false);
+  const [autosaveRecovery, setAutosaveRecovery] = useState<{ savedAt: string; walls: BuildState["walls"]; ceilings: BuildState["ceilings"] } | null>(null);
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [serverRevisions, setServerRevisions] = useState<Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>>([]);
+  const [serverSignoffs, setServerSignoffs] = useState<Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>>([]);
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
   const [clientMode, setClientMode] = useState<boolean>(() => new URLSearchParams(window.location.search).get("mode") === "client");
   const [liveQuoteSync, setLiveQuoteSync] = useState<string>("");
+  const [liveQuoteData, setLiveQuoteData] = useState<{
+    subtotal_ex_gst: number;
+    gst_amount: number;
+    grand_total_inc_gst: number;
+    delta_inc_gst: number;
+    lines: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
+  } | null>(null);
+  const [costDrawerOpen, setCostDrawerOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
-  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number}>({mode:"isometric",focus:"scene",serial:0});
+  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]}>({mode:"isometric",focus:"scene",serial:0});
   const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
   const [captureSerial,setCaptureSerial]=useState(0);
   const [capture8k,setCapture8k]=useState(false);
@@ -204,8 +263,8 @@ export function App() {
   }, []);
   const inspect = (patch: Partial<InspectionSettings>) =>
     setInspection(current => ({ ...current, ...patch }));
-  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene") =>
-    setCameraRequest(current => ({ mode, focus, serial: current.serial + 1 }));
+  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene", point?: [number, number, number]) =>
+    setCameraRequest(current => ({ mode, focus, point, serial: current.serial + 1 }));
   async function copySelectedRef() {
     const row = manifest?.objects.find(o => o.objectId === selectedId);
     if (!row) return;
@@ -407,6 +466,71 @@ export function App() {
   }
 
   const buildState = placed && placed.scene === manifest ? placed.build : EMPTY_BUILD;
+  useEffect(() => {
+    void fetch("/api/health")
+      .then(r => (r.ok ? r.json() : null))
+      .then((h: { quest_https_url?: string } | null) => {
+        if (h?.quest_https_url) setQuestHttpsOrigin(h.quest_https_url);
+      })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (coPresenceJoined && coPresenceRoleInput === "builder") {
+      setCoPresenceDraftRev(r => r + 1);
+    }
+  }, [coPresenceJoined, coPresenceRoleInput, buildState.walls, buildState.ceilings]);
+  // Commercial auto-save to localStorage so builders never lose edits on accidental refresh
+  useEffect(() => {
+    if (!manifest) return;
+    const key = `planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`;
+    if (buildState.history.length > 0) {
+      setUnsavedEdits(true);
+      try {
+        localStorage.setItem(key, JSON.stringify({
+          savedAt: new Date().toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }),
+          walls: buildState.walls,
+          ceilings: buildState.ceilings,
+        }));
+      } catch {
+        // Ignore quota errors
+      }
+    }
+  }, [manifest, buildState.history.length, buildState.walls, buildState.ceilings]);
+  useEffect(() => {
+    if (!manifest) { setAutosaveRecovery(null); return; }
+    const key = `planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`;
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) { setAutosaveRecovery(null); return; }
+      const parsed = JSON.parse(raw) as { savedAt?: string; walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] };
+      if (Array.isArray(parsed.walls) && Array.isArray(parsed.ceilings) && parsed.walls.length > 0) {
+        setAutosaveRecovery({ savedAt: parsed.savedAt || "recent", walls: parsed.walls, ceilings: parsed.ceilings });
+      }
+    } catch {
+      setAutosaveRecovery(null);
+    }
+  }, [manifest]);
+  // Pro keyboard shortcuts: Ctrl+S save, M toggle mouse mode, 1-5 camera presets, ? help
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void saveDraftToServer();
+        return;
+      }
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "?") { setHelpOpen(v => !v); return; }
+      if (e.key.toLowerCase() === "m") { setDesktopNavMode(m => (m === "navigate" ? "edit" : "navigate")); return; }
+      if (e.key >= "1" && e.key <= "5") {
+        const opt = cameraOptions[Number(e.key) - 1];
+        if (opt) { setPlanPreview(false); requestCamera(opt[0]); }
+      }
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  });
   const sourceLevels=useMemo(()=>[...new Set((manifest?.objects??[]).map(o=>o.levelId).filter((id):id is string=>!!id))].sort(),[manifest]);
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
   const buildLevel=level==="all"?(levels[0]??null):levels.includes(level)?level:null;
@@ -934,9 +1058,10 @@ export function App() {
       const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
       const rehosted=action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
       if(!rehosted){setToolMessage("Outline edit would invalidate a hosted fitting or combine incompatible finishes.");return;}
-      const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,editLevel??undefined):rehosted;
+      const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,editLevel??undefined,buildState.walls):rehosted;
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
-      const integrated=next.walls!==buildState.walls&&editLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
+      const readOffPlan=buildState.walls.some(w=>w.proposalId.startsWith("design-"));
+      const integrated=next.walls!==buildState.walls&&editLevel&&!readOffPlan?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
       if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,editLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
       const items=retainRoomFinishes(integrated?.count?integrated.items:after,buildState.ceilings,buildState.walls,geometry.ceilings,geometry.walls);
@@ -1263,7 +1388,7 @@ export function App() {
     "Click an object to select; drag a draft object to move. Top 3D: drag empty space to pan.");
   const planKind = isStarter ? "Editable starter house" : isDemo ? "Example plan" : authenticatedSource ? "PlanReader workspace" : "Local scene";
   const cameraOptions: readonly [CameraView, string][] = [
-    ["isometric", "3D"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
+    ["isometric", "3D"], ["walk", "Walk (Eye Level)"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
   ];
   const panels = manifest ? [["plan", "Plan"], ["build", "Build & Site"], ["items", "Items"], ["review", "Review"], ["settings", "Settings"]] as const :
     [["plan", "Plan"], ["settings", "Settings"]] as const;
@@ -1334,25 +1459,49 @@ export function App() {
     setToolMessage(`Added ${widthM} × ${depthM} m ${external ? "exterior shell" : "room"} with automatic slab, floor, ceiling & roof.`);
   }
 
-  async function syncLiveTakeoffQuote() {
-    if (!manifest || !authenticatedSource) return;
+  async function syncLiveTakeoffQuote(silent = false) {
+    if (!manifest) return;
     try {
-      setLiveQuoteSync("Recalculating 17-trade quote…");
+      if (!silent) setLiveQuoteSync("Recalculating generic-rate quote…");
       const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
-      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(manifest.scope.workspaceId)}/recalculate`, {
+      const wsId = manifest.scope.workspaceId || "local-draft";
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/recalculate`, {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: draftJson,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json() as { grand_total_inc_gst?: number; delta_inc_gst?: number };
+      const d = await res.json() as {
+        subtotal_ex_gst?: number;
+        gst_amount?: number;
+        grand_total_inc_gst?: number;
+        delta_inc_gst?: number;
+        lines?: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
+      };
       const tot = Number(d.grand_total_inc_gst ?? 0);
       const del = Number(d.delta_inc_gst ?? 0);
       const sign = del >= 0 ? "+" : "";
-      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Inc GST (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`);
+      setLiveQuoteData({
+        subtotal_ex_gst: Number(d.subtotal_ex_gst ?? 0),
+        gst_amount: Number(d.gst_amount ?? 0),
+        grand_total_inc_gst: tot,
+        delta_inc_gst: del,
+        lines: Array.isArray(d.lines) ? d.lines : [],
+      });
+      const deltaStr = Math.abs(del) >= 0.01 ? ` (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : "";
+      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} inc GST${deltaStr}`);
     } catch {
-      setLiveQuoteSync("Live server quote sync unavailable.");
+      if (!silent) setLiveQuoteSync("Live server quote sync unavailable.");
     }
   }
+
+  // Auto-sync live generic-rate costing whenever a workspace loads or geometry/items change
+  const autoCostRef = useRef<() => void>(() => {});
+  autoCostRef.current = () => { void syncLiveTakeoffQuote(true); };
+  useEffect(() => {
+    if (!manifest || (!buildState.walls.length && !buildState.ceilings.length)) return;
+    const timer = window.setTimeout(() => autoCostRef.current(), 650);
+    return () => window.clearTimeout(timer);
+  }, [manifest, buildState.walls, buildState.ceilings, placedItems.length]);
 
   async function saveDraftToServer() {
     if (!manifest || !authenticatedSource) return;
@@ -1366,9 +1515,182 @@ export function App() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as { revision_id?: string };
       setLiveQuoteSync(`Saved revision ${d.revision_id ?? "ok"}`);
+      setSavedRevisionAt(new Date().toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }));
+      setUnsavedEdits(false);
+      setAutosaveRecovery(null);
+      try { localStorage.removeItem(`planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`); } catch {}
     } catch {
       setLiveQuoteSync("Server save unavailable.");
     }
+  }
+
+  function exportCommercialProposalPdf() {
+    if (!manifest) return;
+    const canvas = document.querySelector(".scene-canvas canvas") as HTMLCanvasElement | null;
+    let snapshotDataUrl: string | null = null;
+    try { snapshotDataUrl = canvas ? canvas.toDataURL("image/png") : null; } catch {}
+    const scope = scopeKey(manifest);
+    const levelRooms = buildState.ceilings.filter(c => c.scopeKey === scope && (!buildLevel || c.levelId === buildLevel));
+    const rooms = levelRooms.map((c, idx) => ({
+      label: liveRoomSchedule[idx]?.label || `Room ${idx + 1}`,
+      areaM2: liveRoomSchedule[idx]?.areaM2 ?? 0,
+      perimeterM: liveRoomSchedule[idx]?.perimeterM ?? 0,
+      heightM: c.heightM,
+      floorFinish: c.previewFloorFinish ?? "Standard",
+      junction: c.junction ?? "cove",
+    }));
+    const html = buildCommercialProposalHtml({
+      builderName: builderName.trim() || "PlanReader Builder",
+      builderAbn: builderAbn.trim() || undefined,
+      clientName: clientNameInput.trim() || "Valued Client",
+      clientEmail: clientEmailInput.trim() || undefined,
+      projectName: manifest.scope.projectId || manifest.scope.workspaceId,
+      workspaceId: manifest.scope.workspaceId,
+      revisionId: manifest.scope.revisionId,
+      windClass,
+      complianceSummary: auCompliance ? `AS 4055 ${windClass} · ${auCompliance.summary.pass} pass, ${auCompliance.summary.warn} warn, ${auCompliance.summary.fail} fail` : undefined,
+      notes: proposalNotes.trim() || undefined,
+      approvalId: clientApproval?.id ?? null,
+      approvedAt: clientApproval?.at ?? null,
+      snapshotDataUrl,
+      subtotalExGst: liveQuoteData?.subtotal_ex_gst ?? 0,
+      gstAmount: liveQuoteData?.gst_amount ?? 0,
+      grandTotalIncGst: liveQuoteData?.grand_total_inc_gst ?? 0,
+      deltaIncGst: liveQuoteData?.delta_inc_gst ?? 0,
+      lines: liveQuoteData?.lines ?? [],
+      rooms,
+    });
+    const win = window.open("", "_blank", "noopener,noreferrer");
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      setTimeout(() => { try { win.print(); } catch {} }, 350);
+    } else {
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(manifest.scope.workspaceId || "proposal").replace(/[^a-z0-9-_]/gi, "_")}_client_proposal.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+    setToolMessage("Generated print-ready Client Proposal & Cost Schedule.");
+  }
+
+  async function recordClientSignOff() {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/signoff`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          builderName: builderName.trim() || "PlanReader Builder",
+          builderAbn: builderAbn.trim(),
+          clientName: clientNameInput.trim() || "Client",
+          clientEmail: clientEmailInput.trim(),
+          notes: proposalNotes.trim(),
+          grandTotalIncGst: liveQuoteData?.grand_total_inc_gst ?? 0,
+          revisionId: manifest.scope.revisionId,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { approval_id?: string; recorded_at?: string };
+      const id = d.approval_id || `APR-${wsId.toUpperCase()}`;
+      const at = d.recorded_at || new Date().toISOString();
+      setClientApproval({ id, at });
+      setToolMessage(`Client sign-off recorded (${id}).`);
+    } catch {
+      setToolMessage("Unable to record sign-off on server.");
+    }
+  }
+
+  async function publishToJobHub() {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const draftJson = saveVrReview(manifest, buildState, catalogue?.draft ?? null, savedSite, independentSlabs, shellSettings, serviceConnections);
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/publish-jobhub`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          builderName: builderName.trim() || "PlanReader Builder",
+          clientName: clientNameInput.trim() || "Client",
+          draft: JSON.parse(draftJson),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json() as { job_id?: string };
+      const jid = d.job_id || `JH-${wsId.toUpperCase()}`;
+      setJobhubPublishedId(jid);
+      setToolMessage(`Published live design & 17-trade take-off to JobHub (${jid}).`);
+    } catch {
+      setToolMessage("Unable to publish to JobHub on server.");
+    }
+  }
+
+  async function loadWorkspaceRevisions() {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/revisions`, { headers: { Accept: "application/json" } });
+      if (!res.ok) return;
+      const d = await res.json() as {
+        revisions?: Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>;
+        signoffs?: Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>;
+      };
+      setServerRevisions(Array.isArray(d.revisions) ? d.revisions : []);
+      setServerSignoffs(Array.isArray(d.signoffs) ? d.signoffs : []);
+    } catch {}
+  }
+
+  async function restoreServerRevision(revId: string) {
+    if (!manifest) return;
+    const wsId = manifest.scope.workspaceId || "local-draft";
+    try {
+      const res = await fetch(`/api/editor/workspaces/${encodeURIComponent(wsId)}/revisions/${encodeURIComponent(revId)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json() as { geometry?: { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] } };
+      if (Array.isArray(data.geometry?.walls) && Array.isArray(data.geometry?.ceilings)) {
+        setPlaced(prev => (prev ? { ...prev, build: { ...prev.build, walls: data.geometry!.walls!, ceilings: data.geometry!.ceilings! } } : prev));
+        setToolMessage(`Restored saved revision ${revId}.`);
+      }
+    } catch {
+      setToolMessage(`Could not restore revision ${revId}.`);
+    }
+  }
+
+  function exportTradeBoqCsv() {
+    if (!manifest || !liveQuoteData) return;
+    const csv = buildTradeBoqCsv(
+      manifest.scope.projectId || manifest.scope.workspaceId,
+      liveQuoteData.lines,
+      liveQuoteData.subtotal_ex_gst,
+      liveQuoteData.gst_amount,
+      liveQuoteData.grand_total_inc_gst,
+    );
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(manifest.scope.workspaceId || "boq").replace(/[^a-z0-9-_]/gi, "_")}_trade_boq.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setToolMessage("Exported live trade Bill of Quantities (CSV).");
+  }
+
+  function teleportToRoomIndex(idx: number) {
+    if (!manifest) return;
+    const scope = scopeKey(manifest);
+    const levelRooms = buildState.ceilings.filter(c => c.scopeKey === scope && (!buildLevel || c.levelId === buildLevel));
+    const room = levelRooms[idx % Math.max(1, levelRooms.length)];
+    if (!room) return;
+    const pts = room.polygon && room.polygon.length >= 3 ? room.polygon : [room.start, room.end];
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+    const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    setPlanPreview(false);
+    requestCamera("walk", "scene", [cx, 1.65, cz]);
   }
 
   async function generateVariationOrder() {
@@ -1444,16 +1766,92 @@ export function App() {
 
   return <div className="app-shell">
     <header className="app-header">
-      <h1>PlanReader 3D &amp; VR{clientMode ? " · Client Walkthrough" : ""}</h1>
+      <h1><a href="/dashboard" style={{ color: "inherit", textDecoration: "none" }} title="Back to Builder Pipeline Dashboard">PlanReader 3D &amp; VR</a>{clientMode ? " · Client Walkthrough" : ""}</h1>
       <div className="project-actions">
+        <a href="/dashboard" style={{ color: "#99f6e4", fontSize: "12px", fontWeight: 600, textDecoration: "none", padding: "5px 9px", border: "1px solid #2b4c57", borderRadius: "6px" }}>Dashboard</a>
         {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
         {liveQtyPill && liveQtyPill.wallsCount > 0 && <span className="perf-hud-pill" title="Live local geometry summary & GPU tier">{liveQtyPill.summaryText} · {QUALITY_PRESETS[qualityTier].label}</span>}
-        {liveQuoteSync && <span className="header-state" data-live-quote="true">{liveQuoteSync}</span>}
-        {manifest && authenticatedSource && <button type="button" onClick={() => void syncLiveTakeoffQuote()}>Recalculate Quote</button>}
+        {liveQuoteSync && (
+          <button
+            type="button"
+            className="live-quote-pill"
+            data-live-quote="true"
+            aria-expanded={costDrawerOpen}
+            title="Click to inspect live generic-rate trade costing breakdown"
+            onClick={() => setCostDrawerOpen(v => !v)}
+          >
+            {liveQuoteSync} {costDrawerOpen ? "▴" : "▾"}
+          </button>
+        )}
+        {manifest && <button type="button" onClick={() => void syncLiveTakeoffQuote(false)}>Recalculate Quote</button>}
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
         {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
         {manifest && <button type="button" onClick={export2dFloorPlanSvg}>2D Plan SVG</button>}
         {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
+        {manifest && (
+          <button
+            type="button"
+            aria-expanded={roomsBulkOpen}
+            onClick={() => setRoomsBulkOpen(v => !v)}
+            style={{
+              background: roomsBulkOpen ? "#4338ca" : undefined,
+              color: roomsBulkOpen ? "#eef2ff" : undefined,
+              borderColor: roomsBulkOpen ? "#818cf8" : undefined,
+            }}
+            title="Select 1 room, multiple rooms, or the entire internal area to change wall paint, flooring, ceiling height, and cornice/square-set all at once"
+          >
+            Rooms &amp; Bulk Finishes
+          </button>
+        )}
+        {manifest && (
+          <button
+            type="button"
+            aria-expanded={coPresenceDrawerOpen}
+            onClick={() => setCoPresenceDrawerOpen(v => !v)}
+            style={{
+              background: coPresenceJoined ? "#065f46" : undefined,
+              color: coPresenceJoined ? "#ecfdf5" : undefined,
+              borderColor: coPresenceJoined ? "#10b981" : undefined,
+            }}
+            title="Link 2 or more Quest 3 headsets / desktops into the same VR house (Builder + Clients)"
+          >
+            {coPresenceJoined
+              ? `● Multi-VR (${Math.max(1, coPresencePeers.length)} in ${sanitizeRoomCode(coPresenceRoomInput)})`
+              : "Multi-VR Session"}
+          </button>
+        )}
+        {manifest && (
+          <button
+            type="button"
+            aria-expanded={proposalDrawerOpen}
+            onClick={() => setProposalDrawerOpen(v => !v)}
+            style={{
+              background: clientApproval ? "#065f46" : proposalDrawerOpen ? "#0369a1" : undefined,
+              color: clientApproval || proposalDrawerOpen ? "#f0f9ff" : undefined,
+              borderColor: clientApproval ? "#10b981" : proposalDrawerOpen ? "#38bdf8" : undefined,
+            }}
+            title="Generate print-ready Client Proposal PDF & record Client Sign-Off"
+          >
+            {clientApproval ? `✓ Approved (${clientApproval.id})` : "Proposal & Sign-Off"}
+          </button>
+        )}
+        {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server">● Unsaved</span>}
+        {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified">✓ Saved {savedRevisionAt}</span>}
+        {manifest && authenticatedSource && !clientMode && (
+          <button
+            type="button"
+            aria-expanded={revisionsOpen}
+            onClick={() => {
+              const next = !revisionsOpen;
+              setRevisionsOpen(next);
+              if (next) void loadWorkspaceRevisions();
+            }}
+            title="View saved revisions and recorded client sign-offs"
+          >
+            Revisions &amp; Approvals
+          </button>
+        )}
+        {manifest && <button type="button" aria-pressed={helpOpen} onClick={() => setHelpOpen(v => !v)} title="Keyboard shortcuts & VR controls (?)">? Help</button>}
         {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
           <select
@@ -1478,22 +1876,355 @@ export function App() {
     </header>
     {busy && <p className="load-message" role="status">Opening scene…</p>}
     {error && <p className="load-message error" role="alert">{error}</p>}
+    {autosaveRecovery && !unsavedEdits && manifest && (
+      <div className="quick-preset-row" style={{ padding: "6px 14px", background: "#422006", color: "#fef3c7", borderBottom: "1px solid #d97706", alignItems: "center", justifyContent: "space-between" }} role="status">
+        <span><strong>Autosave found ({autosaveRecovery.savedAt}):</strong> You have unsaved local edits from your previous session on {manifest.scope.workspaceId}.</span>
+        <div className="quick-preset-row" style={{ margin: 0 }}>
+          <button type="button" style={{ background: "#d97706", color: "#fff" }} onClick={() => {
+            setPlaced(prev => (prev ? { ...prev, build: { ...prev.build, walls: autosaveRecovery.walls, ceilings: autosaveRecovery.ceilings } } : prev));
+            setAutosaveRecovery(null);
+            setUnsavedEdits(true);
+            setToolMessage("Restored autosaved local edits.");
+          }}>Restore Edits</button>
+          <button type="button" onClick={() => {
+            setAutosaveRecovery(null);
+            try { localStorage.removeItem(`planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`); } catch {}
+          }}>Dismiss</button>
+        </div>
+      </div>
+    )}
+    {helpOpen && (
+      <section className="live-cost-drawer" aria-label="Keyboard shortcuts and VR controls" style={{ borderColor: "#38bdf8" }}>
+        <div className="live-cost-drawer-head">
+          <strong>Desktop &amp; Quest 3 VR Quick Reference</strong>
+          <button type="button" onClick={() => setHelpOpen(false)}>Close ✕</button>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "10px", fontSize: "12px" }}>
+          <div><strong>Navigation:</strong> Left-drag orbit anywhere · Right-drag pan · Scroll zoom · Arrows / WASD walk · Q/E height · Shift sprint · Alt slow</div>
+          <div><strong>Shortcuts:</strong> <code>M</code> toggle Orbit / Drag Walls · <code>1–5</code> camera views · <code>Ctrl+S</code> Save Revision · <code>Ctrl+Z / Y</code> Undo/Redo · <code>Esc</code> cancel · <code>?</code> toggle help</div>
+          <div><strong>Quest 3 VR:</strong> Trigger select/place · Hold trigger drag · Left thumbstick walk · Right thumbstick turn · B deselect · Multi-VR links Builder + Clients</div>
+        </div>
+      </section>
+    )}
+    {proposalDrawerOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Client proposal and sign-off panel" style={{ borderColor: "#38bdf8" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Client Proposal PDF &amp; Sign-Off</strong>
+            <span className="muted"> · Generate a branded A4 PDF proposal with live 3D render, room schedule, 17-trade AUD estimate &amp; GST, and record client sign-off.</span>
+          </div>
+          <button type="button" onClick={() => setProposalDrawerOpen(false)}>Close ✕</button>
+        </div>
+        <div className="quick-preset-row" style={{ marginTop: "8px", flexWrap: "wrap", gap: "8px", alignItems: "flex-end" }}>
+          <label>Builder Name<input type="text" value={builderName} onChange={e => setBuilderName(e.currentTarget.value)} style={{ width: "160px" }} /></label>
+          <label>ABN<input type="text" placeholder="12 345 678 901" value={builderAbn} onChange={e => setBuilderAbn(e.currentTarget.value)} style={{ width: "130px" }} /></label>
+          <label>Client Name<input type="text" placeholder="e.g. Jane &amp; John Smith" value={clientNameInput} onChange={e => setClientNameInput(e.currentTarget.value)} style={{ width: "160px" }} /></label>
+          <label>Client Email<input type="email" placeholder="client@email.com" value={clientEmailInput} onChange={e => setClientEmailInput(e.currentTarget.value)} style={{ width: "170px" }} /></label>
+          <label>Proposal Notes<input type="text" placeholder="Raked ceilings, square set, etc." value={proposalNotes} onChange={e => setProposalNotes(e.currentTarget.value)} style={{ width: "220px" }} /></label>
+          <button type="button" style={{ background: "#0284c7", color: "#fff" }} onClick={exportCommercialProposalPdf}>Print / Save PDF Proposal</button>
+          <button type="button" style={{ background: "#059669", color: "#fff" }} onClick={() => void recordClientSignOff()}>Record Client Sign-Off</button>
+          <button type="button" style={{ background: "#2563eb", color: "#fff" }} onClick={() => void publishToJobHub()}>Send to JobHub</button>
+        </div>
+        {clientApproval && (
+          <p style={{ marginTop: "6px", color: "#6ee7b7", fontWeight: 600 }}>✓ Client approval recorded on server: {clientApproval.id} ({clientApproval.at})</p>
+        )}
+        {jobhubPublishedId && (
+          <p style={{ marginTop: "4px", color: "#93c5fd", fontWeight: 600 }}>✓ Published to JobHub: {jobhubPublishedId} (ready for scheduling)</p>
+        )}
+      </section>
+    )}
 
+    {revisionsOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Saved revisions and client approvals" style={{ borderColor: "#a78bfa" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Saved Revisions &amp; Client Sign-Offs</strong>
+            <span className="muted"> · {serverRevisions.length} saved revisions · {serverSignoffs.length} recorded client approvals</span>
+          </div>
+          <div className="quick-preset-row" style={{ margin: 0 }}>
+            <button type="button" onClick={() => void loadWorkspaceRevisions()}>Refresh</button>
+            <button type="button" onClick={() => setRevisionsOpen(false)}>Close ✕</button>
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "12px", marginTop: "8px", fontSize: "12px" }}>
+          <div>
+            <strong>Saved Revisions</strong>
+            {serverRevisions.length === 0 ? <p className="muted">No saved revisions yet — click Save Revision (Ctrl+S) to snapshot your work.</p> : (
+              <div style={{ maxHeight: "140px", overflowY: "auto", marginTop: "4px" }}>
+                {serverRevisions.map(r => (
+                  <div key={r.revision_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0", borderBottom: "1px solid #1e313c" }}>
+                    <span><code>{r.revision_id}</code> · {r.saved_at} · {r.walls}w / {r.ceilings}r</span>
+                    <button type="button" style={{ padding: "2px 8px", fontSize: "11px" }} onClick={() => void restoreServerRevision(r.revision_id)}>Restore</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <strong>Recorded Client Sign-Offs</strong>
+            {serverSignoffs.length === 0 ? <p className="muted">No client sign-offs recorded yet — use Proposal &amp; Sign-Off to capture approval.</p> : (
+              <div style={{ maxHeight: "140px", overflowY: "auto", marginTop: "4px" }}>
+                {serverSignoffs.map(s => (
+                  <div key={s.approval_id} style={{ padding: "4px 0", borderBottom: "1px solid #1e313c" }}>
+                    <strong style={{ color: "#6ee7b7" }}>{s.approval_id}</strong> · {s.client_name || "Client"} · ${Number(s.grand_total_inc_gst || 0).toLocaleString("en-AU", { minimumFractionDigits: 2 })} inc GST · <span className="muted">{s.recorded_at}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    )}
     {clientMode && manifest && liveRoomSchedule.length > 0 && (
       <div className="quick-preset-row" style={{ padding: "8px 14px", background: "#0f172a", color: "#f8fafc", alignItems: "center", justifyContent: "space-between" }} aria-label="Client walkthrough presentation bar">
         <span><strong>Client Walkthrough:</strong> {liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].label} ({liveRoomSchedule[tourRoomIdx % liveRoomSchedule.length].areaM2.toFixed(1)} m²)</span>
         <div className="quick-preset-row" style={{ margin: 0 }}>
-          <button type="button" onClick={() => setTourRoomIdx(i => (i - 1 + liveRoomSchedule.length) % liveRoomSchedule.length)}>◀ Prev Room</button>
-          <button type="button" onClick={() => setTourRoomIdx(i => (i + 1) % liveRoomSchedule.length)}>Next Room ▶</button>
+          <button type="button" onClick={() => { const next = (tourRoomIdx - 1 + liveRoomSchedule.length) % liveRoomSchedule.length; setTourRoomIdx(next); teleportToRoomIndex(next); }}>◀ Prev Room</button>
+          <button type="button" onClick={() => { const next = (tourRoomIdx + 1) % liveRoomSchedule.length; setTourRoomIdx(next); teleportToRoomIndex(next); }}>Next Room ▶</button>
+          <button type="button" onClick={() => teleportToRoomIndex(tourRoomIdx)}>Step Inside Room</button>
           {([8.5, 12.0, 17.0] as const).map((hr, idx) => <button key={hr} type="button" onClick={() => setSunHour(hr)}>{["Morning", "Noon", "Golden Hr"][idx]}</button>)}
           {AU_STYLE_PALETTES.slice(0, 2).map(pal => <button key={pal.id} type="button" onClick={() => editDisplayedFence({ ...displayedSite.fence, color: pal.fenceColour })}>{pal.label}</button>)}
         </div>
       </div>
     )}
+    {costDrawerOpen && liveQuoteData && (
+      <section className="live-cost-drawer" aria-label="Live generic-rate trade estimate">
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Live Generic-Rate Trade Estimate (AUD)</strong>
+            <span className="muted"> · {liveQuoteData.lines.length} active trade lines · Updates automatically as you edit</span>
+          </div>
+          <div className="live-cost-drawer-totals">
+            <span>Ex GST: <strong>${liveQuoteData.subtotal_ex_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <span>GST (10%): <strong>${liveQuoteData.gst_amount.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <span className="grand-pill">Inc GST: <strong>${liveQuoteData.grand_total_inc_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <button type="button" onClick={exportTradeBoqCsv}>Export CSV BOQ</button>
+            <button type="button" onClick={() => { setCostDrawerOpen(false); setProposalDrawerOpen(true); }}>Proposal PDF</button>
+            <button type="button" onClick={() => setCostDrawerOpen(false)}>Close</button>
+          </div>
+        </div>
+        <div className="live-cost-table-wrap">
+          <table className="live-cost-table">
+            <thead><tr><th>Trade</th><th>Qty</th><th>Unit</th><th>Generic Rate</th><th>Total (ex GST)</th></tr></thead>
+            <tbody>
+              {liveQuoteData.lines.map((ln, i) => (
+                <tr key={ln.rate_key ?? i}>
+                  <td>{ln.trade ?? ln.rate_key}</td>
+                  <td>{Number(ln.quantity ?? 0).toFixed(2)}</td>
+                  <td>{ln.unit ?? ""}</td>
+                  <td>${Number(ln.unit_rate ?? 0).toFixed(2)}</td>
+                  <td><strong>${Number(ln.line_total ?? 0).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    )}
+    {roomsBulkOpen && manifest && (() => {
+      const scope = scopeKey(manifest);
+      const levelRooms = buildState.ceilings.filter(c => c.scopeKey === scope && (!buildLevel || c.levelId === buildLevel));
+      const paintItems = ITEM_CATALOGUE.filter(i => i.group === "paint" && i.visual.kind === "surface");
+      const activeIds = selectedRoomIds.filter(id => levelRooms.some(r => r.proposalId === id));
+      const allSelected = levelRooms.length > 0 && activeIds.length === levelRooms.length;
+      const toggleRoom = (id: string) => setSelectedRoomIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+      const applyBulkPaint = () => {
+        if (!bulkPaintId || !activeIds.length) return;
+        const chosenRooms = levelRooms.filter(r => activeIds.includes(r.proposalId));
+        const roomBoxes = chosenRooms.map(c => {
+          const pts = c.polygon && c.polygon.length >= 3 ? c.polygon : [c.start, c.end];
+          return {
+            minX: Math.min(...pts.map(p => p[0])) - 0.35,
+            maxX: Math.max(...pts.map(p => p[0])) + 0.35,
+            minZ: Math.min(...pts.map(p => p[1])) - 0.35,
+            maxZ: Math.max(...pts.map(p => p[1])) + 0.35,
+          };
+        });
+        const levelWalls = buildState.walls.filter(w => w.scopeKey === scope && (!buildLevel || w.levelId === buildLevel));
+        const hits: ItemHit[] = [];
+        for (const w of levelWalls) {
+          const midX = (w.start[0] + w.end[0]) / 2;
+          const midZ = (w.start[1] + w.end[1]) / 2;
+          const touches = allSelected || roomBoxes.some(b => midX >= b.minX && midX <= b.maxX && midZ >= b.minZ && midZ <= b.maxZ);
+          if (!touches) continue;
+          const dx = w.end[0] - w.start[0], dz = w.end[1] - w.start[1];
+          const len = Math.hypot(dx, dz) || 1;
+          const nx = -dz / len, nz = dx / len;
+          const isExt = w.assembly?.sourceRole === "exterior" || w.assembly?.profile?.startsWith("external");
+          const sides: (1 | -1)[] = isExt ? (w.assembly?.exteriorSide === "right" ? [1] : [-1]) : [1, -1];
+          for (const side of sides) {
+            hits.push({
+              hostId: `draft-wall:${w.proposalId}`,
+              target: "wall",
+              point: [midX, Math.min(1.2, w.heightM * 0.5), midZ],
+              normal: [nx * side, 0, nz * side],
+              side,
+            });
+          }
+        }
+        if (hits.length) {
+          onItemAction({ kind: "batch-wall-paint", itemId: bulkPaintId, hits });
+          setToolMessage(`Painted ${hits.length} interior wall faces across ${activeIds.length} room(s) · one undo.`);
+        }
+      };
+      return (
+        <section className="live-cost-drawer" aria-label="Rooms and bulk finishes panel" style={{ borderColor: "#818cf8" }}>
+          <div className="live-cost-drawer-head">
+            <div>
+              <strong>Rooms &amp; Whole-House Bulk Finishes</strong>
+              <span className="muted"> · Select 1 room, multiple rooms, or the entire internal area to update wall colour, flooring, ceiling height &amp; square-set/cornice all at once.</span>
+            </div>
+            <button type="button" onClick={() => setRoomsBulkOpen(false)}>Close ✕</button>
+          </div>
+          <div className="quick-preset-row" style={{ marginTop: "8px", flexWrap: "wrap", gap: "6px" }}>
+            <button type="button" style={{ background: allSelected ? "#4338ca" : undefined, color: allSelected ? "#fff" : undefined }} onClick={() => setSelectedRoomIds(levelRooms.map(r => r.proposalId))}>
+              Select Entire Internal Area ({levelRooms.length} rooms)
+            </button>
+            <button type="button" onClick={() => setSelectedRoomIds([])}>Clear Selection</button>
+            <span className="muted" style={{ alignSelf: "center" }}>Selected: <strong>{activeIds.length}</strong> / {levelRooms.length}</span>
+          </div>
+          <div className="quick-preset-row" style={{ marginTop: "6px", flexWrap: "wrap", gap: "5px", maxHeight: "96px", overflowY: "auto" }}>
+            {levelRooms.map((r, idx) => {
+              const selected = activeIds.includes(r.proposalId);
+              const sched = liveRoomSchedule[idx];
+              const label = sched?.label || `Room ${idx + 1}`;
+              return (
+                <button
+                  key={r.proposalId}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => toggleRoom(r.proposalId)}
+                  style={{
+                    fontSize: "12px",
+                    padding: "3px 8px",
+                    background: selected ? "#312e81" : undefined,
+                    color: selected ? "#e0e7ff" : undefined,
+                    borderColor: selected ? "#818cf8" : undefined,
+                  }}
+                >
+                  {selected ? "☑" : "☐"} {label} · {r.previewFloorFinish ?? "floor"} · {Math.round(r.heightM * 1000)}mm
+                </button>
+              );
+            })}
+          </div>
+          <div className="quick-preset-row" style={{ marginTop: "10px", flexWrap: "wrap", gap: "10px", alignItems: "flex-end" }}>
+            <label>Wall Paint
+              <select value={bulkPaintId} onChange={e => setBulkPaintId(e.currentTarget.value)}>
+                {paintItems.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={!activeIds.length || !bulkPaintId} onClick={applyBulkPaint}>Apply Wall Paint</button>
+
+            <label>Flooring
+              <select value={bulkFloorFinish} onChange={e => setBulkFloorFinish(e.currentTarget.value as "timber" | "tile" | "carpet" | "vinyl" | "concrete")}>
+                <option value="timber">Timber / Hybrid Plank</option>
+                <option value="tile">Porcelain Tile</option>
+                <option value="carpet">Carpet</option>
+                <option value="vinyl">Vinyl Plank</option>
+                <option value="concrete">Polished Concrete</option>
+              </select>
+            </label>
+            <button type="button" disabled={!activeIds.length} onClick={() => {
+              onBuildAction({ kind: "batch-room-properties", ceilingIds: activeIds, allRooms: allSelected, floorFinish: bulkFloorFinish });
+              setToolMessage(`Updated flooring to ${bulkFloorFinish} across ${activeIds.length} room(s) · one undo.`);
+            }}>Apply Flooring</button>
+
+            <label>Ceiling Height (mm)
+              <input type="number" min={2100} max={5500} step={50} value={bulkCeilingMm} onChange={e => setBulkCeilingMm(Number(e.currentTarget.value) || 2550)} style={{ width: "86px" }} />
+            </label>
+            <label style={{ fontSize: "12px" }}><input type="checkbox" checked={bulkSyncWalls} onChange={e => setBulkSyncWalls(e.currentTarget.checked)} /> Sync walls</label>
+            <button type="button" disabled={!activeIds.length} onClick={() => {
+              onBuildAction({ kind: "batch-room-properties", ceilingIds: activeIds, allRooms: allSelected, ceilingHeightM: bulkCeilingMm / 1000, syncWallHeights: bulkSyncWalls });
+              setToolMessage(`Set ceiling height to ${bulkCeilingMm} mm across ${activeIds.length} room(s) · one undo.`);
+            }}>Apply Height</button>
+
+            <label>Ceiling Junction
+              <select value={bulkJunction} onChange={e => setBulkJunction(e.currentTarget.value as "square-set" | "cove" | "shadowline")}>
+                <option value="square-set">Square Set</option>
+                <option value="cove">Cove Cornice</option>
+                <option value="shadowline">Shadowline</option>
+              </select>
+            </label>
+            <button type="button" disabled={!activeIds.length} onClick={() => {
+              onBuildAction({ kind: "batch-room-properties", ceilingIds: activeIds, allRooms: allSelected, junction: bulkJunction });
+              setToolMessage(`Set ceiling junction to ${bulkJunction} across ${activeIds.length} room(s) · one undo.`);
+            }}>Apply Junction</button>
+          </div>
+        </section>
+      );
+    })()}
+    {coPresenceDrawerOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Multi-user VR session panel" style={{ borderColor: "#10b981" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Multi-User VR Session (Builder + Clients)</strong>
+            <span className="muted"> · Link 2, 3, or more Quest 3 headsets &amp; desktops into the same house simultaneously with live 3D avatars, laser pointers &amp; design sync.</span>
+          </div>
+          <button type="button" onClick={() => setCoPresenceDrawerOpen(false)}>Close ✕</button>
+        </div>
+        <div className="quick-preset-row" style={{ marginTop: "8px", alignItems: "flex-end", flexWrap: "wrap", gap: "8px" }}>
+          <label>Room Code
+            <input type="text" value={coPresenceRoomInput} disabled={coPresenceJoined} onChange={e => setCoPresenceRoomInput(e.currentTarget.value)} style={{ width: "120px" }} />
+          </label>
+          <label>Role
+            <select value={coPresenceRoleInput} disabled={coPresenceJoined} onChange={e => setCoPresenceRoleInput(e.currentTarget.value as CoPresenceRole)}>
+              <option value="builder">Builder (Host · syncs edits)</option>
+              <option value="client">Client (Viewer · sees live updates)</option>
+            </select>
+          </label>
+          <label>Your Name
+            <input type="text" value={coPresenceNameInput} disabled={coPresenceJoined} onChange={e => setCoPresenceNameInput(e.currentTarget.value)} style={{ width: "140px" }} />
+          </label>
+          {!coPresenceJoined ? (
+            <button type="button" style={{ background: "#059669", color: "#fff" }} onClick={() => {
+              const code = sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1");
+              setCoPresenceRoomInput(code);
+              setCoPresenceJoined(true);
+              setToolMessage(`Joined Multi-VR room ${code} as ${coPresenceNameInput || coPresenceRoleInput}.`);
+            }}>Start / Join VR Session</button>
+          ) : (
+            <button type="button" onClick={() => {
+              setCoPresenceJoined(false);
+              setCoPresencePeers([]);
+              setToolMessage("Left Multi-VR session.");
+            }}>Leave Session</button>
+          )}
+          <button type="button" onClick={() => {
+            const base = questHttpsOrigin || window.location.origin;
+            const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+            void navigator.clipboard?.writeText(url).catch(() => {});
+            setToolMessage(`Copied Client 1 Quest 3 link: ${url}`);
+          }}>Copy Client 1 Quest 3 Link</button>
+          <button type="button" onClick={() => {
+            const base = questHttpsOrigin || window.location.origin;
+            const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 2", "client");
+            void navigator.clipboard?.writeText(url).catch(() => {});
+            setToolMessage(`Copied Client 2 Quest 3 link: ${url}`);
+          }}>Copy Client 2 Quest 3 Link</button>
+        </div>
+        {coPresenceJoined && (
+          <div style={{ marginTop: "8px", fontSize: "13px" }}>
+            <strong>Connected in {sanitizeRoomCode(coPresenceRoomInput)} ({Math.max(1, coPresencePeers.length)}): </strong>
+            {(coPresencePeers.length ? coPresencePeers : [{ peerId: coPresencePeerId, name: coPresenceNameInput || "You", role: coPresenceRoleInput, color: coPresenceRoleInput === "builder" ? "#f59e0b" : "#38bdf8", inVr: false } as CoPresencePeer]).map(p => (
+              <span key={p.peerId} style={{ display: "inline-block", marginRight: "10px", padding: "2px 8px", borderRadius: "999px", border: `1px solid ${p.color}`, background: "rgba(15,23,42,0.75)", color: "#f8fafc" }}>
+                ● {p.name} ({p.role === "builder" ? "Builder" : "Client"}{p.inVr ? " · VR" : " · Desktop"}){p.peerId === coPresencePeerId ? " [You]" : ""}
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+    )}
     {!clientMode && manifest && levels.length > 1 && (
-      <div className="quick-preset-row" style={{ padding: "4px 14px", background: "#1e293b", color: "#e2e8f0", alignItems: "center" }} aria-label="Multi-storey level switcher">
+      <div className="quick-preset-row storey-bar" aria-label="Multi-storey level switcher">
         <span><strong>Storey:</strong></span>
-        {levels.map(lv => <button key={lv} type="button" aria-pressed={level === lv} onClick={() => setLevel(lv)}>{lv}</button>)}
+        <button type="button" aria-pressed={level === "all"} onClick={() => changeLevel("all")}>All levels</button>
+        {levels.map((lv, idx) => {
+          const dsIdx = buildState.designStoreys?.findIndex(s => s.id === lv) ?? -1;
+          const friendly = dsIdx >= 0 ? `Level ${dsIdx + 2}` : (lv === "level-1" ? "Ground Floor" : `Level ${idx + 1}`);
+          return <button key={lv} type="button" aria-pressed={level === lv} onClick={() => changeLevel(lv)}>{friendly}</button>;
+        })}
         <label style={{ marginLeft: "10px", fontSize: "12px" }}><input type="checkbox" checked={showGroundGhost} onChange={e => setShowGroundGhost(e.currentTarget.checked)} /> Ground alignment guide</label>
       </div>
     )}
@@ -1523,10 +2254,29 @@ export function App() {
             {levels.length > 1 && <label>Level
               <select value={level} onChange={event => changeLevel(event.currentTarget.value)}>
                 <option value="all">All levels</option>
-                {levels.map(id => <option key={id} value={id}>{buildState.designStoreys?.some(s=>s.id===id)?`New storey ${buildState.designStoreys.findIndex(s=>s.id===id)+1}`:id}</option>)}
+                {levels.map((id, idx) => {
+                  const dsIdx = buildState.designStoreys?.findIndex(s => s.id === id) ?? -1;
+                  const friendly = dsIdx >= 0 ? `Level ${dsIdx + 2}` : (id === "level-1" ? "Ground Floor" : `Level ${idx + 1}`);
+                  return <option key={id} value={id}>{friendly}</option>;
+                })}
               </select>
             </label>}
             <div className="tool-group" role="group" aria-label="Camera view">
+              <button
+                type="button"
+                aria-pressed={desktopNavMode === "navigate"}
+                onClick={() => setDesktopNavMode(m => (m === "navigate" ? "edit" : "navigate"))}
+                style={{
+                  background: desktopNavMode === "navigate" ? "#1d4ed8" : "#b45309",
+                  color: "#fff",
+                  border: "1px solid rgba(255,255,255,0.25)",
+                }}
+                title={desktopNavMode === "navigate"
+                  ? "Navigate mode: Left-drag rotates view anywhere (even over walls). Click once to select. Switch to Edit Drag or hold Shift+drag to move walls."
+                  : "Edit Drag mode: Left-drag directly moves walls, ceilings & objects. Switch back to Orbit View to look around freely."}
+              >
+                {desktopNavMode === "navigate" ? "Mouse: Orbit View" : "Mouse: Drag Walls"}
+              </button>
               {cameraOptions.map(([orientation, label]) => <button key={orientation} type="button"
                 aria-pressed={cameraRequest.mode === orientation && cameraRequest.focus === "scene"}
                 onClick={() => {setPlanPreview(false);requestCamera(orientation);}}>{label}</button>)}
@@ -1560,7 +2310,14 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} canAddStorey={!!storeySupport&&!projection&&!resizeEnabled} onAddStorey={addDesignLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
+                  if (coPresenceRoleInput === "builder" || !sharedDraft || typeof sharedDraft !== "object") return;
+                  const d = sharedDraft as { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] };
+                  if (Array.isArray(d.walls) && Array.isArray(d.ceilings)) {
+                    setPlaced(prev => (prev ? { ...prev, build: { ...prev.build, walls: d.walls!, ceilings: d.ceilings! } } : prev));
+                    setToolMessage("Synced live design update from Builder.");
+                  }
+                }} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} capture8k={capture8k} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
                 canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}
@@ -1583,8 +2340,8 @@ export function App() {
             </Suspense>}
           </div>
           <div className="viewer-footer">
-            <span>Drag an object to edit · Top 3D empty drag pans · right drag pans · scroll zooms · Esc / Ctrl+Z</span>
-            <span>VR · trigger to select or place, hold to drag</span>
+            <span>{desktopNavMode === "navigate" ? "Left-drag orbit (anywhere) · Click select · Shift+drag move wall · Right-drag pan · Scroll zoom · Arrows/WASD walk · Q/E height" : "Edit Drag: Left-drag moves walls/objects · Right-drag pan · Scroll zoom · Arrows/WASD walk · Switch to Orbit View to rotate over walls"}</span>
+            <span>VR · trigger select/place · Multi-VR links Builder &amp; Clients</span>
           </div>
         </> : <div className="viewer-empty">
           <h2>Open a scene to start</h2>
@@ -2050,6 +2807,9 @@ export function App() {
               <select id="render-quality" value={renderQuality} onChange={event => setRenderQuality(event.currentTarget.value as RenderQuality)}>
                 <option value="performance">Performance · lightest</option><option value="balanced">Realistic · recommended</option><option value="high">Ultra · PC VR</option>
               </select>
+            </label>
+            <label title="For PC VR (Link / Air Link) only: forces 1.2x XR scale & zero foveation. Leave unticked on standalone Quest 3 for smooth 72Hz.">
+              <input type="checkbox" checked={lockHighVr} onChange={e => setLockHighVr(e.currentTarget.checked)} /> Lock Ultra VR Quality (PC VR Link only)
             </label>
             <label htmlFor="surface-detail">Wall surface detail
               <select id="surface-detail" value={surfaceDetail} onChange={event => setSurfaceDetail(event.currentTarget.value as SurfaceDetail)}>

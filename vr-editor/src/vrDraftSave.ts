@@ -1,3 +1,4 @@
+import {anyOpeningsClash} from "./openingOverlap.ts";
 import {isRoomFinishHint} from "./sourceRoomAppearance.ts";
 import {validFloorFinishRegions} from "./floorFinishRegions.ts";
 import type {FloorFinishRegion} from "./floorFinishRegions.ts";
@@ -23,6 +24,7 @@ import { getCatalogueItem } from "./itemCatalogue.ts";
 import { scopeKey } from "./reviewDraft.ts";
 import type { SceneManifest } from "./types.ts";
 import {isWallAssembly} from "./wallProfiles.ts";
+import {validFloorDrop} from "./steppedFloors.ts";
 import {readSlabs} from "./independentSlabs.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
 import {validSiteBounds,validFence,importSiteBoundary} from "./siteFence.ts";
@@ -46,7 +48,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     !Array.isArray(value.openings) || value.openings.length>100) throw Error("Invalid draft wall");
   const wall=value as unknown as PlacedWall;
   if(wall.assembly!==undefined&&!isWallAssembly(wall.assembly))throw Error("Invalid wall assembly");
-  if(!validEditedWall(wall))throw Error("Invalid draft wall geometry");
+  if(!validEditedWall(wall)||wall.floorDropM!==undefined&&(!validFloorDrop(wall.floorDropM)||wall.heightM-wall.floorDropM<.1))throw Error("Invalid draft wall geometry");
   const ids=new Set<string>();
   for(const opening of wall.openings){
     if(!record(opening)||!string(opening.openingId)||ids.has(opening.openingId)||
@@ -59,21 +61,21 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     if(opening.doorHingeEnd!==undefined&&!["start","end"].includes(opening.doorHingeEnd))throw Error("Invalid door hinge");
     if(opening.doorSwingSide!==undefined&&!["left","right"].includes(opening.doorSwingSide))throw Error("Invalid swing side");
     if(opening.doorSwingUnverified!==undefined&&typeof opening.doorSwingUnverified!=="boolean")throw Error("Invalid swing evidence");
+    if(opening.doorMotionUnverified!==undefined&&typeof opening.doorMotionUnverified!=="boolean")throw Error("Invalid door motion evidence");
+    if(opening.widthUnverified!==undefined&&typeof opening.widthUnverified!=="boolean")throw Error("Invalid opening width evidence");
+    if(opening.heightUnverified!==undefined&&typeof opening.heightUnverified!=="boolean")throw Error("Invalid opening height evidence");
+    if(opening.sillUnverified!==undefined&&typeof opening.sillUnverified!=="boolean")throw Error("Invalid opening sill evidence");
     if(opening.doorLeafWidthM!==undefined&&(!Number.isFinite(opening.doorLeafWidthM)||opening.doorLeafWidthM<=0||opening.doorLeafWidthM>opening.widthM+.001))throw Error("Invalid door leaf width");
-    if(opening.openingKind!=="door"&&(opening.doorHingeEnd!==undefined||opening.doorSwingSide!==undefined||opening.doorSwingUnverified!==undefined||opening.doorLeafWidthM!==undefined))throw Error("Door-only evidence");
+    if(opening.openingKind!=="door"&&(opening.doorHingeEnd!==undefined||opening.doorSwingSide!==undefined||opening.doorSwingUnverified!==undefined||opening.doorMotionUnverified!==undefined||opening.doorLeafWidthM!==undefined))throw Error("Door-only evidence");
     ids.add(opening.openingId);
   }
-  for(let i=0;i<wall.openings.length;i++)for(let j=i+1;j<wall.openings.length;j++){
-    const a=wall.openings[i],b=wall.openings[j];
-    if(Math.min(a.offsetM+a.widthM,b.offsetM+b.widthM)-
-      Math.max(a.offsetM,b.offsetM)>0.000001)throw Error("Overlapping draft openings");
-  }
+  if(anyOpeningsClash(wall.openings))throw Error("Overlapping draft openings");
   return {scopeKey:key,proposalId:wall.proposalId,levelId:wall.levelId,
-    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),
+    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),...(wall.floorDropM?{floorDropM:wall.floorDropM}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
-      offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
-      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHingeEnd!==undefined?{doorHingeEnd:x.doorHingeEnd}:{}),...(x.doorSwingSide!==undefined?{doorSwingSide:x.doorSwingSide}:{}),...(x.doorSwingUnverified!==undefined?{doorSwingUnverified:x.doorSwingUnverified}:{}),...(x.doorLeafWidthM!==undefined?{doorLeafWidthM:x.doorLeafWidthM}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.coverings!==undefined?{coverings:{...x.coverings}}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
+      offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,...(x.widthUnverified!==undefined?{widthUnverified:x.widthUnverified}:{}),...(x.heightUnverified!==undefined?{heightUnverified:x.heightUnverified}:{}),...(x.sillUnverified!==undefined?{sillUnverified:x.sillUnverified}:{}),
+      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHingeEnd!==undefined?{doorHingeEnd:x.doorHingeEnd}:{}),...(x.doorSwingSide!==undefined?{doorSwingSide:x.doorSwingSide}:{}),...(x.doorSwingUnverified!==undefined?{doorSwingUnverified:x.doorSwingUnverified}:{}),...(x.doorMotionUnverified!==undefined?{doorMotionUnverified:x.doorMotionUnverified}:{}),...(x.doorLeafWidthM!==undefined?{doorLeafWidthM:x.doorLeafWidthM}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.coverings!==undefined?{coverings:{...x.coverings}}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
 }
 function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):CeilingDraft {
   if(!record(value)||value.scopeKey!==key||!string(value.proposalId)||
@@ -85,9 +87,11 @@ function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):Ceilin
     throw Error("Invalid ceiling dimensions");
   if(ceiling.polygon!==undefined&&(!Array.isArray(ceiling.polygon)||ceiling.polygon.length>MAX_POLYGON_VERTICES||ceiling.polygon.some(p=>!vector(p,2))||outlineArea(ceiling.polygon)===null))throw Error("Invalid ceiling polygon");
   if(ceiling.previewFloorFinish!==undefined&&!isRoomFinishHint(ceiling.previewFloorFinish))throw Error("Invalid room finish preview");
+ if(ceiling.junction!==undefined&&!["cove","square-set","shadowline"].includes(String(ceiling.junction)))throw Error("Invalid ceiling junction");
   if(!validCeilingFeatures(ceiling))throw Error("Invalid ceiling features");
+  if(ceiling.floorDropM!==undefined&&!validFloorDrop(ceiling.floorDropM))throw Error("Invalid floor step");
   return {scopeKey:key,proposalId:ceiling.proposalId,levelId:ceiling.levelId,
-    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.previewFloorFinish?{previewFloorFinish:ceiling.previewFloorFinish}:{}),...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
+    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.floorDropM?{floorDropM:ceiling.floorDropM}:{}),...(ceiling.junction?{junction:ceiling.junction as "cove"|"square-set"|"shadowline"}:{}),...(ceiling.previewFloorFinish?{previewFloorFinish:ceiling.previewFloorFinish}:{}),...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
 }
 function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   if(!record(raw)||!Array.isArray(raw.walls)||!Array.isArray(raw.ceilings)||

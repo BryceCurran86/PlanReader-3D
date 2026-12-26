@@ -1,3 +1,4 @@
+import {openingsApart,solidStrips} from "./openingOverlap.ts";
 import {whiteCeilingPaint} from "./ceilingPaint.ts";
 import {glazedSliderSash,isGlazedSlider} from "./openingFinishVisual.ts";
 import {hardwareMaterial} from "./hardwareMaterial.ts";
@@ -10,13 +11,13 @@ import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingPr
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, wallHeightAt, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
-  draftShape, validCeiling, validEditedWall, followCeilingOutline, rotateDraftWallTo,
+  draftShape, validCeiling, validEditedWall, joinedWallEdit, rotateDraftWallTo,
 } from "./buildPlacement.ts";
 import type { BuildAction, BuildHit, BuildSizes, BuildState, CeilingDraft, PlanPoint, PlacedWall, WallSnapOptions, WallVisual } from "./buildPlacement.ts";
 import type { WallAdditionOpening } from "./wallAdditionProtocol.ts";
 import {localDoorMotion,stackerPanels} from "./localDoorMotion.ts";
 import { exactDraftOpening } from "./vrDraftGeometry.ts";
-import { connectedWallEdit } from "./connectedWallEdit.ts";
+
 import type { MenuLayout } from "./catalogueMenu";
 import {wallAssembly,profileDetails} from "./wallProfiles.ts";
 import {chooseWallAim} from "./wallMagnet.ts";
@@ -170,15 +171,9 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     if (doorId) mesh.userData.catalogueDoorLeaf = doorId;
     group.add(mesh);
   }
-  const openings = (wall.openings ?? []).filter(opening => openingFits(wall, opening))
-    .sort((a, b) => a.offsetM - b.offsetM);
-  let right = 0;
+  const openings = openingsApart((wall.openings ?? []).filter(opening => openingFits(wall, opening)));
+  for(const s of solidStrips(openings,length))surface(s.from,s.to,s.bottom,s.top??wall.heightM,s.top===null);
   for (const opening of openings) {
-    if (opening.offsetM < right - 0.000001) continue;
-    surface(right, opening.offsetM, 0, wall.heightM,true);
-    right = opening.offsetM + opening.widthM;
-    surface(opening.offsetM, right, 0, opening.sillHeightM);
-    surface(opening.offsetM, right, opening.sillHeightM + opening.heightM, wall.heightM,true);
     const frame=openingFrameVisual(wall,opening);if(frame)group.add(frame);
     const trims=openingTrimVisual(wall,opening);if(trims.length)group.add(...trims);
     const points = openingOutline(wall, opening);
@@ -343,7 +338,6 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       }
     }
   }
-  surface(right, planLength(wall.start, wall.end), 0, wall.heightM,true);
   addMesh(faces, 0xeeeae1, 1, true);
   const wallFace=group.children.find(c=>c.userData.catalogueWallFace);
   if(wallFace instanceof THREE.Mesh){const edges=new THREE.LineSegments(new THREE.EdgesGeometry(wallFace.geometry,25),new THREE.LineBasicMaterial({color:0x85dce8,transparent:true,opacity:.85}));edges.userData.selectionEdge=true;edges.visible=false;group.add(edges);}
@@ -573,9 +567,7 @@ function validDraftWallGesture(
   if (!validEditedWall(wall)) return false;
   if (!connected) return true;
   if (!state) return false;
-  const joined = connectedWallEdit(state.walls, previous, wall, true);
-  return joined !== null && joined.every(validEditedWall) &&
-    followCeilingOutline(state.ceilings, state.walls, joined,true) !== null;
+  return joinedWallEdit(state, previous, wall, true) !== null;
 }
 
 const CONNECTED_GESTURE_BLOCKED =

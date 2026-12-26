@@ -25,9 +25,10 @@ from typing import Any
 
 WALL_ENVELOPE_SCHEMA_VERSION = "pb_residential_wall_envelope.v1"
 OUTDOOR_SPACE_RE = re.compile(
-    r"\b(ALFRESCO|PORCH|POR'?|PORTICO|PATIO|DECK|VERANDAH|VERANDA|BALCONY|PERGOLA|COURTYARD|COURT|TERRACE|CARPORT|PRIVATE\s+OPEN\s+SPACE)\b",
+    r"\b(ALFRESCO|PORCH|POR'?|PORTICO|PATIO|DECK|VERANDAH|VERANDA|BALCONY|PERGOLA|COURTYARD|COURT|TERRACE|CARPORT|PRIVATE\s+OPEN\s+SPACE|P\.?O\.?S\.?)\b",
     re.IGNORECASE,
 )
+_GARDEN_RE = re.compile(r"\b(GARDEN|COURT\w*|LAWN)\b", re.IGNORECASE)
 MIN_ROOM_COVERAGE = 0.95
 _EXTEND_PT = 0.3
 
@@ -440,9 +441,159 @@ def outer_wall_proved_by_printed_size(drawings, words, *, mm_per_pt: float, open
 
 
 ROOMS_IN_SOLID_WALLS = 0.98
+WALL_BEHIND_FURNITURE_MM = 1500.0
 
 
-def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_pt: float) -> dict[str, Any]:
+UNREAD_WINDOW_MM = 2400.0
+UNIT_AREA_AGREES = 0.02
+DWELLING_SHADES_BASIS = "outline_of_dwellings_whose_shaded_area_agrees_with_the_area_printed_in_them"
+MIN_UNIT_M2 = 25.0
+_PRINTED_AREA_RE = re.compile(r"(\d{2,3}(?:\.\d{1,2})?)\s*(?:m2|m²|sqm)", re.IGNORECASE)
+
+
+_DWELLING_TAG_RE = re.compile(r"^(?:UNIT|APT|APARTMENT|TYPE|BDRM|DWELLING|(?:U|UNIT|APT)\.?\d{1,3}[A-Z]?)$", re.IGNORECASE)
+
+
+def _filled_shapes(drawings, with_colour: bool = False):
+    """Each filled path as a shape, its corners taken in the order it is drawn; with its fill colour when asked."""
+    from shapely.geometry import Polygon
+
+    out = []
+    for d in drawings or ():
+        if not d.get("fill"):
+            continue
+        pts = []
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                pts += [(float(it[1][0]), float(it[1][1])), (float(it[2][0]), float(it[2][1]))]
+            elif it[0] == "c":
+                pts += [(float(it[1][0]), float(it[1][1])), (float(it[4][0]), float(it[4][1]))]
+            elif it[0] == "re":
+                r = it[1]
+                pts += [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
+            elif it[0] == "qu":
+                pts += [(float(q[0]), float(q[1])) for q in it[1]]
+        if len(pts) >= 3:
+            g = Polygon(pts).buffer(0)
+            if not g.is_empty and g.area > 0:
+                out.append((tuple(round(float(v), 2) for v in d["fill"]), g) if with_colour else g)
+    return out
+
+
+def envelope_of_printed_units(envelope, drawings, words, *, mm_per_pt: float) -> dict[str, Any]:
+    """The outer walls of the dwellings on a sheet that shades each one and prints its area inside it.
+
+    A shade counts as a dwelling only when its own area agrees with the area printed in it, and at least two do: the plan then proves
+    each outline itself. Dwellings that share a wall are one outline; the stairs, lifts and lobbies between them are not in it.
+    """
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    if envelope.get("status") == "CANDIDATE" or not mm_per_pt:
+        return dict(envelope)
+    s = mm_per_pt / 1000.0
+    flat = [(float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4])) for w in words or ()]
+    printed = []
+    for i, (x0, y0, x1, y1, t) in enumerate(flat):
+        m = _PRINTED_AREA_RE.fullmatch(t)
+        if not m and re.fullmatch(r"\d{2,3}(?:\.\d{1,2})?", t) and i + 1 < len(flat) and re.fullmatch(r"m2|m²|sqm", flat[i + 1][4], re.IGNORECASE):
+            m = re.match(r"(.*)", t)
+        if m and float(m.group(1)) >= MIN_UNIT_M2:
+            printed.append((float(m.group(1)), Point((x0 + x1) / 2, (y0 + y1) / 2)))
+    if len(printed) < 2:
+        return dict(envelope)
+    coloured = [(c, g) for c, g in _filled_shapes(drawings, with_colour=True) if g.area * s * s >= 0.5 * MIN_UNIT_M2]
+    shapes = [g for _c, g in coloured]
+    tags = [Point((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1, t in flat if _DWELLING_TAG_RE.fullmatch(t)]
+    tagged = {i for i, g in enumerate(shapes) if any(g.contains(t) for t in tags)}
+    units, used = [], set()
+    for value, at in printed:
+        fits = [(abs(g.area * s * s / value - 1.0), i) for i, g in enumerate(shapes) if i not in used and i in tagged and g.contains(at)]
+        close = sorted(f for f in fits if f[0] <= UNIT_AREA_AGREES)
+        if close:
+            used.add(close[0][1])
+            units.append(shapes[close[0][1]])
+    if len(units) < 2:
+        return dict(envelope, printed_unit_reading="fewer_than_two_shaded_dwellings_agree_with_their_printed_areas")
+    # a dwelling whose printed area is rounded or left as its type's is still shaded like the ones that agree, and tagged as a dwelling
+    proven_colours = {coloured[i][0] for i in used}
+    others = [i for i in tagged - used if coloured[i][0] in proven_colours and MIN_UNIT_M2 <= shapes[i].area * s * s <= MAX_ROOM_M2 * 2
+              and not any(shapes[i].contains(shapes[j]) or shapes[j].contains(shapes[i]) for j in used)]
+    # a shade drawn round a smaller one of the same dwelling is not a second dwelling
+    others = [i for i in others if not any(j != i and shapes[i].contains(shapes[j]) for j in others)]
+    units += [shapes[i] for i in others]
+    gap = WALL_CELL_MM / 2.0 / mm_per_pt                    # the shades stop at the wall: dwellings either side of one wall are one outline
+    joined = unary_union(units).buffer(gap, join_style=2).buffer(-gap, join_style=2)
+    parts = sorted((Polygon(g.exterior) for g in getattr(joined, "geoms", [joined]) if g.geom_type == "Polygon"), key=lambda g: -g.area)
+    x0, y0, x1, y1 = parts[0].bounds
+    rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
+    return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
+                basis=DWELLING_SHADES_BASIS, status="CANDIDATE", reason=None, measured_to="inside_face_of_the_outer_walls",
+                perimeter_m=round(sum(g.exterior.length for g in parts) * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
+                bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], outer_ring_pdf_pts=rings[0],
+                **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
+                dwellings_proved_by_printed_area=len(used), dwellings_shaded_alike=len(others), indoor_room_coverage=None, closed_opening_count=0)
+
+
+def _straight_lines(drawings, within):
+    """Every straight line drawn inside within, as one shape."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    lines = [LineString([(float(it[1][0]), float(it[1][1])), (float(it[2][0]), float(it[2][1]))])
+             for d in drawings or () for it in d.get("items") or () if it[0] == "l"]
+    lines += [LineString([(float(r.x0), y), (float(r.x1), y)]) for d in drawings or () for it in d.get("items") or () if it[0] == "re"
+              for r in (it[1],) for y in (float(r.y0), float(r.y1))]
+    lines += [LineString([(x, float(r.y0)), (x, float(r.y1))]) for d in drawings or () for it in d.get("items") or () if it[0] == "re"
+              for r in (it[1],) for x in (float(r.x0), float(r.x1))]
+    return unary_union([g for g in lines if g.length > 0 and g.intersects(within)]) if lines else None
+
+
+def _closed_along_the_walls(walls, gap: float, outdoors=None, glass=None):
+    """Each wall carried on along its own line until it meets another wall no further than gap away, across a window that was not read.
+
+    The window's glass is drawn along the wall across the break: a break with nothing drawn in it may be a wall that is missing.
+    Nothing is joined sideways from one wall to the next, and a wall is not carried across the open side of a porch or patio.
+    """
+    from shapely.affinity import scale
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    k, bridges, run = 40.0, [], gap / 4.0
+    for fx, fy in ((1.0, k), (k, 1.0)):
+        # only the walls that run this way: what is longer this way than a quarter of the gap
+        lengthwise = scale(scale(walls, fx, fy, origin=(0, 0)).buffer(-run / 2.0, cap_style=3, join_style=2).buffer(run / 2.0, cap_style=3, join_style=2),
+                           1.0 / fx, 1.0 / fy, origin=(0, 0))
+        for bar in getattr(lengthwise, "geoms", [lengthwise]):
+            if bar.is_empty:
+                continue
+            x0, y0, x1, y1 = bar.bounds
+            ends = ((box(x1, y0, x1 + gap, y1), 0, 1), (box(x0 - gap, y0, x0, y1), 2, -1)) if fx == 1.0 else (
+                (box(x0, y1, x1, y1 + gap), 1, 1), (box(x0, y0 - gap, x1, y0), 3, -1))
+            for probe, side, way in ends:
+                hit = walls.intersection(probe)
+                # the wall it runs into lies right across it: a frame or sill beside the line is not one
+                across = [g for g in getattr(hit, "geoms", [hit]) if g.area > 0 and (
+                    (g.bounds[3] - g.bounds[1] if fx == 1.0 else g.bounds[2] - g.bounds[0]) >= 0.9 * ((y1 - y0) if fx == 1.0 else (x1 - x0)))]
+                if not across:
+                    continue
+                if fx == 1.0:
+                    near = min(g.bounds[0] for g in across) if way > 0 else max(g.bounds[2] for g in across)
+                    bridge = box(min(x1 if way > 0 else x0, near), y0, max(x1 if way > 0 else x0, near), y1)
+                else:
+                    near = min(g.bounds[1] for g in across) if way > 0 else max(g.bounds[3] for g in across)
+                    bridge = box(x0, min(y1 if way > 0 else y0, near), x1, max(y1 if way > 0 else y0, near))
+                if bridge.area <= 0 or (outdoors is not None and bridge.buffer(gap / 20.0).intersects(outdoors)):
+                    continue
+                span = (bridge.bounds[2] - bridge.bounds[0]) if fx == 1.0 else (bridge.bounds[3] - bridge.bounds[1])
+                drawn = glass.intersection(bridge) if glass is not None else None
+                if drawn is not None and not drawn.is_empty and max(
+                        ((g.bounds[2] - g.bounds[0]) if fx == 1.0 else (g.bounds[3] - g.bounds[1])) for g in getattr(drawn, "geoms", [drawn])) >= 0.8 * span:
+                    bridges.append(bridge)
+    return unary_union([walls, *bridges])
+
+
+def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_pt: float, drawings=()) -> dict[str, Any]:
     """The outer wall where walls are drawn as filled shapes: the filled walls and the openings in them, when they close by themselves.
 
     It stands only when every indoor room lies inside the closed line, so a wall that was not read leaves the sheet held.
@@ -459,16 +610,25 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
         return dict(envelope)
     touch, s = DOOR_REACH_MM / mm_per_pt, mm_per_pt / 1000.0
     indoors = unary_union(rooms)
-    near = indoors.buffer(WALL_CELL_MM / mm_per_pt, join_style=2)
-    walls = unary_union([w for w in [*solid_walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or ()
-                                                      if len(o.get("bounds_pdf_pts") or ()) == 4)] if w.intersects(near)])
-    closed = walls.buffer(touch, join_style=2).buffer(-touch, join_style=2)
-    whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
+    outdoor_spaces = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3
+                                  and OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]) or None
+    pieces = [*solid_walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4)]
     blade = WALL_CELL_MM / mm_per_pt                        # a fence or blade wall that runs on past the house encloses nothing
-    whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
-    parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.intersects(indoors)
-                    and g.area * s * s >= MIN_SECOND_OUTLINE_M2), key=lambda g: -g.area)
-    share = indoors.intersection(unary_union(parts)).area / indoors.area if parts and indoors.area else 0.0
+    # furniture drawn against a wall can hold the floor read a sofa's depth off it, so the wall is looked for further out when it must be
+    for reach_mm, along in ((WALL_CELL_MM, 0.0), (WALL_BEHIND_FURNITURE_MM, 0.0), (WALL_BEHIND_FURNITURE_MM, UNREAD_WINDOW_MM)):
+        near = indoors.buffer(reach_mm / mm_per_pt, join_style=2)
+        walls = unary_union([w for w in pieces if w.intersects(near)])
+        if along:
+            # a window that was not read leaves a break in the wall's own line, no wider than a window: bridge it along that line only
+            walls = _closed_along_the_walls(walls, along / mm_per_pt, outdoors=outdoor_spaces, glass=_straight_lines(drawings, near))
+        closed = walls.buffer(touch, join_style=2).buffer(-touch, join_style=2)
+        whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
+        whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
+        parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.intersects(indoors)
+                        and g.area * s * s >= MIN_SECOND_OUTLINE_M2), key=lambda g: -g.area)
+        share = indoors.intersection(unary_union(parts)).area / indoors.area if parts and indoors.area else 0.0
+        if share >= ROOMS_IN_SOLID_WALLS:
+            break
     if share < ROOMS_IN_SOLID_WALLS:
         return dict(envelope, solid_wall_reading="filled_walls_do_not_close_round_every_room", solid_wall_room_coverage=round(share, 3))
     x0, y0, x1, y1 = parts[0].bounds
@@ -479,6 +639,306 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
                 bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], outer_ring_pdf_pts=rings[0],
                 **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
                 indoor_room_coverage=round(share, 4), closed_opening_count=len(openings or ()))
+
+
+FEWEST_NAMES = 4
+MIN_SHADE_M2 = 2.0
+
+
+_OPENING_LABEL_RE = re.compile(r"(?:W|D|SD|SGD|GD)\.?-?\d{1,3}[A-Z]?", re.IGNORECASE)
+
+
+def _named_dwellings(words) -> list[tuple[str, tuple[float, float]]]:
+    """The dwellings a sheet names: APT 101, UNIT 2, DWELLING B or U.03. A word alone ("indoor unit") names none, and U2 W09 is a window's label."""
+    rows = [(str(w[4]).strip(), *(float(v) for v in w[:4])) for w in words or ()]
+    out = []
+    for t, x0, y0, x1, y1 in rows:
+        if not _DWELLING_TAG_RE.fullmatch(t):
+            continue
+        tall = max(1.0, min(x1 - x0, y1 - y0))
+        after = [u for u, a0, b0, a1, b1 in rows if (abs(b0 - y0) < 0.5 * tall and -1.0 < a0 - x1 < 1.2 * tall)
+                 or (abs(a0 - x0) < 0.5 * tall and (-1.0 < y0 - b1 < 1.2 * tall or -1.0 < b0 - y1 < 0.4 * tall))]
+        at = ((x0 + x1) / 2, (y0 + y1) / 2)
+        if any(c.isdigit() for c in t):
+            if not any(_OPENING_LABEL_RE.fullmatch(u) for u in after):
+                out.append((re.sub(r"\D", "", t), at))
+        else:
+            out += [(u.upper(), at) for u in after if re.fullmatch(r"\d{1,4}[A-Z]?|[A-Z]", u, re.IGNORECASE)][:1]
+    return out
+
+
+def _bounds_of(shapes) -> tuple[float, float, float, float]:
+    boxes = [g.bounds for g in shapes]
+    return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
+def leaves_a_dwelling_outside(envelope, walls, words) -> bool:
+    """True when the traced line holds some of the dwellings named among the walls and leaves others out: it is one flat, not the floor."""
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    line, walls = outline_shape(envelope), [w for w in walls or () if not w.is_empty]
+    if line is None or line.is_empty or not walls:
+        return False
+    x0, y0, x1, y1 = _bounds_of(walls)
+    held: dict[bool, set[str]] = {True: set(), False: set()}
+    for name, (x, y) in _named_dwellings(words):
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            held[line.buffer(1.0).contains(Point(x, y))].add(name)
+    return bool(held[True]) and bool(held[False] - held[True])
+
+
+DECK_EDGE_MM, DECK_STEPS_MM = 150.0, 600.0
+LEAST_DECK_M2 = 2.0
+
+
+def outline_without_decks(envelope, regions, *, mm_per_pt: float) -> dict[str, Any]:
+    """The traced outer wall with a deck or porch at its edge left out: a balustrade drawn as heavy as a wall closes the line round it too.
+
+    Only a space named outdoors and nothing else, standing at the edge of the line, goes. A courtyard with the house all round it stays,
+    and so does everything when a room would lose floor or the house would fall in two."""
+    from shapely.geometry import Polygon
+
+    line = outline_shape(envelope)
+    if line is None or line.geom_type != "Polygon" or (envelope or {}).get("other_outer_rings_pdf_pts"):
+        return dict(envelope)
+    s, edge, half = mm_per_pt / 1000.0, DECK_EDGE_MM / mm_per_pt, DECK_STEPS_MM / 2 / mm_per_pt
+    shape = lambda r: Polygon(r["polygon_pdf_pts"]).buffer(0)
+    known = [r for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    decks = [shape(r) for r in known if _all_outdoors(str(r.get("display_name") or ""))]
+    rooms = [shape(r) for r in known if r.get("role") == "named_region" and not _all_outdoors(str(r.get("display_name") or ""))]
+    left = line
+    for deck in decks:
+        if deck.area * s * s < LEAST_DECK_M2 or deck.intersection(left).area < 0.9 * deck.area:
+            continue
+        if left.exterior.intersection(deck.buffer(edge, join_style=2)).length < 0.3 * deck.length:
+            continue
+        rest = left.difference(deck)
+        solid = rest.buffer(-half, join_style=2).buffer(half, join_style=2)
+        for strip in getattr(rest.difference(solid), "geoms", [rest.difference(solid)]):
+            if not strip.is_empty and strip.distance(deck) <= 0.5:
+                rest = rest.difference(strip.buffer(0.01, join_style=2))      # the balustrade itself, or the steps up
+        parts = [g for g in getattr(rest, "geoms", [rest]) if g.geom_type == "Polygon" and g.area * s * s >= 0.05]
+        if len(parts) == 1 and all(r.difference(parts[0]).area <= r.difference(left).area + 0.02 * r.area for r in rooms):
+            left = Polygon(parts[0].exterior).simplify(0.05)
+    if left is line:
+        return dict(envelope)
+    x0, y0, x1, y1 = left.bounds
+    return dict(envelope, outer_ring_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in left.exterior.coords], perimeter_m=round(left.exterior.length * s, 3),
+                footprint_area_m2=round(left.area * s * s, 3), bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], decks_left_out=True)
+
+
+_MAIN_ROOMS = {"bed": re.compile(r"\bBED|\bMASTER\b", re.I), "kitchen": re.compile(r"\bKIT(?:CHEN)?\b", re.I),
+               "living": re.compile(r"\b(?:LIVING|DINING|FAMILY|LOUNGE|MEALS)\b", re.I)}
+BESIDE_THE_LINE_MM = 3000.0
+
+
+def holds_only_a_corner_of_the_home(envelope, names, *, mm_per_pt: float) -> bool:
+    """True when the traced line holds a named room but no bedroom, kitchen or living room, and two of those kinds stand just outside it.
+
+    A line round a bathroom and its robe closes as well as one round the home. Counting names would not tell them apart: a sheet
+    may draw a second plan beside the first, or print room names again along its dimension lines."""
+    from shapely.geometry import Point
+
+    line = outline_shape(envelope)
+    if line is None or line.is_empty:
+        return False
+    line = line.buffer(1.0)
+    far, inside, beside = BESIDE_THE_LINE_MM / float(mm_per_pt), False, set()
+    for text, x, y in names or ():
+        kinds, gap = {k for k, r in _MAIN_ROOMS.items() if r.search(text)}, line.distance(Point(x, y))
+        if gap == 0.0:
+            if kinds:
+                return False
+            inside = True
+        elif gap <= far:
+            beside |= kinds
+    return inside and len(beside) >= 2
+
+
+def envelope_round_named_dwellings(envelope, walls, openings, words, regions=(), *, mm_per_pt: float, drawings=()) -> dict[str, Any]:
+    """The outer walls of a floor drawn in solid fill that prints the name of each dwelling, or of its rooms, whether or not they were read.
+
+    The walls and the openings in them must close by themselves. They stand only when every dwelling and room name printed among
+    the walls lies inside the closed line and no patio or balcony does. Blocks that stand apart are outlines of their own.
+    """
+    from shapely.geometry import Point, Polygon, box
+    from shapely.ops import unary_union
+
+    walls = [w for w in walls or () if not w.is_empty]
+    if envelope.get("status") == "CANDIDATE" or not walls or not mm_per_pt:
+        return dict(envelope)
+    x0, y0, x1, y1 = _bounds_of(walls)
+    at = [(str(w[4]).strip(), Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)) for w in words or ()]
+    at = [(t, p) for t, p in at if x0 <= p.x <= x1 and y0 <= p.y <= y1]
+    dwellings = [Point(x, y) for _name, (x, y) in _named_dwellings(words) if x0 <= x <= x1 and y0 <= y <= y1]
+    indoors = dwellings + [p for t, p in at if _ROOM_NAME_RE.search(t) and not OUTDOOR_SPACE_RE.search(t)]
+    outdoors = [p for t, p in at if OUTDOOR_SPACE_RE.search(t)]
+    if len(dwellings) < 2 and len(indoors) < FEWEST_NAMES:
+        return dict(envelope)
+    s, touch, blade = mm_per_pt / 1000.0, DOOR_REACH_MM / mm_per_pt, WALL_CELL_MM / mm_per_pt
+    joined = unary_union([*walls, *(box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4)])
+    # a window with no tag still has its glass drawn along the wall's own line
+    joined = _closed_along_the_walls(joined, UNREAD_WINDOW_MM / mm_per_pt, glass=_straight_lines(drawings, joined.buffer(blade)))
+    closed = joined.buffer(touch, join_style=2).buffer(-touch, join_style=2)
+    whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon"])
+    whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2).simplify(0.05)
+    parts = sorted((g for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.area * s * s >= MIN_SECOND_OUTLINE_M2
+                    and any(g.contains(p) for p in indoors)), key=lambda g: -g.area)
+    left_out = sum(not any(g.contains(p) for g in parts) for p in indoors)
+    rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
+                         and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))])
+    room_share = rooms.intersection(unary_union(parts)).area / rooms.area if parts and rooms.area else 1.0
+    held = unary_union(parts)
+    beyond = [g for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3 and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))
+              for g in (Polygon(r["polygon_pdf_pts"]).buffer(0),) if g.intersection(held).area < 0.5 * g.area]
+    inner = [box(*(float(v) for v in o["bounds_pdf_pts"])).buffer(touch) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and not o.get("label")]
+    # a room outside the line with a door from inside it is a room of the dwelling that the line cuts off
+    cut_off = sum(any(d.intersects(g) and d.intersects(held.buffer(-blade)) for d in inner) for g in beyond)
+    if cut_off:
+        return dict(envelope, named_dwelling_reading="a_room_with_a_door_into_a_dwelling_is_outside_the_line", rooms_cut_off=cut_off)
+    # a window beyond the line, or a piece of a dwelling's shade, shows that a room was cut off
+    around = held.buffer(touch, join_style=2)
+    windows = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("opening_category") == "window"]
+    if any(not around.intersects(w) for w in windows):
+        return dict(envelope, named_dwelling_reading="a_window_is_outside_the_line")
+    shades = [(c, g) for c, g in _filled_shapes(drawings, with_colour=True) if g.area * s * s >= MIN_SHADE_M2 and 0.98 > min(c) and max(c) > 0.5
+              and max(c) - min(c) >= 0.02]
+    colours = {c for c, g in shades if any(g.contains(p) for p in dwellings)}
+    if any(g.difference(around).area > (1.0 - ROOMS_IN_SOLID_WALLS) * g.area for c, g in shades if c in colours):
+        return dict(envelope, named_dwelling_reading="part_of_a_shaded_dwelling_is_outside_the_line")
+    if not parts or left_out or room_share < ROOMS_IN_SOLID_WALLS or any(g.contains(p) for g in parts for p in outdoors):
+        return dict(envelope, named_dwelling_reading="walls_do_not_close_round_every_dwelling", dwellings_or_rooms_left_out=left_out)
+    a0, b0, a1, b1 = parts[0].bounds
+    rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
+    return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
+                basis="outline_of_filled_walls_and_their_openings_round_every_named_dwelling", status="CANDIDATE", reason=None,
+                perimeter_m=round(sum(g.exterior.length for g in parts) * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
+                bbox_m=[round((a1 - a0) * s, 3), round((b1 - b0) * s, 3)], outer_ring_pdf_pts=rings[0],
+                **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
+                named_dwellings=len(dwellings), indoor_room_coverage=None, closed_opening_count=len(openings or ()))
+
+
+MAX_BUILT_IN_M2 = 4.0
+ON_A_WALL_MM = 40.0
+MAX_OFF_THE_WALLS = 0.06
+MAX_OPEN_STRETCH_MM = 1500.0
+MAX_ENTRY_MM = 2400.0           # a double front door that was not read
+MAX_OUTLINE_TO_ROOMS = 1.7
+
+
+def _walls_and_cupboards(cells, spaces, half: float, max_cupboard: float):
+    """Between the heavy lines: what is no wider than a wall, and the small wide parts where nobody read a room.
+
+    A wall whose end was left open runs into a room or a cupboard as one shape, so each shape is taken apart by width."""
+    walls, cupboards = [], []
+    for c in cells:
+        wide = c.buffer(-half, join_style=2).buffer(half, join_style=2)
+        if wide.is_empty:
+            walls.append(c)
+            continue
+        walls += [g for g in getattr(c.difference(wide), "geoms", [c.difference(wide)]) if g.geom_type == "Polygon" and g.area > 0]
+        cupboards += [g for g in getattr(wide, "geoms", [wide]) if g.geom_type == "Polygon" and 0 < g.area <= max_cupboard
+                      and g.intersection(spaces).area <= 0.1 * g.area]
+    return walls, cupboards
+
+
+MIN_FACE_PAIR_MM = 60.0
+MIN_FACE_RUN_MM = 400.0
+
+
+def _walls_between_face_pairs(lines, spaces, mm_per_pt: float) -> list:
+    """The strip between two wall faces that run side by side, whatever happens at its ends. No room may lie in it."""
+    from shapely.geometry import box
+
+    runs: tuple[list, list] = ([], [])
+    for line in lines:
+        (x0, y0), (x1, y1) = line.coords[0], line.coords[-1]
+        axis = 0 if abs(y1 - y0) < abs(x1 - x0) else 1
+        lo, hi, level = (min(x0, x1), max(x0, x1), y0) if axis == 0 else (min(y0, y1), max(y0, y1), x0)
+        if (hi - lo) * mm_per_pt >= MIN_FACE_RUN_MM:
+            runs[axis].append((level, lo, hi))
+    out = []
+    for axis, faces in enumerate(runs):
+        faces.sort()
+        for i, (level, lo, hi) in enumerate(faces):
+            for other, low, high in faces[i + 1:]:
+                gap = (other - level) * mm_per_pt
+                if gap > WALL_CELL_MM:
+                    break
+                a, b = max(lo, low), min(hi, high)
+                if gap < MIN_FACE_PAIR_MM or (b - a) * mm_per_pt < MIN_FACE_RUN_MM:
+                    continue
+                strip = box(a, level, b, other) if axis == 0 else box(level, a, other, b)
+                if strip.intersection(spaces).area <= 0.1 * strip.area:
+                    out.append(strip)
+    return out
+
+
+def _all_outdoors(name: str) -> bool:
+    """An open-plan space that takes in a patio is still indoors; one is outdoors only when every name in it is."""
+    parts = [p for p in name.split("/") if p.strip()]
+    return bool(parts) and all(OUTDOOR_SPACE_RE.search(p) or _GARDEN_RE.search(p) for p in parts)
+
+
+def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, regions, *, mm_per_pt: float, wall_strokes_pt, region_of_interest=None) -> dict[str, Any]:
+    """The outer wall as the edge of everything built: rooms, walls, built-in cupboards and openings, joined.
+
+    Fins, thick walls with shelves in them and a front door that was not read all leave the wall lines open, so the rooms hold the
+    shape together there. The edge must still be drawn: it stands only when nearly all of it lies on a wall or an opening and no
+    stretch off them is longer than a doorway. Walls that run on to enclose a room nobody read stay in, so that floor shows as unread.
+    """
+    from shapely.geometry import Polygon, box
+    from shapely.ops import polygonize, unary_union
+
+    if envelope.get("status") == "CANDIDATE" or not mm_per_pt:
+        return dict(envelope)
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
+             and not _all_outdoors(str(r.get("display_name") or ""))]
+    if not rooms:
+        return dict(envelope)
+    s, mm = mm_per_pt / 1000.0, 1.0 / mm_per_pt
+    indoors = unary_union(rooms)
+    spaces = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3])
+    frames = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
+    touch, half, blade = DOOR_REACH_MM * mm, WALL_CELL_MM / 2.0 * mm, WALL_CELL_MM * mm
+    closures = _opening_closures(openings)
+    for stroke in sorted({round(float(w), 3) for w in wall_strokes_pt if w}, reverse=True):
+        lines = _face_lines(drawings, region_of_interest, 0.97 * stroke)
+        if len(lines) < 4:
+            continue
+        cells = [c for c in polygonize(unary_union(lines + closures)) if c.area > 0]
+        thin, built_in = _walls_and_cupboards(cells, spaces, half, MAX_BUILT_IN_M2 / (s * s))
+        walls = [*thin, *solid_walls, *_walls_between_face_pairs(lines, spaces, mm_per_pt)]
+        closed = unary_union([*rooms, *walls, *built_in, *frames]).buffer(touch, join_style=2).buffer(-touch, join_style=2)
+        whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon" and g.intersects(indoors)])
+        whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2)
+        # a door in the outer wall that was not read leaves a notch no deeper than the wall
+        filled = whole.buffer(MAX_OPEN_STRETCH_MM / 2 * mm, join_style=2).buffer(-MAX_OPEN_STRETCH_MM / 2 * mm, join_style=2).difference(whole)
+        notches = [g for g in getattr(filled, "geoms", [filled]) if g.geom_type == "Polygon" and g.area > 0 and g.buffer(-half, join_style=2).is_empty
+                   and g.distance(indoors) <= ON_A_WALL_MM * mm]
+        whole = unary_union([whole, *(n.buffer(0.05, join_style=2) for n in notches)]).simplify(0.05)
+        parts = sorted((Polygon(g.exterior) for g in getattr(whole, "geoms", [whole]) if g.geom_type == "Polygon" and g.intersects(indoors)
+                        and g.area * s * s >= MIN_SECOND_OUTLINE_M2), key=lambda g: -g.area)
+        if not parts or indoors.intersection(unary_union(parts)).area < ROOMS_IN_SOLID_WALLS * indoors.area:
+            continue
+        if sum(g.area for g in parts) > MAX_OUTLINE_TO_ROOMS * indoors.area:
+            continue
+        drawn = unary_union([*walls, *built_in, *frames, *(n.buffer(0.1) for n in notches)]).buffer(ON_A_WALL_MM * mm)
+        length = sum(g.exterior.length for g in parts)
+        off = unary_union([g.exterior for g in parts]).difference(drawn)
+        bare = [g.length for g in getattr(off, "geoms", [off]) if not g.is_empty]
+        if sum(bare) > MAX_OFF_THE_WALLS * length or max(bare, default=0.0) * mm_per_pt > MAX_ENTRY_MM:
+            continue
+        x0, y0, x1, y1 = parts[0].bounds
+        rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
+        return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
+                    basis="edge_of_rooms_walls_and_openings_lying_on_drawn_walls", status="CANDIDATE", reason=None, wall_stroke_pt=stroke,
+                    perimeter_m=round(length * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
+                    bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], outer_ring_pdf_pts=rings[0],
+                    **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),
+                    indoor_room_coverage=1.0, outline_on_drawn_walls=round(1.0 - sum(bare) / length, 4), closed_opening_count=len(openings or ()))
+    return dict(envelope)
 
 
 def _gaps_closed(lines, reach_mm: float, mm_per_pt: float):
@@ -584,6 +1044,12 @@ def envelope_at_sheet_wall_weight(envelope, drawings, words, *, mm_per_pt: float
 
 
 __all__ = [
+    "envelope_of_printed_units",
+    "envelope_round_named_dwellings",
+    "holds_only_a_corner_of_the_home",
+    "outline_without_decks",
+    "leaves_a_dwelling_outside",
+    "DWELLING_SHADES_BASIS",
     "envelope_of_solid_walls",
     "outline_shape",
     "envelope_at_sheet_wall_weight",

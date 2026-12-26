@@ -44,6 +44,7 @@ LEAF_ANGLE_TOLERANCE_DEG = 6.0
 HINGE_ON_WALL_MM = 120.0
 PRINTED_WIDTH_AGREEMENT_MM = 60.0
 _JOIN_TOL_PT = 0.35
+PALE_SWING_LIGHTEST = 0.8
 _WIDTH_LABEL_RE = re.compile(r"^(?:(\d)\s*/\s*)?(\d{3,4})$")
 
 
@@ -127,20 +128,20 @@ def _cubic(p0, p1, p2, p3, n: int = 8) -> list[tuple[float, float]]:
     return out
 
 
-def _is_dark(color: Any) -> bool:
+def _is_dark(color: Any, lightest: float = 0.45) -> bool:
     if color is None:
         return False
     try:
-        return max(float(c) for c in color) <= 0.45
+        return max(float(c) for c in color) <= lightest
     except TypeError:
         return False
 
 
-def path_chains(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[int, list[tuple[float, float]]]]:
+def path_chains(drawings: Sequence[Mapping[str, Any]], lightest: float = 0.45) -> list[tuple[int, list[tuple[float, float]]]]:
     """Connected vertex chains per stroked dark path (Bezier cubics sampled)."""
     chains: list[tuple[int, list[tuple[float, float]]]] = []
     for idx, d in enumerate(drawings):
-        if not _is_dark(d.get("color")):
+        if not _is_dark(d.get("color"), lightest):
             continue
         cur: list[tuple[float, float]] = []
         for item in d.get("items") or ():
@@ -325,9 +326,14 @@ def _sweep_deg(cx: float, cy: float, pts: Sequence[tuple[float, float]]) -> floa
 
 
 def find_swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[SwingArc]:
+    """Door swings drawn as dark quarter circles; on a sheet that draws none dark, those drawn in pale grey."""
+    return _swing_arcs(drawings, mm_per_pt) or _swing_arcs(drawings, mm_per_pt, PALE_SWING_LIGHTEST)
+
+
+def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightest: float = 0.45) -> list[SwingArc]:
     arcs: list[SwingArc] = []
     lo, hi = MIN_LEAF_MM / mm_per_pt, MAX_LEAF_MM / mm_per_pt
-    for idx, pts in path_chains(drawings):
+    for idx, pts in path_chains(drawings, lightest):
         if len(pts) < MIN_CHAIN_VERTICES and not any(
             (it[0] == "c") for it in (drawings[idx].get("items") or ())
         ):

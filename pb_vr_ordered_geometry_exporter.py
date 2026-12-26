@@ -417,6 +417,276 @@ def _split_roof(ceilings: Sequence[Mapping[str, Any]], ext_ring: Sequence[Sequen
 ROOF_TRIM = {"overhangM": 0.3, "fasciaM": 0.17, "gutterWidthM": 0.13, "gutterDepthM": 0.14, "materials": {}}
 
 
+_UPHILL = {"top": (0.0, 1.0), "bottom": (0.0, -1.0), "left": (1.0, 0.0), "right": (-1.0, 0.0)}
+
+
+def _wall_top(wall: Mapping[str, Any], at: Sequence[float]) -> float:
+    (ax, ay), (bx, by) = wall["start"], wall["end"]
+    length2 = (bx - ax) ** 2 + (by - ay) ** 2
+    t = max(0.0, min(1.0, ((at[0] - ax) * (bx - ax) + (at[1] - ay) * (by - ay)) / length2)) if length2 else 0.0
+    return float(wall["heightM"]) + t * (float(wall.get("endHeightM") or wall["heightM"]) - float(wall["heightM"]))
+
+
+def _slopes_without_slivers(shapes: Sequence[Polygon]) -> list[Polygon]:
+    """The same slopes with every strip under 200 mm wide (a fascia line, a gutter line) given to the slope it lies along."""
+    bodies, strips = [], []
+    for s in shapes:
+        wide = s.buffer(-0.1, join_style=2).buffer(0.1, join_style=2).intersection(s)
+        body = max(getattr(wide, "geoms", [wide]), key=lambda g: g.area)
+        if body.geom_type != "Polygon" or body.area < 0.6 * s.area:
+            body = s
+        bodies.append(body)
+        left = s.difference(body)
+        strips += [g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and g.area > 1e-4]
+    for strip in sorted(strips, key=lambda g: -g.area):
+        touch = [(b.boundary.intersection(strip.buffer(0.005)).length, i) for i, b in enumerate(bodies)]
+        if max(touch)[0] > 0.02:
+            i = max(touch)[1]
+            joined = bodies[i].union(strip).buffer(0.004, join_style=2).buffer(-0.004, join_style=2)
+            if joined.geom_type == "Polygon":
+                bodies[i] = Polygon(joined.exterior)
+    return bodies
+
+
+def _slopes_meeting_exactly(shapes: Sequence[Polygon]) -> list[Polygon]:
+    """The same slopes with corners that should be one corner made one, to the millimetre, and kept on every edge that runs through them."""
+    corners: list[tuple[float, float]] = []
+
+    def corner(p: Sequence[float]) -> tuple[float, float]:
+        near = min(corners, key=lambda q: math.dist(p, q), default=None)
+        if near is None or math.dist(p, near) > 0.07:
+            near = (round(p[0], 3), round(p[1], 3))
+            corners.append(near)
+        return near
+
+    rings = [[corner(p) for p in s.exterior.coords[:-1]] for s in shapes]
+    out = []
+    for shape, ring in zip(shapes, rings):
+        full: list[tuple[float, float]] = []
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            if a == b:
+                continue
+            line = LineString([a, b])
+            on = sorted((line.project(Point(q)), q) for q in corners if q not in (a, b) and line.distance(Point(q)) < 0.04)
+            full += [a, *(q for d, q in on if 0.02 < d < line.length - 0.02)]
+        new = Polygon(full) if len(full) >= 3 else shape
+        out.append(new if new.is_valid and abs(new.area - shape.area) < 0.03 * shape.area + 0.05 else shape)
+    return out
+
+
+class _PlannedRoof:
+    """The slopes read off the roof plan, stood on the outside walls: each rises from the plate over the wall it falls to."""
+
+    def __init__(self, reading: Mapping[str, Any], ext_ring: Sequence[Sequence[float]], plate_m: float, ox: float, oy: float) -> None:
+        house = Polygon(ext_ring).buffer(0)
+        self.house, self.plate, self.slopes = house, plate_m, []
+        lapped = any(x.get("laps_under_m") for x in reading["slopes"])
+        shapes = [Polygon([(x - ox, y - oy) for x, y in f["outline_m"]]).buffer(0) for f in reading["slopes"]]
+        for f, shape in zip(reading["slopes"], shapes):
+            up, climb = _UPHILL[f["falls_to"]], math.tan(math.radians(float(f["pitch_deg"])))
+            under = shape.intersection(house)
+            if under.is_empty:
+                under = shape
+            run = lambda p, up=up: p[0] * up[0] + p[1] * up[1]
+            parts = [g for g in getattr(under, "geoms", [under]) if g.geom_type == "Polygon"]
+            foot = min(run(p) for g in parts for p in g.exterior.coords)
+            lap = float(f.get("laps_under_m") or 0.0)
+            if lap:
+                above = unary_union([o for o, g in zip(shapes, reading["slopes"]) if not g.get("laps_under_m")])
+                ring = list(shape.exterior.coords)
+                sweep = [Polygon([a, b, (b[0] + up[0] * lap, b[1] + up[1] * lap), (a[0] + up[0] * lap, a[1] + up[1] * lap)]).buffer(0) for a, b in zip(ring, ring[1:])]
+                grown = unary_union([shape, *sweep]).intersection(unary_union([shape, above]).buffer(0.12, join_style=2)).buffer(-0.03, join_style=2).buffer(0.03, join_style=2)
+                shape = max((g for g in getattr(grown, "geoms", [grown]) if g.geom_type == "Polygon"), key=lambda g: g.area)
+            self.slopes.append({"shape": Polygon(shape.exterior.coords).simplify(0.02), "up": up, "climb": climb, "pitch": float(f["pitch_deg"]), "foot": foot,
+                                "layer": 0 if lap or not lapped else 1})
+
+        self._level_hips()
+
+    def _level_hips(self) -> None:
+        """Two slopes are at one height all along the hip or valley between them, so on a hipped roof one slope fixes the
+        next, steps between a raised part and a lower one included. The whole then sits where no slope is below the top of its own wall."""
+        slopes = self.slopes
+        if len(slopes) < 3:
+            return
+        meets = []
+        shapes = _slopes_meeting_exactly(_slopes_without_slivers([x["shape"] for x in slopes]))
+        for i, a in enumerate(shapes):
+            for j in range(i):
+                shared = a.boundary.intersection(shapes[j].boundary)
+                for g in getattr(shared, "geoms", [shared]):
+                    if g.geom_type == "LineString" and not g.is_empty:
+                        (x0, y0), (x1, y1) = g.coords[0], g.coords[-1]
+                        if min(abs(x1 - x0), abs(y1 - y0)) > 0.2:
+                            meets.append((g.length, i, j, ((x0 + x1) / 2.0, (y0 + y1) / 2.0)))
+        if not meets:
+            return
+        for x, shape in zip(slopes, shapes):
+            x["shape"] = shape
+        climbed = lambda i, p: (p[0] * slopes[i]["up"][0] + p[1] * slopes[i]["up"][1]) * slopes[i]["climb"]
+        group, down = {i: i for i in range(len(slopes))}, dict.fromkeys(range(len(slopes)), 0.0)     # how far each plane is let down
+        for _length, i, j, p in sorted(meets, reverse=True):
+            if group[i] != group[j]:
+                lower, old = (climbed(j, p) - down[j]) - (climbed(i, p) - down[i]), group[j]
+                for n in [n for n in group if group[n] == old]:
+                    group[n], down[n] = group[i], down[n] + lower
+        outside = unary_union([s.buffer(0.02, join_style=2) for s in shapes]).buffer(-0.02, join_style=2).boundary.buffer(0.1)
+        for g in set(group.values()):
+            members, over = [n for n in group if group[n] == g], []
+            for i in members:
+                (ux, uy), ring = slopes[i]["up"], shapes[i].exterior.coords
+                low = min(q[0] * ux + q[1] * uy for q in ring)
+                foot = [LineString([a, b]) for a, b in zip(ring, ring[1:]) if abs(a[0] * ux + a[1] * uy - low) < 0.03 and abs(b[0] * ux + b[1] * uy - low) < 0.03]
+                if sum(f.intersection(outside).length for f in foot) > 1.0 and 0.0 <= slopes[i]["foot"] - low <= 1.2:      # a gutter, out past its own wall
+                    over.append(slopes[i]["foot"] * slopes[i]["climb"] - down[i])
+            if over:
+                for i in members:
+                    slopes[i]["foot"] = (down[i] + min(over)) / slopes[i]["climb"]
+
+    def height(self, slope: Mapping[str, Any], at: Sequence[float]) -> float:
+        return self.plate + ROOF_OVER_CEILING_M + (at[0] * slope["up"][0] + at[1] * slope["up"][1] - slope["foot"]) * slope["climb"]
+
+    def over(self, at: Sequence[float], layer: Optional[int] = None) -> Optional[Mapping[str, Any]]:
+        here = [x for x in self.slopes if (layer is None or x["layer"] == layer) and x["shape"].buffer(0.12).contains(Point(at))]
+        return max(here, key=lambda x: (x["layer"], x["shape"].contains(Point(at)), -self.height(x, at))) if here else None
+
+    def hang(self, ceilings: Sequence[dict[str, Any]]) -> None:
+        """A sloping ceiling follows the roof it hangs under."""
+        for item in ceilings:
+            profile = item.get("profile") or {}
+            slope = self.over(Polygon(item["polygon"]).representative_point().coords[0]) if profile.get("kind") == "raked" else None
+            if slope is None:
+                continue
+            k = 1 if slope["up"][1] else 0
+            if profile["axis"] != "xz"[k] or profile["highSide"] != ("max" if slope["up"][k] > 0 else "min") or abs(
+                    math.degrees(math.atan2(profile["riseM"], abs(item["end"][k] - item["start"][k]))) - slope["pitch"]) > 1.0:
+                continue
+            low = item["start"] if slope["up"][k] > 0 else item["end"]
+            item["heightM"] = round(max(self.plate, self.height(slope, low) - ROOF_OVER_CEILING_M), 3)
+
+    def sections(self) -> list[dict[str, Any]]:
+        out = []
+        for n, x in enumerate(self.slopes[:32]):
+            x0, z0, x1, z1 = x["shape"].bounds
+            low = (x0 if x["up"][0] >= 0 else x1, z0 if x["up"][1] >= 0 else z1)
+            out.append({"id": f"roof@north~{n + 1}", "levelId": "level-1", "kind": "skillion", "x": round(x0, 3), "z": round(z0, 3), "y": round(self.height(x, low), 3),
+                        "width": round(x1 - x0, 3), "depth": round(z1 - z0, 3), "pitch": round(x["pitch"], 2), "ridge": "x" if x["up"][1] else "z",
+                        "high": "max" if sum(x["up"]) > 0 else "min", "layer": x["layer"],
+                        "outline": [[round(px - x0, 3), round(pz - z0, 3)] for px, pz in x["shape"].exterior.coords[:-1]]})
+        return out
+
+
+def _eaves_over_walls(sections: list[dict[str, Any]], walls: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Note the outer wall each roof edge hangs past, and by how much, so that edge goes with the wall when it is moved in the editor."""
+    outer = [w for w in walls if (w.get("assembly") or {}).get("sourceRole") == "exterior" and math.dist(w["start"], w["end"]) > 0.3]
+    for s in sections:
+        ring = [(x + s["x"], z + s["z"]) for x, z in s["outline"]]
+        turn = 1.0 if sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1])) > 0 else -1.0
+        follows: list[list[Any]] = []
+        for i, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1])):
+            run = math.dist(a, b)
+            if run < 0.05:
+                continue
+            ux, uz = (b[0] - a[0]) / run, (b[1] - a[1]) / run
+            nx, nz = uz * turn, -ux * turn                            # outwards
+            best: Optional[tuple[float, str]] = None
+            for w in outer:
+                p, q = w["start"], w["end"]
+                if abs((q[0] - p[0]) * uz - (q[1] - p[1]) * ux) / math.dist(p, q) > 0.02:
+                    continue
+                past = (a[0] - p[0]) * nx + (a[1] - p[1]) * nz
+                along = sorted((v[0] - a[0]) * ux + (v[1] - a[1]) * uz for v in (p, q))
+                shared = min(run, along[1]) - max(0.0, along[0])
+                if -0.2 < past < 1.2 and shared > 0.3 * min(run, along[1] - along[0]) and (best is None or past < best[0]):
+                    best = (past, w["proposalId"])
+            if best:
+                follows.append([i, best[1], round(best[0], 4)])
+        if follows:
+            s["follows"] = follows
+    return sections
+
+
+def _planned_roof(reading: Optional[Mapping[str, Any]], ext_ring: Sequence[Sequence[float]], plate_m: float, ox: float, oy: float) -> Optional[_PlannedRoof]:
+    slopes = (reading or {}).get("slopes") or ()
+    if not reading or not reading.get("laid_over_floor_plan") or len(ext_ring) < 3 or not 1 <= len(slopes) <= 32:
+        return None
+    if any(f.get("falls_to") not in _UPHILL or not 0.5 <= float(f["pitch_deg"]) <= 60.0 for f in slopes):
+        return None
+    return _PlannedRoof(reading, ext_ring, plate_m, ox, oy)
+
+
+def _outdoor_floors_and_posts(covered: Sequence[Mapping[str, Any]], roof: _PlannedRoof, walls: Sequence[Mapping[str, Any]], *, ox: float, oy: float,
+                              slab_mm: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The floor of every patio and porch, a post up to the roof at each of its corners that no wall holds up, and the beams between them."""
+    posts: list[dict[str, Any]] = []
+    beams: list[dict[str, Any]] = []
+    floors: list[dict[str, Any]] = []
+    lines = [LineString([w["start"], w["end"]]) for w in walls if math.dist(w["start"], w["end"]) > 0.05]
+    for entry in covered:
+        shape = Polygon([(x - ox, y - oy) for x, y in entry["outline_m"]]).buffer(0)
+        finish = next((v for k, v in (("TILE", "tile"), ("TIMBER", "timber"), ("DECK", "timber"), ("EXPOSED", "exposed")) if str(entry.get("floor") or "").startswith(k)), "broom")
+        for x0, z0, x1, z1 in _rectangles_over(shape, 1.0):
+            floors.append({"id": f"design-outdoor-slab-{len(floors) + 1}", "kind": "alfresco", "levelId": "level-1", "x": round(x0, 3), "z": round(z0, 3), "widthM": round(x1 - x0, 3),
+                           "depthM": round(z1 - z0, 3), "topM": -0.02, "thicknessMm": slab_mm,
+                           "finish": finish})
+        inner = shape.buffer(-0.07, join_style=2)
+        if inner.geom_type != "Polygon" or inner.is_empty:
+            continue
+        ring = list(inner.simplify(0.05).exterior.coords)
+        for a, b in zip(ring, ring[1:]):
+            slopes = roof.over(a), roof.over(b)
+            if None in slopes or math.dist(a, b) < 0.5 or slopes[0] is not slopes[1] or any(line.distance(Point((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) < 0.3 for line in lines):
+                continue
+            reach = 0.14 / math.dist(a, b)                       # run on to bear over the wall or post at each end
+            ends = [(p[0] + (p[0] - q[0]) * reach, p[1] + (p[1] - q[1]) * reach) for p, q in ((a, b), (b, a))]
+            beams.append({"id": f"beam-{len(beams) + 1}", "levelId": "level-1", "widthM": 0.07, "depthM": 0.2,
+                          **{k: [round(p[0], 3), round(roof.height(slopes[0], p) - 0.29, 3), round(p[1], 3)] for k, p in zip(("from", "to"), ends)}})
+        for at in ring[:-1]:
+            slope = roof.over(at)
+            if slope is None or any(line.distance(Point(at)) < 0.35 for line in lines) or any(math.dist(at, (p["x"], p["z"])) < 0.5 for p in posts):
+                continue
+            posts.append({"id": f"post-{len(posts) + 1}", "levelId": "level-1", "x": round(at[0], 3), "z": round(at[1], 3), "widthM": 0.135,
+                          "heightM": round(roof.height(slope, at) - 0.38, 3)})
+    return posts[:64], floors, beams[:64]
+
+
+def _put_in_high_windows(walls: Sequence[dict[str, Any]], windows: Sequence[Mapping[str, Any]], *, scale_m: float, ox: float, oy: float) -> int:
+    """The windows a plan notes above an opening, set in the high wall they stand on. One that does not fit under its top is left to review."""
+    placed = 0
+    for x in windows:
+        line, head = x.get("wall_line_pdf_pts"), x.get("head_height_mm")
+        if not line or not head:
+            continue
+        a, b = ((p[0] * scale_m - ox, p[1] * scale_m - oy) for p in line)
+        width, height = float(x["width_mm"]) / 1000.0, float(x["height_mm"]) / 1000.0
+        middle, best = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), None
+        for wall in walls:
+            s0, e0 = wall["start"], wall["end"]
+            length = math.dist(s0, e0)
+            if length < width + 0.04:
+                continue
+            ux, uz = (e0[0] - s0[0]) / length, (e0[1] - s0[1]) / length
+            if abs(ux * (b[1] - a[1]) - uz * (b[0] - a[0])) > 0.05 * width:
+                continue
+            along = (middle[0] - s0[0]) * ux + (middle[1] - s0[1]) * uz
+            off = abs(-(middle[0] - s0[0]) * uz + (middle[1] - s0[1]) * ux)
+            start = min(max(along - width / 2, 0.02), length - width - 0.02)
+            if off > 0.4 or abs(start - (along - width / 2)) > 0.3:
+                continue
+            ends = [(s0[0] + ux * d, s0[1] + uz * d) for d in (start, start + width)]
+            if min(_wall_top(wall, p) for p in ends) < head / 1000.0 + 0.02:
+                continue
+            if any(start < float(o["offsetM"]) + float(o["widthM"]) and float(o["offsetM"]) < start + width
+                   and float(o.get("sillHeightM") or 0.0) + float(o["heightM"]) > head / 1000.0 - height for o in wall.get("openings") or ()):
+                continue
+            if best is None or off < best[0]:
+                best = (off, start, wall)
+        if best:
+            best[2].setdefault("openings", []).append({"openingId": x["opening_id"], "openingKind": "window", "offsetM": round(best[1], 4), "widthM": round(width, 4),
+                                                       "heightM": round(height, 4), "sillHeightM": round(head / 1000.0 - height, 4), "glassFinish": "clear"})
+            placed += 1
+    return placed
+
+
 def _gable_walls(ring: Sequence[Sequence[float]], plate_m: float, pitch_deg: float) -> list[dict[str, Any]]:
     """The wall between the top plate and one pitched roof, all round the house. The roof is the one the editor draws: its ridge runs
     with the longest outside wall, halfway across. The editor leaves every gable open unless the model lists the wall that closes it."""
@@ -463,7 +733,37 @@ def _rectangles_over(shape: Any, least_m2: float = 2.0) -> list[tuple[float, flo
     return out
 
 
-def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pitch_deg: float, eave_m: float) -> Optional[dict[str, Any]]:
+class _HipsOver:
+    """The stand-in hips of one floor, asked the way a traced roof is: which one is over a point, and how high."""
+
+    def __init__(self, sections: Sequence[Mapping[str, Any]]) -> None:
+        self.sections = list(sections)
+
+    def over(self, at: Sequence[float]) -> Optional[Mapping[str, Any]]:
+        under = [s for s in self.sections if s["x"] <= at[0] <= s["x"] + s["width"] and s["z"] <= at[1] <= s["z"] + s["depth"]]
+        return max(under, key=lambda s: self.height(s, at), default=None)
+
+    def height(self, s: Mapping[str, Any], at: Sequence[float]) -> float:
+        in_from_edge = min(at[0] - s["x"], s["x"] + s["width"] - at[0], at[1] - s["z"], s["z"] + s["depth"] - at[1])
+        return s["y"] + in_from_edge * math.tan(math.radians(s["pitch"]))
+
+
+def _patios_on_the_plan(page_result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The named patios, porches and alfrescos of one floor plan, outlined in metres on the sheet. A deck or courtyard has no roof."""
+    _rooms, _ring, scale_m, _ox, _oy = _extract_rooms_and_origin(page_result)
+    out = []
+    for region in page_result.get("regions") or ():
+        name, points = str(region.get("display_name") or "").upper(), region.get("polygon_pdf_pts") or ()
+        if len(points) >= 3 and re.search(r"\b(?:ALFRESCO|PATIO|PORCH|POR'|VERANDAH?|PORTICO)", name):
+            shape = Polygon([(x * scale_m, y * scale_m) for x, y in points]).buffer(0)
+            square = box(*shape.bounds) if shape.area >= 0.75 * box(*shape.bounds).area else shape       # a step or door swing traced out of its edge
+            if square.geom_type == "Polygon":
+                out.append({"name": name, "floor": None, "outline_m": list(square.exterior.coords)[:-1]})
+    return out
+
+
+def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pitch_deg: float, eave_m: float,
+                  patios: Sequence[Polygon] = ()) -> Optional[dict[str, Any]]:
     """Hipped roofs over a house of several storeys: one over the top floor, and one over whatever of a lower floor has nothing above it.
 
     The editor's plain roof setting puts a whole roof on every floor, inside the rooms above. A hip closes on all sides, so no gable wall
@@ -480,7 +780,8 @@ def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pit
     drop = eave_m * math.tan(math.radians(pitch_deg))                     # the roof crosses the wall at the plate and runs on down to the eave
     sections = []
     for n, level in enumerate(levels):
-        bare = rings[n] if n + 1 == len(levels) else rings[n].difference(rings[n + 1].buffer(0.15, join_style=2))
+        whole = unary_union([rings[n], *(patios if n == 0 else ())]).buffer(0.3, join_style=2).buffer(-0.3, join_style=2) if patios and n == 0 else rings[n]
+        bare = whole if n + 1 == len(levels) else whole.difference(rings[n + 1].buffer(0.15, join_style=2))
         for x0, z0, x1, z1 in _rectangles_over(bare.buffer(0)):
             width, depth = x1 - x0 + 2 * eave_m, z1 - z0 + 2 * eave_m
             sections.append({"id": f"roof@north~{len(sections) + 1}", "levelId": level, "kind": "hip", "x": round(x0 - eave_m, 3), "z": round(z0 - eave_m, 3),
@@ -624,6 +925,7 @@ def _extract_rooms_and_origin(
             "role": role_s,
             "poly_m": poly_m,
             "floor_finish": _FLOOR_HINT_MAP.get(raw_finish),
+            "open_to_sky": bool(fl.get("open_to_sky")),
             "ceiling_profile": ceil_prof,
             "ceiling_pitch_deg": cl.get("pitch_degrees") or dr.get("pitch_degrees"),
             "ceiling_falls": cl.get("falls_towards"),
@@ -1316,9 +1618,9 @@ def _project_openings_onto_draft_walls(
             entry["glassFinish"] = "frosted" if "obscure" in glaz else "clear"
         elif op_kind == "door":
             w_eff = entry["widthM"]
-            if cat == "garage_door" and h_m >= 1.9:
+            if cat == "garage_door":
                 entry["doorMechanism"] = "garage"
-            elif cat in ("corner_stacker", "stacker"):
+            elif cat in ("corner_stacker", "stacker", "bifold"):
                 if w_eff >= 2.0:
                     entry["doorMechanism"] = "wide-stacker"
                 elif w_eff >= 1.5:
@@ -1328,7 +1630,7 @@ def _project_openings_onto_draft_walls(
             elif cat == "cavity_slider":
                 entry["doorMechanism"] = "cavity"
             elif cat in ("sliding_door", "robe_slider"):
-                entry["doorMechanism"] = "stacker" if w_eff >= 1.5 else "sliding"
+                entry["doorMechanism"] = "sliding"
             else:
                 entry["doorMechanism"] = "swing"
                 sw = str(op.get("swing_direction") or "").lower()
@@ -1368,13 +1670,7 @@ def _project_openings_onto_draft_walls(
                 for e in others
             )
             if not (has_right or has_left):
-                if wid >= 2.0:
-                    row["doorMechanism"] = "wide-stacker"
-                elif wid >= 1.5:
-                    row["doorMechanism"] = "stacker"
-                else:
-                    row["doorMechanism"] = "swing"
-                    row["doorSwingUnverified"] = True
+                row["doorMotionUnverified"] = True
 
     return counts
 
@@ -1697,7 +1993,7 @@ def build_vr_editable_design_from_ordered_geometry(
     """
     ev = page_result.get("residential_review") or {}
     he = ev.get("heights_evidence") or {}
-    src_wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm")
+    src_wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm") or page_result.get("authenticated_ceiling_height_mm")     # or printed in the rooms
     if isinstance(src_wall_h_mm, (int, float)) and src_wall_h_mm > 0:
         wall_h_mm = float(src_wall_h_mm)
         height_authority = "authenticated_source_height"
@@ -1770,7 +2066,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "orderedGeometrySummary": {
                 "heightAuthority": height_authority,
                 "exteriorWalls": 0, "internalWalls": 0, "doors": 0, "windows": 0, "passages": 0,
-                "unhostedOpenings": 0, "roomCeilings": 0, "rakedCeilings": 0, "roomFloorFinishes": 0,
+                "unhostedOpenings": 0, "unverifiedOpeningDimensions": 0, "roomCeilings": 0, "rakedCeilings": 0, "roomFloorFinishes": 0,
                 "placedFixtures": 0, "placedDownlights": 0, "roofMode": "off", "roofPitchDeg": None,
                 "doorsCoveredOver": 0,
             },
@@ -1897,7 +2193,7 @@ def build_vr_editable_design_from_ordered_geometry(
     lined, cupboards = _ceilings_up_to_the_walls([translate(p, -ox, -oy) for p in lined], draft_walls, ext_ring or ())
     lined = [translate(p, ox, oy) for p in (*lined, *cupboards)]
     for idx, entry in enumerate([*room_entries, *({"display_name": "Cupboard"} for _ in cupboards)]):
-        if _outdoors(entry):
+        if _outdoors(entry) or entry.get("open_to_sky"):
             continue
         entry = dict(entry, poly_m=lined[idx])
         ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.05, min_edge_m=0.07)
@@ -2003,7 +2299,13 @@ def build_vr_editable_design_from_ordered_geometry(
     }
 
     printed = {float(o["pitch_degrees"]) for o in (ev.get("ceiling_features") or {}).get("pitch_observations") or () if o.get("pitch_degrees")}
-    if roof_mode == "gable" and (split := _split_roof(draft_ceilings, ext_ring or (), sorted(printed), wall_h_m)):
+    reading = roof_info.get("roof_plan_reading")
+    planned = _planned_roof(reading, ext_ring or (), wall_h_m, ox, oy)
+    if planned:
+        planned.hang(draft_ceilings)
+        shell["roof"] = "off"                                    # the sections are the roof
+        roof_authority = "slopes_traced_on_the_roof_plan"
+    elif roof_mode == "gable" and (split := _split_roof(draft_ceilings, ext_ring or (), sorted(printed), wall_h_m)):
         shell["roofOptions"] = {**ROOF_TRIM, **split}
         # the sloping ceilings hang under one roof plane, so a room set back from the low outside wall starts higher
         near = split["sections"][0]
@@ -2022,6 +2324,33 @@ def build_vr_editable_design_from_ordered_geometry(
             [w for w in draft_walls if w["proposalId"] not in outside], draft_ceilings)
         shell["roofOptions"] = {**ROOF_TRIM, "gables": _gable_walls(ext_ring, wall_h_m, float(roof_pitch))}
     draft_walls = raised
+    high_windows = ((ev.get("unified_nine_trade_takeoff") or {}).get("high_windows")) or ()
+    high_windows_placed = _put_in_high_windows(draft_walls, high_windows, scale_m=scale_m, ox=ox, oy=oy)
+    if planned:
+        shell["roofOptions"] = {**ROOF_TRIM, "sections": _eaves_over_walls(planned.sections(), draft_walls)}         # the editor closes the walls up to it
+        posts, outdoor_slabs, beams = _outdoor_floors_and_posts(reading.get("covered_outside") or (), planned, draft_walls, ox=ox, oy=oy, slab_mm=slab_mm)
+        shell["roofOptions"].update(posts=posts, beams=beams)
+        slabs += outdoor_slabs
+
+    # 5b. Rooms whose printed floor level is below the rest of the house: their floor and the walls round them go down to it
+    from pb_residential_floor_levels import room_floor_drops, walls_down_to_their_floors
+
+    regions_read = ev.get("resolved_regions") or (ev.get("fixture_subregion_consolidation") or {}).get("consolidated_regions") or page_result.get("regions") or ()
+    drops = room_floor_drops(regions_read, page_result.get("openings") or (), page_result.get("ocr_words") or (), mm_per_pt=scale_m * 1000.0)
+    low_floors: list[tuple[Polygon, float]] = []
+    if drops and len(draft_walls) < 480:
+        from shapely.affinity import translate as _moved
+
+        standing = [(_moved(e["poly_m"], -ox, -oy), drops.get(e["region_id"], 0.0)) for e in room_entries if not _outdoors(e)]
+        low_floors = [(p, d) for p, d in standing if d]
+        draft_walls = walls_down_to_their_floors(draft_walls, standing)
+        for item in draft_ceilings:
+            shape = Polygon(item["polygon"]).buffer(0)
+            over = max(standing, key=lambda s: s[0].intersection(shape).area, default=None)
+            if over and over[1] and over[0].intersection(shape).area >= 0.5 * shape.area:
+                item["floorDropM"] = over[1]
+        for slab in slabs:                                      # a patio at house level stands on the lower ground round it
+            slab["thicknessMm"] = int(min(600, slab["thicknessMm"] + 1000 * max((d for _p, d in low_floors), default=0.0)))
 
     # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
@@ -2081,6 +2410,8 @@ def build_vr_editable_design_from_ordered_geometry(
                 "side": 1,
                 "turn": int(fx.get("turn", 0)) % 4,
             }
+            if down := next((d for p, d in low_floors if p.contains(Point(wx, wz))), 0.0):
+                item_entry["point"][1] = round(0.002 - down, 3)
             pieces = _sized_for_editor(item_entry, fx)
             placed_items += pieces
             placed_fixtures += 1
@@ -2286,6 +2617,10 @@ def build_vr_editable_design_from_ordered_geometry(
             "windows": opening_counts["window"],
             "passages": opening_counts["passage"],
             "unhostedOpenings": opening_counts["unhosted"],
+            "unverifiedOpeningDimensions": sum(
+                bool(op.get("widthUnverified") or op.get("heightUnverified") or op.get("sillUnverified"))
+                for wall in draft_walls for op in wall.get("openings", ())
+            ),
             "roomCeilings": len(draft_ceilings),
             "rakedCeilings": raked_ceiling_count,
             "roomFloorFinishes": floor_finish_rooms,
@@ -2293,6 +2628,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "fixturesOutsideHouse": fixtures_outside,
             "placedDownlights": placed_downlights,
             "slabThicknessMm": slab_mm,
+            "lowerFloors": len(low_floors),
             "roofMode": "split" if (shell.get("roofOptions") or {}).get("sections") else shell["roof"],
             "roofPitchDeg": shell["pitchDeg"] if roof_mode != "off" else None,
             "doorsCoveredOver": 0,
@@ -2303,18 +2639,8 @@ def build_vr_editable_design_from_ordered_geometry(
 # ---------------------------------------------------------------------------
 # T68 + AG20: Live VR Edit -> 17-Trade Takeoff & AUD Quote Recalculation
 # ---------------------------------------------------------------------------
-def recalculate_takeoff_from_vr_draft(
-    base_live_costing: Mapping[str, Any],
-    edited_vr_draft: Mapping[str, Any],
-    *,
-    rate_overrides: Optional[Mapping[str, float]] = None,
-    margin_pct: Optional[float] = None,
-    gst_pct: Optional[float] = None,
-) -> dict[str, Any]:
-    """Recalculate physical quantities and exact-cent AUD costing live from an edited vr-editor draft (T68 + AG20)."""
-    from decimal import Decimal, ROUND_HALF_UP
-    from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
-
+def _quantities_of_a_vr_draft(edited_vr_draft: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, Any]]:
+    """What an editor draft's own walls, ceilings, openings and placed items come to, by rate key."""
     geom = edited_vr_draft.get("geometry") or {}
     walls = geom.get("walls") or ()
     ceilings = geom.get("ceilings") or ()
@@ -2387,6 +2713,20 @@ def recalculate_takeoff_from_vr_draft(
         hint = str(c.get("previewFloorFinish") or "standard").lower()
         floor_by_hint[hint] = floor_by_hint.get(hint, 0.0) + area
 
+    # Count placed cabinetry, plumbing & electrical items from VR draft catalogue
+    cat_items = (edited_vr_draft.get("catalogue") or {}).get("items") or ()
+    cab_count = 0
+    plumb_count = 0
+    elec_count = 0
+    for it in cat_items:
+        iid = str(it.get("itemId") or "").lower()
+        if iid.startswith("cabinets-"):
+            cab_count += 1
+        elif iid.startswith("bathroom-") or iid.startswith("tapware-"):
+            plumb_count += 1
+        elif iid.startswith("lights-") or iid.startswith("electrical-"):
+            elec_count += 1
+
     ext_net_m2 = max(0.0, ext_gross_m2 - ext_op_deduct_m2)
     int_net_m2 = max(0.0, (int_gross_m2 + ext_gross_m2) - (int_op_deduct_m2 + ext_op_deduct_m2))
     plates_lm = (ext_run_m + int_run_m) * 3.0
@@ -2394,23 +2734,81 @@ def recalculate_takeoff_from_vr_draft(
     in_sections = bool((shell.get("roofOptions") or {}).get("sections"))
     pitch_deg = float(shell.get("pitchDeg") or 0.0) if shell.get("roof") == "gable" or in_sections else 0.0
     roof_m2 = (total_floor_m2 / math.cos(math.radians(pitch_deg))) if ((shell.get("roof") != "off" or in_sections) and 0.0 <= pitch_deg < 65.0) else 0.0
+    # Estimate ground-level slab area (level-1 ceilings only so 2-storey doesn't double-count slab)
+    ground_floor_m2 = 0.0
+    for c in ceilings:
+        if c.get("levelId") and c.get("levelId") != "level-1":
+            continue
+        poly_pts = c.get("polygon")
+        if poly_pts and len(poly_pts) >= 3:
+            ground_floor_m2 += float(Polygon(poly_pts).area)
+        else:
+            s, e = c.get("start") or [0, 0], c.get("end") or [0, 0]
+            ground_floor_m2 += abs(float(e[0]) - float(s[0])) * abs(float(e[1]) - float(s[1]))
+    if ground_floor_m2 <= 0 and total_floor_m2 > 0:
+        ground_floor_m2 = total_floor_m2
 
-    # Patch base_live_costing lines with geometry-driven quantities, preserving non-geometric trades
+    all_square_set = bool(ceilings) and all(str(c.get("junction") or "") == "square-set" for c in ceilings)
     live_qty_updates: dict[str, float] = {
+        "slab_concrete_area": round(ground_floor_m2, 3),
+        "framing_wall_plates": round(plates_lm, 3),
         "external_facade_cladding": round(ext_net_m2, 3),
+        "internal_walls_dry_plasterboard": round(int_net_m2, 3),
         "doors_supply_hang": float(door_count),
         "windows_supply_finish": float(window_count),
         "ceilings_lined": round(total_ceil_m2, 3),
+        "ceiling_junction_square_set": round(total_room_perim_m, 3) if all_square_set else 0.0,
+        "ceiling_junction_cornice": 0.0 if all_square_set else round(total_room_perim_m, 3),
         "architraves": round(architrave_lm, 3),
         "skirting_timber": round(skirting_lm, 3),
-        "framing_wall_plates": round(plates_lm, 3),
         "flooring_tiles": round(floor_by_hint.get("tile", 0.0), 3),
         "flooring_concrete": round(floor_by_hint.get("concrete", 0.0), 3),
         "flooring_standard": round(sum(v for k, v in floor_by_hint.items() if k not in ("tile", "concrete")), 3),
+        "insulation_ceiling_batts": round(total_ceil_m2, 3),
+        "insulation_wall_batts": round(ext_net_m2, 3),
     }
     if roof_m2 > 0:
         live_qty_updates["roof_sheeting_main"] = round(roof_m2, 3)
+        live_qty_updates["fascia"] = round(ext_run_m, 3)
+        live_qty_updates["gutters"] = round(ext_run_m, 3)
+    if cab_count > 0:
+        live_qty_updates["cabinetry_assemblies"] = float(cab_count)
+    if plumb_count > 0:
+        live_qty_updates["plumbing_fixtures"] = float(plumb_count)
+    if elec_count > 0:
+        live_qty_updates["electrical_fixtures"] = float(elec_count)
+    metrics = {
+        "wall_count": len(walls),
+        "door_count": door_count,
+        "window_count": window_count,
+        "external_net_wall_m2": round(ext_net_m2, 3),
+        "internal_net_wall_m2": round(int_net_m2, 3),
+        "floor_area_m2": round(total_floor_m2, 3),
+        "ceiling_area_m2": round(total_ceil_m2, 3),
+        "roof_area_m2": round(roof_m2, 3),
+    }
+    return live_qty_updates, metrics
 
+
+def recalculate_takeoff_from_vr_draft(
+    base_live_costing: Mapping[str, Any],
+    edited_vr_draft: Mapping[str, Any],
+    *,
+    rate_overrides: Optional[Mapping[str, float]] = None,
+    margin_pct: Optional[float] = None,
+    gst_pct: Optional[float] = None,
+    published_vr_draft: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Recalculate physical quantities and exact-cent AUD costing live from an edited vr-editor draft (T68 + AG20).
+
+    The quantities measured off the plans stand. With the draft as it was published, each moves by what the edit added or took
+    away in the model, so an unedited model costs exactly what the take-off does.
+    """
+    from decimal import Decimal, ROUND_HALF_UP
+    from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
+
+    live_qty_updates, metrics = _quantities_of_a_vr_draft(edited_vr_draft)
+    published = _quantities_of_a_vr_draft(published_vr_draft)[0] if published_vr_draft else None
     overrides = dict(rate_overrides or {})
     m_pct = float(margin_pct if margin_pct is not None else base_live_costing.get("margin_pct") or 0.0)
     g_pct = float(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct") or 10.0)
@@ -2420,15 +2818,43 @@ def recalculate_takeoff_from_vr_draft(
 
     new_lines: list[dict[str, Any]] = []
     sub_dec = Decimal("0.00")
-    for ln in base_live_costing.get("lines") or ():
-        rk = str(ln.get("rate_key") or "")
-        qty = live_qty_updates.get(rk, float(ln.get("quantity") or 0.0))
-        if qty <= 0:
-            continue
-        rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
-        lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
-        sub_dec += lt
-        new_lines.append({**dict(ln), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
+    existing_lines = list(base_live_costing.get("lines") or ())
+    seen_keys: set[str] = set()
+    if existing_lines:
+        for ln in existing_lines:
+            rk = str(ln.get("rate_key") or "")
+            seen_keys.add(rk)
+            measured = float(ln.get("quantity") or 0.0)
+            if published is None:
+                qty = live_qty_updates.get(rk, measured)
+            else:
+                qty = max(0.0, measured + live_qty_updates.get(rk, 0.0) - published.get(rk, 0.0))
+            if qty <= 0:
+                continue
+            rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
+            lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
+            sub_dec += lt
+            new_lines.append({**dict(ln), "trade": str(ln.get("trade") or ln.get("item") or rk), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
+    else:
+        # Generic AU residential ratebook fallback: build full live trade estimate directly from VR geometry
+        for rk, qty in live_qty_updates.items():
+            if qty <= 0:
+                continue
+            spec = DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}
+            rate = float(overrides.get(rk, spec.get("rate") or 0.0))
+            if rate <= 0:
+                continue
+            lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
+            sub_dec += lt
+            new_lines.append({
+                "rate_key": rk,
+                "trade": str(spec.get("label") or rk),
+                "unit": str(spec.get("unit") or "m²"),
+                "quantity": round(qty, 3),
+                "unit_rate": round(rate, 2),
+                "line_total": float(lt),
+                "rate_source": "Generic AU residential ratebook",
+            })
 
     margin_amt = _m(sub_dec * Decimal(str(m_pct)) / Decimal("100"))
     pre_gst = sub_dec + margin_amt
@@ -2440,16 +2866,7 @@ def recalculate_takeoff_from_vr_draft(
     return {
         "schema_version": VR_ORDERED_EXPORTER_SCHEMA_VERSION,
         "recalculated_from_vr_draft": True,
-        "geometry_metrics": {
-            "wall_count": len(walls),
-            "door_count": door_count,
-            "window_count": window_count,
-            "external_net_wall_m2": round(ext_net_m2, 3),
-            "internal_net_wall_m2": round(int_net_m2, 3),
-            "floor_area_m2": round(total_floor_m2, 3),
-            "ceiling_area_m2": round(total_ceil_m2, 3),
-            "roof_area_m2": round(roof_m2, 3),
-        },
+        "geometry_metrics": metrics,
         "subtotal_ex_gst": float(sub_dec),
         "margin_amount": float(margin_amt),
         "gst_amount": float(gst_amt),
@@ -2472,7 +2889,7 @@ def build_multistorey_vr_design_from_ordered_geometry(
     """Combine multiple candidate floor-plan pages into one stacked multi-storey planreader-local-vr-review v1 draft (T73)."""
     import hashlib as _hl
 
-    candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE"]
+    candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on")]
     if not candidates:
         raise ValueError("no_candidate_pages_for_multistorey_vr")
 
@@ -2538,7 +2955,14 @@ def build_multistorey_vr_design_from_ordered_geometry(
         shell.pop("roofOptions", None)                          # those gables belong to a house of one storey
         drainage = (((candidates[-1].get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("roof_and_exterior") or {}).get("roof_and_drainage") or {}
         eave_m = min(1.2, max(0.0, float(drainage.get("eave_overhang_mm") or 0.0) / 1000.0))
-        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(shell["pitchDeg"]), eave_m):
+        ox, oy = _extract_rooms_and_origin(candidates[0])[3:5]
+        patios = _patios_on_the_plan(candidates[0])
+        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(shell["pitchDeg"]), eave_m,
+                                  [Polygon([(x - ox, y - oy) for x, y in c["outline_m"]]).buffer(0) for c in patios]):
+            ground = [w for w in all_walls if w["levelId"] == "level-1"]
+            hips = _HipsOver([x for x in roofs["sections"] if x["levelId"] == "level-1"])
+            posts, _floors, beams = _outdoor_floors_and_posts(patios, hips, ground, ox=ox, oy=oy, slab_mm=100)
+            roofs.update({k: v for k, v in (("posts", posts), ("beams", beams)) if v})
             shell.update(roof="off", roofOptions=roofs)
             base_design["orderedGeometrySummary"].update(roofMode="hip_sections", roofShapeAuthority="stand_in_not_read_from_elevations")
     base_design["orderedGeometrySummary"]["storeyCount"] = 1 + len(design_storeys)

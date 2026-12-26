@@ -65,3 +65,138 @@ def test_screen_panel_rail_owners_keep_kerb_and_column_paths():
     assert not run(outer=box(0,0,102,100))
     rows[0]["layer"]="Enclosure_WallExternal"
     assert not run()
+
+
+def _dimension_crossing_page(*, unsplit, missing=None, split_axis=False, scale=1, shift=(0, 0)):
+    doc = fitz.open()
+    page = doc.new_page(width=700, height=700)
+    point = lambda x, y: (x * scale + shift[0], y * scale + shift[1])
+    if split_axis:
+        page.draw_line(point(60, 100), point(160, 100), width=0.3 * scale)
+        page.draw_line(point(160, 100), point(260, 100), width=0.3 * scale)
+    else:
+        page.draw_line(point(60, 100), point(260, 100), width=0.3 * scale)
+    for x in (60, 260):
+        if missing != "witness":
+            if unsplit:
+                page.draw_line(point(x, 80), point(x, 104), width=0.3 * scale)
+            else:
+                page.draw_line(point(x, 80), point(x, 100), width=0.3 * scale)
+        if missing != "tick":
+            if unsplit:
+                page.draw_line(point(x-3, 103), point(x+3, 97), width=0.7 * scale)
+            else:
+                page.draw_line(point(x-3, 103), point(x, 100), width=0.7 * scale)
+                page.draw_line(point(x, 100), point(x+3, 97), width=0.7 * scale)
+    if missing != "text":
+        page.insert_text(point(140, 99), "5,000", fontsize=8 * scale)
+    report = {"source_sha256": "a" * 64, "page_index": 0,
+              "review_only_polygon_pdf_pts": [point(60, 100), point(260, 100), point(260, 250), point(60, 250), point(60, 100)]}
+    return doc, page, report
+
+
+def test_dimension_line_crossing_diagnostic_ring_is_only_review_evidence():
+    from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+
+    for unsplit in (False, True):
+        doc, page, report = _dimension_crossing_page(unsplit=unsplit)
+        before = deepcopy(report)
+        result = review_ring_dimension_conflicts(page, report)
+        assert result["status"] == "REVIEW_CANDIDATE"
+        assert any(0 in c["native_axis_path_indices"] for c in result["candidates"])
+        assert any([0, 0] in c["native_axis_segments"] for c in result["candidates"])
+        assert result["source_sha256"] == report["source_sha256"] and result["page_index"] == 0
+        assert all(not c["physical_wall_authenticated"] for c in result["candidates"])
+        assert not result["native_geometry_changed"] and not result["acceptance_gate_changed"]
+        assert report == before
+        doc.close()
+
+
+def test_dimension_conflict_requires_printed_word_ticks_and_witnesses():
+    from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+
+    for missing in ("text", "tick", "witness"):
+        doc, page, report = _dimension_crossing_page(unsplit=True, missing=missing)
+        result = review_ring_dimension_conflicts(page, report)
+        assert result["status"] == "UNRESOLVED"
+        assert result["candidates"] == [], missing
+        doc.close()
+
+
+def test_dimension_review_rejects_missing_or_mismatched_page_identity():
+    from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+
+    doc, page, report = _dimension_crossing_page(unsplit=True)
+    for update in ({"page_index": True}, {"page_index": 1}, {"source_sha256": "bad"}):
+        receipt = review_ring_dimension_conflicts(page, {**report, **update})
+        assert receipt["status"] == "ABSTAINED" and not receipt["candidates"]
+    doc.close()
+
+
+def test_dimension_review_handles_split_axis_and_rotation_without_mutation():
+    from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+
+    doc, page, report = _dimension_crossing_page(unsplit=True, split_axis=True)
+    page.set_rotation(90)
+    first = review_ring_dimension_conflicts(page, report)
+    second = review_ring_dimension_conflicts(page, report)
+    assert first == second and first["status"] == "REVIEW_CANDIDATE"
+    assert any({0, 1} <= set(c["native_axis_path_indices"]) for c in first["candidates"])
+    doc.close()
+
+
+def test_dimension_review_survives_translation_and_scale():
+    from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+
+    for scale, shift in ((0.5, (20, 40)), (1, (100, 25)), (2, (5, 15))):
+        doc, page, report = _dimension_crossing_page(unsplit=True, scale=scale, shift=shift)
+        result = review_ring_dimension_conflicts(page, report)
+        assert result["status"] == "REVIEW_CANDIDATE"
+        assert any(0 in c["native_axis_path_indices"] for c in result["candidates"])
+        doc.close()
+
+
+def test_dimension_review_abstains_when_native_primitive_cap_is_exceeded(monkeypatch):
+    from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+
+    doc, page, report = _dimension_crossing_page(unsplit=True)
+    monkeypatch.setattr(inventory, "shared_native_drawings",
+                        lambda _: [{"items": [("c",)] * 20_001}])
+    result = review_ring_dimension_conflicts(page, report)
+    assert result["status"] == "ABSTAINED"
+    assert result["reason"] == "native_primitive_scope_too_large" and not result["candidates"]
+    doc.close()
+
+
+def test_dimension_review_abstains_when_line_text_search_is_too_large(monkeypatch):
+    from pb_geometry_exterior_residual_roles import review_ring_dimension_conflicts
+
+    doc, page, report = _dimension_crossing_page(unsplit=True)
+    original_words = page.get_text("words")
+    original_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_WORDS)
+    proxy = SimpleNamespace(
+        number=page.number,
+        get_text=lambda mode, **kwargs: original_words * 1000 if mode == "words" else original_dict,
+    )
+    drawings = page.get_drawings()
+    monkeypatch.setattr(inventory, "shared_native_drawings", lambda _: drawings * 1001)
+    result = review_ring_dimension_conflicts(proxy, report)
+    assert result["status"] == "ABSTAINED"
+    assert result["reason"] == "dimension_search_scope_too_large" and not result["candidates"]
+    doc.close()
+
+
+def test_exterior_checkpoint_exposes_dimension_conflict_without_promoting_ring():
+    from pb_geometry_exterior_checkpoint import exterior_checkpoint
+    from pb_new_exterior_wall_preflight import SourceNativeOuterWallAttempt
+
+    doc, page, report = _dimension_crossing_page(unsplit=True)
+    attempt = SourceNativeOuterWallAttempt(
+        "ABSTAINED", "source_exterior_other_wall_ink_outside_candidate",
+        diagnostic_unsealed_ring_pdf_pts=tuple(report["review_only_polygon_pdf_pts"]),
+    )
+    receipt = exterior_checkpoint(page, attempt, page_index=0, source_sha256="a" * 64)
+    assert receipt["ring_dimension_review"]["status"] == "REVIEW_CANDIDATE"
+    assert receipt["status"] == "ABSTAINED"
+    assert not receipt["physical_exterior_authenticated"] and not receipt["quantity_authorized"]
+    doc.close()

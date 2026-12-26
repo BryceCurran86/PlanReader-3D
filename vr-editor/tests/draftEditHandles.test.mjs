@@ -171,7 +171,7 @@ test("visible selected grips precede ordinary object-body selection in both inpu
  for(const route of [desktop,vr]){
   assert.ok(route.indexOf("selectedDraftGrip()")>=0);
   assert.ok(route.indexOf("selectedDraftGrip()")<route.indexOf("pickObject()"));
-  assert.match(route,/explicitDraft[^\n]*\?null:startObject\(/);
+  assert.match(route,/explicitDraft[^\n]*\?\s*null\s*:\s*startObject\(/);
  }
 });
 

@@ -95,3 +95,16 @@ def test_a_court_open_to_the_sky_is_no_indoor_floor_and_has_no_ceiling():
     m = compute_independent_residential_measurements(rooms, openings=[], mm_per_pt=MM, wall_height_mm=2700)
     rows = {r["key"]: r["quantity"] for r in build_takeoff_schedule({"measurements": m}, regions=rooms, outer_wall=OUTER)["rows"]}
     assert rows["ceiling"] == 32.0 and 31.0 < rows["floor"] < 33.0 and rows["open_court"] == 16.0
+
+
+def test_a_space_larger_than_the_room_beside_it_is_not_added_to_that_room():
+    out = given([room(0, 0, 400, 100)])                                                   # 16 m2 read, 32 m2 lying open beside it: a void or an unread room
+    assert out[0]["area_m2"] == 16.0 and "floor_given_back_m2" not in out[0]
+    assert unread_floor(OUTER, out, MM)                                                   # and it holds the floor total instead
+    small = given([room(0, 0, 100, 100), room(100, 0, 400, 300, "r2")])                   # 4 m2 read and 8 m2 left: under a room's size, still given
+    assert abs(sum(r["area_m2"] for r in small) - 48.0) < 0.2
+
+
+def test_a_void_still_takes_the_open_space_round_its_name():
+    void = {**room(0, 0, 400, 100), "display_name": "VOID", "labels": ["VOID"]}
+    assert abs(given([void])[0]["area_m2"] - 48.0) < 0.1

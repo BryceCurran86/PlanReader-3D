@@ -443,6 +443,15 @@ def reconstruct_complex_roof_sections(
     }
 
 
+def _joined_rooms(regions: Sequence[Mapping[str, Any]], wall_pt: float = 5.0) -> Any:
+    """The rooms with the walls between them closed up, for laying the roof plan over a floor whose outer wall was not traced."""
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(wall_pt, join_style=2) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    if not rooms:
+        return None
+    joined = unary_union(rooms).buffer(0.4 - wall_pt, join_style=2).buffer(wall_pt / 2, join_style=2)
+    return max(getattr(joined, "geoms", [joined]), key=lambda g: g.area)
+
+
 def extract_and_measure_roof_exterior_envelope(
     pdf_path: str | Path,
     *,
@@ -456,6 +465,7 @@ def extract_and_measure_roof_exterior_envelope(
     external_wall_gross_area_m2: Optional[float] = None,
     exterior_perimeter_m: Optional[float] = None,
     ocr_page_text: Mapping[int, str] | None = None,
+    read_picture: Any = None,
     region_ids_without_cornice: Iterable[str] = (),
     ocr_eave_widths_mm: Sequence[int] = (),
     footprint: Any = None,
@@ -503,8 +513,18 @@ def extract_and_measure_roof_exterior_envelope(
     downpipe_count = 0
     downpipe_source_page: Optional[int] = None
 
+    drawn_roof: Optional[dict[str, Any]] = None
     with fitz.open(pdf_path) as doc:
         all_pages = list(range(len(doc)))
+        one_storey = not ((storey or {}).get("storey_above") or (storey or {}).get("storey_below"))
+        under_roof = footprint if footprint is not None and not outer_wall_unread else _joined_rooms(regions)
+        if getattr(under_roof, "geom_type", "") == "MultiPolygon":      # a patio that stands clear of the house
+            house = max(under_roof.geoms, key=lambda g: g.area)
+            under_roof = house if house.area >= 0.85 * under_roof.area else under_roof
+        if mm_per_pt and one_storey and getattr(under_roof, "geom_type", "") == "Polygon":
+            from pb_residential_roof_plan_faces import roof_over_house
+
+            drawn_roof = roof_over_house(doc, under_roof, mm_per_pt=float(mm_per_pt), pages=all_pages, skip_page=floor_plan_page_index, read_picture=read_picture)
         if not elev_sec_pages:
             elev_sec_pages = [i for i in all_pages if i != floor_plan_page_index]
 
@@ -625,7 +645,20 @@ def extract_and_measure_roof_exterior_envelope(
         traced = " / ".join(str(r.get("display_name") or "").upper() for r in regions)
         outdoor_covered_areas = {z: a for z, a in outdoor_covered_areas.items() if z not in traced}
 
+    if drawn_roof:                             # the roof plan shows the whole roof, with the patio and porch under it
+        roof_plan_area_m2, sloped_roof_area_m2 = drawn_roof["roof_plan_m2"], drawn_roof["sloped_m2"]
+        if drawn_roof["soffit_m2"] is not None:
+            eaves_soffit_area_m2 = drawn_roof["soffit_m2"]
+        if drawn_roof["eave_widths_mm"]:
+            eave_overhang_mm, eave_basis = drawn_roof["eave_widths_mm"][0], "roof_edge_to_wall_line_on_the_roof_plan"
+        fascia_lm, gutter_lm = drawn_roof["edge_lm"], drawn_roof["gutter_lm"] if drawn_roof["gutter_lm"] is not None else gutter_lm
     main_pitch = dominant_pitch_degrees
+    if main_pitch is None and (drawn_roof or {}).get("slopes"):      # the pitch printed on most of the roof plan
+        by_area: Counter[float] = Counter()
+        for slope in drawn_roof["slopes"]:
+            if slope.get("pitch_deg"):
+                by_area[float(slope["pitch_deg"])] += slope["plan_m2"]
+        main_pitch = by_area.most_common(1)[0][0] if by_area else None
     if main_pitch is None and pitches_found:
         main_pitch = max(pitches_found.keys())
     if outer_wall_unread:     # rooms joined across their walls are not the building's outline
@@ -639,12 +672,22 @@ def extract_and_measure_roof_exterior_envelope(
         fascia_lm = gutter_lm = None
     secondary_pitches = sorted(p for p in pitches_found if main_pitch is None or abs(p - main_pitch) >= 2.0)
 
-    if roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
+    if not drawn_roof and roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
         sloped_roof_area_m2 = round(roof_plan_area_m2 / math.cos(math.radians(float(main_pitch))), 3)
+
+    roof_table: Optional[dict[str, Any]] = None
+    if not drawn_roof and one_storey and not outer_wall_unread and footprint is not None and mm_per_pt:
+        from pb_residential_roof_plan_faces import printed_roof_area
+
+        with fitz.open(pdf_path) as doc:
+            roof_table = printed_roof_area(doc, house_m2=footprint.area * (float(mm_per_pt) / 1000.0) ** 2, pages=range(len(doc)), skip_page=floor_plan_page_index,
+                                           pitch_deg=main_pitch if isinstance(main_pitch, (int, float)) else None)
+        if roof_table:                         # the whole roof, with the patio and porch under it
+            sloped_roof_area_m2, roof_plan_area_m2 = roof_table["sloped_m2"], roof_table["roof_plan_m2"] or roof_plan_area_m2
 
     # Separate outdoor covered roof (Alfresco / Patio / Porch) using secondary pitch if printed
     outdoor_plan_m2 = round(sum(outdoor_covered_areas.values()), 2)
-    if outdoor_plan_m2 > 0:
+    if outdoor_plan_m2 > 0 and not drawn_roof and not roof_table:                # the roof plan already shows the roof over them
         patio_pitch = secondary_pitches[0] if secondary_pitches else (main_pitch or 0.0)
         secondary_patio_roof_area_m2 = round(
             outdoor_plan_m2 / math.cos(math.radians(float(patio_pitch))), 3
@@ -754,7 +797,7 @@ def extract_and_measure_roof_exterior_envelope(
         "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
         "roof_and_drainage": {
             "acknowledged": roof_plan_area_m2 is not None,
-            "status": "PROVISIONAL_ENVELOPE_ESTIMATE" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
+            "status": "MEASURED" if drawn_roof else "PROVISIONAL_ENVELOPE_ESTIMATE" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
             "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
             "quantity_authorized": False,
             "roof_material": primary_roof_mat,
@@ -765,7 +808,10 @@ def extract_and_measure_roof_exterior_envelope(
             "fascia_and_gutter_basis": (
                 "no_roof_evidence_on_sheets" if not roof_read else "eaves_line" if eave_overhang_mm else "wall_line_eave_not_read"
             ),
+            "roof_plan_reading": drawn_roof,
+            "roof_area_table": roof_table,
             "roof_outline_basis": (
+                "roof_plan" if drawn_roof else
                 "storey_above_not_traced" if above_not_traced else
                 "joined_rooms" if footprint is None
                 else "outer_wall_line_less_storey_above" if (storey or {}).get("outline_above") is not None else "outer_wall_line"
@@ -856,6 +902,7 @@ DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
     "roof_ridge_and_hip_capping": {"label": "Roof Ridge & Hip Capping / Flashing", "unit": "lm", "rate": 28.00, "source": "Editable trade default"},
     "gable_end_wall_cladding": {"label": "Gable End Wall Triangles (Separate from Roof)", "unit": "m²", "rate": 65.00, "source": "Editable trade default"},
     "eaves_soffit_lining": {"label": "Eaves / Soffit Lining", "unit": "m²", "rate": 38.00, "source": "Standard estimating default"},
+    "outdoor_ceiling_lining": {"label": "Patio, Porch & Carport Lining", "unit": "m²", "rate": 38.00, "source": "Standard estimating default"},
     "external_soffit_beading": {"label": "External Soffit Timber Beading / Scotia / Quad", "unit": "lm", "rate": 12.00, "source": "Standard estimating default"},
     "fascia": {"label": "Fascia (Colorbond / Timber)", "unit": "lm", "rate": 20.00, "source": "Standard estimating default"},
     "gutters": {"label": "Eaves Gutters", "unit": "lm", "rate": 18.00, "source": "Standard estimating default"},
@@ -869,6 +916,71 @@ DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
     "electrical_fixtures": {"label": "Electrical Points & Fixtures Allowance", "unit": "No.", "rate": 145.00, "source": "Editable trade default"},
     "plumbing_fixtures": {"label": "Plumbing Points & Fixtures Allowance", "unit": "No.", "rate": 420.00, "source": "Editable trade default"},
 }
+
+
+def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeoff: Mapping[str, Any]) -> None:
+    """Keep schedule holds on review pricing, including after rates are changed."""
+    schedule = nine_trade_takeoff.get("schedule") or {}
+    review_notes = {
+        row["key"]: row.get("note") or "Quantity requires review"
+        for row in schedule.get("rows") or ()
+        if row.get("status") == "Needs review"
+    }
+    rate_parents = {
+        "internal_walls_dry_plasterboard": "inner_wall",
+        "internal_walls_wet_area": "inner_wall",
+        "internal_wall_tiling": "inner_wall",
+        "internal_walls_garage": "inner_wall",
+        "external_facade_cladding": "outer_wall",
+        "insulation_wall_batts": "outer_wall",
+        "ceilings_lined": "ceiling",
+        "insulation_ceiling_batts": "ceiling",
+        "ceiling_junction_square_set": "cornice",
+        "ceiling_junction_shadowline": "cornice",
+        "ceiling_junction_cornice": "cornice",
+        "flooring_standard": "floor",
+        "flooring_tiles": "floor",
+        "flooring_epoxy": "floor",
+        "flooring_concrete": "floor",
+        "skirting_timber": "skirting",
+        "skirting_wet_tile": "tile_skirting",
+        "waterproofing_membrane": "membrane",
+        "waterproofing_waterstop_angles": "waterstop",
+        "architraves": "architrave",
+        "framing_lintels": "lintels",
+        "framing_wall_plates": "plates",
+        "electrical_fixtures": "electrical",
+        "plumbing_fixtures": "plumbing",
+    }
+    specific_parents = {
+        "flooring_tiles": "floor.tiles",
+        "flooring_epoxy": "floor.epoxy",
+        "flooring_concrete": "floor.concrete",
+        "ceiling_junction_square_set": "cornice.square_set",
+        "ceiling_junction_shadowline": "cornice.shadowline",
+        "ceiling_junction_cornice": "cornice.cornice",
+    }
+    roof_or_slab = ("slab_", "roof_", "eaves_", "external_soffit", "fascia", "gutters", "downpipes", "insulation_roof")
+    for line in live_costing.get("lines") or ():
+        key = str(line.get("rate_key") or "")
+        reasons = []
+        if rate_parents.get(key) in review_notes:
+            reasons.append(review_notes[rate_parents[key]])
+        if specific_parents.get(key) in review_notes:
+            reasons.append(review_notes[specific_parents[key]])
+        if key == "flooring_standard":
+            reasons.extend(note for parent, note in review_notes.items()
+                           if parent.startswith("floor.") and parent not in ("floor.tiles", "floor.epoxy", "floor.concrete"))
+        if key in ("doors_supply_hang", "windows_supply_finish", "framing_lintels", "architraves") and "openings" in review_notes:
+            reasons.append(review_notes["openings"])
+        if schedule.get("storeys_may_overlap") and key.startswith(roof_or_slab):
+            reasons.append("May be counted on more than one floor. Check before use")
+        existing = str(line.get("check_first") or "")
+        for reason in reasons:
+            if reason not in existing:
+                existing = ". ".join(filter(None, (existing, reason)))
+        if existing:
+            line["check_first"] = existing
 
 
 def compute_live_trade_costing(
@@ -948,6 +1060,7 @@ def compute_live_trade_costing(
         ("roof_ridge_and_hip_capping", rcap.get("total_ridge_and_hip_lm")),
         ("gable_end_wall_cladding", rcap.get("gable_wall_area_m2")),
         ("eaves_soffit_lining", rd.get("eaves_soffit_area_m2")),
+        ("outdoor_ceiling_lining", (rd.get("roof_plan_reading") or {}).get("covered_lining_m2")),
         ("external_soffit_beading", rd.get("external_soffit_beading_lm")),
         ("fascia", rd.get("fascia_lm")),
         ("gutters", rd.get("gutter_lm")),
@@ -955,7 +1068,8 @@ def compute_live_trade_costing(
         ("insulation_ceiling_batts", ins.get("ceiling_batts_area_m2")),
         ("insulation_wall_batts", ins.get("external_wall_batts_area_m2")),
         ("insulation_roof_sarking", ins.get("roof_blanket_sarking_area_m2")),
-        ("waterproofing_membrane", wp.get("total_waterproofing_membrane_m2")),
+        ("waterproofing_membrane", wp.get("total_waterproofing_membrane_m2") if wp.get("total_waterproofing_membrane_m2") is not None
+         else wp.get("measured_rooms_waterproofing_membrane_m2")),
         ("waterproofing_waterstop_angles", wp.get("doorway_waterstop_angles_lm")),
         ("electrical_fixtures", (ep.get("electrical") or {}).get("total_fixture_count")),
         ("plumbing_fixtures", (ep.get("plumbing") or {}).get("total_fixture_count")),
@@ -1013,6 +1127,8 @@ def compute_live_trade_costing(
             "line_total": float(line_total),
             "rate_source": "owner_override" if key in overrides else meta["source"],
         })
+
+    apply_costing_review_holds({"lines": lines}, nine_trade_takeoff)
 
     # AG02: Zero-double-billing invariant audit
     lines_by_key = {ln["rate_key"]: ln for ln in lines}
@@ -1073,7 +1189,7 @@ def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     curr = live_costing.get("currency", "AUD")
-    writer.writerow(["Rate Key", "Trade Item", "Quantity", "Unit", f"Unit Rate ({curr})", f"Total ({curr})", "Rate Source", "Authorised"])
+    writer.writerow(["Rate Key", "Trade Item", "Quantity", "Unit", f"Unit Rate ({curr})", f"Total ({curr})", "Rate Source", "Authorised", "Check first"])
     for ln in live_costing.get("lines") or ():
         writer.writerow([
             ln["rate_key"],
@@ -1085,10 +1201,11 @@ def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
             f"{ln['line_total']:.2f}",
             ln["rate_source"],
             "NO (Review Only)",
+            ln.get("check_first", ""),
         ])
-    writer.writerow(["", "Subtotal (Ex GST)", "", "", "", f"{live_costing.get('subtotal_ex_gst', 0.0):.2f}", "", ""])
+    writer.writerow(["", "Subtotal (Ex GST)", "", "", "", f"{live_costing.get('subtotal_ex_gst', 0.0):.2f}", "", "", ""])
     if live_costing.get("margin_pct"):
-        writer.writerow(["", f"Margin ({live_costing['margin_pct']}%)", "", "", "", f"{live_costing.get('margin_amount', 0.0):.2f}", "", ""])
-    writer.writerow(["", f"GST ({live_costing.get('gst_pct', 10.0)}%)", "", "", "", f"{live_costing.get('gst_amount', 0.0):.2f}", "", ""])
-    writer.writerow(["", f"Grand Total (Inc GST, {curr})", "", "", "", f"{live_costing.get('grand_total_inc_gst', 0.0):.2f}", "", "NO (Review Only)"])
+        writer.writerow(["", f"Margin ({live_costing['margin_pct']}%)", "", "", "", f"{live_costing.get('margin_amount', 0.0):.2f}", "", "", ""])
+    writer.writerow(["", f"GST ({live_costing.get('gst_pct', 10.0)}%)", "", "", "", f"{live_costing.get('gst_amount', 0.0):.2f}", "", "", ""])
+    writer.writerow(["", f"Grand Total (Inc GST, {curr})", "", "", "", f"{live_costing.get('grand_total_inc_gst', 0.0):.2f}", "", "NO (Review Only)", ""])
     return buf.getvalue()

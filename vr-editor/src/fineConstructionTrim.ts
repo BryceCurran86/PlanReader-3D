@@ -57,17 +57,21 @@ export function fineTrimMesh(wall:WallVisual,joins?:WallCornerJoins){
  }
  const mesh=batch(parts,"Profiled skirting and architraves");if(mesh)mesh.userData.trimLayout=layout;return mesh;
 }
-export type CorniceRun={side:number;start:number;end:number};
+/** heightM only where the ceiling meets the wall below its top, as beside a taller raked room. */
+export type CorniceRun={side:number;start:number;end:number;heightM?:number};
 /** Only a matching explicit room ceiling can supply a cornice contact. No
  * invented edge through a ceiling gap, higher ceiling or opening. */
 export function corniceContactRuns(wall:WallVisual,ceilings:readonly CeilingDraft[]):CorniceRun[]{
  const b=basis(wall);if(!b)return [];
  const result:CorniceRun[]=[];
- for(const side of (wall.assembly?.sourceRole?[1,-1]:b.sides)){
-  const p=b.point(0,wall.heightM,side).addScaledVector(b.left,side*.025),dir=b.along;
+ const wallLow=Math.min(wall.heightM,wall.endHeightM??wall.heightM);
+ const meets=(c:CeilingDraft)=>c.junction==="square-set"?null:Math.abs(c.heightM-wall.heightM)<=.005?wall.heightM:c.profile?.kind!=="raked"&&c.heightM<wallLow?c.heightM:null;
+ const levels=[...new Set(ceilings.filter(c=>c.scopeKey===wall.scopeKey&&c.levelId===wall.levelId).map(meets).filter((h):h is number=>h!==null))];
+ for(const top of levels)for(const side of (wall.assembly?.sourceRole?[1,-1]:b.sides)){
+  const p=b.point(0,top,side).addScaledVector(b.left,side*.025),dir=b.along;
   const intervals:{start:number;end:number}[]=[];
   for(const c of ceilings){
-   if(c.scopeKey!==wall.scopeKey||c.levelId!==wall.levelId||Math.abs(c.heightM-wall.heightM)>.005)continue;
+   if(c.scopeKey!==wall.scopeKey||c.levelId!==wall.levelId||meets(c)!==top)continue;
    // Intersect the actual ceiling polygon, not its axis-aligned box.
    // Several nearby face samples tolerate small imported finish-face
    // offsets, bounded by the depth of the nominal 55 mm cove.
@@ -87,8 +91,8 @@ export function corniceContactRuns(wall:WallVisual,ceilings:readonly CeilingDraf
   intervals.sort((a,b)=>a.start-b.start);const merged:{start:number;end:number}[]=[];
   for(const i of intervals){const last=merged.at(-1);if(last&&i.start<=last.end+EPS)last.end=Math.max(last.end,i.end);else merged.push({...i});}
   let clear=merged;
-  for(const o of wall.openings??[])if(openingFits(wall,o)&&o.sillHeightM+o.heightM>wall.heightM-.055)clear=clear.flatMap(r=>[{start:r.start,end:Math.min(r.end,o.offsetM)},{start:Math.max(r.start,o.offsetM+o.widthM),end:r.end}].filter(i=>i.end-i.start>.025));
-  for(const i of clear)result.push({side,...i});
+  for(const o of wall.openings??[])if(openingFits(wall,o)&&o.sillHeightM+o.heightM>top-.055)clear=clear.flatMap(r=>[{start:r.start,end:Math.min(r.end,o.offsetM)},{start:Math.max(r.start,o.offsetM+o.widthM),end:r.end}].filter(i=>i.end-i.start>.025));
+  for(const i of clear)result.push(top===wall.heightM?{side,...i}:{side,...i,heightM:top});
  }
  return result;
 }
@@ -96,7 +100,7 @@ export function corniceMesh(wall:WallVisual,runs:readonly CorniceRun[],joins?:Wa
  const b=basis(wall);if(!b||!runs.length)return null;
  const parts:THREE.BufferGeometry[]=[];
  for(const r of runs){
-  const normal=b.left.clone().multiplyScalar(r.side),start=b.point(r.start,wall.heightM,r.side),end=b.point(r.end,wall.heightM,r.side),len=r.end-r.start;
+  const normal=b.left.clone().multiplyScalar(r.side),top=r.heightM??wall.heightM,start=b.point(r.start,top,r.side),end=b.point(r.end,top,r.side),len=r.end-r.start;
   if(len<=.025)continue;
   // Concave cove profile with a small lip at the ceiling and wall edges.
   const s=new THREE.Shape();s.moveTo(0,0);s.lineTo(.055,0);s.lineTo(.055,.004);

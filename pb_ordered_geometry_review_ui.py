@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 import json
+import os
 
 import fitz
 
@@ -33,7 +34,7 @@ class ReviewSource:
         return GeometryCacheKey(
             self.digest, page_index,
             f"workspace:{self.workspace_id}:document:{self.document_id}:{CONTROLLER_VERSION}",
-            f"local-review-{CONTROLLER_VERSION}-pymupdf-{fitz.VersionBind}", kind,
+            f"local-review-{CONTROLLER_VERSION}-cache-v{_REVIEW_CACHE_REVISION}-pymupdf-{fitz.VersionBind}", kind,
         )
 
 
@@ -45,6 +46,9 @@ _NOT_MEASURED = {
     "mixed_sheet_requires_isolation": "Not measured: this sheet has a floor plan and other drawings on it. Add the floor plan as a sheet of its own.",
     "ordered_geometry_source_route_unsupported": "Not measured: this kind of scanned or image sheet cannot be traced yet.",
 }
+
+
+_REVIEW_CACHE_REVISION = "6"    # raise it when the reading changes, so a saved review is read again
 
 
 def registered_review_source(path, *, workspace_id, document_id, registered_sha):
@@ -94,6 +98,43 @@ def _validated_candidate_report(report, source):
     return report
 
 
+def _usual_heights_path():
+    return Path(os.environ.get("PLANREADER_DATA_DIR", Path.cwd() / "planreader_data")) / "usual_heights.json"
+
+
+def usual_heights():
+    """The heights the estimator saved for every plan that prints none: "wall" and each kind of opening. Nothing until they save one."""
+    try:
+        saved = json.loads(_usual_heights_path().read_text(encoding="utf-8"))
+        return {str(k): float(v) for k, v in saved.items() if float(v) >= 300.0}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_usual_heights(heights):
+    path = _usual_heights_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({str(k): float(v) for k, v in heights.items() if float(v) >= 300.0}), encoding="utf-8")
+
+
+def render_usual_heights(st, key):
+    """One box, saved once: used on every plan whose drawings print no height, and marked so on the take-off."""
+    from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS
+
+    if not hasattr(st, "number_input") or not hasattr(st, "expander"):
+        return
+    saved = usual_heights()
+    with st.expander("Your usual heights, for plans that print none" + ("" if saved else " (not set yet)")):
+        st.caption("Set these once. They are used only where a plan prints no height, and the take-off says so. Leave 0 to be asked each time.")
+        names = {"wall": "Walls", **{k: v.capitalize() for k, v in OPENING_HEIGHT_KINDS.items()}}
+        new = {k: float(st.number_input(f"{name} (mm)", min_value=0.0, max_value=6000.0, value=float(saved.get(k, 0.0)), step=10.0,
+                                        key=f"usual_height_{k}_{key}")) for k, name in names.items()}
+        new = {k: h for k, h in new.items() if h >= (2000.0 if k == "wall" else 300.0)}
+        if new != saved and st.button("Save my usual heights", key=f"usual_heights_save_{key}"):
+            save_usual_heights(new)
+            st.success("Saved. Run the review, or refresh it, to use them.")
+
+
 def entered_wall_heights(session, source):
     """The wall heights the estimator typed in for this document, by page index."""
     return dict(session.get(f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
@@ -117,6 +158,24 @@ def openings_without_a_height(report):
     return out
 
 
+def _what_is_missing(st, report, source, key):
+    """What the plans did not give, page by page, to read here or download."""
+    if not hasattr(st, "expander") or not hasattr(st, "download_button"):
+        return
+    from pb_ordered_review_completeness import build_ordered_completeness_report, ordered_completeness_csv, ordered_completeness_pdf
+
+    try:
+        missing = build_ordered_completeness_report(report, source.digest, source_name=source.path.name)
+    except ValueError:
+        return
+    with st.expander("What is missing from these plans"):
+        st.dataframe(missing["issues"], use_container_width=True)
+        st.download_button("Download the missing items (CSV)", ordered_completeness_csv(missing), file_name="plan-missing-items.csv",
+                           mime="text/csv", key=f"ordered_completeness_csv_{key}")
+        st.download_button("Download the missing items (PDF)", ordered_completeness_pdf(missing), file_name="plan-missing-items.pdf",
+                           mime="application/pdf", key=f"ordered_completeness_pdf_{key}")
+
+
 def pages_without_a_wall_height(report):
     """Pages whose walls are held only because no height is printed, in page order."""
     out = []
@@ -138,8 +197,10 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     if sha256(source.path.read_bytes()).hexdigest() != source.digest:
         raise ValueError("Original PDF changed since review selection.")
     cache = _session_cache(session)
-    typed = entered_wall_heights(session, source)
-    typed_openings = entered_opening_heights(session, source)
+    from pb_residential_heights_ceilings import ANY_PAGE
+    usual = usual_heights()
+    typed = {**({ANY_PAGE: usual.pop("wall")} if "wall" in usual else {}), **entered_wall_heights(session, source)}
+    typed_openings = {**usual, **entered_opening_heights(session, source)}
     key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())]))
     if refresh:
         if not launch:
@@ -148,7 +209,11 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     else:
         saved = cache.get(key)
         if saved is not None:
-            return _validated_candidate_report(json.loads(saved), source)
+            from pb_strict_evidence_json import parse_strict_evidence_json
+            decoded = parse_strict_evidence_json(saved.decode("utf-8"))
+            if not isinstance(decoded, dict):
+                raise ValueError("Invalid ordered geometry report.")
+            return _validated_candidate_report(decoded, source)
     if not launch:
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
@@ -206,6 +271,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
     try:
         source = registered_review_source(path, workspace_id=workspace_id, document_id=document_id,
                                           registered_sha=registered_sha)
+        render_usual_heights(st, f"{workspace_id}_{document_id}")
         report = ordered_review_report(st.session_state, source)
         if st.button("Run ordered geometry" if report is None else "Refresh ordered geometry",
                      key=f"ordered_review_run_{workspace_id}_{document_id}"):
@@ -233,13 +299,18 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
             )
             st.dataframe(ms.get("levels") or [], use_container_width=True)
         from pb_residential_takeoff_schedule import building_totals
-        _by_page=[(p["page_index"],((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule")) for p in report["pages"]]
+        _by_page=[(p["page_index"],((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule")) for p in report["pages"] if not p.get("already_drawn_on")]
         _schedules,_unread=[s for _i,s in _by_page if s],[i for i,s in _by_page if not s]
         if _schedules:
             st.write("**Building totals**")
             st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
+            _twice=[p for p in report["pages"] if p.get("already_drawn_on")]
+            if _twice:
+                st.caption("Left out of the building totals, so no floor is counted twice: "+", ".join(
+                    f"PDF page {p['page_index']+1} ("+("the plan of one flat" if p["already_drawn_on"]["reason"]=="plan_of_one_flat"
+                    else f"the same flats as PDF page {p['already_drawn_on']['page_index']+1}")+")" for p in _twice)+".")
             _costs=[(p["page_index"],((p["residential_review"].get("unified_nine_trade_takeoff") or {}).get("live_trade_costing") or p["residential_review"].get("live_trade_costing")))
-                    for p in report["pages"] if p.get("residential_review")]
+                    for p in report["pages"] if p.get("residential_review") and not p.get("already_drawn_on")]
             if callable(on_load_to_workspace) and hasattr(st,"button") and st.button(
                     "Put this take-off in the job schedule",type="primary",key=f"ordered_load_all_{workspace_id}_{document_id}"):
                 _n=sum(on_load_to_workspace(cost,int(i)+1) for i,cost in _costs if cost and any(float(l.get("quantity") or 0)>0 for l in cost.get("lines") or ()))
@@ -272,6 +343,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 with st.spinner("Measuring the walls..."):
                     report=ordered_review_report(st.session_state,source,launch=True)
                 if hasattr(st,"rerun"): st.rerun()
+        _what_is_missing(st,report,source,f"{workspace_id}_{document_id}")
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
             _levels=(((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") or {}).get("levels_on_this_plan") or ()
@@ -696,7 +768,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 if page.get("review_only"):
                     st.warning("Raster topology review only: physical exterior and fixture classification remain unverified.")
             else:
-                st.warning(_NOT_MEASURED.get(str(page.get("reason"))) or page.get("reason") or "Review required")
+                from pb_ordered_review_completeness import explain_processing_abstention
+                reason=page.get("reason")
+                st.warning(_NOT_MEASURED.get(str(reason)) or (explain_processing_abstention(reason) if reason else "Review required"))
         candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if not candidates:
             st.info("No accepted review candidates. No alternate detector was launched.")

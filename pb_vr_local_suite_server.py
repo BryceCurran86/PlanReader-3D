@@ -47,6 +47,117 @@ def detect_lan_ip() -> str:
         return "127.0.0.1"
 
 
+_CO_PRESENCE_CLIENT_COLORS = ("#38bdf8", "#10b981", "#f43f5e", "#a855f7", "#14b8a6", "#ec4899")
+
+
+class VRCoPresenceHub:
+    """Thread-safe multi-user VR room relay for Builder + multiple Clients."""
+
+    def __init__(self, ttl_seconds: float = 8.0) -> None:
+        self._ttl = float(ttl_seconds)
+        self._lock = threading.Lock()
+        self._rooms: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _clean_room(room: str) -> str:
+        cleaned = "".join(ch for ch in str(room).upper().strip() if ch.isalnum() or ch in ("-", "_"))
+        return cleaned[:40] or "DEFAULT"
+
+    def _prune_locked(self, room_data: dict[str, Any], now: float) -> None:
+        stale = [pid for pid, p in room_data["peers"].items() if now - float(p.get("lastSeen", 0.0)) > self._ttl]
+        for pid in stale:
+            room_data["peers"].pop(pid, None)
+
+    def update_presence(self, room: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        now = time.time()
+        peer_id = str(payload.get("peerId") or "").strip()[:64]
+        if not peer_id:
+            raise ValueError("peerId is required")
+        role = "builder" if str(payload.get("role", "client")).lower() == "builder" else "client"
+        name = str(payload.get("name") or ("Builder" if role == "builder" else "Client")).strip()[:40]
+        with self._lock:
+            room_data = self._rooms.setdefault(
+                room_key,
+                {"peers": {}, "sharedDraft": None, "sharedDraftRevision": 0, "colorIndex": 0},
+            )
+            self._prune_locked(room_data, now)
+            existing = room_data["peers"].get(peer_id)
+            if existing and existing.get("color"):
+                color = str(existing["color"])
+            elif role == "builder":
+                color = "#f59e0b"
+            else:
+                idx = int(room_data["colorIndex"])
+                room_data["colorIndex"] = idx + 1
+                color = _CO_PRESENCE_CLIENT_COLORS[idx % len(_CO_PRESENCE_CLIENT_COLORS)]
+            peer_record: dict[str, Any] = {
+                "peerId": peer_id,
+                "name": name,
+                "role": role,
+                "color": color,
+                "workspace": str(payload.get("workspace") or ""),
+                "inVr": bool(payload.get("inVr", False)),
+                "head": payload.get("head") if isinstance(payload.get("head"), list) else [0.0, 1.65, 0.0],
+                "yaw": float(payload.get("yaw", 0.0) or 0.0),
+                "pitch": float(payload.get("pitch", 0.0) or 0.0),
+                "leftHand": payload.get("leftHand") if isinstance(payload.get("leftHand"), list) else None,
+                "rightHand": payload.get("rightHand") if isinstance(payload.get("rightHand"), list) else None,
+                "laser": payload.get("laser") if isinstance(payload.get("laser"), dict) else None,
+                "lastSeen": now,
+            }
+            room_data["peers"][peer_id] = peer_record
+            incoming_rev = int(payload.get("draftRevision", 0) or 0)
+            if role == "builder" and payload.get("draft") is not None and incoming_rev > int(room_data["sharedDraftRevision"]):
+                room_data["sharedDraft"] = payload.get("draft")
+                room_data["sharedDraftRevision"] = incoming_rev
+            known_rev = int(payload.get("knownDraftRevision", 0) or 0)
+            include_draft = (
+                room_data["sharedDraft"] is not None
+                and int(room_data["sharedDraftRevision"]) > known_rev
+                and role != "builder"
+            )
+            peers_list = list(room_data["peers"].values())
+            return {
+                "room": room_key,
+                "serverTime": now,
+                "count": len(peers_list),
+                "peers": peers_list,
+                "sharedDraftRevision": int(room_data["sharedDraftRevision"]),
+                "sharedDraft": room_data["sharedDraft"] if include_draft else None,
+            }
+
+    def get_state(self, room: str) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        now = time.time()
+        with self._lock:
+            room_data = self._rooms.get(room_key)
+            if not room_data:
+                return {"room": room_key, "serverTime": now, "count": 0, "peers": [], "sharedDraftRevision": 0}
+            self._prune_locked(room_data, now)
+            peers_list = list(room_data["peers"].values())
+            return {
+                "room": room_key,
+                "serverTime": now,
+                "count": len(peers_list),
+                "peers": peers_list,
+                "sharedDraftRevision": int(room_data["sharedDraftRevision"]),
+            }
+
+    def leave(self, room: str, peer_id: str) -> dict[str, Any]:
+        room_key = self._clean_room(room)
+        pid = str(peer_id or "").strip()
+        with self._lock:
+            room_data = self._rooms.get(room_key)
+            if room_data and pid in room_data["peers"]:
+                room_data["peers"].pop(pid, None)
+            count = len(room_data["peers"]) if room_data else 0
+            return {"room": room_key, "left": pid, "count": count}
+
+
+_GLOBAL_CO_PRESENCE_HUB = VRCoPresenceHub()
+
+
 def publish_workspace_to_local_vr(
     workspace_slug: str,
     *,
@@ -85,6 +196,7 @@ def publish_workspace_to_local_vr(
 
     (ws_dir / "review_scene.json").write_text(quantize_vr_payload(m_copy, decimals=3, strip_nulls=False), encoding="utf-8")
     (ws_dir / "editable_design_copy.json").write_text(quantize_vr_payload(d_copy, decimals=3, strip_nulls=False), encoding="utf-8")
+    (ws_dir / PUBLISHED_DESIGN).unlink(missing_ok=True)
     if base_live_costing is not None:
         (ws_dir / "base_costing.json").write_text(quantize_vr_payload(dict(base_live_costing), decimals=3, strip_nulls=False), encoding="utf-8")
 
@@ -100,36 +212,43 @@ def publish_workspace_to_local_vr(
 
 
 def make_qr_badge_svg(url: str) -> str:
-    """Render a deterministic lightweight visual QR-style scan card SVG (zero external QR library required)."""
-    import hashlib
+    """Render a scannable QR code for the exact VR launch URL."""
+    import cv2
 
-    digest = hashlib.sha256(url.encode("utf-8")).digest()
-    n = 21
-    cell = 6
-    pad = 12
-    size = n * cell + pad * 2
-    rects: list[str] = [f'<rect width="{size}" height="{size}" fill="#ffffff" rx="6"/>']
+    matrix = cv2.QRCodeEncoder_create().encode(url)
+    padding = 4
+    size = int(matrix.shape[0]) + 2 * padding
+    rects = [
+        f'<rect x="{column + padding}" y="{row + padding}" width="1" height="1"/>'
+        for row, values in enumerate(matrix)
+        for column, value in enumerate(values)
+        if value == 0
+    ]
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150" '
+        f'viewBox="0 0 {size} {size}" shape-rendering="crispEdges">'
+        f'<rect width="{size}" height="{size}" fill="#fff"/>'
+        f'<g fill="#000">{"".join(rects)}</g></svg>'
+    )
 
-    def _finder(ox: int, oy: int) -> None:
-        for r in range(7):
-            for c in range(7):
-                if r in (0, 6) or c in (0, 6) or (2 <= r <= 4 and 2 <= c <= 4):
-                    rects.append(f'<rect x="{pad + (ox + c) * cell}" y="{pad + (oy + r) * cell}" width="{cell}" height="{cell}" fill="#1b2a38"/>')
 
-    _finder(0, 0)
-    _finder(n - 7, 0)
-    _finder(0, n - 7)
-    bit_i = 0
-    for r in range(n):
-        for c in range(n):
-            in_finder = (r < 8 and c < 8) or (r < 8 and c >= n - 8) or (r >= n - 8 and c < 8)
-            if in_finder:
-                continue
-            byte = digest[(bit_i // 8) % len(digest)]
-            if (byte >> (bit_i % 8)) & 1:
-                rects.append(f'<rect x="{pad + c * cell}" y="{pad + r * cell}" width="{cell}" height="{cell}" fill="#1b2a38"/>')
-            bit_i += 1
-    return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">{"".join(rects)}</svg>'
+PUBLISHED_DESIGN = "published_design_copy.json"      # the model as it came off the plans, kept once an edited one is saved over it
+
+
+def _published_design(wdir: Optional[Path]) -> Optional[dict[str, Any]]:
+    for name in (PUBLISHED_DESIGN, "editable_design_copy.json"):
+        if wdir and (wdir / name).is_file():
+            return json.loads((wdir / name).read_text(encoding="utf-8"))
+    return None
+
+
+def _money_by_trade(costing: dict[str, Any]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for ln in costing.get("lines") or ():
+        money = next((ln[k] for k in ("line_total", "subtotal_ex_gst", "total_aud") if ln.get(k) is not None), 0.0)
+        name = str(ln.get("trade") or ln.get("item") or "General")
+        out[name] = round(out.get(name, 0.0) + float(money), 2)
+    return out
 
 
 def _discover_workspace_dir(ws: str, extra_roots: tuple[Path, ...] = ()) -> Optional[Path]:
@@ -269,8 +388,13 @@ def create_vr_handler(
                         "service": "planreader-vr-studio",
                         "dist_ready": (DIST_DIR / "index.html").is_file(),
                         "workspaces_count": len(workspaces),
+                        "quest_https_url": f"https://{detect_lan_ip()}:8443",
                     },
                 )
+                return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/state"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/state", 1)[0].strip("/")
+                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.get_state(room))
                 return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/manifest"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/manifest", 1)[0].strip("/")
@@ -287,6 +411,69 @@ def create_vr_handler(
                     self._send_json(404, {"error": f"draft for workspace '{ws}' not found"})
                     return
                 self._send_json(200, json.loads((wdir / "editable_design_copy.json").read_text(encoding="utf-8")))
+                return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/revisions"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/revisions", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                rev_dir = wdir / "saved_revisions"
+                revisions: list[dict[str, Any]] = []
+                if rev_dir.is_dir():
+                    for f in sorted(rev_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:30]:
+                        try:
+                            data = json.loads(f.read_text(encoding="utf-8"))
+                            geom = data.get("geometry") or {}
+                            revisions.append({
+                                "revision_id": f.stem,
+                                "saved_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(f.stat().st_mtime)),
+                                "walls": len(geom.get("walls") or []),
+                                "ceilings": len(geom.get("ceilings") or []),
+                                "items": len(((data.get("catalogue") or {}).get("items")) or []),
+                            })
+                        except Exception:
+                            continue
+                signoffs: list[dict[str, Any]] = []
+                sf = wdir / "client_signoffs.jsonl"
+                if sf.is_file():
+                    for line in sf.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            signoffs.append(json.loads(line))
+                        except Exception:
+                            continue
+                    signoffs.reverse()
+                self._send_json(200, {"workspace": ws, "revisions": revisions, "signoffs": signoffs[:20]})
+                return
+            if path.startswith("/api/editor/workspaces/") and "/revisions/" in path:
+                rest = path.split("/api/editor/workspaces/", 1)[1]
+                ws, rev_id = rest.split("/revisions/", 1)
+                ws = ws.strip("/")
+                rev_clean = "".join(ch for ch in rev_id.strip("/") if ch.isalnum() or ch in ("-", "_"))
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                target = (wdir / "saved_revisions" / f"{rev_clean}.json") if (wdir and rev_clean) else None
+                if not target or not target.is_file():
+                    self._send_json(404, {"error": f"revision '{rev_clean}' not found"})
+                    return
+                self._send_json(200, json.loads(target.read_text(encoding="utf-8")))
+                return
+            if path == "/api/editor/jobhub/jobs":
+                jh_file = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs" / "jobs.jsonl"
+                jobs: list[dict[str, Any]] = []
+                if jh_file.is_file():
+                    for line in jh_file.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            jobs.append(json.loads(line))
+                        except Exception:
+                            continue
+                    jobs.reverse()
+                self._send_json(200, {"count": len(jobs), "jobs": jobs[:50]})
                 return
             if path == "/api/workspaces":
                 self._send_json(200, {"workspaces": self._list_workspaces()})
@@ -335,6 +522,22 @@ def create_vr_handler(
                 self.end_headers()
                 self.wfile.write(raw)
                 return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/presence"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/presence", 1)[0].strip("/")
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.update_presence(room, body))
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/vr-studio/session/") and path.endswith("/leave"):
+                room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/leave", 1)[0].strip("/")
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.leave(room, str(body.get("peerId") or "")))
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
             if path == "/api/review-issues":
                 try:
                     issue = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -343,6 +546,79 @@ def create_vr_handler(
                     with issues_file.open("a", encoding="utf-8") as fh:
                         fh.write(json.dumps(issue, ensure_ascii=False) + "\n")
                     self._send_json(200, {"status": "recorded", "issue": issue})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/publish-jobhub"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/publish-jobhub", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    draft_file = wdir / "editable_design_copy.json"
+                    draft_data = json.loads(draft_file.read_text(encoding="utf-8")) if draft_file.is_file() else {}
+                    base_file = wdir / "base_costing.json"
+                    base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
+                    from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft") or draft_data)
+                    approval_id = None
+                    sf = wdir / "client_signoffs.jsonl"
+                    if sf.is_file():
+                        lines = [ln.strip() for ln in sf.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                        if lines:
+                            approval_id = json.loads(lines[-1]).get("approval_id")
+                    geom = draft_data.get("geometry") or {}
+                    job_id = f"JH-{ws.upper()}-{int(time.time()) % 100000:05d}"
+                    job_record = {
+                        "job_id": job_id,
+                        "workspace": ws,
+                        "status": "ready_for_schedule",
+                        "published_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "approval_id": approval_id,
+                        "client_name": str(body.get("clientName") or "").strip()[:120],
+                        "builder_name": str(body.get("builderName") or "").strip()[:120],
+                        "walls": len(geom.get("walls") or []),
+                        "rooms": len(geom.get("ceilings") or []),
+                        "trades_count": len(recalc.get("lines") or []),
+                        "subtotal_ex_gst": float(recalc.get("subtotal_ex_gst") or 0.0),
+                        "gst_amount": float(recalc.get("gst_amount") or 0.0),
+                        "grand_total_inc_gst": float(recalc.get("grand_total_inc_gst") or 0.0),
+                    }
+                    jh_dir = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs"
+                    jh_dir.mkdir(parents=True, exist_ok=True)
+                    with (jh_dir / "jobs.jsonl").open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(job_record, ensure_ascii=False) + "\n")
+                    self._send_json(200, job_record)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and path.endswith("/signoff"):
+                ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/signoff", 1)[0].strip("/")
+                wdir = _discover_workspace_dir(ws, extra_roots)
+                if not wdir:
+                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    approval_id = f"APR-{ws.upper()}-{int(time.time()) % 100000:05d}"
+                    record = {
+                        "approval_id": approval_id,
+                        "workspace": ws,
+                        "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "builder_name": str(body.get("builderName") or "").strip()[:120],
+                        "builder_abn": str(body.get("builderAbn") or "").strip()[:40],
+                        "client_name": str(body.get("clientName") or "").strip()[:120],
+                        "client_email": str(body.get("clientEmail") or "").strip()[:120],
+                        "notes": str(body.get("notes") or "").strip()[:1000],
+                        "grand_total_inc_gst": float(body.get("grandTotalIncGst") or 0.0),
+                        "revision_id": str(body.get("revisionId") or ""),
+                    }
+                    signoff_file = wdir / "client_signoffs.jsonl"
+                    with signoff_file.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    self._send_json(200, {"status": "approved", **record})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -358,7 +634,10 @@ def create_vr_handler(
                     rev_dir.mkdir(parents=True, exist_ok=True)
                     rev_id = f"rev_{int(time.time() * 1000)}"
                     (rev_dir / f"{rev_id}.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
-                    (wdir / "editable_design_copy.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
+                    design = wdir / "editable_design_copy.json"
+                    if design.is_file() and not (wdir / PUBLISHED_DESIGN).is_file():
+                        (wdir / PUBLISHED_DESIGN).write_bytes(design.read_bytes())
+                    design.write_text(json.dumps(draft, indent=2), encoding="utf-8")
                     self._send_json(200, {"status": "saved", "workspace": ws, "revision_id": rev_id})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
@@ -375,9 +654,8 @@ def create_vr_handler(
                     base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
                     from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
                     from planreader_commercial.quotes_and_exports import build_vr_variation_order
-                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft", body))
-                    base_map = {str(l.get("trade", "General")): float(l.get("subtotal_ex_gst", l.get("total_aud", 0.0))) for l in (base_cost.get("lines") or [])}
-                    edit_map = {str(l.get("trade", "General")): float(l.get("subtotal_ex_gst", l.get("total_aud", 0.0))) for l in (recalc.get("lines") or [])}
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft", body), published_vr_draft=_published_design(wdir))
+                    base_map, edit_map = _money_by_trade(base_cost), _money_by_trade(recalc)
                     vo = build_vr_variation_order(
                         variation_number=str(body.get("variation_number") or f"VO-{ws.upper()}-{int(time.time()) % 10000:04d}"),
                         project_name=str(body.get("project_name") or ws),
@@ -392,16 +670,20 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/recalculate"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/recalculate", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
-                if not wdir:
-                    self._send_json(404, {"error": f"workspace '{ws}' not found"})
-                    return
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                    base_file = wdir / "base_costing.json"
-                    base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
+                    base_file = (wdir / "base_costing.json") if wdir else None
+                    base_cost = json.loads(base_file.read_text(encoding="utf-8")) if (base_file and base_file.is_file()) else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
                     from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
-                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body)
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body, published_vr_draft=_published_design(wdir))
                     self._send_json(200, recalc)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if path.startswith("/api/editor/workspaces/") and (path.endswith("/costing/preview") or path.endswith("/commands/preview")):
+                try:
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    self._send_json(200, {"status": "preview_ok", "preview": True, "request": body})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return

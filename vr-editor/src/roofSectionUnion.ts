@@ -1,3 +1,4 @@
+import {ShapeUtils,Vector2} from "three";
 import type {RoofSection} from "./roofPresentation.ts";
 type V=[number,number,number];
 type P=[number,number];
@@ -20,10 +21,17 @@ function clip(poly:P[],fn:(p:P)=>number):P[]{
 function faces(s:RoofSection):Face[]{
  const x=s.x,z=s.z,w=s.width,d=s.depth,k=Math.tan(s.pitch*Math.PI/180);
  const rect:P[]=[[x,z],[x+w,z],[x+w,z+d],[x,z+d]];
- const planes:Plane[]=s.kind==="flat"?[{a:0,b:0,c:s.y}]:s.kind==="skillion"?[s.ridge==="x"?{a:0,b:k,c:s.y-k*z}:{a:k,b:0,c:s.y-k*x}]:[
+ const planes:Plane[]=s.kind==="flat"?[{a:0,b:0,c:s.y}]:s.kind==="skillion"?[s.ridge==="x"?(s.high==="min"?{a:0,b:-k,c:s.y+k*(z+d)}:{a:0,b:k,c:s.y-k*z}):(s.high==="min"?{a:-k,b:0,c:s.y+k*(x+w)}:{a:k,b:0,c:s.y-k*x})]:[
   ...(s.kind==="hip"||s.ridge==="z"?[{a:k,b:0,c:s.y-k*x},{a:-k,b:0,c:s.y+k*(x+w)}]:[]),
   ...(s.kind==="hip"||s.ridge==="x"?[{a:0,b:k,c:s.y-k*z},{a:0,b:-k,c:s.y+k*(z+d)}]:[])
  ];
+ if(s.outline&&planes.length===1){
+  const ring=s.outline.map(([u,v])=>new Vector2(x+u,z+v));
+  return ShapeUtils.triangulateShape(ring,[]).map(t=>{
+   const poly=t.map(i=>[ring[i].x,ring[i].y] as P);
+   return {id:s.id,poly:cross(poly[0],poly[1],poly[2])<0?[poly[0],poly[2],poly[1]]:poly,plane:planes[0]};
+  }).filter(f=>area(f.poly)>E);
+ }
  return planes.flatMap(p=>{
   let poly=rect;for(const q of planes)if(q!==p)poly=clip(poly,v=>height(q,v)-height(p,v));
   return poly.length?[{id:s.id,poly,plane:p}]:[];
@@ -35,6 +43,8 @@ function subtract(poly:P[],q:Face,p:Face):P[][]{
  const diff=(v:P)=>height(q.plane,v)-height(p.plane,v);
  const same=Math.abs(q.plane.a-p.plane.a)<E&&Math.abs(q.plane.b-p.plane.b)<E&&Math.abs(q.plane.c-p.plane.c)<E;
  if(same&&p.id<q.id)return [poly];
+ const apart=(a:P[],b:P[])=>a.some((v,i)=>{const w=a[(i+1)%a.length],t=1e-5*Math.hypot(w[0]-v[0],w[1]-v[1]);return b.every(o=>cross(v,w,o)<=t);});
+ if(apart(q.poly,poly)||apart(poly,q.poly))return [poly];
  let inside=poly;const out:P[][]=[];
  const cuts=q.poly.map((a,i)=>(v:P)=>cross(a,q.poly[(i+1)%q.poly.length],v));
  if(!same)cuts.push(diff);
@@ -58,7 +68,25 @@ export function roofMeshArea(v:readonly V[]):number{
 }
 export type RoofJoin={kind:"valley"|"ridge"|"seam"|"fascia"|"bargeboard"|"step";a:V;b:V;owner:string;lower?:[V,V];outward?:P;drains?:boolean};
 export type RoofUnion={meshes:{id:string;vertices:V[]}[];joins:RoofJoin[];areaM2:number};
+/** Roofs of different layers pass over one another, as a high roof does over the wall a lower one butts against. */
 export function intersectRoofSections(sections:readonly RoofSection[]):RoofUnion|null{
+ const layers=[...new Set(sections.map(s=>s.layer??0))];
+ if(layers.length<2)return joinOneLayer(sections);
+ const parts=layers.map(l=>joinOneLayer(sections.filter(s=>(s.layer??0)===l)));
+ if(parts.some(p=>!p))return null;
+ const all=parts as RoofUnion[],inner=(j:RoofJoin,own:number)=>{
+  // an edge tucked in under the roof above has no fascia or gutter of its own
+  if(j.kind!=="fascia"&&j.kind!=="bargeboard")return false;
+  const at:P=[(j.a[0]+j.b[0])/2,(j.a[2]+j.b[2])/2],y=(j.a[1]+j.b[1])/2;
+  return all.some((u,k)=>k!==own&&u.meshes.some(m=>{for(let i=0;i+2<m.vertices.length;i+=3){
+   const [a,b,c]=m.vertices.slice(i,i+3),A:P=[a[0],a[2]],B:P=[b[0],b[2]],C:P=[c[0],c[2]],f=cross(A,B,C);
+   const q=cross(A,B,at)/f,r=cross(B,C,at)/f,s=cross(C,A,at)/f;
+   if(q>=-.001&&r>=-.001&&s>=-.001&&a[1]*r+b[1]*s+c[1]*q>y+.1)return true;}
+   return false;}));
+ };
+ return {meshes:all.flatMap(u=>u.meshes),joins:all.flatMap((u,k)=>u.joins.filter(j=>!inner(j,k))),areaM2:all.reduce((n,u)=>n+u.areaM2,0)};
+}
+function joinOneLayer(sections:readonly RoofSection[]):RoofUnion|null{
  const source=sections.flatMap(faces),visible:Face[]=[];
  for(const p of source){
   let cells=[p.poly];
@@ -89,7 +117,13 @@ export function intersectRoofSections(sections:readonly RoofSection[]):RoofUnion
   const samePlan=(a:V,b:V)=>Math.hypot(a[0]-b[0],a[2]-b[2])<E;
   const qv=samePlan(p.a,q.a)?[q.a,q.b] as [V,V]:[q.b,q.a] as [V,V];
   const da=p.a[1]-qv[0][1],db=p.b[1]-qv[1][1];
-  if(Math.max(Math.abs(da),Math.abs(db))<E||da*db< -E*E)continue;
+  if(Math.max(Math.abs(da),Math.abs(db))<E)continue;
+  if(Math.max(Math.abs(da),Math.abs(db))<.04){ // slopes traced off a plan meet to within a few centimetres
+   const side=(v:typeof p)=>{const dx=v.b[0]-v.a[0],dz=v.b[2]-v.a[2],l=Math.hypot(dx,dz);return (-dz*v.f.plane.a+dx*v.f.plane.b)/l;},u=side(p),v=side(q);
+   joins.push({kind:u>E&&v>E?"valley":u< -E&&v< -E?"ridge":"seam",a:p.a,b:p.b,owner:p.f.id});
+   stepped.add(edgeKey(p.a,p.b));stepped.add(edgeKey(q.a,q.b));continue;
+  }
+  if(da*db< -E*E)continue;
   const high=da+db>0;
   joins.push({kind:"step",a:high?p.a:qv[0],b:high?p.b:qv[1],lower:high?qv:[p.a,p.b],owner:high?p.f.id:q.f.id});
   stepped.add(edgeKey(p.a,p.b));stepped.add(edgeKey(q.a,q.b));

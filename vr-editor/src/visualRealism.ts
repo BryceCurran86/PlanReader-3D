@@ -57,6 +57,11 @@ export function maxRenderPixelRatio(quality: RenderQuality, isXR: boolean): numb
 export function xrFramebufferScale(quality: RenderQuality): number {
   return quality === "high" ? 1 : quality === "balanced" ? 0.9 : 0.8;
 }
+/** Quest 3 / high-clarity XR framebuffer scale when Lock High VR Quality is enabled. */
+export function xrFramebufferScaleForMode(quality: RenderQuality, lockHighVr: boolean): number {
+  if (!lockHighVr) return xrFramebufferScale(quality);
+  return quality === "high" ? 1.2 : quality === "balanced" ? 1.05 : 0.9;
+}
 
 export function shadowMapSize(quality: RenderQuality): number {
   return quality === "high" ? 2048 : quality==="performance"?512:1024;
@@ -69,8 +74,10 @@ export function mayRenderWallFace(
     Number.isFinite(heightM) && heightM > 0 && heightM < 1000;
 }
 
-export function realismBudget(quality:RenderQuality,xr:boolean){
- return {detail:quality!=="performance",landscape:quality!=="performance",shadows:quality!=="performance",shadowRefreshMs:xr?1000:100,environmentIntensity:quality==="performance"?.45:quality==="high"?.85:.65};
+export function realismBudget(quality:RenderQuality,xr:boolean,lockHighVr=false){
+ const locked=xr&&lockHighVr; // the headset lock never holds the desktop view above what the computer can draw
+ const highFloor=locked||quality!=="performance";
+ return {detail:highFloor,landscape:highFloor,shadows:highFloor,shadowRefreshMs:xr?(locked?250:1000):100,environmentIntensity:locked?(quality==="high"?.92:.78):quality==="performance"?.45:quality==="high"?.85:.65};
 }
 
 /** Render-only image-based fill. Avoid daylight-strength reflections and
@@ -135,6 +142,7 @@ export class DesktopRenderGovernor {
  private previous=-Infinity;
  private slow=0;
  private fast=0;
+ private drops=0;
  private requested:RenderQuality|null=null;
  allow(now:number,requested:RenderQuality,paused:boolean){
   if(paused){this.previous=-Infinity;this.nextAt=-Infinity;return false;}
@@ -145,19 +153,22 @@ export class DesktopRenderGovernor {
   if(!Number.isFinite(now)||!Number.isFinite(elapsed)||elapsed<0)return;
   const gap=now-this.previous;this.previous=now;
   const overloaded=elapsed>36||Number.isFinite(gap)&&gap>110;
-  const healthy=elapsed<15&&gap<65;
+  // A still view is drawn now and then: a quick frame after a rest is as healthy as one in a run.
+  const healthy=elapsed<18&&(gap<65||!Number.isFinite(gap));
   this.slow=overloaded?this.slow+1:0;this.fast=healthy?this.fast+1:0;
   // A single pathological desktop frame can block DOM input for seconds.
   // Drop expensive shadows/detail immediately rather than demanding two more.
-  if(elapsed>=250){this.cap=0;this.slow=this.fast=0;}
-  else if(elapsed>=100||this.slow>=3){this.cap=Math.max(0,this.cap-1);this.slow=0;this.fast=0;}
-  else if(this.fast>=90){this.cap=Math.min(2,this.cap+1);this.fast=0;}
+  if(elapsed>=250){this.cap=0;this.slow=this.fast=0;this.drops++;}
+  else if(elapsed>=100||this.slow>=3){this.cap=Math.max(0,this.cap-1);this.slow=0;this.fast=0;this.drops++;}
+  // Opening a house or a new view costs one long frame while shaders compile; that must not leave the picture at its poorest.
+  // A machine that keeps falling behind has to prove itself for much longer.
+  else if(this.fast>=(this.drops<=4?5:90)){this.cap=Math.min(2,this.cap+1);this.fast=0;}
   const interval=this.requested==="performance"||this.cap===0?1000/30:1000/45;
   // Reserve an actual event-processing interval after an expensive frame.
   this.nextAt=now+Math.max(interval,elapsed+(elapsed>=100?Math.min(1000,Math.max(8,elapsed*.85)):Math.min(100,Math.max(8,elapsed*.65))))-1;
  }
  idle(){this.previous=-Infinity;}
- reset(){this.cap=2;this.nextAt=this.previous=-Infinity;this.slow=this.fast=0;}
+ reset(){this.cap=2;this.nextAt=this.previous=-Infinity;this.slow=this.fast=this.drops=0;}
 }
 
 /** Demand rendering in desktop mode only. A bounded heartbeat presents async

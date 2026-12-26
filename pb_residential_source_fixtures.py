@@ -143,6 +143,7 @@ def _room_anchors_from_words(
     # Map common AU room abbreviations to canonical anchor groups
     token_map = {
         "KITCHEN": "kitchen",
+        "KIT": "kitchen",
         "BATH": "bath",
         "BATHROOM": "bath",
         "ENS": "ens",
@@ -643,6 +644,7 @@ def extract_source_fixtures_and_electrical(
     *,
     structural_wall_segments_pdf_pts: list[dict[str, Any]] | None = None,
     electrical_page_index: int | None = None,
+    ocr_words: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Extract source-evidenced cabinetry, plumbing fixtures & electrical ceiling points."""
     doc = fitz.open(pdf_path)
@@ -687,6 +689,12 @@ def extract_source_fixtures_and_electrical(
         merged = unary_union(segs) if segs else None
         dark_polys = list(polygonize(merged)) if merged is not None else []
         page_words = page.get_text("words")
+        if len(page_words) < 10 and ocr_words:
+            page_words = [
+                (float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]))
+                for w in ocr_words
+                if isinstance(w, (list, tuple)) and len(w) >= 5
+            ]
         anchors = _room_anchors_from_words(page_words, building_shell)
 
         floor_fixtures: list[dict[str, Any]] = []

@@ -9,11 +9,13 @@
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
+from xml.sax.saxutils import escape
 import zipfile
 
 COMMERCIAL_OUTPUTS_SCHEMA_VERSION = "1.0.0"
@@ -119,17 +121,21 @@ def generate_client_quote_pdf(
     story.append(Paragraph("Schedule of Measured Trade Works", h2_st))
 
     rows: list[list[Any]] = [["Trade / Item", "Qty", "Unit", "Rate (AUD)", "Total Ex GST"]]
+    review_rows: list[int] = []
     for ln in live_costing.get("lines") or ():
         qty = float(ln.get("quantity") or 0.0)
         if qty <= 0:
             continue
         rows.append([
-            Paragraph(str(ln.get("item") or ln.get("rate_key") or ""), body_st),
+            Paragraph(escape(str(ln.get("item") or ln.get("rate_key") or "")), body_st),
             f"{qty:,.2f}",
             str(ln.get("unit") or ""),
             f"${float(ln.get('unit_rate') or 0.0):,.2f}",
             f"${float(ln.get('line_total') or 0.0):,.2f}",
         ])
+        if ln.get("check_first"):
+            review_rows.append(len(rows))
+            rows.append([Paragraph(f"Check first: {escape(str(ln['check_first']))}", body_st), "", "", "", ""])
 
     tbl = Table(rows, colWidths=[92 * mm, 18 * mm, 16 * mm, 24 * mm, 28 * mm], repeatRows=1)
     tbl.setStyle(TableStyle([
@@ -141,6 +147,7 @@ def generate_client_quote_pdf(
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f9fafb")]),
         ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#d8dee4")),
         ("PADDING", (0, 0), (-1, -1), 3.5),
+        *[("SPAN", (0, index), (-1, index)) for index in review_rows],
     ]))
     story.append(tbl)
     story.append(Spacer(1, 5 * mm))
@@ -195,7 +202,7 @@ def generate_client_quote_pdf(
     story.append(Spacer(1, 4 * mm))
     story.append(Paragraph("Terms & Conditions", h2_st))
     story.append(Paragraph(terms, body_st))
-    if signoff and signoff.get("approved_for_quote"):
+    if approved:
         story.append(Spacer(1, 3 * mm))
         story.append(Paragraph(
             f"Estimator Sign-Off: {signoff.get('estimator_name')} · {signoff.get('signed_at')} · Digest: {str(signoff.get('signoff_digest') or '')[:16]}",
@@ -311,7 +318,7 @@ def export_formula_boq_xlsx(
     ws_cost = wb.create_sheet("Trade Costing")
     cost_headers = [
         "Rate Key", "Trade Package", "Item", "Net Qty", "Waste %", "Order Qty", "Unit",
-        "Labour Rate", "Material Rate", "Subcontract Rate", "Unit Rate", "Line Total Ex GST",
+        "Labour Rate", "Material Rate", "Subcontract Rate", "Unit Rate", "Line Total Ex GST", "Check first",
     ]
     ws_cost.append(cost_headers)
     for cell in ws_cost[1]:
@@ -341,7 +348,9 @@ def export_formula_boq_xlsx(
             lr, mr, sr,
             f"=SUM(H{row_idx}:J{row_idx})",
             f"=ROUND(F{row_idx}*K{row_idx},2)",
+            str(ln.get("check_first") or ""),
         ])
+        ws_cost[f"M{row_idx}"].data_type = "s"
         ws_cost[f"E{row_idx}"].number_format = "0.0%"
         for col in ("H", "I", "J", "K", "L"):
             ws_cost[f"{col}{row_idx}"].number_format = "$#,##0.00"
@@ -377,30 +386,65 @@ def export_formula_boq_xlsx(
 
     # Sheet 3: Room Schedule
     ws_rooms = wb.create_sheet("Room Schedule")
-    ws_rooms.append(["Room", "Floor Finish", "Floor Area (m²)", "Ceiling Profile", "Ceiling Area (m²)", "Net Wall Area (m²)"])
+    ws_rooms.append(["Room", "Floor Finish", "Floor Area (m²)", "Ceiling Profile", "Ceiling Area (m²)", "Net Wall Area (m²)",
+                     "Region ID", "Scope / review"])
     for cell in ws_rooms[1]:
         cell.fill = hdr_fill
         cell.font = hdr_font
     trades = nine_trade.get("trades") or {}
-    fl_rooms = (trades.get("5_floors") or {}).get("rooms") or ()
-    cl_by_id = {str(r.get("region_id")): r for r in ((trades.get("4_ceilings") or {}).get("rooms") or ())}
-    wl_by_id = {str(r.get("region_id")): r for r in ((trades.get("1_walls") or {}).get("rooms") or ())}
+    measurements = nine_trade.get("measurements") or {}
+    live_rooms = "floor_measurements" in measurements
+    fl_rooms = (measurements.get("floor_measurements") or ()) if live_rooms else ((trades.get("5_floors") or {}).get("rooms") or ())
+    cl_rooms = (measurements.get("ceiling_measurements") or ()) if live_rooms else ((trades.get("4_ceilings") or {}).get("rooms") or ())
+    wl_rooms = ((measurements.get("wall_measurements") or {}).get("rooms") or ()) if live_rooms else ((trades.get("1_walls") or {}).get("rooms") or ())
+
+    def room_id(row):
+        value = row.get("region_id")
+        return value.strip() if isinstance(value, str) and value.strip() else ""
+
+    floor_ids = Counter(room_id(r) for r in fl_rooms)
+    ceiling_ids = Counter(room_id(r) for r in cl_rooms)
+    wall_ids = Counter(room_id(r) for r in wl_rooms)
+    cl_by_id = {room_id(r): r for r in cl_rooms if room_id(r) and ceiling_ids[room_id(r)] == 1}
+    wl_by_id = {room_id(r): r for r in wl_rooms if room_id(r) and wall_ids[room_id(r)] == 1}
+
+    def area(value):
+        return round(float(value), 3) if value is not None else None
+
     rr = 2
     for fr in fl_rooms:
-        rid = str(fr.get("region_id") or "")
-        cr = cl_by_id.get(rid) or {}
-        wr = wl_by_id.get(rid) or {}
+        rid = room_id(fr)
+        unique = bool(rid) and floor_ids[rid] == 1
+        cr = (cl_by_id.get(rid) or {}) if unique else {}
+        wr = (wl_by_id.get(rid) or {}) if unique else {}
+        scope = []
+        if live_rooms:
+            scope.append("Review candidate")
+            if parent := fr.get("included_in_parent_figured_region_id"):
+                scope.append(f"Included in {parent}; do not add again")
+            if fr.get("open_to_sky"):
+                scope.append("Open to sky")
+            if fr.get("void_to_below"):
+                scope.append("Void to below")
+            if not unique or ceiling_ids[rid] > 1 or wall_ids[rid] > 1:
+                scope.append("Ambiguous room identity")
         ws_rooms.append([
             str(fr.get("display_name") or rid),
             str(fr.get("flooring_finish") or "unspecified"),
-            round(float(fr.get("finished_installation_area_m2") or 0.0), 3),
-            str(cr.get("ceiling_profile") or "flat"),
-            round(float(cr.get("measured_ceiling_area_m2") or 0.0), 3),
-            round(float(wr.get("net_wall_area_m2") or 0.0), 3),
+            area(fr.get("finished_installation_area_m2")),
+            str(cr.get("ceiling_profile") or "not resolved"),
+            area(cr.get("measured_ceiling_area_m2")),
+            area(wr.get("net_wall_area_m2")),
+            rid,
+            ". ".join(scope),
         ])
+        for col in (1, 2, 4, 7, 8):
+            ws_rooms.cell(rr, col).data_type = "s"
         rr += 1
-    if rr > 2:
-        ws_rooms.append(["TOTAL", "", f"=SUM(C2:C{rr-1})", "", f"=SUM(E2:E{rr-1})", f"=SUM(F2:F{rr-1})"])
+    if rr > 2 and not live_rooms:
+        ws_rooms.append(["TOTAL", "", f'=IF(COUNT(C2:C{rr-1})=ROWS(C2:C{rr-1}),SUM(C2:C{rr-1}),"")', "",
+                         f'=IF(COUNT(E2:E{rr-1})=ROWS(E2:E{rr-1}),SUM(E2:E{rr-1}),"")',
+                         f'=IF(COUNT(F2:F{rr-1})=ROWS(F2:F{rr-1}),SUM(F2:F{rr-1}),"")'])
         for col in ("A", "C", "E", "F"):
             ws_rooms[f"{col}{rr}"].font = bold_font
 

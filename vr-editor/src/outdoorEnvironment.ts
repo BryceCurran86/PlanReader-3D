@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import {photoTexture} from "./architecturalAssets.ts";
 /** Non-measurable presentation only: never registered as a pick or navigation host. */
-export function createOutdoorEnvironment(scene:THREE.Scene){
+export function createOutdoorEnvironment(scene:THREE.Object3D){
  const size=256,bytes=new Uint8Array(size*size*4);
  let seed=1709;
  const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
@@ -55,11 +55,11 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  type Bounds={minX:number;maxX:number;minZ:number;maxZ:number};
  let lastBounds:Bounds|null=null;
  const trunkGeometry=new THREE.CylinderGeometry(.075,.13,2.4,8);
- const leafGeometry=new THREE.IcosahedronGeometry(1,2);
+ const leafGeometry=new THREE.IcosahedronGeometry(1,4);
  const leafPositions=leafGeometry.getAttribute("position");
  const leafColors=new Float32Array(leafPositions.count*3);
  for(let i=0;i<leafPositions.count;i++){const x=leafPositions.getX(i),y=leafPositions.getY(i),z=leafPositions.getZ(i);const ripple=1+.16*Math.sin(x*17+z*13)*Math.cos(y*19);leafPositions.setXYZ(i,x*ripple,y*ripple,z*ripple);const heightShade=.55+.45*Math.max(0,Math.min(1,(y+1)*.5));const dapple=.82+.18*(.5+.5*Math.sin(x*23+y*15+z*19));const shade=heightShade*dapple;leafColors.set([shade*.82,shade*1.02,shade*.68],i*3);}
- leafGeometry.setAttribute("color",new THREE.BufferAttribute(leafColors,3));leafGeometry.computeVertexNormals();
+ leafGeometry.setAttribute("color",new THREE.BufferAttribute(leafColors,3));leafGeometry.computeVertexNormals();{const n=leafGeometry.getAttribute("normal");for(let i=0;i<n.count;i++){const v=new THREE.Vector3().fromBufferAttribute(leafPositions,i).normalize().multiplyScalar(.75).add(new THREE.Vector3(n.getX(i),n.getY(i),n.getZ(i)).multiplyScalar(.25)).normalize();n.setXYZ(i,v.x,v.y,v.z);}}
  const trunkMaterial=new THREE.MeshStandardMaterial({color:0x6d5a47,roughness:.94});
  const leafMaterial=new THREE.MeshStandardMaterial({color:0x6c864e,roughness:.92,vertexColors:true});
  const mulchMaterial=new THREE.MeshStandardMaterial({color:0x523f2e,roughness:.98});

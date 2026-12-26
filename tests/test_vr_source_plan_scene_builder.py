@@ -324,6 +324,7 @@ def test_discover_floor_plan_page_index_and_source_height_design_copy(tmp_path):
     assert design["nominalAssumptions"]["sourceHeightAuthenticated"] is True
     assert design["geometry"]["walls"][0]["heightM"] == 2.59
     assert design["geometry"]["walls"][0]["openings"][0]["heightM"] == 2.10
+    assert design["geometry"]["walls"][0]["openings"][0]["doorSwingUnverified"] is True
     assert design["shell"]["roof"] == "gable"
     assert design["shell"]["pitchDeg"] == 22.5
     assert design["slabs"][0]["thicknessMm"] == 125
@@ -429,9 +430,68 @@ def test_sliding_door_pocket_revalidated_against_later_neighbor_opening():
     swing = SourceOpeningCandidate("op-sw", "door", "internal_swing", (0.6, 0.0), 1.0, True, door_mechanism="swing")
     hosted = _project_openings_onto_walls([wall], [cavity, swing], wall_height_m=2.59)
     ops = {op["openingId"]: op for op in hosted["w1"]}
-    assert "doorMechanism" not in ops["op-cs"]
-    assert ops["op-cs"]["doorSwingUnverified"] is True
+    assert ops["op-cs"]["doorMechanism"] == "cavity"
+    assert ops["op-cs"]["doorMotionUnverified"] is True
     assert ops["op-sw"]["doorMechanism"] == "swing"
+
+
+@pytest.mark.parametrize("mechanism,width", [("cavity", 0.8), ("sliding", 1.6)])
+def test_source_non_swing_door_preserves_type_when_no_track_fits(mechanism, width):
+    from pb_vr_source_plan_scene_builder import _project_openings_onto_walls
+
+    wall = SourceWallSegment("w1", "internal", (0.0, 0.0), (width + 0.4, 0.0), 0.116, (1,))
+    opening = SourceOpeningCandidate("door", "door", "source", ((width + 0.4) / 2, 0.0),
+                                     width, True, door_mechanism=mechanism)
+    row = _project_openings_onto_walls([wall], [opening], wall_height_m=2.59)["w1"][0]
+    assert row["doorMechanism"] == mechanism
+    assert row["doorMotionUnverified"] is True
+    assert "doorSwingUnverified" not in row
+
+
+def test_unverified_slider_reaches_review_design_without_publication_authority():
+    wall = SourceWallSegment("wall", "internal", (0.0, 0.0), (1.2, 0.0), 0.116, (1,))
+    opening = SourceOpeningCandidate("door", "door", "cavity_slider", (0.6, 0.0), 0.8, True,
+                                     door_mechanism="cavity")
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256="b" * 64, file_name="synthetic.pdf", page_index=0,
+        scale_ratio=100.0, m_per_pt=0.03527778, origin_pdf_pts=(0.0, 0.0),
+        footprint_extent_m=(1.2, 1.0), walls=(wall,), openings=(opening,), rooms=(),
+    )
+    review = export_source_plan_review_scene(extracted, workspace_id=7, document_id=11, project_id="test")
+    design = build_editable_vr_design_copy(review, extracted, user_confirmed_nominal_wall_height_m=2.7)
+    row = design["geometry"]["walls"][0]["openings"][0]
+    assert row["doorMechanism"] == "cavity" and row["doorMotionUnverified"] is True
+    assert design["previewOnly"] is True and design["commercialPublicationAllowed"] is False
+
+
+def test_source_openings_without_swing_handing_do_not_invent_swing():
+    from pb_vr_source_plan_scene_builder import _project_openings_onto_walls
+
+    wall = SourceWallSegment("w1", "internal", (0.0, 0.0), (12.0, 0.0), 0.116, (1,))
+    openings = [
+        SourceOpeningCandidate("unknown", "door", "unknown", (1.0, 0.0), 0.8, True),
+        SourceOpeningCandidate("swing", "door", "internal_swing", (3.0, 0.0), 0.8, True, door_mechanism="swing"),
+        SourceOpeningCandidate("sliding", "door", "robe_slider", (5.0, 0.0), 0.8, True, door_mechanism="sliding"),
+        SourceOpeningCandidate("passage", "passage", "internal_passage", (9.0, 0.0), 0.8, True),
+    ]
+
+    hosted = _project_openings_onto_walls([wall], openings, wall_height_m=2.59)
+    ops = {op["openingId"]: op for op in hosted["w1"]}
+    assert ops["unknown"]["doorSwingUnverified"] is True
+    assert ops["swing"]["doorMechanism"] == "swing"
+    assert ops["swing"]["doorSwingUnverified"] is True
+    assert ops["sliding"]["doorMechanism"] == "sliding"
+    assert "doorSwingUnverified" not in ops["sliding"]
+    assert "doorSwingUnverified" not in ops["passage"]
+
+
+def test_source_garage_mechanism_survives_short_wall_height():
+    from pb_vr_source_plan_scene_builder import _project_openings_onto_walls
+
+    wall = SourceWallSegment("w1", "external", (0.0, 0.0), (5.0, 0.0), 0.14, (1,))
+    garage = SourceOpeningCandidate("g", "door", "garage", (2.5, 0.0), 2.4, True, door_mechanism="garage")
+    hosted = _project_openings_onto_walls([wall], [garage], wall_height_m=2.0)
+    assert hosted["w1"][0]["doorMechanism"] == "garage"
 
 
 def test_raster_underlay_extractor_recovers_walls_l_corner_and_closed_room_with_hole(tmp_path):

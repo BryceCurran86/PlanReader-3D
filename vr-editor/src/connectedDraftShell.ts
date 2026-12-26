@@ -1,8 +1,10 @@
+import {roofClosingWalls,roofOverWalls} from "./roofClosingWalls.ts";
 import {intersectRoofSections} from "./roofSectionUnion.ts";
 import type {RoofUnion} from "./roofSectionUnion.ts";
 import {installSkylights} from "./skylightGeometry.ts";
 import type {SkylightGeometry} from "./skylightGeometry.ts";
 import {ShapeUtils,Vector2} from "three";
+import {steppedSlab,wallsFromMainFloor} from "./steppedFloors.ts";
 import {localOutline,reconcilePreviewBoundary} from "./localOutline.ts";
 import {extractWallGraphTopology,wallsFromOuterLoop} from "./wallGraphTopology.ts";
 import {isExteriorBoundaryWall} from "./wallProfiles.ts";
@@ -110,7 +112,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
  const surfaces:ShellSurface[]=[];
  if(slab)surfaces.push({kind:"floor",vertices:floor});
  if(settings.roof!=="off")surfaces.push({kind:"ceiling",vertices:ceiling},{kind:"roof",vertices:roof});
- const roofSections=(settings.roofOptions?.sections??[]).filter(s=>s.levelId===walls[0].levelId);
+ const roofSections=roofOverWalls((settings.roofOptions?.sections??[]).filter(s=>s.levelId===walls[0].levelId),walls);
  // Independent sections are an alternative to the generated full-footprint roof.
  if(settings.roof!=="off"&&roofSections.length)return null;
  const gableDrafts=(settings.roofOptions?.gables??[]).filter(g=>!g.connection||roofSections.some(s=>s.id===g.connection!.sectionId));
@@ -122,7 +124,8 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
 /** Local design only: an explicitly marked exterior ring takes precedence.
  * Internal partitions cannot be used to fill a missing exterior edge. Explicit
  * ceiling drafts replace the generated full-area ceiling, not the roof/slab. */
-export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly CeilingDraft[],settings:ShellSettings):DraftShell|null{
+export function localBuildingShell(drawnWalls:readonly PlacedWall[],ceilings:readonly CeilingDraft[],settings:ShellSettings):DraftShell|null{
+ const walls=wallsFromMainFloor(drawnWalls);
  if(!walls.length)return null;
  const {scopeKey,levelId}=walls[0];
  if([...walls,...ceilings].some(o=>o.scopeKey!==scopeKey||o.levelId!==levelId))return null;
@@ -136,8 +139,11 @@ export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly
    reconciled=wallsFromOuterLoop(topo.outerLoop,boundary);
   }
  }
- const shell=reconciled?connectedDraftShell(reconciled,settings):null;
- if(!shell)return null;
+ const made=reconciled?connectedDraftShell(reconciled,settings):null;
+ if(!made)return null;
+ const traced=made.roofSections?.some(s=>s.outline)?roofClosingWalls(walls,made.roofSections,made.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices).filter((v,i,all)=>all.slice(i-i%3,i-i%3+3).every(q=>q[1]>0))):null;
+ const closed=traced?{...made,gableDrafts:traced,gableM2:traced.reduce((n,g)=>n+gableArea(g),0)}:made;
+ const shell=ceilings.some(c=>c.floorDropM)?{...closed,surfaces:closed.surfaces.map(s=>s.kind==="floor"?{...s,vertices:steppedSlab(s.vertices,drawnWalls,ceilings)}:s)}:closed;
  const base=ceilings.length?{...shell,explicitCeilings:[...ceilings],ceilingM2:0,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;
  const specs=settings.roofOptions?.skylights;
  if(!specs?.length)return base;

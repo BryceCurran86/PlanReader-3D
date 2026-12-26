@@ -31,3 +31,12 @@ test("pathological desktop frame immediately reduces detail and reserves a real 
  assert.equal(g.cap,0);assert.equal(g.allow(500,"high",false),false);assert.equal(g.allow(924,"high",false),true);
  const moderate=new DesktopRenderGovernor();moderate.allow(0,"high",false);moderate.complete(0,120);assert.equal(moderate.cap,1);
 });
+
+test("one long frame while a house opens does not leave the picture at its poorest",()=>{
+ const g=new DesktopRenderGovernor();g.allow(0,"high",false);g.complete(0,900);assert.equal(g.cap,0);
+ for(let i=1;i<=10;i++){g.idle();g.complete(1000+i*500,12);}
+ assert.equal(g.cap,2);
+ for(let i=0;i<5;i++){g.complete(9000+i*2000,400);}
+ for(let i=1;i<=20;i++)g.complete(20000+i*20,12);
+ assert.equal(g.cap,0);
+});

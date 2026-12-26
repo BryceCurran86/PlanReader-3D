@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fitz
+import pytest
 
 from pb_residential_complete_trades import (
     aggregate_multistorey_building_takeoff,
@@ -23,6 +24,53 @@ from pb_vr_ordered_geometry_exporter import (
     build_vr_editable_design_from_ordered_geometry,
     build_vr_scene_manifest_from_ordered_geometry,
 )
+
+
+def test_missing_wet_room_evidence_does_not_publish_zero_waterproofing():
+    result = compute_ncc_waterproofing_takeoff([], [], mm_per_pt=100.0)
+    assert result["status"] == "ABSTAINED_MISSING_SOURCE_EVIDENCE"
+    for key in ("floor_membrane_m2", "shower_wall_membrane_m2",
+                "wall_floor_upturn_150mm_lm", "doorway_waterstop_angles_lm",
+                "total_waterproofing_membrane_m2"):
+        assert result[key] is None
+
+
+@pytest.mark.parametrize("drawn", [None, {"walls": [{"room": "BATH", "shower_wall_width_mm": 900}]}])
+def test_assumed_shower_dimensions_remain_review_estimates(drawn):
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    bath = {"region_id": "bath", "display_name": "BATH",
+            "polygon_pdf_pts": [(0, 0), (20, 0), (20, 20), (0, 20)]}
+    result = compute_ncc_waterproofing_takeoff([bath], [], mm_per_pt=100.0, drawn_wall_tiles=drawn)
+    assert result["total_waterproofing_membrane_m2"] > 0
+    assert result["status"] == "ACKNOWLEDGED_PARTIAL"
+    assert "allowance" in result["shower_wall_basis"] or "assumed" in result["shower_wall_basis"]
+    schedule = build_takeoff_schedule({"complete_trades": {"waterproofing": result}})
+    assert next(row for row in schedule["rows"] if row["key"] == "membrane")["status"] == "Estimate"
+
+
+@pytest.mark.parametrize("unresolved", [
+    {"region_id": "mixed", "display_name": "BATH / BEDROOM",
+     "polygon_pdf_pts": [(40, 0), (60, 0), (60, 20), (40, 20)]},
+    {"region_id": "unclosed", "display_name": "LAUNDRY", "polygon_pdf_pts": []},
+])
+def test_unresolved_wet_room_holds_total_but_keeps_other_room_candidates(unresolved):
+    known = {"region_id": "bath", "display_name": "BATH",
+             "polygon_pdf_pts": [(0, 0), (20, 0), (20, 20), (0, 20)]}
+    result = compute_ncc_waterproofing_takeoff([known, unresolved], [], mm_per_pt=100.0)
+    assert result["status"] == "ACKNOWLEDGED_PARTIAL"
+    reasons = result["unresolved_wet_rooms"] + result["unclosed_wet_rooms"]
+    assert unresolved["display_name"] in reasons
+    assert result["total_waterproofing_membrane_m2"] is None
+    assert result["rooms"][0]["floor_membrane_m2"] == 4.0
+    # the take-off still shows what was measured, held for review, and names the room it leaves out
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    rows = {r["key"]: r for r in build_takeoff_schedule({"complete_trades": {"waterproofing": result}})["rows"]}
+    assert rows["membrane"]["quantity"] == result["measured_rooms_waterproofing_membrane_m2"] > 4.0
+    assert rows["membrane"]["status"] == "Needs review" and unresolved["display_name"] in rows["membrane"]["note"]
+    assert rows["membrane.floor"]["quantity"] == 4.0
+    assert result["doorway_waterstop_angles_lm"] is None
 
 
 def test_items_1_to_7_complete_residential_trades_on_synthetic_gable_brick_house(tmp_path):
@@ -152,7 +200,7 @@ def test_items_1_to_7_complete_residential_trades_on_synthetic_gable_brick_house
         regions, openings, mm_per_pt=100.0,
         space_accounting={"spaces": [{"region_id": "bath", "space_class": "wet_area"}, {"region_id": "ldry", "space_class": "wet_area"}]},
     )
-    assert wp["status"] == "MEASURED"
+    assert wp["status"] == "ACKNOWLEDGED_PARTIAL"
     assert wp["wet_room_count"] == 2
     assert wp["floor_membrane_m2"] == 18.0
     assert wp["doorway_waterstop_angles_lm"] == 1.69
@@ -179,6 +227,66 @@ def test_items_1_to_7_complete_residential_trades_on_synthetic_gable_brick_house
     assert ep["plumbing"]["counts_by_type"]["wc_toilet"] == 1
     assert ep["plumbing"]["counts_by_type"]["dishwasher"] == 1
     assert ep["plumbing"]["counts_by_type"]["hot_water_system"] == 1
+
+
+@pytest.mark.parametrize("electrical_sheet", [False, True])
+def test_missing_fixture_observations_are_unknown_instead_of_zero(tmp_path, electrical_sheet):
+    pdf = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((72, 72), "FLOOR PLAN")
+        if electrical_sheet:
+            doc.new_page().insert_text((72, 72), "ELECTRICAL PLAN")
+        doc.save(pdf)
+    registration = {"sheets": [{"page_index": 1, "role": "electrical_plan"}]} if electrical_sheet else {}
+    fixtures = extract_electrical_and_plumbing_fixtures(pdf, registration=registration)
+    electrical = fixtures["electrical"]
+    plumbing = fixtures["plumbing"]
+    assert electrical["total_fixture_count"] is None
+    assert electrical["status"] == (
+        "ABSTAINED_NO_ELECTRICAL_FIXTURES_DETECTED" if electrical_sheet
+        else "ABSTAINED_NO_ELECTRICAL_SHEET_EVIDENCE"
+    )
+    assert plumbing["status"] == "ABSTAINED_NO_PLUMBING_FIXTURES_DETECTED"
+    assert plumbing["total_fixture_count"] is None
+
+
+@pytest.mark.parametrize("detected", [False, True])
+def test_upper_storey_fixture_record_does_not_invent_zero_or_erase_abstention(tmp_path, detected):
+    from hashlib import sha256
+    from pb_residential_candidate_review import collect_candidate_evidence
+    from pb_unified_building_takeoff import export_nine_trade_boq_csv
+    import csv
+    import io
+
+    pdf = tmp_path / "source.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((72, 72), "FIRST FLOOR PLAN")
+        if detected:
+            page = doc.new_page()
+            page.insert_text((72, 72), "ELECTRICAL PLAN")
+            page.insert_text((72, 100), "DOUBLE GPO")
+        doc.save(pdf)
+    digest = sha256(pdf.read_bytes()).hexdigest()
+    result = {"source_sha256": digest, "page_index": 0, "status": "CANDIDATE",
+              "quantity_authorized": False, "commercial_publishable": False,
+              "regions": [], "openings": []}
+    registration = {"source_sha256": digest, "cross_sheet_links": [],
+                    "sheets": [{"page_index": 1, "role": "electrical_plan"}] if detected else []}
+    evidence = collect_candidate_evidence(pdf, digest, result, None, registration,
+                                          storey={"storey_below": True})
+    takeoff = evidence["unified_nine_trade_takeoff"]
+    ledger = {row["trade"]: row for row in takeoff["trade_ledger"]}
+    electrical = ledger["16_electrical_fixtures"]
+    assert electrical["primary_quantity"] is None
+    assert electrical["status"] == ("DEFERRED_TO_LOWEST_STOREY_UNVERIFIED" if detected
+                                     else "ABSTAINED_NO_ELECTRICAL_SHEET_EVIDENCE")
+    assert ledger["17_plumbing_fixtures"]["primary_quantity"] is None
+    assert any("16_electrical_fixtures" in item["detail"]
+               for item in evidence["discrepancy_review_checklist"]["items"]
+               if item["category"] == "partial_or_abstained_trade")
+    fallback = dict(takeoff, schedule=None, measurements=None)
+    rows = list(csv.DictReader(io.StringIO(export_nine_trade_boq_csv(fallback))))
+    assert next(row for row in rows if row["Trade"] == "16_electrical_fixtures")["Primary Quantity"] == ""
 
 
 def test_item_8_multistorey_item_9_ratebook_signoff_and_item_10_vr_cutouts(tmp_path):
