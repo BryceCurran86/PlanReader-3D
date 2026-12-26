@@ -97,3 +97,12 @@ def test_lines_that_turn_on_a_rooms_name_stay_on_the_list():
     assert rows["membrane"]["quantity"] is None and "no name on the plan" in rows["membrane"]["note"]
     named = {**room, "display_name": "BED 1", "labels": ["BED 1"], "name_basis": "pdf_text_inside_the_space"}
     assert "membrane" not in {r["key"] for r in build_takeoff_schedule(takeoff, regions=[named])["rows"]}
+
+
+def test_a_shower_screens_thin_stub_is_no_wall_for_a_doorway():
+    from pb_residential_wall_gap_openings import between_two_walls
+
+    party_wall, stub, wall = box(50, 0, 60, 60), box(27.4, 20, 28, 23), box(20, 40, 28, 43)
+    ends = {"deep_mm": 40.0, "share": 0.75}
+    assert between_two_walls((28, 40, 50, 43), [party_wall, wall], 35.28, **ends)
+    assert not between_two_walls((28, 20, 50, 23), [party_wall, stub], 35.28, **ends)
