@@ -36,10 +36,23 @@ MAX_ROOM_M2 = 150.0
 NOTE_ABOUT_A_ROOM_RE = re.compile(r"\b(?:WALLS?|TO|ABOVE|HIGH|FOR|CEILINGS?)\b", re.IGNORECASE)      # "BATH WALL TILES TO 1200 HIGH" names no room
 
 
+def _with_room_below(lines, named_already=None) -> list[tuple[str, float, float, float]]:
+    """The printed lines, with "ROOM" centred right under one word read as that word's own: "COMMS" over "ROOM" is the comms room.
+    A word ``named_already`` finds is a room's name by itself ("LIVING"), and stays as it is printed."""
+    out = list(lines)
+    for room in [t for t in lines if t[0].upper().strip(" .,") == "ROOM"]:
+        above = [t for t in out if t[0].upper().strip(" .,") != "ROOM" and abs(t[1] - room[1]) <= room[3] and 0.0 < room[2] - t[2] <= 1.8 * room[3]]
+        if len(above) == 1 and len(above[0][0]) <= 20 and not (named_already and named_already.search(above[0][0])):
+            word = above[0]
+            out[out.index(word)] = (f"{word[0]} {room[0]}", word[1], (word[2] + room[2]) / 2.0, word[3])
+            out.remove(room)
+    return out
+
+
 def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float]]:
     """Room names as printed, a number kept with its word: "BED 01"."""
     out = []
-    for text, x, y, _height in _lines(words):
+    for text, x, y, _height in _with_room_below(_lines(words), pattern):
         if text.upper() == "PRIVATE":                  # "PRIVATE / OPEN / SPACE", a word to a line on apartment plans
             out.append(("PRIVATE OPEN SPACE", x, y))
             continue
@@ -940,6 +953,8 @@ NAMED_WITHOUT_A_NAME = ("a_door_opens_into_it", "three_or_more_doorways_open_int
 LEAST_CELL_M2 = 1.2
 MAX_ROBE_M2 = 12.0
 STRANGER_SHARE = 0.03
+MAX_CAR_PARK_M2 = 5000.0
+_CAR_PARK_RE = re.compile(r"CAR\s?PARK(?:ING)?\b", re.IGNORECASE)
 
 
 def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *, mm_per_pt: float, keep=(), names=(), columns=(), names_elsewhere=()) -> list[dict[str, Any]]:
@@ -960,7 +975,8 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
     boxes = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
     solid = unary_union([g.buffer(touch, join_style=2) for g in (*painted, *boxes, *columns)]).buffer(-touch, join_style=2)
     left = outline.difference(solid).buffer(-thin, join_style=2).buffer(thin, join_style=2)
-    cells = sorted((g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and LEAST_CELL_M2 <= g.area * m2 <= MAX_ROOM_M2), key=lambda g: -g.area)
+    cells = sorted((g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and LEAST_CELL_M2 <= g.area * m2 <= (
+                    MAX_CAR_PARK_M2 if any(_CAR_PARK_RE.match(t) and g.contains(Point(x, y)) for t, x, y in names) else MAX_ROOM_M2)), key=lambda g: -g.area)
 
     def nameless(r) -> bool:
         labels = [str(t) for t in r.get("labels") or ()]

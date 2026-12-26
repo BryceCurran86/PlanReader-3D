@@ -187,6 +187,11 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     order = sorted(ranks.values())
     if any(b - a > 1.5 and b < 50.0 for a, b in zip(order, order[1:])):
         return {}                                           # a storey between them is on no plan that was read
+    # a basement or ground floor whose outer wall did not close is known to be below the rest: the floors above are stacked without it
+    while levels and (levels[0].get("exterior_wall_envelope") or {}).get("status") != "CANDIDATE":
+        levels, order = levels[1:], order[1:]
+    if not levels:
+        return {}
     scale = float(levels[0].get("mm_per_pt") or 0.0)
     if not scale or any(abs(float(p.get("mm_per_pt") or 0.0) / scale - 1.0) > 0.01 for p in levels):
         return {}
@@ -207,7 +212,7 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     out = _stacked(levels, [(-x * scale / 1000.0, -y * scale / 1000.0) for x, y in at])
     for s in out.values():
         s["stacked_by"] = "outer_walls"
-    if order[0] >= 0.5:                                     # the first floor is the lowest one read, but it stands on another: no slab under it
+    if order[0] >= 0.5 or len(levels) < len(ranks):         # the first floor is the lowest one read, but it stands on another: no slab under it
         out[int(levels[0]["page_index"])]["storey_below"] = True
     return out
 

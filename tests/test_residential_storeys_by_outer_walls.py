@@ -59,3 +59,11 @@ def test_only_a_title_naming_one_storey_ranks_it(title, rank):
 def test_a_ground_floor_stands_on_the_basement_below_it():
     out = storeys_by_their_outer_walls([level(2, GROUND), level(3, GROUND), level(4, UPPER)], {2: "BASEMENT PLAN", 3: "GROUND FLOOR -", 4: "FIRST FLOOR PLAN"})
     assert [out[i]["level"] for i in (2, 3, 4)] == [0, 1, 2]
+
+
+def test_a_basement_with_no_traced_outline_does_not_stop_the_floors_above_being_stacked():
+    basement = {**level(2, GROUND), "exterior_wall_envelope": {"status": "ABSTAINED"}}
+    out = storeys_by_their_outer_walls([basement, level(3, GROUND), level(4, UPPER)], {2: "BASEMENT PLAN", 3: "GROUND FLOOR", 4: "FIRST FLOOR PLAN"})
+    assert set(out) == {3, 4} and out[3]["storey_below"] and out[3]["storey_above"] and not out[4]["storey_above"]
+    middle = {**level(3, GROUND), "exterior_wall_envelope": {"status": "ABSTAINED"}}
+    assert storeys_by_their_outer_walls([level(2, GROUND), middle, level(4, UPPER)], {2: "BASEMENT PLAN", 3: "GROUND FLOOR", 4: "FIRST FLOOR PLAN"}) == {}

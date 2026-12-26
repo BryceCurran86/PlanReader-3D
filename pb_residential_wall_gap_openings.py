@@ -854,6 +854,16 @@ def tagged_gaps_in_solid_walls(solid_walls, *, mm_per_pt: float, words, taken=()
     return out
 
 
+RETAINING_WALL_MM, LEAST_RETAINING_RUN = 700.0, 6.0
+
+
+def _is_a_retaining_wall(shape, mm_per_pt: float) -> bool:
+    """A straight solid strip thicker than a house wall and many times as long as it is thick: a basement's outer wall."""
+    x0, y0, x1, y1 = shape.bounds
+    thick, run = sorted((x1 - x0, y1 - y0))
+    return thick * mm_per_pt <= RETAINING_WALL_MM and run >= LEAST_RETAINING_RUN * thick and shape.area >= 0.98 * thick * run
+
+
 @once_per_drawing
 def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
     """The dark fills as they show on the sheet: a later white shape laid over one, as a window or doorway is, is cut out of it."""
@@ -887,7 +897,7 @@ def walls_as_painted(drawings, *, mm_per_pt: float) -> list[Any]:
             continue
         if white:
             light.append((i, shape))
-        elif 2.0 * shape.area / shape.length * mm_per_pt <= MAX_WALL_MM:
+        elif 2.0 * shape.area / shape.length * mm_per_pt <= MAX_WALL_MM or _is_a_retaining_wall(shape, mm_per_pt):
             dark.append((i, shape))
     if not dark:
         return []
