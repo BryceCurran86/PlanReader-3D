@@ -112,6 +112,18 @@ import {
   type CoPresenceRole,
 } from "./vrCoPresence";
 import { buildCommercialProposalHtml, buildTradeBoqCsv } from "./commercialProposal";
+import {
+  AU_BENCHTOP_SWATCHES,
+  AU_CABINETRY_SWATCHES,
+  AU_COLORBOND_SWATCHES,
+  AU_DULUX_WALL_SWATCHES,
+  AU_FLOOR_SWATCHES,
+  buildSelectionsScheduleHtml,
+  computeSelectionDeltaAud,
+  type ClientSelectionRecord,
+  type FinishSwatch,
+} from "./auFinishSwatches";
+import { buildServerQrImageUrl, WebRtcVoiceRoom } from "./vrVoiceChat";
 import type { SurfaceDetail } from "./surfaceDetail";
 import { DEFAULT_INSPECTION, filterEvidence, nextReview, sourceSheets, summarizeEvidence } from "./reviewInspection";
 import { sourceDimensionCount } from "./sourceDimensions";
@@ -227,6 +239,19 @@ export function App() {
   const [unsavedEdits, setUnsavedEdits] = useState(false);
   const [autosaveRecovery, setAutosaveRecovery] = useState<{ savedAt: string; walls: BuildState["walls"]; ceilings: BuildState["ceilings"] } | null>(null);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [auFinishesOpen, setAuFinishesOpen] = useState(false);
+  const [auSelections, setAuSelections] = useState<ClientSelectionRecord>({
+    roof: AU_COLORBOND_SWATCHES[0],
+    wall: AU_DULUX_WALL_SWATCHES[0],
+    floor: AU_FLOOR_SWATCHES[1],
+    cabinetry: AU_CABINETRY_SWATCHES[0],
+    benchtop: AU_BENCHTOP_SWATCHES[2],
+  });
+  const voiceRoomRef = useRef<WebRtcVoiceRoom | null>(null);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState("");
   const [serverRevisions, setServerRevisions] = useState<Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>>([]);
   const [serverSignoffs, setServerSignoffs] = useState<Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>>([]);
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
@@ -1661,6 +1686,105 @@ export function App() {
     }
   }
 
+  useEffect(() => {
+    if (voiceActive && voiceRoomRef.current) {
+      void voiceRoomRef.current.syncPeers(coPresencePeers.map(p => p.peerId));
+    }
+  }, [voiceActive, coPresencePeers]);
+  useEffect(() => {
+    if (!coPresenceJoined && voiceRoomRef.current) {
+      voiceRoomRef.current.stop();
+      voiceRoomRef.current = null;
+      setVoiceActive(false);
+      setVoiceMuted(false);
+      setVoiceStatus("");
+    }
+  }, [coPresenceJoined]);
+  useEffect(() => () => { voiceRoomRef.current?.stop(); }, []);
+  async function toggleVrVoiceChat() {
+    if (voiceActive) {
+      voiceRoomRef.current?.stop();
+      voiceRoomRef.current = null;
+      setVoiceActive(false);
+      setVoiceMuted(false);
+      setVoiceStatus("Voice disconnected.");
+      return;
+    }
+    const roomCode = sanitizeRoomCode(coPresenceRoomInput || manifest?.scope.workspaceId || "HOUSE1");
+    const vrVoice = new WebRtcVoiceRoom(roomCode, coPresencePeerId);
+    try {
+      const ok = await vrVoice.start(coPresencePeers.map(p => p.peerId));
+      if (!ok) { setVoiceStatus("Microphone / WebRTC unavailable on this browser."); return; }
+      voiceRoomRef.current = vrVoice;
+      setVoiceActive(true);
+      setVoiceMuted(false);
+      setVoiceStatus("Voice live · talking in " + roomCode);
+    } catch {
+      setVoiceStatus("Microphone permission denied.");
+    }
+  }
+  function applyAuSwatch(swatch: FinishSwatch) {
+    setAuSelections(prev => ({ ...prev, [swatch.category]: swatch }));
+    if (swatch.category === "roof") {
+      const nextMats = {
+        ...(shellSettings.roofOptions?.materials ?? {}),
+        skin: { color: swatch.colorInt, material: "steel" as const },
+        fascia: { color: swatch.colorInt, material: "steel" as const },
+        gutter: { color: swatch.colorInt, material: "steel" as const },
+        ridge: { color: swatch.colorInt, material: "steel" as const },
+        bargeboard: { color: swatch.colorInt, material: "steel" as const },
+      };
+      editShellSettings({
+        ...shellSettings,
+        roofOptions: {
+          overhangM: 0.45,
+          fasciaM: 0.18,
+          gutterWidthM: 0.12,
+          gutterDepthM: 0.12,
+          ...(shellSettings.roofOptions ?? {}),
+          materials: nextMats,
+        },
+      });
+      setToolMessage(`Applied Colorbond ${swatch.label} to roof, fascia & gutters.`);
+    } else if (swatch.category === "floor" && swatch.floorHint && manifest) {
+      onBuildAction({ kind: "batch-room-properties", ceilingIds: [], allRooms: true, floorFinish: swatch.floorHint });
+      setToolMessage(`Applied ${swatch.brand} ${swatch.label} flooring across house.`);
+    } else {
+      setToolMessage(`Selected ${swatch.brand} ${swatch.label} (${swatch.deltaAud > 0 ? `+$${swatch.deltaAud}` : "Included"}).`);
+    }
+  }
+  function exportSelectionsSchedulePdf() {
+    if (!manifest) return;
+    const canvas = document.querySelector(".scene-canvas canvas") as HTMLCanvasElement | null;
+    let snapshotDataUrl: string | null = null;
+    try { snapshotDataUrl = canvas ? canvas.toDataURL("image/png") : null; } catch {}
+    const html = buildSelectionsScheduleHtml({
+      builderName: builderName.trim() || "PlanReader Builder",
+      clientName: clientNameInput.trim() || "Valued Client",
+      projectName: manifest.scope.projectId || manifest.scope.workspaceId,
+      workspaceId: manifest.scope.workspaceId,
+      selections: auSelections,
+      baseTotalIncGst: liveQuoteData?.grand_total_inc_gst ?? 0,
+      snapshotDataUrl,
+    });
+    const win = window.open("", "_blank", "noopener,noreferrer");
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      setTimeout(() => { try { win.print(); } catch {} }, 350);
+    } else {
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(manifest.scope.workspaceId || "selections").replace(/[^a-z0-9-_]/gi, "_")}_selections_schedule.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+    setToolMessage("Generated printable Client Colour & Selections Schedule PDF.");
+  }
+
   function exportTradeBoqCsv() {
     if (!manifest || !liveQuoteData) return;
     const csv = buildTradeBoqCsv(
@@ -1783,11 +1907,21 @@ export function App() {
             {liveQuoteSync} {costDrawerOpen ? "▴" : "▾"}
           </button>
         )}
-        {manifest && <button type="button" onClick={() => void syncLiveTakeoffQuote(false)}>Recalculate Quote</button>}
-        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
-        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
-        {manifest && <button type="button" onClick={export2dFloorPlanSvg}>2D Plan SVG</button>}
-        {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
+        {manifest && (
+          <button
+            type="button"
+            aria-expanded={auFinishesOpen}
+            onClick={() => setAuFinishesOpen(v => !v)}
+            style={{
+              background: auFinishesOpen ? "#0f766e" : undefined,
+              color: auFinishesOpen ? "#f0fdfa" : undefined,
+              borderColor: auFinishesOpen ? "#2dd4bf" : undefined,
+            }}
+            title="1-click Australian Colorbond, Dulux, flooring, cabinetry & stone benchtop finishes + Client Selections Schedule PDF"
+          >
+            AU Finishes{computeSelectionDeltaAud(auSelections) > 0 ? ` (+$${computeSelectionDeltaAud(auSelections).toLocaleString("en-AU")})` : ""}
+          </button>
+        )}
         {manifest && (
           <button
             type="button"
@@ -1800,7 +1934,7 @@ export function App() {
             }}
             title="Select 1 room, multiple rooms, or the entire internal area to change wall paint, flooring, ceiling height, and cornice/square-set all at once"
           >
-            Rooms &amp; Bulk Finishes
+            Rooms &amp; Bulk
           </button>
         )}
         {manifest && (
@@ -1813,11 +1947,11 @@ export function App() {
               color: coPresenceJoined ? "#ecfdf5" : undefined,
               borderColor: coPresenceJoined ? "#10b981" : undefined,
             }}
-            title="Link 2 or more Quest 3 headsets / desktops into the same VR house (Builder + Clients)"
+            title="Link 2 or more Quest 3 headsets / desktops into the same VR house with QR code & live voice chat"
           >
             {coPresenceJoined
-              ? `● Multi-VR (${Math.max(1, coPresencePeers.length)} in ${sanitizeRoomCode(coPresenceRoomInput)})`
-              : "Multi-VR Session"}
+              ? `● Multi-VR (${Math.max(1, coPresencePeers.length)})${voiceActive ? " 🎙" : ""}`
+              : "Multi-VR"}
           </button>
         )}
         {manifest && (
@@ -1830,29 +1964,14 @@ export function App() {
               color: clientApproval || proposalDrawerOpen ? "#f0f9ff" : undefined,
               borderColor: clientApproval ? "#10b981" : proposalDrawerOpen ? "#38bdf8" : undefined,
             }}
-            title="Generate print-ready Client Proposal PDF & record Client Sign-Off"
+            title="Generate print-ready Client Proposal PDF, record Client Sign-Off & Send to JobHub"
           >
-            {clientApproval ? `✓ Approved (${clientApproval.id})` : "Proposal & Sign-Off"}
+            {clientApproval ? `✓ Approved` : "Proposal & Sign-Off"}
           </button>
         )}
         {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server">● Unsaved</span>}
         {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified">✓ Saved {savedRevisionAt}</span>}
-        {manifest && authenticatedSource && !clientMode && (
-          <button
-            type="button"
-            aria-expanded={revisionsOpen}
-            onClick={() => {
-              const next = !revisionsOpen;
-              setRevisionsOpen(next);
-              if (next) void loadWorkspaceRevisions();
-            }}
-            title="View saved revisions and recorded client sign-offs"
-          >
-            Revisions &amp; Approvals
-          </button>
-        )}
-        {manifest && <button type="button" aria-pressed={helpOpen} onClick={() => setHelpOpen(v => !v)} title="Keyboard shortcuts & VR controls (?)">? Help</button>}
-        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
+        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Tour"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
           <select
             aria-label="Switch published residential project"
@@ -1868,8 +1987,23 @@ export function App() {
             {availableWorkspaces.map(ws => <option key={ws} value={ws}>{ws.toUpperCase()}</option>)}
           </select>
         )}
-        {!clientMode && <button type="button" onClick={() => startBlankBlock()}>New Blank Block</button>}
-        {!clientMode && <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>}
+        <div style={{ position: "relative", display: "inline-block" }}>
+          <button type="button" aria-expanded={fileMenuOpen} onClick={() => setFileMenuOpen(v => !v)}>File &amp; Export ▾</button>
+          {fileMenuOpen && (
+            <div style={{ position: "absolute", right: 0, top: "100%", marginTop: "4px", zIndex: 80, minWidth: "210px", background: "#0f1d26", border: "1px solid #3b5866", borderRadius: "8px", padding: "6px", display: "flex", flexDirection: "column", gap: "4px", boxShadow: "0 12px 32px rgba(0,0,0,0.45)" }}>
+              {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); void saveDraftToServer(); }}>Save Revision (Ctrl+S)</button>}
+              {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); setRevisionsOpen(true); void loadWorkspaceRevisions(); }}>Revisions &amp; Approvals</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); void syncLiveTakeoffQuote(false); }}>Recalculate Live Quote</button>}
+              {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); void generateVariationOrder(); }}>Export Variation Order</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); export2dFloorPlanSvg(); }}>Export 2D Plan SVG</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportViewportSnapshotPng(); }}>Export 3D Snapshot PNG</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportSelectionsSchedulePdf(); }}>Export Selections Schedule PDF</button>}
+              {!clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); startBlankBlock(); }}>+ New Blank Block</button>}
+              {!clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); planFile.current?.click(); }}>Open Scene JSON…</button>}
+            </div>
+          )}
+        </div>
+        {manifest && <button type="button" aria-pressed={helpOpen} onClick={() => setHelpOpen(v => !v)} title="Keyboard shortcuts & VR controls (?)">?</button>}
         <input ref={planFile} type="file" accept="application/json,.json" hidden
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
@@ -2018,6 +2152,47 @@ export function App() {
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+    )}
+    {auFinishesOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Australian Finish Swatch Bar" style={{ borderColor: "#2dd4bf" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Australian Finish Swatch Bar &amp; Selections Schedule</strong>
+            <span className="muted"> · 1-click Colorbond, Dulux, flooring, cabinetry &amp; stone benchtop presets · Upgrade Delta: <strong>+${computeSelectionDeltaAud(auSelections).toLocaleString("en-AU")} ex GST</strong></span>
+          </div>
+          <div className="quick-preset-row" style={{ margin: 0 }}>
+            <button type="button" style={{ background: "#0f766e", color: "#fff" }} onClick={exportSelectionsSchedulePdf}>Print / Save Selections Schedule PDF</button>
+            <button type="button" onClick={() => setAuFinishesOpen(false)}>Close ✕</button>
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px", marginTop: "8px", fontSize: "12px" }}>
+          {([
+            ["Colorbond Roof & Fascia", AU_COLORBOND_SWATCHES, auSelections.roof?.id],
+            ["Dulux Wall Paint", AU_DULUX_WALL_SWATCHES, auSelections.wall?.id],
+            ["Primary Flooring", AU_FLOOR_SWATCHES, auSelections.floor?.id],
+            ["Cabinetry (Laminex/Polytec)", AU_CABINETRY_SWATCHES, auSelections.cabinetry?.id],
+            ["Stone Benchtops", AU_BENCHTOP_SWATCHES, auSelections.benchtop?.id],
+          ] as const).map(([title, list, activeId]) => (
+            <div key={title}>
+              <div style={{ fontWeight: 650, marginBottom: "4px", color: "#99f6e4" }}>{title}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+                {list.map(s => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    aria-pressed={activeId === s.id}
+                    onClick={() => applyAuSwatch(s)}
+                    style={{ display: "inline-flex", alignItems: "center", gap: "5px", padding: "3px 7px", fontSize: "11px" }}
+                  >
+                    <span style={{ width: "12px", height: "12px", borderRadius: "3px", background: s.hex, border: "1px solid rgba(255,255,255,0.45)", display: "inline-block" }} />
+                    {s.label}{s.deltaAud > 0 ? ` (+$${s.deltaAud})` : ""}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </section>
     )}
@@ -2205,13 +2380,42 @@ export function App() {
           }}>Copy Client 2 Quest 3 Link</button>
         </div>
         {coPresenceJoined && (
-          <div style={{ marginTop: "8px", fontSize: "13px" }}>
-            <strong>Connected in {sanitizeRoomCode(coPresenceRoomInput)} ({Math.max(1, coPresencePeers.length)}): </strong>
-            {(coPresencePeers.length ? coPresencePeers : [{ peerId: coPresencePeerId, name: coPresenceNameInput || "You", role: coPresenceRoleInput, color: coPresenceRoleInput === "builder" ? "#f59e0b" : "#38bdf8", inVr: false } as CoPresencePeer]).map(p => (
-              <span key={p.peerId} style={{ display: "inline-block", marginRight: "10px", padding: "2px 8px", borderRadius: "999px", border: `1px solid ${p.color}`, background: "rgba(15,23,42,0.75)", color: "#f8fafc" }}>
-                ● {p.name} ({p.role === "builder" ? "Builder" : "Client"}{p.inVr ? " · VR" : " · Desktop"}){p.peerId === coPresencePeerId ? " [You]" : ""}
-              </span>
-            ))}
+          <div style={{ marginTop: "10px", display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center" }}>
+            <div>
+              <div style={{ fontSize: "13px", marginBottom: "6px" }}>
+                <strong>Connected in {sanitizeRoomCode(coPresenceRoomInput)} ({Math.max(1, coPresencePeers.length)}): </strong>
+                {(coPresencePeers.length ? coPresencePeers : [{ peerId: coPresencePeerId, name: coPresenceNameInput || "You", role: coPresenceRoleInput, color: coPresenceRoleInput === "builder" ? "#f59e0b" : "#38bdf8", inVr: false } as CoPresencePeer]).map(p => (
+                  <span key={p.peerId} style={{ display: "inline-block", marginRight: "8px", padding: "2px 8px", borderRadius: "999px", border: `1px solid ${p.color}`, background: "rgba(15,23,42,0.75)", color: "#f8fafc" }}>
+                    ● {p.name} ({p.role === "builder" ? "Builder" : "Client"}{p.inVr ? " · VR" : " · Desktop"}){p.peerId === coPresencePeerId ? " [You]" : ""}
+                  </span>
+                ))}
+              </div>
+              <div className="quick-preset-row" style={{ margin: 0 }}>
+                <button type="button" style={{ background: voiceActive ? "#059669" : "#1d4ed8", color: "#fff" }} onClick={() => void toggleVrVoiceChat()}>
+                  {voiceActive ? "Leave Voice Mic" : "Join Voice Chat (Mic)"}
+                </button>
+                {voiceActive && (
+                  <button type="button" onClick={() => { const next = !voiceMuted; setVoiceMuted(next); voiceRoomRef.current?.setMuted(next); }}>
+                    {voiceMuted ? "Unmute Mic" : "Mute Mic"}
+                  </button>
+                )}
+                {voiceStatus && <span className="muted">{voiceStatus}</span>}
+              </div>
+            </div>
+            {(() => {
+              const base = questHttpsOrigin || window.location.origin;
+              const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
+              const c1Url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+              return (
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", background: "#fff", color: "#0f172a", padding: "6px 10px", borderRadius: "8px" }}>
+                  <img src={buildServerQrImageUrl(c1Url)} alt="Quest 3 Multi-VR Join QR Code" width={92} height={92} style={{ display: "block" }} />
+                  <div style={{ fontSize: "11px", maxWidth: "180px" }}>
+                    <strong>Scan on Quest 3</strong>
+                    <div>Auto-joins room <code>{sanitizeRoomCode(coPresenceRoomInput || ws || "HOUSE1")}</code> as Client 1 over LAN HTTPS.</div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
       </section>
