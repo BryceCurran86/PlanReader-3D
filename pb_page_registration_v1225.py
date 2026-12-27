@@ -18,8 +18,9 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import pb_auto_geometry_v1219 as auto
 import pb_memory_stability_v1220 as memory
 import pb_page_title_authority as title_authority
+from pb_sheet_names import SHEET_TYPES, sheet_names, sheet_type
 
-VERSION = "1.2.25"
+VERSION = "1.2.26"
 SETTING_PREFIX = "page_registration_v1225_"
 
 # Process-local only: Streamlit reruns reuse this module, but a process restart
@@ -673,8 +674,15 @@ def repair_document_registration(app: Any, document_id: int, *, initial_index: b
             pending.append((page, meta, analysis, page_type))
         # The drawing title comes from the page-title authority, resolved across
         # the document's sheets; it fails closed instead of guessing.
+        try:
+            printed = sheet_names([pdf.load_page(i) for i in range(len(pdf))]) if pdf is not None else {}
+        except Exception:
+            printed = {}
         for (page, meta, _analysis, page_type), result in zip(pending, title_authority.resolve_document([item[2] for item in pending])):
             meta.update(result.meta())
+            if not meta.get("title") and printed.get(int(page.get("page_no") or 0) - 1):
+                meta.update(title=printed[int(page["page_no"]) - 1], title_source="same_place",
+                            title_reason="printed in the same place on every sheet of the set")
             resolved_type, confidence, evidence = resolved_title_role_fallback(
                 page_type, meta["confidence"], meta["evidence"], result)
             if resolved_type != page_type:
@@ -687,14 +695,22 @@ def repair_document_registration(app: Any, document_id: int, *, initial_index: b
                 # an already indexed document on repair/reprocess.
                 if initial_index and auto.page_relevance(resolved_type)[0]:
                     app.lexecute("UPDATE pages SET selected=1 WHERE id=?", (int(page["id"]),))
+            named = sheet_type(meta.get("title"))
+            if named and named != page_type:
+                # the sheet says what it is: a phrase found elsewhere on the page never outvotes its own printed name
+                app.lexecute("UPDATE pages SET page_type=? WHERE id=?", (named, int(page["id"])))
+                page_type = named
+                meta.update(confidence=max(int(meta.get("confidence") or 0), 90), evidence="printed sheet name: " + str(meta["title"]))
             page_no = int(page.get("page_no") or 0)
             final_label = _authoritative_page_label(page.get("page_label"), page_no, result.sheet_number)
+            if re.fullmatch(r"page\s+\d+", final_label, re.I) and meta.get("title"):
+                final_label = _norm(f"{result.sheet_number or ''} {meta['title']}")
             if final_label != _norm(page.get("page_label")):
                 app.lexecute("UPDATE pages SET page_label=? WHERE id=?", (final_label, int(page["id"])))
             meta["drawing_no"] = final_label
             app.set_workspace_setting(int(doc["workspace_id"]), _meta_key(int(page["id"])), json.dumps(meta, separators=(",", ":")))
             updated.append({"page_id": int(page["id"]), "page_no": page_no, "label": final_label,
-                            "title": result.title, "type": page_type, "confidence": meta["confidence"]})
+                            "title": str(meta.get("title") or ""), "type": page_type, "confidence": meta["confidence"]})
     finally:
         if pdf is not None:
             try:
@@ -760,6 +776,16 @@ def drawing_register_page(app: Any, workspace: Dict[str, Any]) -> None:
     metadata = _meta_for_pages(
         app, workspace_id, pages, registration_settings=registration_settings
     )
+    # sheets registered before their printed names were read are named once, without asking; an entry typed by hand is never changed
+    old = sorted({int(d) for p, d in zip(pages["id"], pages["document_id"]) if not metadata.get(int(p), {}).get("manual")
+                  and metadata.get(int(p), {}).get("version") != VERSION})
+    asked = f"register_named_{workspace_id}_{VERSION}"
+    if old and hasattr(app.st, "session_state") and not app.st.session_state.get(asked):
+        app.st.session_state[asked] = True
+        with app.st.spinner("Reading the name printed on each sheet…"):
+            for doc_id in old:
+                repair_document_registration(app, doc_id)
+        app.st.rerun()
     pages["drawing_title"] = [metadata.get(int(pid), {}).get("title", "") for pid in pages["id"]]
     pages["sheet_number"] = [metadata.get(int(pid), {}).get("sheet_number", "") for pid in pages["id"]]
     pages["confidence"] = [metadata.get(int(pid), {}).get("confidence", "") for pid in pages["id"]]
@@ -862,6 +888,11 @@ def apply(app: Any) -> None:
     app.classify_page = classify_page
     base_index = app.index_document_pages
     base_process = app.process_document
+
+    kinds = getattr(app, "PAGE_TYPES", None)
+    if isinstance(kinds, list):
+        at = kinds.index("Other") if "Other" in kinds else len(kinds)
+        kinds[at:at] = [k for k in SHEET_TYPES if k not in kinds]
 
     def _indexed(document_id: int, *args, **kwargs):
         initial_index = not app.lquery("SELECT id FROM pages WHERE document_id=?", (int(document_id),))

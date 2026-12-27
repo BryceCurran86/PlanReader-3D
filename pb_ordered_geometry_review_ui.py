@@ -4,6 +4,7 @@ Use the existing bounded geometry cache for immutable candidate reports and
 overlays within one session. The ordered controller is the only producer.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from pb_geometry_fixed_wall_pipeline import (
     CONTROLLER_VERSION, REVIEW_STAGES, render_colour_coded_trace_overlay, render_fixed_regions, run_ordered_geometry,
 )
 from pb_shared_pdf_geometry_cache import GeometryCacheKey, SharedPdfGeometryCache
+from pb_sheet_names import sheet_type
 
 ORDERED_REVIEW = "Residential ordered geometry review"
 EXISTING_TOOLS = "Existing guided and manual measurement tools"
@@ -260,6 +262,26 @@ def ordered_review_overlay(session, source, report, page_index, *, colour_coded=
     return cache.get_or_compute(key, render)
 
 
+@lru_cache(maxsize=16)
+def _sheet_names_of(path, digest):
+    from pb_sheet_names import sheet_names
+
+    with fitz.open(path) as doc:
+        return sheet_names([doc[i] for i in range(len(doc))])
+
+
+def printed_sheet_names(source):
+    """The name printed on each sheet, by page index."""
+    try:
+        return dict(_sheet_names_of(str(source.path), source.digest))
+    except (RuntimeError, ValueError, OSError):
+        return {}
+
+
+def _words(value):
+    return str(value or "").replace("_", " ").strip().capitalize()
+
+
 def no_floor_plan_message(path):
     """Why nothing was measured, and what to do: a set of scanned pictures reads differently from a set with no floor plan."""
     with fitz.open(path) as doc:
@@ -341,9 +363,11 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         if report is None:
             st.info("Run the review once. Changing pages will reuse the same document result.")
             return
-        st.dataframe([{"PDF page": row["page_index"]+1, "Classification": row["classification"],
-                       "Source route": row["source_route"] or "Evidence only"}
-                      for row in report["page_selection"]], use_container_width=True)
+        _names=printed_sheet_names(source)
+        st.dataframe([{"PDF page": row["page_index"]+1, "Sheet": _names.get(row["page_index"]) or "No name printed",
+                       "Kind of sheet": sheet_type(_names.get(row["page_index"])) or _words(row["classification"]),
+                       "Used for": "Measured as a floor plan" if row.get("selected") else "Notes, heights and sizes"}
+                      for row in report["page_selection"]], use_container_width=True, hide_index=True)
         if not report["pages"]:
             st.warning(no_floor_plan_message(source.path))
         ms = report.get("multistorey_rollup") or {}
