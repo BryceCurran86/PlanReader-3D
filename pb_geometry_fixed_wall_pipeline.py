@@ -266,7 +266,8 @@ def _one_plan_at_a_time(source,report,*,progress=lambda stage:None):
     payload=Path(source).read_bytes(); split,holds=one_plan_per_page(payload,plans)
     with TemporaryDirectory(prefix='one-plan-per-page-') as folder:
         copy=Path(folder)/'plans.pdf'; copy.write_bytes(split)
-        report=_run_upright_geometry(copy,progress=progress)
+        from pb_residential_plan_corrections import plans_set_apart
+        with plans_set_apart({i:(n,k+1) for i,(n,k) in holds.items()}): report=_run_upright_geometry(copy,progress=progress)
     digest=sha256(split).hexdigest()
     for page in report['pages']:
         if page['page_index'] in holds:

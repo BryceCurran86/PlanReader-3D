@@ -22,6 +22,7 @@ SECTIONS = ("Floors", "Ceilings", "Internal walls", "External walls", "Doors and
 ALL_TRADES = ("Painting", "Plastering", "Flooring", "Tiling", "Waterproofing", "Carpentry", "Cabinetry", "Glazing", "Cladding",
               "Roofing", "Concreting", "Insulation", "Electrical", "Plumbing")
 MEASURED, ESTIMATE, REVIEW = "Measured", "Estimate", "Needs review"
+CONFIRMED = "Confirmed by you"
 _TOLERANCE = 0.02
 
 
@@ -82,7 +83,9 @@ def overlapping_spaces(regions: Sequence[Mapping[str, Any]], counted_ids: Sequen
     from shapely.geometry import Polygon
 
     m2, wanted = (float(mm_per_pt) / 1000.0) ** 2, set(counted_ids)
-    shapes = [(str(r.get("region_id")), str(r.get("display_name") or ""), Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in regions or ()
+    # a room standing in a hole of the one round it shares no floor with it
+    shapes = [(str(r.get("region_id")), str(r.get("display_name") or ""),
+               Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or r.get("holes_pdf_pts") or () if len(h) >= 3]).buffer(0)) for r in regions or ()
               if str(r.get("region_id")) in wanted and len(r.get("polygon_pdf_pts") or ()) >= 3]
     out = []
     for i, (a, a_name, p) in enumerate(shapes):
@@ -189,6 +192,38 @@ def levels_on_one_plan(lines: Sequence[str]) -> tuple[int, ...]:
 
 
 A_ROOM_NOT_READ_M2 = 10.0
+SMALL_SHARE = 0.02             # what is missing changes a total by no more than this: the total is an estimate, not held
+
+
+def _hold(row: dict[str, Any], why: str, share: float | None = None) -> None:
+    """Say what is wrong with a total. It is held for review, unless the most it can be out by is known and small."""
+    small = share is not None and share <= SMALL_SHARE
+    if not small:
+        row["status"] = REVIEW
+    elif row["status"] == MEASURED:
+        row["status"] = ESTIMATE
+    row["note"] = f"{why}{f' (no more than {max(share * 100, 0.1):.1f}% of it)' if small else ''}. {row['note']}".strip()
+
+
+def _share_still_in_the_walls(key: str, openings: Sequence[Mapping[str, Any]], tags_not_read: Sequence[Mapping[str, Any]], wall_m2: float | None) -> float | None:
+    """The most a wall area can be out by for the doors and windows that are not taken out of it."""
+    if not wall_m2:
+        return None
+    faces = 2 if key == "inner_wall" else 1
+    m2 = 0.0
+    for o in openings:
+        if _num(o.get("opening_area_m2")) or (key == "outer_wall" and o.get("wall_location") == "internal"):
+            continue
+        wide = _num(o.get("takeoff_width_mm")) or _num(o.get("geometric_width_mm"))
+        if not wide:
+            return None
+        m2 += wide / 1000.0 * 2.4 * faces
+    for row in tags_not_read:
+        if key == "outer_wall" and row.get("kind") != "window":
+            continue
+        # one the plan tags and nobody read: as big as a wide window, or a wide door
+        m2 += max(0, int(row["tags_printed"]) - int(row["openings_read"])) * (4.5 if row.get("kind") == "window" else 2.2) * faces
+    return m2 / wall_m2
 
 
 def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, str]:
@@ -299,7 +334,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             unknown = finish in ("unspecified", "unknown", "")
             trade = "Tiling" if "til" in finish else "Concreting" if finish in ("concrete", "epoxy") else "Flooring"
             add(f"floor.{finish or 'unspecified'}", "Floors", "Finish not printed on the plan" if unknown else f"{_words(finish).capitalize()} floor",
-                area, "m²", (trade,), kind="part", of="floor", status=REVIEW if unknown else MEASURED)
+                area, "m²", (trade,), kind="part", of="floor",
+                note="The area is measured. Choose the finish before ordering" if unknown else "")
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
     add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
         note="Left out of the floor and ceiling totals")
@@ -407,7 +443,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     for key, item in (("square_set_lm", "Square set"), ("shadowline_lm", "Shadowline"), ("cornice_lm", "Cornice")):
         guess = key == "cornice_lm" and any(s in str(junction.get("primary_cornice_style")) for s in ("tbc", "not_specified"))
         add(f"cornice.{key[:-3]}", section, item, junction.get(key), "lm", ("Plastering",), kind="part", of="cornice",
-            status=REVIEW if guess else MEASURED, note="Cornice type is not printed on the plan" if guess else "")
+            note="The length is measured. The cornice type is not printed on the plan, so choose it before ordering" if guess else "")
     if junction:
         checks.append(_check("Ceiling joins add up", total, [junction.get(k) for k in ("square_set_lm", "shadowline_lm", "cornice_lm")], "lm"))
 
@@ -430,7 +466,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if length is not None:
             checks.append(_check("Membrane floors, showers and turn-ups add up", whole, [floor_part, shower_part, length * 0.15], "m²"))
     add("tile_skirting", "Wet areas", "Tile skirting", sk.get("total_wet_area_tile_skirting_lm"), "lm", ("Tiling",))
-    add("niches", "Wet areas", "Wall niches", niches or None, "No.", ("Tiling",), status=REVIEW,
+    add("niches", "Wet areas", "Wall niches", niches or None, "No.", ("Tiling",), status=ESTIMATE,
         note="Labelled on the floor plan. Their sides are not in the wall tiles, so check the size")
     add("waterstop", "Wet areas", "Doorway waterstop angles", wet.get("doorway_waterstop_angles_lm"), "lm", ("Waterproofing",))
 
@@ -537,12 +573,14 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         missing = round(sum(g["area_m2"] for g in gaps), 2)
         checks.append({"check": "Rooms fill the space inside the outer wall", "total": 0, "sum_of_parts": missing, "difference": missing, "unit": "m²",
                        "passed": not gaps, "spaces": gaps})
-        add("floor_left", "Floors", "Inside the house but in no room: cupboards, benches or stairs", missing, "m²", (), status=REVIEW,
+        floor_m2 = next((_num(r["quantity"]) for r in t.rows if r["key"] == "floor"), None)
+        share = missing / floor_m2 if floor_m2 else None
+        add("floor_left", "Floors", "Inside the house but in no room: cupboards, benches or stairs", missing, "m²", (),
+            status=ESTIMATE if share is not None and share <= SMALL_SHARE else REVIEW,
             note="Not in the floor total. Add it where the floor runs under")
         for r in t.rows:
             if gaps and (r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
-                r["status"] = REVIEW
-                r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so this total may be short. {r['note']}".strip()
+                _hold(r, f"{missing:.1f} m² of floor inside the house is in no room, so this total may be short", share)
             elif missing >= A_ROOM_NOT_READ_M2 and r["key"] in ("frame", "frame.inner", "plates"):
                 r["status"] = REVIEW                               # the inside walls round floor nobody read are not in it
                 r["note"] = f"{missing:.1f} m² of floor inside the house is in no room, so its inside walls may be missing here. {r['note']}".strip()
@@ -607,8 +645,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if shared and r["quantity"] is not None and (
                 r["kind"] == "total" and r["key"] in ("floor", "ceiling", "inner_wall", "skirting", "cornice", "frame", "plates") or r["of"] in ("cornice", "frame")
                 and r["key"] != "frame.outer"):
-            r["status"] = REVIEW
-            r["note"] = f"{sum(s['shared_floor_m2'] for s in shared):.1f} m² of floor is in two rooms. {r['note']}".strip()
+            both = sum(s["shared_floor_m2"] for s in shared)
+            floor_m2 = next((_num(x["quantity"]) for x in t.rows if x["key"] == "floor"), None)
+            _hold(r, f"{both:.1f} m² of floor is in two rooms", both / floor_m2 if floor_m2 else None)
     outline_m2 = _num((outer_wall or {}).get("footprint_area_m2")) if (outer_wall or {}).get("status") == "CANDIDATE" else None
     # far apart, the printed figure is the area of something else (the whole building, or the lot)
     if printed_floor_area_m2 and outline_m2 and abs(outline_m2 / printed_floor_area_m2 - 1.0) <= 0.35:
@@ -649,11 +688,16 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     r["note"] = ("This set has more than one floor plan and no stair shows how they stand on each other, so the roof and slab "
                                  f"may be counted on more than one floor. {r['note']}").strip()
     for key, why in openings_still_in_the_walls(takeoff.get("openings") or (), tags_not_read).items():
+        whole = next((_num(r["quantity"]) for r in t.rows if r["key"] == key), None)
+        share = _share_still_in_the_walls(key, takeoff.get("openings") or (), tags_not_read, whole)
         for r in t.rows:
             if (r["key"] == key or r["of"] == key) and r["quantity"] is not None:
-                r["status"] = REVIEW
                 if r["key"] == key:
-                    r["note"] = f"{why}. {r['note']}".strip()
+                    _hold(r, why, share)
+                elif share is None or share > SMALL_SHARE:
+                    r["status"] = REVIEW
+                elif r["status"] == MEASURED:
+                    r["status"] = ESTIMATE
     typed = sorted({(opening_height_kind(o.get("opening_category")), _num(o.get("opening_height_mm"))) for o in takeoff.get("openings") or ()
                     if (o.get("height_evidence") or {}).get("height_source") == "entered_by_the_estimator"})
     if typed:
@@ -687,7 +731,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     checks.append({"check": "No quantity is listed twice", "total": len(rows), "sum_of_parts": len(rows) - len(problems), "difference": -len(problems),
                    "unit": "No.", "passed": not problems, "problems": problems})
     return {"schema_version": SCHEMA_VERSION, "rows": rows, "checks": checks, "all_checks_passed": all(c["passed"] for c in checks),
-            "rows_needing_review": sum(r["status"] == REVIEW for r in rows), "quantity_authorized": False, "commercial_publishable": False}
+            "rows_needing_review": sum(r["status"] == REVIEW for r in rows), "quantity_authorized": False, "commercial_publishable": False,
+            **({"storeys_may_overlap": True} if storeys_may_overlap else {})}
 
 
 def schedule_problems(rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -735,7 +780,7 @@ def building_totals(schedules: Sequence[Mapping[str, Any]], unread_pages: Sequen
         levels = [max(1, len(s.get("levels_on_this_plan") or ())) for s in schedules]
         values = [r["quantity"] * n if r and r["quantity"] is not None else None for r, n in zip(found, levels)]
         ready = bool(values) and all(v is not None for v in values)
-        status = REVIEW if not ready else next((x for x in (REVIEW, ESTIMATE) if any(r["status"] == x for r in found)), MEASURED)
+        status = REVIEW if not ready else next((x for x in (REVIEW, ESTIMATE, CONFIRMED) if any(r["status"] == x for r in found)), MEASURED)
         note = "" if ready else "; ".join(dict.fromkeys(r["note"] for r in found if r and r["quantity"] is None)) or "Not measured on every storey"
         if ready and status != MEASURED:
             note = " ".join(dict.fromkeys(r["note"].split(". ")[0].rstrip(".") + "." for r in found if r["status"] == status and r["note"]))

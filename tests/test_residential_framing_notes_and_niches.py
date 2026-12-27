@@ -47,5 +47,5 @@ def test_niche_labels_are_counted_and_notes_are_not():
 def test_bulkheads_and_niches_have_their_own_rows():
     rows = {r["key"]: r for r in build_takeoff_schedule({}, bulkheads={"bulkhead_count": 7, "total_length_lm": 8.026, "printed_depth_mm": 300}, niches=2)["rows"]}
     assert rows["bulkheads"]["quantity"] == 8.026 and rows["bulkheads"]["status"] == "Estimate"
-    assert rows["niches"]["quantity"] == 2 and rows["niches"]["status"] == "Needs review"
+    assert rows["niches"]["quantity"] == 2 and rows["niches"]["status"] == "Estimate"
     assert not {"bulkheads", "niches"} & {r["key"] for r in build_takeoff_schedule({}, bulkheads={"status": "NO_KEY", "bulkheads": []})["rows"]}

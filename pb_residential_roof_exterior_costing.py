@@ -971,7 +971,7 @@ def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeo
     review_notes = {
         row["key"]: row.get("note") or "Quantity requires review"
         for row in schedule.get("rows") or ()
-        if row.get("status") == "Needs review"
+        if row.get("status") == "Needs review" or "choose" in str(row.get("note") or "").lower()       # measured, with the product still to pick
     }
     rate_parents = {
         "internal_walls_dry_plasterboard": "inner_wall",

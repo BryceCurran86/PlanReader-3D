@@ -50,7 +50,7 @@ _NOT_MEASURED = {
 }
 
 
-_REVIEW_CACHE_REVISION = "7"    # raise it when the reading changes, so a saved review is read again
+_REVIEW_CACHE_REVISION = "8"    # raise it when the reading changes, so a saved review is read again
 
 
 def registered_review_source(path, *, workspace_id, document_id, registered_sha):
@@ -186,6 +186,34 @@ def _what_is_missing(st, report, source, key):
                            mime="application/pdf", key=f"ordered_completeness_pdf_{key}")
 
 
+def _to_check(st, report, source, key):
+    """At most five things to settle for the whole set, first on the screen. Returns the report with the settled rows marked."""
+    from pb_plan_editor_ui import corrections_folder
+    from pb_residential_review_questions import HEIGHTS, answer_to, review_questions, save_answer, saved_answers, with_answers
+
+    folder = corrections_folder()
+    report = with_answers(report, saved_answers(folder, source.digest))
+    asked = review_questions(report)
+    if not hasattr(st, "expander") or not hasattr(st, "button"):
+        return report
+    if not asked:
+        st.success("Nothing is left to check on this plan.")
+        return report
+    st.write(f"**{len(asked)} thing{'s' if len(asked) > 1 else ''} to check**")
+    for n, q in enumerate(asked, 1):
+        with st.expander(f"{n}. {q['title']} (PDF page {', '.join(str(i + 1) for i in q['pages'])})"):
+            st.write(q["what_to_do"])
+            for reason in q["reasons"][:12]:
+                st.caption(f"PDF page {reason['page_index'] + 1}: {reason['text']}")
+            st.dataframe([{"PDF page": r["page_index"] + 1, "Item": r["item"], "Quantity": r["quantity"], "Unit": r["unit"]} for r in q["rows"]],
+                         use_container_width=True, hide_index=True)
+            if q["topic"] != HEIGHTS and answer_to(q) and st.button("These are right", key=f"settled_{key}_{q['topic']}"):
+                save_answer(folder, source.digest, q["topic"], answer_to(q))
+                if hasattr(st, "rerun"):
+                    st.rerun()
+    return report
+
+
 def pages_without_a_wall_height(report):
     """Pages whose walls are held only because no height is printed, in page order."""
     out = []
@@ -211,7 +239,10 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     usual = usual_heights()
     typed = {**({ANY_PAGE: usual.pop("wall")} if "wall" in usual else {}), **entered_wall_heights(session, source)}
     typed_openings = {**usual, **entered_opening_heights(session, source)}
-    key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())]))
+    from pb_plan_editor_ui import corrections_kept
+    put_right = corrections_kept(source.digest)
+    key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())])
+                           + (f"-plan:{sha256(json.dumps(put_right, sort_keys=True).encode()).hexdigest()[:16]}" if put_right else ""))
     if refresh:
         if not launch:
             raise ValueError("Refresh requires an explicit ordered review launch.")
@@ -227,7 +258,8 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     if not launch:
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
-    with wall_heights_entered(typed), opening_heights_entered(typed_openings):
+    from pb_residential_plan_corrections import plan_corrections
+    with wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
             source,
@@ -343,6 +375,41 @@ def _import_rates(st, company_db, saved_rb, key):
             st.dataframe(past, hide_index=True, use_container_width=True)
 
 
+def _editor(st, source, report, page, key):
+    from pb_plan_editor_ui import render_plan_editor
+
+    def read_again():
+        with st.spinner("Measuring again with your changes..."):
+            ordered_review_report(st.session_state, source, launch=True)
+        if hasattr(st, "rerun"):
+            st.rerun()
+    render_plan_editor(st, source, report, page, key=key, read_again=read_again)
+
+
+def render_plan_to_put_right(st, *, path, workspace_id, document_id, registered_sha, page_index):
+    """The take-off's own reading of one sheet, to be put right by clicking on the plan."""
+    try:
+        source = registered_review_source(path, workspace_id=workspace_id, document_id=document_id, registered_sha=registered_sha)
+        report = ordered_review_report(st.session_state, source)
+        if report is None:
+            st.info("The plan has not been measured yet in this session.")
+            if not st.button("Measure this plan", type="primary", key=f"plan_fix_measure_{workspace_id}_{document_id}"):
+                return
+            live = st.empty()
+            with st.spinner("Reading the plan..."):
+                report = ordered_review_report(st.session_state, source, launch=True, progress=lambda message: live.info(message))
+            live.empty()
+        pages = [p for p in report["pages"] if p["page_index"] == page_index and p["status"] == "CANDIDATE"]
+        if not pages:
+            measured = sorted({p["page_index"] + 1 for p in report["pages"] if p["status"] == "CANDIDATE"})
+            st.info("This sheet is not measured as a floor plan." + (f" Pick PDF page {', '.join(map(str, measured))} to see the plan." if measured else ""))
+            return
+        for n, page in enumerate(pages):
+            _editor(st, source, report, page, f"{workspace_id}_{document_id}_{page_index}_{n}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        st.error(f"The plan could not be shown: {exc}")
+
+
 def render_ordered_geometry_review(st, *, path, workspace_id, document_id, registered_sha,
                                    selected_page_index, on_load_to_workspace=None):
     """Ordered review does not enter the old guided/quantity/VR UI path."""
@@ -370,6 +437,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                       for row in report["page_selection"]], use_container_width=True, hide_index=True)
         if not report["pages"]:
             st.warning(no_floor_plan_message(source.path))
+        report=_to_check(st,report,source,f"{workspace_id}_{document_id}")
         ms = report.get("multistorey_rollup") or {}
         if ms.get("is_multistorey"):
             st.info(
@@ -853,6 +921,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                               format_func=lambda n:f"PDF page {n+1}",
                               key=f"ordered_review_sheet_{workspace_id}_{document_id}_{source.digest}")
         row = next(p for p in report["pages"] if p["page_index"] == chosen)
+        for _n, _plan in enumerate(p for p in report["pages"] if p["page_index"] == chosen and p["status"] == "CANDIDATE" and p.get("residential_review")):
+            _editor(st, source, report, _plan, f"ordered_{workspace_id}_{document_id}_{chosen}_{_n}")
         st.image(ordered_review_overlay(st.session_state, source, report, chosen), use_container_width=True)
         st.caption("Colour-coded trace overlay: Walls (blue) · Doors (green) · Windows (orange) · Openings (yellow) · Unmatched hashes (red-magenta)")
         st.image(ordered_review_overlay(st.session_state, source, report, chosen, colour_coded=True), use_container_width=True)

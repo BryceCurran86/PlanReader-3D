@@ -226,6 +226,16 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         nominal_external_thickness_mm=structural_auth.get("external_wall_thickness_mm"),
         wall_inventory_sha256=structural_auth.get("wall_inventory_sha256"),
     )
+    if result.get("trace_method")!="outlined_vector_cad_review":
+        # that route reads the estimator's corrections as it traces; here they are put on the finished trace
+        from pb_residential_plan_corrections import corrected_openings, corrected_rooms, corrections_for
+        from pb_shared_native_vector_inventory import shared_native_drawings as _drawings
+        def _drawn_lines():
+            with fitz.open(source) as doc:
+                return [((float(i[1].x),float(i[1].y)),(float(i[2].x),float(i[2].y))) for d in _drawings(doc[page_index]) for i in d.get("items") or () if i[0]=="l"]
+        if corrections_for(page_index):
+            result["openings"]=corrected_openings(result.get("openings",()),page_index,scale,_drawn_lines)
+            result["regions"]=corrected_rooms(result.get("regions",()),page_index,scale)
     raw_regions = _bind_native_room_labels_to_unclassified_regions(
         result.get("regions", ()),
         words,
@@ -253,6 +263,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             outer_wall=outer_wall_proved_by_printed_size(
                 shared_native_drawings(doc[page_index]),words,mm_per_pt=scale,
                 openings=result.get("openings",()),regions=consolidated_regions)
+    from pb_residential_plan_corrections import corrected_outer_wall
+    traced_wall,outer_wall=outer_wall,corrected_outer_wall(outer_wall,page_index,scale)
+    if outer_wall is not traced_wall: result["exterior_wall_envelope"]=outer_wall
     multi_sheet_alignment=authenticate_multi_sheet_alignment(
         registration,
         floor_plan_page_index=page_index,

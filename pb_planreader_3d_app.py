@@ -6500,6 +6500,9 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     if regular_file(page.get("image_path")) is None:
         st.error("The selected drawing image could not be rendered. Check its registered source.")
         return
+    # The take-off's own reading is the one shown and put right here. The older wall trace never sets a quantity and can draw the outside wall in
+    # the wrong place, so it runs only when it is asked for.
+    old_trace=bool(st.checkbox("Also run the older wall trace, to compare (it sets no quantities)",value=False,key=f"older_wall_trace_{page['id']}"))
     # Live progress is drawn into bounded Streamlit placeholders while the
     # same source-native worker runs. This NEVER persists a wall/door/quantity.
     live_status=st.empty()
@@ -6576,7 +6579,10 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         (int(page["document_id"]),),
     )
     doc_path=Path(str(doc_rows[0].get("path") or "")) if doc_rows else None
-    if doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf":
+    if not old_trace:
+        native_trace_key+="_not_run"
+        st.session_state[native_trace_key]={"digest":None,"summary":{"status":"abstained","reason_codes":["older_wall_trace_not_run"]},"png":None}
+    elif doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf":
         digest=hashlib.sha256(doc_path.read_bytes()).hexdigest()
         stored_sha=str(doc_rows[0].get("sha256") or "").strip().lower()
         # Optional document-wide live monitor, deliberately user-triggered.
@@ -6725,7 +6731,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
             },"png":None,
         }
     native_trace=st.session_state[native_trace_key]
-    if doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf" and native_trace.get("digest")==digest and (not stored_sha or stored_sha==digest):
+    if old_trace and doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf" and native_trace.get("digest")==digest and (not stored_sha or stored_sha==digest):
         render_trace_history(st, st.session_state.get(history_key,()), history_key)
         from pb_live_reconstruction_3d import render_live_reconstruction
         render_live_reconstruction(st,doc_path=doc_path,digest=digest,page_index=selected_pdf_page-1,key=history_key)
@@ -6734,178 +6740,186 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     zones=lquery("SELECT * FROM mapped_zones WHERE page_id=? ORDER BY id",(int(page["id"]),))
     tab_review,tab0,tab1,tab2,tab3=st.tabs(["Guided plan review","Draw measurements","Scale","Map zone","Saved zones"])
     with tab_review:
-        from pb_guided_plan_review_ui import render_guided_plan_review
-        render_guided_plan_review(
-            st, workspace=workspace, page=page, native_trace=native_trace,
-            doc_path=doc_path, registered_sha=doc_rows[0].get("sha256") if doc_rows else None,
-            connect=local_connect, line_editor=plan_line_editor,
+        from pb_ordered_geometry_review_ui import render_plan_to_put_right
+        render_plan_to_put_right(
+            st, path=doc_path, workspace_id=int(workspace["id"]), document_id=int(page["document_id"]),
+            registered_sha=doc_rows[0].get("sha256") if doc_rows else None, page_index=int(page["page_no"])-1,
         )
+        if old_trace:
+            from pb_guided_plan_review_ui import render_guided_plan_review
+            render_guided_plan_review(
+                st, workspace=workspace, page=page, native_trace=native_trace,
+                doc_path=doc_path, registered_sha=doc_rows[0].get("sha256") if doc_rows else None,
+                connect=local_connect, line_editor=plan_line_editor,
+            )
     with tab0:
         pxpm=to_float(page.get("px_per_m"))
-        st.markdown("### New source-native wall trace — first stage")
         native_report=native_trace.get("summary") or {}
-        st.caption(
-            f"Selected original PDF page {int(page['page_no'])} of "
-            f"{native_report.get('document_page_count', '?')} · "
-            f"{page.get('page_label') or 'Drawing'} · "
-            "Live stages show original wall candidates, openings and "
-            "candidate rooms; they do not produce commercial takeoffs."
-        )
-        # A combined review registered for this exact original source (by its SHA-256) can deliver its sealed,
-        # independently figured finish rows without the provisional traced region polygons. Explicit opt-in; no
-        # inferred new area. The registry, not a per-project branch here, decides which sources have one.
-        from pb_source_registered_family_issuers import (
-            registered_source_customer_review as _registered_review,
-        )
-        _source_review=_registered_review(native_trace.get("digest"))
-        if (
-            _source_review is not None
-            and doc_path and doc_path.is_file()
-            and not (
-                stored_sha and stored_sha!=native_trace.get("digest")
-            )
-        ):
-            with st.expander(_source_review.label, expanded=False):
-                st.caption(_source_review.caption)
-                review_key=f"registered_source_review_{page['document_id']}"
-                if st.button(
-                    "Verify original and prepare the registered customer review rows",
-                    key=f"registered_source_review_issue_{page['document_id']}",
-                ):
-                    from pb_source_registered_family_issuers import (
-                        issue_registered_source_customer_review,
-                    )
-                    with st.spinner("Verifying the registered original source seals..."):
-                        issued=issue_registered_source_customer_review(
-                            doc_path, workspace_id=int(workspace["id"]),
-                        )
-                    if issued.status=="FIRM_SOURCE_CUSTOMER_TO_REVIEW":
-                        st.session_state[review_key]={
-                            "sha":native_trace["digest"],
-                            "customer_rows":issued.customer_rows,
-                            "family_counts":issued.family_counts,
-                            "expected_row_count":issued.expected_row_count,
-                        }
-                    else:
-                        st.session_state.pop(review_key,None)
-                        st.warning(
-                            "Original source finish review blocked: "
-                            + ", ".join(issued.reason_codes)
-                        )
-                previous=st.session_state.get(review_key,{})
-                if previous.get("sha")==native_trace.get("digest"):
-                    signed_rows=previous.get("customer_rows") or ()
-                    expected_rows=int(previous.get("expected_row_count") or 0)
-                    if expected_rows and len(signed_rows)==expected_rows:
-                        review_df=pd.DataFrame([{
-                            "Element":r["element"],
-                            "Room":r["location"],
-                            "Finish":r["finish_system"],
-                            "Quantity":r["quantity"],
-                            "Unit":r["unit"],
-                            "Source page":r["source_page"],
-                            "Review status":r["quantity_status"],
-                        } for r in signed_rows])
-                        st.dataframe(
-                            review_df,use_container_width=True,hide_index=True,
-                        )
-                        st.download_button(
-                            f"Export {expected_rows} signed source review rows (CSV)",
-                            data=review_df.to_csv(index=False).encode("utf-8"),
-                            file_name=f"{_source_review.export_file_stem}.csv",
-                            mime="text/csv",
-                            key=f"registered_source_review_export_{page['document_id']}",
-                        )
-                        st.caption(
-                            "Source-verified output for review; no implicit "
-                            "room-surface additions, wall deductions, benchmark "
-                            "score or final customer publication."
-                        )
-        source_mode=(native_report.get("source_modality") or {}).get("route")
-        internal_doors=native_report.get("source_internal_door_completeness") or {}
-        door_marks=internal_doors.get("marks") or []
-        if door_marks:
-            hinged=int(internal_doors.get("hosted_swing_count") or 0)
-            cavity=int(
-                internal_doors.get("cavity_slider_geometry_authenticated_count") or 0
-            )
-            unhosted=int(internal_doors.get("unhosted_swing_symbol_count") or 0)
-            unknown_sliders=max(
-                0,int(internal_doors.get("cavity_slider_callout_count") or 0)-cavity,
-            )
+        if old_trace:
+            st.markdown("### New source-native wall trace — first stage")
+            native_report=native_trace.get("summary") or {}
             st.caption(
-                f"Internal doorway source topology: {hinged} hosted hinged "
-                f"+ {cavity} source-jamb cavity sliders; "
-                f"{unhosted + unknown_sliders} unhosted symbol(s). "
-                "Door areas and frozen scoring are NOT authorised by this overlay."
+                f"Selected original PDF page {int(page['page_no'])} of "
+                f"{native_report.get('document_page_count', '?')} · "
+                f"{page.get('page_label') or 'Drawing'} · "
+                "Live stages show original wall candidates, openings and "
+                "candidate rooms; they do not produce commercial takeoffs."
             )
-            with st.expander(
-                "Internal door source evidence — hinges, jambs, cavity sliders",
-                expanded=False,
+            # A combined review registered for this exact original source (by its SHA-256) can deliver its sealed,
+            # independently figured finish rows without the provisional traced region polygons. Explicit opt-in; no
+            # inferred new area. The registry, not a per-project branch here, decides which sources have one.
+            from pb_source_registered_family_issuers import (
+                registered_source_customer_review as _registered_review,
+            )
+            _source_review=_registered_review(native_trace.get("digest"))
+            if (
+                _source_review is not None
+                and doc_path and doc_path.is_file()
+                and not (
+                    stored_sha and stored_sha!=native_trace.get("digest")
+                )
             ):
-                st.dataframe(pd.DataFrame([{
-                    "Type": mark.get("kind"),
-                    "Source status": mark.get("status"),
-                    "Width (mm)": mark.get("label_width_mm"),
-                    "Original path IDs": ", ".join(
-                        str(pid) for pid in mark.get("native_path_ids",())
-                    ),
-                    "Native wall hosts": ", ".join(
-                        str(pid) for pid in mark.get("host_wall_native_path_ids",())
-                    ),
-                    "Physical opening approved": False,
-                } for mark in door_marks]),hide_index=True,use_container_width=True)
-                st.warning(
-                    "Original wall and jamb witnesses prove provisional "
-                    "door topology, not a room-area measurement, frame height, "
-                    "wall deduction or customer-approved door quantity."
+                with st.expander(_source_review.label, expanded=False):
+                    st.caption(_source_review.caption)
+                    review_key=f"registered_source_review_{page['document_id']}"
+                    if st.button(
+                        "Verify original and prepare the registered customer review rows",
+                        key=f"registered_source_review_issue_{page['document_id']}",
+                    ):
+                        from pb_source_registered_family_issuers import (
+                            issue_registered_source_customer_review,
+                        )
+                        with st.spinner("Verifying the registered original source seals..."):
+                            issued=issue_registered_source_customer_review(
+                                doc_path, workspace_id=int(workspace["id"]),
+                            )
+                        if issued.status=="FIRM_SOURCE_CUSTOMER_TO_REVIEW":
+                            st.session_state[review_key]={
+                                "sha":native_trace["digest"],
+                                "customer_rows":issued.customer_rows,
+                                "family_counts":issued.family_counts,
+                                "expected_row_count":issued.expected_row_count,
+                            }
+                        else:
+                            st.session_state.pop(review_key,None)
+                            st.warning(
+                                "Original source finish review blocked: "
+                                + ", ".join(issued.reason_codes)
+                            )
+                    previous=st.session_state.get(review_key,{})
+                    if previous.get("sha")==native_trace.get("digest"):
+                        signed_rows=previous.get("customer_rows") or ()
+                        expected_rows=int(previous.get("expected_row_count") or 0)
+                        if expected_rows and len(signed_rows)==expected_rows:
+                            review_df=pd.DataFrame([{
+                                "Element":r["element"],
+                                "Room":r["location"],
+                                "Finish":r["finish_system"],
+                                "Quantity":r["quantity"],
+                                "Unit":r["unit"],
+                                "Source page":r["source_page"],
+                                "Review status":r["quantity_status"],
+                            } for r in signed_rows])
+                            st.dataframe(
+                                review_df,use_container_width=True,hide_index=True,
+                            )
+                            st.download_button(
+                                f"Export {expected_rows} signed source review rows (CSV)",
+                                data=review_df.to_csv(index=False).encode("utf-8"),
+                                file_name=f"{_source_review.export_file_stem}.csv",
+                                mime="text/csv",
+                                key=f"registered_source_review_export_{page['document_id']}",
+                            )
+                            st.caption(
+                                "Source-verified output for review; no implicit "
+                                "room-surface additions, wall deductions, benchmark "
+                                "score or final customer publication."
+                            )
+            source_mode=(native_report.get("source_modality") or {}).get("route")
+            internal_doors=native_report.get("source_internal_door_completeness") or {}
+            door_marks=internal_doors.get("marks") or []
+            if door_marks:
+                hinged=int(internal_doors.get("hosted_swing_count") or 0)
+                cavity=int(
+                    internal_doors.get("cavity_slider_geometry_authenticated_count") or 0
                 )
-        if source_mode == "tiled_raster_underlay":
-            raster_count=len(
-                (native_report.get("raster_source_trace") or {}).get(
-                    "candidate_axis_segments_pdf_pts",[]
+                unhosted=int(internal_doors.get("unhosted_swing_symbol_count") or 0)
+                unknown_sliders=max(
+                    0,int(internal_doors.get("cavity_slider_callout_count") or 0)-cavity,
                 )
-            )
-            st.warning(
-                "Original PDF geometry is a TILED RASTER UNDERLAY, not native "
-                f"vector walls. New raster-source tracer found {raster_count} "
-                "unclassified source-ink line candidates (magenta). It cannot "
-                "prove physical external walls, rooms or measurements. "
-                "The legacy envelope detector is disabled."
-            )
-        native_codes=native_report.get("reason_codes") or ["new_trace_no_result"]
-        if native_trace.get("png"):
-            st.image(native_trace["png"],use_container_width=True,
-                caption="New source-native candidate wall strips (cyan/blue), temporary doorway closures (orange), candidate room rings (green). All require source review.")
-            st.caption(
-                f"Source wall strips: {native_report.get('wall_strip_count',0)}; "
-                f"temporary closures: {native_report.get('temporary_opening_closures',0)}; "
-                f"candidate enclosed regions: {native_report.get('candidate_enclosed_regions',0)}. "
-                "No exterior footprint, floor or wall quantities authorized."
-            )
-        if not native_report.get("exterior_physical_wall_authenticated"):
-            st.warning(
-                "EXTERNAL WALLS NOT YET VERIFIED: the coloured drawing lines "
-                "are unclassified source-ink candidates, not approved internal "
-                "or external walls. Nothing outside a verified building boundary "
-                "can be admitted to measurements. No legacy envelope fallback."
-            )
-            if native_report.get("external_wall_trace_reason"):
                 st.caption(
-                    "Exterior trace diagnostic: "
-                    + str(native_report["external_wall_trace_reason"])
+                    f"Internal doorway source topology: {hinged} hosted hinged "
+                    f"+ {cavity} source-jamb cavity sliders; "
+                    f"{unhosted + unknown_sliders} unhosted symbol(s). "
+                    "Door areas and frozen scoring are NOT authorised by this overlay."
                 )
-        if native_report.get("status")=="abstained":
-            st.warning(
-                "New tracing could not establish an enclosed room: "
-                + ", ".join(map(str, native_codes[:4]))
-                + ". The old envelope detector is NOT used as fallback."
-            )
-        else:
-            st.info(
-                "New engine found candidate enclosed regions only; "
-                "physical wall ownership and customer areas remain unverified."
-            )
+                with st.expander(
+                    "Internal door source evidence — hinges, jambs, cavity sliders",
+                    expanded=False,
+                ):
+                    st.dataframe(pd.DataFrame([{
+                        "Type": mark.get("kind"),
+                        "Source status": mark.get("status"),
+                        "Width (mm)": mark.get("label_width_mm"),
+                        "Original path IDs": ", ".join(
+                            str(pid) for pid in mark.get("native_path_ids",())
+                        ),
+                        "Native wall hosts": ", ".join(
+                            str(pid) for pid in mark.get("host_wall_native_path_ids",())
+                        ),
+                        "Physical opening approved": False,
+                    } for mark in door_marks]),hide_index=True,use_container_width=True)
+                    st.warning(
+                        "Original wall and jamb witnesses prove provisional "
+                        "door topology, not a room-area measurement, frame height, "
+                        "wall deduction or customer-approved door quantity."
+                    )
+            if source_mode == "tiled_raster_underlay":
+                raster_count=len(
+                    (native_report.get("raster_source_trace") or {}).get(
+                        "candidate_axis_segments_pdf_pts",[]
+                    )
+                )
+                st.warning(
+                    "Original PDF geometry is a TILED RASTER UNDERLAY, not native "
+                    f"vector walls. New raster-source tracer found {raster_count} "
+                    "unclassified source-ink line candidates (magenta). It cannot "
+                    "prove physical external walls, rooms or measurements. "
+                    "The legacy envelope detector is disabled."
+                )
+            native_codes=native_report.get("reason_codes") or ["new_trace_no_result"]
+            if native_trace.get("png"):
+                st.image(native_trace["png"],use_container_width=True,
+                    caption="New source-native candidate wall strips (cyan/blue), temporary doorway closures (orange), candidate room rings (green). All require source review.")
+                st.caption(
+                    f"Source wall strips: {native_report.get('wall_strip_count',0)}; "
+                    f"temporary closures: {native_report.get('temporary_opening_closures',0)}; "
+                    f"candidate enclosed regions: {native_report.get('candidate_enclosed_regions',0)}. "
+                    "No exterior footprint, floor or wall quantities authorized."
+                )
+            if not native_report.get("exterior_physical_wall_authenticated"):
+                st.warning(
+                    "EXTERNAL WALLS NOT YET VERIFIED: the coloured drawing lines "
+                    "are unclassified source-ink candidates, not approved internal "
+                    "or external walls. Nothing outside a verified building boundary "
+                    "can be admitted to measurements. No legacy envelope fallback."
+                )
+                if native_report.get("external_wall_trace_reason"):
+                    st.caption(
+                        "Exterior trace diagnostic: "
+                        + str(native_report["external_wall_trace_reason"])
+                    )
+            if native_report.get("status")=="abstained":
+                st.warning(
+                    "New tracing could not establish an enclosed room: "
+                    + ", ".join(map(str, native_codes[:4]))
+                    + ". The old envelope detector is NOT used as fallback."
+                )
+            else:
+                st.info(
+                    "New engine found candidate enclosed regions only; "
+                    "physical wall ownership and customer areas remain unverified."
+                )
         # Numbered plan keys are recovered automatically from original
         # native text / vector-outline OCR and bound to on-sheet markers.
         # They name source spaces; they are NEVER proof of enclosing walls,

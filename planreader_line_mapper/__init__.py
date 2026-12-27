@@ -55,6 +55,7 @@ def plan_line_editor(
     active_row_id=None,
     review_snap_targets=None,
     review_focus=None,
+    plan_fix=False,
 ):
     """Render a plan page for drawing take-off measurements.
 
@@ -66,6 +67,10 @@ def plan_line_editor(
     ``px_per_m`` is the page's saved drawing scale used to show real lengths
     and areas; pass 0 when no scale exists. ``active_row_id`` optionally names
     the row to select when the component first adopts the current data.
+
+    ``plan_fix`` is for putting right what was read: a wall of an outline can be
+    dragged on its own, a double click adds or removes a corner, and each row
+    (with its own ``shape``) picks the tool it is drawn with.
 
     Returns the current shapes list (or None if the user has not edited).
     """
@@ -110,6 +115,7 @@ def plan_line_editor(
             "colour": str(r.get("colour") or "#1f6fb2"),
             "quantity": _finite(r.get("quantity"), 0.0),
             "group": str(r.get("group") or ""),
+            "shape": "polygon" if r.get("shape") == "polygon" else "line",
         })
     # None preserves the original measurement editor; [] enables review-only
     # snapping to the user's own vertices without source candidates.
@@ -145,6 +151,7 @@ def plan_line_editor(
         review_snap_mode=review_snap_targets is not None,
         review_snap_targets=snap_targets,
         review_focus=focus,
+        **({"plan_fix": True} if plan_fix else {}),
     )
 
 

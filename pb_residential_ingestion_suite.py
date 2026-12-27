@@ -2140,6 +2140,14 @@ def trace_outlined_vector_floor_plan(
                 ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(missed)]
                 drawn_openings = _openings_in(drw)
 
+        # what the estimator put right on the plan by clicking stands in place of what was read
+        from pb_residential_plan_corrections import corrected_openings, corrected_outer_wall, corrected_rooms, rooms_within_the_drawn_wall
+        def _drawn_lines():
+            return [((float(i[1].x), float(i[1].y)), (float(i[2].x), float(i[2].y))) for d in drw for i in d.get("items") or () if i[0] == "l"] + [
+                side for d in drw for i in d.get("items") or () if i[0] == "re"
+                for r in (i[1],) for side in (((r.x0, r.y0), (r.x1, r.y0)), ((r.x0, r.y1), (r.x1, r.y1)), ((r.x0, r.y0), (r.x0, r.y1)), ((r.x1, r.y0), (r.x1, r.y1)))]
+        drawn_openings = dict(drawn_openings, openings=corrected_openings(drawn_openings.get("openings") or (), page_index, mm_per_pt, _drawn_lines))
+
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
         from pb_residential_room_cells import faded_text_boxes, names_beside_a_size, names_on_dimension_lines, numbers_of_closed_spaces, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
@@ -2297,6 +2305,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_scale_chains import dimension_intervals
         exterior_wall_envelope, regions = outside_wall_by_the_marks(
             exterior_wall_envelope, lambda: _outer_wall_of([]), regions, dimension_intervals(figures, drw), mm_per_pt=mm_per_pt)
+        exterior_wall_envelope = corrected_outer_wall(exterior_wall_envelope, page_index, mm_per_pt)
+        regions = rooms_within_the_drawn_wall(regions, page_index, exterior_wall_envelope, mm_per_pt, OUTDOOR_SPACE_RE.search)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
         from pb_residential_room_cells import halls_by_their_doorways, named_rooms_left_inside
         late_rooms = named_rooms_left_inside(
@@ -2353,6 +2363,7 @@ def trace_outlined_vector_floor_plan(
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
         from pb_residential_room_cells import without_wall_slits
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
+        regions = corrected_rooms(regions, page_index, mm_per_pt)
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 
