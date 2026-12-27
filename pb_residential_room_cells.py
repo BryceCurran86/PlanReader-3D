@@ -621,6 +621,18 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
                 out.append(made(part, inside(part), f"{rid}-{n}", "parted_by_wall_faces_closed_across_openings"))
                 used.append(part)
             continue
+        if len(most) == 1 and most[0][0].area * m2 >= MIN_LIVING_SPACE_M2:
+            # a room traced together with a hall no name is printed in: the hall is closed too, a wall away from the room
+            room = most[0][0]
+            halls = [c for c, found in named_cells if not found and c.area * m2 >= MIN_UNNAMED_HALL_M2 and c.intersection(shape).area >= MOSTLY * c.area
+                     and MIN_WALL_BETWEEN_MM <= room.distance(c) * mm_per_pt <= MAX_WALL_BETWEEN_MM and not room.convex_hull.contains(c.centroid)
+                     and all(c.intersection(o).area <= 0.15 * c.area for j, o in enumerate(shapes) if j != k)]
+            if len(halls) == 1 and shape.intersection(unary_union([room, *halls])).area >= COVERED * shape.area:
+                for n, c in enumerate([room, *halls], 1):
+                    c = clear_of(c, [o for j, o in enumerate(shapes) if j != k])
+                    out.append(made(c, inside(c), f"{rid}-{n}", "parted_by_wall_faces_closed_across_openings"))
+                    used.append(c)
+                continue
         row = dict(r)
         if row.get("role") == "named_region" and row.get("labels") and not any(same_name(t, p) for t in row["labels"] for p in inside(shape)):
             # the name it carries is not printed in it: take the one that is, and never one printed in another space
@@ -649,6 +661,9 @@ def rooms_from_wall_cells(regions: Sequence[Mapping[str, Any]], cells, names, *,
 
 
 OPEN_TO_A_ROOM_MM = 500.0
+MIN_UNNAMED_HALL_M2 = 3.0
+MIN_WALL_BETWEEN_MM = 60.0           # a bench or a bed on the floor touches the room it stands in; a hall is a wall away
+MAX_WALL_BETWEEN_MM = 420.0
 MAX_CUPBOARD_M2 = 3.0
 SHORT_CUPBOARD_NAMES = {"RO": "ROBE", "ROBE": "ROBE", "BIR": "ROBE", "W/R": "ROBE", "LIN": "LINEN", "LIN'": "LINEN", "BR": "BROOM", "BR'": "BROOM",
                         "ST": "STORE", "CPD": "CUPBOARD", "CO": "COATS", "PA": "PANTRY", "PTY": "PANTRY", "PR": "PANTRY", "FR": "FRIDGE SPACE"}
