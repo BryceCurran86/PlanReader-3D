@@ -157,7 +157,7 @@ def test_unresolved_floor_finish_and_cornice_style_hold_matching_prices():
     takeoff["schedule"] = build_takeoff_schedule(takeoff)
     cost = compute_live_trade_costing(takeoff, roof_exterior=takeoff["roof_and_exterior"])
     lines = {line["rate_key"]: line for line in cost["lines"]}
-    assert "review" in lines["flooring_standard"]["check_first"].lower()
+    assert "choose the finish" in lines["flooring_standard"]["check_first"].lower()
     assert "not printed" in lines["ceiling_junction_cornice"]["check_first"].lower()
 
 

@@ -550,10 +550,23 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     for key, trade in (("electrical", "Electrical"), ("plumbing", "Plumbing")):
         found = points.get(key) or {}
         counts = found.get("counts_by_type") or {}
-        add(key, "Electrical and plumbing", f"Total {key} points found", found.get("total_fixture_count"), "No.", (), status=REVIEW,
-            note="Counted from labels on the plan. Check against the plan before ordering")
+        printed = found.get("printed_items") or ()
+        pages = found.get("source_pages") or ()
+        settled = MEASURED if printed and found.get("one_building") else REVIEW
+        note = "Counted from labels on the plan. Check against the plan before ordering"
+        if printed:
+            note = f"As listed in the electrical legend on PDF page{'s' if len(pages) > 1 else ''} {', '.join(str(p) for p in pages)}"
+            if settled == REVIEW:
+                note += ". Those sheets are for more than one house, so take each house's own list"
+        add(key, "Electrical and plumbing", f"Total {key} points found", found.get("total_fixture_count"), "No.", (), status=settled, note=note)
         for kind, n in sorted(counts.items(), key=lambda p: -p[1]):
-            add(f"{key}.{kind}", "Electrical and plumbing", _words(kind).capitalize(), n, "No.", (trade,), kind="part", of=key, status=REVIEW)
+            items: dict[str, int] = {}
+            for r in printed:
+                if r["group"] == kind:
+                    name = " ".join(str(r["item"]).split()).capitalize()
+                    items[name] = items.get(name, 0) + r["count"]
+            add(f"{key}.{kind}", "Electrical and plumbing", _words(kind).capitalize(), n, "No.", (trade,), kind="part", of=key, status=settled,
+                note=", ".join(f"{c} {i}" for i, c in items.items()))
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 

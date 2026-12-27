@@ -1944,7 +1944,8 @@ def detect_drawn_plan_openings(
             passages_with_a_door_width(others, [*words, *tag_words], mm_per_pt=mm_per_pt)      # a width printed in the gap is its door's
         for o in others:
             if o["opening_category"] == "open_passage" and not o["tag_bound"] and (both := pair_of_leaves_printed(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
-                o.update(opening_category="door", printed_width_mm=both, evidence_basis="gap_as_wide_as_the_pair_of_leaves_printed_at_it")
+                lapping = max(o["bounds_pdf_pts"][2] - o["bounds_pdf_pts"][0], o["bounds_pdf_pts"][3] - o["bounds_pdf_pts"][1]) * mm_per_pt < both
+                o.update(opening_category="robe_slider" if lapping else "door", printed_width_mm=both, evidence_basis="gap_as_wide_as_the_pair_of_leaves_printed_at_it")
             elif o["opening_category"] in ("window", "open_passage") and not o["tag_bound"] and (robe := robe_beside(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
                 o.update(opening_category="robe_slider", named_by=robe, evidence_basis="gap_in_a_thin_wall_along_a_named_robe")
         if angled_walls:

@@ -108,6 +108,7 @@ _PLUMB_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("floor_waste", re.compile(r"\bFW\b", re.IGNORECASE)),
     ("external_or_gas_tap", re.compile(r"\b(?:GAS\s+TAP|GARDEN\s+TAP|MB\s+TAP|HOSE\s+COCK|TAP)\b", re.IGNORECASE)),
 )
+LONGEST_LABEL_WORDS = 3
 _LEGEND_LINE_RE = re.compile(r"\b(?:LEGEND|NOTES?:|SCHEDULE\s+OF|INDICATED\s+ON|AS\s+PER|COMPLY\s+WITH|REFER\s+TO|HEIGHTS?\s+TO\s+BE)\b", re.IGNORECASE)
 
 
@@ -685,6 +686,9 @@ def extract_electrical_and_plumbing_fixtures(
         and str(s.get("role") or s.get("sheet_role") or "") == "electrical_plan"
     })
 
+    from pb_residential_electrical_legend import electrical_legend_quantities, one_building_of_sheets, totals_by_group
+
+    legends = electrical_legend_quantities(pdf_path)
     elec_counts: Counter[str] = Counter()
     plumb_counts: Counter[str] = Counter()
     elec_source_pages: list[int] = []
@@ -703,7 +707,7 @@ def extract_electrical_and_plumbing_fixtures(
             elec_source_pages.append(idx + 1)
             for raw in (page_text(doc[idx], "text") or "").splitlines():
                 line = raw.strip()
-                if not line or _LEGEND_LINE_RE.search(line):
+                if not line or _LEGEND_LINE_RE.search(line) or len(line.split()) > LONGEST_LABEL_WORDS:      # a sentence is a note, not a point
                     continue
                 for name, pat in _ELEC_TOKEN_PATTERNS:
                     hits = pat.findall(line)
@@ -714,15 +718,23 @@ def extract_electrical_and_plumbing_fixtures(
         if 0 <= floor_plan_page_index < len(doc):
             for raw in (page_text(doc[floor_plan_page_index], "text") or "").splitlines():
                 line = raw.strip()
-                if not line or _LEGEND_LINE_RE.search(line):
+                if not line or _LEGEND_LINE_RE.search(line) or len(line.split()) > LONGEST_LABEL_WORDS:
                     continue
                 for name, pat in _PLUMB_TOKEN_PATTERNS:
                     hits = pat.findall(line)
                     if hits:
                         plumb_counts[name] += len(hits)
 
+    printed: dict[str, Any] = {}
+    if legends:      # the drafter's own schedule of points beats counting words
+        rows = [r for s in legends for r in s["rows"]]
+        elec_counts = Counter(totals_by_group(rows))
+        elec_source_pages = [s["page_index"] + 1 for s in legends]
+        printed = {"count_basis": "QUANTITIES_PRINTED_IN_THE_ELECTRICAL_LEGEND", "printed_items": rows,
+                   "one_building": one_building_of_sheets(sheets, [s["page_index"] for s in legends])}
     return {
         "electrical": {
+            **printed,
             "acknowledged": bool(elec_counts),
             "status": ("MEASURED" if elec_counts else
                        "ABSTAINED_NO_ELECTRICAL_FIXTURES_DETECTED" if elec_source_pages else
