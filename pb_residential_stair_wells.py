@@ -8,6 +8,7 @@ guessed size. ``DN`` means the floor is open over the stair; ``UP`` alone means 
 from __future__ import annotations
 
 import re
+from math import hypot
 from typing import Any, Mapping, Sequence
 
 from shapely.geometry import Polygon, box
@@ -102,22 +103,39 @@ def _beside(a: Box, b: Box, mm: float) -> bool:
 
 def _turning_flights(flights: Sequence[tuple[str, Sequence[tuple[float, float, float]]]], mm: float) -> list[list[tuple[str, Any]]]:
     """Flights of one stair that turns round a well: each meets the next at a corner, square to it, with the same going."""
-    def going(run):
-        return (run[-1][0] - run[0][0]) / (len(run) - 1) * mm
+    goings = [(run[-1][0] - run[0][0]) / (len(run) - 1) * mm for _axis, run in flights]
+    boxes = [_page_box([run], axis)[1] for axis, run in flights]
+    order, reach = sorted(range(len(flights)), key=lambda i: boxes[i][0]), SIDE_GAP_MM / mm
+    joined: dict[int, list[int]] = {i: [] for i in order}
+    open_now: list[int] = []
+    for j in order:                                        # only flights that stand near each other are compared
+        q = boxes[j]
+        open_now = [i for i in open_now if boxes[i][2] + reach >= q[0]]
+        for i in open_now:
+            p = boxes[i]
+            if flights[i][0] == flights[j][0] or abs(goings[i] - goings[j]) > SAME_GOING_MM or p[3] + reach < q[1] or q[3] + reach < p[1]:
+                continue
+            across, down = min(p[2], q[2]) - max(p[0], q[0]), min(p[3], q[3]) - max(p[1], q[1])
+            shared, least = max(0.0, across) * max(0.0, down), min((r[2] - r[0]) * (r[3] - r[1]) for r in (p, q))
+            if hypot(min(0.0, across), min(0.0, down)) <= reach and shared < 0.2 * least:
+                joined[i].append(j)
+                joined[j].append(i)
+        open_now.append(j)
 
-    def meet(a, b):
-        p, q = (box(*_page_box([run], axis)[1]) for axis, run in (a, b))
-        return (a[0] != b[0] and abs(going(a[1]) - going(b[1])) <= SAME_GOING_MM and p.distance(q) <= SIDE_GAP_MM / mm
-                and p.intersection(q).area < 0.2 * min(p.area, q.area))
-
-    left, out = list(flights), []
-    while left:
-        group = [left.pop(0)]
-        while more := [f for f in left if any(meet(f, g) for g in group)]:
-            group += more
-            left = [f for f in left if not any(f is m for m in more)]
-        if len(group) >= FLIGHTS_ROUND_A_WELL and sum(len(run) for _axis, run in group) >= FEWEST_TREADS_TO_A_STOREY:
-            out.append(group)
+    seen: set[int] = set()
+    out = []
+    for i in range(len(flights)):
+        if i in seen:
+            continue
+        group = [i]
+        seen.add(i)
+        for k in group:                                    # grows as neighbours are found
+            for n in joined[k]:
+                if n not in seen:
+                    seen.add(n)
+                    group.append(n)
+        if len(group) >= FLIGHTS_ROUND_A_WELL and sum(len(flights[k][1]) for k in group) >= FEWEST_TREADS_TO_A_STOREY:
+            out.append([flights[k] for k in group])
     return out
 
 
@@ -196,8 +214,9 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
             turning += [run for _axis, run in group]
             run = group[0][1]
             wells.append(_well(b, [SIDE_GAP_MM / mm_per_pt] * 4, walls, mm_per_pt, found, [r for _axis, r in group], (run[-1][0] - run[0][0]) / (len(run) - 1), []))
+    turned = {id(run) for run in turning}
     for axis in flights:
-        runs = [run for run in flights[axis] if not any(run is t for t in turning)]
+        runs = [run for run in flights[axis] if id(run) not in turned]
         while runs:
             group, rest = [runs.pop(0)], []
             for run in runs:
