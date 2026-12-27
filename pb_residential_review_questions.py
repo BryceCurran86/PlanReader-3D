@@ -29,7 +29,7 @@ WHAT_TO_DO = {
 _CAUSES = (
     (HEIGHTS, re.compile(r"no height on the plans|No wall height is printed|wall height are both known")),
     (STOREYS, re.compile(r"how they stand on each other|floor above reaches")),
-    (CHOICES, re.compile(r"per drawings|per spec|says nothing about wall tiles|does not say whether it has timber skirting|Printed as a note")),
+    (CHOICES, re.compile(r"per drawings|per spec|says nothing about wall tiles|wall tiles but not how far|does not say whether it has timber skirting|Printed as a note")),
 )
 # what each reason leaves once the ones above are taken out: anything here is something to look at on the plan
 _ON_THE_PLAN = re.compile(

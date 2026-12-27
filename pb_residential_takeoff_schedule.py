@@ -388,10 +388,15 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         tiled, painted = split.get("internal_wall_tiling_m2"), split.get("total_internal_wall_painting_m2")
         said = str(split.get("wall_tiling_status") or "MEASURED")
         tile_status = MEASURED if "MEASURED" in said else ESTIMATE if said.startswith("ESTIMATED") else REVIEW
+        named_on = split.get("wall_tiles_named_on_pages") or ()
+        named = f"PDF page{'s' if len(named_on) > 1 else ''} {', '.join(str(p) for p in named_on)} name{'' if len(named_on) > 1 else 's'} wall tiles but not how far they run"
+        guessed = split.get("wall_tiling_basis") == "full_height_tiles_in_bath_and_ensuite_per_drawings" and tile_status == REVIEW and named_on
+        said_nothing = split.get("wall_tiling_status") == "NOT_SHOWN_ON_PLAN" and not _num(tiled) and _num(w.get("internal_wet_area_net_m2"))
         add("inner_wall.tiled", "Internal walls", "Wall tiles", tiled, "m²", ("Tiling",), kind="same", of="inner_wall", status=tile_status,
-            note=_words(split.get("wall_tiling_basis")))
+            note=f"{named}. This takes the bathrooms and ensuites as tiled to the ceiling" if guessed else _words(split.get("wall_tiling_basis")))
         add("inner_wall.painted", "Internal walls", "Painted walls, tiles taken out", painted, "m²", ("Painting",), kind="same", of="inner_wall",
-            status=tile_status, note="The plan says nothing about wall tiles, so none are taken out" if split.get("wall_tiling_status") == "NOT_SHOWN_ON_PLAN" and not _num(tiled) and _num(w.get("internal_wet_area_net_m2")) else "")
+            status=tile_status, note=(f"{named}, so none are taken out" if named_on else "The plan says nothing about wall tiles, so none are taken out") if said_nothing else
+            f"{named}. The tiles taken out are for bathrooms and ensuites tiled to the ceiling" if guessed else "")
         checks += [_check("Internal walls less openings give the net area", net, [gross, -(_num(cut) or 0.0)], "m²") if net is not None else None,
                    _check("Dry, wet and garage walls add up to the net area", net,
                           [w.get(k) for k in ("internal_dry_plasterboard_net_m2", "internal_wet_area_net_m2", "internal_garage_net_m2")], "m²"),
@@ -571,6 +576,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                        + ", matched to that sheet's legend")
         if at_house:
             settled, note = ESTIMATE, "One for each label printed at the house. A fixture drawn with no label is not in this count"
+        if found.get("count_basis") == "ALL_THAT_IS_DRAWN_OVER_THE_FLOOR_PLAN":
+            missing = [w for k, w in (("gpo_power_point", "power points"), ("downlight_led", "lights"), ("switch_control", "switches")) if not counts.get(k)]
+            settled, note = ESTIMATE, f"This is all the electrical plan on PDF page {', '.join(str(p) for p in pages)} draws over the floor plan"
+            if missing:
+                note += f". It shows no {' or '.join(missing) if len(missing) < 3 else 'power points, lights or switches'}, so ask for those before pricing"
         if printed:
             note = f"As listed in the electrical legend on PDF page{'s' if len(pages) > 1 else ''} {', '.join(str(p) for p in pages)}"
             if settled == REVIEW:
@@ -599,7 +609,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         parts = [r for r in t.rows if r["of"] == key]
         if whole and whole["status"] == REVIEW and parts and all(r["status"] != REVIEW for r in parts):
             whole["status"] = MEASURED if all(r["status"] == MEASURED for r in parts) else ESTIMATE      # nothing in it waits on anybody
-            whole["note"] = "The lines below, added up" if by_symbol else "The lines below, added up. A fixture drawn with no label is not in this count"
+            whole["note"] = note if found.get("count_basis") == "ALL_THAT_IS_DRAWN_OVER_THE_FLOOR_PLAN" else "The lines below, added up" if by_symbol else "The lines below, added up. A fixture drawn with no label is not in this count"
         absent = found.get("in_the_legend_only") or ()
         if whole and absent:
             whole["note"] += ". In the legend but not marked anywhere on the plan: " + ", ".join(_words(g) for g in absent)

@@ -35,6 +35,11 @@ def _lines(page: fitz.Page) -> list[tuple[str, list[float]]]:
     return out
 
 
+def _as_shown(page: fitz.Page) -> list[tuple[str, list[float]]]:
+    """The lines of text where a sheet stored on its side shows them."""
+    return [(t, list((fitz.Rect(b) * page.rotation_matrix).normalize())) for t, b in _lines(page)] if page.rotation else _lines(page)
+
+
 def elevation_titles(lines: Iterable[tuple[str, list[float]]]) -> list[dict[str, Any]]:
     """Drawing titles that carry their own printed scale right underneath."""
     rows = list(lines)
@@ -152,6 +157,7 @@ def wet_room_kind(name: str) -> str | None:
 def _joints(page: fitz.Page) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
     """The grey level and upright lines tiles are drawn with: (where, from, to)."""
     level, upright = [], []
+    shown = page.rotation_matrix
     for g in page.get_drawings():
         colour = g.get("color")
         if not colour or max(colour) - min(colour) >= 0.04 or not 0.3 <= colour[0] <= 0.92:
@@ -159,7 +165,7 @@ def _joints(page: fitz.Page) -> tuple[list[tuple[float, float, float]], list[tup
         for item in g["items"]:
             if item[0] != "l":
                 continue
-            a, b = item[1], item[2]
+            a, b = (item[1] * shown, item[2] * shown) if page.rotation else (item[1], item[2])
             if abs(a.y - b.y) < 0.1 and abs(a.x - b.x) > 2.0:
                 level.append((a.y, min(a.x, b.x), max(a.x, b.x)))
             elif abs(a.x - b.x) < 0.1 and abs(a.y - b.y) > 2.0:
@@ -177,6 +183,12 @@ def _joined(spans, gap: float) -> list[tuple[float, float]]:
     return [(a, b) for a, b in out]
 
 
+def _less(spans, taken) -> list[tuple[float, float]]:
+    for a, b in taken:
+        spans = [q for c, d in spans for q in ((c, min(d, a)), (max(c, b), d)) if q[1] - q[0] > 0.5]
+    return spans
+
+
 def tiled_by_its_joints(level, upright, mm_per_pt: float) -> list[Polygon]:
     """The tiled part of one elevation where only the joints are drawn: each course lies between two level joints, with upright joints in it.
 
@@ -186,33 +198,72 @@ def tiled_by_its_joints(level, upright, mm_per_pt: float) -> list[Polygon]:
     for y, a, b in level:
         rows.setdefault(next((k for k in rows if abs(k - y) <= 0.3), y), []).append((a, b))
     ys = sorted(rows)
+    standing: dict[float, list[tuple[float, float]]] = {}
+    for x, u, v in upright:                                    # a joint drawn in two pieces that meet inside a course is one joint
+        standing.setdefault(round(x, 1), []).append((u, v))
+    upright = [(x, u, v) for x, runs in standing.items() for u, v in _joined(runs, 0.3)]
     boxes = []
     for i, y in enumerate(ys):
+        top = _joined(rows[y], _BRIDGED_MM * pt)
         for y2 in ys[i + 1:]:
-            if (y2 - y) * mm_per_pt > _COURSE_MM[1]:
+            if not top or (y2 - y) * mm_per_pt > _COURSE_MM[1]:
                 break
             if (y2 - y) * mm_per_pt < _COURSE_MM[0]:
                 continue
-            top, foot = _joined(rows[y], _BRIDGED_MM * pt), _joined(rows[y2], _BRIDGED_MM * pt)
+            foot = _joined(rows[y2], _BRIDGED_MM * pt)
             both = [(max(a, c), min(b, d)) for a, b in top for c, d in foot if min(b, d) - max(a, c) >= 100.0 * pt]
             for a, b in both:
                 if any(a - 0.5 <= x <= b + 0.5 and min(v, y2) - max(u, y) >= 0.5 * (y2 - y) for x, u, v in upright):
                     boxes.append(Polygon([(a, y), (b, y), (b, y2), (a, y2)]))
-            if both:
-                break                                       # the next joint down closes this course
+            top = _less(top, both)                          # the next joint down closes the course where it runs, and only there
     whole = unary_union(boxes) if boxes else None
     return [g for g in getattr(whole, "geoms", [whole] if whole is not None else []) if (g.bounds[3] - g.bounds[1]) * mm_per_pt > _SKIRTING_MM]
+
+
+_INSIDE_WALLS_SHEET = re.compile(r"^\s*INT(?:ERNAL|ERIOR|\.)?\s+ELEVATIONS?\b", re.I)
+_ONE_WALL = re.compile(r"^(?P<room>.*\S)\s+[A-H]$")
+
+
+def _lettered_views(page: fitz.Page, titles) -> list[dict[str, Any]]:
+    """The walls of a sheet of internal elevations that names each view by its room and a letter: ENS A, ENS B."""
+    views = [t for t in titles if (m := _ONE_WALL.match(t["title"].strip())) and wet_room_kind(m.group("room")) and not _NOT_WALL.search(t["title"])]
+    out: list[dict[str, Any]] = []
+    if not views:
+        return out
+    level, upright = _joints(page)
+    middle = lambda b: (b[0] + b[2]) / 2.0
+    for row in sorted({round(t["bbox"][1] / 15.0) for t in views}):
+        of = [t for t in titles if abs(t["bbox"][1] - 15.0 * row) <= 15.0]
+        foot, top = min(t["bbox"][1] for t in of), max((t["bbox"][3] for t in titles if t["bbox"][3] < min(q["bbox"][1] for q in of) - 20.0), default=0.0)
+        if len({t["scale"] for t in of}) != 1:
+            continue
+        mm = of[0]["scale"] * 25.4 / 72.0
+        found = tiled_by_its_joints([q for q in level if top < q[0] < foot], [q for q in upright if top < q[1] and q[2] < foot], mm)
+        if not found or foot - max(f.bounds[3] for f in found) > _FOOT_TO_TITLE_PT:
+            continue                                                     # tiles over a bath stop short of the floor the row stands on
+        by_view: dict[int, list[Any]] = {}
+        for f in found:                                                  # each view stands over its own title
+            k = min(range(len(of)), key=lambda k: abs(middle(of[k]["bbox"]) - middle(f.bounds)))
+            by_view.setdefault(k, []).append(f)
+        for k, shapes in sorted(by_view.items()):
+            t = of[k]
+            if not any(t is v for v in views):
+                continue
+            area = unary_union(shapes)
+            out.append({"page_index": page.number, "title": t["title"], "room": _ONE_WALL.match(t["title"].strip()).group("room").upper(), "scale": f"1:{t['scale']}",
+                        "tiled_area_m2": round(area.area * (mm / 1000.0) ** 2, 4), "bbox_pdf_pts": [round(v, 2) for v in area.bounds]})
+    return out
 
 
 def measure_tile_joints(doc: fitz.Document) -> dict[str, Any]:
     """Wall tiles on elevations that draw the joints and give the tiles no shape of their own."""
     walls: list[dict[str, Any]] = []
     for page in doc:
-        if page.rotation:
-            continue
-        lines = _lines(page)
+        lines = _as_shown(page)
         titles = elevation_titles(lines) if any(_TILES.search(t) for t, _ in lines) else []
-        if not any(not _NOT_WALL.search(t["title"]) and re.search(r"\bELEV", t["title"], re.I) for t in titles):
+        if titles and any(_INSIDE_WALLS_SHEET.search(t) for t, _ in lines):
+            walls += _lettered_views(page, titles)
+        if page.rotation or not any(not _NOT_WALL.search(t["title"]) and re.search(r"\bELEV", t["title"], re.I) for t in titles):
             continue
         level, upright = _joints(page)
         for i, t in enumerate(titles):

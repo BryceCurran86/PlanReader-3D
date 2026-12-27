@@ -70,6 +70,8 @@ _OUTDOOR_R_RE = re.compile(r"\bOUTDOOR\s+LIVING\s+ROOF\b.*?(R\d\.\d)\b|\b(R\d\.\
 _SARKING_GENERIC_RE = re.compile(r"\b(?:SARKING|SISALATION|INSULATION\s+BLANKET|BATT\s+INSULATION)\b", re.IGNORECASE)
 
 # --- Item #3: Wall Tiling height patterns ---
+# wall tiles are spoken of, without saying how far they run
+_WALL_TILES_NAMED_RE = re.compile(r"\b(?:FEATURE\s+TIL(?:E|ES|ING)|TILED\s+REVEALS?|WALL\s+TIL(?:E|ES|ING))\b", re.IGNORECASE)
 _FULL_HEIGHT_TILE_RE = re.compile(r"\b(?:TILED?\s+WALL\s+TO\s+CEILING|TILES?\s+TO\s+CEILING|FULL\s+HEIGHT\s+TIL(?:ES?|ING))\b", re.IGNORECASE)
 _TILE_HEIGHT_MM_RE = re.compile(r"\b(1,?050|1,?200|1,?500|1,?800|2,?000|2,?100|2,?400)\s*(?:MM)?\s*(?:HIGH\s+)?TILES?\b", re.IGNORECASE)
 _SPLASHBACK_RE = re.compile(r"\bSPLASHBACK\b|\bTILES?\s+AS\s+SPEC\b", re.IGNORECASE)
@@ -353,6 +355,7 @@ def compute_wall_tiling_painting_and_cladding_split(
     full_height_tiling = False
     tile_heights_mm: list[float] = []
     splashback_evidenced = False
+    named_on: list[int] = []
 
     with fitz.open(pdf_path) as doc:
         drawn = measure_tiled_elevations(doc)
@@ -361,6 +364,8 @@ def compute_wall_tiling_painting_and_cladding_split(
                                  wall_height_mm=wall_height_mm) if page_index is not None else None
         for pg in doc:
             txt = " ".join((page_text(pg, "text") or "").split())
+            if _WALL_TILES_NAMED_RE.search(txt) or _FULL_HEIGHT_TILE_RE.search(txt):
+                named_on.append(pg.number + 1)
             if _FULL_HEIGHT_TILE_RE.search(txt):
                 full_height_tiling = True
             for m in _TILE_HEIGHT_MM_RE.finditer(txt):
@@ -439,6 +444,7 @@ def compute_wall_tiling_painting_and_cladding_split(
         "zero_overlap_verified": abs((wall_tile_m2 + total_internal_painted_m2) - total_internal_net_m2) <= 0.02,
         "wall_tiling_basis": tile_basis,
         "wall_tiling_status": tile_status,
+        "wall_tiles_named_on_pages": named_on,
         "wall_tiling_drawn": drawn,
         "wall_tiling_joints": by_joints,
         "wall_tiling_noted": noted,
@@ -737,6 +743,19 @@ def plumbing_labels_at_the_house(words: Sequence[Sequence[Any]], regions: Sequen
     return {k: len(v) for k, v in found.items() if v}
 
 
+def _points_drawn_over_the_floor_plan(doc, sheet: int, plan: int, regions, mm_per_pt: float) -> dict[str, list[tuple[float, float]]]:
+    """An electrical plan with no legend and no labels: what it draws that the floor plan does not, where every mark can be read."""
+    from pb_residential_candidate_review import _height_ocr_engine
+    from pb_residential_electrical_overlay import marks_added, points_added, reader_of
+    from pb_shared_native_vector_inventory import shared_native_drawings
+
+    if sheet == plan:
+        return {}
+    marks = marks_added(shared_native_drawings(doc[sheet]), shared_native_drawings(doc[plan]), regions, mm_per_pt=mm_per_pt)
+    engine = _height_ocr_engine() if marks else None
+    return (points_added(marks, reader_of(doc[sheet], engine)) or {}) if engine is not None else {}
+
+
 def extract_electrical_and_plumbing_fixtures(
     pdf_path: str | Path,
     *,
@@ -796,6 +815,11 @@ def extract_electrical_and_plumbing_fixtures(
                     if hits:
                         elec_counts[name] += len(hits)
 
+        drawn_over: dict[str, Any] = {}
+        if not legends and not elec_counts and not drawn_symbols and len(elec_source_pages) == 1 and mm_per_pt and 0 <= floor_plan_page_index < len(doc):
+            drawn_over = _points_drawn_over_the_floor_plan(doc, elec_source_pages[0] - 1, floor_plan_page_index, regions, float(mm_per_pt))
+            elec_counts.update({k: len(v) for k, v in drawn_over.items()})
+
         # Plumbing fixtures counted strictly from the Floor Plan page (avoiding duplicates across slab/elevations)
         toilets: dict[str, Any] = {}
         in_place = None
@@ -822,6 +846,8 @@ def extract_electrical_and_plumbing_fixtures(
     if toilets.get("count"):
         plumb_counts["wc_toilet"] = toilets["count"]
     printed: dict[str, Any] = {}
+    if drawn_over:
+        printed = {"count_basis": "ALL_THAT_IS_DRAWN_OVER_THE_FLOOR_PLAN", "drawn_over_points_pdf_pts": drawn_over}
     if legends:      # the drafter's own schedule of points beats counting words
         rows = [r for s in legends for r in s["rows"]]
         elec_counts = Counter(totals_by_group(rows))
