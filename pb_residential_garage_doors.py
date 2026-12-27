@@ -11,11 +11,19 @@ _ONE_WORD = re.compile(r"^SECTIONAL$|^ROLLER$|^ROLLERDOOR$|^RD\s*-?\s*\d{1,2}$|^
 _TWO_WORDS = {"PANEL": "LIFT", "PANELIFT": "DOOR", "TILT": "DOOR", "GARAGE": "DOOR"}
 
 
+def lettered_by_storey(words: Sequence[Sequence[Any]]) -> bool:
+    """The G of the tags is the ground floor: its windows are tagged GW, so its doors tagged GD are no garage doors."""
+    return len({t for w in words or () if re.fullmatch(r"GW\s*-?\s*\d{1,2}", t := str(w[4]).strip().upper())}) >= 2
+
+
 def garage_door_names(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, float]]:
     """(text, x, y) wherever the plan names a garage door."""
     rows = [(str(w[4]).strip().strip(".,()").upper(), *(float(v) for v in tuple(w)[:4])) for w in words or ()]
     out = []
+    storey = lettered_by_storey(words)
     for text, x0, y0, x1, y1 in rows:
+        if storey and text.startswith("GD"):
+            continue
         ok = bool(_ONE_WORD.match(text))
         if not ok and text in _TWO_WORDS:
             size = min(x1 - x0, y1 - y0)

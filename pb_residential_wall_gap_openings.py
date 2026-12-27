@@ -442,6 +442,23 @@ def _category(gap_kind: str, tag_kind: str | None) -> str:
     return "door"
 
 
+LIFT_HALF_MM = 1100.0
+
+
+def without_lift_cars(openings, words, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """The two lines round a lift car look like glass in a wall. No window looks into a lift, so those beside its name go."""
+    lifts = [((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or () if re.fullmatch(r"LIFT(?:[ -]?\d{1,2})?", str(w[4]).strip().upper())]
+    reach = LIFT_HALF_MM / mm_per_pt
+
+    def side_of_a_lift(o):
+        b = o["bounds_pdf_pts"]
+        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        return o["opening_category"] == "window" and not o.get("label") and any(math.dist((x, y), p) <= reach for p in lifts)
+
+    boxed = [o for o in openings if side_of_a_lift(o)]
+    return [o for o in openings if len(boxed) < 3 or not any(o is b for b in boxed)]      # a car has sides all round
+
+
 BEAM_BAY_MM, LEAST_PIER_MM = 2000.0, 120.0
 
 
@@ -1683,6 +1700,9 @@ def detect_drawn_plan_openings(
     therefore reported once, either as a door or as a gap opening.
     """
     words, tag_words = _without_other_types(words, scheduled_widths), _without_other_types(tag_words, scheduled_widths)
+    from pb_residential_garage_doors import lettered_by_storey
+
+    by_storey = lettered_by_storey([*words, *tag_words])
     from pb_residential_swing_door_arcs import (
         SWING_ONLY_GAPS,
         _leaf_lines,
@@ -1809,7 +1829,7 @@ def detect_drawn_plan_openings(
         g = dict(g)
         tag_kind, tag = _tag_near(words, g["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (g["gap_width_mm"] / mm_per_pt)), used, beside_pt=TAG_BESIDE_WALL_MM / mm_per_pt)
         g["label"], g["tag_bound"] = tag, tag is not None
-        g["opening_category"] = _category(g["gap_kind"], tag_kind)
+        g["opening_category"] = _category(g["gap_kind"], "D" if tag_kind == "GD" and by_storey else tag_kind)
         others.append(g)
     if mm_per_pt and mm_per_pt > 0 and any(o["opening_category"] == "window" and not o["tag_bound"] for o in others):
         as_painted = walls_as_painted(drawings, mm_per_pt=mm_per_pt)
@@ -1959,6 +1979,7 @@ def detect_drawn_plan_openings(
         for o in others:
             if o["opening_category"] == "window" and at_tag.get(str(o.get("label") or "").upper(), (0.0, False))[1]:
                 o["opening_category"] = "sliding_door"              # tagged with the windows, sized "21-21SD"
+        others = without_lift_cars(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
         sliding_doors_inside(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
