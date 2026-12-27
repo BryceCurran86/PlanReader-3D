@@ -2081,7 +2081,7 @@ def detect_drawn_plan_openings(
             region_of_interest=region_of_interest, solid_walls=solid_walls, scheduled_widths=scheduled_widths)
     if mm_per_pt and mm_per_pt > 0:
         from pb_residential_angled_walls import angled_lines
-        from pb_residential_tagged_wall_ends import openings_between_wall_ends
+        from pb_residential_tagged_wall_ends import openings_between_wall_ends, sliders_of_scheduled_width
 
         askew = angled_lines(drawings, mm_per_pt=mm_per_pt, weight=0.97 * weight) if angled_walls else []
         # only where walls run off at an angle do the readers above miss a plain gap beside its tag; a sheet read turned is always one of those
@@ -2112,6 +2112,16 @@ def detect_drawn_plan_openings(
                 [(tag, (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for tag, w in plain
                  if tag in given and tag not in carried
                  and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
+                mm_per_pt=mm_per_pt, weight=0.7 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far], widths=given,
+            ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+            read_so_far = [*(doors.get("openings") or ()), *others]
+            carried = {re.sub(r"[\s-]", "", str(o.get("label") or "").upper()) for o in read_so_far}
+            beside = [o["bounds_pdf_pts"] for o in read_so_far if not o.get("label")]
+            others += [dict(g, opening_category="robe_slider", named_by=robe) if g["opening_category"] == "sliding_door" and (
+                robe := robe_beside(g["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)) else g for g in sliders_of_scheduled_width(
+                [q[:5] for q in _axis_segments(drawings, arc_paths)],
+                [(tag, (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for tag, w in plain
+                 if tag in given and tag not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
                 mm_per_pt=mm_per_pt, weight=0.7 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far], widths=given,
             ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)

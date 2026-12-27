@@ -152,4 +152,84 @@ def openings_between_wall_ends(segs: Sequence[tuple], tags: Sequence[tuple[str, 
     return out
 
 
-__all__ = ["openings_between_wall_ends"]
+PANEL_APART_MM = (15.0, 95.0)
+PANEL_OUT = 0.25               # how much of the opening a panel drawn half open has to fill
+PANEL_MM = 550.0
+CORNER_MM = 350.0
+
+
+def _lines_across(segs, axis: int, k1: float, k2: float, weight: float, pt: float, longest: float = float("inf"), shortest: float = 0.0) -> list[float]:
+    """Where a line runs across the way of the panels. The slot a panel slides out of leaves a break in it."""
+    rows: dict[float, list[tuple[float, float]]] = {}
+    for w, ax, k, a, b in segs:
+        if ax != axis and w >= weight and b >= k1 - PANEL_APART_MM[1] * pt and a <= k2 + PANEL_APART_MM[1] * pt and shortest <= b - a <= longest:
+            rows.setdefault(round(k, 1), []).append((a, b))
+    out = []
+    for k, spans in rows.items():
+        before, after = [a for a, b in spans if a <= k1 + LEVEL_PT], [b for a, b in spans if b >= k2 - LEVEL_PT]
+        if before and after and (any(a <= k1 + LEVEL_PT and b >= k2 - LEVEL_PT for a, b in spans) or
+                                 min(a for a, b in spans if b >= k2 - LEVEL_PT) - max(b for a, b in spans if a <= k1 + LEVEL_PT) <= PANEL_APART_MM[1] * pt):
+            out.append(k)
+    return out
+
+
+def sliders_of_scheduled_width(segs: Sequence[tuple], tags: Sequence[tuple[str, float, float]], *, mm_per_pt: float, weight: float,
+                               taken: Sequence[Sequence[float]] = (), widths: Mapping[str, float]) -> list[dict[str, Any]]:
+    """Sliding doors that stand between two wall faces and not between two wall ends, each as wide as the schedule gives its tag.
+
+    The panels run along the opening: across all of it on a robe, or part way out of the wall from one side of a passage. The other side
+    is a wall standing across, or the end of another opening round a corner with no post."""
+    pt = 1.0 / mm_per_pt
+    out: list[dict[str, Any]] = []
+    for tag, x, y in tags:
+        m = TAG_RE.fullmatch(tag)
+        wide = widths.get(tag)
+        if not m or m.group(1) != "D" or not wide or tag in {o["label"] for o in out}:
+            continue
+        best = None
+        for axis in (0, 1):
+            at, off = (x, y) if axis == 0 else (y, x)
+            along = [(k, a, b) for _w, ax, k, a, b in segs if ax == axis and abs(k - off) <= TAG_REACH_MM * pt and b > at - wide * pt and a < at + wide * pt]
+            panels = sorted(r for r in along if r[2] - r[1] >= min(PANEL_OUT * wide, PANEL_MM) * pt)
+            pairs = {(k1, k2) for i, (k1, _a, _b) in enumerate(panels) for k2, _c, _d in panels[i + 1:]
+                     if PANEL_APART_MM[0] <= (k2 - k1) * mm_per_pt <= PANEL_APART_MM[1]}
+            for k1, k2 in sorted(pairs):
+                heavy = _lines_across(segs, axis, k1, k2, weight, pt)
+                stops = _lines_across(segs, axis, k1, k2, weight, pt, shortest=CORNER_MM * pt)      # the tag's own bubble may lie over the door
+                mouths = heavy + [k for k in _lines_across(segs, axis, k1, k2, 0.0, pt, longest=END_MM[1] * pt)
+                                  if any(w >= weight and ax == axis and k2 - END_MM[1] * pt <= f <= k1 + END_MM[1] * pt and (abs(a - k) <= LEVEL_PT or abs(b - k) <= LEVEL_PT)
+                                         for w, ax, f, a, b in segs)]
+                corner = [e for b in taken for e in ((b[0], b[2]) if axis == 0 else (b[1], b[3]))
+                          if min(abs(b[1 - axis] - k1), abs(b[3 - axis] - k2)) <= CORNER_MM * pt and (b[2] - b[0] > b[3] - b[1]) != (axis == 0)]
+                for p in mouths:
+                    for q in {*heavy, *corner}:
+                        lo, hi = min(p, q), max(p, q)
+                        if not (OVER_SCHEDULED_MM[0] <= (hi - lo) * mm_per_pt - wide <= OVER_SCHEDULED_MM[1] and lo <= at <= hi) or any(lo + 0.5 < k < hi - 0.5 for k in stops):
+                            continue
+                        shut = q in heavy and _drawn_across(segs, axis, k1 + LEVEL_PT - 0.1, k2 - LEVEL_PT + 0.1, lo, hi)
+                        # half open: one panel, both its edges, out of the wall at p and part way over
+                        out_of_p = any(abs(a - c) <= 0.4 and abs(b - d) <= 0.4 and a <= p + 0.5 <= b + 1.0 and a - 0.5 <= p <= b + 0.5
+                                       and min(b, hi) - max(a, lo) >= PANEL_OUT * (hi - lo) and max(p - a, b - p) < 1.1 * wide * pt and min(p - a, b - p) > 150.0 * pt
+                                       for k, a, b in panels if k == k1 for m2, c, d in panels if m2 == k2)
+                        if not shut and not out_of_p:
+                            continue
+                        row = (round(abs((k1 + k2) / 2 - off) * mm_per_pt / 100.0), abs((hi - lo) * mm_per_pt - wide), axis, lo, hi, k1, k2, shut)
+                        if best is None or row < best:
+                            best = row
+        if best is None:
+            continue
+        _g, _d, axis, lo, hi, k1, k2, shut = best
+        box = (lo, k1, hi, k2) if axis == 0 else (k1, lo, k2, hi)
+        if any(min(box[2], b[2]) - max(box[0], b[0]) > 0.1 and min(box[3], b[3]) - max(box[1], b[1]) > 0.1 for b in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+            continue
+        out.append({
+            "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+            "gap_width_mm": round((hi - lo) * mm_per_pt, 1), "wall_thickness_mm": round((k2 - k1) * mm_per_pt, 1),
+            "glazing_line_count": 0, "inner_line_intervals_pdf_pts": [], "gap_kind": "between_wall_ends", "label": tag, "tag_bound": True,
+            "opening_category": "sliding_door" if shut else "cavity_slider", "printed_width_mm": wide, "width_mm": wide,
+            "evidence_basis": "sliding_panels_as_wide_as_the_schedule_gives_the_tag",
+        })
+    return out
+
+
+__all__ = ["openings_between_wall_ends", "sliders_of_scheduled_width"]
