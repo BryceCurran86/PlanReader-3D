@@ -188,6 +188,7 @@ def detect_wall_gap_openings(
         doors.append((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)))
 
     leaves = _leaf_boxes([s[1:5] for s in segs], mm_per_pt)
+    pockets = _pockets([s[1:5] for s in segs], mm_per_pt)
     found: dict[tuple, dict[str, Any]] = {}
     keys = sorted(levels)
     for i, (axis, l1) in enumerate(keys):
@@ -250,7 +251,7 @@ def detect_wall_gap_openings(
                     span = sum(b - a for a, b in clipped)
                     if span >= GLAZING_SPAN_SHARE * (g_hi - g_lo):
                         inside.append(tl)
-                slides = _slides_into_wall(leaves, axis, (l1, l2), (g_lo, g_hi), mm_per_pt)
+                slides = _slides_into_wall(leaves, axis, (l1, l2), (g_lo, g_hi), mm_per_pt) or _pocket_opens_into(pockets, axis, (l1, l2), (g_lo, g_hi), mm_per_pt)
                 kind = "cavity_slider" if slides else "glazed" if inside else "open"
                 if kind == "open":
                     if not include_open_passages:
@@ -666,7 +667,9 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
             continue
         at = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
         pick = None
-        for axis in (0, 1):
+        for layers, axis in ((False, 0), (False, 1), (True, 0), (True, 1)):
+            if layers and (pick or category != "window"):
+                break
             along, off = at[axis], at[1 - axis]
             reach, deep = (MAX_WINDOW_MM + 500.0) * pt, (TAG_AROUND_PLAN_MM + MAX_WALL_MM) * pt
             same, level, lo_at, hi_at = table[:, 0] == axis, table[:, 1], table[:, 2], table[:, 3]
@@ -692,7 +695,7 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
                     near = 0.0 if b0 <= off <= b1 else min(abs(off - b0), abs(off - b1))
                     if q < along or near > TAG_AROUND_PLAN_MM * pt or (pick and near * mm_per_pt > 100.0 * (pick[0] + 1)):
                         continue
-                    count = _frame_between_jambs(lines, jambs, p, q, b0, b1, mm_per_pt, crossing)
+                    count = _frame_between_jambs(lines, jambs, p, q, b0, b1, mm_per_pt, crossing, layers)
                     key = (round(near * mm_per_pt / 100.0), -round(q - p, 1), -(b1 - b0))
                     if count and (pick is None or key < pick[:3]):
                         pick = (*key, axis, p, q, b0, b1, count, lines, jambs)
@@ -744,7 +747,10 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
     return out
 
 
-def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float, mm_per_pt: float, crossing=()) -> int:
+WALL_LAYERS_CUT = 2
+
+
+def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float, mm_per_pt: float, crossing=(), layers: bool = False) -> int:
     """Number of frame lines between the jambs at p and q across the wall band b0..b1, or 0 when this is no window.
 
     ``crossing`` are the long lines across it: at one of its ends the frame may stop against such a wall instead of in its own.
@@ -773,6 +779,13 @@ def _frame_between_jambs(lines, jambs, p: float, q: float, b0: float, b1: float,
     merged = {level: _merge(spans, 60.0 * pt) for level, spans in inside.items()}
     merged = {level: runs for level, runs in merged.items() if runs[0][0] >= p - 0.3 and runs[-1][1] <= q + 0.3}
     full = sum(len(r) == 1 and r[0][0] <= p + reach and r[0][1] >= q - reach for r in merged.values())
+    if layers:
+        # the layers of the wall stop at one jamb and start again at the other, with glass between: only the outer face runs past
+        near = 0.6
+        stops = {round(level, 1) for level, lo, hi in lines if b0 + 0.3 < level < b1 - 0.3 and abs(hi - p) <= near and hi - lo >= 60.0 * pt}
+        starts = {round(level, 1) for level, lo, hi in lines if b0 + 0.3 < level < b1 - 0.3 and abs(lo - q) <= near and hi - lo >= 60.0 * pt}
+        return len(merged) if full >= 1 and len(stops & starts) >= WALL_LAYERS_CUT and not any(
+            p + reach < k < q - reach and min(hi, b1) - max(lo, b0) >= 0.5 * (b1 - b0) for k, lo, hi in jambs) else 0
     if full < 2 or len(merged) < 3 or (max(merged) - min(merged)) * mm_per_pt < 15.0:
         return 0
     if full >= 3:
@@ -1593,6 +1606,34 @@ def _leaf_boxes(segs, mm_per_pt: float):
     return sorted(out, key=lambda r: (r[0], r[1], r[3]))
 
 
+def _pockets(segs, mm_per_pt: float):
+    """Slots drawn in a wall for a door to slide into: two lines the length of a leaf, shut at the back and open at the mouth.
+
+    Each is (axis, level, level, mouth, back)."""
+    pt = 1.0 / mm_per_pt
+    out = set()
+    for ax in (0, 1):
+        ends = [r[1:] for r in segs if r[0] == 1 - ax and 15.0 <= (r[3] - r[2]) * mm_per_pt <= MAX_WALL_MM]
+        sides = sorted(r[1:] for r in segs if r[0] == ax and LEAF_MIN_MM <= (r[3] - r[2]) * mm_per_pt <= LEAF_MAX_MM)
+        for i, (l1, a, b) in enumerate(sides):
+            for l2, a2, b2 in sides[i + 1:]:
+                if (l2 - l1) * mm_per_pt > 90.0:
+                    break
+                if (l2 - l1) * mm_per_pt < 25.0 or abs(a - a2) > 0.4 or abs(b - b2) > 0.4:
+                    continue
+                shut = [any(abs(k - x) <= 0.4 and lo <= l1 + 0.3 and hi >= l2 - 0.3 for k, lo, hi in ends) for x in (a, b)]
+                if shut[0] != shut[1]:
+                    out.add((ax, l1, l2, b, a) if shut[0] else (ax, l1, l2, a, b))
+    return sorted(out)
+
+
+def _pocket_opens_into(pockets, axis: int, band: tuple[float, float], gap: tuple[float, float], mm_per_pt: float) -> bool:
+    """Whether a slot inside this wall has its mouth at one end of the gap and is as long as the gap is wide."""
+    return any(ax == axis and band[0] + 0.1 < l1 and l2 < band[1] - 0.1 and abs(abs(mouth - back) - (gap[1] - gap[0])) * mm_per_pt <= LEAF_TO_OPENING_MM
+               and (abs(mouth - gap[0]) <= 0.5 and back < mouth or abs(mouth - gap[1]) <= 0.5 and back > mouth)
+               for ax, l1, l2, mouth, back in pockets)
+
+
 def _slides_into_wall(leaves, axis: int, band: tuple[float, float], gap: tuple[float, float], mm_per_pt: float) -> bool:
     """True when a door leaf as wide as the gap is drawn in the wall at one end of it, reaching the gap: a cavity slider."""
     pt = 1.0 / mm_per_pt
@@ -1743,11 +1784,15 @@ def detect_drawn_plan_openings(
 
     closed = first_closed = resolved(doors)
     first_glazed = [g for g in gap_rows if g["gap_kind"] == "glazed"]
+    first_gaps = bool(gap_rows)
     if mm_per_pt and mm_per_pt > 0 and 2 * closed < len(arcs):
         for other, paths in _wall_readings(drawings):
             rows, found = read(other, paths)
             n = resolved(found)
-            if n > closed and n >= first_closed + MIN_EXTRA_DOORS:
+            # a small floor has too few swings to compare: where the usual weight finds no wall gap at all, every swing
+            # must close and a window must show in the same walls
+            small = not first_gaps and 0 < n == len(arcs) < MIN_EXTRA_DOORS and any(g["gap_kind"] == "glazed" for g in rows)
+            if n > closed and (n >= first_closed + MIN_EXTRA_DOORS or small):
                 closed, weight, wall_paths, gap_rows, doors = n, other, paths, rows, found
     if (weight, wall_paths) != (DEFAULT_WALL_STROKE_PT, None):
         # a sheet may draw outside walls heavier than inside ones: windows read at the heavier weight still stand
