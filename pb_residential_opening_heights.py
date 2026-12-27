@@ -1133,8 +1133,9 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
         if not tag and len({r["height_mm"] for r in fits}) > 1 and len(op.get("bounds_pdf_pts") or ()) == 4:
             # several heights at this width: the tag printed beside the opening says which
             tag = _tag_beside(op, printed_tags, {r["tag"] for r in fits})
-        if not tag and not fits and not window:
-            # the table gives the leaf and the plan draws the frame round it: the tag printed beside the door still says which it is
+        if not tag and not fits and not window and op.get("opening_category") != "open_passage":
+            # the table gives the leaf and the plan draws the frame round it: the tag printed beside the door still says which it is.
+            # a gap with no door drawn in it is not given one by a tag that stands near it
             gap = next((op[k] for k in ("geometric_width_mm", "gap_width_mm") if isinstance(op.get(k), (int, float))), wide)
             framed = [r for r in rows if r["tag"] and r["height_mm"] is not None and not _WINDOW_TAG_RE.match(r["tag"]) and 0.0 <= gap - r["width_mm"] <= OWN_TAG_OVER_MM]
             tag = _tag_beside(op, printed_tags, {r["tag"] for r in framed})
