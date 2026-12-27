@@ -64,6 +64,10 @@ def _lines_that_need_room_names(t: "_Rows", regions: Sequence[Mapping[str, Any]]
         else:
             row["status"] = REVIEW
             row["note"] = f"May be short: {where}, so {why}. {row['note']}".strip()
+    for row in t.rows:
+        if row["key"] in ("tile_skirting", "waterstop") and row["quantity"] is not None:       # they run round the same wet rooms as the membrane
+            row["status"] = REVIEW
+            row["note"] = f"May be short: {where}, so which are wet rooms is not known. {row['note']}".strip()
 
 
 def _check(name: str, whole: Any, parts: Sequence[Any], unit: str) -> Optional[dict[str, Any]]:
@@ -654,6 +658,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 if r["key"] == key:
                     r["note"] = f"{why}. {r['note']}".strip()
+    by_key = {r["key"]: r for r in t.rows}
+    for r in t.rows:
+        over = by_key.get(r["of"]) if r["key"].startswith("insulation.") else None
+        if over and over["status"] == REVIEW and r["status"] != REVIEW and r["quantity"] is not None:
+            r["status"] = REVIEW                                  # batts cover the same surface, so they are short wherever it is
+            r["note"] = f"{r['note']}. It covers the same area as {over['item'].lower()}, which needs review".lstrip(". ")
     typed = sorted({(opening_height_kind(o.get("opening_category")), _num(o.get("opening_height_mm"))) for o in takeoff.get("openings") or ()
                     if (o.get("height_evidence") or {}).get("height_source") == "entered_by_the_estimator"})
     if typed:
