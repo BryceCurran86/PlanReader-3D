@@ -8495,7 +8495,10 @@ def _main_rerun() -> None:
         if saved_menu in menu_options:
             default_index = menu_options.index(saved_menu)
 
-    menu = st.sidebar.radio("Menu", menu_options, index=default_index)
+    # The menu keeps its own choice. Giving it a new starting place on each run made it a new menu each time, and every second click was lost.
+    if valid_nav_target or st.session_state.get("_pb_menu") not in menu_options:
+        st.session_state["_pb_menu"] = menu_options[default_index]
+    menu = st.sidebar.radio("Menu", menu_options, key="_pb_menu")
     st.session_state["_pb_current_menu"] = menu
 
     if menu == "Dashboard": dashboard_page(workspace)

@@ -29,7 +29,7 @@ def review_list(signals: Sequence[Any], rows: Sequence[Mapping[str, Any]], hand_
     by_id = {int(r["id"]): r for r in rows if str(r.get("id") or "").isdigit()}
     measured = {i for i, r in by_id.items() if str(r.get("source_reference") or "").startswith(LEGACY_REFERENCE + " ")}
     topics: dict[str, list[Any]] = {t: [] for t in (HEIGHTS, PLAN, STOREYS, CHOICES, COUNTS)}
-    reasons: dict[str, list[str]] = {t: [] for t in topics}
+    reasons: dict[str, dict[str, list[str]]] = {t: {} for t in topics}      # what is asked -> the items it is asked of
     others: dict[tuple[str, str], list[Any]] = {}
     ready, aside = [], []
     for s in signals:
@@ -44,13 +44,14 @@ def review_list(signals: Sequence[Any], rows: Sequence[Mapping[str, Any]], hand_
             topic = COUNTS if counted else topics_of({"section": "", "note": note}, {})[0]
             topic = CHOICES if topic == PLAN and choice else topic
             topics[topic].append(s)
-            if note not in reasons[topic]:
-                reasons[topic].append(note)
+            items = reasons[topic].setdefault("the quantity is not settled" if note == "Quantity requires review" else note, [])
+            if str(row.get("element") or "") not in items:
+                items.append(str(row.get("element") or ""))
         elif s.source_family == "scale" and measured and s.page_id is not None and s.page_id not in set(hand_measured_pages):
             aside.append(s)       # the measured take-off proves its own scale from the printed sizes; this page's is only for measuring by hand
         else:
             others.setdefault((s.source_family, s.category), []).append(s)
-    entries = [{"title": TITLES[t], "what_to_do": WHAT_TO_DO[t], "reasons": reasons[t], "signals": found, "target": "drawing"} for t, found in topics.items() if found]
+    entries = [{"title": TITLES[t], "what_to_do": WHAT_TO_DO[t], "reasons": [f"{', '.join(items)}: {note}" for note, items in reasons[t].items()], "signals": found, "target": "drawing"} for t, found in topics.items() if found]
     names = {"scale": ("Set the scale of the drawings you measured by hand", "Open each drawing in Plan Mapper and set its scale."),
              "register": ("Check the notes in the drawing register", "Open the register and name or close what is still open."),
              "takeoff": ("Check the take-off lines not measured from the plan", "Open each line, enter its quantity and status, or take it out.")}
