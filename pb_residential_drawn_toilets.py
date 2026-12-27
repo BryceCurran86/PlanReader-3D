@@ -123,7 +123,7 @@ def _rounded_ends(chain, mm_per_pt: float, waver: float = 0.5) -> list[tuple[flo
                 out.append((sum(p[0] for p in run) / len(run), sum(p[1] for p in run) / len(run)))
         i = max(j, i + 1)
     # a basin with rounded corners is the same at both its ends; a pan is narrower at one of them
-    if len(out) > 1 and math.dist(pts[0], pts[-1]) * mm_per_pt <= 60.0:
+    if out and math.dist(pts[0], pts[-1]) * mm_per_pt <= 60.0:
         from shapely.geometry import Polygon
 
         shape = Polygon(pts).buffer(0)

@@ -82,9 +82,7 @@ def test_two_pans_close_together_in_one_room_wait_for_a_person():
 
 
 def test_an_egg_shaped_pan_drawn_as_one_closed_line_is_a_pan():
-    round_it = [(0, 0), (24, -24), (47, -37), (81, -51), (108, -51), (142, -37), (166, -24), (190, 0), (224, 51), (247, 102), (268, 152), (281, 203), (284, 254),
-            (284, 281), (278, 305), (271, 332), (257, 356), (227, 383), (193, 396), (119, 406), (68, 406), (-3, 396), (-37, 383), (-68, 356), (-81, 332),
-            (-88, 305), (-95, 281), (-95, 254), (-91, 203), (-78, 152), (-58, 102), (-34, 51), (0, 0)]
-    egg = [(80 + x / MM, 40 + y / MM) for x, y in round_it]
-    got = drawn_toilets([line(egg)], ROOMS[1:], mm_per_pt=MM)
+    closed = lambda front, back: (ring := [*arc(80, 45, front, 0, 180, 12), *arc(80, 41, back, 180, 360, 12)]) + ring[:1]
+    got = drawn_toilets([line(closed(5.4, 3.7))], ROOMS[1:], mm_per_pt=MM)
     assert (got["count"], got["drawn"], got["settled"]) == (1, 1, True)
+    assert drawn_toilets([line(closed(5.4, 5.4))], ROOMS[1:], mm_per_pt=MM)["drawn"] == 0, "alike at both ends, it is a basin"
