@@ -250,7 +250,8 @@ def named_rooms_just_outside(envelope, names, *, mm_per_pt: float) -> list[tuple
 
 ROOMS_THAT_SHOW_A_WING = 2
 _SAME_ROOM = ((re.compile(r"\bL'?DRY\b"), "LAUNDRY"), (re.compile(r"\bENS\b"), "ENSUITE"), (re.compile(r"\bBED\b"), "BEDROOM"),
-              (re.compile(r"\b(?:WC|W\.C\.?)(?!\w)"), "TOILET"), (re.compile(r"\bKIT\b"), "KITCHEN"))
+              (re.compile(r"\b(?:WC|W\.C\.?)(?!\w)"), "TOILET"), (re.compile(r"\bKIT\b"), "KITCHEN"),
+              (re.compile(r"\bPDR\b"), "POWDER"))
 
 
 def rooms_only_outside(left_out, names, regions, envelope, *, mm_per_pt: float) -> list[str]:
@@ -264,7 +265,7 @@ def rooms_only_outside(left_out, names, regions, envelope, *, mm_per_pt: float) 
         text = str(text).upper().replace("\u2019", "'")
         for short, full in _SAME_ROOM:
             text = short.sub(full, text)
-        return {w.rstrip("S") for w in re.findall(r"[A-Z']{3,}", text)}
+        return {w.rstrip("S") for w in re.findall(r"[A-Z]{3,}", text.replace("'", ""))}
 
     outline = outline_shape(envelope)
     if outline is None:

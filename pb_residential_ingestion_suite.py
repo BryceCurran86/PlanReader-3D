@@ -2138,7 +2138,7 @@ def trace_outlined_vector_floor_plan(
                 drawn_openings = _openings_in(drw)
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
-        from pb_residential_room_cells import faded_text_boxes, names_on_dimension_lines, numbers_of_closed_spaces, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
+        from pb_residential_room_cells import faded_text_boxes, names_beside_a_size, names_on_dimension_lines, numbers_of_closed_spaces, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
@@ -2175,7 +2175,7 @@ def trace_outlined_vector_floor_plan(
             unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 
         # CL10: external wall line from drawn faces closed across those openings.
-        from pb_residential_room_cells import roofs_seen_below, rooms_behind_wall_gaps, rooms_inside_or_outdoor
+        from pb_residential_room_cells import roofs_seen_below, rooms_behind_wall_gaps, rooms_inside_or_outdoor, standing_clear_of_the_house
         from pb_residential_wall_envelope import (
             OUTDOOR_SPACE_RE,
             cross_check_scale_against_printed_overalls,
@@ -2206,6 +2206,9 @@ def trace_outlined_vector_floor_plan(
             other = _outer_wall_by_steps(rooms, past_the_first=True)
             if other.get("status") == "CANDIDATE" and takes_the_named_rooms_in(other, left_out, first):
                 return other
+            # drawn lettering puts the dimension lines' own room names among the plan's
+            on_sizes = names_beside_a_size(left_out, [*native_words, *(w[:5] for w in ocr_words)])
+            left_out = [n for n in left_out if n not in on_sizes]
             if len(rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt)) >= ROOMS_THAT_SHOW_A_WING:
                 return {"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
                         "status": "ABSTAINED", "reason": "indoor_rooms_outside_traced_envelope", "candidate_perimeter_m": first.get("perimeter_m")}
@@ -2284,6 +2287,7 @@ def trace_outlined_vector_floor_plan(
                 retraced = _outer_wall_of([*regions, *gap_rooms]) if gap_rooms else before
                 if retraced.get("status") != "CANDIDATE":
                     gap_rooms, retraced = [], before
+            gap_rooms = [r for r in gap_rooms if not standing_clear_of_the_house(r, retraced, mm_per_pt=mm_per_pt)]
             regions, exterior_wall_envelope = [*regions, *gap_rooms], retraced
         # the printed dimension marks settle the outside wall before the rooms are finished inside it
         from pb_residential_outline_on_marks import outside_wall_by_the_marks

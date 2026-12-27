@@ -21,3 +21,17 @@ def test_room_names_along_the_dimension_lines_are_not_a_wing():
 
 def test_two_rooms_on_one_dimension_line_are_not_counted_again():
     assert only([*INSIDE, ("ENTRY", 100, 240), ("ENTRY - LAUNDRY", 200, 240)]) == ["ENTRY"]
+
+
+def test_a_room_named_short_inside_and_in_full_outside_is_one_room():
+    inside = [("PDR'", 50, 50), ("ENS'", 150, 50)]
+    assert only([*inside, ("POWDER", 100, 240), ("W.I.R/ENS'", 200, 240)]) == []
+
+
+def test_a_name_under_its_size_belongs_to_the_dimension_line():
+    from pb_residential_room_cells import names_beside_a_size
+
+    words = [("1010", [589, 140, 612, 150]), ("STORE", [591, 149, 612, 158]), ("RUMPUS", [300, 300, 340, 309])]
+    words = [(*box, text) for text, box in words]
+    names = [("STORE", 601, 153), ("RUMPUS", 320, 304)]
+    assert names_beside_a_size(names, words) == [("STORE", 601, 153)]

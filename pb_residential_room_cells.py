@@ -33,7 +33,7 @@ SKIN_MM = 150.0
 MAX_ROOM_M2 = 150.0
 
 
-NOTE_ABOUT_A_ROOM_RE = re.compile(r"\b(?:WALLS?|TO|ABOVE|HIGH|FOR|CEILINGS?)\b", re.IGNORECASE)      # "BATH WALL TILES TO 1200 HIGH" names no room
+NOTE_ABOUT_A_ROOM_RE = re.compile(r"\b(?:WALLS?|TO|ABOVE|HIGH|FOR|CEILINGS?|SPECIFICATIONS?|SCHEDULES?|DETAILS?|LEGEND|NOTES?)\b", re.IGNORECASE)      # "BATH WALL TILES TO 1200 HIGH" and "STAIR SPECIFICATION" name no room
 
 
 def _with_room_below(lines, named_already=None) -> list[tuple[str, float, float, float]]:
@@ -88,16 +88,18 @@ _SIZE_ALONE_RE = re.compile(r"^(?:\d{1,2}[, ]?)?\d{3}$")
 CAPTION_IN_LINE_PT, CAPTION_BESIDE_PT = 2.0, 14.0
 
 
+def names_beside_a_size(names, words: Sequence[Sequence[Any]]) -> list[tuple[str, float, float]]:
+    """The names printed right against a bare size, as they are along a dimension line."""
+    sizes = [(x, y) for text, x, y, _height in _lines(words) if _SIZE_ALONE_RE.match(text)]
+    return [n for n in names if any(min(abs(a - n[1]), abs(b - n[2])) <= CAPTION_IN_LINE_PT
+                                    and max(abs(a - n[1]), abs(b - n[2])) <= CAPTION_BESIDE_PT for a, b in sizes)]
+
+
 def names_on_dimension_lines(names: Sequence[tuple[str, float, float]], words: Sequence[Sequence[Any]]) -> list[tuple[str, float, float]]:
     """Room names printed beside a size on a dimension line ("STORE 720") that the plan also prints in the room itself.
 
     They say what the size measures. They stand wherever the dimension line does, so they are no sign of a room there."""
-    sizes = [(x, y) for text, x, y, _height in _lines(words) if _SIZE_ALONE_RE.match(text)]
-
-    def beside_a_size(x: float, y: float) -> bool:
-        return any(min(abs(a - x), abs(b - y)) <= CAPTION_IN_LINE_PT and max(abs(a - x), abs(b - y)) <= CAPTION_BESIDE_PT for a, b in sizes)
-
-    captions = [n for n in names if beside_a_size(n[1], n[2])]
+    captions = names_beside_a_size(names, words)
     in_rooms = {n[0] for n in names if n not in captions}
     return [n for n in captions if n[0] in in_rooms]
 
@@ -713,6 +715,19 @@ def rooms_inside_or_outdoor(rooms, outer_wall) -> list[dict[str, Any]]:
         if house is None or OUTDOOR_SPACE_RE.search(str(r.get("display_name") or "")) or shape.intersection(house).area >= 0.5 * shape.area:
             kept.append(r)
     return kept
+
+
+CLEAR_OF_THE_HOUSE_MM = 500.0
+
+
+def standing_clear_of_the_house(room, outer_wall, *, mm_per_pt: float) -> bool:
+    """Whether an indoor room lies wholly off by itself outside the outer wall, as the boxes between dimension lines do."""
+    from shapely.geometry import Polygon
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    house = outline_shape(outer_wall) if outer_wall.get("status") == "CANDIDATE" else None
+    return (house is not None and not OUTDOOR_SPACE_RE.search(str(room.get("display_name") or ""))
+            and house.distance(Polygon(room["polygon_pdf_pts"]).buffer(0)) * mm_per_pt > CLEAR_OF_THE_HOUSE_MM)
 
 
 def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None,
