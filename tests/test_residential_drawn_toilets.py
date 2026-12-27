@@ -64,3 +64,18 @@ def test_labels_count_once_each_and_only_at_the_house():
     words = [(100, 40, 108, 46, "FW"), (101, 48, 109, 54, "FW"), (20, 30, 28, 36, "FW"), (500, 40, 508, 46, "FW"), (230, 150, 240, 156, "HWS"), (900, 150, 910, 156, "HWS")]
     assert plumbing_labels_at_the_house(words, ROOMS, mm_per_pt=MM) == {"floor_waste": 2, "hot_water_system": 1}
     assert plumbing_labels_at_the_house([], ROOMS, mm_per_pt=MM) is None
+
+
+def test_a_rounded_basin_beside_the_pan_is_no_second_toilet():
+    r, w, h = 1.6, 4.5, 3.0                                    # a basin with rounded corners, 315 by 210 mm
+    corners = [(100 + w - r, 60 + h - r, 0), (100 - w + r, 60 + h - r, 90), (100 - w + r, 60 - h + r, 180), (100 + w - r, 60 - h + r, 270)]
+    ring = [p for x, y, a in corners for p in arc(x, y, r, a, a + 90, 4)]
+    got = drawn_toilets([pan(80, 40), line([*ring, ring[0]])], ROOMS[1:], mm_per_pt=MM)
+    assert (got["count"], got["settled"]) == (1, True)
+
+
+def test_two_pans_close_together_in_one_room_wait_for_a_person():
+    got = drawn_toilets([pan(80, 40), pan(110, 40)], ROOMS[1:], mm_per_pt=MM)
+    assert (got["count"], got["settled"], got["crowded_rooms"]) == (1, False, ["ENS"])
+    both = drawn_toilets([pan(80, 40), pan(110, 40)], [room("WC / ACCESS WC", 60, 0, 140, 80)], mm_per_pt=MM)
+    assert (both["count"], both["settled"]) == (2, False), "two toilets may have been read as one room"
