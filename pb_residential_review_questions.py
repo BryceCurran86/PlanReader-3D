@@ -23,13 +23,13 @@ WHAT_TO_DO = {
     HEIGHTS: "Type them in below. The wall areas are then worked out again.",
     PLAN: "Look at the coloured plan. Move the outside wall, or add, move or delete a window, door or room, then measure again. If it is already right, say so.",
     STOREYS: "Look at the roof and slab rows on each floor. If they are right, say so.",
-    CHOICES: "Look at these rows. If they are right, say so.",
+    CHOICES: "Look at these rows. If they are right, say so. Where wall tiles are missing, enter how high you tile wet rooms; it is kept for every plan that does not say.",
     COUNTS: "These were counted from labels on the plan. If they are right, say so.",
 }
 _CAUSES = (
     (HEIGHTS, re.compile(r"no height on the plans|No wall height is printed|wall height are both known")),
     (STOREYS, re.compile(r"how they stand on each other|floor above reaches")),
-    (CHOICES, re.compile(r"per drawings|per spec|does not say whether it has timber skirting|Printed as a note")),
+    (CHOICES, re.compile(r"per drawings|per spec|says nothing about wall tiles|does not say whether it has timber skirting|Printed as a note")),
 )
 # what each reason leaves once the ones above are taken out: anything here is something to look at on the plan
 _ON_THE_PLAN = re.compile(

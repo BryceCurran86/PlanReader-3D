@@ -383,7 +383,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         add("inner_wall.tiled", "Internal walls", "Wall tiles", tiled, "m²", ("Tiling",), kind="same", of="inner_wall", status=tile_status,
             note=_words(split.get("wall_tiling_basis")))
         add("inner_wall.painted", "Internal walls", "Painted walls, tiles taken out", painted, "m²", ("Painting",), kind="same", of="inner_wall",
-            status=tile_status)
+            status=tile_status, note="The plan says nothing about wall tiles, so none are taken out" if split.get("wall_tiling_status") == "NOT_SHOWN_ON_PLAN" and not _num(tiled) and _num(w.get("internal_wet_area_net_m2")) else "")
         checks += [_check("Internal walls less openings give the net area", net, [gross, -(_num(cut) or 0.0)], "m²") if net is not None else None,
                    _check("Dry, wet and garage walls add up to the net area", net,
                           [w.get(k) for k in ("internal_dry_plasterboard_net_m2", "internal_wet_area_net_m2", "internal_garage_net_m2")], "m²"),

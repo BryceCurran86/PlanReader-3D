@@ -140,6 +140,8 @@ def render_usual_heights(st, key):
         new = {k: float(st.number_input(f"{name} (mm)", min_value=0.0, max_value=6000.0, value=float(saved.get(k, 0.0)), step=10.0,
                                         key=f"usual_height_{k}_{key}")) for k, name in names.items()}
         new = {k: h for k, h in new.items() if h >= (2000.0 if k == "wall" else 300.0)}
+        if "wall_tile" in saved:
+            new["wall_tile"] = saved["wall_tile"]
         if new != saved and st.button("Save my usual heights", key=f"usual_heights_save_{key}"):
             save_usual_heights(new)
             st.success("Saved. Run the review, or refresh it, to use them.")
@@ -189,7 +191,7 @@ def _what_is_missing(st, report, source, key):
 def _to_check(st, report, source, key):
     """At most five things to settle for the whole set, first on the screen. Returns the report with the settled rows marked."""
     from pb_plan_editor_ui import corrections_folder
-    from pb_residential_review_questions import HEIGHTS, answer_to, review_questions, save_answer, saved_answers, with_answers
+    from pb_residential_review_questions import CHOICES, HEIGHTS, answer_to, review_questions, save_answer, saved_answers, with_answers
 
     folder = corrections_folder()
     report = with_answers(report, saved_answers(folder, source.digest))
@@ -201,12 +203,20 @@ def _to_check(st, report, source, key):
         return report
     st.write(f"**{len(asked)} thing{'s' if len(asked) > 1 else ''} to check**")
     for n, q in enumerate(asked, 1):
-        with st.expander(f"{n}. {q['title']} (PDF page {', '.join(str(i + 1) for i in q['pages'])})"):
+        with st.expander(f"{n}. {q['title']} (PDF page {', '.join(str(i + 1) for i in q['pages'])})", expanded=n == 1):
             st.write(q["what_to_do"])
             for reason in q["reasons"][:12]:
                 st.caption(f"PDF page {reason['page_index'] + 1}: {reason['text']}")
             st.dataframe([{"PDF page": r["page_index"] + 1, "Item": r["item"], "Quantity": r["quantity"], "Unit": r["unit"]} for r in q["rows"]],
                          use_container_width=True, hide_index=True)
+            if q["topic"] == CHOICES and any("wall tiles" in r["text"] for r in q["reasons"]) and hasattr(st, "number_input"):
+                tile = float(st.number_input("Wall tile height in wet rooms (mm)", min_value=0.0, max_value=6000.0, value=0.0, step=50.0, key=f"usual_tile_{key}"))
+                if tile >= 300.0 and st.button("Use this tile height", key=f"usual_tile_use_{key}"):
+                    save_usual_heights({**usual_heights(), "wall_tile": tile})
+                    with st.spinner("Measuring the tiles..."):
+                        ordered_review_report(st.session_state, source, launch=True)
+                    if hasattr(st, "rerun"):
+                        st.rerun()
             if q["topic"] != HEIGHTS and answer_to(q) and st.button("These are right", key=f"settled_{key}_{q['topic']}"):
                 save_answer(folder, source.digest, q["topic"], answer_to(q))
                 if hasattr(st, "rerun"):
@@ -259,7 +269,9 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
     from pb_residential_plan_corrections import plan_corrections
-    with wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right):
+    from pb_residential_complete_trades import wall_tile_height_entered
+    with (wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
+          wall_tile_height_entered(typed_openings.get("wall_tile"))):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
             source,

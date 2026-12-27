@@ -87,3 +87,22 @@ def test_a_window_with_no_height_holds_the_walls_only_when_it_could_matter():
     small, big = _walls(900.0), _walls(6000.0)
     assert small["inner_wall"]["status"] == small["inner_wall.dry"]["status"] == "Estimate" and "no more than" in small["inner_wall"]["note"]
     assert big["inner_wall"]["status"] == HELD
+
+
+def test_wet_rooms_are_tiled_to_the_height_entered_only_where_the_plans_say_nothing(tmp_path):
+    import fitz
+
+    from pb_residential_complete_trades import compute_wall_tiling_painting_and_cladding_split, wall_tile_height_entered
+
+    def split(text, height):
+        path = tmp_path / f"{len(text)}.pdf"
+        with fitz.open() as doc:
+            doc.new_page().insert_text((40, 40), text)
+            doc.save(path)
+        walls = {"internal_wet_area_net_m2": 60.0, "internal_dry_plasterboard_net_m2": 200.0, "internal_garage_net_m2": 0.0, "total_net_wall_area_m2": 260.0}
+        with wall_tile_height_entered(height):
+            return compute_wall_tiling_painting_and_cladding_split(path, wall_measurements=walls, wall_height_mm=2400.0)
+
+    assert split("GROUND FLOOR", None)["internal_wall_tiling_m2"] == 0.0
+    entered = split("GROUND FLOOR", 1200.0)
+    assert entered["internal_wall_tiling_m2"] == 30.0 and entered["total_internal_wall_painting_m2"] == 230.0

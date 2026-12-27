@@ -14,6 +14,8 @@ zero fabricated dimensions, zero double-counting:
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 from pathlib import Path
 import re
@@ -310,6 +312,19 @@ def extract_and_measure_roof_details_and_insulation(
     }
 
 
+_ENTERED_TILE_HEIGHT: ContextVar[Optional[float]] = ContextVar("entered_wall_tile_height", default=None)
+
+
+@contextmanager
+def wall_tile_height_entered(height_mm: Optional[float]):
+    """The wall tile height the estimator uses in wet rooms, where the plans say nothing about wall tiles."""
+    token = _ENTERED_TILE_HEIGHT.set(float(height_mm) if height_mm and 100.0 <= float(height_mm) <= 6000.0 else None)
+    try:
+        yield
+    finally:
+        _ENTERED_TILE_HEIGHT.reset(token)
+
+
 def compute_wall_tiling_painting_and_cladding_split(
     pdf_path: str | Path,
     *,
@@ -373,6 +388,11 @@ def compute_wall_tiling_painting_and_cladding_split(
             # Conservative splashback + shower surround tiling (~55% of wet rooms)
             wall_tile_m2 = round(wet_net_m2 * 0.55, 4)
             tile_basis = "splashback_and_wet_surround_documented"
+        elif _ENTERED_TILE_HEIGHT.get():
+            entered = float(_ENTERED_TILE_HEIGHT.get())
+            wall_tile_m2 = round(wet_net_m2 * min(1.0, entered / 1000.0 / wall_h_m), 4)
+            tile_basis = f"tiled_to_the_height_you_entered_{int(entered)}_mm_in_every_wet_room"
+            tile_status = "MEASURED_TO_THE_HEIGHT_ENTERED"
 
     wet_painted_m2 = round(max(0.0, wet_net_m2 - wall_tile_m2), 4)
     total_internal_painted_m2 = round(dry_net_m2 + wet_painted_m2 + garage_net_m2, 4)

@@ -224,6 +224,26 @@ def numbers_of_closed_spaces(page, cells, names, key, ocr_engine) -> list[tuple[
     return places
 
 
+SCREENED_CORNER_M2 = 2.0
+
+
+def _whole_past_a_screen(spaces, square, names, mm_per_pt: float) -> list[Any]:
+    """A line at an angle that only cuts a small nameless corner off a room is a shower screen or a bench, not a wall of the room."""
+    from shapely.geometry import Point
+
+    m2, printed = (mm_per_pt / 1000.0) ** 2, [Point(x, y) for _text, x, y in names]
+    out = list(spaces)
+    for whole in square:
+        if not MIN_ROOM_M2 <= whole.area * m2 <= MAX_ROOM_M2:
+            continue
+        inside = sorted((s for s in out if whole.contains(s.representative_point())), key=lambda s: -s.area)
+        cut = inside[1:]
+        if cut and inside[0].area >= 0.5 * whole.area and sum(s.area for s in cut) * m2 <= SCREENED_CORNER_M2 \
+                and sum(s.area for s in inside) >= 0.98 * whole.area and not any(s.contains(p) for s in cut for p in printed):
+            out = [s for s in out if not any(s is q for q in inside)] + [whole]
+    return out
+
+
 def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None, solid_walls=(), names=()):
     """Spaces closed by wall face lines, or by the edges of walls drawn as solid shapes, and by the openings between them.
 
@@ -238,9 +258,11 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
     lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings, SOLID_TOUCH_MM / mm_per_pt)
     lines += _posts_between_openings(openings, mm_per_pt)
     angled = angled_faces(drawings, openings, mm_per_pt=mm_per_pt, weight=0.97 * wall_stroke_pt, region_of_interest=region_of_interest)
-    lines += angled
+    square, lines = lines, lines + angled
     # two lines drawn over one another at an angle differ in the last decimals and never quite meet: they are joined on a fine grid
     spaces = list(polygonize(shapely.unary_union(lines, grid_size=ANGLED_GRID_PT) if angled else unary_union(lines))) if len(lines) >= 4 else []
+    if angled and spaces:
+        spaces = _whole_past_a_screen(spaces, list(polygonize(unary_union(square))) if len(square) >= 4 else [], names, mm_per_pt)
     # a wall drawn filled and outlined gives the same space twice; a space is kept once
     spaces += [c for c in _between_solid_walls(solid_walls, openings, mm_per_pt)
                if not any(c.intersection(s).area >= SAME_SPACE * max(c.area, s.area) for s in spaces)]
