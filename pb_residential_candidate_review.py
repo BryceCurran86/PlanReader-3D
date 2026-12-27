@@ -22,7 +22,7 @@ from pb_residential_heights_ceilings import (
     extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features, extract_rcp_ceiling_evidence,
     ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages, ocr_words_on_a_roof_sheet,
 )
-from pb_residential_storey_footprints import floor_above_past_this_one_m2, storey_footprint
+from pb_residential_storey_footprints import floor_above_past_this_one_m2, garage_to_the_outside, storey_footprint
 from pb_residential_materials_measurements import (
     classify_dwelling_wings_and_ceiling_planes,
     compute_independent_residential_measurements,
@@ -589,8 +589,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         building_envelope_plan_m2=rd.get("building_envelope_plan_m2") if on_ground else None,
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m") if on_ground else None,
         outdoor_covered_zones_m2=rd.get("outdoor_covered_zones_m2"),
+        garage=None if on_ground else garage_to_the_outside(storey_footprint(outer_wall,result.get("regions") or (),scale),result.get("regions") or (),scale),
     )
-    if not on_ground:
+    if not on_ground and not slab_sw["garage_slab_only"]:
         slab_sw["status"] = "NOT_APPLICABLE_STOREY_BELOW"
     roof_ins = extract_and_measure_roof_details_and_insulation(
         source,

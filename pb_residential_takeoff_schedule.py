@@ -538,7 +538,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     slab_held = not _num(slab_total) and stands_on_the_ground and (outer_wall or {}).get("status") == "ABSTAINED"
     add("slab", "Slab", "Total slab area", None if slab_held else slab_total, "m²", ("Concreting",), status=slab_status, always=slab_held,
         note="The outside wall did not close on this floor, so its slab is not measured. Where a floor above reaches past it onto the ground, "
-             "that part needs a slab too" if slab_held else "")
+             "that part needs a slab too" if slab_held else
+             "The garage only. The plans give it a slab of its own and stand the rest of this floor on stumps" if slab.get("garage_slab_only") else "")
     if slab.get("outdoor_poured_with_main_slab_m2"):
         add("slab.house", "Slab", "Under the house", slab.get("dwelling_slab_area_m2"), "m²", (), kind="part", of="slab", status=slab_status)
         add("slab.outdoor", "Slab", "Outdoor, poured with the main slab", slab.get("outdoor_poured_with_main_slab_m2"), "m²", (), kind="part", of="slab",
@@ -728,7 +729,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 r["note"] = ("Measured round the inside face of the units' outer walls, along the shading the plan draws in each unit; the outside "
                              f"face is one wall thickness further out, and stairs, lifts and lobbies are not in it. {r['note']}").strip()
-    if floor_above_past_m2:
+    if floor_above_past_m2 and slab.get("stands_on_stumps"):
+        for r in t.rows:
+            if r["key"] == "slab" and r["quantity"] is not None:
+                r["note"] = ("The floor above reaches past this one and stands on stumps there, so no slab is counted under it"
+                             + (". The garage slab the plans name is not in this total" if slab.get("garage_slab_printed") else "") + f". {r['note']}").strip()
+    elif floor_above_past_m2:
         for r in t.rows:
             if r["key"] in ("slab", "slab_edge") and r["quantity"] is not None:
                 r["status"] = REVIEW

@@ -327,6 +327,25 @@ def floor_above_past_this_one_m2(footprint, storey: Mapping[str, Any] | None, mm
     return round(past, 1) if past >= PAST_THE_LOWER_M2 else 0.0
 
 
+GARAGE_WALL_MM = 250.0
+
+
+def garage_to_the_outside(footprint, regions: Sequence[Mapping[str, Any]], mm_per_pt: float) -> dict[str, float] | None:
+    """The one garage inside this storey with the outer walls round it: its area, and the length of its edge."""
+    from shapely.geometry import Polygon
+
+    rooms = [r for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 4]
+    garages = [r for r in rooms if re.fullmatch(r"(?:(?:DOUBLE|SINGLE|2 CAR|1 CAR)\s+)?GARAGE", str(r.get("display_name") or "").strip(), re.IGNORECASE)]
+    if footprint is None or len(garages) != 1 or not mm_per_pt:
+        return None
+    wall, notch = GARAGE_WALL_MM / mm_per_pt, 600.0 / mm_per_pt
+    shape = Polygon(garages[0]["polygon_pdf_pts"]).buffer(0).buffer(wall, join_style=2)
+    shape = shape.buffer(notch, join_style=2).buffer(-notch, join_style=2).intersection(footprint)      # a door leaf or a post cuts no slab
+    shape = max(getattr(shape, "geoms", [shape]), key=lambda g: g.area)
+    scale = mm_per_pt / 1000.0
+    return {"area_m2": round(shape.area * scale * scale, 3), "edge_m": round(shape.simplify(2.0).length * scale, 3)} if shape.area > 0 else None
+
+
 def roof_of_storey(footprint, outline_above, eave_mm: float, mm_per_pt: float) -> dict[str, Any]:
     """Roof outline, its plan area, the eaves length and the soffit area, leaving out what the storey above covers."""
     from shapely.geometry import MultiPolygon

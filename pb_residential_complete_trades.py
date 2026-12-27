@@ -42,6 +42,8 @@ _SLAB_SYSTEM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("suspended_slab", re.compile(r"\bSUSPENDED\s+(?:CONCRETE\s+)?SLAB\b", re.IGNORECASE)),
     ("slab_on_ground", re.compile(r"\bSLAB\s+ON\s+GROUND\b|\bMAIN\s+SLAB\b", re.IGNORECASE)),
 )
+_ON_STUMPS_RE = re.compile(r"\bSTUMPS?\s*(?:AND|&)\s*FOOTINGS?\b|\bCONCRETE\s+STUMPS\b", re.IGNORECASE)      # a label on a section, not a clause in the notes
+_GARAGE_SLAB_RE = re.compile(r"\bGARAGE\W{1,4}(?:\d{2,3}\s*MM\s+)?(?:THICK\s+)?(?:REINFORCED\s+)?(?:CONCRETE\s+)?(?:RAFT\s+|WAFFLE\s+(?:POD\s+)?)?SLAB\b", re.IGNORECASE)
 _SLAB_THICKNESS_RE = re.compile(
     r"\b(?:MIN\.?\s*)?(85|90|100|110|120|125|150)\s*MM\s*(?:CONCRETE\s+COVER|SLAB(?:\s+THICKNESS)?|TOPPING)\b",
     re.IGNORECASE,
@@ -132,6 +134,7 @@ def extract_and_measure_slab_and_siteworks(
     building_envelope_plan_m2: Optional[float],
     exterior_perimeter_m: Optional[float],
     outdoor_covered_zones_m2: Optional[Mapping[str, float]] = None,
+    garage: Optional[Mapping[str, float]] = None,
 ) -> dict[str, Any]:
     """Item #1: Concrete slab footprint, documented thickness/volume, setdowns, mesh & siteworks."""
     slab_systems: Counter[str] = Counter()
@@ -140,13 +143,14 @@ def extract_and_measure_slab_and_siteworks(
     meshes: Counter[str] = Counter()
     setdowns: list[str] = []
     siteworks: Counter[str] = Counter()
-    poured_with_main = False
+    poured_with_main = on_stumps = garage_slab = False
 
     with fitz.open(pdf_path) as doc:
         for pg in doc:
             txt = " ".join((page_text(pg, "text") or "").split())
             if re.search(r"POURED\s+WITH\s+MAIN\s+SLAB", txt, re.IGNORECASE):
                 poured_with_main = True
+            on_stumps, garage_slab = on_stumps or bool(_ON_STUMPS_RE.search(txt)), garage_slab or bool(_GARAGE_SLAB_RE.search(txt))
             for name, pat in _SLAB_SYSTEM_PATTERNS:
                 if pat.search(txt):
                     slab_systems[name] += 1
@@ -168,6 +172,10 @@ def extract_and_measure_slab_and_siteworks(
 
     env_m2 = float(building_envelope_plan_m2 or 0.0)
     outdoor_m2 = sum(float(v) for v in (outdoor_covered_zones_m2 or {}).values()) if poured_with_main else 0.0
+    # ``garage`` is given for a storey over a lower one: where the plans stand the house on stumps, only a garage slab they name is on the ground
+    own_garage = garage if garage and on_stumps and garage_slab and env_m2 <= 0 else None
+    if own_garage:
+        env_m2, exterior_perimeter_m, outdoor_m2 = float(own_garage["area_m2"]), own_garage["edge_m"], 0.0
     total_slab_area_m2 = round(env_m2 + outdoor_m2, 3) if env_m2 > 0 else None
     thick_mm = thicknesses.most_common(1)[0][0] if thicknesses else None
     pod_mm = pod_voids.most_common(1)[0][0] if pod_voids else None
@@ -182,6 +190,9 @@ def extract_and_measure_slab_and_siteworks(
     return {
         "acknowledged": total_slab_area_m2 is not None or bool(slab_systems),
         "status": "MEASURED" if (total_slab_area_m2 and thick_mm) else ("ACKNOWLEDGED_PARTIAL" if total_slab_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
+        "stands_on_stumps": on_stumps,
+        "garage_slab_only": bool(own_garage),
+        "garage_slab_printed": garage_slab,
         "slab_system": slab_systems.most_common(1)[0][0] if slab_systems else "unspecified_slab_system",
         "dwelling_slab_area_m2": round(env_m2, 3) if env_m2 > 0 else None,
         "outdoor_poured_with_main_slab_m2": round(outdoor_m2, 3),
