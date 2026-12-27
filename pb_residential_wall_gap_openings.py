@@ -1646,8 +1646,10 @@ def _slides_into_wall(leaves, axis: int, band: tuple[float, float], gap: tuple[f
     return False
 
 
-def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict[str, Any]]:
-    """Tagged windows and doors the plan prints more of than were read. A tag is counted once however often it is printed."""
+def printed_tag_shortfall(words, openings, region_of_interest=None, storey: str = "") -> list[dict[str, Any]]:
+    """Tagged windows and doors the plan prints more of than were read. A tag is counted once however often it is printed.
+
+    ``storey`` is the floor letter put back on the openings' own tags ("GW01"), which ``words`` carry without it."""
     from pb_residential_opening_rules import classify_opening_category
 
     printed: dict[str, set[str]] = {"window": set(), "door": set()}
@@ -1665,7 +1667,14 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
     read = {"window": 0, "door": 0}
     door_categories = {"door", "hinged_door", "sliding_door", "cavity_slider", "garage_door", "robe_slider",
                        "bifold", "stacker", "corner_stacker"}
+    carried: set[str] = set()
     for opening in openings:
+        own = re.sub(r"[\s-]", "", str(opening.get("label") or "").strip().upper().removeprefix(storey))
+        kind = next((k for k in printed if own and own in printed[k]), None)
+        if kind:                                            # it carries the tag itself, whatever is drawn in it
+            read[kind] += 1
+            carried.add(own)
+            continue
         category = classify_opening_category(opening)
         glazed = opening.get("gap_kind") == "glazed" and opening.get("opening_category") != "door"
         if category == "sliding_door" and _WINDOW_TAG_RE.fullmatch(str(opening.get("label") or "")):
@@ -1679,7 +1688,8 @@ def printed_tag_shortfall(words, openings, region_of_interest=None) -> list[dict
         if category in ("door", "hinged_door") and not opening.get("label") and any(
                 _tag_sits_on(opening, box) for tag in printed["window"] for box in at[tag]):
             read["window"] += 1                            # a glazed door numbered along with the windows
-    return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags)}
+    return [{"kind": kind, "tags_printed": len(tags), "openings_read": read[kind], "tags": sorted(tags),
+             **({"tags_without_an_opening": [storey + t for t in sorted(tags - carried)]} if len(tags - carried) == len(tags) - read[kind] else {})}
             for kind, tags in printed.items() if len(tags) > read[kind]] + typed
 
 
@@ -2144,7 +2154,7 @@ def detect_drawn_plan_openings(
         "reason": None if openings else "no_drawn_openings",
         "openings": openings,
         "counts_by_category": dict(sorted(Counter(o["opening_category"] for o in openings).items())),
-        "printed_tags_exceed_openings": printed_tag_shortfall(tag_words if any(_WINDOW_TAG_RE.fullmatch(str(w[4]).strip().upper()) for w in tag_words) else words, openings, around),
+        "printed_tags_exceed_openings": printed_tag_shortfall(tag_words if any(_WINDOW_TAG_RE.fullmatch(str(w[4]).strip().upper()) for w in tag_words) else words, openings, around, storey or ""),
         "sliding_panels_without_a_name": unnamed_panels,
         "windows_left_out_for_want_of_a_type": untyped,
         "swing_arc_count": doors.get("arc_count", 0),

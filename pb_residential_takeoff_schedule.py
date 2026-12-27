@@ -246,7 +246,8 @@ def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_
         for row in tags_not_read:
             if key == "outer_wall" and row.get("kind") != "window":
                 continue                                           # an unread door may well be an inside one
-            said.append(f"The plan tags {row['tags_printed']} {row['kind']}s and {row['openings_read']} were read")
+            said.append(f"The plan tags {row['tags_printed']} {row['kind']}s and {row['openings_read']} were read"
+                        + (f" ({', '.join(row['tags_without_an_opening'][:6])} not found)" if row.get("tags_without_an_opening") else ""))
         if said:
             out[key] = ". ".join(said)
     return out

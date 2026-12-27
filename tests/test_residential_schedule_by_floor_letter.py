@@ -47,3 +47,13 @@ def test_a_door_drawn_with_its_frame_takes_the_height_of_the_tag_beside_it():
 def test_a_stack_of_glass_drawn_a_little_short_is_still_its_own_tag():
     assert _height(_opening("stacker", 3120.0, "GD17"), DOORS) == 2340.0
     assert _height(_opening("stacker", 2900.0, "GD17"), DOORS) is None
+
+
+def test_a_tag_is_read_when_an_opening_carries_it_with_its_floor_letter():
+    from pb_residential_wall_gap_openings import printed_tag_shortfall
+
+    words = [(0, 0, 5, 5, t) for t in ("W01", "W02", "W08", "D01", "D05")]
+    openings = [{"opening_category": "window", "gap_kind": "between_wall_ends", "label": "GW01"}, {"opening_category": "window", "gap_kind": "glazed", "label": "GW02"},
+                {"opening_category": "open_passage", "label": "GD05"}, {"opening_category": "door"}]
+    (short,) = printed_tag_shortfall(words, openings, storey="G")
+    assert (short["kind"], short["tags_printed"], short["openings_read"], short["tags_without_an_opening"]) == ("window", 3, 2, ["GW08"])
