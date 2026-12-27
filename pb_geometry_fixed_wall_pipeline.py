@@ -595,6 +595,11 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             twice=sheets_drawn_twice([(r['page_index'],doc[r['page_index']].get_text()) for r in read])
         for r in read:
             if r['page_index'] in twice: r['already_drawn_on']=twice[r['page_index']]
+        from pb_residential_takeoff_schedule import points_listed_on_each_plan
+        taken=[(r.get('residential_review') or {}).get('unified_nine_trade_takeoff') or {} for r in read]
+        listed=[t for t in taken if t.get('schedule') and ((t.get('complete_trades') or {}).get('electrical_and_plumbing') or {}).get('electrical')]
+        wired=[t['complete_trades']['electrical_and_plumbing']['electrical'] for t in listed]
+        points_listed_on_each_plan([t['schedule'] for t in listed],[w.get('source_pages') or () if w.get('total_fixture_count') else () for w in wired])
     try:
         from pb_residential_complete_trades import aggregate_multistorey_building_takeoff
         out_report['multistorey_rollup']=aggregate_multistorey_building_takeoff(out_report)

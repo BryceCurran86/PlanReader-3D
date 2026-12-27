@@ -23,6 +23,7 @@ DETAILED = 12
 _LEGEND_RE = re.compile(r"\b(?:LEGEND|SYMBOLS?|KEY)\b")
 _MARK_RE = re.compile(r"^(?!LEGEND$|SYMBOL$|KEY$|ITEM$|TYPE$|\d+V)(?=.*[A-Z])[A-Z0-9][A-Z0-9/]{1,4}$")
 _HOT_WATER_RE = re.compile(r"\bHOT\s+WATER\b|\bE?HWS\b", re.IGNORECASE)
+_STRIP_RE = re.compile(r"\bSTRIP\b", re.IGNORECASE)
 _SHEET_RE = re.compile(r"\b(?:ELECTRICAL|LIGHTING|POWER|GPO|SWITCH(?:ES)?)\b")
 
 
@@ -70,6 +71,25 @@ def _text_lines(words) -> list[tuple[str, float, float, float, float]]:
     return [tuple(o) for o in out]
 
 
+def _another_item(above: str, line: str) -> bool:
+    """The line names something else of another trade group, close under the item above it: not that item's name carried on."""
+    from pb_residential_electrical_legend import group_of
+
+    known = {group_of(above), group_of(line)}
+    said = [set(re.findall(r"[A-Z]{3,}", t.upper())) for t in (above, line)]
+    return line[:1].isupper() and len(known) == 2 and "other_electrical" not in known and not said[0] & said[1]
+
+
+def _rows_of(column, starts_another) -> list[list[Any]]:
+    rows: list[list[Any]] = []
+    for ln in column:                                                         # a name carried on to a second line
+        if rows and ln[2] - rows[-1][4] < 0.55 * (ln[4] - ln[2]) and not starts_another(rows[-1][0], ln[0]):
+            rows[-1] = [rows[-1][0] + " " + ln[0], rows[-1][1], rows[-1][2], max(rows[-1][3], ln[3]), ln[4]]
+        else:
+            rows.append(list(ln))
+    return rows
+
+
 def legend_rows(words) -> list[tuple[str, tuple[float, float, float, float]]]:
     """Each item the legend names, with the space beside it where its symbol is drawn."""
     from pb_residential_electrical_legend import group_of
@@ -89,15 +109,11 @@ def legend_rows(words) -> list[tuple[str, tuple[float, float, float, float]]]:
             col.append(ln)
     out = []
     for col in columns:
-        rows: list[list[Any]] = []
-        for ln in col:                                                        # a name carried on to a second line
-            if rows and ln[2] - rows[-1][4] < 0.55 * (ln[4] - ln[2]):
-                rows[-1] = [rows[-1][0] + " " + ln[0], rows[-1][1], rows[-1][2], max(rows[-1][3], ln[3]), ln[4]]
-            else:
-                rows.append(list(ln))
+        rows = _rows_of(col, lambda above, line: False)
         known = [r for r in rows if group_of(r[0]) != "other_electrical" and len(r[0].split()) <= 16]
         if len(known) < FEWEST_ROWS or len(known) < 0.4 * len(rows):
             continue
+        rows = _rows_of(col, _another_item)
         x = min(r[1] for r in rows)
         for i, r in enumerate(rows):
             mid = (r[2] + r[4]) / 2.0
@@ -227,6 +243,16 @@ def _same_drawing(one, two) -> bool:
     return min(float((cKDTree(b).query(a)[0] < 0.35).mean()), float((cKDTree(a).query(b)[0] < 0.35).mean())) >= 0.85
 
 
+def _marks_a_section(points, words) -> bool:
+    """A sheet number stands in the middle of it under a letter: the mark of a section or elevation, whose lines a symbol can share."""
+    (x0, y0), (x1, y1) = points.min(0), points.max(0)
+    within = [w for w in words if x0 - 1.0 <= (w[0] + w[2]) / 2.0 <= x1 + 1.0 and y0 - (y1 - y0) <= (w[1] + w[3]) / 2.0 <= y1 + (y1 - y0)]
+    sheet = [w for w in within if re.fullmatch(r"[A-Z]{0,3}[-.]?\d{1,4}[A-Z]?", str(w[4]).strip()) and re.search(r"\d", str(w[4]))]
+    letter = [w for w in within if re.fullmatch(r"[A-Z]{1,2}", str(w[4]).strip())]
+    return any(abs((a[0] + a[2]) - (b[0] + b[2])) <= (b[2] - b[0]) + (a[2] - a[0]) and 0.5 * (a[3] - a[1]) <= abs((a[1] + a[3]) - (b[1] + b[3])) / 2.0 <= 1.6 * (a[3] - a[1])
+               for a in letter for b in sheet)
+
+
 def symbols_on_the_plan(drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]]) -> list[dict[str, Any]]:
     """Each legend item with how many times its symbol is drawn on the plan; ``count`` is None where the symbol cannot be told apart."""
     import numpy as np
@@ -271,7 +297,8 @@ def symbols_on_the_plan(drawings: Sequence[Mapping[str, Any]], words: Sequence[S
         groups = sorted(_joined(inside), key=_length, reverse=True)
         groups = [g for g in groups if _length(g) >= 0.45 * _length(groups[0])][:3]
         told = [g for g in groups if _tells_itself_apart(g)]
-        items.append({"item": name, "count": 0 if told and len(told) == len(groups) else None, "points_pdf_pts": [], "scale": None})
+        # a light strip is bought by its length: the pieces it is drawn in are no points
+        items.append({"item": name, "count": 0 if told and len(told) == len(groups) and not _STRIP_RE.search(name) else None, "points_pdf_pts": [], "scale": None})
         symbols += [(n, g) for g in told]
     for k, (n, g) in enumerate(symbols):                                   # one drawing for two trades' items: only the letters beside it say which
         for m, h in symbols[k + 1:]:
@@ -285,6 +312,8 @@ def symbols_on_the_plan(drawings: Sequence[Mapping[str, Any]], words: Sequence[S
             continue
         for f in places:
             reach = float(np.ptp(f["points"], axis=0).max()) + 2.0
+            if _marks_a_section(f["points"], words):
+                continue
             if any(float(np.hypot(*(f["at"] - at))) <= reach and float((tree.query(f["points"])[0] < 0.35).mean()) > TAKEN_ALREADY for at, tree in taken):
                 continue
             taken.append((f["at"], cKDTree(f["points"])))
