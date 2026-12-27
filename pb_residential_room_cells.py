@@ -1041,6 +1041,45 @@ MOST_GIVEN_TO_A_SMALLER_ROOM_M2 = 10.0
 OUTER_WALL_MM = 450.0
 
 
+LEAF_MM = 65.0                       # thickness an open door's leaf is drawn at
+BENCH_DEEP_MM = (420.0, 950.0)
+WIDER_THAN_A_PARTITION_MM = 300.0
+_WASHED_IN_RE = re.compile(r"\b(?:BATH|BATHROOM|ENS|ENSUITE|WET ROOM|SHR|SHOWER|WC|TOILET|PDR|POWDER)\b", re.IGNORECASE)
+
+
+def _open_door_leaves(lines, openings, *, mm_per_pt: float) -> list[Any]:
+    """The leaves of doors drawn standing open: from one jamb, square to the wall, as long as the doorway is wide and thinner than a wall."""
+    from shapely.geometry import box
+
+    level = [(round(b[1], 2), b[0], b[2]) for q in lines if (b := q.bounds)[3] - b[1] < 0.05 and b[2] - b[0] > 0.5]
+    plumb = [(round(b[0], 2), b[1], b[3]) for q in lines if (b := q.bounds)[2] - b[0] < 0.05 and b[3] - b[1] > 0.5]
+    out, near = [], 90.0 / mm_per_pt
+    for o in openings or ():
+        b = o.get("bounds_pdf_pts") or ()
+        if o.get("opening_category") not in ("door", "hinged_door") or len(b) != 4:
+            continue
+        flat = b[2] - b[0] >= b[3] - b[1]                                     # the wall runs across the page
+        ends, faces = ((b[0], b[2]), (b[1], b[3])) if flat else ((b[1], b[3]), (b[0], b[2]))
+        wide = ends[1] - ends[0]
+        sides = [(at, lo, hi) for at, lo, hi in (plumb if flat else level) if abs((hi - lo) - wide) <= 0.08 * wide and min(abs(at - e) for e in ends) <= near
+                 and min(abs(e - f) for e in (lo, hi) for f in faces) <= near and (hi <= faces[1] + near or lo >= faces[0] - near)]
+        for i, one in enumerate(sides):
+            for other in sides[i + 1:]:
+                if 0.0 < abs(one[0] - other[0]) * mm_per_pt <= LEAF_MM and abs(one[1] - other[1]) <= 1.0 and abs(one[2] - other[2]) <= 1.0:
+                    x0, x1 = sorted((one[0], other[0]))
+                    lo, hi = min(one[1], other[1]), max(one[2], other[2])
+                    out.append(box(x0, lo, x1, hi) if flat else box(lo, x0, hi, x1))
+    return out
+
+
+def _is_a_bench(cell, mm_per_pt: float) -> bool:
+    """A vanity or bench front with its basins cut out of it, which leaves strips no wider than a wall round them."""
+    x0, y0, x1, y1 = cell.bounds
+    whole = (x1 - x0) * (y1 - y0)
+    return (BENCH_DEEP_MM[0] <= min(x1 - x0, y1 - y0) * mm_per_pt <= BENCH_DEEP_MM[1] and cell.convex_hull.area >= 0.97 * whole
+            and 0.4 * whole <= cell.area <= 0.97 * whole and not cell.buffer(-WIDER_THAN_A_PARTITION_MM / 2.0 / mm_per_pt, join_style=2).is_empty)
+
+
 def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, solid_walls=(), stairs=(),
                              keep=(), names=()) -> list[dict[str, Any]]:
     """The regions, with the floor inside the outer wall that no room reached given to the room it lies open to.
@@ -1062,7 +1101,9 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
     faces += [line for line in _nicks_closed(faces, mm_per_pt) if outline.boundary.distance(line) * mm_per_pt <= OUTER_WALL_MM]
     drawn = unary_union(faces) if faces else Polygon()
     half = WALL_CELL_MM / 2.0 * mm
-    strips = unary_union([c for c in polygonize(drawn) if c.buffer(-half, join_style=2).is_empty])
+    leaves = unary_union(_open_door_leaves(getattr(drawn, "geoms", [drawn]), openings, mm_per_pt=mm_per_pt))
+    in_the_way = [c for c in polygonize(drawn) if c.buffer(-half, join_style=2).is_empty and not _is_a_bench(c, mm_per_pt)]
+    strips = unary_union(in_the_way).difference(leaves.buffer(0.01, join_style=2))
     walls = [strips.difference(strips.buffer(-half, join_style=2).buffer(half, join_style=2))]       # floorboards and bench lines side by side are no wall
     walls += [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
     solid = unary_union([*walls, *solid_walls, *(stair_shape(s).buffer(SOLID_TOUCH_MM * mm, join_style=2) for s in stairs or ())])
@@ -1071,17 +1112,25 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
     nameless = {i: s for i, s in enumerate(shapes) if regions[i].get("role") != "named_region" and str(regions[i].get("region_id") or "") not in keep}
     shapes = [Polygon() if i in nameless else s for i, s in enumerate(shapes)]
     started_at = [s.area for s in shapes]
-    line = drawn.buffer(10.0 * mm)
+    line = drawn.buffer(10.0 * mm).difference(leaves.buffer(12.0 * mm, join_style=2))
     thin = MIN_CUPBOARD_WIDTH_MM / 2.0 * mm
     out, gap = [dict(r) for r in regions], SKIN_MM * mm
     wall_side = solid.buffer(25.0 * mm, join_style=2)
+    # the edge of a shower, or its glass: far thinner than a wall, with floor on both sides of it
+    slim = [c for c in in_the_way if c.buffer(-THINNEST_WALL_MM / 2.0 * mm, join_style=2).is_empty]
+    thick = unary_union([*(c for c in in_the_way if not c.buffer(-THINNEST_WALL_MM / 2.0 * mm, join_style=2).is_empty), *solid_walls]).buffer(5.0 * mm, join_style=2)
+    glass = unary_union([c for c in slim if c.boundary.intersection(thick).length <= 0.3 * c.length]).buffer(0.01, join_style=2)
+    solid_when_wet = solid.difference(glass) if not glass.is_empty else solid
+    wall_side_when_wet = solid_when_wet.buffer(25.0 * mm, join_style=2) if not glass.is_empty else wall_side
+    washed_in = [bool(_WASHED_IN_RE.search(str(r.get("display_name") or ""))) and "/" not in str(r.get("display_name")) for r in regions]
+    is_wet = lambda k: k < len(washed_in) and washed_in[k]
     made = 0
     boards = strips.buffer(-half, join_style=2).buffer(half, join_style=2)
 
     def as_one(k, piece):
         others = unary_union([s for j, s in enumerate(shapes) if j != k])
         one = unary_union([shapes[k], piece]).buffer(gap / 2.0 + 0.01, join_style=2).buffer(-gap / 2.0 - 0.01, join_style=2)
-        one = unary_union([one.difference(unary_union([solid, others])), shapes[k], piece.difference(others)]).buffer(0)
+        one = unary_union([one.difference(unary_union([solid_when_wet if is_wet(k) else solid, others])), shapes[k], piece.difference(others)]).buffer(0)
         one = max(getattr(one, "geoms", [one]), key=lambda g: g.area)
         # a slit left between two lines side by side is not a wall to run skirting round
         return Polygon(one.exterior, [h for h in one.interiors if not Polygon(h).buffer(-THINNEST_WALL_MM / 2.0 * mm, join_style=2).is_empty])
@@ -1110,7 +1159,7 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                 # where the two meet with no wall between them; a line alone is a bench, a shelf, a door track or a floor joint
                 near = piece.exterior.intersection(room.buffer(gap, join_style=2))
                 between = unary_union([piece, room]).buffer(gap / 2.0, join_style=2).buffer(-gap / 2.0, join_style=2).difference(unary_union([piece, room]))
-                met = max(near.difference(wall_side).length, near.difference(between.intersection(drawn).buffer(gap * 1.1)).length)
+                met = max(near.difference(wall_side_when_wet if is_wet(k) else wall_side).length, near.difference(between.intersection(drawn).buffer(gap * 1.1)).length)
                 if met >= length:
                     one = as_one(k, piece)
                     if not touches_by_a_hair(one, room, piece):

@@ -774,7 +774,7 @@ def extract_electrical_and_plumbing_fixtures(
 
             page = doc[floor_plan_page_index]
             words = shared_native_words(page)
-            toilets = drawn_toilets(shared_native_drawings(page), regions, mm_per_pt=float(mm_per_pt), words=words)
+            toilets = drawn_toilets(shared_native_drawings(page), regions, mm_per_pt=float(mm_per_pt), words=words, page=page)
             in_place = plumbing_labels_at_the_house(words, regions, mm_per_pt=float(mm_per_pt))
         if in_place is not None:
             plumb_counts.update(in_place)

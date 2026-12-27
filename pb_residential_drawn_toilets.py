@@ -14,6 +14,7 @@ TURNED_DEG = (135.0, 262.0)
 SHORT_MM = 160.0
 WAVER_DEG = 12.0
 SAME_PAN_MM = 520.0
+LINES_OF_A_FIXTURE = 6
 WET_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER|BATH|BATHROOM|ENS|ENSUITE|SHR|SHW|SHOWER|WET ROOM)\b", re.IGNORECASE)
 OWN_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER)\b(?!.*\bHALL\b)", re.IGNORECASE)
 UNNAMED_RE = re.compile(r"no name on plan", re.IGNORECASE)
@@ -123,9 +124,10 @@ def _rounded_ends(chain, mm_per_pt: float, waver: float = 0.5) -> list[tuple[flo
 
 
 def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapping[str, Any]], *, mm_per_pt: float,
-                  words: Sequence[Sequence[Any]] = ()) -> dict[str, Any]:
+                  words: Sequence[Sequence[Any]] = (), page: Any = None) -> dict[str, Any]:
     """The toilets of the rooms: each pan drawn, and where none was read, one to a room that is a toilet or prints WC at its fixture.
 
+    With ``page``, a wet room with no fixture lines drawn in it at all is part of a picture, and its pan is looked for there.
     ``settled`` is True when a pan was read in every toilet room. ``doubtful_rooms`` are bathrooms where neither a pan nor a label was found
     although nothing shows that the plan marks the toilets of its bathrooms at all."""
     from shapely.geometry import Point, Polygon
@@ -149,6 +151,14 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
                     float(w[0]) - tag <= x <= float(w[2]) + tag and float(w[1]) - tag / 2 <= y <= float(w[3]) + tag / 2 for w in printed) or any(math.dist((x, y), f["at"]) * mm_per_pt <= SAME_PAN_MM for f in found):
                 continue
             found.append({"at": (x, y), "room": room[1]})
+    if page is not None:
+        from pb_residential_pictured_toilets import pictured_pans
+
+        lines = [Point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0) for a, b in _segments(near, mm_per_pt)]
+        for name, p in rooms:
+            if WET_ROOM_RE.search(name) and sum(p.contains(q) for q in lines) < LINES_OF_A_FIXTURE:
+                found += [{"at": at, "room": name} for at in pictured_pans(page, p, mm_per_pt=mm_per_pt)
+                          if all(math.dist(at, f["at"]) * mm_per_pt > SAME_PAN_MM for f in found)]
     # with no pan read: a room that is itself a toilet has one, and so has a bathroom that prints WC beside its name
     drawn = len(found)
     has = lambda p: any(p.contains(Point(*f["at"])) for f in found)
