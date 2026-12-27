@@ -1966,12 +1966,12 @@ export function App() {
             }}
             title="Generate print-ready Client Proposal PDF, record Client Sign-Off & Send to JobHub"
           >
-            {clientApproval ? `✓ Approved` : "Proposal & Sign-Off"}
+            {clientApproval ? `✓ Approved` : "Proposal"}
           </button>
         )}
-        {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server">● Unsaved</span>}
-        {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified">✓ Saved {savedRevisionAt}</span>}
-        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Tour"}</button>}
+        {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server" style={{ whiteSpace: "nowrap" }}>● Unsaved</span>}
+        {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified" style={{ whiteSpace: "nowrap" }}>✓ Saved</span>}
+        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator" : "Client Tour"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
           <select
             aria-label="Switch published residential project"
@@ -1987,10 +1987,10 @@ export function App() {
             {availableWorkspaces.map(ws => <option key={ws} value={ws}>{ws.toUpperCase()}</option>)}
           </select>
         )}
-        <div style={{ position: "relative", display: "inline-block" }}>
+        <div style={{ position: "relative", display: "inline-block", flexShrink: 0 }}>
           <button type="button" aria-expanded={fileMenuOpen} onClick={() => setFileMenuOpen(v => !v)}>File &amp; Export ▾</button>
           {fileMenuOpen && (
-            <div style={{ position: "absolute", right: 0, top: "100%", marginTop: "4px", zIndex: 80, minWidth: "210px", background: "#0f1d26", border: "1px solid #3b5866", borderRadius: "8px", padding: "6px", display: "flex", flexDirection: "column", gap: "4px", boxShadow: "0 12px 32px rgba(0,0,0,0.45)" }}>
+            <div style={{ position: "fixed", right: "14px", top: "52px", zIndex: 90, minWidth: "220px", background: "#0f1d26", border: "1px solid #3b5866", borderRadius: "8px", padding: "6px", display: "flex", flexDirection: "column", gap: "4px", boxShadow: "0 12px 32px rgba(0,0,0,0.45)" }}>
               {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); void saveDraftToServer(); }}>Save Revision (Ctrl+S)</button>}
               {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); setRevisionsOpen(true); void loadWorkspaceRevisions(); }}>Revisions &amp; Approvals</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); void syncLiveTakeoffQuote(false); }}>Recalculate Live Quote</button>}

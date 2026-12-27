@@ -23,14 +23,29 @@ if not exist "%JH_PY%" (
   exit /b 1
 )
 
-echo [1/3] Starting VR Studio ^& Commercial Builder Dashboard (HTTP 8765 / Quest 3 HTTPS 8443)...
-start "PlanReader VR Studio (8765/8443)" /D "%PR_DIR%" cmd /k ""%PR_PY%" pb_vr_local_suite_server.py"
+echo [1/3] Checking VR Studio ^& Commercial Builder Dashboard (HTTP 8765 / Quest 3 HTTPS 8443)...
+powershell -NoProfile -Command "try { if((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 'http://127.0.0.1:8765/api/health').StatusCode -eq 200){ exit 0 } } catch {}; exit 1"
+if errorlevel 1 (
+  start "PlanReader VR Studio (8765/8443)" /D "%PR_DIR%" cmd /k ""%PR_PY%" pb_vr_local_suite_server.py"
+) else (
+  echo   Already running on port 8765.
+)
 
-echo [2/3] Starting PlanReader 3D Take-Off App (http://127.0.0.1:8501)...
-start "PlanReader 3D Take-Off (8501)" /D "%PR_DIR%" cmd /k ""%PR_PY%" -m streamlit run pb_planreader_3d_app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true"
+echo [2/3] Checking PlanReader 3D Take-Off App (http://127.0.0.1:8501)...
+powershell -NoProfile -Command "try { if((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 'http://127.0.0.1:8501/_stcore/health').StatusCode -eq 200){ exit 0 } } catch {}; exit 1"
+if errorlevel 1 (
+  start "PlanReader 3D Take-Off (8501)" /D "%PR_DIR%" cmd /k ""%PR_PY%" -m streamlit run pb_planreader_3d_app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true"
+) else (
+  echo   Already running on port 8501.
+)
 
-echo [3/3] Starting JobHub Pilot Operations App (http://127.0.0.1:8502)...
-start "JobHub Operations (8502)" /D "%JH_DIR%" cmd /k ""%JH_PY%" -m streamlit run app.py --server.address 127.0.0.1 --server.port 8502 --server.headless true"
+echo [3/3] Checking JobHub Pilot Operations App (http://127.0.0.1:8502)...
+powershell -NoProfile -Command "try { if((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 'http://127.0.0.1:8502/_stcore/health').StatusCode -eq 200){ exit 0 } } catch {}; exit 1"
+if errorlevel 1 (
+  start "JobHub Operations (8502)" /D "%JH_DIR%" cmd /k ""%JH_PY%" -m streamlit run app.py --server.address 127.0.0.1 --server.port 8502 --server.headless true"
+) else (
+  echo   Already running on port 8502.
+)
 
 echo.
 echo Waiting for services to come online...
