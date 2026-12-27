@@ -26,6 +26,56 @@ def _lines(drawings, least_pt: float, weight: float):
                     yield ax, ay, bx, by
 
 
+HATCH_LINES = 6
+HATCH_APART_MM = 600.0
+
+
+def _without_hatching(lines, mm_per_pt: float) -> list[tuple[float, float, float, float]]:
+    """A wall has two faces. A line with others beside it, all the same distance on from one another, is hatching, tiling or stair treads."""
+    from bisect import bisect_left
+
+    groups: dict[int, list] = {}
+    for n, (ax, ay, bx, by) in enumerate(lines):
+        groups.setdefault(round(math.degrees(math.atan2(by - ay, bx - ax)) % 180.0) % 180, []).append(n)
+    far, hatched = HATCH_APART_MM / mm_per_pt, set()
+    for deg, members in groups.items():
+        if len(members) < HATCH_LINES:
+            continue
+        ax, ay, bx, by = lines[members[0]]
+        long = math.hypot(bx - ax, by - ay)
+        c, s = (bx - ax) / long, (by - ay) / long
+        rows = sorted((-(p[0] + p[2]) / 2 * s + (p[1] + p[3]) / 2 * c, *sorted((p[0] * c + p[1] * s, p[2] * c + p[3] * s)), n)
+                      for n in members for p in (lines[n],))
+        levels = [r[0] for r in rows]
+
+        def beside(level, lo, hi, slack):
+            k = bisect_left(levels, level - slack)
+            while k < len(rows) and rows[k][0] <= level + slack:
+                if min(rows[k][2], hi) > max(rows[k][1], lo):
+                    return rows[k]
+                k += 1
+            return None
+
+        for k, (v, lo, hi, n) in enumerate(rows):
+            if n in hatched:
+                continue
+            steps = []
+            for r in rows[k + 1:]:
+                if r[0] - v > far or len(steps) >= 4:
+                    break
+                if r[0] - v > 0.3 and min(r[2], hi) > max(r[1], lo) and not any(abs(r[0] - v - d) <= 0.1 for d in steps):
+                    steps.append(r[0] - v)
+            for d in steps:
+                run, at = [(v, lo, hi, n)], (v, lo, hi, n)
+                while (r := beside(at[0] + d, at[1], at[2], min(0.12, 0.08 * d))) is not None:
+                    run.append(r)
+                    at = r
+                if len(run) >= HATCH_LINES:
+                    hatched.update(r[3] for r in run)
+                    break
+    return [line for n, line in enumerate(lines) if n not in hatched]
+
+
 def wall_directions(drawings, *, mm_per_pt: float, weight: float) -> list[float]:
     """Directions, in degrees from square (0 to 90, not 0), in which wall faces are drawn in pairs a wall apart."""
     return [key for key, _boxes in _paired_faces(drawings, mm_per_pt=mm_per_pt, weight=weight)]
@@ -52,7 +102,7 @@ def box_with_angled_walls(box, drawings, *, mm_per_pt: float, weight: float) -> 
 def _paired_faces(drawings, *, mm_per_pt: float, weight: float) -> list[tuple[float, list[tuple[float, float, float, float]]]]:
     """Each direction walls are drawn in, longest first, with the box round every pair of faces a wall apart."""
     families: dict[float, list] = {}
-    for ax, ay, bx, by in _lines(drawings, MIN_WALL_LENGTH_MM / mm_per_pt, weight):
+    for ax, ay, bx, by in _without_hatching(list(_lines(drawings, MIN_WALL_LENGTH_MM / mm_per_pt, weight)), mm_per_pt):
         deg = math.degrees(math.atan2(by - ay, bx - ax)) % 180.0
         if min(deg % 90.0, 90.0 - deg % 90.0) <= SAME_DIRECTION_DEG:
             continue
@@ -90,6 +140,34 @@ SHORTEST_FACE_MM = 60.0
 REACH_PT = 0.6
 
 
+def _faces_of_walls(lines, mm_per_pt: float) -> list[tuple[float, float, float, float]]:
+    """The lines with another beside them a wall's thickness away, and the short ones that close such a pair. A screen, a roof line or a dashed
+    line over is no wall."""
+    import numpy as np
+
+    if not lines:
+        return []
+    q = np.asarray(lines, dtype=float)
+    d = q[:, 2:] - q[:, :2]
+    long = np.hypot(d[:, 0], d[:, 1])
+    u = d / long[:, None]
+    mid = (q[:, :2] + q[:, 2:]) / 2
+    kept = np.zeros(len(q), dtype=bool)
+    for i in range(len(q)):
+        same = np.abs(u[:, 0] * u[i, 1] - u[:, 1] * u[i, 0]) <= math.sin(math.radians(SAME_DIRECTION_DEG))
+        r = mid - mid[i]
+        off = np.abs(-r[:, 0] * u[i, 1] + r[:, 1] * u[i, 0]) * mm_per_pt
+        along = np.abs(r @ u[i])
+        meet = (long + long[i]) / 2 - along
+        kept[i] = bool(np.any(same & (off >= FACE_APART_MM[0]) & (off <= FACE_APART_MM[1]) & (meet >= 0.5 * np.minimum(long, long[i])) & (long >= 0.2 * long[i])))
+    ends = np.vstack([q[kept, :2], q[kept, 2:]]) if kept.any() else np.empty((0, 2))
+    near = 25.0 / mm_per_pt
+    for i in np.flatnonzero(~kept & (long * mm_per_pt <= FACE_APART_MM[1])):
+        if len(ends) and all(np.min(np.hypot(*(ends - e).T)) <= near for e in (q[i, :2], q[i, 2:])):
+            kept[i] = True
+    return [line for line, k in zip(lines, kept) if k]
+
+
 def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_of_interest=None) -> list[Any]:
     """The wall faces drawn in the directions angled walls run in, and the sides of the openings in them that carry them on."""
     from shapely.geometry import LineString
@@ -103,11 +181,12 @@ def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_
         ux, uy = (b[0] - a[0]) / long * REACH_PT, (b[1] - a[1]) / long * REACH_PT
         return LineString([(a[0] - ux, a[1] - uy), (b[0] + ux, b[1] + uy)])
 
-    out, roi = [], region_of_interest
-    for ax, ay, bx, by in _lines(drawings, SHORTEST_FACE_MM / mm_per_pt, weight):
+    out, roi, lying = [], region_of_interest, []
+    for ax, ay, bx, by in _without_hatching(list(_lines(drawings, SHORTEST_FACE_MM / mm_per_pt, weight)), mm_per_pt):
         deg = math.degrees(math.atan2(by - ay, bx - ax)) % 90.0
-        if min(deg, 90.0 - deg) <= SAME_DIRECTION_DEG or not any(abs(deg - d) <= 2 * SAME_DIRECTION_DEG for d in directions):
-            continue
+        if min(deg, 90.0 - deg) > SAME_DIRECTION_DEG and any(abs(deg - d) <= 2 * SAME_DIRECTION_DEG for d in directions):
+            lying.append((ax, ay, bx, by))
+    for ax, ay, bx, by in _faces_of_walls(lying, mm_per_pt):
         if roi is None or roi[0] <= (ax + bx) / 2 <= roi[2] and roi[1] <= (ay + by) / 2 <= roi[3]:
             out.append(drawn_on((ax, ay), (bx, by)))
     for o in openings or ():
