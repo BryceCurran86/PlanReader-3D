@@ -15,6 +15,7 @@ SHORT_MM = 160.0
 WAVER_DEG = 12.0
 SAME_PAN_MM = 700.0                 # two pans side by side stand further apart than this
 CLOSE_BY_MM = 2200.0
+SAME_ENDS = 0.025                    # how far the middle of its area lies from the middle of its length, for a shape alike at both ends
 LINES_OF_A_FIXTURE = 6
 WET_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER|BATH|BATHROOM|ENS|ENSUITE|SHR|SHW|SHOWER|WET ROOM)\b", re.IGNORECASE)
 OWN_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER)\b(?!.*\bHALL\b)", re.IGNORECASE)
@@ -121,9 +122,15 @@ def _rounded_ends(chain, mm_per_pt: float, waver: float = 0.5) -> list[tuple[flo
             if ACROSS_MM[0] <= wide <= ACROSS_MM[1]:
                 out.append((sum(p[0] for p in run) / len(run), sum(p[1] for p in run) / len(run)))
         i = max(j, i + 1)
-    # a basin with rounded corners is rounded at both its ends; a pan has a flat back
+    # a basin with rounded corners is the same at both its ends; a pan is narrower at one of them
     if len(out) > 1 and math.dist(pts[0], pts[-1]) * mm_per_pt <= 60.0:
-        return []
+        from shapely.geometry import Polygon
+
+        shape = Polygon(pts).buffer(0)
+        middle = shape.minimum_rotated_rectangle.centroid
+        if shape.centroid.distance(middle) <= SAME_ENDS * math.sqrt(shape.area):
+            return []
+        out = out[:1]
     return out
 
 
