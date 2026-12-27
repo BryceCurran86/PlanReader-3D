@@ -133,6 +133,129 @@ def _shower_width_mm(shapes, mm_per_pt: float) -> float:
     return round(spans.length * mm_per_pt)
 
 
+_COURSE_MM = (60.0, 700.0)
+_BRIDGED_MM = 500.0              # a pan or a screen's frame stands in front of the tiles; a window or a vanity is wider
+_SKIRTING_MM = 250.0
+_FOOT_TO_TITLE_PT = 45.0         # an elevation stands on its title; the tiles of a plan further up the sheet do not
+_WET_ROOM = re.compile(r"\b(?:BATH(?:ROOM)?|ENS(?:UITE)?|POWDER|PDR|WC|TOILET|SHOWER|LAUNDRY|L['\u2019]?DRY)\b", re.I)
+
+
+def wet_room_kind(name: str) -> str | None:
+    """BATH 1, BATHROOM -> BATH; ENS., ENSUITE -> ENS."""
+    m = _WET_ROOM.search(name or "")
+    if not m:
+        return None
+    word = m.group(0).upper()
+    return next((k for k, starts in (("BATH", "BATH"), ("ENS", "ENS"), ("LAUNDRY", "L"), ("WC", "WC"), ("WC", "TOILET"), ("POWDER", "P")) if word.startswith(starts)), word)
+
+
+def _joints(page: fitz.Page) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """The grey level and upright lines tiles are drawn with: (where, from, to)."""
+    level, upright = [], []
+    for g in page.get_drawings():
+        colour = g.get("color")
+        if not colour or max(colour) - min(colour) >= 0.04 or not 0.3 <= colour[0] <= 0.92:
+            continue
+        for item in g["items"]:
+            if item[0] != "l":
+                continue
+            a, b = item[1], item[2]
+            if abs(a.y - b.y) < 0.1 and abs(a.x - b.x) > 2.0:
+                level.append((a.y, min(a.x, b.x), max(a.x, b.x)))
+            elif abs(a.x - b.x) < 0.1 and abs(a.y - b.y) > 2.0:
+                upright.append((a.x, min(a.y, b.y), max(a.y, b.y)))
+    return level, upright
+
+
+def _joined(spans, gap: float) -> list[tuple[float, float]]:
+    out: list[list[float]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1] + gap:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
+
+
+def tiled_by_its_joints(level, upright, mm_per_pt: float) -> list[Polygon]:
+    """The tiled part of one elevation where only the joints are drawn: each course lies between two level joints, with upright joints in it.
+
+    One course at the floor is a tile skirting, which is listed on its own."""
+    pt = 1.0 / mm_per_pt
+    rows: dict[float, list[tuple[float, float]]] = {}
+    for y, a, b in level:
+        rows.setdefault(next((k for k in rows if abs(k - y) <= 0.3), y), []).append((a, b))
+    ys = sorted(rows)
+    boxes = []
+    for i, y in enumerate(ys):
+        for y2 in ys[i + 1:]:
+            if (y2 - y) * mm_per_pt > _COURSE_MM[1]:
+                break
+            if (y2 - y) * mm_per_pt < _COURSE_MM[0]:
+                continue
+            top, foot = _joined(rows[y], _BRIDGED_MM * pt), _joined(rows[y2], _BRIDGED_MM * pt)
+            both = [(max(a, c), min(b, d)) for a, b in top for c, d in foot if min(b, d) - max(a, c) >= 100.0 * pt]
+            for a, b in both:
+                if any(a - 0.5 <= x <= b + 0.5 and min(v, y2) - max(u, y) >= 0.5 * (y2 - y) for x, u, v in upright):
+                    boxes.append(Polygon([(a, y), (b, y), (b, y2), (a, y2)]))
+            if both:
+                break                                       # the next joint down closes this course
+    whole = unary_union(boxes) if boxes else None
+    return [g for g in getattr(whole, "geoms", [whole] if whole is not None else []) if (g.bounds[3] - g.bounds[1]) * mm_per_pt > _SKIRTING_MM]
+
+
+def measure_tile_joints(doc: fitz.Document) -> dict[str, Any]:
+    """Wall tiles on elevations that draw the joints and give the tiles no shape of their own."""
+    walls: list[dict[str, Any]] = []
+    for page in doc:
+        if page.rotation:
+            continue
+        lines = _lines(page)
+        titles = elevation_titles(lines) if any(_TILES.search(t) for t, _ in lines) else []
+        if not any(not _NOT_WALL.search(t["title"]) and re.search(r"\bELEV", t["title"], re.I) for t in titles):
+            continue
+        level, upright = _joints(page)
+        for i, t in enumerate(titles):
+            if _NOT_WALL.search(t["title"]) or not re.search(r"\bELEV", t["title"], re.I) or not wet_room_kind(t["title"]):
+                continue
+            # the drawing over this title: up to the titles above it, and across to the next title's drawing
+            top = max([q["bbox"][3] for q in titles if q["bbox"][3] < t["bbox"][1] - 20.0 and abs(q["bbox"][0] - t["bbox"][0]) < 0.2 * page.rect.width], default=0.0)
+            beside = [q["bbox"][0] for q in titles if abs(q["bbox"][1] - t["bbox"][1]) < 15.0 and q["bbox"][0] > t["bbox"][0] + 5.0]
+            x0, x1 = t["bbox"][0] - 45.0, min([b - 45.0 for b in beside], default=page.rect.width)
+            inside = lambda a, b: x0 <= a and b <= x1
+            mm = t["scale"] * 25.4 / 72.0
+            found = tiled_by_its_joints([q for q in level if top < q[0] < t["bbox"][1] and inside(q[1], q[2])],
+                                        [q for q in upright if top < q[1] and q[2] < t["bbox"][1] and inside(q[0], q[0])], mm)
+            if found and t["bbox"][1] - max(f.bounds[3] for f in found) <= _FOOT_TO_TITLE_PT:
+                area = unary_union(found)
+                name = re.sub(r"^.*\bELEV(?:ATION)?S?\b\.?\s*(?:[A-Z]\b|\d+)?\s*[-:]*\s*", "", t["title"], flags=re.I)
+                walls.append({"page_index": page.number, "title": t["title"], "room": (name or room_of_title(t["title"])).strip().upper(), "scale": f"1:{t['scale']}",
+                              "tiled_area_m2": round(area.area * (mm / 1000.0) ** 2, 4), "bbox_pdf_pts": [round(v, 2) for v in area.bounds]})
+    rooms: dict[str, float] = {}
+    for w in walls:
+        rooms[w["room"]] = round(rooms.get(w["room"], 0.0) + w["tiled_area_m2"], 4)
+    return {"walls": walls, "by_room_m2": rooms, "total_m2": round(sum(rooms.values()), 4)}
+
+
+def tiles_to_each_room(result: Mapping[str, Any], rooms: Iterable[Mapping[str, Any]]) -> tuple[float, list[str]]:
+    """(tiles on the walls of the rooms the elevations draw, the bathrooms and ensuites none of them shows)."""
+    drawn: dict[str, float] = {}
+    for name, area in (result.get("by_room_m2") or {}).items():
+        kind = wet_room_kind(name)
+        drawn[kind] = drawn.get(kind, 0.0) + area
+    total, missing, seen = 0.0, [], {}
+    for r in rooms:
+        kind = wet_room_kind(str(r.get("display_name") or ""))
+        if kind:
+            seen.setdefault(kind, []).append(r)
+    for kind, of in seen.items():
+        if kind in drawn and len(of) == 1:
+            total += min(drawn[kind], float(of[0].get("net_wall_area_m2") or 0.0))
+        elif kind in ("BATH", "ENS"):                      # not drawn, or drawn once for two rooms of the name
+            missing += [str(r.get("display_name")) for r in of]
+    return round(total, 4), missing
+
+
 def measure_tiled_elevations(doc: fitz.Document) -> dict[str, Any]:
     walls: list[dict[str, Any]] = []
     for page in doc:

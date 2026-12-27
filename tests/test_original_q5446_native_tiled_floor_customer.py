@@ -184,13 +184,14 @@ def test_source_native_first_floor_ensuite_complete_tiled_customer_with_same_pag
 
 @pytest.mark.parametrize("issuer,label,page,role,location,retained_value", (
     (issue_original_q5446_first_bathroom_tiled_floor, "BATH", "2",
-     "first_floor_plan", "First-floor bathroom", 4.127996),
+     # the plan prints this room 1,910 x 3,060 = 5.8446 m2; 4.127996 stopped at a built-in fixture
+     "first_floor_plan", "First-floor bathroom", 5.843947),
     (issue_original_q5446_ground_living_porcelain_floor, "LIVING", "1",
      "ground_floor_plan", "Ground-floor Living", 13.279493),
 ))
 def test_previously_recovered_original_floor_retains_independent_sealed_quantity(
         originals, issuer, label, page, role, location, retained_value):
-    # Values are prior signed production receipts, not input to the producer.
+    # Values are what the producer has issued before, not input to it.
     result = issuer(*originals)
     assert result.status == "FIRM_SOURCE_CUSTOMER_TO_REVIEW", result.reason_codes
     q = result.quantity

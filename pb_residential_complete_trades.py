@@ -29,7 +29,7 @@ from pb_carpentry_trade_authority import (
     CarpentryElementSpec,
     calculate_wall_framing_items,
 )
-from pb_residential_wall_tile_elevations import measure_tiled_elevations, wet_area_total
+from pb_residential_wall_tile_elevations import measure_tile_joints, measure_tiled_elevations, tiles_to_each_room, wet_area_total
 from pb_residential_wall_tile_notes import noted_wall_tiles
 from pb_shared_native_vector_inventory import page_text
 
@@ -345,6 +345,7 @@ def compute_wall_tiling_painting_and_cladding_split(
 
     with fitz.open(pdf_path) as doc:
         drawn = measure_tiled_elevations(doc)
+        by_joints = measure_tile_joints(doc)
         noted = noted_wall_tiles(doc[page_index], wall_measurements.get("rooms") or (), regions, openings, mm_per_pt=mm_per_pt,
                                  wall_height_mm=wall_height_mm) if page_index is not None else None
         for pg in doc:
@@ -381,10 +382,19 @@ def compute_wall_tiling_painting_and_cladding_split(
         if noted["ceiling_notes_without_a_size"]:
             tile_status = "ESTIMATED_TO_THE_HEIGHTS_NOTED"
             tile_basis += ". The plan also notes tiles to the ceiling where it prints no size, and those are only counted to the height above"
+    elif by_joints["walls"] and wet_net_m2 > 0 and not (joints := tiles_to_each_room(by_joints, wall_measurements.get("rooms") or ()))[1] and joints[0] > 0:
+        wall_tile_m2 = round(min(wet_net_m2, joints[0]), 4)
+        tile_basis = "tile_joints_drawn_on_the_internal_elevations. Tiles behind a bath or cabinet and small mosaic splashbacks are not in this area"
+        tile_status = "ESTIMATED_FROM_THE_TILE_JOINTS"
     elif wet_net_m2 > 0 and wall_h_m:
         if full_height_tiling or tile_heights_mm or splashback_evidenced:
             tile_status = "ASSUMED_EXTENT_NEEDS_REVIEW"
-        if full_height_tiling:
+        if _ENTERED_TILE_HEIGHT.get():       # what a person says beats how far a note about some wall is taken to reach
+            entered = float(_ENTERED_TILE_HEIGHT.get())
+            wall_tile_m2 = round(wet_net_m2 * min(1.0, entered / 1000.0 / wall_h_m), 4)
+            tile_basis = f"tiled_to_the_height_you_entered_{int(entered)}_mm_in_every_wet_room"
+            tile_status = "MEASURED_TO_THE_HEIGHT_ENTERED"
+        elif full_height_tiling:
             # Bathroom/Ensuite full-height tiles + Laundry/WC splashback & tile skirting (~70% of combined wet rooms if WC/Laundry present)
             rooms = wall_measurements.get("rooms") or ()
             tiled_sum = 0.0
@@ -405,11 +415,6 @@ def compute_wall_tiling_painting_and_cladding_split(
             # Conservative splashback + shower surround tiling (~55% of wet rooms)
             wall_tile_m2 = round(wet_net_m2 * 0.55, 4)
             tile_basis = "splashback_and_wet_surround_documented"
-        elif _ENTERED_TILE_HEIGHT.get():
-            entered = float(_ENTERED_TILE_HEIGHT.get())
-            wall_tile_m2 = round(wet_net_m2 * min(1.0, entered / 1000.0 / wall_h_m), 4)
-            tile_basis = f"tiled_to_the_height_you_entered_{int(entered)}_mm_in_every_wet_room"
-            tile_status = "MEASURED_TO_THE_HEIGHT_ENTERED"
 
     wet_painted_m2 = round(max(0.0, wet_net_m2 - wall_tile_m2), 4)
     total_internal_painted_m2 = round(dry_net_m2 + wet_painted_m2 + garage_net_m2, 4)
@@ -424,6 +429,7 @@ def compute_wall_tiling_painting_and_cladding_split(
         "wall_tiling_basis": tile_basis,
         "wall_tiling_status": tile_status,
         "wall_tiling_drawn": drawn,
+        "wall_tiling_joints": by_joints,
         "wall_tiling_noted": noted,
         "internal_wall_tiling_m2": wall_tile_m2,
         "internal_wet_wall_painting_m2": wet_painted_m2,
