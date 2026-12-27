@@ -25,6 +25,7 @@ Box = tuple[float, float, float, float]
 Token = tuple[str, Box]
 
 OWN_TAG_OVER_MM = 130.0       # an opening carrying the tag itself may be drawn with its frame or corner joint, as it was when it was placed
+OWN_TAG_UNDER = 0.03          # a wide stack of glass doors is drawn a little short of the size it is ordered at
 WIDTH_AGREES_MM = 45.0        # drawn frame against plan opening, at plan scale
 PLACE_AGREES_MM = 60.0        # position along the wall
 SASHES, SASH_GAP_MM = 4, 80.0  # sashes making one window, and the stile between two of them
@@ -57,7 +58,9 @@ WIDTH_UNDER_PT = 20.0
 SMALLEST_DRAWN_PT = 14.0         # a 500 mm window drawn at 1:100
 _SWINGING = ("door", "hinged_door", "cavity_slider", "robe_slider", "open_passage")
 _GLAZED = ("window", "sliding_door", "stacker")
-_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD|ID|WT|DT)[- ]?(\d{1,2}[A-Z]?)$")
+_TAG_RE = re.compile(r"^(W|D|SD|SW|WD|DG|GD|FD|RD|ID|WT|DT|GW|FW|UW)[- ]?(\d{1,2}[A-Z]?)$")          # GW and FW: a ground or first floor window
+_WINDOW_TAG_RE = re.compile(r"^(?:W(?!D)|[GFU]W)")
+_LEAVES_RE = re.compile(r"^([2-6])[/X](\d{3,4})$")                    # "2/820": two leaves of 820
 
 
 def _joined_end_to_end(lines) -> set[tuple[float, float, float]]:
@@ -923,7 +926,8 @@ def read_schedule_table(tokens: Sequence[Token]) -> list[dict[str, Any]]:
                 continue
             kind = heading(t, level(t[3], key[1][0] - 3.0, tags[0][1][0] - 5.0))
             for n in level(t[3], t[1][2], tags[-1][2] + 40.0):
-                value = 0.0 if n[0] == "0" else _number(n[0])
+                leaves = _LEAVES_RE.match(n[0].replace(",", "")) if kind == "width" else None
+                value = 0.0 if n[0] == "0" else float(leaves[1]) * float(leaves[2]) if leaves else _number(n[0])
                 at = min(range(len(tags)), key=lambda i: abs(tags[i][2] - n[2]))
                 if kind and value is not None and abs(tags[at][2] - n[2]) <= 15.0:
                     entries[at].setdefault(kind, value)
@@ -1124,14 +1128,21 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
             continue
         window = op.get("opening_category") == "window"
         torn = any(r["height_mm"] is None and abs(wide - r["width_mm"]) <= WIDTH_AGREES_MM for r in rows)
-        fits = [r for r in rows if abs(wide - r["width_mm"]) <= WIDTH_AGREES_MM and r["height_mm"] is not None and (r["tag"].startswith("W") and not r["tag"].startswith("WD")) == window]
+        fits = [r for r in rows if abs(wide - r["width_mm"]) <= WIDTH_AGREES_MM and r["height_mm"] is not None and bool(_WINDOW_TAG_RE.match(r["tag"])) == window]
         tag = _tag_key(op.get("label"))
         if not tag and len({r["height_mm"] for r in fits}) > 1 and len(op.get("bounds_pdf_pts") or ()) == 4:
             # several heights at this width: the tag printed beside the opening says which
             tag = _tag_beside(op, printed_tags, {r["tag"] for r in fits})
-        if tag:
+        if not tag and not fits and not window:
+            # the table gives the leaf and the plan draws the frame round it: the tag printed beside the door still says which it is
+            gap = next((op[k] for k in ("geometric_width_mm", "gap_width_mm") if isinstance(op.get(k), (int, float))), wide)
+            framed = [r for r in rows if r["tag"] and r["height_mm"] is not None and not _WINDOW_TAG_RE.match(r["tag"]) and 0.0 <= gap - r["width_mm"] <= OWN_TAG_OVER_MM]
+            tag = _tag_beside(op, printed_tags, {r["tag"] for r in framed})
+            fits = [r for r in framed if r["tag"] == tag]
+        elif tag:
             fits = [r for r in fits if r["tag"] == tag] or [        # a tag whose width disagrees names something else
-                r for r in rows if r["tag"] == tag and _tag_key(op.get("label")) == tag and r["height_mm"] is not None and 0.0 <= wide - r["width_mm"] <= OWN_TAG_OVER_MM]
+                r for r in rows if r["tag"] == tag and _tag_key(op.get("label")) == tag and r["height_mm"] is not None
+                and -OWN_TAG_UNDER * r["width_mm"] <= wide - r["width_mm"] <= OWN_TAG_OVER_MM]
         if not fits or (torn and not tag) or len({r["height_mm"] for r in fits}) != 1:
             continue
         row = {"height_mm": fits[0]["height_mm"], "height_source": "schedule_tag" if tag else "schedule_every_entry_of_this_width",
