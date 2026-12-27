@@ -1,0 +1,66 @@
+"""Toilets are counted from the pans drawn in the wet rooms."""
+import math
+
+import fitz
+
+from pb_residential_complete_trades import plumbing_labels_at_the_house
+from pb_residential_drawn_toilets import drawn_toilets
+
+MM = 35.0
+
+
+def line(points):
+    items = [("l", fitz.Point(*a), fitz.Point(*b)) for a, b in zip(points, points[1:])]
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return {"type": "s", "color": (0, 0, 0), "width": 0.2, "items": items, "rect": (min(xs), min(ys), max(xs), max(ys))}
+
+
+def arc(cx, cy, r, start, end, n):
+    return [(cx + r * math.cos(math.radians(start + (end - start) * i / n)), cy + r * math.sin(math.radians(start + (end - start) * i / n))) for i in range(n + 1)]
+
+
+def pan(cx, cy, r=5.0):
+    return line([(cx - r, cy + 8.0), *arc(cx, cy, r, 180, 360, 12), (cx + r, cy + 8.0)])
+
+
+def room(name, x0, y0, x1, y1):
+    return {"display_name": name, "polygon_pdf_pts": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]}
+
+
+ROOMS = [room("WC", 0, 0, 40, 60), room("ENS", 60, 0, 140, 80), room("LIVING", 0, 100, 200, 200)]
+
+
+def test_one_pan_in_the_wc_and_one_in_the_ensuite():
+    got = drawn_toilets([pan(20, 30), pan(100, 40), pan(100, 150)], ROOMS, mm_per_pt=MM)
+    assert (got["count"], sorted(got["rooms"]), got["settled"]) == (2, ["ENS", "WC"], True), "a chair in the living room is no toilet"
+
+
+def test_a_toilet_room_with_no_pan_read_leaves_the_count_unsettled():
+    got = drawn_toilets([pan(100, 40)], ROOMS, mm_per_pt=MM)
+    assert got["count"] == 2 and got["drawn"] == 1 and not got["settled"], "the WC still has its toilet, as an estimate"
+
+
+def test_a_bathroom_with_neither_pan_nor_label_is_doubtful_until_the_plan_marks_its_toilets():
+    assert drawn_toilets([], ROOMS, mm_per_pt=MM)["doubtful_rooms"] == ["ENS"]
+    rooms = [*ROOMS, room("BATH", 150, 0, 190, 60)]
+    got = drawn_toilets([], rooms, mm_per_pt=MM, words=[(100, 30, 108, 36, "WC")])
+    assert (got["count"], got["doubtful_rooms"], got["settled"]) == (2, [], False)
+
+
+def test_round_basins_door_swings_and_tag_bubbles_are_not_pans():
+    basin, swing = line(arc(100, 20, 5.0, 0, 360, 24)), line(arc(60, 0, 22.0, 0, 90, 12))
+    assert drawn_toilets([basin, swing], ROOMS, mm_per_pt=MM)["drawn"] == 0
+    assert drawn_toilets([pan(100, 40)], ROOMS, mm_per_pt=MM, words=[(97, 37, 104, 43, "D14")])["drawn"] == 0
+    assert drawn_toilets([pan(100, 40)], ROOMS, mm_per_pt=MM, words=[(97, 37, 104, 43, "WC")])["drawn"] == 1
+
+
+def test_with_no_toilet_room_each_bathroom_needs_its_own_pan():
+    rooms = [room("BATH", 0, 0, 40, 60), room("ENS", 60, 0, 140, 80)]
+    assert drawn_toilets([pan(20, 30), pan(100, 40)], rooms, mm_per_pt=MM)["settled"]
+    assert not drawn_toilets([pan(20, 30)], rooms, mm_per_pt=MM)["settled"]
+
+
+def test_labels_count_once_each_and_only_at_the_house():
+    words = [(100, 40, 108, 46, "FW"), (101, 48, 109, 54, "FW"), (20, 30, 28, 36, "FW"), (500, 40, 508, 46, "FW"), (230, 150, 240, 156, "HWS"), (900, 150, 910, 156, "HWS")]
+    assert plumbing_labels_at_the_house(words, ROOMS, mm_per_pt=MM) == {"floor_waste": 2, "hot_water_system": 1}
+    assert plumbing_labels_at_the_house([], ROOMS, mm_per_pt=MM) is None

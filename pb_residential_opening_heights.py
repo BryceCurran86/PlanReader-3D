@@ -24,6 +24,7 @@ from pb_residential_opening_rules import DOOR_LEAF_MM
 Box = tuple[float, float, float, float]
 Token = tuple[str, Box]
 
+OWN_TAG_OVER_MM = 130.0       # an opening carrying the tag itself may be drawn with its frame or corner joint, as it was when it was placed
 WIDTH_AGREES_MM = 45.0        # drawn frame against plan opening, at plan scale
 PLACE_AGREES_MM = 60.0        # position along the wall
 SASHES, SASH_GAP_MM = 4, 80.0  # sashes making one window, and the stile between two of them
@@ -760,7 +761,9 @@ def heights_from_schedule(openings: Sequence[Mapping[str, Any]], schedule: Mappi
     rest = []
     for op in openings:
         tag = re.sub(r"[- ]", "", str(op.get("label") or "").upper())
-        if tag in schedule and fits(op, schedule[tag]):
+        wide = op.get("geometric_width_mm") or op.get("width_mm") or op.get("takeoff_width_mm")
+        with_frame = tag in schedule and isinstance(wide, (int, float)) and 0.0 <= wide - schedule[tag]["width_mm"] <= OWN_TAG_OVER_MM
+        if tag in schedule and (with_frame or fits(op, schedule[tag])):
             out[(page_index, str(op.get("opening_id")))] = answer(tag, schedule[tag], "schedule_tag")
             used.add(tag)
         elif tag not in schedule and not _TAG_RE.match(tag):
@@ -1127,7 +1130,8 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
             # several heights at this width: the tag printed beside the opening says which
             tag = _tag_beside(op, printed_tags, {r["tag"] for r in fits})
         if tag:
-            fits = [r for r in fits if r["tag"] == tag]          # a tag whose width disagrees names something else
+            fits = [r for r in fits if r["tag"] == tag] or [        # a tag whose width disagrees names something else
+                r for r in rows if r["tag"] == tag and _tag_key(op.get("label")) == tag and r["height_mm"] is not None and 0.0 <= wide - r["width_mm"] <= OWN_TAG_OVER_MM]
         if not fits or (torn and not tag) or len({r["height_mm"] for r in fits}) != 1:
             continue
         row = {"height_mm": fits[0]["height_mm"], "height_source": "schedule_tag" if tag else "schedule_every_entry_of_this_width",

@@ -554,6 +554,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         pages = found.get("source_pages") or ()
         settled = MEASURED if printed and found.get("one_building") else REVIEW
         note = "Counted from labels on the plan. Check against the plan before ordering"
+        at_house = found.get("count_basis") == "ONE_TO_EACH_LABEL_AT_THE_HOUSE"
+        pans = found.get("drawn_toilets") or {}
+        if at_house:
+            settled, note = ESTIMATE, "One for each label printed at the house. A fixture drawn with no label is not in this count"
         if printed:
             note = f"As listed in the electrical legend on PDF page{'s' if len(pages) > 1 else ''} {', '.join(str(p) for p in pages)}"
             if settled == REVIEW:
@@ -565,8 +569,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 if r["group"] == kind:
                     name = " ".join(str(r["item"]).split()).capitalize()
                     items[name] = items.get(name, 0) + r["count"]
-            add(f"{key}.{kind}", "Electrical and plumbing", _words(kind).capitalize(), n, "No.", (trade,), kind="part", of=key, status=settled,
-                note=", ".join(f"{c} {i}" for i, c in items.items()))
+            add(f"{key}.{kind}", "Electrical and plumbing", _words(kind).capitalize(), n, "No.", (trade,), kind="part", of=key,
+                status=settled if kind != "wc_toilet" else MEASURED if pans.get("settled") else ESTIMATE if pans and not pans["doubtful_rooms"] else REVIEW,
+                note=", ".join(f"{c} {i}" for i, c in items.items()) if kind != "wc_toilet" else
+                     "Counted from the pans drawn in the rooms" if pans.get("settled") else
+                     "One to each toilet room, and each pan or WC label in a bathroom" if pans and not pans["doubtful_rooms"] else
+                     "No toilet could be read in " + ", ".join(pans.get("doubtful_rooms") or ["the bathrooms"]) + ". Check these on the plan")
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 

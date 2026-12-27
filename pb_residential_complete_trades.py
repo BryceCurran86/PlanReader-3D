@@ -671,11 +671,45 @@ def extract_and_measure_bracing_and_steel(
     }
 
 
+ONE_FIXTURE_MM = 700.0
+AROUND_THE_HOUSE_MM = 2500.0
+_OUTSIDE_THE_WALLS = {"external_or_gas_tap", "hot_water_system"}
+
+
+def plumbing_labels_at_the_house(words: Sequence[Sequence[Any]], regions: Sequence[Mapping[str, Any]], *, mm_per_pt: float) -> Optional[dict[str, int]]:
+    """One fixture to each label printed in a room, and for taps and hot water also just outside. Notes and legends beside the plan are not counted."""
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    rooms = [p for r in regions or () if (p := _polygon_from_region(r)) is not None]
+    if not rooms or not words:
+        return None
+    house = unary_union([p.buffer(150.0 / mm_per_pt) for p in rooms])
+    around = house.buffer(AROUND_THE_HOUSE_MM / mm_per_pt)
+    found: dict[str, list[tuple[float, float]]] = {}
+    for i, w in enumerate(words):
+        text = str(w[4]).strip(" .,:;()")
+        after = words[i + 1] if i + 1 < len(words) else None
+        pair = f"{text} {str(after[4]).strip(' .,:;()')}" if after is not None and abs(after[1] - w[1]) <= 2.0 and 0 <= after[0] - w[2] <= 6.0 else text
+        at = ((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)
+        for name, pat in _PLUMB_TOKEN_PATTERNS:
+            if not (pat.fullmatch(text) or pat.fullmatch(pair)):
+                continue
+            if not (around if name in _OUTSIDE_THE_WALLS else house).contains(Point(*at)):
+                break
+            if all(math.dist(at, q) * mm_per_pt > ONE_FIXTURE_MM for q in found.setdefault(name, [])):
+                found[name].append(at)
+            break
+    return {k: len(v) for k, v in found.items() if v}
+
+
 def extract_electrical_and_plumbing_fixtures(
     pdf_path: str | Path,
     *,
     registration: Optional[Mapping[str, Any]] = None,
     floor_plan_page_index: int = 0,
+    regions: Sequence[Mapping[str, Any]] = (),
+    mm_per_pt: Optional[float] = None,
 ) -> dict[str, Any]:
     """Item #7: Count drawn electrical & plumbing fixtures from Electrical and Floor plans (excluding legends)."""
     sheets = (registration or {}).get("sheets") or ()
@@ -715,7 +749,19 @@ def extract_electrical_and_plumbing_fixtures(
                         elec_counts[name] += len(hits)
 
         # Plumbing fixtures counted strictly from the Floor Plan page (avoiding duplicates across slab/elevations)
-        if 0 <= floor_plan_page_index < len(doc):
+        toilets: dict[str, Any] = {}
+        in_place = None
+        if 0 <= floor_plan_page_index < len(doc) and mm_per_pt:
+            from pb_residential_drawn_toilets import drawn_toilets
+            from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
+
+            page = doc[floor_plan_page_index]
+            words = shared_native_words(page)
+            toilets = drawn_toilets(shared_native_drawings(page), regions, mm_per_pt=float(mm_per_pt), words=words)
+            in_place = plumbing_labels_at_the_house(words, regions, mm_per_pt=float(mm_per_pt))
+        if in_place is not None:
+            plumb_counts.update(in_place)
+        elif 0 <= floor_plan_page_index < len(doc):
             for raw in (page_text(doc[floor_plan_page_index], "text") or "").splitlines():
                 line = raw.strip()
                 if not line or _LEGEND_LINE_RE.search(line) or len(line.split()) > LONGEST_LABEL_WORDS:
@@ -725,6 +771,8 @@ def extract_electrical_and_plumbing_fixtures(
                     if hits:
                         plumb_counts[name] += len(hits)
 
+    if toilets.get("count"):
+        plumb_counts["wc_toilet"] = toilets["count"]
     printed: dict[str, Any] = {}
     if legends:      # the drafter's own schedule of points beats counting words
         rows = [r for s in legends for r in s["rows"]]
@@ -744,6 +792,8 @@ def extract_electrical_and_plumbing_fixtures(
             "counts_by_type": dict(sorted(elec_counts.items())),
         },
         "plumbing": {
+            **({"count_basis": "ONE_TO_EACH_LABEL_AT_THE_HOUSE"} if in_place else {}),
+            **({"drawn_toilets": toilets} if toilets.get("count") else {}),
             "acknowledged": bool(plumb_counts),
             "status": "MEASURED" if plumb_counts else "ABSTAINED_NO_PLUMBING_FIXTURES_DETECTED",
             "source_page": floor_plan_page_index + 1,

@@ -75,3 +75,13 @@ def test_a_stacker_is_named_by_its_size_code():
     other = {"opening_category": "window", "label": None, "bounds_pdf_pts": [0, 0, 120, 9]}
     name_sliders_by_their_size([other], [(50, 20, 70, 26, "2421"), (72, 20, 84, 26, "STK")], mm_per_pt=MM)
     assert other["opening_category"] == "window"
+
+
+def test_an_opening_with_its_own_tag_takes_the_scheduled_height_with_its_frame_round_it():
+    from pb_residential_opening_heights import heights_from_schedule
+
+    schedule = {"W7A": {"width_mm": 1800.0, "height_mm": 600.0, "frame_pdf_pts": [0, 0, 1, 1]}}
+    op = lambda label, wide: {"opening_id": "a", "label": label, "opening_category": "window", "geometric_width_mm": wide, "bounds_pdf_pts": [0, 0, 50, 2]}
+    get = lambda o: heights_from_schedule([o], schedule, page_index=0, schedule_page_index=1)
+    assert get(op("W7A", 1919.0))[(0, "a")]["height_mm"] == 600.0
+    assert not get(op("W7A", 2300.0)) and not get(op("W7A", 1700.0)) and not get(op(None, 1919.0))

@@ -640,6 +640,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         source,
         registration=registration,
         floor_plan_page_index=page_index,
+        regions=consolidated_regions or result.get("regions") or (),
+        mm_per_pt=result.get("mm_per_pt") or scale,
     )
     if not on_ground and elec_plumb["electrical"]["acknowledged"]:
         elec_plumb["electrical"].update(acknowledged=False, status="DEFERRED_TO_LOWEST_STOREY_UNVERIFIED",

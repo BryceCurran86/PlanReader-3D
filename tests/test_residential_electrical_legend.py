@@ -76,3 +76,20 @@ def test_a_note_is_not_a_point(tmp_path):
     path = tmp_path / "n.pdf"
     doc.save(path)
     assert extract_electrical_and_plumbing_fixtures(path)["electrical"]["counts_by_type"] == {"smoke_alarm": 1}
+
+
+def test_an_item_on_two_lines_and_a_room_name_beside_the_table():
+    words = [(60, 0, 110, 10, "ELECTRICAL"), (113, 0, 145, 10, "LEGEND"), (200, 15, 214, 23, "Count"), (60, 15, 80, 23, "Type")]
+    for i, (n, item) in enumerate([("4", "TWO WAY SWITCH"), ("3", "DATA POINT"), ("9", ""), ("2", "TELEPHONE")]):
+        words += row(40.0 + 30.0 * i, n, item, x=60.0, count_x=205.0)
+    words += row(95.0, "", "Heating Cooling", x=60.0)[1:] + row(105.0, "", "Unit", x=60.0)[1:] + [(-40, 100, -20, 108, "BATH")]
+    assert [(r["count"], r["item"]) for r in printed_quantities(words)][2] == (9, "Heating Cooling Unit")
+
+
+def test_lighting_tables_side_by_side_leave_their_totals_out():
+    words = []
+    for x, items in ((0, [("40", "DOWNLIGHT"), ("2", "HANGING PENDANT"), ("42", "Grand total")]), (300, [("3", "DOUBLE FLOODLIGHT"), ("3", "Grand total")])):
+        words += [(x + 30, 0, x + 70, 10, "Lighting"), (x + 73, 0, x + 115, 10, "Analysis"), (x + 140, 25, x + 165, 35, "Count"), (x + 180, 25, x + 215, 35, "Wattage")]
+        for i, (n, item) in enumerate(items):
+            words += row(50.0 + 20.0 * i, n, item, x=x + 5.0, count_x=x + 150.0) + [(x + 190, 50.0 + 20.0 * i, x + 198, 58.0 + 20.0 * i, "11")]
+    assert [(r["count"], r["item"]) for r in printed_quantities(words)] == [(40, "DOWNLIGHT"), (2, "HANGING PENDANT"), (3, "DOUBLE FLOODLIGHT")]
