@@ -28,3 +28,19 @@ def test_the_note_still_asks_for_a_wet_room_tile_height():
     row = {"key": "inner_wall.painted", "section": "Internal walls", "of": "inner_wall", "note": "PDF pages 9, 10 name wall tiles but not how far they run, so none are taken out"}
     assert topics_of(row, {}) == [CHOICES]
     assert callable(build_takeoff_schedule)
+
+
+def test_an_entered_tile_height_works_where_only_the_rooms_carry_the_wall_height(tmp_path):
+    from pb_residential_complete_trades import wall_tile_height_entered
+    doc = fitz.open()
+    doc.new_page().insert_text((50, 50), "GROUND FLOOR PLAN")
+    doc.save(tmp_path / "p.pdf")
+    room = {"display_name": "BATH", "net_wall_area_m2": 25.0, "wall_height_m": 2.5}
+
+    def tiled(*rooms):
+        with wall_tile_height_entered(2000.0):
+            split = compute_wall_tiling_painting_and_cladding_split(tmp_path / "p.pdf", wall_measurements={**WALLS, "rooms": list(rooms)}, wall_height_mm=None)
+        return split["internal_wall_tiling_m2"]
+
+    assert tiled(room) == 20.0
+    assert tiled(room, {**room, "display_name": "BED 1", "wall_height_m": 3.0}) == 0.0      # two heights: which one is not known

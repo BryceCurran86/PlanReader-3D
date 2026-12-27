@@ -374,6 +374,9 @@ def compute_wall_tiling_painting_and_cladding_split(
                 splashback_evidenced = True
 
     wall_h_m = (float(wall_height_mm) / 1000.0) if (isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0) else None
+    if not wall_h_m:       # no one height for the storey: the rooms were still measured to one
+        measured_to = {round(float(r["wall_height_m"]), 3) for r in wall_measurements.get("rooms") or () if r.get("wall_height_m")}
+        wall_h_m = measured_to.pop() if len(measured_to) == 1 else None
     wet_net_m2 = float(wall_measurements.get("internal_wet_area_net_m2") or 0.0)
     dry_net_m2 = float(wall_measurements.get("internal_dry_plasterboard_net_m2") or 0.0)
     garage_net_m2 = float(wall_measurements.get("internal_garage_net_m2") or 0.0)
