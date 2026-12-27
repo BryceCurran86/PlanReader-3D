@@ -28,6 +28,29 @@ def _lines(drawings, least_pt: float, weight: float):
 
 def wall_directions(drawings, *, mm_per_pt: float, weight: float) -> list[float]:
     """Directions, in degrees from square (0 to 90, not 0), in which wall faces are drawn in pairs a wall apart."""
+    return [key for key, _boxes in _paired_faces(drawings, mm_per_pt=mm_per_pt, weight=weight)]
+
+
+NEXT_TO_THE_HOUSE_MM = 1000.0
+
+
+def box_with_angled_walls(box, drawings, *, mm_per_pt: float, weight: float) -> tuple[float, float, float, float]:
+    """The part of the sheet to read, stretched over a wing whose walls stand at an angle, when it adjoins the walls already in it."""
+    x0, y0, x1, y1 = box
+    walls = [b for _key, boxes in _paired_faces(drawings, mm_per_pt=mm_per_pt, weight=weight) for b in boxes]
+    near = NEXT_TO_THE_HOUSE_MM / mm_per_pt
+    while True:
+        reached = [b for b in walls if b[0] <= x1 + near and b[2] >= x0 - near and b[1] <= y1 + near and b[3] >= y0 - near]
+        if not reached:
+            break
+        walls = [b for b in walls if b not in reached]
+        x0, y0 = min(x0, *(b[0] - 5.0 for b in reached)), min(y0, *(b[1] - 5.0 for b in reached))
+        x1, y1 = max(x1, *(b[2] + 5.0 for b in reached)), max(y1, *(b[3] + 5.0 for b in reached))
+    return x0, y0, x1, y1
+
+
+def _paired_faces(drawings, *, mm_per_pt: float, weight: float) -> list[tuple[float, list[tuple[float, float, float, float]]]]:
+    """Each direction walls are drawn in, longest first, with the box round every pair of faces a wall apart."""
     families: dict[float, list] = {}
     for ax, ay, bx, by in _lines(drawings, MIN_WALL_LENGTH_MM / mm_per_pt, weight):
         deg = math.degrees(math.atan2(by - ay, bx - ax)) % 180.0
@@ -37,7 +60,7 @@ def wall_directions(drawings, *, mm_per_pt: float, weight: float) -> list[float]
         families.setdefault(key, []).append((ax, ay, bx, by, deg))
     found = []
     for key, rows in families.items():
-        paired = 0.0
+        paired, boxes = 0.0, []
         for quarter in (0, 1):
             t = math.radians(key + 90.0 * quarter)
             c, s = math.cos(t), math.sin(t)
@@ -55,9 +78,12 @@ def wall_directions(drawings, *, mm_per_pt: float, weight: float) -> list[float]
                     if (v2 - v) * mm_per_pt >= FACE_APART_MM[0]:
                         best = max(best, min(hi, hi2) - max(lo, lo2))
                 paired += max(0.0, best) * mm_per_pt
+                if best * mm_per_pt >= MIN_WALL_LENGTH_MM:
+                    ends = [(u * c - v * s, u * s + v * c) for u in (lo, hi)]
+                    boxes.append((min(p[0] for p in ends), min(p[1] for p in ends), max(p[0] for p in ends), max(p[1] for p in ends)))
         if paired >= MIN_FAMILY_MM:
-            found.append((paired, key))
-    return [key for _p, key in sorted(found, reverse=True)[:MAX_FAMILIES]]
+            found.append((paired, key, boxes))
+    return [(key, boxes) for _p, key, boxes in sorted(found, reverse=True)[:MAX_FAMILIES]]
 
 
 def _turned(drawings, turn: Callable[[float, float], tuple[float, float]]):
