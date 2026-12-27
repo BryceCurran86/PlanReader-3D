@@ -26,6 +26,9 @@ LABEL_REACH_MM = 500.0
 SAME_STAIR_TOL = 0.05
 UNMARKED_GOING_MM = 292.0
 WALKING_LINE_SHARE = 0.6
+SAME_GOING_MM = 8.0
+FLIGHTS_ROUND_A_WELL = 3
+FEWEST_TREADS_TO_A_STOREY = 10
 _DIRECTION = re.compile(r"^(UP|DN|DOWN)\b\.?", re.IGNORECASE)
 
 Box = tuple[float, float, float, float]
@@ -97,6 +100,27 @@ def _beside(a: Box, b: Box, mm: float) -> bool:
     return -0.1 * (a[2] - a[0]) <= gap <= SIDE_GAP_MM / mm and min(a[3], b[3]) - max(a[1], b[1]) > 0
 
 
+def _turning_flights(flights: Sequence[tuple[str, Sequence[tuple[float, float, float]]]], mm: float) -> list[list[tuple[str, Any]]]:
+    """Flights of one stair that turns round a well: each meets the next at a corner, square to it, with the same going."""
+    def going(run):
+        return (run[-1][0] - run[0][0]) / (len(run) - 1) * mm
+
+    def meet(a, b):
+        p, q = (box(*_page_box([run], axis)[1]) for axis, run in (a, b))
+        return (a[0] != b[0] and abs(going(a[1]) - going(b[1])) <= SAME_GOING_MM and p.distance(q) <= SIDE_GAP_MM / mm
+                and p.intersection(q).area < 0.2 * min(p.area, q.area))
+
+    left, out = list(flights), []
+    while left:
+        group = [left.pop(0)]
+        while more := [f for f in left if any(meet(f, g) for g in group)]:
+            group += more
+            left = [f for f in left if not any(f is m for m in more)]
+        if len(group) >= FLIGHTS_ROUND_A_WELL and sum(len(run) for _axis, run in group) >= FEWEST_TREADS_TO_A_STOREY:
+            out.append(group)
+    return out
+
+
 def _to_wall(page_box: Box, side: int, reach: float, walls: Sequence[Any]) -> float:
     """Move one side (0 left, 1 top, 2 right, 3 bottom) out to the nearest wall face that faces most of it."""
     level, across = page_box[side], 1 - side % 2
@@ -161,8 +185,19 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
     marks = [(m.group(1).upper().replace("DOWN", "DN"), 0.5 * (float(w[0]) + float(w[2])), 0.5 * (float(w[1]) + float(w[3])))
              for w in words for m in [_DIRECTION.match(str(w[4]).strip())] if m and len(str(w[4]).split()) == 1]
     wells = []
-    for axis, lines in _tread_lines(drawings, mm_per_pt).items():
-        runs = _flights(lines, mm_per_pt)
+    flights = {axis: _flights(lines, mm_per_pt) for axis, lines in _tread_lines(drawings, mm_per_pt).items()}
+    turning = []
+    for group in _turning_flights([(axis, run) for axis, runs in flights.items() for run in runs], mm_per_pt):
+        boxes = [_page_box([run], axis)[1] for axis, run in group]
+        b = (min(q[0] for q in boxes), min(q[1] for q in boxes), max(q[2] for q in boxes), max(q[3] for q in boxes))
+        near = LABEL_REACH_MM / mm_per_pt
+        found = sorted({d for d, x, y in marks if b[0] - near <= x <= b[2] + near and b[1] - near <= y <= b[3] + near})
+        if found:
+            turning += [run for _axis, run in group]
+            run = group[0][1]
+            wells.append(_well(b, [SIDE_GAP_MM / mm_per_pt] * 4, walls, mm_per_pt, found, [r for _axis, r in group], (run[-1][0] - run[0][0]) / (len(run) - 1), []))
+    for axis in flights:
+        runs = [run for run in flights[axis] if not any(run is t for t in turning)]
         while runs:
             group, rest = [runs.pop(0)], []
             for run in runs:
@@ -181,18 +216,23 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
                 parts, b = _page_box(group, axis)
             ends = {1, 3} if axis == "h" else {0, 2}
             reach = [(LANDING_MM if side in ends and len(group) > 1 and found else SIDE_GAP_MM) / mm_per_pt for side in range(4)]
-            well: Box = tuple(_to_wall(b, side, reach[side], walls) for side in range(4))  # type: ignore[assignment]
-            wells.append({
-                "bbox_pdf_pts": [round(v, 2) for v in well],
-                "width_mm": round((well[2] - well[0]) * mm_per_pt), "depth_mm": round((well[3] - well[1]) * mm_per_pt),
-                "area_m2": round((well[2] - well[0]) * (well[3] - well[1]) * mm_per_pt**2 / 1e6, 3),
-                "directions": found, "floor_is_open": "DN" in found,
-                "tread_lines": [len(g) for g in group],
-                "going_mm": round((group[0][-1][0] - group[0][0][0]) / (len(group[0]) - 1) * mm_per_pt),
-                "under_stair_region_ids": [] if "DN" in found or not found else _under_stair(regions, parts, axis, mm_per_pt),
-                "basis": "drawn_treads_with_up_dn_mark_bounded_by_drawn_walls" if found else "drawn_treads_with_walking_line_bounded_by_drawn_walls", "quantity_authorized": False,
-            })
+            under = [] if "DN" in found or not found else _under_stair(regions, parts, axis, mm_per_pt)
+            wells.append(_well(b, reach, walls, mm_per_pt, found, group, (group[0][-1][0] - group[0][0][0]) / (len(group[0]) - 1), under))
     return wells
+
+
+def _well(b: Box, reach: Sequence[float], walls: Sequence[Any], mm: float, found: list[str], runs: Sequence[Any], going: float, under: list[str]) -> dict[str, Any]:
+    well: Box = tuple(_to_wall(b, side, reach[side], walls) for side in range(4))  # type: ignore[assignment]
+    return {
+        "bbox_pdf_pts": [round(v, 2) for v in well],
+        "width_mm": round((well[2] - well[0]) * mm), "depth_mm": round((well[3] - well[1]) * mm),
+        "area_m2": round((well[2] - well[0]) * (well[3] - well[1]) * mm**2 / 1e6, 3),
+        "directions": found, "floor_is_open": "DN" in found,
+        "tread_lines": [len(g) for g in runs],
+        "going_mm": round(going * mm),
+        "under_stair_region_ids": under,
+        "basis": "drawn_treads_with_up_dn_mark_bounded_by_drawn_walls" if found else "drawn_treads_with_walking_line_bounded_by_drawn_walls", "quantity_authorized": False,
+    }
 
 
 def _under_stair(regions: Sequence[Mapping[str, Any]], parts: Sequence[Box], axis: str, mm: float) -> list[str]:
@@ -211,9 +251,6 @@ def _under_stair(regions: Sequence[Mapping[str, Any]], parts: Sequence[Box], axi
                 out.append(str(region.get("region_id")))
                 break
     return out
-
-
-FEWEST_TREADS_TO_A_STOREY = 10
 
 
 def opening_only_part_read(wells: Sequence[Mapping[str, Any]]) -> bool:
