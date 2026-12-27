@@ -55,7 +55,10 @@ def test_internal_door_note_covers_internal_doors_only():
     words = [(0, 0, 1, 1, w) for w in "ALL GROUND FLOOR INTERNAL DOORS TO BE 2340 HIGH UNLESS NOTED OTHERWISE".split()]
     ops = [op("in", 820, kind="door", wall_location="internal"), op("out", 820, kind="door", wall_location="external"),
            op("wir", 820, kind="door", wall_location="internal", physical_location_key="door:820x0:internal:BED 1+WIR@1,2")]
-    assert {k: v["height_mm"] for k, v in heights_from_door_note(ops, words, page_index=2).items()} == {"in": 2340.0}
+    assert {k: v["height_mm"] for k, v in heights_from_door_note(ops, words, page_index=2).items()} == {"in": 2340.0, "wir": 2340.0}      # "ALL" is all of them
+    own = words + [(0, 0, 1, 1, w) for w in "ROBE DOORS TO BE 2100 HIGH".split()]
+    assert set(heights_from_door_note(ops, own, page_index=2)) == {"in"}
+    assert set(heights_from_door_note(ops, words[1:], page_index=2)) == {"in"}
     two = words + [(0, 0, 1, 1, w) for w in "INTERNAL DOORS 2040 HIGH".split()]
     assert heights_from_door_note(ops, two, page_index=2) == {}
 

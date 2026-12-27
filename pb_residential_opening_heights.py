@@ -1157,20 +1157,25 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
 _INTERNAL_DOOR_NOTE_RE = re.compile(r"\bINTERNAL\s+DOORS\b[^.\d]{0,45}?\b(\d,?\d{3})\s*(?:MM\s*)?HIGH\b")
 
 
+_EVERY_DOOR_NOTE_RE = re.compile(r"\bALL\s+(?:\w+\s+FLOOR\s+)?INTERNAL\s+DOORS\b")
+_OWN_HEIGHT_RE = re.compile(r"\b(?:ROBE|LINEN|STORE|CUPBOARD)\s+DOORS?\b[^.]{0,45}?\b\d,?\d{3}\b")
+
+
 def heights_from_door_note(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
     """The plan's own note for its internal doors ("ALL INTERNAL DOORS TO BE 2340 HIGH"), where the sheet gives one height.
 
-    Store and robe doors are left out: such notes commonly give them a height of their own.
+    Store and robe doors are left out where a note gives them a height of their own, or does not say it is for all the doors.
     """
     text = " ".join(str(w[4]) for w in words).upper()
     said = {int(m.group(1).replace(",", "")) for m in _INTERNAL_DOOR_NOTE_RE.finditer(text)}
     if len(said) != 1 or not 1900 <= next(iter(said)) <= 3000:
         return {}
     height = float(said.pop())
+    every_door = _EVERY_DOOR_NOTE_RE.search(text) is not None and not _OWN_HEIGHT_RE.search(text)
     return {str(o.get("opening_id")): {"height_mm": height, "height_source": "internal_door_note_on_the_plan", "height_page_index": page_index}
             for o in openings
             if o.get("wall_location") == "internal" and o.get("opening_category") in ("door", "hinged_door", "cavity_slider")
-            and not re.search(r"\b(W\.?I\.?R|W\.?I\.?L|WIP|ROBE|LINEN|LIN|STORE|CUPBOARD)\b", str(o.get("physical_location_key") or "").upper())}
+            and (every_door or not re.search(r"\b(W\.?I\.?R|W\.?I\.?L|WIP|ROBE|LINEN|LIN|STORE|CUPBOARD)\b", str(o.get("physical_location_key") or "").upper()))}
 
 
 def is_schedule_sheet(sheet: Mapping[str, Any]) -> bool:

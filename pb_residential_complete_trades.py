@@ -743,6 +743,7 @@ def extract_electrical_and_plumbing_fixtures(
     elec_counts: Counter[str] = Counter()
     plumb_counts: Counter[str] = Counter()
     elec_source_pages: list[int] = []
+    drawn_symbols: dict[int, list[dict[str, Any]]] = {}
 
     with fitz.open(pdf_path) as doc:
         if not elec_pages:
@@ -756,10 +757,23 @@ def extract_electrical_and_plumbing_fixtures(
             if not (0 <= idx < len(doc)):
                 continue
             elec_source_pages.append(idx + 1)
+            in_legend: Counter[str] = Counter()
+            if not legends:
+                from pb_residential_electrical_symbols import symbols_on_the_plan
+                from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
+
+                symbols = symbols_on_the_plan(shared_native_drawings(doc[idx]), shared_native_words(doc[idx]))
+                if symbols:
+                    drawn_symbols[idx] = symbols
+                    in_legend = Counter(" ".join(s["item"].upper().split()) for s in symbols)
             for raw in (page_text(doc[idx], "text") or "").splitlines():
                 line = raw.strip()
-                if not line or _LEGEND_LINE_RE.search(line) or len(line.split()) > LONGEST_LABEL_WORDS:      # a sentence is a note, not a point
+                name_only = " ".join(line.upper().split())
+                if in_legend[name_only]:                      # the legend's own name for a symbol is not a point
+                    in_legend[name_only] -= 1
                     continue
+                if not line or _LEGEND_LINE_RE.search(line) or len(line.split()) > LONGEST_LABEL_WORDS or line.endswith(":"):
+                    continue                                  # a sentence is a note and "PHONE:" is a title block's, not a point
                 for name, pat in _ELEC_TOKEN_PATTERNS:
                     hits = pat.findall(line)
                     if hits:
@@ -797,6 +811,19 @@ def extract_electrical_and_plumbing_fixtures(
         elec_source_pages = [s["page_index"] + 1 for s in legends]
         printed = {"count_basis": "QUANTITIES_PRINTED_IN_THE_ELECTRICAL_LEGEND", "printed_items": rows,
                    "one_building": one_building_of_sheets(sheets, [s["page_index"] for s in legends])}
+    elif drawn_symbols and (len(drawn_symbols) == 1 or one_building_of_sheets(sheets, sorted(drawn_symbols))):
+        from pb_residential_electrical_symbols import points_by_group
+
+        groups = points_by_group([s for i in sorted(drawn_symbols) for s in drawn_symbols[i]])
+        by_symbol = sorted(g for g, v in groups.items() if v["settled"])
+        for g in by_symbol:
+            elec_counts[g] = groups[g]["count"]
+        partly = {g: v["not_told"] for g, v in groups.items() if not v["settled"] and v["count"] > elec_counts.get(g, 0)}
+        for g in partly:                                      # what could be told is counted; the rest is named for a person to add
+            elec_counts[g] = groups[g]["count"]
+        printed = {"count_basis": "SYMBOLS_DRAWN_ON_THE_PLAN", "counted_from_symbols": by_symbol, "partly_counted_from_symbols": partly, "symbol_pages": [i + 1 for i in sorted(drawn_symbols)],
+                   "symbols_not_told_apart": sorted({n for v in groups.values() for n in v["not_told"]}),
+                   "drawn_symbols": [{**s, "page_index": i} for i in sorted(drawn_symbols) for s in drawn_symbols[i]]}
     return {
         "electrical": {
             **printed,

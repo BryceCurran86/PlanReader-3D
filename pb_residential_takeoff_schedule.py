@@ -564,13 +564,20 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         note = "Counted from labels on the plan. Check against the plan before ordering"
         at_house = found.get("count_basis") == "ONE_TO_EACH_LABEL_AT_THE_HOUSE"
         pans = found.get("drawn_toilets") or {}
+        by_symbol = set(found.get("counted_from_symbols") or ())
+        partly = found.get("partly_counted_from_symbols") or {}
+        symbol_note = ("Counted from the symbols drawn on PDF page " + ", ".join(str(p) for p in found.get("symbol_pages") or ())
+                       + ", matched to that sheet's legend")
         if at_house:
             settled, note = ESTIMATE, "One for each label printed at the house. A fixture drawn with no label is not in this count"
         if printed:
             note = f"As listed in the electrical legend on PDF page{'s' if len(pages) > 1 else ''} {', '.join(str(p) for p in pages)}"
             if settled == REVIEW:
                 note += ". Those sheets are for more than one house, so take each house's own list"
-        add(key, "Electrical and plumbing", f"Total {key} points found", found.get("total_fixture_count"), "No.", (), status=settled, note=note)
+        unread = key == "electrical" and not counts and found.get("status") == "ABSTAINED_NO_ELECTRICAL_FIXTURES_DETECTED"
+        if unread:
+            note = f"The electrical plan on PDF page {', '.join(str(p) for p in pages)} has no legend or labels the app can read. Count its points on the plan"
+        add(key, "Electrical and plumbing", f"Total {key} points found", found.get("total_fixture_count"), "No.", (), status=settled, note=note, always=unread)
         for kind, n in sorted(counts.items(), key=lambda p: -p[1]):
             items: dict[str, int] = {}
             for r in printed:
@@ -578,8 +585,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     name = " ".join(str(r["item"]).split()).capitalize()
                     items[name] = items.get(name, 0) + r["count"]
             add(f"{key}.{kind}", "Electrical and plumbing", _words(kind).capitalize(), n, "No.", (trade,), kind="part", of=key,
-                status=settled if kind != "wc_toilet" else MEASURED if pans.get("settled") else ESTIMATE if pans and not pans["doubtful_rooms"] else REVIEW,
-                note=", ".join(f"{c} {i}" for i, c in items.items()) if kind != "wc_toilet" else
+                status=ESTIMATE if kind in by_symbol else settled if kind != "wc_toilet" else MEASURED if pans.get("settled") else ESTIMATE if pans and not pans["doubtful_rooms"] else REVIEW,
+                note=symbol_note if kind in by_symbol else
+                     symbol_note + ". Not in this count, as their symbols could not be told apart: " + ", ".join(n.capitalize() for n in partly[kind])
+                     if kind in partly else ", ".join(f"{c} {i}" for i, c in items.items()) if kind != "wc_toilet" else
                      "Counted from the pans drawn in the rooms" if pans.get("settled") else
                      "One to each toilet room, and each pan or WC label in a bathroom" if pans and not pans["doubtful_rooms"] else
                      "No toilet could be read in " + ", ".join(pans.get("doubtful_rooms") or ["the bathrooms"]) + ". Check these on the plan")
@@ -587,7 +596,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         parts = [r for r in t.rows if r["of"] == key]
         if whole and whole["status"] == REVIEW and parts and all(r["status"] != REVIEW for r in parts):
             whole["status"] = MEASURED if all(r["status"] == MEASURED for r in parts) else ESTIMATE      # nothing in it waits on anybody
-            whole["note"] = "The lines below, added up. A fixture drawn with no label is not in this count"
+            whole["note"] = "The lines below, added up" if by_symbol else "The lines below, added up. A fixture drawn with no label is not in this count"
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 
