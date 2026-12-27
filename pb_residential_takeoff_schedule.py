@@ -379,7 +379,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                                  ("garage", "Garage", "internal_garage_net_m2")):
             add(f"inner_wall.{key}", "Internal walls", item, w.get(field), "m²", (), kind="part", of="inner_wall")
         tiled, painted = split.get("internal_wall_tiling_m2"), split.get("total_internal_wall_painting_m2")
-        tile_status = MEASURED if "MEASURED" in str(split.get("wall_tiling_status") or "MEASURED") else REVIEW
+        said = str(split.get("wall_tiling_status") or "MEASURED")
+        tile_status = MEASURED if "MEASURED" in said else ESTIMATE if said.startswith("ESTIMATED") else REVIEW
         add("inner_wall.tiled", "Internal walls", "Wall tiles", tiled, "m²", ("Tiling",), kind="same", of="inner_wall", status=tile_status,
             note=_words(split.get("wall_tiling_basis")))
         add("inner_wall.painted", "Internal walls", "Painted walls, tiles taken out", painted, "m²", ("Painting",), kind="same", of="inner_wall",
@@ -575,6 +576,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                      "Counted from the pans drawn in the rooms" if pans.get("settled") else
                      "One to each toilet room, and each pan or WC label in a bathroom" if pans and not pans["doubtful_rooms"] else
                      "No toilet could be read in " + ", ".join(pans.get("doubtful_rooms") or ["the bathrooms"]) + ". Check these on the plan")
+        whole = next((r for r in t.rows if r["key"] == key), None)
+        parts = [r for r in t.rows if r["of"] == key]
+        if whole and whole["status"] == REVIEW and parts and all(r["status"] != REVIEW for r in parts):
+            whole["status"] = MEASURED if all(r["status"] == MEASURED for r in parts) else ESTIMATE      # nothing in it waits on anybody
+            whole["note"] = "The lines below, added up. A fixture drawn with no label is not in this count"
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 

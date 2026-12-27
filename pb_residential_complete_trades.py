@@ -30,6 +30,7 @@ from pb_carpentry_trade_authority import (
     calculate_wall_framing_items,
 )
 from pb_residential_wall_tile_elevations import measure_tiled_elevations, wet_area_total
+from pb_residential_wall_tile_notes import noted_wall_tiles
 from pb_shared_native_vector_inventory import page_text
 
 COMPLETE_TRADES_SCHEMA_VERSION = "1.0.0"
@@ -332,6 +333,10 @@ def compute_wall_tiling_painting_and_cladding_split(
     wall_measurements: Mapping[str, Any],
     wall_height_mm: Optional[float],
     external_finishes: Optional[Mapping[str, Any]] = None,
+    page_index: Optional[int] = None,
+    regions: Sequence[Mapping[str, Any]] = (),
+    openings: Sequence[Mapping[str, Any]] = (),
+    mm_per_pt: Optional[float] = None,
 ) -> dict[str, Any]:
     """Item #3: Exact zero-overlap split between Wet-Area Wall Tiling m² and Internal Wall Painting m²."""
     full_height_tiling = False
@@ -340,6 +345,8 @@ def compute_wall_tiling_painting_and_cladding_split(
 
     with fitz.open(pdf_path) as doc:
         drawn = measure_tiled_elevations(doc)
+        noted = noted_wall_tiles(doc[page_index], wall_measurements.get("rooms") or (), regions, openings, mm_per_pt=mm_per_pt,
+                                 wall_height_mm=wall_height_mm) if page_index is not None else None
         for pg in doc:
             txt = " ".join((page_text(pg, "text") or "").split())
             if _FULL_HEIGHT_TILE_RE.search(txt):
@@ -365,6 +372,15 @@ def compute_wall_tiling_painting_and_cladding_split(
         wall_tile_m2 = round(min(wet_net_m2, drawn_wet_m2), 4)
         tile_basis = "tiled_shapes_measured_on_internal_elevations"
         tile_status = "MEASURED_FROM_ELEVATIONS"
+    elif noted and wet_net_m2 > 0:
+        wall_tile_m2 = round(min(wet_net_m2, noted["total_m2"]), 4)
+        tile_basis = "to_the_height_noted_on_the_plan_in_" + ", ".join(f"{r['room']} ({r['height_mm']:,.0f} mm)" for r in noted["rooms"])
+        tile_status = "MEASURED_TO_THE_HEIGHTS_NOTED"
+        if any(r["shower_above_m2"] for r in noted["rooms"]):
+            tile_basis += ", and to the ceiling in the shower"
+        if noted["ceiling_notes_without_a_size"]:
+            tile_status = "ESTIMATED_TO_THE_HEIGHTS_NOTED"
+            tile_basis += ". The plan also notes tiles to the ceiling where it prints no size, and those are only counted to the height above"
     elif wet_net_m2 > 0 and wall_h_m:
         if full_height_tiling or tile_heights_mm or splashback_evidenced:
             tile_status = "ASSUMED_EXTENT_NEEDS_REVIEW"
@@ -408,6 +424,7 @@ def compute_wall_tiling_painting_and_cladding_split(
         "wall_tiling_basis": tile_basis,
         "wall_tiling_status": tile_status,
         "wall_tiling_drawn": drawn,
+        "wall_tiling_noted": noted,
         "internal_wall_tiling_m2": wall_tile_m2,
         "internal_wet_wall_painting_m2": wet_painted_m2,
         "internal_dry_wall_painting_m2": round(dry_net_m2, 4),

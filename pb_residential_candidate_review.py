@@ -610,6 +610,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         wall_measurements=wall_m_nt,
         wall_height_mm=heights.get("ceiling_height_mm") or heights.get("plate_height_mm"),
         external_finishes=ef,
+        page_index=page_index,
+        regions=included,
+        openings=openings["openings"],
+        mm_per_pt=scale,
     )
     cab_detail = compute_detailed_cabinetry_measurements(
         source,
