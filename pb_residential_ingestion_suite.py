@@ -2350,7 +2350,8 @@ def trace_outlined_vector_floor_plan(
                                               columns=round_columns(drw, mm_per_pt=mm_per_pt), names_elsewhere=flat_names)
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
-        regions = floor_without_the_stairs(regions, stair_wells, mm_per_pt)
+        from pb_residential_room_cells import without_wall_slits
+        regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 
