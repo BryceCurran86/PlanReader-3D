@@ -36,6 +36,7 @@ class CommercialWorkspaceStatus:
     canonical_model_fingerprint: Optional[str] = None
     current_step: str = "Upload"
     overall_state: str = "New"
+    to_look_at: Optional[int] = None       # entries on the short review list; the signals behind them stay in review_total
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -183,6 +184,11 @@ def derive_workspace_status(app: Any, workspace: Dict[str, Any]) -> CommercialWo
     register_review = sum(1 for s in review_res.signals if s.source_family == "register")
     scale_review = sum(1 for s in review_res.signals if s.source_family == "scale")
     review_total = review_res.signal_count
+    try:
+        from pb_commercial_review_list import workspace_review_list
+        to_look_at: Optional[int] = len(workspace_review_list(app, workspace_id, review_res.signals)["entries"]) if review_res.signals else 0
+    except Exception:
+        to_look_at = None
     required_coverage_complete = review_res.required_coverage_complete
 
     canonical_model_saved, fingerprint = _model_setting(app, workspace_id)
@@ -212,6 +218,7 @@ def derive_workspace_status(app: Any, workspace: Dict[str, Any]) -> CommercialWo
         canonical_model_fingerprint=fingerprint,
         current_step=current_step,
         overall_state=overall_state,
+        to_look_at=to_look_at,
     )
 
 
@@ -231,6 +238,9 @@ def workflow_step_states(status: CommercialWorkspaceStatus) -> List[Dict[str, st
             if not status.review_coverage_complete:
                 state = "review" if current_index >= 2 else state
                 detail = "coverage incomplete"
+            elif status.review_total > 0 and status.to_look_at is not None:
+                state = "review" if current_index >= 2 else state
+                detail = f"{status.to_look_at} to look at" if status.to_look_at else "ready to approve"
             elif status.review_total > 0:
                 state = "review" if current_index >= 2 else state
                 detail = f"{status.review_total} signal{'s' if status.review_total != 1 else ''}"
@@ -292,10 +302,12 @@ def render_commercial_workspace_shell(app: Any, workspace: Dict[str, Any]) -> Co
     c1.metric("Drawings", status.pages_total, f"{status.pages_selected} selected")
     c2.metric("Take-off", status.takeoff_total, f"{status.takeoff_ready} reviewed")
     
-    review_subtext = "coverage incomplete" if not status.review_coverage_complete else ("needs attention" if status.review_total else "none detected")
+    shown = status.review_total if status.to_look_at is None else status.to_look_at
+    review_subtext = "coverage incomplete" if not status.review_coverage_complete else (
+        "needs attention" if shown else "ready to approve" if status.review_total else "none detected")
     c3.metric(
-        "Review signals",
-        status.review_total,
+        "To review",
+        shown,
         review_subtext,
     )
     c4.metric("3D Model", "Saved snapshot" if status.canonical_model_saved else "Not saved")

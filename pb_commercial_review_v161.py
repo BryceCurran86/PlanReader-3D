@@ -456,6 +456,9 @@ def collect_register_review_signals(app: Any, workspace_id: int) -> List[Commerc
 
         if status_lower in RESOLVED_STATUSES:
             continue
+        # the app's own entry for a sheet it has named; only a sheet left "To classify" needs a person
+        if status_lower == "reviewed" and _safe_str(item.get("register_name")).strip().lower() == "drawing_register":
+            continue
 
         # All unresolved register items have REVIEW severity (Priority does NOT create BLOCKER authority)
         severity = "REVIEW"
@@ -702,6 +705,11 @@ def render_commercial_review_workspace(app: Any, workspace: Dict[str, Any]) -> N
         unavail = [src for src, status in review_res.source_coverage.items() if status == "UNAVAILABLE"]
         unavail_str = html.escape(", ".join(unavail)) if unavail else "Required sources"
         st.warning(f"⚠️ Review coverage incomplete — Sources unavailable: {unavail_str}. Estimator tools remain fully functional.")
+
+    from pb_commercial_review_list import render_review_list, workspace_review_list
+    render_review_list(st, workspace_review_list(app, workspace_id, review_res.signals))
+    if not st.checkbox("Show every signal behind this list", value=False, key="_pb_rev_every_signal"):
+        return
 
     # Header Card
     st.markdown(
