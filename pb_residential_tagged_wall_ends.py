@@ -13,7 +13,9 @@ from typing import Any, Sequence
 END_MM = (45.0, 500.0)
 SHORTEST_FACE_MM = 60.0
 LEVEL_PT = 0.7
-WIDE_MM = {"W": (400.0, 6500.0), "D": (600.0, 6500.0), "RD": (2000.0, 6500.0)}
+WIDE_MM = {"W": (400.0, 6500.0), "D": (600.0, 4500.0), "RD": (2000.0, 6500.0)}
+WIDEST_HUNG_MM = 1700.0       # wider than a pair of leaves, a door is glass panels: they are drawn from end to end
+WIDEST_TO_A_CORNER_MM = 3600.0
 TAG_REACH_MM = 1300.0
 AGAINST_MM = 150.0
 DRAWN_SHARE = 0.8
@@ -78,7 +80,7 @@ def _corners_of_glass(segs, wanted, ends, pt: float) -> list[tuple]:
                             continue
                         pa, qa = (ka, hb) if sa < 0 else (lb, ka)
                         pb, qb = (kb, ha) if sb < 0 else (la, kb)
-                        if not (all(WIDE_MM["W"][0] * pt <= q - p <= WIDE_MM["W"][1] * pt for p, q in ((pa, qa), (pb, qb)))
+                        if not (all(WIDE_MM["W"][0] * pt <= q - p <= WIDEST_TO_A_CORNER_MM * pt for p, q in ((pa, qa), (pb, qb)))
                                 and pa <= xa <= qa and pb <= yb <= qb):
                             continue
                         if _drawn_across(segs, 0, la, ha, pa, qa) and _drawn_across(segs, 1, lb, hb, pb, qb):
@@ -113,6 +115,8 @@ def openings_between_wall_ends(segs: Sequence[tuple], tags: Sequence[tuple[str, 
                                   if ax == axis and w >= weight and lo - LEVEL_PT <= k <= hi + LEVEL_PT), default=0.0)
                     if filled > 0.2 * (q - p):
                         continue      # wall runs on between them
+                    if (kind == "W" or kind == "D" and q - p > WIDEST_HUNG_MM * pt) and not _drawn_across(segs, axis, lo, hi, p, q):
+                        continue      # two wall ends with nothing between them are no window
                     away = max(lo - off, off - hi, 0.0)
                     found.append((round(away * mm_per_pt / 100.0), q - p, lo - hi, tag, kind, axis, p, q, lo, hi))
     out: list[dict[str, Any]] = []

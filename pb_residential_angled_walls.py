@@ -14,6 +14,8 @@ FACE_APART_MM = (70.0, 400.0)
 SAME_DIRECTION_DEG = 0.35
 MAX_FAMILIES = 10
 JAMB_TOUCH_MM = 45.0
+SHORTEST_STUB_MM = 200.0
+STUB_REACH_MM = 2000.0
 
 
 def _lines(drawings, least_pt: float, weight: float):
@@ -88,13 +90,28 @@ def stub_walls_as_lines(drawings, *, mm_per_pt: float, weight: float):
     Only on a sheet with angled walls, where a stub between an angled wall and a square one is drawn so."""
     if not wall_directions(drawings, mm_per_pt=mm_per_pt, weight=weight):
         return drawings
+
+    def askew(q):
+        c = [q[k] for k in (0, 1, 3, 2)]
+        return any(min(abs(a[0] - b[0]), abs(a[1] - b[1])) > 0.3 for a, b in zip(c, [*c[1:], c[0]]))
+
+    ends = [p for q in angled_lines(drawings, mm_per_pt=mm_per_pt, weight=weight) for p in ((q[0], q[1]), (q[2], q[3]))]
+    near = STUB_REACH_MM / mm_per_pt
+
+    def by_its_edge(d, q):
+        if askew(q):
+            return True
+        # a square one is read as the solid shape it is, unless an angled wall ends beside it
+        x0, x1, y0, y1 = min(p[0] for p in q), max(p[0] for p in q), min(p[1] for p in q), max(p[1] for p in q)
+        return d.get("fill") is None and max(x1 - x0, y1 - y0) * mm_per_pt >= SHORTEST_STUB_MM and any(x0 - near <= x <= x1 + near and y0 - near <= y <= y1 + near for x, y in ends)
+
     out = []
     for d in drawings:
         items = d.get("items") or ()
-        if float(d.get("width") or 0.0) >= weight and d.get("color") is not None and any(i[0] == "qu" for i in items):
+        if float(d.get("width") or 0.0) >= weight and d.get("color") is not None and any(i[0] == "qu" and by_its_edge(d, i[1]) for i in items):
             lines = []
             for i in items:
-                q = [i[1][k] for k in (0, 1, 3, 2)] if i[0] == "qu" else None      # its corners as they come
+                q = [i[1][k] for k in (0, 1, 3, 2)] if i[0] == "qu" and by_its_edge(d, i[1]) else None      # its corners as they come
                 lines += [("l", q[k], q[(k + 1) % 4]) for k in range(4)] if q else [i]
             d = {**d, "items": lines}
         out.append(d)

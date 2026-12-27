@@ -1540,6 +1540,7 @@ def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
 
 
 FEWEST_NATIVE_TAGS = 4
+LEAST_GLASS_SLIDER_MM = 1400.0
 
 
 def _tag_already_served(word, boxes, reach: float) -> bool:
@@ -1837,6 +1838,8 @@ def detect_drawn_plan_openings(
         tag_kind, tag = _tag_near(beside_gaps, g["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (g["gap_width_mm"] / mm_per_pt)), used, beside_pt=TAG_BESIDE_WALL_MM / mm_per_pt)
         g["label"], g["tag_bound"] = tag, tag is not None
         g["opening_category"] = _category(g["gap_kind"], tag_kind)
+        if tag_kind == "D" and g["gap_kind"] == "glazed" and g["gap_width_mm"] >= LEAST_GLASS_SLIDER_MM:
+            g["opening_category"] = "sliding_door"                  # glass from jamb to jamb and no leaf that swings
         if storey and tag_kind == "W" and g["opening_category"] == "open_passage":
             g["opening_category"] = "window"
         others.append(g)
@@ -1972,18 +1975,20 @@ def detect_drawn_plan_openings(
         from pb_residential_angled_walls import angled_lines
         from pb_residential_tagged_wall_ends import openings_between_wall_ends
 
-        read_so_far = [*(doors.get("openings") or ()), *others]
-        carried = {str(o.get("label") or "").upper() for o in read_so_far}
-        others = [o for i, o in enumerate(others) if o.get("gap_kind") not in ("between_wall_ends", "to_a_corner_of_glass")
-                  or not any(p.get("label") == o["label"] for p in [*(doors.get("openings") or ()), *others[:i]])]
-        beside = [o["bounds_pdf_pts"] for o in read_so_far if not o.get("label")]      # its tag was not matched to it, but it is read
-        others += [g for g in openings_between_wall_ends(
-            [q[:5] for q in _axis_segments(drawings, arc_paths)],
-            [(str(w[4]).strip().upper(), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in tag_words or words
-             if str(w[4]).strip().upper() not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
-            mm_per_pt=mm_per_pt, weight=0.97 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far],
-            angled_ends=[p for q in angled_lines(drawings, mm_per_pt=mm_per_pt, weight=0.97 * weight) for p in ((q[0], q[1]), (q[2], q[3]))] if angled_walls else (),
-        ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        askew = angled_lines(drawings, mm_per_pt=mm_per_pt, weight=0.97 * weight) if angled_walls else []
+        if askew:             # only where walls run off at an angle do the readers above miss a plain gap beside its tag
+            read_so_far = [*(doors.get("openings") or ()), *others]
+            carried = {str(o.get("label") or "").upper() for o in read_so_far}
+            others = [o for i, o in enumerate(others) if o.get("gap_kind") not in ("between_wall_ends", "to_a_corner_of_glass")
+                      or not any(p.get("label") == o["label"] for p in [*(doors.get("openings") or ()), *others[:i]])]
+            beside = [o["bounds_pdf_pts"] for o in read_so_far if not o.get("label")]      # its tag was not matched to it, but it is read
+            others += [g for g in openings_between_wall_ends(
+                [q[:5] for q in _axis_segments(drawings, arc_paths)],
+                [(str(w[4]).strip().upper(), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in tag_words or words
+                 if str(w[4]).strip().upper() not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
+                mm_per_pt=mm_per_pt, weight=0.97 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far],
+                angled_ends=[p for q in askew for p in ((q[0], q[1]), (q[2], q[3]))],
+            ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)
         name_by_printed_sizes([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
         at_tags = sizes_at_door_tags([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
