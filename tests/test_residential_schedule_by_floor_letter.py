@@ -42,6 +42,7 @@ def test_a_door_drawn_with_its_frame_takes_the_height_of_the_tag_beside_it():
     assert _height(_opening("door", 900.0), DOORS, beside) == 2340.0
     assert _height(_opening("door", 900.0), DOORS) is None                       # no tag, no height
     assert _height(_opening("door", 1200.0), DOORS, beside) is None              # that tag is a narrower door
+    assert _height(_opening("open_passage", 900.0), DOORS, beside) is None       # no door is drawn there: the tag is some other door's
 
 
 def test_a_stack_of_glass_drawn_a_little_short_is_still_its_own_tag():
