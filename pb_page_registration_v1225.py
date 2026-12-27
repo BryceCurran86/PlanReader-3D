@@ -794,7 +794,7 @@ def drawing_register_page(app: Any, workspace: Dict[str, Any]) -> None:
         for pid in pages["id"]
     ]
     c1, c2, c3, c4 = app.st.columns(4)
-    c1.metric("Sheets", len(pages)); c2.metric("Take-off selected", int(pages["selected"].fillna(0).astype(bool).sum()))
+    c1.metric("Sheets", len(pages)); c2.metric("To mark up", int(pages["selected"].fillna(0).astype(bool).sum()))
     c3.metric("Needs classification", int((pages["page_type"].astype(str) == "Other").sum()))
     c4.metric("Manual overrides", int(pages["manual"].sum()))
     if app.st.button("Re-register all non-manual sheets from title blocks", key=f"rereg_{workspace_id}", use_container_width=True):
@@ -803,8 +803,9 @@ def drawing_register_page(app: Any, workspace: Dict[str, Any]) -> None:
                 repair_document_registration(app, doc_id)
         app.st.success("Drawing register rebuilt from the issued sheet title blocks."); app.st.rerun()
 
-    mode = app.st.radio("Show", ["All", "Used for the take-off", "Not used"], horizontal=True, key=f"reg_mode_v1225_{workspace_id}")
-    filtered = pages if mode == "All" else pages[pages["selected"].fillna(0).astype(bool) == (mode == "Used for the take-off")]
+    mode = app.st.radio("Show", ["All", "Sheets to mark up", "Other sheets"], horizontal=True, key=f"reg_mode_v1225_{workspace_id}")
+    app.st.caption("Tick the sheets you want to open and mark up. The measured take-off reads the sheets it needs whether they are ticked or not.")
+    filtered = pages if mode == "All" else pages[pages["selected"].fillna(0).astype(bool) == (mode == "Sheets to mark up")]
     if filtered.empty:
         app.st.info("No sheets match this filter."); return
     page_size = 30
@@ -823,7 +824,7 @@ def drawing_register_page(app: Any, workspace: Dict[str, Any]) -> None:
             "sheet_number": app.st.column_config.TextColumn("Sheet no.", disabled=True, width="small"),
             "drawing_title": app.st.column_config.TextColumn("Name printed on the sheet", width="large"),
             "page_type": app.st.column_config.SelectboxColumn("What it is", options=app.PAGE_TYPES, width="medium"),
-            "selected": app.st.column_config.CheckboxColumn("Used", width="small"),
+            "selected": app.st.column_config.CheckboxColumn("Mark up", width="small"),
             "scale_text": app.st.column_config.TextColumn("Scale", width="small"),
             "page_label": app.st.column_config.TextColumn("Label", width="small"),
         }, key=f"reg_editor_v1225_{workspace_id}_{mode}_{register_page}",
