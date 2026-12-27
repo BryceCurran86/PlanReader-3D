@@ -501,6 +501,7 @@ def extract_and_measure_roof_exterior_envelope(
     cladding_callouts: list[str] = []
     gable_mentions: list[str] = []
     outdoor_covered_areas: dict[str, float] = {}
+    outdoor_on_this_sheet: dict[str, float] = {}
     square_set_target_tokens: set[str] = set()
     square_set_whole_house = False
     square_set_region_ids: dict[str, set[str]] = {}
@@ -592,6 +593,8 @@ def extract_and_measure_roof_exterior_envelope(
             for m in _OUTDOOR_AREA_RE.finditer(flat_txt):
                 zone = m.group(1).upper()
                 area_v = float(m.group(2))
+                if 0.5 <= area_v <= 200.0 and idx == floor_plan_page_index:
+                    outdoor_on_this_sheet.setdefault(zone, round(area_v, 2))
                 if 0.5 <= area_v <= 200.0 and zone not in outdoor_covered_areas:
                     outdoor_covered_areas[zone] = round(area_v, 2)
 
@@ -823,6 +826,7 @@ def extract_and_measure_roof_exterior_envelope(
             "roof_plan_area_incl_eaves_m2": roof_plan_area_m2,
             "sloped_main_roof_sheeting_area_m2": sloped_roof_area_m2,
             "outdoor_covered_zones_m2": outdoor_covered_areas,
+            "outdoor_areas_on_this_sheet_m2": outdoor_on_this_sheet,
             "secondary_patio_roof_sheeting_area_m2": secondary_patio_roof_area_m2,
             "complex_roof_reconstruction": complex_roof,
             "gables": {

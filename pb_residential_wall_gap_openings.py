@@ -1767,7 +1767,7 @@ def _under_white_patches(drawings, read_so_far, *, mm_per_pt: float, words, tag_
         seen, mm_per_pt=mm_per_pt, words=words, tag_words=tag_words, region_of_interest=region_of_interest, second_look=False, **given)
     windows = {t: at for t, at in left.items() if _WINDOW_TAG_RE.fullmatch(t)}
     out: list[dict[str, Any]] = []
-    for o in [*(again.get("openings") or ()), *(frames_with_glass(drawings, windows, mm_per_pt=mm_per_pt) if windows else ())]:
+    for o in [*(again.get("openings") or ()), *(frames_with_glass(drawings, windows, mm_per_pt=mm_per_pt, widths=given.get("scheduled_widths")) if windows else ())]:
         tag = re.sub(r"[\s-]", "", str(o.get("label") or "").upper())
         if tag in left and not any(_boxes_meet(o["bounds_pdf_pts"], k["bounds_pdf_pts"]) and not _corner_to_corner(o["bounds_pdf_pts"], k["bounds_pdf_pts"])
                                    and not _share_only_a_corner(o["bounds_pdf_pts"], k["bounds_pdf_pts"]) for k in [*read_so_far, *out]):

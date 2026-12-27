@@ -96,13 +96,15 @@ def as_seen(drawings: Sequence[Mapping[str, Any]], near: Sequence[tuple[float, f
     return out if changed else None
 
 
-GLASS_SHARE = 0.9
+GLASS_SHARE, SASH_SHARE = 0.9, 0.6     # a sash drawn as a thin rectangle stops short of the frame; it counts where the schedule gives the width
 
 
-def frames_with_glass(drawings: Sequence[Mapping[str, Any]], tags: Mapping[str, tuple[float, float]], *, mm_per_pt: float) -> list[dict[str, Any]]:
+def frames_with_glass(drawings: Sequence[Mapping[str, Any]], tags: Mapping[str, tuple[float, float]], *, mm_per_pt: float,
+                      widths: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
     """The white frame beside a tag with glass drawn along it from end to end: a window that has no wall end at a corner.
 
-    A tag takes the frame nearest to it, and only one that no other tag stands nearer to.
+    A tag takes the frame nearest to it, and only one that no other tag stands nearer to. Where the schedule gives the tag its width in
+    ``widths``, the frame has to be that wide: an older window may still lie in the file under the one that was drawn over it.
     """
     from shapely.geometry import Point
 
@@ -116,22 +118,29 @@ def frames_with_glass(drawings: Sequence[Mapping[str, Any]], tags: Mapping[str, 
         lo, hi, b0, b1 = (x0, x1, y0, y1) if axis == 0 else (y0, y1, x0, x1)
         if (b1 - b0) * mm_per_pt > DEPTH_MM[1]:
             continue
-        glass = False
+        glass = sash = False
         for later in drawings[i + 1:]:
             if later.get("color") is None or not (r := later.get("rect")) or r[0] > x1 or r[2] < x0 or r[1] > y1 or r[3] < y0:
                 continue
             for item in later.get("items") or ():
+                if item[0] == "re":
+                    r = item[1]
+                    p, q = (r.x0, r.x1) if axis == 0 else (r.y0, r.y1)
+                    inner = any(b0 + 0.3 < v < b1 - 0.3 for v in ((r.y0, r.y1) if axis == 0 else (r.x0, r.x1)))
+                    sash = sash or (inner and SASH_SHARE * (hi - lo) <= q - p <= hi - lo + 0.3 and p >= lo - 0.3)
                 if item[0] != "l":
                     continue
                 a, b = item[1], item[2]
                 if abs(a[1 - axis] - b[1 - axis]) <= 0.1 and b0 + 0.3 < a[1 - axis] < b1 - 0.3:
                     p, q = sorted((a[axis], b[axis]))
                     glass = glass or min(q, hi) - max(p, lo) >= GLASS_SHARE * (hi - lo)
-        if glass:
-            frames[tuple(round(v, 1) for v in shape.bounds)] = {"shape": shape, "axis": axis, "span": (lo, hi), "band": (b0, b1)}
+        if glass or sash:
+            frames[tuple(round(v, 1) for v in shape.bounds)] = {"shape": shape, "axis": axis, "span": (lo, hi), "band": (b0, b1), "glass": glass}
     near = {}
     for tag, (x, y) in tags.items():
-        beside = [(f["shape"].distance(Point(x, y)), k) for k, f in frames.items() if f["span"][0] <= (x, y)[f["axis"]] <= f["span"][1]]
+        wide = float((widths or {}).get(tag) or 0.0)
+        beside = [(f["shape"].distance(Point(x, y)), k) for k, f in frames.items() if f["span"][0] <= (x, y)[f["axis"]] <= f["span"][1]
+                  and (f["glass"] if not wide else abs((f["span"][1] - f["span"][0]) * mm_per_pt - wide) <= max(60.0, 0.06 * wide))]
         if beside and min(beside)[0] <= TAG_REACH_MM * pt:
             near[tag] = min(beside)
     out = []

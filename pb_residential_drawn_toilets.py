@@ -13,7 +13,8 @@ ACROSS_MM = (250.0, 480.0)
 TURNED_DEG = (135.0, 262.0)
 SHORT_MM = 160.0
 WAVER_DEG = 12.0
-SAME_PAN_MM = 520.0
+SAME_PAN_MM = 700.0                 # two pans side by side stand further apart than this
+CLOSE_BY_MM = 2200.0
 LINES_OF_A_FIXTURE = 6
 WET_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER|BATH|BATHROOM|ENS|ENSUITE|SHR|SHW|SHOWER|WET ROOM)\b", re.IGNORECASE)
 OWN_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER)\b(?!.*\bHALL\b)", re.IGNORECASE)
@@ -120,6 +121,9 @@ def _rounded_ends(chain, mm_per_pt: float, waver: float = 0.5) -> list[tuple[flo
             if ACROSS_MM[0] <= wide <= ACROSS_MM[1]:
                 out.append((sum(p[0] for p in run) / len(run), sum(p[1] for p in run) / len(run)))
         i = max(j, i + 1)
+    # a basin with rounded corners is rounded at both its ends; a pan has a flat back
+    if len(out) > 1 and math.dist(pts[0], pts[-1]) * mm_per_pt <= 60.0:
+        return []
     return out
 
 
@@ -164,7 +168,8 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
     has = lambda p: any(p.contains(Point(*f["at"])) for f in found)
     labels = [((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0) for w in words or () if LABEL_RE.fullmatch(str(w[4]).strip(" .,:'"))]
     bathroom = lambda n: re.search(r"BATH|\bENS", n, re.IGNORECASE) and not re.search(r"\bHALL\b", n, re.IGNORECASE)
-    own = [p for n, p in rooms if OWN_ROOM_RE.search(n)]
+    own_room = OWN_ROOM_RE.search
+    own = [p for n, p in rooms if own_room(n)]
     # a bathroom drawn with no toilet is believed where the toilet stands in a room of its own and this plan's pans or labels are being read
     marked = bool(own) and bool(found) and (all(has(p) for p in own) or any(bathroom(f["room"]) for f in found))
     own_missed = False
@@ -180,5 +185,14 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
         c = p.representative_point()
         found.append({"at": at or (c.x, c.y), "room": n})
     doubtful = [] if marked else [n for n, p in rooms if bathroom(n) and not has(p)]
+    # a second pan beside the first in one room may be a basin or a bidet, or two toilets read as one room: a person looks
+    crowded = []
+    for n, p in rooms:
+        inside = [f["at"] for f in found if p.contains(Point(*f["at"]))]
+        if any(math.dist(a, b) * mm_per_pt <= CLOSE_BY_MM for k, a in enumerate(inside) for b in inside[k + 1:]):
+            crowded.append(n)
+            if bathroom(n) and not own_room(n):              # one bathroom, one toilet, until somebody says otherwise
+                first = next(f for f in found if p.contains(Point(*f["at"])))
+                found = [f for f in found if f is first or not p.contains(Point(*f["at"]))]
     return {"count": len(found), "drawn": drawn, "rooms": [f["room"] for f in found], "points_pdf_pts": [[round(v, 1) for v in f["at"]] for f in found],
-            "settled": bool(found) and not own_missed and not doubtful, "doubtful_rooms": doubtful}
+            "settled": bool(found) and not own_missed and not doubtful and not crowded, "doubtful_rooms": doubtful, "crowded_rooms": crowded}

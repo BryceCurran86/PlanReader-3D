@@ -132,3 +132,18 @@ def test_the_floor_total_names_the_outdoor_areas_in_it():
         t["measurements"]["floor_measurements"][1]["display_name"] = "DECK"
     assert "Includes 12.5 m² outdoors: DECK 12.5." in row(build(decked), "floor")["note"]
     assert "outdoors" not in row(build(), "floor")["note"]
+
+
+def test_openings_are_not_settled_while_the_outside_wall_is_not():
+    assert row(build(), "openings")["status"] == "Measured"
+    s = build(lambda t: t["measurements"]["wall_measurements"].update(
+        exterior_perimeter_basis="outer_wall_line_not_traced", review_outside_wall_run_m=22.0, review_outside_wall_net_area_m2=52.0))
+    assert row(s, "outer_run")["status"] == "Needs review"
+    assert row(s, "openings")["status"] == row(s, "openings.window")["status"] == "Needs review"
+
+
+def test_a_deck_area_printed_on_the_upper_floors_own_sheet_stays_there():
+    def upper(t):
+        t["roof_and_exterior"] = {"roof_and_drainage": {"outdoor_covered_zones_m2": {}, "outdoor_areas_on_this_sheet_m2": {"DECK": 47.01}}}
+    s = build(upper, unread_rooms=["DECK"])
+    assert row(s, "outdoor_floor")["quantity"] == 47.01

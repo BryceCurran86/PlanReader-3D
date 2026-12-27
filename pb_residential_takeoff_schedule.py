@@ -585,11 +585,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     name = " ".join(str(r["item"]).split()).capitalize()
                     items[name] = items.get(name, 0) + r["count"]
             add(f"{key}.{kind}", "Electrical and plumbing", _words(kind).capitalize(), n, "No.", (trade,), kind="part", of=key,
-                status=ESTIMATE if kind in by_symbol else settled if kind != "wc_toilet" else MEASURED if pans.get("settled") else ESTIMATE if pans and not pans["doubtful_rooms"] else REVIEW,
+                status=ESTIMATE if kind in by_symbol else settled if kind != "wc_toilet" else MEASURED if pans.get("settled") else ESTIMATE if pans and not pans["doubtful_rooms"] and not pans.get("crowded_rooms") else REVIEW,
                 note=symbol_note if kind in by_symbol else
                      symbol_note + ". Not in this count, as their symbols could not be told apart: " + ", ".join(n.capitalize() for n in partly[kind])
                      if kind in partly else ", ".join(f"{c} {i}" for i, c in items.items()) if kind != "wc_toilet" else
                      "Counted from the pans drawn in the rooms" if pans.get("settled") else
+                     "More than one toilet or basin shape is drawn close together in " + ", ".join(dict.fromkeys(pans["crowded_rooms"])) + ". Check these on the plan"
+                     if pans.get("crowded_rooms") else
                      "One to each toilet room, and each pan or WC label in a bathroom" if pans and not pans["doubtful_rooms"] else
                      "No toilet could be read in " + ", ".join(pans.get("doubtful_rooms") or ["the bathrooms"]) + ". Check these on the plan")
         whole = next((r for r in t.rows if r["key"] == key), None)
@@ -655,7 +657,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
     outdoor = [n for n in unread_rooms if OUTDOOR_SPACE_RE.search(n)]
     unread_rooms = [n for n in unread_rooms if n not in outdoor]
-    zones = {str(n).upper(): _num(v) for n, v in (roof.get("outdoor_covered_zones_m2") or {}).items() if _num(v)}
+    zones = {str(n).upper(): _num(v) for n, v in {**(roof.get("outdoor_covered_zones_m2") or {}), **(roof.get("outdoor_areas_on_this_sheet_m2") or {})}.items() if _num(v)}
     if outdoor and all(n.upper() in zones for n in outdoor):
         add("outdoor_floor", "Floors", "Outdoor floor: " + ", ".join(outdoor[:6]), sum(zones[n.upper()] for n in outdoor), "m²", (), always=True,
             note="The area printed on the plan. Not in the floor total")
@@ -714,6 +716,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 if r["kind"] == "total":
                     r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
+    if any(r["key"] == "outer_run" and r["status"] == REVIEW for r in t.rows):
+        for r in t.rows:                                   # with the outside wall not settled, the openings are the ones found so far
+            if (r["key"] in ("openings", "lintels") or r["of"] == "openings") and r["quantity"] is not None and r["status"] == MEASURED:
+                r["status"] = REVIEW
+                if r["key"] == "openings":
+                    r["note"] = f"The doors and windows found so far. The outside wall is not settled on this plan, so some may be missing. {r['note']}".strip()
     if (outer_wall or {}).get("measured_to") == "inside_face_of_the_outer_walls":
         for r in t.rows:
             if r["key"] in ("outer_wall", "outer_run") and r["quantity"] is not None:

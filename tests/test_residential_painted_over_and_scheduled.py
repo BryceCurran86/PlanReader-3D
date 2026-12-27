@@ -85,3 +85,15 @@ def test_an_opening_with_its_own_tag_takes_the_scheduled_height_with_its_frame_r
     get = lambda o: heights_from_schedule([o], schedule, page_index=0, schedule_page_index=1)
     assert get(op("W7A", 1919.0))[(0, "a")]["height_mm"] == 600.0
     assert not get(op("W7A", 2300.0)) and not get(op("W7A", 1700.0)) and not get(op(None, 1919.0))
+
+
+def test_of_two_frames_on_top_of_each_other_the_scheduled_width_picks_the_window():
+    old, new = patch(100, 0, 230, 10), patch(100, 0, 160, 10)
+    lines = [old, stroke(((100, 5), (230, 5)), width=0.2), new, stroke(((100, 5), (160, 5)), width=0.2)]
+    read = lambda **kw: [o["gap_width_mm"] for o in frames_with_glass(lines, {"WT01": (140, -40)}, mm_per_pt=MM, **kw)]
+    assert read(widths={"WT01": 600.0}) == [600.0]
+    assert read(widths={"WT01": 900.0}) == []
+    sash = {"type": "s", "color": (0, 0, 0), "fill": None, "width": 0.2, "items": [("re", fitz.Rect(108, 2, 152, 4), 1)], "rect": (108, 2, 152, 4)}
+    drawn = [old, stroke(((100, 5), (230, 5)), width=0.2), new, sash]
+    assert [o["gap_width_mm"] for o in frames_with_glass(drawn, {"WT01": (140, -40)}, mm_per_pt=MM, widths={"WT01": 600.0})] == [600.0]
+    assert frames_with_glass([new, sash], {"WT01": (140, -40)}, mm_per_pt=MM) == [], "with no width given, the glass must run from end to end"
