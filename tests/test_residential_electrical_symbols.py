@@ -66,3 +66,35 @@ def test_no_legend_no_count():
     p = fitz.open().new_page()
     _downlight(p, 200, 200); p.insert_text((50, 50), "ELECTRICAL PLAN")
     assert legend_rows(p.get_text("words")) == [] and symbols_on_the_plan(p.get_drawings(), p.get_text("words")) == []
+
+
+def test_a_switched_socket_is_a_power_point_and_a_light_strip_is_no_point():
+    from pb_residential_electrical_legend import group_of
+    assert group_of("Double switch socket outlet at 300mm above FFL") == group_of("DOUBLE SWITCHED SOCKET") == "gpo_power_point"
+    assert group_of("Light switch") == "switch_control" and group_of("Switchboard") == "switchboard_meter"
+    p = fitz.open().new_page(width=900, height=600)
+    p.insert_text((60, 40), "ELECTRICAL LEGEND", fontsize=10)
+    for k, (name, draw) in enumerate((("DOUBLE GPO", _power_point), ("LED STRIP LIGHTING", _downlight), ("CEILING FAN", _fan), ("SMOKE ALARM", _detector))):
+        p.insert_text((100, 83 + 45 * k), name, fontsize=8); draw(p, 60, 80 + 45 * k)
+    p.draw_rect((350, 100, 800, 500))
+    for x in (400, 450, 500):
+        _downlight(p, x, 300)
+    g = _groups(p)["downlight_led"]
+    assert not g["settled"] and g["count"] == 0 and g["not_told"] == ["LED STRIP LIGHTING"]
+
+
+def test_two_items_set_close_together_in_the_legend_stay_two():
+    p = fitz.open().new_page(width=900, height=600)
+    p.insert_text((60, 40), "ELECTRICAL LEGEND", fontsize=10)
+    for y, t in ((80, "DOUBLE GPO"), (110, "Sensor"), (121, "Electrical Meterbox"), (150, "SMOKE ALARM to be wired"), (161, "to the mains"), (190, "CEILING FAN")):
+        p.insert_text((100, y), t, fontsize=8)
+    assert [n for n, _b in legend_rows(p.get_text("words"))] == ["DOUBLE GPO", "Sensor", "Electrical Meterbox", "SMOKE ALARM to be wired to the mains", "CEILING FAN"]
+
+
+def test_points_of_one_sheet_on_two_floor_plans_are_ordered_once():
+    from pb_residential_takeoff_schedule import points_listed_on_each_plan
+    make = lambda: {"rows": [{"key": k, "of": o, "quantity": 5, "status": "Estimate", "note": "n"} for k, o in (("electrical", None), ("electrical.ceiling_fan", "electrical"), ("floor", None))]}
+    a, b, c = make(), make(), make()
+    points_listed_on_each_plan([a, b, c], [[10], [10], []])
+    assert [r["status"] for r in a["rows"]] == [r["status"] for r in b["rows"]] == ["Needs review", "Needs review", "Estimate"]
+    assert all(r["status"] == "Estimate" for r in c["rows"]) and "order it once" in b["rows"][1]["note"]

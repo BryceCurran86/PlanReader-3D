@@ -827,6 +827,19 @@ def display_rows(schedule: Mapping[str, Any], trade: str | None = None) -> list[
              "Status": r["status"], "Trades": ", ".join(r["trades"]), "Notes": r["note"]} for r in trade_rows(schedule, trade)]
 
 
+def points_listed_on_each_plan(schedules: Sequence[Mapping[str, Any]], sheets: Sequence[Sequence[int]]) -> None:
+    """The same electrical sheets counted on more than one floor plan here: nothing says whose the points are, so no plan's count is settled.
+
+    ``sheets`` holds, for each schedule, the electrical sheets its points came from."""
+    for s, of in zip(schedules, sheets):
+        if not of or sum(tuple(o) == tuple(of) for o in sheets) < 2:
+            continue
+        for r in s.get("rows") or ():
+            if (r["key"] == "electrical" or r["of"] == "electrical") and r["quantity"] is not None:
+                r["status"] = REVIEW
+                r["note"] = "This count is for the whole set and is listed again on each floor plan, so order it once. " + r["note"]
+
+
 def building_totals(schedules: Sequence[Mapping[str, Any]], unread_pages: Sequence[int] = ()) -> list[dict[str, Any]]:
     """The four areas people ask for first, over every storey. One storey without a figure leaves that total open.
 
@@ -867,5 +880,5 @@ def export_schedule_csv(schedule: Mapping[str, Any]) -> str:
     return buf.getvalue()
 
 
-__all__ = ["ALL_TRADES", "SECTIONS", "build_takeoff_schedule", "building_totals", "display_rows", "export_schedule_csv", "overlapping_spaces",
+__all__ = ["ALL_TRADES", "SECTIONS", "build_takeoff_schedule", "building_totals", "points_listed_on_each_plan", "display_rows", "export_schedule_csv", "overlapping_spaces",
            "schedule_problems", "trade_rows", "unread_floor"]

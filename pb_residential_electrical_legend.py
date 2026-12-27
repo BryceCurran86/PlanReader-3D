@@ -21,7 +21,7 @@ _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((k, re.compile(p)) for 
     ("exhaust_fan", r"EXHAUST|EXAHUST|MECHANICAL VENT|TASTIC|HEAT[ /-]*LAMP|3[ -]*IN[ -]*(?:1|ONE)|IXL|EXTRACT|RANGE ?HOOD"),
     ("ceiling_fan", r"CEILING FAN|SWEEP FAN|\bFAN\b"),
     ("gpo_power_point", r"\bGPO"),
-    ("switch_control", r"SWITCH(?!BOARD)|DIMMER|SENSOR(?! LIGHT)(?<!LIGHT WITH SENSOR)(?<!LIGHT -SENSOR)(?<!LIGHT - SENSOR)(?<!WITH SENSOR)|ISOLATOR|THERMOSTAT|KEY ?PAD"),
+    ("switch_control", r"SWITCH(?!BOARD|(?:ED)? SOCKET)|DIMMER|SENSOR(?! LIGHT)(?<!LIGHT WITH SENSOR)(?<!LIGHT -SENSOR)(?<!LIGHT - SENSOR)(?<!WITH SENSOR)|ISOLATOR|THERMOSTAT|KEY ?PAD"),
     ("gpo_power_point", r"GPO|POWER ?(?:POINT|OUTLET)|(?:WEATHERPROOF|SINGLE|DOUBLE|DBL|SGL|USB) OUTLET|SOCKET"),
     ("data_tv_nbn", r"\bTV\b|TELEVISION|\bDATA\b|PHONE|\bNBN\b|BROADBAND|FOXTEL|ANTENNA|\bCAT ?\d|INTERNET|INTERCOM|DOOR ?BELL|SPEAKER"),
     ("air_conditioning", r"\bA/?C\b|AIR[ -]*CON|SPLIT SYSTEM|DUCTED (?!VAC)|EVAP|HEATING|COOLING|HEATER"),
