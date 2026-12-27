@@ -86,6 +86,39 @@ def _paired_faces(drawings, *, mm_per_pt: float, weight: float) -> list[tuple[fl
     return [(key, boxes) for _p, key, boxes in sorted(found, reverse=True)[:MAX_FAMILIES]]
 
 
+SHORTEST_FACE_MM = 60.0
+REACH_PT = 0.6
+
+
+def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_of_interest=None) -> list[Any]:
+    """The wall faces drawn in the directions angled walls run in, and the sides of the openings in them that carry them on."""
+    from shapely.geometry import LineString
+
+    directions = wall_directions(drawings, mm_per_pt=mm_per_pt, weight=weight)
+    if not directions:
+        return []
+
+    def drawn_on(a, b):
+        long = math.hypot(b[0] - a[0], b[1] - a[1])
+        ux, uy = (b[0] - a[0]) / long * REACH_PT, (b[1] - a[1]) / long * REACH_PT
+        return LineString([(a[0] - ux, a[1] - uy), (b[0] + ux, b[1] + uy)])
+
+    out, roi = [], region_of_interest
+    for ax, ay, bx, by in _lines(drawings, SHORTEST_FACE_MM / mm_per_pt, weight):
+        deg = math.degrees(math.atan2(by - ay, bx - ax)) % 90.0
+        if min(deg, 90.0 - deg) <= SAME_DIRECTION_DEG or not any(abs(deg - d) <= 2 * SAME_DIRECTION_DEG for d in directions):
+            continue
+        if roi is None or roi[0] <= (ax + bx) / 2 <= roi[2] and roi[1] <= (ay + by) / 2 <= roi[3]:
+            out.append(drawn_on((ax, ay), (bx, by)))
+    for o in openings or ():
+        q = o.get("corners_pdf_pts") if o.get("axis") == "angled" else None
+        if q and len(q) == 4:
+            # the two sides along the wall
+            sides = ((q[0], q[1]), (q[3], q[2])) if math.dist(q[0], q[1]) >= math.dist(q[1], q[2]) else ((q[1], q[2]), (q[0], q[3]))
+            out += [drawn_on(a, b) for a, b in sides if math.dist(a, b) > 0]
+    return out
+
+
 def _turned(drawings, turn: Callable[[float, float], tuple[float, float]]):
     out = []
     for d in drawings:

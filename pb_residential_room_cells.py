@@ -11,7 +11,7 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
-_NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)", re.IGNORECASE)
+_NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)|^\d+\s*B(?:ED)?\s*\+", re.IGNORECASE)      # "2B+TV/BED" is a kind of flat
 MIN_ROOM_WIDTH_MM = 800.0
 MIN_ROOM_M2 = 0.8
 CUPBOARD_RE = re.compile(r"^(?:W?ROBES?|LINEN|LIN|CUPBOARD|CPD|STORE|PANTRY|BROOM|BR)\b", re.IGNORECASE)
@@ -67,7 +67,7 @@ def spelled_out(name: str) -> str:
     """The room name in full where the plan prints it short, so every trade sorts the room the same way."""
     for short, full in _SHORT_FOR:
         name = short.sub(full, name)
-    return name
+    return re.sub(r"^\d{1,2}(?:\.\d)?\s?M\s+(?=[A-Z])", "", name)          # "4M LIVING" says how wide the living room is
 
 
 def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float]]:
@@ -230,10 +230,12 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
     from shapely.geometry import Point
     from shapely.ops import polygonize, unary_union
 
+    from pb_residential_angled_walls import angled_faces
     from pb_residential_wall_envelope import _face_lines, _opening_closures
 
     lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings, SOLID_TOUCH_MM / mm_per_pt)
     lines += _posts_between_openings(openings, mm_per_pt)
+    lines += angled_faces(drawings, openings, mm_per_pt=mm_per_pt, weight=0.97 * wall_stroke_pt, region_of_interest=region_of_interest)
     spaces = list(polygonize(unary_union(lines))) if len(lines) >= 4 else []
     # a wall drawn filled and outlined gives the same space twice; a space is kept once
     spaces += [c for c in _between_solid_walls(solid_walls, openings, mm_per_pt)
@@ -1170,14 +1172,16 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
     from shapely.geometry import Point, Polygon, box
     from shapely.ops import unary_union
 
+    from pb_residential_shaded_floor_outline import BASIS as TINTED_FLOOR_BASIS
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, _named_dwellings, outline_shape
 
     outline = outline_shape(outer_wall)
-    if outline is None or (outer_wall or {}).get("basis") != PAINTED_FLOOR_BASIS or not painted:
+    if outline is None or (outer_wall or {}).get("basis") not in (PAINTED_FLOOR_BASIS, TINTED_FLOOR_BASIS) or not painted:
         return [dict(r) for r in regions]
     m2, touch = (mm_per_pt / 1000.0) ** 2, SOLID_TOUCH_MM / mm_per_pt
     thin = MIN_CUPBOARD_WIDTH_MM / 2.0 / mm_per_pt
     boxes = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
+    boxes += [Polygon(o["corners_pdf_pts"]) for o in openings or () if o.get("axis") == "angled" and len(o.get("corners_pdf_pts") or ()) == 4]
     solid = unary_union([g.buffer(touch, join_style=2) for g in (*painted, *boxes, *columns)]).buffer(-touch, join_style=2)
     left = outline.difference(solid).buffer(-thin, join_style=2).buffer(thin, join_style=2)
     cells = sorted((g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and LEAST_CELL_M2 <= g.area * m2 <= (
@@ -1196,6 +1200,11 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
     merged = {i for i, s in enumerate(shapes) if not s.is_empty and str(regions[i].get("region_id") or "") not in keep
               and len(inner := [c for c in with_name if c.intersection(s).area >= MOSTLY * c.area]) >= 2
               and sum(c.area for c in inner) >= COVERED * s.area}
+    if (outer_wall or {}).get("basis") == TINTED_FLOOR_BASIS:
+        # walls at every angle: what was traced along square lines there gives way to the spaces the walls themselves close
+        merged |= {i for i, s in enumerate(shapes) if not s.is_empty and str(regions[i].get("region_id") or "") not in keep
+                   and not OUTDOOR_SPACE_RE.search(str(regions[i].get("display_name") or ""))
+                   and sum(c.intersection(s).area for c in cells) >= COVERED * s.area}
     named = [s for i, (r, s) in enumerate(zip(regions, shapes)) if not nameless(r) and i not in merged and not s.is_empty]
     dwellings = [(name, Point(at)) for name, at in _named_dwellings(words)]
     printed = [(str(w[4]).strip(), Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words or ()]

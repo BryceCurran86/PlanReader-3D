@@ -199,6 +199,60 @@ def doors_and_glass_between_walls(lines, walls, mm_per_pt: float) -> list[Any]:
     return out
 
 
+def _fills(drawings) -> dict[tuple, list]:
+    fills: dict[tuple, list] = {}
+    for d in drawings or ():
+        if d.get("fill") and max(d["fill"]) < 0.99 or d.get("fill") and max(d["fill"]) - min(d["fill"]) >= 0.02:
+            g = _shape_of(d)
+            if g is not None and g.area > 0:
+                fills.setdefault(tuple(round(float(v), 2) for v in d["fill"]), []).append(g)
+    return fills
+
+
+def _grey_walls(fills, mm_per_pt: float) -> tuple[tuple | None, list]:
+    """The walls: the grey that draws the longest run of wall-thick shapes."""
+    walls_of = {c: [g for g in gs if 2.0 * g.area / g.length * mm_per_pt <= MAX_WALL_MM] for c, gs in fills.items() if max(c) - min(c) <= 0.08 and 0.2 <= max(c) <= 0.75}
+    runs = {c: sum(g.length for g in gs if 2.0 * g.area / g.length * mm_per_pt >= 60.0) / 2000.0 * mm_per_pt for c, gs in walls_of.items()}
+    tone = max(runs, key=runs.get, default=None)
+    return (tone, walls_of[tone]) if tone is not None and runs[tone] >= LEAST_WALL_RUN_M else (None, [])
+
+
+LIFT_SIDE_MM = (1400.0, 3600.0)
+
+
+def crossed_boxes(drawings, *, mm_per_pt: float) -> list[Any]:
+    """Lift shafts: a box of a lift's size, at any angle, with a line from corner to corner both ways."""
+    from shapely.geometry import Polygon
+
+    least, most = (v * math.sqrt(2.0) / mm_per_pt for v in LIFT_SIDE_MM)
+    lines = []
+    for d in drawings or ():
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                a, b = ((float(p[0]), float(p[1])) for p in it[1:3])
+                if least <= math.dist(a, b) <= most:
+                    lines.append(((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, a, b))
+    lines.sort()
+    near, out = 40.0 / mm_per_pt, []
+    for i, (x, y, a, b) in enumerate(lines):
+        for x2, y2, c, d in lines[i + 1:]:
+            if x2 - x > near:
+                break
+            if abs(y2 - y) > near or abs(math.dist(a, b) - math.dist(c, d)) > near:
+                continue
+            sides = sorted((math.dist(a, c), math.dist(c, b)))
+            if LIFT_SIDE_MM[0] <= sides[0] * mm_per_pt and sides[1] * mm_per_pt <= LIFT_SIDE_MM[1]:
+                box = Polygon([a, c, b, d])
+                if not any(box.intersection(g).area > 0.5 * box.area for g in out):
+                    out.append(box)
+    return out
+
+
+def solid_grey_walls(drawings, *, mm_per_pt: float) -> list[Any]:
+    """The solid walls an outline of tinted floors was proved from, and the lift shafts between them, which are no floor either."""
+    return _grey_walls(_fills(drawings), mm_per_pt)[1] + crossed_boxes(drawings, mm_per_pt=mm_per_pt)
+
+
 def envelope_of_tinted_floors(envelope, drawings, words, *, mm_per_pt: float) -> dict[str, Any]:
     """Read from walls and floors alone; where that leaves something named outside the line, read again with the doors drawn in the walls."""
     first = _read(envelope, drawings, words, mm_per_pt=mm_per_pt)
@@ -223,19 +277,11 @@ def _read(envelope, drawings, words, *, mm_per_pt: float, close_at_doors: bool =
     shared = [p for t, p in named if SHARED_RE.fullmatch(t)]
     outside = [p for t, p in named if OUTSIDE_RE.search(t)]
 
-    fills: dict[tuple, list] = {}
-    for d in drawings or ():
-        if d.get("fill") and max(d["fill"]) < 0.99 or d.get("fill") and max(d["fill"]) - min(d["fill"]) >= 0.02:
-            g = _shape_of(d)
-            if g is not None and g.area > 0:
-                fills.setdefault(tuple(round(float(v), 2) for v in d["fill"]), []).append(g)
-    # the walls: the grey that draws the longest run of wall-thick shapes
-    walls_of = {c: [g for g in gs if 2.0 * g.area / g.length * mm_per_pt <= MAX_WALL_MM] for c, gs in fills.items() if max(c) - min(c) <= 0.08 and 0.2 <= max(c) <= 0.75}
-    runs = {c: sum(g.length for g in gs if 2.0 * g.area / g.length * mm_per_pt >= 60.0) / 2.0 * s for c, gs in walls_of.items()}
-    tone = max(runs, key=runs.get, default=None)
-    if tone is None or runs[tone] < LEAST_WALL_RUN_M:
+    fills = _fills(drawings)
+    tone, wall_shapes = _grey_walls(fills, mm_per_pt)
+    if not wall_shapes:
         return dict(envelope, tinted_floor_reading="no_solid_grey_walls")
-    walls = unary_union(walls_of[tone])
+    walls = unary_union(wall_shapes)
     tints = {c: [g for g in gs if g.area * s * s >= 0.5] for c, gs in fills.items() if c != tone and max(c) - min(c) >= 0.02}
     reach = 1000.0 * pt
     floors = [g for c, gs in tints.items() if any(g.distance(p) <= reach for g in gs for p in (*flats, *rooms))

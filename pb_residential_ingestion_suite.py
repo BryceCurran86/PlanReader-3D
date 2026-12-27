@@ -2340,7 +2340,8 @@ def trace_outlined_vector_floor_plan(
             stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
         from pb_residential_flat_types import names_from_flat_types
         from pb_residential_room_cells import PAINTED_FLOOR_BASIS, rooms_between_painted_walls
-        painted_walls = walls_as_painted(drw, mm_per_pt=mm_per_pt)
+        from pb_residential_shaded_floor_outline import BASIS as TINTED_FLOOR_BASIS, solid_grey_walls
+        painted_walls = solid_grey_walls(drw, mm_per_pt=mm_per_pt) if exterior_wall_envelope.get("basis") == TINTED_FLOOR_BASIS else walls_as_painted(drw, mm_per_pt=mm_per_pt)
         flat_names = names_from_flat_types(
             page, painted_walls, mm_per_pt=mm_per_pt, walls_of=lambda sheet, mm: walls_as_painted(shared_native_drawings(sheet), mm_per_pt=mm),
             room_names=lambda sheet: printed_room_names(page_text(sheet, "words") or (), _OUTLINED_ROOM_RE)) if exterior_wall_envelope.get("basis") == PAINTED_FLOOR_BASIS else ()
