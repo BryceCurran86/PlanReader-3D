@@ -8,7 +8,7 @@ guessed size. ``DN`` means the floor is open over the stair; ``UP`` alone means 
 from __future__ import annotations
 
 import re
-from math import hypot
+from math import cos, hypot, radians, sin
 from typing import Any, Mapping, Sequence
 
 from shapely.geometry import Polygon, box
@@ -101,7 +101,13 @@ def _beside(a: Box, b: Box, mm: float) -> bool:
     return -0.1 * (a[2] - a[0]) <= gap <= SIDE_GAP_MM / mm and min(a[3], b[3]) - max(a[1], b[1]) > 0
 
 
-def _turning_flights(flights: Sequence[tuple[str, Sequence[tuple[float, float, float]]]], mm: float) -> list[list[tuple[str, Any]]]:
+def stair_shape(well: Mapping[str, Any]) -> Any:
+    """The stair on the page: its own outline where it stands at an angle, else its box."""
+    return Polygon(well["shape_pdf_pts"]).buffer(0) if well.get("shape_pdf_pts") else box(*well["bbox_pdf_pts"])
+
+
+def _turning_flights(flights: Sequence[tuple[str, Sequence[tuple[float, float, float]]]], mm: float,
+                     fewest: int = FLIGHTS_ROUND_A_WELL) -> list[list[tuple[str, Any]]]:
     """Flights of one stair that turns round a well: each meets the next at a corner, square to it, with the same going."""
     goings = [(run[-1][0] - run[0][0]) / (len(run) - 1) * mm for _axis, run in flights]
     boxes = [_page_box([run], axis)[1] for axis, run in flights]
@@ -134,7 +140,7 @@ def _turning_flights(flights: Sequence[tuple[str, Sequence[tuple[float, float, f
                 if n not in seen:
                     seen.add(n)
                     group.append(n)
-        if len(group) >= FLIGHTS_ROUND_A_WELL and sum(len(flights[k][1]) for k in group) >= FEWEST_TREADS_TO_A_STOREY:
+        if len(group) >= fewest and sum(len(flights[k][1]) for k in group) >= FEWEST_TREADS_TO_A_STOREY:
             out.append([flights[k] for k in group])
     return out
 
@@ -179,13 +185,68 @@ def _has_one_walking_line(run: Sequence[tuple[float, float, float]], axis: str, 
     return sum(v >= WALKING_LINE_SHARE * (last - first) for v in lengths.values()) == 1
 
 
+def _angled_stairs(drawings: Any, marks: Sequence[tuple[str, float, float]], mm: float) -> list[dict[str, Any]]:
+    """Stairs in a wing that stands at an angle, read with the sheet turned until the wing is square. Only a stair marked UP or DN."""
+    from types import SimpleNamespace
+
+    from pb_residential_angled_walls import _turned, wall_directions
+
+    wells: list[dict[str, Any]] = []
+    for deg in wall_directions(drawings, mm_per_pt=mm, weight=0.7):
+        c, s = cos(radians(deg)), sin(radians(deg))
+
+        def turn(x: float, y: float, c: float = c, s: float = s) -> tuple[float, float]:
+            return x * c + y * s, -x * s + y * c
+
+        turned = [{**d, "items": [(i[0], *(SimpleNamespace(x=p[0], y=p[1]) for p in i[1:])) for i in d["items"] if i[0] == "l"]}
+                  for d in _turned(drawings, turn)]
+        flights = [(axis, run) for axis, lines in _tread_lines(turned, mm).items() for run in _flights(lines, mm)]
+        groups = _turning_flights(flights, mm, fewest=2)
+        joined = {id(run) for g in groups for _axis, run in g}
+        groups += [[f] for f in flights if id(f[1]) not in joined and len(f[1]) >= MIN_TREADS]
+        reach, at = LABEL_REACH_MM / mm, [(d, *turn(x, y)) for d, x, y in marks]
+        for group in groups:
+            if any(len(run) > MAX_TREADS for _axis, run in group):
+                continue
+            boxes = [(axis, _page_box([run], axis)[1]) for axis, run in group]
+            parts = [box(*b) for _axis, b in boxes]
+            for i, (axis, b) in enumerate(boxes):          # the landing where two flights meet at a corner lies in line with both of them
+                for other, q in boxes[i + 1:]:
+                    if axis != other:
+                        level, upright = (q, b) if axis == "h" else (b, q)
+                        parts.append(box(upright[0], level[1], upright[2], level[3]))
+            shape = unary_union(parts).buffer(SIDE_GAP_MM / 2 / mm, join_style=2).buffer(-SIDE_GAP_MM / 2 / mm, join_style=2)
+            found = sorted({d for d, x, y in at if box(x, y, x, y).distance(shape) <= reach})
+            if shape.geom_type != "Polygon" or not found:
+                continue
+            run = group[0][1]
+            ring = [(x * c - y * s, x * s + y * c) for x, y in shape.exterior.coords]
+            x0, y0, x1, y1 = shape.bounds
+            wells.append({
+                "bbox_pdf_pts": [round(v, 2) for v in Polygon(ring).bounds], "shape_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in ring],
+                "width_mm": round((x1 - x0) * mm), "depth_mm": round((y1 - y0) * mm), "area_m2": round(shape.area * mm**2 / 1e6, 3),
+                "directions": found, "floor_is_open": "DN" in found, "tread_lines": [len(r) for _axis, r in group],
+                "going_mm": round((run[-1][0] - run[0][0]) / (len(run) - 1) * mm), "under_stair_region_ids": [], "wall_angle_deg": round(deg, 2),
+                "basis": "drawn_treads_with_up_dn_mark_in_an_angled_wing", "quantity_authorized": False,
+            })
+    return wells
+
+
 def floor_without_the_stairs(regions: Sequence[Mapping[str, Any]], wells: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[dict[str, Any]]:
-    """The rooms with the area of a stair known by its walking line alone left out of their floor; the walls round them stay as they are."""
-    holes = [box(*w["bbox_pdf_pts"]) for w in wells if not w.get("directions")]
-    out = [dict(r) for r in regions]
+    """The rooms with the area of a stair known by its walking line alone left out of their floor; the walls round them stay as they are.
+
+    Where the stair comes up through the floor (DN) the room keeps its whole space and says how much of it is open: the ceiling runs over it."""
+    holes = [stair_shape(w) for w in wells if not w.get("directions")]
+    opened = unary_union([stair_shape(w) for w in wells if w.get("floor_is_open")])
+    out, m2 = [dict(r) for r in regions], (mm_per_pt / 1000.0) ** 2
+    for row in out if not opened.is_empty else ():
+        if len(row.get("polygon_pdf_pts") or ()) >= 3:
+            shared = Polygon(row["polygon_pdf_pts"]).buffer(0).intersection(opened).area * m2
+            if 0.05 <= shared < float(row["area_m2"]):
+                row["open_stair_m2"] = round(shared, 3)
     if not holes:
         return out
-    stairs, m2 = unary_union(holes), (mm_per_pt / 1000.0) ** 2
+    stairs = unary_union(holes)
     for row in out:
         if len(row.get("polygon_pdf_pts") or ()) < 3:
             continue
@@ -237,7 +298,8 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
             reach = [(LANDING_MM if side in ends and len(group) > 1 and found else SIDE_GAP_MM) / mm_per_pt for side in range(4)]
             under = [] if "DN" in found or not found else _under_stair(regions, parts, axis, mm_per_pt)
             wells.append(_well(b, reach, walls, mm_per_pt, found, group, (group[0][-1][0] - group[0][0][0]) / (len(group[0]) - 1), under))
-    return wells
+    square = unary_union([box(*w["bbox_pdf_pts"]) for w in wells])
+    return wells + [w for w in (_angled_stairs(drawings, marks, mm_per_pt) if marks else ()) if stair_shape(w).intersection(square).area < 0.2 * stair_shape(w).area]
 
 
 def _well(b: Box, reach: Sequence[float], walls: Sequence[Any], mm: float, found: list[str], runs: Sequence[Any], going: float, under: list[str]) -> dict[str, Any]:
@@ -279,7 +341,7 @@ def opening_only_part_read(wells: Sequence[Mapping[str, Any]]) -> bool:
 
 def open_floor_overlap_m2(wells: Sequence[Mapping[str, Any]], counted: Sequence[Any], mm_per_pt: float) -> tuple[float, float]:
     """(opening area, the part of it inside ``counted`` page-point polygons), both in square metres."""
-    holes = [box(*w["bbox_pdf_pts"]) for w in wells if w.get("floor_is_open")]
+    holes = [stair_shape(w) for w in wells if w.get("floor_is_open")]
     if not holes:
         return 0.0, 0.0
     opening, unit = unary_union(holes), mm_per_pt**2 / 1e6
@@ -288,7 +350,7 @@ def open_floor_overlap_m2(wells: Sequence[Mapping[str, Any]], counted: Sequence[
 
 def shared_stair_corners_m(pages: Sequence[Mapping[str, Any]]) -> list[tuple[float, float]]:
     """The top-left corner (metres) of one stair on every level, or nothing unless it is clearly the same stair."""
-    if len(pages) < 2 or any(len(p.get("stair_wells") or ()) != 1 or not p.get("mm_per_pt") for p in pages):
+    if len(pages) < 2 or any(len(p.get("stair_wells") or ()) != 1 or p["stair_wells"][0].get("shape_pdf_pts") or not p.get("mm_per_pt") for p in pages):
         return []
     wells = [p["stair_wells"][0] for p in pages]
     first = wells[0]

@@ -11,6 +11,8 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
+from pb_residential_stair_wells import stair_shape
+
 _NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)|^\d+\s*B(?:ED)?\s*\+|^GARAGE\s+DOORS?$", re.IGNORECASE)      # "2B+TV/BED" is a kind of flat
 MIN_ROOM_WIDTH_MM = 800.0
 MIN_ROOM_M2 = 0.8
@@ -1063,7 +1065,7 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
     strips = unary_union([c for c in polygonize(drawn) if c.buffer(-half, join_style=2).is_empty])
     walls = [strips.difference(strips.buffer(-half, join_style=2).buffer(half, join_style=2))]       # floorboards and bench lines side by side are no wall
     walls += [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
-    solid = unary_union([*walls, *solid_walls, *(box(*s["bbox_pdf_pts"]).buffer(SOLID_TOUCH_MM * mm, join_style=2) for s in stairs or ())])
+    solid = unary_union([*walls, *solid_walls, *(stair_shape(s).buffer(SOLID_TOUCH_MM * mm, join_style=2) for s in stairs or ())])
     shapes = [Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) >= 3]).buffer(0)
               if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon() for r in regions]
     nameless = {i: s for i, s in enumerate(shapes) if regions[i].get("role") != "named_region" and str(regions[i].get("region_id") or "") not in keep}
@@ -1321,7 +1323,7 @@ def rooms_by_their_door(regions, openings, words, *, mm_per_pt: float, outer_wal
         return [dict(r) for r in regions]
     doors = [box(*o["bounds_pdf_pts"]) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4
              and (o.get("opening_category") in ("door", "hinged_door", "cavity_slider") or o.get("evidence_basis") == "white_leaf_shut_in_the_wall")]
-    flights = [box(*s["bbox_pdf_pts"]) for s in stairs or () if len(s.get("bbox_pdf_pts") or ()) == 4]
+    flights = [stair_shape(s) for s in stairs or () if len(s.get("bbox_pdf_pts") or ()) == 4]
     out = []
     for r in regions:
         row = dict(r)

@@ -111,12 +111,14 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
     outline = outline_shape(outer_wall)
     if outline is None or not mm_per_pt:
         return []
-    from shapely.geometry import Polygon, box
+    from shapely.geometry import Polygon
     from shapely.ops import unary_union
+
+    from pb_residential_stair_wells import stair_shape
 
     half, m2 = UNREAD_WALL_MM / 2.0 / float(mm_per_pt), (float(mm_per_pt) / 1000.0) ** 2
     rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
-                        + [box(*s["bbox_pdf_pts"]).buffer(half, join_style=2) for s in stairs or ()])
+                        + [stair_shape(s).buffer(half, join_style=2) for s in stairs or ()])
     left = outline.difference(rooms).buffer(-half, join_style=2).buffer(half, join_style=2)
     return [{"area_m2": round(g.area * m2, 2), "bounds_pdf_pts": [round(v, 1) for v in g.bounds]}
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
@@ -599,7 +601,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 r["note"] = f"Only part of the stair could be read, so the opening it comes up through may still be counted here. {r['note']}".strip()
     gaps = unread_floor(outer_wall, [r for r in regions or () if r.get("role") != "unclassified_enclosed_region"], m.get("mm_per_pt"), stairs)     # no name, so in no total
-    add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (), note="Left out of the floor and ceiling totals")
+    add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (),
+        note="Left out of the floor total" if all(s.get("floor_is_open") or not s.get("directions") for s in stairs or ()) else "The floor under a stair going up is counted with its room")
     if (outer_wall or {}).get("status") == "CANDIDATE" and regions:
         missing = round(sum(g["area_m2"] for g in gaps), 2)
         checks.append({"check": "Rooms fill the space inside the outer wall", "total": 0, "sum_of_parts": missing, "difference": missing, "unit": "m²",

@@ -531,7 +531,9 @@ def compute_independent_residential_measurements(
                 eff_ext_mm = max(11.0, float(flooring_extension_mm))
         floor_ext_m2 = perim_m * (eff_ext_mm / 1000.0) if eff_ext_mm > 0 else 0.0
         thresh_add_m2 = float(doorway_half_ext_m2.get(rid, 0.0))
-        traced_finished_floor_m2 = max(0.0, raw_area_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
+        # nobody lays floor over the hole a stair comes up through, or where its treads stand; the ceiling runs over both
+        stair_m2 = float(reg.get("open_stair_m2") or 0.0) + float(reg.get("stair_left_out_m2") or 0.0)
+        traced_finished_floor_m2 = max(0.0, raw_area_m2 - stair_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
         if isinstance(figured_area_val, (int, float)) and math.isfinite(figured_area_val) and figured_area_val > 0:
             finished_floor_m2 = max(0.0, float(figured_area_val) - (pb_deduct_m2 if figured_sizes_run_to_frame else 0.0))
             floor_basis = str(fig_info.get("basis") or "authenticated_figured_finished_dimensions")
@@ -560,6 +562,8 @@ def compute_independent_residential_measurements(
             "included_subregion_ids": list(fig_info.get("included_subregion_ids") or ()),
             "finished_installation_area_m2": round(finished_floor_m2, 4),
         }
+        if stair_m2:
+            floor_row["stair_left_out_m2"] = round(stair_m2, 4)
         if reg.get("primary_region_area_m2") is not None:
             floor_row["primary_region_area_m2"] = reg["primary_region_area_m2"]
             floor_row["attached_subregion_areas_m2"] = list(reg.get("attached_subregion_areas_m2") or ())
