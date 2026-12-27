@@ -11,7 +11,7 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
-_NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)|^\d+\s*B(?:ED)?\s*\+", re.IGNORECASE)      # "2B+TV/BED" is a kind of flat
+_NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)|^\d+\s*B(?:ED)?\s*\+|^GARAGE\s+DOORS?$", re.IGNORECASE)      # "2B+TV/BED" is a kind of flat
 MIN_ROOM_WIDTH_MM = 800.0
 MIN_ROOM_M2 = 0.8
 CUPBOARD_RE = re.compile(r"^(?:W?ROBES?|LINEN|LIN|CUPBOARD|CPD|STORE|PANTRY|BROOM|BR)\b", re.IGNORECASE)
@@ -1185,7 +1185,7 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
     solid = unary_union([g.buffer(touch, join_style=2) for g in (*painted, *boxes, *columns)]).buffer(-touch, join_style=2)
     left = outline.difference(solid).buffer(-thin, join_style=2).buffer(thin, join_style=2)
     cells = sorted((g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and LEAST_CELL_M2 <= g.area * m2 <= (
-                    MAX_CAR_PARK_M2 if any(_CAR_PARK_RE.match(t) and g.contains(Point(x, y)) for t, x, y in names) else MAX_ROOM_M2)), key=lambda g: -g.area)
+                    MAX_CAR_PARK_M2 if outer_wall.get("basis") == TINTED_FLOOR_BASIS or any(_CAR_PARK_RE.match(t) and g.contains(Point(x, y)) for t, x, y in names) else MAX_ROOM_M2)), key=lambda g: -g.area)
 
     def nameless(r) -> bool:
         labels = [str(t) for t in r.get("labels") or ()]
@@ -1204,7 +1204,7 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
         # walls at every angle: what was traced along square lines there gives way to the spaces the walls themselves close
         merged |= {i for i, s in enumerate(shapes) if not s.is_empty and str(regions[i].get("region_id") or "") not in keep
                    and not OUTDOOR_SPACE_RE.search(str(regions[i].get("display_name") or ""))
-                   and sum(c.intersection(s).area for c in cells) >= COVERED * s.area}
+                   and (sum(c.intersection(s).area for c in cells) >= COVERED * s.area or any(c.intersection(s).area >= MOSTLY * c.area for c in cells))}
     named = [s for i, (r, s) in enumerate(zip(regions, shapes)) if not nameless(r) and i not in merged and not s.is_empty]
     dwellings = [(name, Point(at)) for name, at in _named_dwellings(words)]
     printed = [(str(w[4]).strip(), Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words or ()]
@@ -1233,6 +1233,8 @@ def rooms_between_painted_walls(outer_wall, regions, painted, openings, words, *
         if inside := [name for name, p in dwellings if cell.contains(p)]:
             row["dwelling"] = inside[0]
         found = sorted(dict.fromkeys(t for t, x, y in names if cell.contains(Point(x, y)) and not OUTDOOR_SPACE_RE.search(t)), key=lambda t: bool(CUPBOARD_RE.match(t)))
+        if cell.area * m2 > MAX_ROOM_M2:                              # a lobby whose door was not read names no car park
+            found = [t for t in found if _CAR_PARK_RE.match(t)]
         if found and not (all(CUPBOARD_RE.match(t) for t in found) and cell.area * m2 > MAX_ROBE_M2):       # a robe is one corner of a room that size
             row.update(labels=found, display_name=" / ".join(found[:4]), role="named_region", name_basis="pdf_text_inside_the_space")
         elif other := sorted(dict.fromkeys(t for t, x, y in names_elsewhere if cell.contains(Point(x, y)) and not OUTDOOR_SPACE_RE.search(t)), key=lambda t: bool(CUPBOARD_RE.match(t))):

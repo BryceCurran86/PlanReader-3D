@@ -40,6 +40,16 @@ def test_without_the_door_the_rooms_stay_one_space():
     assert len(rooms([])) == 1
 
 
+def test_a_car_park_is_read_with_the_cages_in_it():
+    big = [slab(0, 0, 1000, 10), slab(0, 790, 1000, 800), slab(0, 0, 10, 800), slab(990, 0, 1000, 800),
+           slab(10, 100, 110, 104), slab(106, 10, 110, 40), slab(106, 65, 110, 104)]
+    door = {"axis": "angled", "corners_pdf_pts": turned([(106, 40), (110, 40), (110, 65), (106, 65)]), "bounds_pdf_pts": [0, 0, 1, 1]}
+    whole = dict(LEFT_OVER, polygon_pdf_pts=turned([(10, 10), (990, 10), (990, 790), (10, 790)]))
+    found = rooms_between_painted_walls(dict(OUTLINE, outer_ring_pdf_pts=turned([(0, 0), (1000, 0), (1000, 800), (0, 800)])), [whole], big, [door], [], mm_per_pt=MM)
+    m2 = (MM / 1000) ** 2
+    assert sorted(r["area_m2"] for r in found) == pytest.approx([96 * 90 * m2, (980 * 780 - 100 * 94) * m2], rel=0.01)
+
+
 def test_an_outline_proved_another_way_keeps_its_rooms():
     assert [r["region_id"] for r in rooms([DOOR], basis="other")] == ["left"]
 
