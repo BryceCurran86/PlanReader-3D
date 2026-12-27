@@ -2187,7 +2187,9 @@ def trace_outlined_vector_floor_plan(
             outline_without_decks,
             envelope_of_solid_walls,
             indoor_name_points,
+            ROOMS_THAT_SHOW_A_WING,
             named_rooms_just_outside,
+            rooms_only_outside,
             takes_the_named_rooms_in,
             trace_exterior_wall_envelope,
             envelope_round_rooms_and_walls,
@@ -2202,7 +2204,12 @@ def trace_outlined_vector_floor_plan(
             if not left_out:
                 return first
             other = _outer_wall_by_steps(rooms, past_the_first=True)
-            return other if other.get("status") == "CANDIDATE" and takes_the_named_rooms_in(other, left_out, first) else first
+            if other.get("status") == "CANDIDATE" and takes_the_named_rooms_in(other, left_out, first):
+                return other
+            if len(rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt)) >= ROOMS_THAT_SHOW_A_WING:
+                return {"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
+                        "status": "ABSTAINED", "reason": "indoor_rooms_outside_traced_envelope", "candidate_perimeter_m": first.get("perimeter_m")}
+            return first
 
         def _outer_wall_by_steps(rooms, past_the_first=False):
             across_gaps = [r["polygon_pdf_pts"] for r in rooms if r.get("room_basis") == "wall_lines_carried_across_an_unread_gap"

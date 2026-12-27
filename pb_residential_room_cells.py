@@ -1015,7 +1015,9 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
         others = unary_union([s for j, s in enumerate(shapes) if j != k])
         one = unary_union([shapes[k], piece]).buffer(gap / 2.0 + 0.01, join_style=2).buffer(-gap / 2.0 - 0.01, join_style=2)
         one = unary_union([one.difference(unary_union([solid, others])), shapes[k], piece.difference(others)]).buffer(0)
-        return max(getattr(one, "geoms", [one]), key=lambda g: g.area)
+        one = max(getattr(one, "geoms", [one]), key=lambda g: g.area)
+        # a slit left between two lines side by side is not a wall to run skirting round
+        return Polygon(one.exterior, [h for h in one.interiors if not Polygon(h).buffer(-THINNEST_WALL_MM / 2.0 * mm, join_style=2).is_empty])
 
     def touches_by_a_hair(one, room, piece) -> bool:
         """The two hold together only at a neck far too narrow to walk or reach through: a thin wall stands between them."""
@@ -1101,6 +1103,7 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
 
 HALL_DOORWAYS = 3
 HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
+THINNEST_WALL_MM = 40.0
 HAIR_NECK_MM = 50.0           # two spaces that hold together at no more than this are not open to each other
 MIN_HALL_M2 = 1.5
 

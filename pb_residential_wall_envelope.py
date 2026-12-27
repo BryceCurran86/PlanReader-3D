@@ -248,6 +248,39 @@ def named_rooms_just_outside(envelope, names, *, mm_per_pt: float) -> list[tuple
             and 500.0 < outline.distance(Point(x, y)) * mm_per_pt <= NEAR_THE_HOUSE_MM]
 
 
+ROOMS_THAT_SHOW_A_WING = 2
+_SAME_ROOM = ((re.compile(r"\bL'?DRY\b"), "LAUNDRY"), (re.compile(r"\bENS\b"), "ENSUITE"), (re.compile(r"\bBED\b"), "BEDROOM"),
+              (re.compile(r"\b(?:WC|W\.C\.?)(?!\w)"), "TOILET"), (re.compile(r"\bKIT\b"), "KITCHEN"))
+
+
+def rooms_only_outside(left_out, names, regions, envelope, *, mm_per_pt: float) -> list[str]:
+    """The rooms named just outside an outline that are named nowhere inside it.
+
+    Plans print the room names again along their dimension lines, so a name outside means little while the same room stands inside.
+    Rooms found only outside are a wing of the house the line ran behind."""
+    from shapely.geometry import Point
+
+    def kinds(text) -> set[str]:
+        text = str(text).upper().replace("\u2019", "'")
+        for short, full in _SAME_ROOM:
+            text = short.sub(full, text)
+        return {w.rstrip("S") for w in re.findall(r"[A-Z']{3,}", text)}
+
+    outline = outline_shape(envelope)
+    if outline is None:
+        return []
+    inside = [t for t, x, y in names if outline.distance(Point(x, y)) * mm_per_pt <= 500.0]
+    inside += [t for r in regions or () for t in r.get("labels") or ()]
+    held = set().union(*(kinds(t) for t in inside)) if inside else set()
+    out: dict[str, str] = {}
+    for text, _x, _y in left_out:
+        new = kinds(text) - held
+        if new and new == kinds(text) and not re.search(r"\d{3}", text):
+            out.setdefault(" ".join(sorted(new)), text)
+    # "ENTRY - RUMPUS" says nothing "ENTRY" and "RUMPUS" have not said
+    return [t for k, t in out.items() if len(k.split()) == 1]
+
+
 def takes_the_named_rooms_in(envelope, left_out, first) -> bool:
     """Whether another outline holds every room name the first left outside, and all the first one held."""
     from shapely.geometry import Point
