@@ -1256,6 +1256,25 @@ def plan_sheet_images(page: Any, dpi: int = 180) -> list[tuple[str, Any, Any]]:
     return out
 
 
+HARDLY_ANY_WALLS, NAMES_OF_A_FLOOR = 10, 20
+
+
+def _box_round_the_named_rooms(box_found: tuple[float, float, float, float], walls: int, names: Sequence[tuple[str, float, float]],
+                               sheet: tuple[float, float], mm_per_pt: float) -> tuple[float, float, float, float]:
+    """The part of the sheet to read, stretched over the rooms named on it where hardly any wall was found.
+
+    A few stray walls say nothing about how far the building goes; a floor full of room names does. Names in the title block or a
+    table at the sheet's edge are left out, and so are the odd ones that stand apart."""
+    import numpy as np
+
+    on_plan = [(x, y) for _t, x, y in names if x <= 0.86 * sheet[0] and y <= 0.78 * sheet[1]]
+    if walls >= HARDLY_ANY_WALLS or len(on_plan) < NAMES_OF_A_FLOOR:
+        return box_found
+    xs, ys, pad = [p[0] for p in on_plan], [p[1] for p in on_plan], 4000.0 / mm_per_pt
+    return (min(box_found[0], float(np.percentile(xs, 2)) - pad), min(box_found[1], float(np.percentile(ys, 2)) - pad),
+            max(box_found[2], float(np.percentile(xs, 98)) + pad), max(box_found[3], float(np.percentile(ys, 98)) + pad))
+
+
 A_BUILDING_SHARE = 0.25
 
 
@@ -1556,6 +1575,9 @@ def trace_outlined_vector_floor_plan(
         by0 = min(p.bounds[1] for p in bars) - 5.0
         bx1 = max(p.bounds[2] for p in bars) + 5.0
         by1 = max(p.bounds[3] for p in bars) + 5.0
+        from pb_residential_room_cells import printed_room_names
+        bx0, by0, bx1, by1 = _box_round_the_named_rooms(
+            (bx0, by0, bx1, by1), len(bars), printed_room_names(page_text(page, "words") or (), _OUTLINED_ROOM_RE), (drw_w, drw_h), mm_per_pt)
 
         wall_mask = np.zeros((H_px, W_px), dtype=np.uint8)
         for p in bars:
