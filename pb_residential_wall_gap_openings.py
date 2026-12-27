@@ -2074,7 +2074,8 @@ def detect_drawn_plan_openings(
         from pb_residential_tagged_wall_ends import openings_between_wall_ends
 
         askew = angled_lines(drawings, mm_per_pt=mm_per_pt, weight=0.97 * weight) if angled_walls else []
-        if askew:             # only where walls run off at an angle do the readers above miss a plain gap beside its tag
+        # only where walls run off at an angle do the readers above miss a plain gap beside its tag; a sheet read turned is always one of those
+        if askew or not angled_walls:
             read_so_far = [*(doors.get("openings") or ()), *others]
             carried = {str(o.get("label") or "").upper() for o in read_so_far}
             others = [o for i, o in enumerate(others) if o.get("gap_kind") not in ("between_wall_ends", "to_a_corner_of_glass")

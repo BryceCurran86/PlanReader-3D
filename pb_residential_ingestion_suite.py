@@ -1474,8 +1474,8 @@ def trace_outlined_vector_floor_plan(
                             key_map[tk["text"].strip()] = tk2["text"].strip().strip('"').upper()
                             break
 
-        from pb_residential_room_cells import key_numbers_by_row, spelled_out
-        key_map = key_numbers_by_row(key_map, key_tokens)
+        from pb_residential_room_cells import key_numbers_by_row, names_a_room_in_words, spelled_out
+        key_map = key_numbers_by_row({n: name for n, name in key_map.items() if names_a_room_in_words(name)}, key_tokens)
         use_key_legend = len(key_map) >= 3
         if not use_key_legend:
             key_map = {}

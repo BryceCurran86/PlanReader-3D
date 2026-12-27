@@ -17,3 +17,8 @@ def test_two_are_too_few_and_a_list_out_of_order_is_left_alone():
     assert key_numbers_by_row(key(2, 8), ROWS) == key(2, 8)
     muddled = {**key(2, 8), "4": "BATHROOM"}
     assert key_numbers_by_row(muddled, ROWS) == muddled
+
+
+def test_a_dimension_beside_a_small_number_is_no_room_key():
+    from pb_residential_room_cells import names_a_room_in_words
+    assert [n for n in ("3500", "1 280", "2480", "BED 1", "WC", "W.C.", "BATH") if names_a_room_in_words(n)] == ["BED 1", "WC", "W.C.", "BATH"]

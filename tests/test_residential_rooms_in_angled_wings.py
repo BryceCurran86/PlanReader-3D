@@ -68,3 +68,22 @@ def test_the_width_of_a_living_room_and_a_kind_of_flat_are_no_names():
     assert spelled_out("4M LIVING") == "LIVING"
     words = [(10, 10, 80, 18, "2B+TV/BED", 0, 0, 0), (10, 40, 40, 48, "BED", 0, 1, 0), (44, 40, 50, 48, "2", 0, 1, 1)]
     assert [n[0] for n in printed_room_names(words, re.compile(r"\bBED\b"))] == ["BED 2"]
+
+
+def test_a_tagged_gap_is_found_on_a_sheet_read_turned():
+    """Turned square, an angled wing has no angled wall left in it: a tagged gap there is looked for all the same."""
+    import fitz
+    from pb_residential_wall_gap_openings import detect_drawn_plan_openings
+
+    page, k = fitz.open().new_page(width=700, height=300), 1000 / 35.28
+    # two stubs of wall 6 m apart, one far thinner than the other, so no pair of faces runs through both
+    for x0, x1, top in ((20, 20 + 1.5 * k, 100), (20 + 7.5 * k, 20 + 9 * k, 100 + 0.15 * k)):
+        for y in (top, 100 + 0.24 * k):
+            page.draw_line((x0, y), (x1, y), width=0.96)
+        for x in (x0, x1):
+            page.draw_line((x, top), (x, 100 + 0.24 * k), width=0.96)
+    drawings = page.get_drawings()
+    tag = [(120, 125, 140, 133, "RD01", 0, 0, 0)]
+    found = {on: [o for o in detect_drawn_plan_openings(drawings, mm_per_pt=35.28, words=tag, tag_words=tag, angled_walls=on, second_look=False)["openings"]
+                  if o.get("gap_kind") == "between_wall_ends"] for on in (True, False)}
+    assert found[True] == [] and [o["opening_category"] for o in found[False]] == ["garage_door"]

@@ -884,6 +884,11 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
     return sorted(set(left))
 
 
+def names_a_room_in_words(name: str) -> bool:
+    """A size printed beside a small number (3500, 1 280) is a dimension, never the name a room key gives that number."""
+    return re.search(r"[A-Za-z]{2}|W\.?C", str(name)) is not None
+
+
 def key_numbers_by_row(key: Mapping[str, str], tokens) -> dict[str, str]:
     """The sheet's room key with the numbers that were not read: its names stand in one column, one to a row, numbered in order.
 
