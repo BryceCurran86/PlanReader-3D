@@ -1144,6 +1144,22 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
 HALL_DOORWAYS = 3
 HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
 THINNEST_WALL_MM = 40.0
+
+
+def without_wall_slits(regions, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """Two lines side by side inside a room are thinner than any wall: the floor runs across, and no skirting runs round them."""
+    from shapely.geometry import Polygon
+
+    half, m2 = THINNEST_WALL_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
+    out = []
+    for r in regions:
+        rings = r.get("interior_hole_rings_pdf_pts") or []
+        slits = [h for h in rings if len(h) < 3 or Polygon(h).buffer(0).buffer(-half, join_style=2).is_empty]
+        if slits:
+            r = dict(r, interior_hole_rings_pdf_pts=[h for h in rings if h not in slits],
+                     area_m2=round(float(r["area_m2"]) + sum(Polygon(h).buffer(0).area for h in slits if len(h) >= 3) * m2, 3))
+        out.append(r)
+    return out
 HAIR_NECK_MM = 50.0           # two spaces that hold together at no more than this are not open to each other
 MIN_HALL_M2 = 1.5
 
