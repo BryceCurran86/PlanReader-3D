@@ -90,4 +90,76 @@ def offset_by_shared_lines(lower: Any, upper: Any, mm_per_pt: float, lower_lines
     return best if other <= NEXT_BEST * total[best] else None
 
 
-__all__ = ["offset_by_shared_lines", "sheet_frame", "sheet_lines"]
+DASH_MM, BETWEEN_DASHES_MM, FEWEST_DASHES = (100.0, 900.0), 450.0, 5
+OUTLINE_SHOWN = 0.70            # share of the upper outline that the dashes, and the walls under it, must follow
+LEAST_DASHED_MM = 10000.0
+
+
+def dashed_runs(lines: Iterable[Line], mm_per_pt: float) -> list[tuple[int, float, float, float]]:
+    """Level and upright dashed lines drawn dash by dash: (axis, level, start, end)."""
+    rows: dict[tuple[int, float], list[tuple[float, float]]] = defaultdict(list)
+    for x0, y0, x1, y1 in lines:
+        for axis, level, off, a, b in ((0, y0, y1 - y0, x0, x1), (1, x0, x1 - x0, y0, y1)):
+            a, b = min(a, b), max(a, b)
+            if abs(off) <= 0.15 and DASH_MM[0] <= (b - a) * mm_per_pt <= DASH_MM[1]:
+                rows[axis, round(level, 1)].append((a, b))
+    out = []
+    for (axis, level), dashes in rows.items():
+        dashes.sort()
+        run = [dashes[0]]
+        for d in [*dashes[1:], (math.inf, math.inf)]:
+            if 20.0 <= (d[0] - run[-1][1]) * mm_per_pt <= BETWEEN_DASHES_MM:
+                run.append(d)
+                continue
+            if len(run) >= FEWEST_DASHES:
+                out.append((axis, level, run[0][0], run[-1][1]))
+            run = [d]
+    return out
+
+
+def offset_by_the_outline_drawn_below(lower: Any, upper: Any, mm_per_pt: float, lower_lines: Iterable[Line], frame=frozenset()) -> tuple[float, float] | None:
+    """How far to slide the upper outline onto the dashed outline of the floor above that the lower sheet draws, or None unless one place fits."""
+    import numpy as np
+    from shapely.affinity import translate
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    runs = [r for r in dashed_runs(set(lower_lines) - set(frame), mm_per_pt) if (r[3] - r[2]) * mm_per_pt >= 1000.0]
+    if sum(r[3] - r[2] for r in runs) * mm_per_pt < LEAST_DASHED_MM:
+        return None
+    edges = []
+    for g in getattr(upper, "geoms", [upper]):
+        ring = list(g.simplify(30.0 / mm_per_pt).exterior.coords)
+        for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+            if min(abs(bx - ax), abs(by - ay)) <= 0.5 and math.hypot(bx - ax, by - ay) * mm_per_pt >= 1000.0:
+                edges.append((0, (ay + by) / 2, min(ax, bx), max(ax, bx)) if abs(by - ay) <= 0.5 else (1, (ax + bx) / 2, min(ay, by), max(ay, by)))
+    slack = 150.0 / mm_per_pt
+
+    # an edge and a dashed line of one length give the place both ways: across from the level, along from the ends
+    places = {}
+    for axis, level, a, b in edges:
+        for axis2, level2, a2, b2 in runs:
+            if axis == axis2 and abs((b2 - a2) - (b - a)) <= slack:
+                step = (((a2 + b2) - (a + b)) / 2, level2 - level)
+                step = step if axis == 0 else step[::-1]
+                places[round(step[0]), round(step[1])] = step
+    if not places or len(places) > 2000:
+        return None
+    drawn = unary_union([LineString([(a, lv), (b, lv)] if axis == 0 else [(lv, a), (lv, b)]) for axis, lv, a, b in runs]).buffer(slack)
+    under = lower.boundary.buffer(slack)
+    follow = drawn.union(under)
+    found = []
+    for step in places.values():
+        ring = translate(upper, *step).boundary
+        dashed = ring.intersection(drawn).length
+        found.append((ring.intersection(follow).length / ring.length, dashed * mm_per_pt, step))
+    found.sort(key=lambda f: (-f[0], -f[1]))
+    share, dashed, best = found[0]
+    if share < OUTLINE_SHOWN or dashed < LEAST_DASHED_MM / 2:
+        return None
+    if any(s > 0.8 * share and np.hypot(q[0] - best[0], q[1] - best[1]) * mm_per_pt > 600.0 for s, _d, q in found[1:]):
+        return None
+    return float(best[0]), float(best[1])
+
+
+__all__ = ["dashed_runs", "offset_by_shared_lines", "offset_by_the_outline_drawn_below", "sheet_frame", "sheet_lines"]

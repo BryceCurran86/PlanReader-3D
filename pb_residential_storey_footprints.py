@@ -217,10 +217,14 @@ def place_by_shared_lines(lower, upper, mm_per_pt: float, lines_on, pages: tuple
     """The same as ``place_on``, from the site and grid lines both sheets draw. A floor over a basement must still stand inside it."""
     from shapely.affinity import translate
 
-    from pb_residential_shared_sheet_lines import offset_by_shared_lines
+    from pb_residential_shared_sheet_lines import offset_by_shared_lines, offset_by_the_outline_drawn_below
 
     found = lines_on(*pages)
     step = offset_by_shared_lines(lower, upper, mm_per_pt, *found) if found else None
+    if step is None and found:
+        step = offset_by_the_outline_drawn_below(lower, upper, mm_per_pt, found[0], found[2])
+        if step is not None:                                # the lower sheet draws this floor over it, wherever it stands
+            return step if translate(upper, *step).intersection(lower).area > 0 else None
     if step is None:
         return None
     moved = translate(upper, *step)
