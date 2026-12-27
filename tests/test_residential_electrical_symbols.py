@@ -57,6 +57,28 @@ def test_a_symbol_that_is_never_drawn_settles_nothing():
     assert not _groups(_sheet(fans=0))["ceiling_fan"]["settled"]
 
 
+def test_a_box_with_letters_is_counted_by_its_letters():
+    p = _sheet()
+    for y, name, mark in ((260, "AIR CONDITIONING UNIT", "A/C"), (305, "WALL MOUNTED LIGHT", "WL")):
+        p.insert_text((100, y + 3), name, fontsize=8)
+        p.draw_rect((50, y - 7, 72, y + 7))
+        p.insert_text((55, y + 3), mark, fontsize=6)
+    p.insert_text((640, 350), "WL", fontsize=6)
+    p.insert_text((440, 220), "WL", fontsize=6)
+    p.insert_text((420, 560), "ALL A/C UNITS TO HAVE AN ISOLATOR", fontsize=8)
+    g = _groups(p)
+    assert (g["other_light"]["count"], g["other_light"]["settled"]) == (2, True)
+    assert (g["air_conditioning"]["count"], g["air_conditioning"]["settled"]) == (0, True)
+
+
+def test_a_light_on_a_sensor_is_a_light():
+    from pb_residential_electrical_legend import group_of
+
+    assert group_of("LED LIGHT/ LED ON SENSOR") == "downlight_led"
+    assert group_of("LED FLOOD LIGHT WITH SENSOR") == "spotlight_exterior"
+    assert group_of("MOTION SENSOR") == "switch_control"
+
+
 def test_a_plain_box_cannot_be_told_from_the_building():
     g = _groups(_sheet(blank_box=True))["smoke_alarm"]
     assert not g["settled"] and g["not_told"] == ["SMOKE ALARM"]

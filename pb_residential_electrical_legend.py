@@ -32,8 +32,14 @@ _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((k, re.compile(p)) for 
 ))
 
 
+# "LED LIGHT / LED ON SENSOR" is a light, whatever turns it on; a flood light or a fan stays what it is
+_LIGHT_ON_A_SENSOR_RE = re.compile(r"^(?!.*(?:SWITCH|DIMMER|FLOOD|SPOT|EXTERNAL|EXTERIOR|\bFAN\b|SMOKE|EXHAUST))(?=.*(?:\bLED\b|DOWN ?LIGHT)).*SENSOR")
+
+
 def group_of(item: str) -> str:
     text = " ".join(item.upper().split())
+    if _LIGHT_ON_A_SENSOR_RE.search(text):
+        return "downlight_led"
     return next((k for k, p in _GROUPS if p.search(text)), "other_electrical")
 
 

@@ -824,10 +824,13 @@ def extract_electrical_and_plumbing_fixtures(
         by_symbol = sorted(g for g, v in groups.items() if v["settled"])
         for g in by_symbol:
             elec_counts[g] = groups[g]["count"]
+            if not elec_counts[g]:                             # in the legend, and nowhere on the plan
+                del elec_counts[g]
         partly = {g: v["not_told"] for g, v in groups.items() if not v["settled"] and v["count"] > elec_counts.get(g, 0)}
         for g in partly:                                      # what could be told is counted; the rest is named for a person to add
             elec_counts[g] = groups[g]["count"]
         printed = {"count_basis": "SYMBOLS_DRAWN_ON_THE_PLAN", "counted_from_symbols": by_symbol, "partly_counted_from_symbols": partly, "symbol_pages": [i + 1 for i in sorted(drawn_symbols)],
+                   "in_the_legend_only": [g for g in by_symbol if not groups[g]["count"]],
                    "symbols_not_told_apart": sorted({n for v in groups.values() for n in v["not_told"]}),
                    "drawn_symbols": [{**s, "page_index": i} for i in sorted(drawn_symbols) for s in drawn_symbols[i]]}
     return {

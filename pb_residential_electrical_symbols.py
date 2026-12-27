@@ -21,6 +21,7 @@ TAKEN_ALREADY = 0.5
 DETAILED = 12
 
 _LEGEND_RE = re.compile(r"\b(?:LEGEND|SYMBOLS?|KEY)\b")
+_MARK_RE = re.compile(r"^(?!LEGEND$|SYMBOL$|KEY$|ITEM$|TYPE$|\d+V)(?=.*[A-Z])[A-Z0-9][A-Z0-9/]{1,4}$")
 _HOT_WATER_RE = re.compile(r"\bHOT\s+WATER\b|\bE?HWS\b", re.IGNORECASE)
 _SHEET_RE = re.compile(r"\b(?:ELECTRICAL|LIGHTING|POWER|GPO|SWITCH(?:ES)?)\b")
 
@@ -292,27 +293,71 @@ def symbols_on_the_plan(drawings: Sequence[Mapping[str, Any]], words: Sequence[S
             items[n]["count"] += 1
             items[n]["scale"] = round(f["scale"], 3)
             items[n]["points_pdf_pts"].append([round(float(v), 1) for v in f["at"]])
+    _count_by_their_letters(items, rows, words)
     return items
+
+
+def _runs_on(word, words) -> bool:
+    """Another word follows or precedes it on its own line, level or turned: it is part of a note."""
+    x0, y0, x1, y1 = (float(v) for v in word[:4])
+    size = min(x1 - x0, y1 - y0)
+    for w in words:
+        if tuple(w[:5]) == tuple(word[:5]) or not re.search(r"[A-Za-z]{2}", str(w[4])):
+            continue
+        a0, b0, a1, b1 = (float(v) for v in w[:4])
+        if not 0.7 <= min(a1 - a0, b1 - b0) / max(size, 0.1) <= 1.4:
+            continue
+        level = min(y1, b1) - max(y0, b0) >= 0.7 * size and max(a0 - x1, x0 - a1) <= 0.6 * size and x1 - x0 >= y1 - y0
+        turned = min(x1, a1) - max(x0, a0) >= 0.7 * size and max(b0 - y1, y0 - b1) <= 0.6 * size and y1 - y0 > x1 - x0
+        if level or turned:
+            return True
+    return False
+
+
+def _count_by_their_letters(items, rows, words) -> None:
+    """A symbol its lines cannot tell apart is counted by the letters printed with it (WL, A/C), where the legend prints one such mark.
+
+    Only a mark standing by itself on the plan counts: not one in the legend, nor a word of a note."""
+    from pb_residential_electrical_legend import group_of
+
+    marks: dict[str, list[int]] = {}
+    for n, (_name, b) in enumerate(rows):
+        inside = {str(w[4]).strip().upper() for w in words if b[0] <= w[0] and w[2] <= b[2] and b[1] <= (w[1] + w[3]) / 2.0 <= b[3]}
+        if items[n]["count"] is None and len(inside) == 1 and _MARK_RE.match(mark := next(iter(inside))):
+            marks.setdefault(mark, []).append(n)
+    lines = _text_lines(words)
+    named = [next((t for t in lines if name.startswith(" ".join(t[0].split())) and b[1] <= (t[2] + t[4]) / 2.0 <= b[3] and 0.0 <= t[1] - b[2] <= 3.0), None) for name, b in rows]
+    x0, y0 = min(b[0] for _n, b in rows), min(b[1] for _n, b in rows)
+    x1, y1 = max([b[2] for _n, b in rows] + [t[3] for t in named if t]), max(b[3] for _n, b in rows)
+    for mark, of in marks.items():
+        if len({group_of(items[n]["item"]) for n in of}) > 1:
+            continue
+        at = [((w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0) for w in words if str(w[4]).strip().upper() == mark and not _runs_on(w, words)]
+        at = [p for p in at if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1)]
+        for k, n in enumerate(of):                                         # two kinds of one group under one mark: counted once between them
+            items[n].update(count=0 if k else len(at), points_pdf_pts=[] if k else [[round(v, 1) for v in p] for p in at], by_letters=mark)
 
 
 def points_by_group(items: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """The items of each trade group together, as look-alikes in a legend often differ only by a letter printed beside them.
 
-    ``settled`` is False where one of the group's symbols could not be told apart, or none of them was found."""
+    ``settled`` is False where one of the group's symbols could not be told apart, or none of them was found.
+    A mark the legend prints and the plan never does is settled at none."""
     from pb_residential_electrical_legend import group_of
 
     out: dict[str, dict[str, Any]] = {}
     for it in items:
         if _HOT_WATER_RE.search(it["item"]):
             continue                                                         # listed with the plumbing
-        g = out.setdefault(group_of(it["item"]), {"count": 0, "settled": True, "not_told": []})
+        g = out.setdefault(group_of(it["item"]), {"count": 0, "settled": True, "not_told": [], "by_letters": True})
+        g["by_letters"] = g["by_letters"] and bool(it.get("by_letters"))
         if it["count"] is None:
             g["settled"] = False
             g["not_told"].append(it["item"])
         else:
             g["count"] += it["count"]
     for g in out.values():
-        g["settled"] = g["settled"] and g["count"] > 0
+        g["settled"] = g["settled"] and (g["count"] > 0 or g["by_letters"])
     return out
 
 

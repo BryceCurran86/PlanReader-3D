@@ -597,6 +597,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if whole and whole["status"] == REVIEW and parts and all(r["status"] != REVIEW for r in parts):
             whole["status"] = MEASURED if all(r["status"] == MEASURED for r in parts) else ESTIMATE      # nothing in it waits on anybody
             whole["note"] = "The lines below, added up" if by_symbol else "The lines below, added up. A fixture drawn with no label is not in this count"
+        absent = found.get("in_the_legend_only") or ()
+        if whole and absent:
+            whole["note"] += ". In the legend but not marked anywhere on the plan: " + ", ".join(_words(g) for g in absent)
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 
