@@ -803,8 +803,8 @@ def drawing_register_page(app: Any, workspace: Dict[str, Any]) -> None:
                 repair_document_registration(app, doc_id)
         app.st.success("Drawing register rebuilt from the issued sheet title blocks."); app.st.rerun()
 
-    mode = app.st.radio("Show", ["Selected", "Discarded / reference", "All"], horizontal=True, key=f"reg_mode_v1225_{workspace_id}")
-    filtered = pages if mode == "All" else pages[pages["selected"].fillna(0).astype(bool) == (mode == "Selected")]
+    mode = app.st.radio("Show", ["All", "Used for the take-off", "Not used"], horizontal=True, key=f"reg_mode_v1225_{workspace_id}")
+    filtered = pages if mode == "All" else pages[pages["selected"].fillna(0).astype(bool) == (mode == "Used for the take-off")]
     if filtered.empty:
         app.st.info("No sheets match this filter."); return
     page_size = 30
@@ -812,14 +812,20 @@ def drawing_register_page(app: Any, workspace: Dict[str, Any]) -> None:
     register_page = int(app.st.number_input("Register page", min_value=1, max_value=page_count, value=1, step=1, key=f"reg_pg_v1225_{workspace_id}_{mode}"))
     start = (register_page - 1) * page_size
     visible = filtered.iloc[start:start + page_size].copy()
-    editable = visible[["id", "file_name", "page_no", "page_label", "sheet_number", "drawing_title", "page_type", "scale_text", "confidence", "selected"]].copy()
+    editable = visible[["page_no", "sheet_number", "drawing_title", "page_type", "selected", "scale_text", "page_label", "file_name", "confidence", "id"]].copy()
     edited = app.st.data_editor(
         editable, hide_index=True, use_container_width=True, num_rows="fixed",
         column_config={
-            "id": app.st.column_config.NumberColumn(disabled=True), "file_name": app.st.column_config.TextColumn(disabled=True),
-            "page_no": app.st.column_config.NumberColumn(disabled=True), "confidence": app.st.column_config.NumberColumn(disabled=True),
-            "sheet_number": app.st.column_config.TextColumn("sheet no. (title block)", disabled=True),
-            "page_type": app.st.column_config.SelectboxColumn(options=app.PAGE_TYPES), "selected": app.st.column_config.CheckboxColumn(),
+            "id": app.st.column_config.NumberColumn("ID", disabled=True, width="small"),
+            "file_name": app.st.column_config.TextColumn("File", disabled=True, width="medium"),
+            "page_no": app.st.column_config.NumberColumn("Page", disabled=True, width="small"),
+            "confidence": app.st.column_config.NumberColumn("Sure of the name, %", disabled=True, width="small"),
+            "sheet_number": app.st.column_config.TextColumn("Sheet no.", disabled=True, width="small"),
+            "drawing_title": app.st.column_config.TextColumn("Name printed on the sheet", width="large"),
+            "page_type": app.st.column_config.SelectboxColumn("What it is", options=app.PAGE_TYPES, width="medium"),
+            "selected": app.st.column_config.CheckboxColumn("Used", width="small"),
+            "scale_text": app.st.column_config.TextColumn("Scale", width="small"),
+            "page_label": app.st.column_config.TextColumn("Label", width="small"),
         }, key=f"reg_editor_v1225_{workspace_id}_{mode}_{register_page}",
     )
     if app.st.button("Save register changes", type="primary", key=f"reg_save_v1225_{workspace_id}_{mode}_{register_page}"):
