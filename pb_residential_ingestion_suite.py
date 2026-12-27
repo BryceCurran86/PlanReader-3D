@@ -360,7 +360,7 @@ def cross_check_schedules_against_openings(
 # ---------------------------------------------------------------------------
 # T42: True multi-storey & apartment alignment + stair voids + wet stacks
 # ---------------------------------------------------------------------------
-_WET_NAME_RE = re.compile(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|WC|TOILET|POWDER|LAUNDRY|L'?DRY|KITCHEN)\b", re.IGNORECASE)
+_WET_NAME_RE = re.compile(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|WC|TOILET|POWDER|WET ROOM|LAUNDRY|L'?DRY|KITCHEN)\b", re.IGNORECASE)
 _STAIR_NAME_RE = re.compile(r"\b(?:STAIR|STAIRS|VOID|LIFT|LOBBY)\b", re.IGNORECASE)
 _BALCONY_NAME_RE = re.compile(r"\b(?:BALCONY|TERRACE|DECK|VERANDAH|LOGGIA)\b", re.IGNORECASE)
 
@@ -738,10 +738,10 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE?|"
-    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|PDR|PWDR|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
+    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|P['\u2019\u00b4]?DR|PWDR?|WET\s+R(?:OO)?M|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
     r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
-    r"PANTRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
+    r"PANTRY|P['\u2019\u00b4]?TRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|FLEX(?:IBLE)?\s+ROOM|(?<!\S\s)FLEXIBLE(?=\s*$)|"
     r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?)\b",
     re.IGNORECASE,

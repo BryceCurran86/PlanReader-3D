@@ -113,7 +113,7 @@ _NON_FLOOR_FINISH_BY_TYPE: dict[str, re.Pattern[str]] = {
 
 _WET_AREA_FW_RE = re.compile(r"\bFW\b", re.IGNORECASE)
 _WET_AREA_FALL_RE = re.compile(r"\b(?:1:\d+\s*FALL|MAX\s+1:\d+|FALL\s+TO|SETDOWN)\b", re.IGNORECASE)
-_STANDALONE_WET_OR_GARAGE_RE = re.compile(r"\b(?:GARAGE|CARPORT|BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|WC|POWDER)\b", re.IGNORECASE)
+_STANDALONE_WET_OR_GARAGE_RE = re.compile(r"\b(?:GARAGE|CARPORT|BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|WC|POWDER|WET ROOM)\b", re.IGNORECASE)
 _CONTINUATION_SUBSPACE_RE = re.compile(
     r"\b(?:ROBE|WIR|WALK[\s-]*IN|LINEN|LIN|BR|BROOM|PANTRY|WIP|STORE|STORAGE|HALL|HALLWAY|PASSAGE|TOILET)\b",
     re.IGNORECASE,
@@ -775,7 +775,7 @@ def compute_independent_residential_measurements(
         net_val = float(wr.get("net_wall_area_m2") or 0.0)
         if re.search(r"\b(?:GARAGE|CARPORT)\b", dn, re.IGNORECASE):
             internal_garage_wall_m2 += net_val
-        elif re.search(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|WC|TOILET|POWDER)\b", dn, re.IGNORECASE):
+        elif re.search(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|WC|TOILET|POWDER|WET ROOM)\b", dn, re.IGNORECASE):
             internal_wet_wall_m2 += net_val
         else:
             internal_dry_wall_m2 += net_val
@@ -1151,7 +1151,7 @@ _STORAGE_SUBSPACE_RE = re.compile(
     re.IGNORECASE,
 )
 _WET_ROOM_NAME_RE = re.compile(
-    r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|LDY|WC|TOILET|POWDER)\b",
+    r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE|LAUNDRY|L'DRY|LDY|WC|TOILET|POWDER|WET ROOM)\b",
     re.IGNORECASE,
 )
 

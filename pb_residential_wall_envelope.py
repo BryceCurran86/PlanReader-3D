@@ -949,6 +949,20 @@ def _walls_between_face_pairs(lines, spaces, mm_per_pt: float) -> list:
     return out
 
 
+def _walls_between_angled_faces(lines, spaces, deg: float, mm_per_pt: float) -> list:
+    """The same strips where the walls run at an angle: found with the sheet turned until those walls stand square."""
+    from shapely import affinity
+    from shapely.geometry import LineString
+
+    square = []
+    for line in lines:
+        (x0, y0), (x1, y1) = affinity.rotate(line, -deg, origin=(0, 0)).coords
+        if min(abs(x1 - x0), abs(y1 - y0)) <= 0.02 * max(abs(x1 - x0), abs(y1 - y0)):
+            level = abs(y1 - y0) < abs(x1 - x0)
+            square.append(LineString([(x0, (y0 + y1) / 2), (x1, (y0 + y1) / 2)] if level else [((x0 + x1) / 2, y0), ((x0 + x1) / 2, y1)]))
+    return [affinity.rotate(g, deg, origin=(0, 0)) for g in _walls_between_face_pairs(square, affinity.rotate(spaces, -deg, origin=(0, 0)), mm_per_pt)]
+
+
 def _all_outdoors(name: str) -> bool:
     """An open-plan space that takes in a patio is still indoors; one is outdoors only when every name in it is."""
     parts = [p for p in name.split("/") if p.strip()]
@@ -962,8 +976,11 @@ def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, re
     shape together there. The edge must still be drawn: it stands only when nearly all of it lies on a wall or an opening and no
     stretch off them is longer than a doorway. Walls that run on to enclose a room nobody read stay in, so that floor shows as unread.
     """
+    import shapely
     from shapely.geometry import Polygon, box
     from shapely.ops import polygonize, unary_union
+
+    from pb_residential_angled_walls import angled_faces, wall_directions
 
     if envelope.get("status") == "CANDIDATE" or not mm_per_pt:
         return dict(envelope)
@@ -975,15 +992,20 @@ def envelope_round_rooms_and_walls(envelope, drawings, solid_walls, openings, re
     indoors = unary_union(rooms)
     spaces = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3])
     frames = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
+    frames += [Polygon(o["corners_pdf_pts"]).buffer(0) for o in openings or () if o.get("axis") == "angled" and len(o.get("corners_pdf_pts") or ()) == 4]
     touch, half, blade = DOOR_REACH_MM * mm, WALL_CELL_MM / 2.0 * mm, WALL_CELL_MM * mm
     closures = _opening_closures(openings)
     for stroke in sorted({round(float(w), 3) for w in wall_strokes_pt if w}, reverse=True):
         lines = _face_lines(drawings, region_of_interest, 0.97 * stroke)
         if len(lines) < 4:
             continue
-        cells = [c for c in polygonize(unary_union(lines + closures)) if c.area > 0]
+        askew = angled_faces(drawings, openings, mm_per_pt=mm_per_pt, weight=0.97 * stroke, region_of_interest=region_of_interest)
+        drawn_lines = lines + closures + askew
+        cells = [c for c in polygonize(shapely.unary_union(drawn_lines, grid_size=0.05) if askew else unary_union(drawn_lines)) if c.area > 0]
         thin, built_in = _walls_and_cupboards(cells, spaces, half, MAX_BUILT_IN_M2 / (s * s))
         walls = [*thin, *solid_walls, *_walls_between_face_pairs(lines, spaces, mm_per_pt)]
+        for deg in wall_directions(drawings, mm_per_pt=mm_per_pt, weight=0.97 * stroke) if askew else ():
+            walls += _walls_between_angled_faces(askew, spaces, deg, mm_per_pt)
         closed = unary_union([*rooms, *walls, *built_in, *frames]).buffer(touch, join_style=2).buffer(-touch, join_style=2)
         whole = unary_union([Polygon(g.exterior) for g in getattr(closed, "geoms", [closed]) if g.geom_type == "Polygon" and g.intersects(indoors)])
         whole = whole.buffer(-blade, join_style=2).buffer(blade, join_style=2)

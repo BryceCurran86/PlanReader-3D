@@ -19,7 +19,7 @@ _SPACE_CLASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("wc_toilet", re.compile(r"\b(?:WC\d*|TOILET|TOI|PWD|PWDR|PDR|P['\u2019]DR|POWDER)\b", re.IGNORECASE)),
     ("robe_storage", re.compile(r"\b(?:ROBES?|WIR|WIL|BIR|LINEN|LIN|STORE|STOREROOM|STORAGE|COATS?|CUPBOARD|CPD|CPBD)\b", re.IGNORECASE)),
     ("pantry", re.compile(r"\b(?:PANTRY|WIP|BUTLER'?S?|SCULLERY)\b", re.IGNORECASE)),
-    ("wet_area", re.compile(r"\b(?:BATH\d*|BATHROOM\d*|ENS\d*|ENSUITE\d*|LAUNDRY|L['\u2019]?DRY|SHOWER)\b", re.IGNORECASE)),
+    ("wet_area", re.compile(r"\b(?:BATH\d*|BATHROOM\d*|ENS\d*|ENSUITE\d*|LAUNDRY|L['\u2019]?DRY|SHOWER|WET\s+ROOM)\b", re.IGNORECASE)),
     ("bedroom", re.compile(r"\b(?:BED\d*|BEDROOM\d*|MASTER|GUEST|STUDY|OFFICE|NURSERY)\b", re.IGNORECASE)),
     ("living_open_plan", re.compile(r"\b(?:LIVING|DINING|KITCHEN|KIT|FAMILY|MEALS|MEDIA|LOUNGE|RUMPUS|THEATRE|SITTING|RETREAT|MPR|MULTI-?\s*PURPOSE|FLEX(?:IBLE)?\s+ROOM|ACTIVITY|GAMES|ENTERTAINMENT|RECEPTION)\b", re.IGNORECASE)),
     ("garage", re.compile(r"\bGARAGE\b", re.IGNORECASE)),
