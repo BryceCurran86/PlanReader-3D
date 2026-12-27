@@ -1578,8 +1578,9 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_room_cells import printed_room_names
         bx0, by0, bx1, by1 = _box_round_the_named_rooms(
             (bx0, by0, bx1, by1), len(bars), printed_room_names(page_text(page, "words") or (), _OUTLINED_ROOM_RE), (drw_w, drw_h), mm_per_pt)
-        from pb_residential_angled_walls import box_with_angled_walls
+        from pb_residential_angled_walls import box_with_angled_walls, stub_walls_as_lines
         bx0, by0, bx1, by1 = box_with_angled_walls((bx0, by0, bx1, by1), drw, mm_per_pt=mm_per_pt, weight=0.7)
+        drw = stub_walls_as_lines(drw, mm_per_pt=mm_per_pt, weight=0.7)
 
         wall_mask = np.zeros((H_px, W_px), dtype=np.uint8)
         for p in bars:

@@ -1539,6 +1539,9 @@ def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
             o.update(opening_category="sliding_door", printed_width_mm=at[0], named_by=f"{at[0]:.0f}")
 
 
+FEWEST_NATIVE_TAGS = 4
+
+
 def _tag_already_served(word, boxes, reach: float) -> bool:
     """True when an opening already read stands right beside this printed tag."""
     x, y = (float(word[0]) + float(word[2])) / 2, (float(word[1]) + float(word[3])) / 2
@@ -1700,9 +1703,10 @@ def detect_drawn_plan_openings(
     therefore reported once, either as a door or as a gap opening.
     """
     words, tag_words = _without_other_types(words, scheduled_widths), _without_other_types(tag_words, scheduled_widths)
-    from pb_residential_garage_doors import lettered_by_storey
+    from pb_residential_garage_doors import storey_letter, without_storey_letter
 
-    by_storey = lettered_by_storey([*words, *tag_words])
+    if storey := storey_letter([*words, *tag_words]):
+        words, tag_words = without_storey_letter(words, storey), without_storey_letter(tag_words, storey)
     from pb_residential_swing_door_arcs import (
         SWING_ONLY_GAPS,
         _leaf_lines,
@@ -1825,11 +1829,16 @@ def detect_drawn_plan_openings(
     # Re-bind tags now that door gaps are gone (a door tag never names a window).
     used: set = set()
     others = []
+    # the PDF's own text is exact where it carries the tags; recognised text drops some and misreads others
+    printed = {str(w[4]).strip().upper() for w in tag_words if _WINDOW_TAG_RE.fullmatch(str(w[4]).strip().upper()) or _DOOR_TAG_RE.fullmatch(str(w[4]).strip().upper())}
+    beside_gaps = tag_words if len(printed) >= FEWEST_NATIVE_TAGS else words
     for g in remaining:
         g = dict(g)
-        tag_kind, tag = _tag_near(words, g["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (g["gap_width_mm"] / mm_per_pt)), used, beside_pt=TAG_BESIDE_WALL_MM / mm_per_pt)
+        tag_kind, tag = _tag_near(beside_gaps, g["bounds_pdf_pts"], max(1200.0 / mm_per_pt, 2 * (g["gap_width_mm"] / mm_per_pt)), used, beside_pt=TAG_BESIDE_WALL_MM / mm_per_pt)
         g["label"], g["tag_bound"] = tag, tag is not None
-        g["opening_category"] = _category(g["gap_kind"], "D" if tag_kind == "GD" and by_storey else tag_kind)
+        g["opening_category"] = _category(g["gap_kind"], tag_kind)
+        if storey and tag_kind == "W" and g["opening_category"] == "open_passage":
+            g["opening_category"] = "window"
         others.append(g)
     if mm_per_pt and mm_per_pt > 0 and any(o["opening_category"] == "window" and not o["tag_bound"] for o in others):
         as_painted = walls_as_painted(drawings, mm_per_pt=mm_per_pt)
@@ -1960,6 +1969,19 @@ def detect_drawn_plan_openings(
         abstained = [a for a in abstained if not any(
             b[0] - near <= a["centre_pdf_pts"][0] <= b[2] + near and b[1] - near <= a["centre_pdf_pts"][1] <= b[3] + near for b in hung)]
     if mm_per_pt and mm_per_pt > 0:
+        from pb_residential_tagged_wall_ends import openings_between_wall_ends
+
+        read_so_far = [*(doors.get("openings") or ()), *others]
+        carried = {str(o.get("label") or "").upper() for o in read_so_far}
+        others = [o for i, o in enumerate(others) if o.get("gap_kind") != "between_wall_ends"
+                  or not any(p.get("label") == o["label"] for p in [*(doors.get("openings") or ()), *others[:i]])]
+        beside = [o["bounds_pdf_pts"] for o in read_so_far if not o.get("label")]      # its tag was not matched to it, but it is read
+        others += [g for g in openings_between_wall_ends(
+            [q[:5] for q in _axis_segments(drawings, arc_paths)],
+            [(str(w[4]).strip().upper(), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in tag_words or words
+             if str(w[4]).strip().upper() not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
+            mm_per_pt=mm_per_pt, weight=0.97 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far],
+        ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)
         name_by_printed_sizes([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
         at_tags = sizes_at_door_tags([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
@@ -1984,6 +2006,10 @@ def detect_drawn_plan_openings(
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
+    for o in openings if storey else ():
+        for key in ("label", "named_by"):
+            if re.fullmatch(r"[WD]-?\d{1,3}[A-Z]?", str(o.get(key) or "")):
+                o[key] = storey + o[key]
     around = None     # an opening's tag stands outside its wall, up to a couple of metres off
     if region_of_interest is not None:
         m = TAG_AROUND_PLAN_MM / mm_per_pt

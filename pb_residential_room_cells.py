@@ -22,6 +22,7 @@ MOSTLY = 0.70
 COVERED = 0.70
 WALL_STRIP_MM = 200.0
 SOLID_TOUCH_MM = 45.0
+ANGLED_GRID_PT = 0.05
 MIN_OUTDOOR_M2 = 2.0
 SAME_SPACE = 0.9
 WHOLE_ROOM_READ = 0.5
@@ -227,6 +228,7 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
     """Spaces closed by wall face lines, or by the edges of walls drawn as solid shapes, and by the openings between them.
 
     A space narrower than a room counts when ``names`` prints a cupboard's name in it."""
+    import shapely
     from shapely.geometry import Point
     from shapely.ops import polygonize, unary_union
 
@@ -235,8 +237,10 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
 
     lines = _face_lines(drawings, region_of_interest, 0.97 * wall_stroke_pt) + _opening_closures(openings, SOLID_TOUCH_MM / mm_per_pt)
     lines += _posts_between_openings(openings, mm_per_pt)
-    lines += angled_faces(drawings, openings, mm_per_pt=mm_per_pt, weight=0.97 * wall_stroke_pt, region_of_interest=region_of_interest)
-    spaces = list(polygonize(unary_union(lines))) if len(lines) >= 4 else []
+    angled = angled_faces(drawings, openings, mm_per_pt=mm_per_pt, weight=0.97 * wall_stroke_pt, region_of_interest=region_of_interest)
+    lines += angled
+    # two lines drawn over one another at an angle differ in the last decimals and never quite meet: they are joined on a fine grid
+    spaces = list(polygonize(shapely.unary_union(lines, grid_size=ANGLED_GRID_PT) if angled else unary_union(lines))) if len(lines) >= 4 else []
     # a wall drawn filled and outlined gives the same space twice; a space is kept once
     spaces += [c for c in _between_solid_walls(solid_walls, openings, mm_per_pt)
                if not any(c.intersection(s).area >= SAME_SPACE * max(c.area, s.area) for s in spaces)]

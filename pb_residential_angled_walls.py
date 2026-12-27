@@ -31,6 +31,25 @@ def wall_directions(drawings, *, mm_per_pt: float, weight: float) -> list[float]
     return [key for key, _boxes in _paired_faces(drawings, mm_per_pt=mm_per_pt, weight=weight)]
 
 
+def stub_walls_as_lines(drawings, *, mm_per_pt: float, weight: float):
+    """The same drawings, with short walls drawn as one closed four-cornered shape given as the four lines round it.
+
+    Only on a sheet with angled walls, where a stub between an angled wall and a square one is drawn so."""
+    if not wall_directions(drawings, mm_per_pt=mm_per_pt, weight=weight):
+        return drawings
+    out = []
+    for d in drawings:
+        items = d.get("items") or ()
+        if float(d.get("width") or 0.0) >= weight and d.get("color") is not None and any(i[0] == "qu" for i in items):
+            lines = []
+            for i in items:
+                q = [i[1][k] for k in (0, 1, 3, 2)] if i[0] == "qu" else None      # its corners as they come
+                lines += [("l", q[k], q[(k + 1) % 4]) for k in range(4)] if q else [i]
+            d = {**d, "items": lines}
+        out.append(d)
+    return out
+
+
 NEXT_TO_THE_HOUSE_MM = 1000.0
 
 
@@ -88,6 +107,7 @@ def _paired_faces(drawings, *, mm_per_pt: float, weight: float) -> list[tuple[fl
 
 SHORTEST_FACE_MM = 60.0
 REACH_PT = 0.6
+JAMB_REACH_MM = 60.0
 
 
 def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_of_interest=None) -> list[Any]:
@@ -98,9 +118,9 @@ def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_
     if not directions:
         return []
 
-    def drawn_on(a, b):
+    def drawn_on(a, b, reach=REACH_PT):
         long = math.hypot(b[0] - a[0], b[1] - a[1])
-        ux, uy = (b[0] - a[0]) / long * REACH_PT, (b[1] - a[1]) / long * REACH_PT
+        ux, uy = (b[0] - a[0]) / long * reach, (b[1] - a[1]) / long * reach
         return LineString([(a[0] - ux, a[1] - uy), (b[0] + ux, b[1] + uy)])
 
     out, roi = [], region_of_interest
@@ -109,13 +129,15 @@ def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_
         if min(deg, 90.0 - deg) <= SAME_DIRECTION_DEG or not any(abs(deg - d) <= 2 * SAME_DIRECTION_DEG for d in directions):
             continue
         if roi is None or roi[0] <= (ax + bx) / 2 <= roi[2] and roi[1] <= (ay + by) / 2 <= roi[3]:
-            out.append(drawn_on((ax, ay), (bx, by)))
+            out.append(drawn_on((ax, ay), (bx, by), JAMB_REACH_MM / mm_per_pt))
     for o in openings or ():
         q = o.get("corners_pdf_pts") if o.get("axis") == "angled" else None
         if q and len(q) == 4:
             # the two sides along the wall
             sides = ((q[0], q[1]), (q[3], q[2])) if math.dist(q[0], q[1]) >= math.dist(q[1], q[2]) else ((q[1], q[2]), (q[0], q[3]))
-            out += [drawn_on(a, b) for a, b in sides if math.dist(a, b) > 0]
+            out += [drawn_on(a, b, JAMB_REACH_MM / mm_per_pt) for a, b in sides if math.dist(a, b) > 0]
+            # the wall ends at each jamb: a line across it meets the faces of the wall, which can stand proud of the door
+            out += [drawn_on(sides[0][i], sides[1][i], JAMB_REACH_MM / mm_per_pt) for i in (0, 1) if math.dist(sides[0][i], sides[1][i]) > 0]
     return out
 
 

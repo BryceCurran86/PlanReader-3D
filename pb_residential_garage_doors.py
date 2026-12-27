@@ -11,19 +11,25 @@ _ONE_WORD = re.compile(r"^SECTIONAL$|^ROLLER$|^ROLLERDOOR$|^RD\s*-?\s*\d{1,2}$|^
 _TWO_WORDS = {"PANEL": "LIFT", "PANELIFT": "DOOR", "TILT": "DOOR", "GARAGE": "DOOR"}
 
 
-def lettered_by_storey(words: Sequence[Sequence[Any]]) -> bool:
-    """The G of the tags is the ground floor: its windows are tagged GW, so its doors tagged GD are no garage doors."""
-    return len({t for w in words or () if re.fullmatch(r"GW\s*-?\s*\d{1,2}", t := str(w[4]).strip().upper())}) >= 2
+def storey_letter(words: Sequence[Sequence[Any]]) -> str:
+    """The letter a plan puts before its tags for the storey: GW01 and GD01 on the ground floor, FW01 and FD01 on the first."""
+    found: dict[str, set[str]] = {}
+    for w in words or ():
+        if m := re.fullmatch(r"([GFUL])W\s*-?\s*(\d{1,2})", str(w[4]).strip().upper()):
+            found.setdefault(m.group(1), set()).add(m.group(2))
+    return next(iter(found)) if len(found) == 1 and len(next(iter(found.values()))) >= 2 else ""
+
+
+def without_storey_letter(words: Sequence[Sequence[Any]], letter: str) -> list[tuple]:
+    tag = re.compile(letter + r"([WD]\s*-?\s*\d{1,3}[A-Z]?)")
+    return [(*tuple(w)[:4], m.group(1) if (m := tag.fullmatch(str(w[4]).strip().upper())) else w[4], *tuple(w)[5:]) for w in words or ()]
 
 
 def garage_door_names(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, float]]:
     """(text, x, y) wherever the plan names a garage door."""
     rows = [(str(w[4]).strip().strip(".,()").upper(), *(float(v) for v in tuple(w)[:4])) for w in words or ()]
     out = []
-    storey = lettered_by_storey(words)
     for text, x0, y0, x1, y1 in rows:
-        if storey and text.startswith("GD"):
-            continue
         ok = bool(_ONE_WORD.match(text))
         if not ok and text in _TWO_WORDS:
             size = min(x1 - x0, y1 - y0)

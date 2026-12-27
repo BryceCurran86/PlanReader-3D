@@ -1,5 +1,5 @@
 """GD is a ground floor door where the windows are tagged GW, and the lines round a lift car are no windows."""
-from pb_residential_garage_doors import garage_door_names
+from pb_residential_garage_doors import garage_door_names, storey_letter, without_storey_letter
 from pb_residential_wall_gap_openings import without_lift_cars
 
 MM = 35.28
@@ -9,16 +9,23 @@ def word(text, x=0, y=0):
     return (x, y, x + 20, y + 8, text, 0, 0, 0)
 
 
-def names(*texts):
-    return [n[0] for n in garage_door_names([word(t, i * 40) for i, t in enumerate(texts)])]
+def texts(*tags):
+    words = [word(t, i * 40) for i, t in enumerate(tags)]
+    return [w[4] for w in without_storey_letter(words, letter)] if (letter := storey_letter(words)) else list(tags)
 
 
-def test_gd_beside_gw_is_a_door_of_the_ground_floor():
-    assert names("GD01", "GW01", "GW02", "RD01") == ["RD01"]
+def test_the_storey_letter_comes_off_the_tags():
+    assert texts("GD01", "GW01", "GW02", "RD01", "GARAGE") == ["D01", "W01", "W02", "RD01", "GARAGE"]
+    assert texts("FD08", "FW01", "FW10") == ["D08", "W01", "W10"]
 
 
 def test_gd_on_its_own_is_still_a_garage_door():
-    assert names("GD01", "W01", "W02") == ["GD01"]
+    assert texts("GD01", "W01", "W02") == ["GD01", "W01", "W02"]
+    assert garage_door_names([word("GD01")])[0][0] == "GD01"
+
+
+def test_two_letters_on_one_sheet_say_nothing():
+    assert texts("GW01", "GW02", "FW01", "FW02") == ["GW01", "GW02", "FW01", "FW02"]
 
 
 def window(x, y, **kw):
