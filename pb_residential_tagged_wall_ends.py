@@ -8,7 +8,7 @@ tags with thin lines, so only lines of wall weight make an end.
 from __future__ import annotations
 
 import re
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 END_MM = (45.0, 500.0)
 SHORTEST_FACE_MM = 60.0
@@ -19,6 +19,8 @@ WIDEST_TO_A_CORNER_MM = 3600.0
 TAG_REACH_MM = 1300.0
 AGAINST_MM = 150.0
 DRAWN_SHARE = 0.8
+BOTH_FACES = 0.6
+OVER_SCHEDULED_MM = (-40.0, 130.0)       # the frame round the scheduled size
 TAG_RE = re.compile(r"(RD|W|D)\s*-?\s*\d{1,3}[A-Z]?")
 
 
@@ -91,9 +93,10 @@ def _corners_of_glass(segs, wanted, ends, pt: float) -> list[tuple]:
 
 
 def openings_between_wall_ends(segs: Sequence[tuple], tags: Sequence[tuple[str, float, float]], *, mm_per_pt: float, weight: float,
-                               taken: Sequence[Sequence[float]] = (), angled_ends: Sequence[tuple[float, float]] = ()) -> list[dict[str, Any]]:
+                               taken: Sequence[Sequence[float]] = (), angled_ends: Sequence[tuple[float, float]] = (),
+                               widths: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
     """``segs`` are (stroke, axis, level, from, to); ``tags`` (text, x, y) of the tags no opening carries yet; ``angled_ends`` the points
-    where wall lines at an angle stop."""
+    where wall lines at an angle stop. With ``widths``, the sizes the set's schedule gives the tags, only a gap of that size is taken."""
     pt = 1.0 / mm_per_pt
     wanted = [(t, m.group(1), x, y) for t, x, y in tags if (m := TAG_RE.fullmatch(t))]
     if not wanted:
@@ -111,11 +114,14 @@ def openings_between_wall_ends(segs: Sequence[tuple], tags: Sequence[tuple[str, 
                     lo, hi = max(p0, q0), min(p1, q1)
                     if not least <= q - p <= most or hi - lo < END_MM[0] * pt - 0.05:
                         continue
-                    filled = max((min(b, q) - max(a, p) for w, ax, k, a, b in segs
-                                  if ax == axis and w >= weight and lo - LEVEL_PT <= k <= hi + LEVEL_PT), default=0.0)
-                    if filled > 0.2 * (q - p):
+                    if widths is not None and not OVER_SCHEDULED_MM[0] <= (q - p) * mm_per_pt - widths.get(tag, -1e9) <= OVER_SCHEDULED_MM[1]:
+                        continue
+                    filled = [k for w, ax, k, a, b in segs
+                              if ax == axis and w >= weight and lo - LEVEL_PT <= k <= hi + LEVEL_PT and min(b, q) - max(a, p) > 0.2 * (q - p)]
+                    # one line across a gap of the scheduled size is the edge of a floor; a wall has a line on both faces
+                    if filled and (widths is None or max(filled) - min(filled) >= BOTH_FACES * (hi - lo)):
                         continue      # wall runs on between them
-                    if (kind == "W" or kind == "D" and q - p > WIDEST_HUNG_MM * pt) and not _drawn_across(segs, axis, lo, hi, p, q):
+                    if (kind == "W" or kind == "D" and q - p > WIDEST_HUNG_MM * pt and widths is None) and not _drawn_across(segs, axis, lo, hi, p, q):
                         continue      # two wall ends with nothing between them are no window
                     away = max(lo - off, off - hi, 0.0)
                     found.append((round(away * mm_per_pt / 100.0), q - p, lo - hi, tag, kind, axis, p, q, lo, hi))
@@ -140,7 +146,7 @@ def openings_between_wall_ends(segs: Sequence[tuple], tags: Sequence[tuple[str, 
         add(tag, kind, axis, p, q, lo, hi)
     gap_kind = "to_a_corner_of_glass"
     placed = {o["label"] for o in out}
-    for _w, _d, a, b in _corners_of_glass(segs, [w for w in wanted if w[0] not in placed], ends, pt):
+    for _w, _d, a, b in _corners_of_glass(segs, [w for w in wanted if w[0] not in placed], ends, pt) if widths is None else ():
         for tag, axis, p, q, lo, hi in (a, b):
             add(tag, "W", axis, p, q, lo, hi)
     return out

@@ -705,7 +705,7 @@ def _read_schedule(drawings: Sequence[Mapping[str, Any]], tokens: Sequence[Token
 
 @lru_cache(maxsize=4)
 def scheduled_widths(path: str, _stamp: float) -> dict[str, float]:
-    """The width each tag has on the set's own drawn window and door schedules; a tag two sheets give two widths has none."""
+    """The width each tag has on the set's own window and door schedules, drawn or in a table; a tag given two widths has none."""
     import fitz
 
     from pb_shared_native_vector_inventory import page_text, shared_native_drawings, shared_native_words
@@ -716,9 +716,15 @@ def scheduled_widths(path: str, _stamp: float) -> dict[str, float]:
             words = shared_native_words(page)
             if len({str(w[4]).upper() for w in words if _TAG_RE.match(str(w[4]).strip().upper())}) < 3:
                 continue
-            if page.rotation or not _SCHEDULE_HEADING_RE.search(" ".join((page_text(page, "text") or "").upper().split())):
+            if not _SCHEDULE_HEADING_RE.search(" ".join((page_text(page, "text") or "").upper().split())):
                 continue
-            rows, _unread = read_schedule(shared_native_drawings(page), [(str(w[4]), tuple(float(v) for v in w[:4])) for w in words])
+            tokens = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in words]
+            for row in read_schedule_table(_upright(page, tokens)):
+                if row.get("tag") and row.get("width_mm") and row.get("height_mm"):
+                    found.setdefault(str(row["tag"]), set()).add(float(row["width_mm"]))
+            if page.rotation:
+                continue
+            rows, _unread = read_schedule(shared_native_drawings(page), tokens)
             for tag, row in rows.items():
                 if not tag.startswith(NO_MARK):
                     found.setdefault(tag, set()).add(float(row["width_mm"]))

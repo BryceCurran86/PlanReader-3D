@@ -1725,6 +1725,47 @@ def _without_other_types(words, scheduled_widths) -> list[Any]:
     return [w for w in words or () if not _TYPE_TAG_RE.match(str(w[4]).strip().upper())]
 
 
+def _share_only_a_corner(a, b) -> bool:
+    """One level and one upright, lying over each other no more than the square where the two walls cross."""
+    across = lambda r: r[2] - r[0] >= r[3] - r[1]
+    if across(a) == across(b):
+        return False
+    level, up = (a, b) if across(a) else (b, a)
+    wide, deep = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    at_end = min(abs(up[0] - level[0]), abs(up[2] - level[2])) <= 1.0 and min(abs(level[1] - up[1]), abs(level[3] - up[3])) <= 1.0
+    return at_end and wide <= 1.2 * (up[2] - up[0]) and deep <= 1.2 * (level[3] - level[1])
+
+
+def _under_white_patches(drawings, read_so_far, *, mm_per_pt: float, words, tag_words, region_of_interest, **given) -> list[dict[str, Any]]:
+    """Openings for the tags nothing carries yet, read again from only the lines the sheet still shows.
+
+    A wall drawn whole with a white patch laid over it for a window hides its gap from the first reading.
+    """
+    from pb_residential_drawn_over import as_seen, frames_with_glass
+
+    carried = {re.sub(r"[\s-]", "", str(o.get("label") or "").upper()) for o in read_so_far}
+    unnamed = [o["bounds_pdf_pts"] for o in read_so_far if not o.get("label")]
+    left = {}
+    for w in tag_words or words:
+        text = str(w[4]).strip().upper()
+        if ((_WINDOW_TAG_RE.fullmatch(text) or _DOOR_TAG_RE.fullmatch(text)) and re.sub(r"[\s-]", "", text) not in carried
+                and _centre_inside(w[:4], region_of_interest, TAG_AROUND_PLAN_MM / mm_per_pt)
+                and not _tag_already_served(w, unnamed, TAG_BESIDE_WALL_MM / mm_per_pt)):
+            left[re.sub(r"[\s-]", "", text)] = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+    seen = as_seen(drawings, list(left.values()), mm_per_pt=mm_per_pt) if left else None
+    again = {} if seen is None else detect_drawn_plan_openings(
+        seen, mm_per_pt=mm_per_pt, words=words, tag_words=tag_words, region_of_interest=region_of_interest, second_look=False, **given)
+    windows = {t: at for t, at in left.items() if _WINDOW_TAG_RE.fullmatch(t)}
+    out: list[dict[str, Any]] = []
+    for o in [*(again.get("openings") or ()), *(frames_with_glass(drawings, windows, mm_per_pt=mm_per_pt) if windows else ())]:
+        tag = re.sub(r"[\s-]", "", str(o.get("label") or "").upper())
+        if tag in left and not any(_boxes_meet(o["bounds_pdf_pts"], k["bounds_pdf_pts"]) and not _corner_to_corner(o["bounds_pdf_pts"], k["bounds_pdf_pts"])
+                                   and not _share_only_a_corner(o["bounds_pdf_pts"], k["bounds_pdf_pts"]) for k in [*read_so_far, *out]):
+            out.append({**o, "read_from": "lines_not_painted_over"})
+            left.pop(tag)
+    return out
+
+
 def detect_drawn_plan_openings(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -1736,6 +1777,7 @@ def detect_drawn_plan_openings(
     angled_walls: bool = True,
     solid_walls: Sequence[Any] = (),
     scheduled_widths: Mapping[str, float] | None = None,
+    second_look: bool = True,
 ) -> dict[str, Any]:
     """Doors, windows, sliders and open passages from drawn ink, one per gap.
 
@@ -1896,10 +1938,14 @@ def detect_drawn_plan_openings(
     # CL18: robe doors and stackers are drawn as panels passing one another, in a gap already found or beside the wall line.
     unnamed_panels: list[dict[str, Any]] = []
     if mm_per_pt and mm_per_pt > 0:
-        from pb_residential_sliding_panels import leaves_between_solid_walls, robe_beside, sliding_panel_runs
+        from pb_residential_sliding_panels import leaves_between_solid_walls, pair_of_leaves_printed, robe_beside, sliding_panel_runs
 
+        if angled_walls:
+            passages_with_a_door_width(others, [*words, *tag_words], mm_per_pt=mm_per_pt)      # a width printed in the gap is its door's
         for o in others:
-            if o["opening_category"] == "window" and not o["tag_bound"] and (robe := robe_beside(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
+            if o["opening_category"] == "open_passage" and not o["tag_bound"] and (both := pair_of_leaves_printed(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
+                o.update(opening_category="door", printed_width_mm=both, evidence_basis="gap_as_wide_as_the_pair_of_leaves_printed_at_it")
+            elif o["opening_category"] in ("window", "open_passage") and not o["tag_bound"] and (robe := robe_beside(o["bounds_pdf_pts"], [*words, *tag_words], mm_per_pt=mm_per_pt)):
                 o.update(opening_category="robe_slider", named_by=robe, evidence_basis="gap_in_a_thin_wall_along_a_named_robe")
         if angled_walls:
             shut = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *(o for o in others if o["opening_category"] != "open_passage")]]
@@ -1973,7 +2019,7 @@ def detect_drawn_plan_openings(
             untyped = [o for o in others if o["opening_category"] == "window" and not o.get("tag_bound")
                        and not any(_tag_already_served(w, [o["bounds_pdf_pts"]], reach) for w in types)]
             others = [o for o in others if o not in untyped]
-    from pb_residential_sliding_panels import mouths_of_recesses, openings_of_printed_width, sliders_of_printed_size
+    from pb_residential_sliding_panels import mouths_of_recesses, name_sliders_by_their_size, openings_of_printed_width, sliders_of_printed_size
 
     swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
     printed_sliders = []
@@ -1991,6 +2037,8 @@ def detect_drawn_plan_openings(
             same[0].update({k: s[k] for k in ("opening_category", "panel_count", "named_by", "evidence_basis", "label", "tag_bound",
                                               "height_mm", "width_mm", "printed_width_mm")})
     others += printed_sliders
+    if mm_per_pt and mm_per_pt > 0:
+        name_sliders_by_their_size(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
     mouths = set(mouths_of_recesses(others, mm_per_pt=mm_per_pt))
     others = [o for i, o in enumerate(others) if i not in mouths]
     if mm_per_pt and mm_per_pt > 0:
@@ -2010,12 +2058,16 @@ def detect_drawn_plan_openings(
         turned = angled_wall_openings(
             drawings, mm_per_pt=mm_per_pt, weight=weight, words=words, tag_words=tag_words, region_of_interest=region_of_interest,
             taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
-            read=partial(detect_drawn_plan_openings, angled_walls=False))
+            read=partial(detect_drawn_plan_openings, angled_walls=False, second_look=False))
         others += turned
         hung = [o["bounds_pdf_pts"] for o in turned if o["opening_category"] == "door"]
         near = 150.0 / mm_per_pt
         abstained = [a for a in abstained if not any(
             b[0] - near <= a["centre_pdf_pts"][0] <= b[2] + near and b[1] - near <= a["centre_pdf_pts"][1] <= b[3] + near for b in hung)]
+    if second_look and angled_walls and mm_per_pt and mm_per_pt > 0:
+        others += _under_white_patches(
+            drawings, [*(doors.get("openings") or ()), *others], mm_per_pt=mm_per_pt, words=words, tag_words=tag_words,
+            region_of_interest=region_of_interest, solid_walls=solid_walls, scheduled_widths=scheduled_widths)
     if mm_per_pt and mm_per_pt > 0:
         from pb_residential_angled_walls import angled_lines
         from pb_residential_tagged_wall_ends import openings_between_wall_ends
@@ -2033,6 +2085,22 @@ def detect_drawn_plan_openings(
                  if str(w[4]).strip().upper() not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
                 mm_per_pt=mm_per_pt, weight=0.97 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far],
                 angled_ends=[p for q in askew for p in ((q[0], q[1]), (q[2], q[3]))],
+            ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        given = {t: w for t, w in (scheduled_widths or {}).items() if t not in at_tag} if angled_walls and not askew else {}
+        if given:             # the schedule says how wide each one is: a gap of that size beside its tag
+            read_so_far = [*(doors.get("openings") or ()), *others]
+            carried = {re.sub(r"[\s-]", "", str(o.get("label") or "").upper()) for o in read_so_far}
+            beside = [o["bounds_pdf_pts"] for o in read_so_far if not o.get("label")]
+            plain = [(re.sub(r"[\s-]", "", str(w[4]).strip().upper()), w) for w in tag_words or words]
+            others += [dict(g, printed_width_mm=given[g["label"]], width_mm=given[g["label"]],
+                            opening_category=g["opening_category"] if g["opening_category"] != "open_passage" else "sliding_door" if given[g["label"]] > 1300.0 else "door",
+                            evidence_basis="gap_between_wall_ends_as_wide_as_its_tag_is_scheduled")
+                       for g in openings_between_wall_ends(
+                [q[:5] for q in _axis_segments(drawings, arc_paths)],
+                [(tag, (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for tag, w in plain
+                 if tag in given and tag not in carried
+                 and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
+                mm_per_pt=mm_per_pt, weight=0.7 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far], widths=given,
             ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)
         name_by_printed_sizes([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)

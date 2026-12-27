@@ -8,6 +8,7 @@ returned apart, for the estimator to settle.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+import math
 import re
 from typing import Any, Mapping, Optional, Sequence
 
@@ -204,6 +205,23 @@ def robe_beside(bounds, words: Sequence[Sequence[Any]], *, mm_per_pt: float) -> 
     return None
 
 
+def pair_of_leaves_printed(bounds, words: Sequence[Sequence[Any]], *, mm_per_pt: float) -> Optional[float]:
+    """The width of both leaves together where "2 x 720" is printed at a gap about that wide: a pair of hung doors."""
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    wide, reach = max(x1 - x0, y1 - y0) * mm_per_pt, 400.0 / mm_per_pt
+    near = sorted((w for w in words or () if x0 - reach <= (w[0] + w[2]) / 2 <= x1 + reach and y0 - reach <= (w[1] + w[3]) / 2 <= y1 + reach),
+                  key=lambda w: (round(float(w[1])), float(w[0])))
+    for size in near:
+        m = re.fullmatch(r"(?:2[X\u00d7])?(\d{3})", str(size[4]).strip().upper())
+        if not m or not -30.0 <= wide - 2 * float(m.group(1)) <= 120.0:
+            continue
+        tall = min(size[3] - size[1], size[2] - size[0])
+        beside = {str(w[4]).strip().upper() for w in near if w is not size and math.hypot((w[0] + w[2] - size[0] - size[2]) / 2, (w[1] + w[3] - size[1] - size[3]) / 2) <= 4.0 * tall}
+        if size[4].strip().upper().startswith("2X") or beside & {"2X", "2\u00d7"} or "2" in beside and beside & {"X", "\u00d7"}:
+            return 2 * float(m.group(1))
+    return None
+
+
 def leaves_between_solid_walls(segs, walls, *, mm_per_pt: float, words: Sequence[Sequence[Any]] = ()) -> list[dict[str, Any]]:
     """Sliding doors drawn with one line a leaf, each lapping the next, from the end of one solid painted wall to the end of another."""
     from shapely.geometry import box as shapely_box
@@ -271,7 +289,7 @@ def leaves_between_solid_walls(segs, walls, *, mm_per_pt: float, words: Sequence
 
 
 _SIZE_CODE_RE = re.compile(r"^(\d{2})(\d{2})$")
-_SLIDER_CODE_RE = re.compile(r"^(SGD|SSD|ASSD|ASD)$")
+_SLIDER_CODE_RE = re.compile(r"^(SGD|SSD|ASSD|ASD|STK|STACKER)$")
 PRINTED_SIZE_SHARE = (0.93, 1.03)     # the frame as drawn against the printed width
 MIN_FRAME_LINES = 3
 MIN_GLASS_SHARE = 0.25
@@ -351,6 +369,35 @@ def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[s
             "evidence_basis": "drawn_frame_as_long_as_its_printed_size",
         })
     return out
+
+
+def name_sliders_by_their_size(openings, words, *, mm_per_pt: float) -> None:
+    """An opening read as a bare gap or as glass, with "2421 STK" beside it and that wide, is that sliding door."""
+    for code in words or ():
+        size = _SIZE_CODE_RE.match(str(code[4]).strip())
+        if not size or (wide := int(size.group(2)) * 100.0) < 1200.0:
+            continue
+        at = ((float(code[0]) + float(code[2])) / 2, (float(code[1]) + float(code[3])) / 2)
+        axis = 1 if float(code[3]) - float(code[1]) > float(code[2]) - float(code[0]) else 0
+        tall = min(float(code[2]) - float(code[0]), float(code[3]) - float(code[1]))
+        names = [str(w[4]).strip().upper() for w in words if _SLIDER_CODE_RE.match(str(w[4]).strip().upper())
+                 and abs((float(w[1 - axis]) + float(w[3 - axis])) / 2 - at[1 - axis]) <= 0.5 * tall
+                 and abs((float(w[axis]) + float(w[2 + axis])) / 2 - at[axis]) <= 6.0 * tall]
+        if not names:
+            continue
+        near = []
+        for o in openings:
+            b = o["bounds_pdf_pts"]
+            k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+            off = max(b[1 - k] - at[1 - k], at[1 - k] - b[3 - k], 0.0) * mm_per_pt
+            if k == axis and b[k] <= at[k] <= b[k + 2] and off <= TAG_REACH_MM and -40.0 <= (b[k + 2] - b[k]) * mm_per_pt - wide <= 120.0:
+                near.append((off, id(o), o))
+        if not near or (found := min(near)[2]).get("label") or found["opening_category"] not in ("window", "open_passage", "sliding_door"):
+            continue
+        label = f"{size.group(0)} {names[0]}"
+        found.update(opening_category="stacker" if names[0].startswith("STK") or names[0] == "STACKER" else "sliding_door", label=label, tag_bound=True,
+                     named_by=label, height_mm=int(size.group(1)) * 100.0, width_mm=wide, printed_width_mm=wide,
+                     evidence_basis="gap_as_wide_as_the_slider_size_printed_beside_it")
 
 
 _WIDTH_RE = re.compile(r"^(\d{3,4})$")
