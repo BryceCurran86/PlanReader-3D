@@ -13,6 +13,7 @@ MIN_FAMILY_MM = 2400.0                # total of paired wall faces in one direct
 FACE_APART_MM = (70.0, 400.0)
 SAME_DIRECTION_DEG = 0.35
 MAX_FAMILIES = 10
+JAMB_TOUCH_MM = 45.0
 
 
 def _lines(drawings, least_pt: float, weight: float):
@@ -181,11 +182,62 @@ def _faces_of_walls(lines, mm_per_pt: float) -> list[tuple[float, float, float, 
         meet = (long + long[i]) / 2 - along
         kept[i] = bool(np.any(same & (off >= FACE_APART_MM[0]) & (off <= FACE_APART_MM[1]) & (meet >= 0.5 * np.minimum(long, long[i])) & (long >= 0.2 * long[i])))
     ends = np.vstack([q[kept, :2], q[kept, 2:]]) if kept.any() else np.empty((0, 2))
-    near = 25.0 / mm_per_pt
+    near = JAMB_TOUCH_MM / mm_per_pt
     for i in np.flatnonzero(~kept & (long * mm_per_pt <= FACE_APART_MM[1])):
         if len(ends) and all(np.min(np.hypot(*(ends - e).T)) <= near for e in (q[i, :2], q[i, 2:])):
             kept[i] = True
-    return [line for line, k in zip(lines, kept) if k]
+    return [line for line, k in zip(lines, _with_corner_pieces(q, long, kept, mm_per_pt)) if k]
+
+
+CORNER_PIECE_MM = 1500.0
+
+
+def _with_corner_pieces(q, long, kept, mm_per_pt: float):
+    """A return or a jamb drawn in two or three parts: short pieces joined end to end that lead from one wall face to another."""
+    from shapely.geometry import LineString, MultiLineString, Point
+    from shapely.strtree import STRtree
+
+    loose = [int(i) for i in range(len(q)) if not kept[i] and long[i] * mm_per_pt <= CORNER_PIECE_MM]
+    if not loose or not kept.any():
+        return kept
+    near = JAMB_TOUCH_MM / mm_per_pt
+    faces = MultiLineString([[(a, b), (c, d)] for a, b, c, d in q[kept]])
+    pieces = [LineString([(q[i][0], q[i][1]), (q[i][2], q[i][3])]) for i in loose]
+    tree, group = STRtree(pieces), list(range(len(loose)))
+
+    def root(k):
+        while group[k] != k:
+            k = group[k]
+        return k
+
+    for k, piece in enumerate(pieces):
+        for e in (Point(piece.coords[0]), Point(piece.coords[-1])):
+            for m in tree.query(e.buffer(near)):
+                if m != k and min(e.distance(Point(c)) for c in pieces[m].coords) <= near:
+                    group[root(k)] = root(int(m))
+    chains: dict[int, list[int]] = {}
+    for k in range(len(loose)):
+        chains.setdefault(root(k), []).append(k)
+    kept = kept.copy()
+    for chain in chains.values():
+        touching = [e for k in chain for c in pieces[k].coords if (e := Point(c)).distance(faces) <= near]
+        if sum(pieces[k].length for k in chain) * mm_per_pt <= CORNER_PIECE_MM and any(a.distance(b) > 2 * near for a in touching for b in touching):
+            for k in chain:
+                kept[loose[k]] = True
+    return kept
+
+
+def angled_lines(drawings, *, mm_per_pt: float, weight: float, directions=None) -> list[tuple[float, float, float, float]]:
+    """The wall faces drawn in the directions angled walls run in."""
+    directions = wall_directions(drawings, mm_per_pt=mm_per_pt, weight=weight) if directions is None else directions
+    if not directions:
+        return []
+    lying = []
+    for ax, ay, bx, by in _without_hatching(list(_lines(drawings, SHORTEST_FACE_MM / mm_per_pt, weight)), mm_per_pt):
+        deg = math.degrees(math.atan2(by - ay, bx - ax)) % 90.0
+        if min(deg, 90.0 - deg) > SAME_DIRECTION_DEG and any(abs(deg - d) <= 2 * SAME_DIRECTION_DEG for d in directions):
+            lying.append((ax, ay, bx, by))
+    return _faces_of_walls(lying, mm_per_pt)
 
 
 def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_of_interest=None) -> list[Any]:
@@ -201,12 +253,8 @@ def angled_faces(drawings, openings, *, mm_per_pt: float, weight: float, region_
         ux, uy = (b[0] - a[0]) / long * reach, (b[1] - a[1]) / long * reach
         return LineString([(a[0] - ux, a[1] - uy), (b[0] + ux, b[1] + uy)])
 
-    out, roi, lying = [], region_of_interest, []
-    for ax, ay, bx, by in _without_hatching(list(_lines(drawings, SHORTEST_FACE_MM / mm_per_pt, weight)), mm_per_pt):
-        deg = math.degrees(math.atan2(by - ay, bx - ax)) % 90.0
-        if min(deg, 90.0 - deg) > SAME_DIRECTION_DEG and any(abs(deg - d) <= 2 * SAME_DIRECTION_DEG for d in directions):
-            lying.append((ax, ay, bx, by))
-    for ax, ay, bx, by in _faces_of_walls(lying, mm_per_pt):
+    out, roi = [], region_of_interest
+    for ax, ay, bx, by in angled_lines(drawings, mm_per_pt=mm_per_pt, weight=weight, directions=directions):
         if roi is None or roi[0] <= (ax + bx) / 2 <= roi[2] and roi[1] <= (ay + by) / 2 <= roi[3]:
             out.append(drawn_on((ax, ay), (bx, by), JAMB_REACH_MM / mm_per_pt))
     for o in openings or ():

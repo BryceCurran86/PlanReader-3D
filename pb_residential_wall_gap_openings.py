@@ -1969,11 +1969,12 @@ def detect_drawn_plan_openings(
         abstained = [a for a in abstained if not any(
             b[0] - near <= a["centre_pdf_pts"][0] <= b[2] + near and b[1] - near <= a["centre_pdf_pts"][1] <= b[3] + near for b in hung)]
     if mm_per_pt and mm_per_pt > 0:
+        from pb_residential_angled_walls import angled_lines
         from pb_residential_tagged_wall_ends import openings_between_wall_ends
 
         read_so_far = [*(doors.get("openings") or ()), *others]
         carried = {str(o.get("label") or "").upper() for o in read_so_far}
-        others = [o for i, o in enumerate(others) if o.get("gap_kind") != "between_wall_ends"
+        others = [o for i, o in enumerate(others) if o.get("gap_kind") not in ("between_wall_ends", "to_a_corner_of_glass")
                   or not any(p.get("label") == o["label"] for p in [*(doors.get("openings") or ()), *others[:i]])]
         beside = [o["bounds_pdf_pts"] for o in read_so_far if not o.get("label")]      # its tag was not matched to it, but it is read
         others += [g for g in openings_between_wall_ends(
@@ -1981,6 +1982,7 @@ def detect_drawn_plan_openings(
             [(str(w[4]).strip().upper(), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in tag_words or words
              if str(w[4]).strip().upper() not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
             mm_per_pt=mm_per_pt, weight=0.97 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far],
+            angled_ends=[p for q in angled_lines(drawings, mm_per_pt=mm_per_pt, weight=0.97 * weight) for p in ((q[0], q[1]), (q[2], q[3]))] if angled_walls else (),
         ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)
         name_by_printed_sizes([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
