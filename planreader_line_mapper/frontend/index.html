@@ -282,6 +282,19 @@
     state.lines.forEach(function (ln) {
       var selected = ln.id === state.selectedId;
       var col = ln.colour;
+      if (selected && state.planFix) {   // what is picked shows in yellow behind its line
+        var mark = ln.kind === 'polygon' ? (ln.points || []) : [[ln.x1, ln.y1], [ln.x2, ln.y2]];
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,196,0,0.75)';
+        ctx.lineWidth = screenPx(14);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        mark.forEach(function (q, n) { if (n) ctx.lineTo(q[0] / 100 * w, q[1] / 100 * h); else ctx.moveTo(q[0] / 100 * w, q[1] / 100 * h); });
+        if (ln.kind === 'polygon') ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';

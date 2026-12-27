@@ -450,6 +450,16 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         if not report["pages"]:
             st.warning(no_floor_plan_message(source.path))
         report=_to_check(st,report,source,f"{workspace_id}_{document_id}")
+        candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
+        if candidates:      # the plan to click on comes straight after what there is to check
+            # Even when the manually selected drawing is an elevation, display
+            # the actual automatically selected floor plan, not an elevation trace.
+            chosen = st.selectbox("Reviewed floor plan", candidates,
+                                  index=candidates.index(selected_page_index) if selected_page_index in candidates else 0,
+                                  format_func=lambda n:f"PDF page {n+1}",
+                                  key=f"ordered_review_sheet_{workspace_id}_{document_id}_{source.digest}")
+            for _n, _plan in enumerate(p for p in report["pages"] if p["page_index"] == chosen and p["status"] == "CANDIDATE" and p.get("residential_review")):
+                _editor(st, source, report, _plan, f"ordered_{workspace_id}_{document_id}_{chosen}_{_n}")
         ms = report.get("multistorey_rollup") or {}
         if ms.get("is_multistorey"):
             st.info(
@@ -922,19 +932,10 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 from pb_ordered_review_completeness import explain_processing_abstention
                 reason=page.get("reason")
                 st.warning(_NOT_MEASURED.get(str(reason)) or (explain_processing_abstention(reason) if reason else "Review required"))
-        candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if not candidates:
             st.info("No accepted review candidates. No alternate detector was launched.")
             return
-        # Even when the manually selected drawing is an elevation, display
-        # the actual automatically selected floor plan, not an elevation trace.
-        chosen = st.selectbox("Reviewed floor plan", candidates,
-                              index=candidates.index(selected_page_index) if selected_page_index in candidates else 0,
-                              format_func=lambda n:f"PDF page {n+1}",
-                              key=f"ordered_review_sheet_{workspace_id}_{document_id}_{source.digest}")
         row = next(p for p in report["pages"] if p["page_index"] == chosen)
-        for _n, _plan in enumerate(p for p in report["pages"] if p["page_index"] == chosen and p["status"] == "CANDIDATE" and p.get("residential_review")):
-            _editor(st, source, report, _plan, f"ordered_{workspace_id}_{document_id}_{chosen}_{_n}")
         st.image(ordered_review_overlay(st.session_state, source, report, chosen), use_container_width=True)
         st.caption("Colour-coded trace overlay: Walls (blue) · Doors (green) · Windows (orange) · Openings (yellow) · Unmatched hashes (red-magenta)")
         st.image(ordered_review_overlay(st.session_state, source, report, chosen, colour_coded=True), use_container_width=True)

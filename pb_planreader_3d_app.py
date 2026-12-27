@@ -6463,7 +6463,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         st.info("Process drawings first.")
         return
     labels=[f"#{int(r.id)} · {r.page_label} · {r.page_type}" for r in pages.itertuples()]
-    default_page_index = 0
+    # open on the floor plan, not on the title sheet
+    default_page_index = next((n for n,r in enumerate(pages.itertuples()) if str(r.page_type or "").strip().lower()=="floor plan"),0)
     if target_page_id is not None:
         for idx, r in enumerate(pages.itertuples()):
             if int(r.id) == int(target_page_id):

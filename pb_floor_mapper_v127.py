@@ -280,7 +280,7 @@ def apply(app: Any) -> None:
 
     def _v127_plan_mapper_page(workspace):
         app.hero(workspace)
-        with app.st.expander("Fast floor m² mapper (v1.2.7)", expanded=True):
+        with app.st.expander("Measure a floor by hand", expanded=False):
             floor_mapper_panel(app, workspace)
         # The base mapper renders its own hero. Suppress only that duplicate while
         # preserving the rest of the production page unchanged.
