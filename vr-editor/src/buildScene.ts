@@ -23,7 +23,8 @@ import {wallAssembly,profileDetails} from "./wallProfiles.ts";
 import {chooseWallAim} from "./wallMagnet.ts";
 import type {WallTextureLibrary} from "./wallTextures.ts";
 import {menuButtonAt} from "./toolWheelInput.ts";
-import {nominalFrameLayout} from "./constructionDetailLayout.ts";
+import {nominalFrameLayout,NOMINAL_TIMBER} from "./constructionDetailLayout.ts";
+import type {FrameMember} from "./constructionDetailLayout.ts";
 import {makeLiningVisual} from "./constructionLiningVisual.ts";
 import {nominalWallConnections,nominalCeilingFraming,nominalCutCeilingFraming,nominalFeatureCeilingFraming} from "./constructionFrameVisual.ts";
 import {fineTrimMesh} from "./fineConstructionTrim.ts";
@@ -55,6 +56,18 @@ function openingOutline(wall: WallVisual, opening: WallAdditionOpening) {
     atOffset(wall, b, top), atOffset(wall, b, bottom)];
 }
 
+/** A raked wall's members, each cut off under the sloping top plates; one with nothing left under them goes. */
+function rakedFrameMembers(members:FrameMember[],wall:WallVisual):FrameMember[]{
+  const plates=NOMINAL_TIMBER.memberWidth*NOMINAL_TIMBER.topPlates;
+  return members.flatMap(m=>{
+    if(m.role==="top-plate"||m.role==="bottom-plate")return [m];
+    const top=Math.min(wallHeightAt(wall,m.x0),wallHeightAt(wall,m.x1))-plates;
+    if(m.role==="nogging")return m.y1<=top?[m]:[];
+    return top-m.y0>.02?[{...m,y1:m.y1>=top||isFullHeight(m)?top:m.y1}]:[];
+  });
+}
+const isFullHeight=(m:FrameMember)=>m.role==="stud"||m.role==="king"||m.role==="end-backing";
+
 /** Exact draft-wall timber members from openings (plates/studs/jambs/lintels/noggings).
  * Visual layout only — not engineered sizing, wind design or priced takeoff. */
 export function illustrativeTimberFrame(wall: WallVisual) {
@@ -63,14 +76,17 @@ export function illustrativeTimberFrame(wall: WallVisual) {
   group.visible = false;
   const length = planLength(wall.start, wall.end);
   if (!Number.isFinite(length) || length < .05 || length > 200 || !Number.isFinite(wall.heightM) || wall.heightM < .1 || wall.heightM > 20) return group;
-  const openings = (wall.openings ?? []).filter(o => openingFits(wall,o));
+  // The same openings the wall itself is cut for: two that clash must not cost the wall its whole frame.
+  const openings = openingsApart((wall.openings ?? []).filter(o => openingFits(wall,o)));
   const assembly=wallAssembly(wall.assembly),profile=profileDetails(assembly);
   if(profile.core==="masonry")return group;
   const depth = Math.min(profile.frameMm,assembly.thicknessMm)/1000;
   const angle = -Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
   const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
   let members:ReturnType<typeof nominalFrameLayout>;
-  try{members=nominalFrameLayout(length,wall.heightM,holes);}catch{return group;}
+  const endHeight=wall.endHeightM??wall.heightM,raked=Math.abs(endHeight-wall.heightM)>1e-4;
+  try{members=nominalFrameLayout(length,Math.max(wall.heightM,endHeight),holes);}catch{return group;}
+  if(raked)members=rakedFrameMembers(members,wall);
   // G07 + P01/P02/P06: Pooled procedural MGP10 pine / LVL / galvanized steel stick framing
   const isSteel=profile.core==="steel";
   const byRole=new Map<string,typeof members>();
@@ -86,6 +102,20 @@ export function illustrativeTimberFrame(wall: WallVisual) {
       transform.updateMatrix();
       mesh.setMatrixAt(i,transform.matrix);
     });
+    if(raked&&role==="top-plate"){
+      // The plates lie along the slope of the wall's top.
+      const slope=Math.atan2(endHeight-wall.heightM,length);
+      transform.rotation.order="YXZ";
+      chunk.forEach((_,i)=>{
+        const t=NOMINAL_TIMBER.memberWidth;
+        transform.position.copy(atOffset(wall,length/2,(wall.heightM+endHeight)/2-(i+.5)*t/Math.cos(slope)));
+        transform.rotation.set(0,angle,slope);
+        transform.scale.set(length/Math.cos(slope),t,depth);
+        transform.updateMatrix();
+        mesh.setMatrixAt(i,transform.matrix);
+      });
+      transform.rotation.set(0,angle,0);
+    }
     mesh.userData.nominalFrameRoles=chunk.map(m=>m.role);
     mesh.userData.frameRole=role;
     mesh.instanceMatrix.needsUpdate=true;

@@ -3682,6 +3682,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         resize.current.projection,draftMap.current,topEditing(),directSelection.current.kind,gripMode,selectedDraftId,lastAddedWall,construction.current.liningBoard,inspectedWall];
       if(!visibilityKey.every((v,i)=>v===surfaceVisibilityKey[i])){
       surfaceVisibilityKey=visibilityKey;
+      // The merged walls hide their originals and put them back on release: release them before this pass, or the last view's walls cover the new one.
+      staticArchBatch.clear();
       const importedDraft=build.current.buildState.walls.some(w=>w.scopeKey===sceneScope&&/^design-/.test(w.proposalId));
       for (const obj of pickables) {
         const kind = obj.userData.surfaceKind;
