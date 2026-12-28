@@ -15,7 +15,7 @@ _SCHEDULE_RE = re.compile(r"\b(?:MEMBER|BEAM|STEEL|STRUCTURAL|FOOTING|PIER|COLUM
 _MARK_RE = re.compile(r"^(?:SB|TB|RB|FB|SL|PF|SF|BP|MB|[BCFLP])\d{1,2}[A-Z]?$")
 _SIZE_RE = re.compile(r"\b\d\s*(?:TIMBER\s+)?STUDS?\s+\d{2,3}\s*[xX]\s*\d{2}\b|\b\d{2,3}\s*(?:PFC|UB|UC|WB|WC)\s*\d*(?:\.\d+)?|\b\d{2,3}\s*[xX\u00d7]\s*\d{2,3}(?:\s*[xX\u00d7]\s*\d+(?:\.\d+)?)?\s*(?:SHS|RHS|CHS|EA|UA|LVL|MGP\s?\d\d|F\d\d|HWD|GL\d*|HYSPAN)\b"
                       r"|\b\d{2,4}\s*(?:MM)?\s*(?:DIA|\u00d8|\u00f8)[^,;]{0,20}(?:PIER|FOOTING)?|\b\d{3,4}\s*[xX\u00d7]\s*\d{3,4}(?:\s*[xX\u00d7]\s*\d{3,4})?\b", re.IGNORECASE)
-_POST_RE = re.compile(r"\b(\d{2,3})\s*[xX\u00d7]\s*(\d{2,3})(?:\s*[xX\u00d7]\s*\d+(?:\.\d+)?)?\s*(?:MM)?\s*(?:(SHS|RHS)\b(?:\s+POSTS?)?|((?:TIMBER|STEEL|TREATED\s+PINE|HWD|HARDWOOD|BRICK|MASONRY)\s+)?(POSTS?|COLUMNS?|PIERS?)\b)", re.IGNORECASE)
+_POST_RE = re.compile(r"\b(\d{2,3})\s*[xX\u00d7]\s*(\d{2,3})(?:\s*[xX\u00d7]\s*\d+(?:\.\d+)?)?\s*(?:MM)?\s*(?:(SHS|RHS)\b(?:\s+POSTS?)?|((?:RENDERED\s+BRICK|TIMBER|STEEL|TREATED\s+PINE|HWD|HARDWOOD|BRICK|MASONRY)\s+)?(POSTS?|COLUMNS?|PIERS?)\b)", re.IGNORECASE)
 _BRACING_RE = re.compile(r"\bBRACING\s+SCHEDULE\s+([A-Z])\b[^=]{0,40}=\s*(\d+(?:\.\d+)?)\s*KN", re.IGNORECASE)
 _SLAB_MESH_RE = re.compile(r"\bSL\s?(\d{2,3})\b(?!\s*MM)")
 _TRENCH_RE = re.compile(r"\b(\d)[- ]L(\d{1,2})\s?TM\b", re.IGNORECASE)
@@ -86,7 +86,8 @@ def structure_said(doc: Any, page_index: int, regions: Sequence[Mapping[str, Any
     trench = {(int(n), int(d)) for t in texts for n, d in _TRENCH_RE.findall(t)}
     pts = [p for r in regions or () for p in r.get("polygon_pdf_pts") or ()]
     house = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) if pts else None
-    return {"members": member_schedule(doc), "posts": posts_on_the_plan(doc[page_index], house), "bracing_kn": bracing,
+    joists = {(m.group(1) or "").strip().upper() + "|" + m.group(2) for t in texts for m in re.finditer(r"((?:\d{2,3}\s*[xX]\s*\d{2,3}\s+)?(?:[A-Z0-9]+\s+)?)FLOOR\s+JOISTS?\s*(?:@|AT)\s*(\d{3})\b", t, re.IGNORECASE)}
+    return {"joists_mm": int(joists.pop().split("|")[1]) if len({j.split("|")[1] for j in joists}) == 1 else None, "members": member_schedule(doc), "posts": posts_on_the_plan(doc[page_index], house), "bracing_kn": bracing,
             "slab_mesh": slab.pop() if len(slab) == 1 else None, "trench_mesh": sorted(trench)}
 
 
@@ -104,7 +105,7 @@ def lintels_by_width(lintels: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
 
 
 def add_structure_rows(add: Any, takeoff: Mapping[str, Any], trades: Mapping[str, Any], *, wall_height_mm: Optional[float], outer_wall_m2: Optional[float],
-                       cladding: Sequence[str], slab_m2: Optional[float], slab_edge_lm: Optional[float], on_ground: bool, estimate: str, measured: str) -> None:
+                       cladding: Sequence[str], slab_m2: Optional[float], slab_edge_lm: Optional[float], on_ground: bool, estimate: str, measured: str, above_ground: bool = False, floors: Sequence[Mapping[str, Any]] = ()) -> None:
     said, frame = trades.get("structure") or {}, takeoff.get("framing") or {}
     run = frame.get("estimated_wall_frame_run_lm")
     if run and wall_height_mm:
@@ -112,6 +113,10 @@ def add_structure_rows(add: Any, takeoff: Mapping[str, Any], trades: Mapping[str
         if rows:
             add("noggings", "Framing", "Noggings between studs", float(run) * rows, "lm", ("Carpentry",), status=estimate,
                 note=f"{rows} {'row' if rows == 1 else 'rows'} in walls {wall_height_mm:,.0f} mm high, so no stud is held further apart than 1,350 mm. Openings are not taken out")
+    upper = next((r["quantity"] for r in floors if r["key"] == "floor" and r["status"] != "Needs review"), None)
+    if said.get("joists_mm") and above_ground and upper:
+        add("floor_joists", "Structural members", f"Floor joists at {said['joists_mm']} mm centres", float(upper) * 1000.0 / said["joists_mm"], "lm", ("Carpentry",), status=estimate,
+            note="The floor area over the joist centres printed on the plans. Trimmers and blocking are not in it")
     for schedule, kn in sorted((said.get("bracing_kn") or {}).items()):
         add("bracing." + re.sub(r"\W+", "_", schedule.lower()), "Framing", f"Bracing strength needed, schedule {schedule}", kn, "kN", ("Carpentry",), status=measured, note="As printed on the bracing plan")
     for m in said.get("members") or ():

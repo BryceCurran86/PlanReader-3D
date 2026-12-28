@@ -605,6 +605,18 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                            "Floor tiles (m²)": r["floor_tiles_m2"], "Wall tiles (m²)": r["wall_tiles_m2"], "Tiles, 10% waste (No.)": r.get("tiles_no"),
                                            "Adhesive (20 kg bags)": r.get("adhesive_20kg_bags"), "Grout (kg)": r.get("grout_kg")} for r in by_room],
                                          use_container_width=True, hide_index=True)
+                        from pb_residential_outside_works import finishes_by_room
+                        if by_room := finishes_by_room(nine_trade.get("measurements") or {}):
+                            st.caption("Finishes room by room, with 2400 x 1200 plasterboard sheets and 10% for waste:")
+                            st.dataframe([{"Room": r["room"], "Floor finish": r["floor_finish"], "Floor m²": r["floor_m2"], "Ceiling m²": r["ceiling_m2"], "Wall m²": r["wall_m2"],
+                                           "Wall sheets": r["wall_sheets"], "Ceiling sheets": r["ceiling_sheets"]} for r in by_room], use_container_width=True, hide_index=True)
+                        works = (nine_trade.get("complete_trades") or {}).get("outside_works") or {}
+                        if works.get("elevations"):
+                            st.caption("Wall materials named on each elevation:")
+                            st.dataframe([{"Elevation": e["elevation"], "PDF page": e["page"], "Materials": ", ".join(e["materials"])} for e in works["elevations"]], use_container_width=True, hide_index=True)
+                        if works.get("rated"):
+                            st.caption("Fire and acoustic ratings printed on the plans. Price these walls and ceilings on their own:")
+                            st.dataframe([{"What it says": r["says"], "PDF pages": ", ".join(map(str, r["pages"]))} for r in works["rated"]], use_container_width=True, hide_index=True)
                         points = ((nine_trade.get("complete_trades") or {}).get("services") or {}).get("points_by_room") or []
                         if points:
                             st.caption("Electrical points by room, each given to the nearest room name on the electrical plan:")

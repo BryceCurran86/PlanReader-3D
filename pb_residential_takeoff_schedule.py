@@ -18,9 +18,9 @@ from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA_VERSION = "pb_residential_takeoff_schedule.v1"
 SECTIONS = ("Floors", "Ceilings", "Internal walls", "External walls", "Doors and windows", "Skirting, architraves and cornice",
-            "Wet areas", "Cabinetry", "Framing", "Structural members", "Masonry", "Stairs", "Roof", "Slab", "Insulation", "Electrical and plumbing", "Demolition")
+            "Wet areas", "Cabinetry", "Framing", "Structural members", "Masonry", "Stairs", "Roof", "Slab", "Insulation", "Electrical and plumbing", "Paint by surface", "Outside works", "Demolition")
 ALL_TRADES = ("Painting", "Plastering", "Flooring", "Tiling", "Waterproofing", "Carpentry", "Cabinetry", "Glazing", "Cladding",
-              "Roofing", "Concreting", "Bricklaying", "Insulation", "Electrical", "Plumbing", "Demolition")
+              "Roofing", "Concreting", "Bricklaying", "Insulation", "Electrical", "Plumbing", "Scaffolding", "Fencing", "Landscaping", "Demolition")
 MEASURED, ESTIMATE, REVIEW = "Measured", "Estimate", "Needs review"
 CONFIRMED = "Confirmed by you"
 _TOLERANCE = 0.02
@@ -695,7 +695,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add_structure_rows(add, takeoff, trades, wall_height_mm=(trades.get("structure") or {}).get("wall_height_mm"),
                        outer_wall_m2=next((r["quantity"] for r in t.rows if r["key"] == "outer_wall" and r["status"] != REVIEW), None),
                        cladding=tuple(outside.get("all_detected_cladding_systems") or ()), slab_m2=None if slab_held else _num(slab_total),
-                       slab_edge_lm=_num(slab.get("slab_edge_perimeter_lm")), on_ground=stands_on_the_ground, estimate=ESTIMATE, measured=MEASURED)
+                       slab_edge_lm=_num(slab.get("slab_edge_perimeter_lm")), on_ground=stands_on_the_ground, above_ground=stands_on_a_storey, floors=t.rows, estimate=ESTIMATE, measured=MEASURED)
     add("slab_volume", "Slab", "Slab concrete", slab.get("slab_topping_concrete_volume_m3"), "m³", ("Concreting",), status=slab_status)
 
     batts = detail.get("insulation") or {}
@@ -767,7 +767,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 
+    from pb_residential_outside_works import add_outside_rows
     from pb_residential_services import add_service_rows
+    add_outside_rows(add, t.rows, takeoff, trades, openings=openings, outer_wall=outer_wall or {}, estimate=ESTIMATE, measured=MEASURED, review=REVIEW, stands_on_a_storey=stands_on_a_storey)
     add_service_rows(add, t.rows, trades, estimate=ESTIMATE, review=REVIEW)
 
     shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in [*floors, *courts, *voids]], m.get("mm_per_pt"))

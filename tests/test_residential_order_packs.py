@@ -24,7 +24,7 @@ def test_every_trade_in_the_take_off_is_ordered():
                     _row("cornice.cornice", 36))
     assert {k: v["order_packs"] for k, v in got.items()} == {
         "Interior wall sealer": 2, "Interior wall paint": 4, "Ceiling paint": 2, "10 mm standard plasterboard": 161, "10 mm wet-area plasterboard": 31,
-        "Cornice": 11, "Floor tiles": 11, "Wall tiles": 24, "Tile adhesive": 10, "Vinyl or timber boards": 25, "Skirting": 11, "Architraves": 22,
+        "Cornice": 11, "Floor tiles": 11, "Wall tiles": 24, "Tile adhesive": 10, "Grout": 5, "Vinyl or timber boards": 25, "Skirting": 11, "Architraves": 22,
         "Waterproofing membrane": 3, "Ceiling batts": 15, "Outside wall batts": 11, "Roof blanket": 4, "Wall plates, one bottom and two top": 11}
 
 
