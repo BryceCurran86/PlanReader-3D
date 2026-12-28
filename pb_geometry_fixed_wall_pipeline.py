@@ -379,6 +379,8 @@ def storeys_of_the_set(reports,page_titles,payload):
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)
+        for group in groups:                     # one plan to a home, and nothing says whether the homes stand beside or on each other
+            if len(groups)>1 and len(group)==1: storeys.setdefault(group[0],{'stacking_unproven':True})
         for group in groups:
             standing=[storeys[i] for i in group if 'level' in storeys.get(i,{})]
             for s in standing: s['storeys_in_building']=len(standing)
