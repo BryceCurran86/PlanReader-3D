@@ -867,7 +867,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
     if any(r["key"] == "outer_run" and r["status"] == REVIEW for r in t.rows):
         for r in t.rows:                                   # with the outside wall not settled, the openings are the ones found so far
-            if (r["key"] in ("openings", "lintels", "glass") or r["of"] in ("openings", "glass")) and r["quantity"] is not None and r["status"] == MEASURED:
+            if (r["key"] in ("openings", "lintels", "glass", "architrave") or r["of"] in ("openings", "glass")) and r["quantity"] is not None and r["status"] == MEASURED:
                 r["status"] = REVIEW
                 if r["key"] == "openings":
                     r["note"] = f"The doors and windows found so far. The outside wall is not settled on this plan, so some may be missing. {r['note']}".strip()
