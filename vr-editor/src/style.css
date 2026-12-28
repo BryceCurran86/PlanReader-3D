@@ -575,3 +575,8 @@ kbd { font: 700 11px/1 ui-monospace, Consolas, monospace; padding: 3px 5px; bord
 .clash-panel li { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 8px 10px; border-radius: 7px; background: #10202a; border: 1px solid #7a5a1c; } .clash-panel li[data-level="clash"] { border-color: #c4473d; }
 .clash-panel li div { display: grid; gap: 3px; } .clash-panel li button { flex: none; }
 .clash-panel table { border-collapse: collapse; width: 100%; } .clash-panel td, .clash-panel th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #24404d; } .clash-panel td:nth-child(n+3), .clash-panel th:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
+.app-header, .project-actions { min-width: 0; } .perf-hud-pill { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 1001px) {
+  .inspector { max-height: calc(100dvh - 46px); overflow-y: auto; position: sticky; top: 0; }
+  .viewport { height: max(420px, calc(100dvh - 232px)); }
+}

@@ -55,6 +55,7 @@ import { aimBuild, beginDraftGesture, createBuildOverlay, displayCeilingDraft,
   displayWallDraft, draftGesturePreview, magneticDraftWalls, directDraftGesture } from "./buildScene";
 import type { DraftGesture, DraftPickKind } from "./buildScene";
 import type {NudgeDirection} from "./NudgeCard";
+import {roofSpace} from "./roofSpace";
 import {turnHead,TURN_SPEED,LOOK_SPEED} from "./desktopHead";
 import {createAxisMarkers} from "./axisMarkers";
 import type {PlanMarker} from "./axisMarkers";
@@ -1757,8 +1758,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
     }
     // Up in the roof the timbers are always there, as they are in a finished house; from the rooms the ceiling hides them.
-    let inRoofSpace=false,peakShell:DraftShell|null|undefined,peakY=0;
-    function roofPeak(){if(peakShell!==currentShell){peakShell=currentShell;peakY=0;for(const v of [...(currentShell?.surfaces.filter(s=>s.kind==="roof").flatMap(s=>s.vertices)??[]),...(currentShell?.roofUnion?.meshes.flatMap(m=>m.vertices)??[])])peakY=Math.max(peakY,v[1]);}return peakY;}
+    let inRoofSpace=false,spaceShell:DraftShell|null=null,space:ReturnType<typeof roofSpace>|null=null;const spaceEye=new THREE.Vector3(1e9,0,0);
+    function checkRoofSpace(eye:THREE.Vector3){
+      if(spaceShell!==currentShell){spaceShell=currentShell;space=currentShell?roofSpace(currentShell):null;spaceEye.x=1e9;}
+      if(spaceEye.distanceToSquared(eye)<.0025)return;spaceEye.copy(eye);const h=eye.y>1.9?space?.at(eye.x,eye.z):null;inRoofSpace=!!h&&eye.y>h.bottom+.02&&eye.y<h.top+.02;
+    }
     function refreshShell(){
       const next=construction.current.shell;
       const {walls,ceilings}=build.current.buildState;
@@ -3148,9 +3152,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     /** Stand up through the ceiling under the highest part of the roof. The ground control brings you back. */
     function climbIntoRoof(){
       const space=renderer.xr.getReferenceSpace();if(!renderer.xr.isPresenting||!space||typeof XRRigidTransform==="undefined"||!currentShell)return;
-      const top=roofPeak(),peak=[...(currentShell.surfaces.filter(s=>s.kind==="roof").flatMap(s=>s.vertices)),...(currentShell.roofUnion?.meshes.flatMap(m=>m.vertices)??[])].filter(v=>v[1]>top-.02);if(!peak.length){reportTool("Add a roof first.");return;}
+      const spot=roofSpace(currentShell).spot();if(!spot){reportTool("There is no roof space to climb into.");return;}
       try{
-        if(elevatedReturn)toggleElevatedView();const head=renderer.xr.getCamera().getWorldPosition(new THREE.Vector3()),x=peak.reduce((n,v)=>n+v[0],0)/peak.length,z=peak.reduce((n,v)=>n+v[2],0)/peak.length,y=Math.max(currentShell.heightM+.35,Math.min(currentShell.heightM+1.5,top-.35));
+        if(elevatedReturn)toggleElevatedView();const head=renderer.xr.getCamera().getWorldPosition(new THREE.Vector3()),[x,y,z]=spot;
         flightOrigin??=navOffset;moveNavOffset(navigationOffset(head,{x:x-head.x,y:y-head.y,z:z-head.z},0));reportTool("You are in the roof. Look around, then return to the ground.");
       }catch{reportTool("The headset declined the move.");}
     }
@@ -3598,7 +3602,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       updateSlabGuide();
       const axisBox=gardenBounds??resize.current.box;axisMarkers.update(axisBox,visualSettings.current.inspection.showGrid&&(renderer.xr.isPresenting?!!elevatedReturn:visualSettings.current.cameraRequest.mode!=="walk"));axisMarkers.issues(easy.current.issues,easy.current.issues.length>0);
       announceObject();if(renderer.xr.isPresenting&&easy.current.facing){renderer.xr.getCamera().getWorldDirection(headFacing);if(Math.hypot(headFacing.x,headFacing.z)>.05)easy.current.facing.current=elevatedReturn?[0,-1]:[headFacing.x,headFacing.z];}
-      const eye=camera.getWorldPosition(SCRATCH_VEC3_B);inRoofSpace=!!currentShell&&currentShell.roofM2>0&&eye.y>currentShell.heightM+.02&&!!gardenBounds&&eye.x>gardenBounds.minX&&eye.x<gardenBounds.maxX&&eye.z>gardenBounds.minZ&&eye.z<gardenBounds.maxZ&&eye.y<roofPeak();
+      const eye=camera.getWorldPosition(SCRATCH_VEC3_B);checkRoofSpace(eye);
 axisMarkers.mark(easy.current.marker,axisBox);
       // Multi-user VR co-presence: animate remote Builder/Client avatars smoothly and sync poses over LAN/HTTPS.
       const cpState = coPresenceRef.current;

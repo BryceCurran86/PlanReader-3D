@@ -59,6 +59,7 @@ import { MAGNET_DISTANCES } from "./wallMagnet";
 import {FindOption,KeyCard,ToolboxBar} from "./Toolbox";
 import type {ToolboxId} from "./desktopKeys";
 import {TOOLBOXES} from "./desktopKeys";
+import {roofSpace} from "./roofSpace";
 import {ClashPanel,useClashes} from "./ClashPanel";
 import {NudgeCard,wallEnds} from "./NudgeCard";
 import type {NudgeDirection,NudgeTarget} from "./NudgeCard";
@@ -1190,11 +1191,10 @@ export function App() {
   }
   function standInRoof() {
     if (!shell) return;
-    const roof = shell.roofUnion?.meshes.length ? shell.roofUnion.meshes.flatMap(m => m.vertices) : shell.surfaces.filter(s => s.kind === "roof").flatMap(s => s.vertices);
-    if (!roof.length) { setToolMessage("Add a roof first."); return; }
-    const top = Math.max(...roof.map(v => v[1])), peak = roof.filter(v => v[1] > top - .02), x = peak.reduce((n, v) => n + v[0], 0) / peak.length, z = peak.reduce((n, v) => n + v[2], 0) / peak.length;
+    const spot = roofSpace(shell).spot();
+    if (!spot) { setToolMessage(shell.roofM2 ? "This roof sits too close to the ceiling to get inside it." : "Add a roof first."); return; }
     setPlanPreview(false);
-    requestCamera("walk", "scene", [x, Math.max(shell.heightM + .35, Math.min(shell.heightM + 1.5, top - .35)), z]);
+    requestCamera("walk", "scene", spot);
   }
   function standInside() {
     setPlanPreview(false);

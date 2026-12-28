@@ -55,8 +55,8 @@ export function buildingClashes({walls:all,ceilings,items,routes,shell,levelId}:
     for(const p of [x.start,x.end]){const v=[p[0]-w.start[0],p[1]-w.start[1]],t=v[0]*u[0]+v[1]*u[1],off=Math.abs(-v[0]*u[1]+v[1]*u[0]),half=wallAssembly(x.assembly).thicknessMm/2000;
      const across=Math.abs(wallRun(x).u[0]*u[1]-wallRun(x).u[1]*u[0]);if(off>half+.12||across<.5||t<-.3||t>length+.3)continue;
      const gap=Math.max(o.offsetM-t,t-o.offsetM-o.widthM)-half;
-     if(gap<-.02)add({id:["land",o.openingId,x.proposalId].join(),level:"clash",title:`A wall runs into ${n==="opening"?"an":"a"} ${n}`,detail:`It covers ${mm(Math.min(-gap,2*half))} of the ${n}. Move the wall or the ${n}.`,at:mid});
-     else if(framed(w)&&gap<.075)add({id:["tight",o.openingId,x.proposalId].join(),level:"check",title:`Tight corner beside ${n==="opening"?"an":"a"} ${n}`,detail:`Only ${mm(Math.max(0,gap))} between the ${n} and the next wall. The studs each side and the architrave need about 80 mm.`,at:mid});}}
+     if(gap<-.02)add({id:"land"+o.openingId,level:gap<-.06?"clash":"check",title:`A wall runs into ${n==="opening"?"an":"a"} ${n}`,detail:`It covers ${mm(Math.min(-gap,2*half))} of the ${n}. Move the wall or the ${n}.`,at:mid});
+     else if(framed(w)&&gap<.075)add({id:["tight",o.openingId,t<o.offsetM+o.widthM/2].join(),level:"check",title:`Tight corner beside ${n==="opening"?"an":"a"} ${n}`,detail:`Only ${mm(Math.max(0,gap))} between the ${n} and the next wall. The studs each side and the architrave need about 80 mm.`,at:mid});}}
    const top=Math.min(wallHeightAt(w,o.offsetM),wallHeightAt(w,o.offsetM+o.widthM))-o.sillHeightM-o.heightM,need=.09+Math.max(.09,o.widthM/12);
    if(framed(w)&&o.widthM>.6&&top<need)add({id:"lintel"+o.openingId,level:top<.09?"clash":"check",title:`Little room for a lintel over ${n==="opening"?"an":"a"} ${n}`,detail:`There is ${mm(Math.max(0,top))} above this ${mm(o.widthM)} wide ${n}. The top plates take 90 mm and a lintel about ${mm(need-.09)}.`,at:mid});
   }
