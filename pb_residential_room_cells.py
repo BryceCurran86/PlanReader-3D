@@ -1222,6 +1222,24 @@ HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
 THINNEST_WALL_MM = 40.0
 
 
+def named_by_what_is_printed_inside(regions: Sequence[Mapping[str, Any]], names: Sequence[tuple[str, float, float]]) -> list[dict[str, Any]]:
+    """A room reshaped away from its old names takes the one printed in it.
+
+    Only where every name it carries is printed inside some other room, and none of them in this one."""
+    from shapely.geometry import Point, Polygon
+
+    shapes = [Polygon(r["polygon_pdf_pts"]).buffer(0) if len(r.get("polygon_pdf_pts") or ()) >= 3 else None for r in regions]
+    out = []
+    for i, r in enumerate(regions):
+        labels = [str(n) for n in r.get("labels") or ()]
+        here = list(dict.fromkeys(n for n, x, y in names if shapes[i] is not None and shapes[i].contains(Point(x, y))))
+        elsewhere = {n for n, x, y in names for k, s in enumerate(shapes) if k != i and s is not None and s.contains(Point(x, y))}
+        if r.get("role") == "named_region" and labels and here and not set(labels) & set(here) and set(labels) <= elsewhere:
+            r = {**r, "labels": here, "display_name": " / ".join(here)}
+        out.append(dict(r))
+    return out
+
+
 def outdoors_kept_outside(regions: Sequence[Mapping[str, Any]], outer_wall, *, mm_per_pt: float) -> list[dict[str, Any]]:
     """A deck read on through its door into the house gives that piece back to the room it cuts into.
 

@@ -2361,7 +2361,8 @@ def trace_outlined_vector_floor_plan(
                                               columns=round_columns(drw, mm_per_pt=mm_per_pt), names_elsewhere=flat_names)
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
-        from pb_residential_room_cells import outdoors_kept_outside, without_wall_slits
+        from pb_residential_room_cells import named_by_what_is_printed_inside, outdoors_kept_outside, without_wall_slits
+        regions = named_by_what_is_printed_inside(regions, names_printed)
         regions = outdoors_kept_outside(regions, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
         regions = corrected_rooms(regions, page_index, mm_per_pt)

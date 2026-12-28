@@ -86,3 +86,45 @@ def test_robe_shelves_beds_and_tiles_are_no_fittings():
     tiles = [line((x, 0), (x, 4000)) for x in range(300, 4000, 300)] + [line((0, y), (4000, y)) for y in range(300, 4000, 300)]
     bed = [rect(1000, 0, 2500, 2000), rounded(1100, 50, 1700, 400), rounded(1800, 50, 2400, 400)]
     assert read([*tiles, *bed], [room("BED 1", 0, 0, 4000, 4000)], (4000, 4000)) == []
+
+
+def _kinds(*args):
+    return sorted(f["kind"] for f in read(*args))
+
+
+SAID = [(pt(300), pt(400), pt(700), pt(500), "900x1500", 0, 0, 0)]
+
+
+def test_a_plain_tray_is_known_by_its_printed_size_and_its_drain():
+    # a towel rail's box gives the plan enough ink to be read
+    tray, drain, other = rect(0, 0, 1500, 900), ring(750, 200, 45), [ring(2700, 2100, 30), ring(2700, 1900, 30)]
+    rooms = [room("ENS", 0, 0, 3000, 2400)]
+    assert "shower" in _kinds([tray, drain, *other], rooms, (3000, 2400), SAID)
+    assert "shower" not in _kinds([tray, *other], rooms, (3000, 2400), SAID)        # clear floor space has no drain
+    assert "shower" not in _kinds([tray, drain, *other], rooms, (3000, 2400))       # nor is a tray guessed where no size is printed
+
+
+def test_a_washing_machine_space_is_no_tub():
+    rooms = [room("LAUNDRY", 0, 0, 3000, 2400)]
+    ink = [rect(0, 0, 2000, 600), rounded(900, 100, 1300, 500), ring(2700, 2100, 30), ring(2700, 1900, 30)]
+    assert "kitchen_sink" in _kinds(ink, rooms, (3000, 2400))
+    assert "kitchen_sink" not in _kinds(ink, rooms, (3000, 2400), [(pt(1050), pt(270), pt(1150), pt(330), "WM", 0, 0, 0)])
+
+
+def test_an_island_is_whole_though_its_stools_break_its_line():
+    drawings = [rect(1000, 0, 4000, 600), rect(2100, 60, 2700, 540), *[ring(x, y, 80) for x in (2250, 2550) for y in (180, 420)],
+                rect(1200, 1700, 3800, 2600), rounded(2200, 1800, 2560, 2200), ring(2380, 2000, 30), *[ring(x, 2600, 150) for x in (1500, 2100, 2700, 3300)]]
+    island = next(f for f in read(drawings, [room("KITCHEN", 0, 0, 5000, 4000)], (5000, 4000)) if f["kind"] == "kitchen_island")
+    assert round(island["width_m"], 1) == 2.6
+
+
+def test_benches_meet_in_their_corner_and_run_round_a_leg():
+    # a sink bench on the back wall, a cooktop bench on the left one, and a leg out from the sink bench with no wall behind it
+    drawings = [line((600, 600), (2200, 600)), line((2200, 600), (2200, 2400)), line((2200, 2400), (2900, 2400)), line((2900, 2400), (2900, 0)),
+                rounded(1300, 100, 1700, 500), ring(1500, 300, 30),
+                line((600, 600), (600, 3000)), line((0, 3000), (600, 3000)), rect(60, 1200, 540, 1800), *[ring(x, y, 80) for x in (180, 420) for y in (1350, 1650)]]
+    found = read(drawings, [room("KITCHEN", 0, 0, 5000, 4000)], (5000, 4000))
+    back = next(f for f in found if f["kind"] == "kitchen_bench" and f["wall_side"] == "north")
+    leg = next(f for f in found if f["kind"] == "kitchen_island")
+    assert [round(v * MM, -2) for v in back["bounds_pt"]] == [0, 0, 2900, 600]
+    assert [round(v * MM, -2) for v in leg["bounds_pt"]] == [2200, 600, 2900, 2400]
