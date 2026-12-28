@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import csv
 import io
+import math
 from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA_VERSION = "pb_residential_takeoff_schedule.v1"
@@ -176,6 +177,38 @@ def printed_floor_area(text: str) -> float | None:
     """The floor area the sheet prints for its own plan, when it prints exactly one."""
     found = {float(m.group(2)) for m in _PRINTED_FLOOR_AREA_RE.finditer(" ".join(str(text or "").split())) if not m.group(1)}
     return found.pop() if len(found) == 1 else None
+
+
+_FLOOR_NAME_RE = re.compile(r"(?:LOWER |UPPER )?(?:BASEMENT|GROUND|FIRST|SECOND|THIRD|FOURTH|FIFTH|LEVEL)\b[A-Z0-9 ]{0,14}", re.IGNORECASE)
+_ITS_AREA_RE = re.compile(r"(?:A|AREA)?\s*[:=]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{2,5}(?:\.\d+)?)\s*(?:M\s?[2\u00b2]|SQ\.?\s?M\.?)", re.IGNORECASE)
+
+
+def floor_only_partly_read(words: Sequence[Sequence[Any]], regions: Sequence[Mapping[str, Any]], outline_m2: float | None) -> dict[str, Any] | None:
+    """A floor named with its area on the drawing itself, in no space traced and far larger than the outline: only a corner of that floor was read."""
+    from shapely.geometry import MultiPoint, Point, Polygon
+
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    if not rooms:
+        return None
+    read = max(outline_m2 or 0.0, sum(float(r.get("area_m2") or 0.0) for r in regions))
+    lines: dict[tuple, list] = {}
+    for w in words or ():
+        if len(w) >= 7:
+            lines.setdefault((w[5], w[6]), []).append(w)
+    said = [(" ".join(str(w[4]) for w in ws), ((min(w[0] for w in ws) + max(w[2] for w in ws)) / 2.0, (min(w[1] for w in ws) + max(w[3] for w in ws)) / 2.0),
+             min(max(w[2] for w in ws) - min(w[0] for w in ws), max(w[3] for w in ws) - min(w[1] for w in ws))) for ws in lines.values()]
+    drawing = MultiPoint([p for r in rooms for p in r.exterior.coords]).envelope                    # a table of areas stands beside the drawing, not in it
+    names = [(t, at, high) for t, at, high in said if _FLOOR_NAME_RE.fullmatch(t.strip())]
+    found = []
+    for t, at, _high in said:
+        m = _ITS_AREA_RE.fullmatch(t.strip())
+        if not m or not drawing.contains(Point(at)) or any(r.contains(Point(at)) for r in rooms):
+            continue
+        area = float(m.group(1).replace(",", ""))
+        near = [(math.dist(at, q), n) for n, q, high in names if math.dist(at, q) <= 2.5 * max(high, 4.0)]
+        if near and area >= 50.0 and area > 1.35 * read:
+            found.append({"name": min(near)[1].strip(), "area_m2": area})
+    return max(found, key=lambda f: f["area_m2"]) if found else None
 
 
 _LEVELS_PLAN_RE = re.compile(
@@ -402,7 +435,7 @@ def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
-                           printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
+                           printed_floor_area_m2: float | None = None, partly_read: Mapping[str, Any] | None = None, scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
                            niches: int = 0, printed_outdoors: Mapping[str, Any] | None = None, stands_on_the_ground: bool = False,
@@ -899,6 +932,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 if r["kind"] == "total":
                     r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
+    if partly_read:
+        for r in t.rows:
+            if r["quantity"] is not None:
+                r["status"] = REVIEW
+                if r["kind"] == "total" and r["section"] in ("Floors", "Ceilings", "External walls", "Internal walls", "Roof", "Slab", "Framing", "Doors and windows"):
+                    r["note"] = f"Only part of this floor was read: the plan prints {partly_read['area_m2']:,.0f} m² for {partly_read['name']}. {r['note']}".strip()
     if any(r["key"] == "outer_run" and r["status"] == REVIEW for r in t.rows):
         for r in t.rows:                                   # with the outside wall not settled, the openings are the ones found so far
             if (r["key"] in ("openings", "lintels", "glass", "architrave") or r["of"] in ("openings", "glass")) and r["quantity"] is not None and r["status"] == MEASURED:

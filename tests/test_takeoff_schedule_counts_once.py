@@ -192,3 +192,18 @@ def test_a_pavilion_and_a_studio_are_rooms():
     from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
 
     assert all(_OUTLINED_ROOM_RE.search(t) for t in ("PROPOSED PAVILION", "STUDIO")) and not _OUTLINED_ROOM_RE.search("STUDIOS PTY LTD")
+
+
+def test_a_floor_printed_far_larger_than_what_was_read_holds_every_figure():
+    from pb_residential_takeoff_schedule import floor_only_partly_read
+
+    line = lambda text, x, y, n: [(x + 30 * i, y, x + 30 * i + 28, y + 8, w, 0, n) for i, w in enumerate(text.split())]
+    corners = [{"polygon_pdf_pts": SQ(0, 0, 60, 60), "area_m2": 40.0}, {"polygon_pdf_pts": SQ(900, 500, 960, 560), "area_m2": 40.0}]
+    on_plan = line("BASEMENT 1", 400, 300, 1) + line("A: 1,958.08 m2", 390, 310, 2)
+    found = floor_only_partly_read(on_plan, corners, 80.0)
+    assert found == {"name": "BASEMENT 1", "area_m2": 1958.08}
+    assert floor_only_partly_read(line("BASEMENT 1", 1400, 300, 1) + line("A: 1,958.08 m2", 1390, 310, 2), corners, 80.0) is None      # a table beside the drawing
+    assert floor_only_partly_read(on_plan, corners, 1900.0) is None                                                                    # the floor was read
+    assert floor_only_partly_read(line("STORE", 400, 300, 1) + line("A: 1,958.08 m2", 390, 310, 2), corners, 80.0) is None
+    s = build(partly_read=found)
+    assert all(r["status"] == "Needs review" for r in s["rows"] if r["quantity"] is not None) and "BASEMENT 1" in row(s, "floor")["note"]

@@ -806,6 +806,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
     from pb_residential_takeoff_schedule import (
         build_takeoff_schedule,
+        floor_only_partly_read,
         levels_on_one_plan,
         niches_on_the_plan,
         printed_floor_area,
@@ -821,6 +822,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             nine_trade_takeoff.get("openings") or (),*listed_tags(source,page_index,plan_sheets))
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
+        partly_read=floor_only_partly_read(words, consolidated_regions, (outer_wall or {}).get("footprint_area_m2") if (outer_wall or {}).get("status") == "CANDIDATE" else None),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
         openings=result.get("openings") or (),
         storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
