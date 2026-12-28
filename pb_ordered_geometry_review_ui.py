@@ -883,7 +883,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     st.download_button(
                                         "Download Branded Client Quote (PDF)",
                                         data=generate_client_quote_pdf(live_cost, project_meta=_p_meta, company_profile=saved_rb,
-                                                                       signoff={**signoff, "acknowledgement_only": True},
+                                                                       signoff=signoff,
                                                                        unresolved=int((nine_trade.get("schedule") or {}).get("rows_needing_review") or 0)),
                                         file_name=f"planreader_page_{page['page_index']+1}_client_quote.pdf",
                                         mime="application/pdf",
