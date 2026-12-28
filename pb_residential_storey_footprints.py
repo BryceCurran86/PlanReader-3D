@@ -304,6 +304,10 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
         for i, p in enumerate(over_all, 1):
             out[int(p["page_index"])] = {"level": top["level"] + i, "shift_to_lowest_pts": None, "storey_below": True, "storey_above": i < len(over_all), "outline_above": None,
                                          "stacked_by": "titles_over_a_floor_not_traced"}
+    for i, s in out.items():                                # a basement reaching past the floor over it has ground or paving there, never a roof with gutters
+        span = storey_span(titles.get(i))
+        if span and span[1] <= -1:
+            s["under_ground"] = True
     return out
 
 

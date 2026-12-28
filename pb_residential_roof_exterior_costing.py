@@ -670,6 +670,9 @@ def extract_and_measure_roof_exterior_envelope(
     if outer_wall_unread:     # rooms joined across their walls are not the building's outline
         building_env_m2 = building_perim_m = 0.0
         roof_plan_area_m2 = eaves_soffit_area_m2 = fascia_lm = gutter_lm = None
+    under_ground = bool((storey or {}).get("under_ground"))
+    if under_ground and not drawn_roof:
+        roof_plan_area_m2 = eaves_soffit_area_m2 = fascia_lm = gutter_lm = None
     if above_not_traced:      # this storey's roof starts where the one above stops, and that line is not known
         roof_plan_area_m2 = eaves_soffit_area_m2 = fascia_lm = gutter_lm = None
     # An outline alone does not say there are eaves: a parapet or box-gutter roof has none.
@@ -818,6 +821,7 @@ def extract_and_measure_roof_exterior_envelope(
             "roof_area_table": roof_table,
             "roof_outline_basis": (
                 "roof_plan" if drawn_roof else
+                "under_ground" if under_ground else
                 "storey_above_not_traced" if above_not_traced else
                 "joined_rooms" if footprint is None
                 else "outer_wall_line_less_storey_above" if (storey or {}).get("outline_above") is not None else "outer_wall_line"

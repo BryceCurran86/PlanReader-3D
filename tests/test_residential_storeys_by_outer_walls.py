@@ -101,3 +101,17 @@ def test_a_roof_under_a_floor_that_was_not_traced_is_never_settled():
     held, settled = roof("storey_above_not_traced"), roof("outer_wall_line")
     assert held["roof"][0] == held["gutter"][0] == "Needs review" and "was not traced" in held["roof"][1]
     assert settled["roof"][0] == "Measured"
+
+
+def test_a_basement_reaching_past_the_floor_above_has_no_gutters_there():
+    out = storeys_by_their_outer_walls([level(2, GROUND), level(3, GROUND), level(4, UPPER)], {2: "BASEMENT PLAN", 3: "GROUND FLOOR PLAN", 4: "FIRST FLOOR PLAN"})
+    assert out[2].get("under_ground") and not out[3].get("under_ground") and not out[4].get("under_ground")
+
+
+def test_a_roof_that_cannot_be_measured_is_listed_for_review_but_a_basement_lists_none():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    rows = lambda basis: {r["key"]: r for r in build_takeoff_schedule({"roof_and_exterior": {"roof_and_drainage": {"roof_outline_basis": basis}}})["rows"]}
+    held = rows("storey_above_not_traced")["roof"]
+    assert held["quantity"] is None and held["status"] == "Needs review" and "was not traced" in held["note"]
+    assert "roof" not in rows("under_ground")

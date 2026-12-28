@@ -758,6 +758,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     r["note"] = (f"The floor above reaches {floor_above_past_m2:,.1f} m² past this one. If that part stands on the ground, "
                                  f"it needs a slab that is not counted here. {r['note']}").strip()
     if roof.get("roof_outline_basis") == "storey_above_not_traced":
+        if not any(r["key"] == "roof" for r in t.rows):
+            add("roof", "Roof", "Total roof area, on the slope", None, "m²", ("Roofing",), always=True,
+                note="A floor above reaches over this one, but its outside wall was not traced, so how much roof is left here is not known")
         for r in t.rows:
             if r["section"] == "Roof" and r["quantity"] is not None and r["key"] != "downpipes":
                 r["status"] = REVIEW
