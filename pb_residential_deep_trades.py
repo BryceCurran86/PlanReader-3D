@@ -694,64 +694,20 @@ def build_hardware_and_screens_schedule(
     hardware_annotations: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Derive door hardware (hinges, lift-off hinges, levers, cavity kits, stops) + window reveals & flyscreens."""
-    butt_hinges = 0
-    lift_off_hinges = 0
-    entrance_sets = 0
-    privacy_sets = 0
-    passage_sets = 0
-    cavity_kits = 0
-    door_stops = 0
-    weather_seals = 0
-    window_reveals_lm = 0.0
-    flyscreen_count = 0
+    from pb_residential_opening_takeoff import hardware
 
-    for op in openings:
-        cat = str(op.get("opening_category") or op.get("category") or "").lower()
-        loc = str(op.get("wall_location") or "").lower()
-        adj = " ".join(str(n) for n in (op.get("adjacent_room_names") or ())).upper()
-        w_mm = float(op.get("measured_opening_width_mm") or op.get("opening_width_mm") or op.get("width_mm") or 0.0)
-        h_mm = float(op.get("opening_height_mm") or op.get("head_height_mm") or op.get("height_mm") or 0.0)
-
-        if cat == "window":
-            if w_mm > 0 and h_mm > 0:
-                window_reveals_lm += 2.0 * (w_mm + h_mm) / 1000.0
-            glaz = str(op.get("glazing_type") or "").lower()
-            if "fixed" not in glaz:
-                flyscreen_count += 1
-        elif cat == "hinged_door":
-            is_wc_bath = bool(re.search(r"\b(?:WC|TOILET|POWDER|BATH|BATHROOM|ENS\.?|ENSUITE)\b", adj))
-            if is_wc_bath:
-                lift_off_hinges += 3
-                privacy_sets += 1
-            elif loc == "external":
-                butt_hinges += 3
-                entrance_sets += 1
-                weather_seals += 1
-            else:
-                butt_hinges += 3
-                passage_sets += 1
-            door_stops += 1
-        elif cat == "cavity_slider":
-            cavity_kits += 1
-            if re.search(r"\b(?:WC|TOILET|BATH|ENSUITE)\b", adj):
-                privacy_sets += 1
-            else:
-                passage_sets += 1
-        elif cat in ("sliding_door", "stacker", "corner_stacker"):
-            weather_seals += 1
-            flyscreen_count += 1
-
+    h = hardware(openings)
     return {
         "schema_version": DEEP_TRADES_SCHEMA_VERSION,
-        "standard_butt_hinges_no": butt_hinges,
-        "lift_off_hinges_no": lift_off_hinges,
+        "standard_butt_hinges_no": h["butt_hinges"],
+        "lift_off_hinges_no": h["lift_off_hinges"],
         "explicit_lift_off_annotations": len(hardware_annotations),
-        "entrance_locksets_no": entrance_sets,
-        "privacy_sets_no": privacy_sets,
-        "passage_lever_sets_no": passage_sets,
-        "cavity_slider_track_and_pull_kits_no": cavity_kits,
-        "door_stops_no": door_stops,
-        "external_weather_seals_no": weather_seals,
-        "window_timber_reveals_lm": round(window_reveals_lm, 3),
-        "flyscreens_operable_openings_no": flyscreen_count,
+        "entrance_locksets_no": h["entrance_sets"],
+        "privacy_sets_no": h["privacy_sets"],
+        "passage_lever_sets_no": h["passage_sets"],
+        "cavity_slider_track_and_pull_kits_no": h["cavity_kits"],
+        "door_stops_no": h["door_stops"],
+        "external_weather_seals_no": h["door_seals"],
+        "window_timber_reveals_lm": h["reveals_lm"],
+        "flyscreens_operable_openings_no": h["opening_windows"],
     }

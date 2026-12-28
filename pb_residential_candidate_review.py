@@ -236,6 +236,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         if corrections_for(page_index):
             result["openings"]=corrected_openings(result.get("openings",()),page_index,scale,_drawn_lines)
             result["regions"]=corrected_rooms(result.get("regions",()),page_index,scale)
+    # what the door and window schedules say of each tag besides its size
+    from pb_residential_opening_schedule import listed_tags, say_on_openings, schedule_for
+    from pb_residential_opening_takeoff import doors_by_their_schedule, schedule_against_plan
+    plan_sheets=tuple(int(s["page_index"]) for s in (registration or {}).get("sheets") or () if s.get("classification")=="floor_plan")
+    opening_schedule=schedule_for(source,page_index,plan_sheets)
+    if opening_schedule: result["openings"]=doors_by_their_schedule(result.get("openings") or (),opening_schedule)
     raw_regions = _bind_native_room_labels_to_unclassified_regions(
         result.get("regions", ()),
         words,
@@ -749,6 +755,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         niches_on_the_plan,
         printed_floor_area,
     )
+    if opening_schedule:
+        say_on_openings(nine_trade_takeoff.get("openings") or (),opening_schedule)
+        nine_trade_takeoff["opening_schedule_check"]=schedule_against_plan(
+            nine_trade_takeoff.get("openings") or (),*listed_tags(source,page_index,plan_sheets))
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
@@ -818,7 +828,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
                 nine_trade_takeoff, complete_trades, framing_cutting_list=framing_cut,
             )
             hardware_sched = build_hardware_and_screens_schedule(
-                openings["openings"], hardware_annotations=openings.get("hardware_annotations") or (),
+                nine_trade_takeoff.get("openings") or openings["openings"], hardware_annotations=openings.get("hardware_annotations") or (),
             )
             tabular_schedules = parse_tabular_schedules(_doc_deep)
             tabular_schedules["cross_check"] = cross_check_schedules_against_openings(
