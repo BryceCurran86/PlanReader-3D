@@ -1542,6 +1542,10 @@ def trace_outlined_vector_floor_plan(
         if grey_walls:
             from pb_residential_grey_walls import old_walls_in_black
             drw = old_walls_in_black(drw, mm_per_pt)
+        # An office that draws its walls whole and lays a white patch at each opening: read what the sheet shows, not what lies under it.
+        from pb_residential_drawn_over import whole_plan_as_seen
+        from pb_residential_swing_door_arcs import find_swing_arcs
+        drw = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt) or drw
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
         named, _ = _collect_strips(wall_ink)
         dark = _collect_dark_painted_source_wall_strips(wall_ink)

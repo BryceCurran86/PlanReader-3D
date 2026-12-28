@@ -44,13 +44,59 @@ def _joined(segments: Sequence[tuple[float, float, float]]) -> list[tuple[float,
     return [(a, b, c) for a, b, c in out]
 
 
+def _own_frame(across: Sequence[tuple[float, float, float]], span: tuple[float, float], level: float, height: float) -> tuple | None:
+    """The two sides, and the two levels, of a box drawn tightly round a number: a background for the words, not a pair of ticks."""
+    near = [line for line in across if line[1] <= level <= line[2] and line[2] - line[1] <= 2.2 * height]
+    for left in near:
+        if not -0.2 * height <= span[0] - left[0] <= 0.5 * height:
+            continue
+        for right in near:
+            if -0.2 * height <= right[0] - span[1] <= 0.5 * height and abs(left[1] - right[1]) <= 0.1 and abs(left[2] - right[2]) <= 0.1:
+                return left, right, round(left[1], 1), round(left[2], 1)
+    return None
+
+
+FEWEST_SPACED = 6
+
+
+def with_spaced_thousands(tokens: Iterable[tuple[str, tuple[float, float, float, float]]]) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Sizes written with a space for the thousands ("3 500") as one number, on a sheet that writes six or more of them that way.
+
+    A word reader hands over "3" and "500". They are one size when they stand on one line a space apart; two sizes side by side on a
+    chain stand further off, and a wall's thickness (70, 90) is never the thousands of anything that long.
+    """
+    tokens = [(str(t).strip(), tuple(float(v) for v in b)) for t, b in tokens]
+    heads = [(i, t, b) for i, (t, b) in enumerate(tokens) if re.fullmatch(r"[1-9]|[1-3]\d", t)]
+    tails = [(i, t, b) for i, (t, b) in enumerate(tokens) if re.fullmatch(r"\d{3}", t)]
+    pairs, used = {}, set()
+    for i, head, a in heads:
+        best = None
+        for j, tail, b in tails:
+            if j in used:
+                continue
+            if b[2] - b[0] >= b[3] - b[1]:                             # level: the thousands stand to the left
+                high, off, gap = b[3] - b[1], abs((a[1] + a[3]) - (b[1] + b[3])) / 2, b[0] - a[2]
+            else:                                                      # turned to read upwards: they stand below
+                high, off, gap = b[2] - b[0], abs((a[0] + a[2]) - (b[0] + b[2])) / 2, a[1] - b[3]
+            if off <= 0.15 * high and -0.1 * high <= gap <= 0.45 * high and (best is None or gap < best[0]):
+                best = (gap, j, tail, b)
+        if best is not None:
+            _gap, j, tail, b = best
+            used.add(j)
+            pairs[i] = (j, (head + tail, (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))))
+    if len(pairs) < FEWEST_SPACED:
+        return tokens
+    gone = {j for j, _joined_up in pairs.values()}
+    return [pairs[i][1] if i in pairs else token for i, token in enumerate(tokens) if i not in gone]
+
+
 def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
                         drawings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Each printed number with the one drawn interval it is centred on."""
     segments = _axis_segments(drawings)
     lines = {axis: _joined(segments[axis]) for axis in segments}
     found = []
-    for text, (x0, y0, x1, y1) in tokens:
+    for text, (x0, y0, x1, y1) in with_spaced_thousands(tokens):
         if not _NUMBER.fullmatch(text.strip()):
             continue
         value = float(text.replace(",", ""))
@@ -63,6 +109,10 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
                       if abs(line[0] - level) <= 1.6 * height and line[1] < centre < line[2] and line[2] - line[1] >= MIN_LINE_PT)
         for _gap, (at, lo, hi) in near[:3]:
             across = lines["v" if axis == "h" else "h"]
+            frame = _own_frame(across, (x0, x1) if axis == "h" else (y0, y1), level, height)
+            if frame and at in (frame[2], frame[3]):
+                continue                                               # the edge of the box the number stands in
+            across = [line for line in across if line not in frame[:2]] if frame else across
             stops = sorted({round(p, 2) for p, a, b in across if a - 0.6 <= at <= b + 0.6 and lo - 1.0 <= p <= hi + 1.0} | {lo, hi})
             left = max((p for p in stops if p < centre - 0.2), default=None)
             right = min((p for p in stops if p > centre + 0.2), default=None)

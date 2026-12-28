@@ -207,3 +207,17 @@ def test_a_floor_printed_far_larger_than_what_was_read_holds_every_figure():
     assert floor_only_partly_read(line("STORE", 400, 300, 1) + line("A: 1,958.08 m2", 390, 310, 2), corners, 80.0) is None
     s = build(partly_read=found)
     assert all(r["status"] == "Needs review" for r in s["rows"] if r["quantity"] is not None) and "BASEMENT 1" in row(s, "floor")["note"]
+
+
+def test_a_count_is_held_when_the_plan_draws_doors_that_were_not_placed():
+    from pb_residential_takeoff_schedule import openings_seen_but_not_placed
+
+    arc = lambda why="no_unique_wall_gap_for_closed_leaf": {"centre_pdf_pts": [1.0, 1.0], "reason": why}
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc()] * 13}, 3) == 13
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc()], "sliding_panels_without_a_name": [{}]}, 5) == 2
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc()] * 2}, 22) == 0                 # two robe doors among twenty-two
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc("wall_gap_claimed_twice")] * 4}, 9) == 0
+    assert openings_seen_but_not_placed(None, 0) == 0
+    row = {r["key"]: r for r in build_takeoff_schedule(copy.deepcopy(TAKEOFF), regions=REGIONS, outer_wall=OUTER, openings_left_out=13)["rows"]}
+    assert row["openings"]["status"] == "Needs review" and "13 more doors" in row["openings"]["note"]
+    assert row["inner_wall"]["status"] == "Needs review" and row["floor"]["status"] == "Measured"

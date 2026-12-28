@@ -183,6 +183,16 @@ _FLOOR_NAME_RE = re.compile(r"(?:LOWER |UPPER )?(?:BASEMENT|GROUND|FIRST|SECOND|
 _ITS_AREA_RE = re.compile(r"(?:A|AREA)?\s*[:=]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{2,5}(?:\.\d+)?)\s*(?:M\s?[2\u00b2]|SQ\.?\s?M\.?)", re.IGNORECASE)
 
 
+MOST_LEFT_OUT, MOST_LEFT_OUT_SHARE = 2, 0.125
+
+
+def openings_seen_but_not_placed(audit: Mapping[str, Any] | None, placed: int) -> int:
+    """Door swings and sliding panels the plan draws that no wall opening was found for, when they are too many to call the count complete; else 0."""
+    swings = [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") != "wall_gap_claimed_twice"]
+    left = len(swings) + len((audit or {}).get("sliding_panels_without_a_name") or ())
+    return left if left > MOST_LEFT_OUT or (left and left / (left + placed) > MOST_LEFT_OUT_SHARE) else 0
+
+
 def floor_only_partly_read(words: Sequence[Sequence[Any]], regions: Sequence[Mapping[str, Any]], outline_m2: float | None) -> dict[str, Any] | None:
     """A floor named with its area on the drawing itself, in no space traced and far larger than the outline: only a corner of that floor was read."""
     from shapely.geometry import MultiPoint, Point, Polygon
@@ -435,7 +445,7 @@ def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
-                           printed_floor_area_m2: float | None = None, partly_read: Mapping[str, Any] | None = None, scale_unconfirmed: bool = False,
+                           printed_floor_area_m2: float | None = None, partly_read: Mapping[str, Any] | None = None, openings_left_out: int = 0, scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
                            niches: int = 0, printed_outdoors: Mapping[str, Any] | None = None, stands_on_the_ground: bool = False,
@@ -938,6 +948,14 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 if r["kind"] == "total" and r["section"] in ("Floors", "Ceilings", "External walls", "Internal walls", "Roof", "Slab", "Framing", "Doors and windows"):
                     r["note"] = f"Only part of this floor was read: the plan prints {partly_read['area_m2']:,.0f} m² for {partly_read['name']}. {r['note']}".strip()
+    if openings_left_out:
+        for r in t.rows:                                   # a door left out changes the walls and skirting beside it too
+            if (r["key"] in ("openings", "lintels", "glass", "architrave", "skirting", "tile_skirting", "inner_wall", "outer_wall")
+                    or r["of"] in ("openings", "lintels", "glass", "skirting")) and r["quantity"] is not None and r["status"] == MEASURED:
+                r["status"] = REVIEW
+                if r["kind"] == "total":
+                    r["note"] = (f"The plan draws {openings_left_out} more doors or sliding panels than could be placed in a wall, so "
+                                 f"{'this count is short' if r['key'] == 'openings' else 'check this at the doors'}. {r['note']}").strip()
     if any(r["key"] == "outer_run" and r["status"] == REVIEW for r in t.rows):
         for r in t.rows:                                   # with the outside wall not settled, the openings are the ones found so far
             if (r["key"] in ("openings", "lintels", "glass", "architrave") or r["of"] in ("openings", "glass")) and r["quantity"] is not None and r["status"] == MEASURED:
