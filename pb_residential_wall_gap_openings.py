@@ -1378,6 +1378,33 @@ def widths_printed_at_tags(words, *, mm_per_pt: float) -> dict[str, tuple[float,
     return out
 
 
+FEWEST_SIZED_LINES, DOOR_HIGH_MM = 3, (1950.0, 2750.0)
+SAME_AS_PRINTED_MM = (-80.0, 200.0)
+
+
+def widths_in_the_tags_line(words) -> dict[str, float]:
+    """The width of each window and door tagged once in full, "W04 - 600 x 2400" or "D03 2100 x 820", the size following in the tag's own words.
+
+    Which number is the height is told by the doors: the one that is a door's height on every one of them. No doors, or no telling: nothing.
+    """
+    read: dict[str, set[tuple[float, float]]] = {}
+    texts = [str(w[4]).strip().upper() for w in words or ()]
+    for i, tag in enumerate(texts):
+        if not (_WINDOW_TAG_RE.fullmatch(tag) or _DOOR_TAG_RE.fullmatch(tag)):
+            continue
+        run = "".join(texts[i + 1:i + 5])
+        if m := re.match(r"^[-\u2013:]?(\d?,?\d{3})[X\u00d7](\d?,?\d{3})(?!\d)", run):
+            read.setdefault(tag, set()).add(tuple(float(v.replace(",", "")) for v in m.groups()))
+    sizes = {t: next(iter(v)) for t, v in read.items() if len(v) == 1}
+    if len(sizes) < FEWEST_SIZED_LINES:
+        return {}
+    doors = [v for t, v in sizes.items() if _DOOR_TAG_RE.fullmatch(t)]
+    as_high = [bool(doors) and all(DOOR_HIGH_MM[0] <= v[k] <= DOOR_HIGH_MM[1] for v in doors) for k in (0, 1)]
+    if as_high[0] == as_high[1]:
+        return {}
+    return {t: v[1] if as_high[0] else v[0] for t, v in sizes.items()}
+
+
 def _shares_the_gap(a, b, near_pt: float) -> bool:
     """Two boxes that lie the same way, one against the other's face, along the same length of wall."""
     k = 0 if a[2] - a[0] >= a[3] - a[1] else 1
@@ -2101,6 +2128,35 @@ def detect_drawn_plan_openings(
                 angled_ends=[p for q in askew for p in ((q[0], q[1]), (q[2], q[3]))],
             ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         given = {t: w for t, w in (scheduled_widths or {}).items() if t not in at_tag} if angled_walls and not askew else {}
+        in_line = widths_in_the_tags_line(tag_words) if angled_walls and not askew else {}
+        if in_line:           # the plan itself prints the width in the tag's line: one read much narrower or wider is not all of it
+            wrong = [o for o in others if (wide := in_line.get(str(o.get("label") or "").upper()))
+                     and not SAME_AS_PRINTED_MM[0] <= float(o.get("gap_width_mm") or wide) - wide <= SAME_AS_PRINTED_MM[1]]
+            for strength in (0.7 * weight, 0.3):
+                sound = [*(doors.get("openings") or ()), *(o for o in others if o not in wrong)]
+                carried = {str(o.get("label") or "").upper() for o in sound}
+                segs_here = [q[:5] for q in _axis_segments(drawings, arc_paths)]
+                left = [(t, (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in tag_words
+                        if (t := str(w[4]).strip().upper()) in in_line and t not in carried]
+                # what was read there without a name is this one, and takes its name and its full width
+                named = [o["bounds_pdf_pts"] for o in sound if o.get("label")]
+                got = openings_between_wall_ends(segs_here, left, mm_per_pt=mm_per_pt, weight=strength, taken=named, widths=in_line)
+                got += sliders_of_scheduled_width(segs_here, [t for t in left if t[0] not in {g["label"] for g in got}],
+                                                  mm_per_pt=mm_per_pt, weight=strength, taken=[*named, *(g["bounds_pdf_pts"] for g in got)], widths=in_line)
+                for g in got:
+                    box, wide = g["bounds_pdf_pts"], in_line[g["label"]]
+                    if not _centre_inside(box, region_of_interest, MAX_WALL_MM / mm_per_pt):
+                        continue
+                    hung = [o for o in doors.get("openings") or () if _boxes_meet(box, o["bounds_pdf_pts"]) and not _corner_to_corner(box, o["bounds_pdf_pts"])]
+                    if hung:             # the swing was read: the tag says which door it is
+                        if len(hung) == 1 and not hung[0].get("label"):
+                            hung[0].update(label=g["label"], tag_bound=True, printed_width_mm=wide)
+                        continue
+                    others = [o for o in others if not (_boxes_meet(box, o["bounds_pdf_pts"]) and not _corner_to_corner(box, o["bounds_pdf_pts"]))
+                              and not any(o is x and x["label"] == g["label"] for x in wrong)]
+                    others.append(dict(g, printed_width_mm=wide, width_mm=wide,
+                                       opening_category=g["opening_category"] if g["opening_category"] != "open_passage" else "sliding_door" if wide > 1300.0 else "door",
+                                       evidence_basis="gap_between_wall_ends_as_wide_as_the_size_in_its_tags_line"))
         if given:             # the schedule says how wide each one is: a gap of that size beside its tag
             read_so_far = [*(doors.get("openings") or ()), *others]
             carried = {re.sub(r"[\s-]", "", str(o.get("label") or "").upper()) for o in read_so_far}
