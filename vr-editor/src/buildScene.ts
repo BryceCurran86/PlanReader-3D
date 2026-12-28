@@ -13,7 +13,9 @@ import {
   openingFits, wallHeightAt, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
   draftShape, validCeiling, validEditedWall, joinedWallEdit, rotateDraftWallTo,
 } from "./buildPlacement.ts";
-import type { BuildAction, BuildHit, BuildSizes, BuildState, CeilingDraft, PlanPoint, PlacedWall, WallSnapOptions, WallVisual } from "./buildPlacement.ts";
+import type { BuildAction, BuildHit, BuildSizes, BuildState, CeilingDraft, PlanPoint, PlacedWall, SquareMove, WallSnapOptions, WallVisual } from "./buildPlacement.ts";
+import {flushDelta,furthest,moveWalls,squareDelta,stretchCarries,stretchWall,wallRun,wallsToMove} from "./squareWallEdit.ts";
+const GHOST_WALLS=24;
 import type { WallAdditionOpening } from "./wallAdditionProtocol.ts";
 import {localDoorMotion,stackerPanels} from "./localDoorMotion.ts";
 import { exactDraftOpening } from "./vrDraftGeometry.ts";
@@ -718,6 +720,35 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     line=openingOutline(changed??previous,nextOpening);
     action={kind:"exact-local-opening",proposalId:previous.proposalId,openingId,
       field:"offset",valueMm:offsetMm};
+  } else if (gesture.kind === "wall" && connected && state && options.square !== false && state.walls.includes(gesture.previous)) {
+    const {previous,mode,from,stretchStart}=gesture,end=stretchStart?"start" as const:"end" as const,radius=options.magnetic===false?0:Math.min(.2,(options.magneticDistanceM??.22)*.6);
+    const run=wallRun(previous),raw:PlanPoint=[to[0]-from[0],to[1]-from[1]];
+    let result:ReturnType<typeof furthest>,square:SquareMove,distance:number;
+    if(mode==="move"){
+      const ids=wallsToMove(state.walls,previous.proposalId,options.wholeSide),d=flushDelta(state.walls,ids,squareDelta(state.walls,ids,raw),radius);
+      distance=Math.hypot(...d);if(distance<.01)return null;
+      result=furthest(k=>moveWalls(state.walls,ids,[d[0]*k,d[1]*k]),distance);
+      square={kind:"move",ids,delta:result.result.edit?.delta??d};
+    }else{
+      const out:PlanPoint=stretchStart?[-run.u[0],-run.u[1]]:run.u,moving=previous[end],carries=stretchCarries(state.walls,previous.proposalId,end,options.wholeSide);
+      let along=raw[0]*out[0]+raw[1]*out[1];
+      if(carries.length){const d=flushDelta(state.walls,carries,[out[0]*along,out[1]*along],radius);along=d[0]*out[0]+d[1]*out[1];}
+      else if(options.magnetic!==false){
+        const snapTo=snapDraftWallPoint({walls:state.walls.filter(w=>w!==previous&&w.scopeKey===previous.scopeKey)},gesture.levelId,[moving[0]+out[0]*along,moving[1]+out[1]*along],gesture.anchor,{...options,magnetic:true,verifiedAnchors:[],wallSegments:[]});
+        if(snapTo&&(snapTo.kind==="corner"||snapTo.kind==="wall-face"))along=(snapTo.point[0]-moving[0])*out[0]+(snapTo.point[1]-moving[1])*out[1];
+      }
+      distance=Math.abs(along);if(distance<.01)return null;
+      result=furthest(k=>stretchWall(state.walls,previous.proposalId,end,along*k,options.wholeSide),distance);
+      const got=result.result.edit?.delta,done=got?got[0]*out[0]+got[1]*out[1]:along;
+      square={kind:"stretch",id:previous.proposalId,end,distanceM:done,...(options.wholeSide?{whole:true}:{})};
+    }
+    const edit=result.result.edit,old=new Set(state.walls),ghosts=edit?edit.walls.filter(w=>!old.has(w)):undefined;
+    const shape=edit?.walls.find(w=>w.proposalId===previous.proposalId)??previous;
+    valid=!!edit&&(ghosts??[]).every(validEditedWall);
+    line=[new THREE.Vector3(shape.start[0],shape.heightM,shape.start[1]),new THREE.Vector3(shape.end[0],shape.heightM,shape.end[1])];
+    const moved=Math.round((edit?Math.hypot(...edit.delta):distance)*1000),length=Math.round(planLength(shape.start,shape.end)*1000);
+    const hint=!valid?result.result.reason??"That size will not work.":(mode==="move"?"Moved "+moved+" mm":"Wall · "+length+" mm long")+(result.stopped?" · stops here: "+result.stopped.toLowerCase():"");
+    return {action:valid?{kind:"adjust" as const,previous,wall:shape,connected:true,allowTJunctions:true,square}:null,ghosts,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint} as Aim};
   } else if (gesture.kind === "wall") {
     const { previous, mode, from, anchor, stretchStart } = gesture;
     const moving = stretchStart ? previous.start : previous.end;
@@ -983,7 +1014,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
   scene.add(outline);
   // Local-only 3D moving-wall outline: shows where the entire wall will land
   // before release, including height, without moving any source-backed meshes.
-  const ghostPositions = new THREE.Float32BufferAttribute(new Float32Array(72),3);
+  const ghostPositions = new THREE.Float32BufferAttribute(new Float32Array(72*GHOST_WALLS),3);
   const ghostGeometry=new THREE.BufferGeometry().setAttribute("position",ghostPositions);
   const ghost=new THREE.LineSegments(ghostGeometry,new THREE.LineBasicMaterial({
     color:0x75f7db,transparent:true,opacity:0.9,depthTest:false}));
@@ -992,20 +1023,23 @@ export function createBuildOverlay(scene: THREE.Scene) {
   ghost.visible=false;
   scene.add(ghost);
   let lastGhost: readonly number[] | null = null;
-  function showWallGhost(shape:{start:PlanPoint;end:PlanPoint;heightM:number;assembly?:WallVisual["assembly"]}|null){
-    ghost.visible=!!shape;
-    if(!shape)return;
-    const {start,end,heightM}=shape,length=planLength(start,end);
-    if(length<.001){ghost.visible=false;return;}
-    const half=wallAssembly(shape.assembly).thicknessMm/2000;
-    const key=[start[0],start[1],end[0],end[1],heightM,half];
-    if(lastGhost && key.every((v,i)=>v===lastGhost![i]))return;
+  type GhostShape={start:PlanPoint;end:PlanPoint;heightM:number;assembly?:WallVisual["assembly"]};
+  /** Every wall an edit would change, so nothing moves on release that was not shown first. */
+  function showWallGhost(shown:GhostShape|readonly GhostShape[]|null){
+    const shapes=(shown===null?[]:Array.isArray(shown)?shown as readonly GhostShape[]:[shown as GhostShape]).filter(s=>planLength(s.start,s.end)>=.001).slice(0,GHOST_WALLS);
+    ghost.visible=shapes.length>0;
+    if(!shapes.length)return;
+    const key=shapes.flatMap(s=>[s.start[0],s.start[1],s.end[0],s.end[1],s.heightM,wallAssembly(s.assembly).thicknessMm]);
+    if(lastGhost&&key.length===lastGhost.length&&key.every((v,i)=>v===lastGhost![i]))return;
     lastGhost=key;
+    let index=0;
+    for(const {start,end,heightM,assembly} of shapes){
+    const length=planLength(start,end),half=wallAssembly(assembly).thicknessMm/2000;
     const nx=-(end[1]-start[1])/length*half,nz=(end[0]-start[0])/length*half;
     const points=[[start[0]+nx,.035,start[1]+nz],[end[0]+nx,.035,end[1]+nz],[end[0]-nx,.035,end[1]-nz],[start[0]-nx,.035,start[1]-nz],
       [start[0]+nx,heightM,start[1]+nz],[end[0]+nx,heightM,end[1]+nz],[end[0]-nx,heightM,end[1]-nz],[start[0]-nx,heightM,start[1]-nz]];
-    let index=0;
     for(const [a,b] of [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]])for(const i of [a,b])ghostPositions.setXYZ(index++,points[i][0],points[i][1],points[i][2]);
+    }
     ghostPositions.needsUpdate=true;
     ghostGeometry.setDrawRange(0,index);
   }

@@ -57,7 +57,10 @@ import type { ControlMode, HistoryAction, HistoryTarget, ResizeHistory } from ".
 import { DEFAULT_GESTURE_SETTINGS, DRAG_GAINS } from "./editorGestureSettings";
 import { MAGNET_DISTANCES } from "./wallMagnet";
 import { FootprintTools } from "./FootprintTools";
-import {commitLocalFootprint} from "./localFootprintEdit";
+import {squareResult} from "./buildPlacement";
+import {carryWallItems} from "./squareItems";
+import {furthest,moveWalls,squareDelta,stretchWall,wallSide,wallsToMove} from "./squareWallEdit";
+import type {SquareMove} from "./buildPlacement";
 import { footprintBounds, footprintDepth, footprintWidth, originalPlacement, previewFootprint, sameFootprint, projectWall, projectCeiling } from "./footprintResize";
 import type { FootprintBounds } from "./footprintResize";
 import { CataloguePricingPanel } from "./CataloguePricingPanel";
@@ -1076,17 +1079,18 @@ export function App() {
       const afterMap=resizeJournal.current.get(next.walls)??new WeakMap();afterMap.set(buildState.walls,{items:after,otherItems:before});resizeJournal.current.set(next.walls,afterMap);
       setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:after}));setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall sections split; compatible finishes and fittings retained.");return;
     }
-    if(action.kind==="adjust"||action.kind==="adjust-ceiling"||action.kind==="reshape-ceiling"||action.kind==="edit-local-outline"){
+    if(action.kind==="square-edit"||action.kind==="square-up"||action.kind==="adjust"||action.kind==="adjust-ceiling"||action.kind==="reshape-ceiling"||action.kind==="edit-local-outline"){
       const editLevel=buildLevel??(level==="all"&&buildState.designStoreys?.length&&(action.kind==="adjust"||action.kind==="adjust-ceiling")?action.previous.levelId:null);
       const next=updateBuild(buildState,action,scopeKey(manifest),editLevel,buildSizes);
-      if(next===buildState){setToolMessage("Edit rejected: check connected walls, openings and ceiling geometry.");return;}
+      const square=action.kind==="square-edit"||action.kind==="adjust"?action.square:undefined;
+      if(next===buildState){setToolMessage(action.kind==="square-up"?"These walls are already square, or a door or window leaves no room to straighten them.":square?squareResult(buildState.walls,square).reason??"That change does not fit.":"Edit rejected: check connected walls, openings and ceiling geometry.");return;}
       const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
-      const rehosted=action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
+      const squared=square?squareResult(buildState.walls,square).edit:action.kind==="square-up"?{walls:next.walls,carried:[],startShift:new Map<string,number>(),openings:[],added:[],delta:[0,0] as [number,number],removed:buildState.walls.filter(w=>!next.walls.some(n=>n.proposalId===w.proposalId)).map(w=>w.proposalId)}:null;
+      const rehosted=squared?carryWallItems(before,buildState.walls,squared):action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
       if(!rehosted){setToolMessage("Outline edit would invalidate a hosted fitting or combine incompatible finishes.");return;}
       const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,editLevel??undefined,buildState.walls):rehosted;
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
-      const readOffPlan=buildState.walls.some(w=>w.proposalId.startsWith("design-"));
-      const integrated=next.walls!==buildState.walls&&editLevel&&!readOffPlan?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
+      const integrated=next.walls!==buildState.walls&&editLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
       if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,editLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
       const items=retainRoomFinishes(integrated?.count?integrated.items:after,buildState.ceilings,buildState.walls,geometry.ceilings,geometry.walls);

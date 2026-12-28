@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {outlineArea} from "./localOutline.ts";
 export const SLAB_KINDS=["house","garage","driveway","alfresco"] as const;
 export type SlabKind=typeof SLAB_KINDS[number];
 export const SLAB_FINISHES=["plain","broom","exposed","polished","tile","carpet","timber","vinyl"] as const;
@@ -9,16 +10,48 @@ export const COSTED_SLAB_FINISHES=["broom","exposed","polished","tile","carpet",
 export type CostedSlabFinish=typeof COSTED_SLAB_FINISHES[number];
 export type SlabFinishAreas=Partial<Record<CostedSlabFinish,number>>;
 export const SLAB_FINISH_LABELS:Record<CostedSlabFinish,string>={broom:"Broom finish to independent slabs",exposed:"Exposed aggregate finish to independent slabs",polished:"Grind and polish to independent slabs",tile:"Floor tiling laid on independent slabs",carpet:"Carpet laid on independent slabs",timber:"Timber flooring laid on independent slabs",vinyl:"Vinyl flooring laid on independent slabs"};
-export type IndependentSlab={id:string;kind:SlabKind;levelId:string;x:number;z:number;widthM:number;depthM:number;topM:number;thicknessMm:number;finish?:SlabFinish};
-export function validSlab(s:IndependentSlab):boolean{return !!s&&typeof s.id==="string"&&s.id.length>0&&s.id.length<200&&typeof s.levelId==="string"&&s.levelId.length>0&&SLAB_KINDS.includes(s.kind)&&(s.finish===undefined||SLAB_FINISHES.includes(s.finish))&&[s.x,s.z,s.widthM,s.depthM,s.topM,s.thicknessMm].every(n=>Number.isFinite(n)&&Math.abs(n)<=10000)&&s.widthM>=.2&&s.widthM<=100&&s.depthM>=.2&&s.depthM<=100&&s.thicknessMm>=50&&s.thicknessMm<=600&&Math.abs(s.topM)<=30;}
-export function slabArea(s:IndependentSlab){return s.widthM*s.depthM;}
+export type IndependentSlab={id:string;kind:SlabKind;levelId:string;x:number;z:number;widthM:number;depthM:number;topM:number;thicknessMm:number;finish?:SlabFinish;
+ /** Corners as fractions of the width and depth, so an odd shape stretches, moves and snaps like a plain one. */
+ outline?:[number,number][]};
+export const SLAB_SHAPES=["rectangle","l-shape","t-shape","u-shape","cut-corner","triangle","round"] as const;
+export type SlabShape=typeof SLAB_SHAPES[number];
+export const SLAB_SHAPE_LABELS:Record<SlabShape,string>={rectangle:"Rectangle","l-shape":"L shape","t-shape":"T shape","u-shape":"U shape","cut-corner":"Cut corner",triangle:"Triangle",round:"Round"};
+export function slabShapeOutline(shape:SlabShape):[number,number][]|undefined{
+ if(shape==="l-shape")return [[0,0],[1,0],[1,.5],[.5,.5],[.5,1],[0,1]];
+ if(shape==="t-shape")return [[0,0],[1,0],[1,.4],[.7,.4],[.7,1],[.3,1],[.3,.4],[0,.4]];
+ if(shape==="u-shape")return [[0,0],[.3,0],[.3,.6],[.7,.6],[.7,0],[1,0],[1,1],[0,1]];
+ if(shape==="cut-corner")return [[0,0],[.7,0],[1,.3],[1,1],[0,1]];
+ if(shape==="triangle")return [[0,0],[1,1],[0,1]];
+ if(shape==="round")return Array.from({length:32},(_,i)=>{const a=i*Math.PI/16;return [Math.round((.5+.5*Math.cos(a))*1e4)/1e4,Math.round((.5+.5*Math.sin(a))*1e4)/1e4] as [number,number];});
+ return undefined;
+}
+const validOutline=(s:IndependentSlab)=>s.outline===undefined||Array.isArray(s.outline)&&s.outline.length>=3&&s.outline.length<=64&&s.outline.every(p=>Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&v>=-1e-6&&v<=1+1e-6))&&outlineArea(slabCorners(s))!==null;
+/** Turn picked corners into a slab. Returns null when the sides cross or it is too small. */
+export function slabFromCorners(base:Omit<IndependentSlab,"x"|"z"|"widthM"|"depthM"|"outline">,points:readonly [number,number][]):IndependentSlab|null{
+ if(points.length<3||outlineArea(points as [number,number][])===null)return null;
+ const mm=(n:number)=>Math.round(n*1000)/1000,xs=points.map(p=>p[0]),zs=points.map(p=>p[1]),x=mm(Math.min(...xs)),z=mm(Math.min(...zs)),widthM=mm(Math.max(...xs)-x),depthM=mm(Math.max(...zs)-z);
+ if(widthM<.2||depthM<.2)return null;
+ const clamp=(n:number)=>Math.max(0,Math.min(1,n)),outline=points.map(p=>[clamp((p[0]-x)/widthM),clamp((p[1]-z)/depthM)] as [number,number]);
+ const plain=points.length===4&&outline.every(p=>p.every(v=>v<1e-6||v>1-1e-6));
+ const slab:IndependentSlab={...base,x,z,widthM,depthM,...(plain?{}:{outline})};return validSlab(slab)?slab:null;
+}
+/** Move, add or remove one corner of any slab, keeping the others where they are. */
+export function editSlabCorner(s:IndependentSlab,index:number,edit:{to:[number,number]}|{insert:true}|{remove:true}):IndependentSlab|null{
+ const points=slabCorners(s),n=points.length;if(!Number.isInteger(index)||index<0||index>=n)return null;
+ if("to" in edit)points[index]=edit.to;
+ else if("insert" in edit){if(n>=64)return null;const a=points[index],b=points[(index+1)%n];points.splice(index+1,0,[(a[0]+b[0])/2,(a[1]+b[1])/2]);}
+ else {if(n<=3)return null;points.splice(index,1);}
+ const {x:_x,z:_z,widthM:_w,depthM:_d,outline:_o,...base}=s;return slabFromCorners(base,points);
+}
+export function validSlab(s:IndependentSlab):boolean{return !!s&&typeof s.id==="string"&&s.id.length>0&&s.id.length<200&&typeof s.levelId==="string"&&s.levelId.length>0&&SLAB_KINDS.includes(s.kind)&&(s.finish===undefined||SLAB_FINISHES.includes(s.finish))&&[s.x,s.z,s.widthM,s.depthM,s.topM,s.thicknessMm].every(n=>Number.isFinite(n)&&Math.abs(n)<=10000)&&s.widthM>=.2&&s.widthM<=100&&s.depthM>=.2&&s.depthM<=100&&s.thicknessMm>=50&&s.thicknessMm<=600&&Math.abs(s.topM)<=30&&validOutline(s);}
+export function slabArea(s:IndependentSlab){return s.outline?outlineArea(slabCorners(s))??0:s.widthM*s.depthM;}
 export function slabVolume(s:IndependentSlab){return slabArea(s)*s.thicknessMm/1000;}
-export function slabCorners(s:IndependentSlab):[number,number][]{return [[s.x,s.z],[s.x+s.widthM,s.z],[s.x+s.widthM,s.z+s.depthM],[s.x,s.z+s.depthM]];}
+export function slabCorners(s:IndependentSlab):[number,number][]{if(s.outline)return s.outline.map(([a,b])=>[s.x+a*s.widthM,s.z+b*s.depthM]);return [[s.x,s.z],[s.x+s.widthM,s.z],[s.x+s.widthM,s.z+s.depthM],[s.x,s.z+s.depthM]];}
 export function readSlabs(raw:unknown,levels?:ReadonlySet<string>):IndependentSlab[]{
  if(raw===undefined)return [];
  if(!Array.isArray(raw)||raw.length>100)throw Error("Invalid independent slabs");
  const ids=new Set<string>();
- return raw.map(v=>{if(!validSlab(v)||ids.has(v.id)||(levels&&!levels.has(v.levelId)))throw Error("Invalid independent slab geometry");ids.add(v.id);const {id,kind,levelId,x,z,widthM,depthM,topM,thicknessMm,finish}=v;return {id,kind,levelId,x,z,widthM,depthM,topM,thicknessMm,...(finish===undefined?{}:{finish})};});
+ return raw.map(v=>{if(!validSlab(v)||ids.has(v.id)||(levels&&!levels.has(v.levelId)))throw Error("Invalid independent slab geometry");ids.add(v.id);const {id,kind,levelId,x,z,widthM,depthM,topM,thicknessMm,finish,outline}=v;return {id,kind,levelId,x,z,widthM,depthM,topM,thicknessMm,...(finish===undefined?{}:{finish}),...(outline===undefined?{}:{outline:outline.map((p:[number,number])=>[p[0],p[1]] as [number,number])})};});
 }
 /** Procedural, scale-true (1 repeat per metre) finish pattern; visual only. */
 export function slabFinishTexture(finish:CostedSlabFinish){
@@ -50,16 +83,25 @@ export function createIndependentSlabs(scene: THREE.Scene) {
   const overlayMaterials = new Map(COSTED_SLAB_FINISHES.map(finish => [finish, new THREE.MeshStandardMaterial({
     ...SLAB_FINISH_MATERIALS[finish], map: overlayTextures.get(finish)!, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   })] as const));
-  type SlabMesh = THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+  type SlabMesh = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  const bodyKey = (s: IndependentSlab, t: number) => JSON.stringify([s.widthM, t, s.depthM, s.outline]);
+  /** Centred on the slab like a plain box, so moving and picking work the same for every shape. */
+  function body(s: IndependentSlab, t: number): THREE.BufferGeometry {
+    if (!s.outline) return new THREE.BoxGeometry(s.widthM, t, s.depthM);
+    const g = new THREE.ExtrudeGeometry(shapeOf(s), { depth: t, bevelEnabled: false });
+    g.rotateX(-Math.PI / 2); g.translate(0, -t / 2, 0); return g;
+  }
+  const shapeOf = (s: IndependentSlab) => new THREE.Shape(s.outline!.map(([a, b]) => new THREE.Vector2((a - .5) * s.widthM, (.5 - b) * s.depthM)));
   function syncOverlay(mesh: SlabMesh, slab: IndependentSlab, thickness: number) {
-    let overlay = mesh.children.find(c => c.userData.slabFinishOverlay) as THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial> | undefined;
+    let overlay = mesh.children.find(c => c.userData.slabFinishOverlay) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | undefined;
     const finish = slab.finish && slab.finish !== "plain" ? slab.finish : null;
     if (!finish) { if (overlay) { mesh.remove(overlay); overlay.geometry.dispose(); } return; }
-    const size = overlay?.geometry.parameters;
-    if (!overlay || size!.width !== slab.widthM || size!.height !== slab.depthM) {
-      const geometry = new THREE.PlaneGeometry(slab.widthM, slab.depthM);
+    const key = bodyKey(slab, 0);
+    if (!overlay || overlay.geometry.userData.key !== key) {
+      const geometry: THREE.BufferGeometry = slab.outline ? new THREE.ShapeGeometry(shapeOf(slab)) : new THREE.PlaneGeometry(slab.widthM, slab.depthM);
+      geometry.userData.key = key;
       const uv = geometry.getAttribute("uv");
-      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * slab.widthM, uv.getY(i) * slab.depthM);
+      if (!slab.outline) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * slab.widthM, uv.getY(i) * slab.depthM);
       uv.needsUpdate = true;
       if (overlay) { overlay.geometry.dispose(); overlay.geometry = geometry; }
       else {
@@ -101,16 +143,17 @@ export function createIndependentSlabs(scene: THREE.Scene) {
       const material = materials.get(slab.finish ?? "plain")!;
       let mesh = meshes.get(slab.id);
       if (!mesh) {
-        mesh = new THREE.Mesh(new THREE.BoxGeometry(slab.widthM, thickness, slab.depthM), material);
+        mesh = new THREE.Mesh(body(slab, thickness), material);
+        mesh.geometry.userData.key = bodyKey(slab, thickness);
         mesh.userData.slabId = slab.id;
         mesh.receiveShadow = true;
         meshes.set(slab.id, mesh);
         group.add(mesh);
       } else {
-        const size = mesh.geometry.parameters;
-        if (size.width !== slab.widthM || size.height !== thickness || size.depth !== slab.depthM) {
+        if (mesh.geometry.userData.key !== bodyKey(slab, thickness)) {
           mesh.geometry.dispose();
-          mesh.geometry = new THREE.BoxGeometry(slab.widthM, thickness, slab.depthM);
+          mesh.geometry = body(slab, thickness);
+          mesh.geometry.userData.key = bodyKey(slab, thickness);
         }
         mesh.material = material;
       }
@@ -144,8 +187,8 @@ export function createIndependentSlabs(scene: THREE.Scene) {
 }
 
 /** Local independent slabs never modify the imported source or shell. */
-export function addIndependentSlab(slabs:IndependentSlab[],id:string,levelId:string,kind:SlabKind,x:number,z:number):IndependentSlab[]{
- const next:IndependentSlab={id,levelId,kind,x,z,widthM:3,depthM:3,topM:.01,thicknessMm:100};
+export function addIndependentSlab(slabs:IndependentSlab[],id:string,levelId:string,kind:SlabKind,x:number,z:number,shape:SlabShape="rectangle"):IndependentSlab[]{
+ const outline=slabShapeOutline(shape),next:IndependentSlab={id,levelId,kind,x,z,widthM:3,depthM:3,topM:.01,thicknessMm:100,...(outline?{outline}:{})};
  return slabs.length<100&&!slabs.some(s=>s.id===id)&&validSlab(next)?[...slabs,next]:slabs;
 }
 export type SlabAdjustment="widthM"|"depthM"|"thicknessMm"|"x"|"z"|"topM";

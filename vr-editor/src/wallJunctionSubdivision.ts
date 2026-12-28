@@ -1,3 +1,4 @@
+import {wallAssembly} from "./wallProfiles.ts";
 import {planLength,projectOnWall,updateBuild,validWallLength} from "./buildPlacement.ts";
 import type {BuildState,BuildSizes,PlacedWall} from "./buildPlacement.ts";
 import {rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement.ts";
@@ -14,13 +15,16 @@ export function junctionOffsets(wall:PlacedWall,walls:readonly PlacedWall[]):num
   if(Math.abs(den)<1e-8)continue;
   const ax=peer.start[0]-wall.start[0],az=peer.start[1]-wall.start[1];
   const t=(ax*pz-az*px)/den,u=(ax*dz-az*dx)/den;
-  if(u< -1e-7||u>1+1e-7)continue;
   const offset=t*length;
+  // A wall read off a plan stops at the face of the one it meets, so its own line is followed the last few centimetres.
+  const read=wall.proposalId.startsWith("design-")||peer.proposalId.startsWith("design-"),span=Math.hypot(px,pz),near=read?Math.min(.2,(wallAssembly(wall.assembly).thicknessMm+wallAssembly(peer.assembly).thicknessMm)/2000+.02):0;
+  if(u*span< -near-1e-7||(u-1)*span>near+1e-7)continue;
+  if(read&&(offset<near+.05||offset>length-near-.05||Math.abs(den)<.17*length*span))continue;
   if(!validWallLength(offset)||!validWallLength(length-offset))continue;
   if(wall.openings.some(o=>offset>=o.offsetM-.001&&offset<=o.offsetM+o.widthM+.001))continue;
   // Use only intersections representable on the editor millimetre grid.
   const point:[number,number]=[Math.round((wall.start[0]+t*dx)*1000)/1000,Math.round((wall.start[1]+t*dz)*1000)/1000];
-  if(projectOnWall(wall,point).distance>.000001)continue;
+  if(projectOnWall(wall,point).distance>(read?.001:.000001))continue;
   if(!offsets.some(o=>Math.abs(o-offset)<.001))offsets.push(offset);
  }
  return offsets.sort((a,b)=>b-a);

@@ -7,6 +7,8 @@ import {localBuildingShell} from "../src/connectedDraftShell.ts";
 import {ceilingSurfaceArea} from "../src/ceilingFeatures.ts";
 import {roomFloorVertices,subdivideFloorRegions,roomFloorHostId,roomFloorCentre} from "../src/roomFloorRegions.ts";
 import {retainRoomFinishes,relocateFloorFixtures,currentItemPlacements} from "../src/itemPlacement.ts";
+import {carryWallItems} from "../src/squareItems.ts";
+import {squareResult} from "../src/buildPlacement.ts";
 import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
 import {pricedDesignGeometry} from "../src/vrAssemblyStudy.ts";
 const scene=starterManifest(),original=starterBuild(scene);
@@ -80,7 +82,8 @@ test("every starter wall stretches from either diamond with connected geometry a
   const preview=draftGesturePreview(gesture,STARTING_SIZES,ray,original,[sign*dx/length*.5,sign*dz/length*.5],{magnetic:true,magneticDistanceM:.22},true,1,1);
   assert.ok(preview?.action,w.proposalId+end);
   const next=run(original,preview.action);assert.notEqual(next,original);
-  const relocated=relocateFloorFixtures(furnishings,next.walls,level);
+  const carried=carryWallItems(furnishings,original.walls,squareResult(original.walls,preview.action.square).edit);
+  const relocated=relocateFloorFixtures(carried,next.walls,level);
   const retained=relocated&&retainRoomFinishes(relocated,original.ceilings,original.walls,next.ceilings,next.walls);
   assert.ok(retained,w.proposalId+end);
   assert.deepEqual(currentItemPlacements(retained.items,scene,next.walls,false,next.ceilings).map(p=>p.id).sort(),furnishings.items.map(p=>p.id).sort());

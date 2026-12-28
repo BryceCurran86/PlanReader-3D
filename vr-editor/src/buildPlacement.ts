@@ -8,6 +8,8 @@ import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
 import type { ExactWallField, OpeningField } from "./vrDraftGeometry.ts";
 import { editConnectedOutline,outlineArea,localOutline,outlineBoundary } from "./localOutline.ts";
 import {connectedWallEdit,looseWallEdit} from "./connectedWallEdit.ts";
+import {carryCeilings,carryPolygons,moveWalls,stretchWall,squareUpWalls} from "./squareWallEdit.ts";
+import type {SquareResult,WallEnd} from "./squareWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
 import type {WallAssembly} from "./wallProfiles.ts";
@@ -32,8 +34,10 @@ export const STARTING_SIZES: BuildSizes = { wallHeightM: 2.4, widthM: 0.9, heigh
 export const MAX_DRAFT_WALLS = 500;
 export const MAX_POLYGON_VERTICES = 128;
 
-export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number };
-export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number };
+export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number; groupId?:string; splitFrom?:string };
+export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly; floorDropM?:number; groupId?:string; splitFrom?:string };
+/** A square edit: slide whole walls sideways, or pull one end in or out. */
+export type SquareMove={kind:"move";ids:string[];delta:PlanPoint}|{kind:"stretch";id:string;end:WallEnd;distanceM:number;whole?:boolean};
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
   start: PlanPoint; end: PlanPoint; heightM: number; floorDropM?:number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile; junction?:"cove"|"square-set"|"shadowline"; previewFloorFinish?:import("./sourceRoomAppearance.ts").RoomFinishHint;
@@ -58,7 +62,10 @@ export type BuildAction =
   | { kind: "done" | "undo" | "redo" }
   | { kind: "place"; hit: BuildHit; id: string }
   | { kind: "saved"; proposalId: string }
-  | { kind: "adjust"; previous: PlacedWall; wall: PlacedWall; connected?: boolean; allowTJunctions?: boolean }
+  | { kind: "adjust"; previous: PlacedWall; wall: PlacedWall; connected?: boolean; allowTJunctions?: boolean; square?: SquareMove }
+  | { kind: "square-edit"; square: SquareMove }
+  | { kind: "square-up"; proposalIds?: string[] }
+  | { kind: "group-walls"; proposalIds: string[]; groupId: string | null }
   | { kind: "rotate-local-wall"; previous: PlacedWall; angleDeg:number; pivot:WallRotationPivot; relative?:boolean; connected?:boolean }
   | {kind:"reshape-ceiling";proposalId:string;polygon:PlanPoint[]}
   | { kind: "adjust-ceiling"; previous: CeilingDraft; ceiling: CeilingDraft }
@@ -180,7 +187,7 @@ export function snappedPoint(point: PlanPoint): PlanPoint | null {
 export type DraftWallSnap = { point: PlanPoint; kind: "corner" | "straight" | "grid" | "verified" | "wall-face";
   witness?: string };
 export type WallAxis = "auto" | "free" | "horizontal" | "vertical";
-export type WallSnapOptions = { magnetic?:boolean; magneticDistanceM?:number; preferredDraftId?:string|null; wallSegments?:readonly {start:PlanPoint;end:PlanPoint;objectId:string}[]; gridM?: 0.05 | 0.1 | 0.25; axis?: WallAxis;
+export type WallSnapOptions = { magnetic?:boolean; magneticDistanceM?:number; preferredDraftId?:string|null; square?:boolean; wholeSide?:boolean; wallSegments?:readonly {start:PlanPoint;end:PlanPoint;objectId:string}[]; gridM?: 0.05 | 0.1 | 0.25; axis?: WallAxis;
   verifiedAnchors?: readonly {point: PlanPoint; objectId: string}[] };
 export function snapDraftWallPoint(
   state: Pick<BuildState, "walls">,
@@ -361,6 +368,8 @@ export function ceilingsBesideMovedWall(ceilings:CeilingDraft[],previous:PlacedW
  });
  return moved?next:ceilings;
 }
+export const squareResult=(walls:readonly PlacedWall[],square:SquareMove):SquareResult=>square.kind==="move"
+  ?moveWalls(walls,square.ids,square.delta):stretchWall(walls,square.id,square.end,square.distanceM,square.whole);
 /** The walls after one of them is edited with its junctions kept. Drawn walls that meet exactly follow exactly; walls read off a plan,
  * which only nearly meet, are carried along as far as their own doors and windows allow. */
 export function joinedWallEdit(state:BuildState,previous:PlacedWall,wall:PlacedWall,allowT=false):PlacedWall[]|null{
@@ -595,7 +604,7 @@ export function updateBuild(
     if(!mid)return state;
     const actual=planLength(w.start,mid);
     const first={...w,end:mid,...(w.endHeightM!==undefined?{endHeightM:wallHeightAt(w,actual)}:{}),openings:w.openings.filter(o=>o.offsetM<offset)};
-    const second={...w,proposalId:action.newId,start:mid,...(w.endHeightM!==undefined?{heightM:wallHeightAt(w,actual)}:{}),openings:w.openings.filter(o=>o.offsetM>=offset).map(o=>({...o,offsetM:o.offsetM-actual}))};
+    const second={...w,splitFrom:w.splitFrom??w.proposalId,proposalId:action.newId,start:mid,...(w.endHeightM!==undefined?{heightM:wallHeightAt(w,actual)}:{}),openings:w.openings.filter(o=>o.offsetM>=offset).map(o=>({...o,offsetM:o.offsetM-actual}))};
     if(!validEditedWall(first)||!validEditedWall(second))return state;
     return checkpoint(state,{walls:state.walls.flatMap(x=>x===w?[first,second]:[x]),ceilings:state.ceilings});
   }
@@ -608,6 +617,27 @@ export function updateBuild(
     if(!walls||walls.some(w=>!state.walls.includes(w)&&!validEditedWall(w)))return state;
     const ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true)??state.ceilings:state.ceilings;
     return checkpoint(state,{walls,ceilings});
+  }
+  if(action.kind==="square-edit"||action.kind==="adjust"&&action.square){
+    const square=action.square!,edit=levelId?squareResult(state.walls,square).edit:null;
+    if(!edit)return state;
+    const before=new Map(state.walls.map(w=>[w.proposalId,w])),touched=edit.walls.filter(w=>before.get(w.proposalId)!==w);
+    if(edit.walls.length>MAX_DRAFT_WALLS||[...touched,...edit.carried.map(c=>c.wall)].some(w=>w.levelId!==levelId||w.scopeKey!==scopeKey)||touched.some(w=>!validEditedWall(w)))return state;
+    const ceilings=carryCeilings(state.ceilings,edit,c=>validCeiling(c.start,c.end)&&validCeilingFeatures(c));
+    const regions=state.floorFinishRegions??[],carried=regions.map(r=>{const polygon=r.levelId===levelId&&r.scopeKey===scopeKey?carryPolygons(r.polygon,edit):null;return polygon?{...r,polygon}:r;});
+    const floorFinishRegions=validFloorFinishRegions(carried,edit.walls)?carried:regions;
+    return checkpoint(state,{walls:edit.walls,ceilings,floorFinishRegions});
+  }
+  if(action.kind==="square-up"){
+    const next=levelId?squareUpWalls(state.walls,levelId,scopeKey,action.proposalIds):null;
+    if(!next||next.walls.some(w=>!state.walls.includes(w)&&!validEditedWall(w)))return state;
+    let ceilings=state.ceilings;for(const w of next.walls){const old=state.walls.find(o=>o.proposalId===w.proposalId);if(old&&old!==w)ceilings=ceilingsBesideMovedWall(ceilings,old,w);}
+    return checkpoint(state,{walls:next.walls,ceilings});
+  }
+  if(action.kind==="group-walls"){
+    const ids=new Set(action.proposalIds);
+    if(!ids.size||state.walls.filter(w=>ids.has(w.proposalId)&&w.scopeKey===scopeKey&&w.levelId===levelId).length!==ids.size)return state;
+    return checkpoint(state,{ceilings:state.ceilings,walls:state.walls.map(w=>{if(!ids.has(w.proposalId))return w;const {groupId:_,...plain}=w;return action.groupId?{...plain,groupId:action.groupId}:plain;})});
   }
   if (action.kind === "adjust") {
     const { previous, wall } = action;
