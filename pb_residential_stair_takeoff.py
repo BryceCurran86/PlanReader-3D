@@ -39,6 +39,15 @@ def _printed_on(stair: Mapping[str, Any], others: Sequence[Mapping[str, Any]], l
     return (risers, goings) if risers and drawn - 1 <= sum(n for n, _h in risers) <= max(25, 2 * drawn) else None
 
 
+def with_printed_sizes(stairs: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], mm_per_pt: float | None) -> list[dict[str, Any]]:
+    """The stairs with the risers and goings printed beside each on its own sheet (``printed_sizes``)."""
+    lines, out = _lines(words), [dict(s) for s in stairs or ()]
+    for s in out:
+        if s.get("tread_lines") and (said := _printed_on(s, [o for o in out if o is not s and o.get("bbox_pdf_pts")], lines, mm_per_pt)):
+            s["printed_sizes"] = [[list(v) for v in part] for part in said]
+    return out
+
+
 def _floor_levels(lines: Sequence[tuple[str, float, float]]) -> list[tuple[float, float, float]]:
     """Finished floor levels printed on the sheet, in mm, with where each is printed."""
     return [(int(m[1]) * 1000.0 + int(m[2].ljust(3, "0")), x, y) for t, x, y in lines
@@ -83,13 +92,14 @@ def stairs_on_this_floor(stairs: Sequence[Mapping[str, Any]], words: Sequence[Se
     keeps the flights it draws, as they are the ones that climb this storey."""
     again, lowest = set((storey or {}).get("stairs_also_above") or ()), not (storey or {}).get("storey_below")
     twice = drawn_on_two_floors(stairs, words, mm_per_pt)
-    here = [s for i, s in enumerate(stairs or ()) if s.get("tread_lines") and i not in twice and not (i in again and (lowest or list(s.get("directions") or ()) == ["UP"]))]
+    below = (storey or {}).get("stair_sizes_below") or {}
+    here = [dict(s, printed_sizes=s.get("printed_sizes") or below.get(i)) for i, s in enumerate(stairs or ()) if s.get("tread_lines") and i not in twice and not (i in again and (lowest or list(s.get("directions") or ()) == ["UP"]))]
     if not here:
         return None
     lines, risers, treads, rail, sizes, going_sizes, from_print = _lines(words), 0, 0, 0.0, set(), set(), 0
     for s in here:
         flights, going = [int(n) for n in s["tread_lines"]], int(s.get("going_mm") or 0)
-        printed = _printed_on(s, [o for o in stairs if o is not s and o.get("bbox_pdf_pts")], lines, mm_per_pt)
+        printed = _printed_on(s, [o for o in stairs if o.get("bbox_pdf_pts") and o["bbox_pdf_pts"] != s.get("bbox_pdf_pts")], lines, mm_per_pt) or s["printed_sizes"]
         if printed:
             up, along = printed
             n = sum(c for c, _h in up)
@@ -106,4 +116,4 @@ def stairs_on_this_floor(stairs: Sequence[Mapping[str, Any]], words: Sequence[Se
             "riser_mm": sorted(sizes), "rail_lm": round(rail, 3), "printed": from_print == len(here), "printed_on": from_print, "drawn_on_two_floors": len(twice)}
 
 
-__all__ = ["drawn_on_two_floors", "stairs_on_this_floor"]
+__all__ = ["drawn_on_two_floors", "stairs_on_this_floor", "with_printed_sizes"]

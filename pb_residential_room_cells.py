@@ -912,6 +912,22 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
     return sorted(set(left))
 
 
+LEGEND_LINES = 4
+
+
+def names_outside_the_legend(names, words) -> list[tuple[str, float, float]]:
+    """Room names less those in a legend of short codes: "PA  PANTRY" under "FR  FRIDGE", one code below another with its meaning beside it."""
+    toks = [(str(w[4]).strip(), *map(float, w[:4])) for w in words or () if str(w[4]).strip()]
+    coded = [(c, t) for c in toks if re.fullmatch(r"[A-Z][A-Z0-9]{0,2}", c[0]) for t in toks
+             if 0.0 < t[1] - c[3] <= 30.0 and abs((t[2] + t[4]) - (c[2] + c[4])) <= 4.0 and len(t[0]) >= 4 and t[0][0].isalpha()]
+    legend = []
+    for c, t in coded:
+        column = [d for d, u in coded if abs(d[1] - c[1]) <= 2.5 and abs(u[1] - t[1]) <= 3.0 and abs(d[2] - c[2]) <= 12.0 * (c[4] - c[2])]
+        if len({round(d[2]) for d in column}) >= LEGEND_LINES:
+            legend.append(t)
+    return [n for n in names if not any(t[1] <= n[1] <= t[3] and t[2] <= n[2] <= t[4] for t in legend)]
+
+
 _SAME_ROOM = {"ENS": "ENSUITE", "LDRY": "LAUNDRY", "LAUND": "LAUNDRY", "TOILET": "WC", "TOI": "WC", "BATHROOM": "BATH", "BEDROOM": "BED", "KIT": "KITCHEN",
               "WARDROBE": "ROBE", "PDR": "POWDER", "FAM": "FAMILY", "MASTER": "BED"}
 

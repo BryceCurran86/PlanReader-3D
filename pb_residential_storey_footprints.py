@@ -286,6 +286,7 @@ def mark_shared_stairs(reports: Sequence[Mapping[str, Any]], storeys: dict[int, 
         if r.get("status") == "CANDIDATE" and shift is not None and s.get("level") is not None and r.get("mm_per_pt"):
             standing[(s.get("building"), s["level"])] = (i, float(r["mm_per_pt"]), [translate(stair_shape(w), *shift) for w in r.get("stair_wells") or ()],
                                                        [list(w.get("directions") or ()) for w in r.get("stair_wells") or ()])
+    printed = {int(r["page_index"]): [w.get("printed_sizes") for w in r.get("stair_wells") or ()] for r in reports}
     for (building, level), (i, mm, wells, marks) in standing.items():
         over = standing.get((building, level + 1))
         if not over or abs(over[1] / mm - 1.0) > 0.01:
@@ -299,6 +300,8 @@ def mark_shared_stairs(reports: Sequence[Mapping[str, Any]], storeys: dict[int, 
         for a, b in sorted(pairs):
             storeys[i].setdefault("stairs_also_above", []).append(a)
             storeys[over[0]].setdefault("stairs_from_below", []).append(b)
+            if printed[i][a]:                                       # often printed on the lower sheet only
+                storeys[over[0]].setdefault("stair_sizes_below", {})[b] = printed[i][a]
 
 
 LIFTS_AGREE_MM = 150.0

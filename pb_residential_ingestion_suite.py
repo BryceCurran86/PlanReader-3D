@@ -2179,7 +2179,7 @@ def trace_outlined_vector_floor_plan(
         drawn_openings = dict(drawn_openings, openings=corrected_openings(drawn_openings.get("openings") or (), page_index, mm_per_pt, _drawn_lines))
 
         # CL21/CL25: part merged spaces, add missing named rooms and name spaces from the PDF's own text.
-        from pb_residential_room_cells import faded_text_boxes, names_beside_a_size, names_on_dimension_lines, numbers_of_closed_spaces, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
+        from pb_residential_room_cells import faded_text_boxes, names_beside_a_size, names_on_dimension_lines, names_outside_the_legend, numbers_of_closed_spaces, outdoors_parted_at_the_glass, printed_finishes, printed_room_names, rooms_from_wall_cells, wall_cells
 
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
@@ -2196,6 +2196,7 @@ def trace_outlined_vector_floor_plan(
             numbers_read = numbers_from_their_shapes(
                 page, drw, sure, key_map, ocr_engine)
             names_printed += numbers_read
+        names_printed = names_outside_the_legend(names_printed, [*native_words, *ocr_words])
         on_dimension_lines = names_on_dimension_lines(names_printed, native_words)
         names_printed = [n for n in names_printed if n not in on_dimension_lines]
         closed_spaces = wall_cells(
@@ -2383,7 +2384,8 @@ def trace_outlined_vector_floor_plan(
 
         # CL24: stairs from drawn treads; regions are untouched, the multi-storey step leaves the opening out.
         from pb_residential_stair_wells import find_stair_wells, floor_without_the_stairs
-        stair_wells = find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions)
+        from pb_residential_stair_takeoff import with_printed_sizes
+        stair_wells = with_printed_sizes(find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions), [*native_words, *(w[:5] for w in ocr_words)], mm_per_pt)
 
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
         from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_dimension_line_rooms, without_rooms_inside_rooms
