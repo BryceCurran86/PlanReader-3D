@@ -238,3 +238,15 @@ def test_an_eaves_width_is_a_size_across_the_sheet_that_says_so_or_is_drawn_to_s
     assert read(lambda p: [p.insert_text((x, 200), "300", rotate=90) for x in (100, 300)]) is None            # a floor's thickness, up the side
     assert read(lambda p: [p.insert_text((x, 200), "900 CRS") for x in (100, 300)]) is None                   # bracing
     assert read(lambda p: [p.insert_text((x, 200), "600 TYP") for x in (100, 300)]) == 600
+
+
+def test_a_roof_with_no_eaves_width_given_says_so():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    def note(basis):
+        roof = {"sloped_main_roof_sheeting_area_m2": 100.0, "roof_material": "tiles", "eave_overhang_basis": basis}
+        rows = build_takeoff_schedule({"roof_and_exterior": {"roof_and_drainage": roof}})["rows"]
+        return next(r["note"] for r in rows if r["key"] == "roof")
+
+    assert "No eaves width" in note("eave_overhang_not_documented_on_sheets")
+    assert "No eaves width" not in note("elevation_overhang_dimension_consensus")

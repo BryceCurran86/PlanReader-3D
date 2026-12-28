@@ -623,12 +623,14 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     roof_status = MEASURED if roof.get("status") == "MEASURED" else ESTIMATE
     drawn = roof.get("roof_plan_reading") or {}
     said = "Measured on the roof plan" + (f", which prints {drawn['printed_roof_area_m2']:g} m²" if drawn.get("printed_roof_area_m2") else "") if drawn else ""
+    if not said and roof.get("eave_overhang_basis") == "eave_overhang_not_documented_on_sheets":
+        said = "No eaves width is given on the plans, so the roof is measured to the outside wall only: add the eaves if it has them"
     main, patio = _num(roof.get("sloped_main_roof_sheeting_area_m2")), _num(roof.get("secondary_patio_roof_sheeting_area_m2"))
     if main is not None:
         if patio:
             add("roof", "Roof", "Total roof area, on the slope", main + patio, "m²", (), status=roof_status)
             add("roof.main", "Roof", "Main roof", main, "m²", ("Roofing",), kind="part", of="roof", status=roof_status,
-                note=_words(roof.get("roof_material")))
+                note=". ".join(t for t in (_words(roof.get("roof_material")), said) if t))
             add("roof.patio", "Roof", "Patio, porch and alfresco roof", patio, "m²", ("Roofing",), kind="part", of="roof", status=roof_status)
         else:
             table = roof.get("roof_area_table") or {}
