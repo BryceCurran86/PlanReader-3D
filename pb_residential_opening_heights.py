@@ -1232,6 +1232,7 @@ class OpeningHeightReader:
         self._tables: list[tuple[int, list[dict[str, Any]]]] = []
         self._homes: dict[int, set[str]] = {}                       # the home each plan or schedule sheet is titled for
         self._schedules: Optional[list[tuple[int, dict[str, dict[str, Any]], list[tuple[float, float]]]]] = None
+        self._types: list[tuple[int, dict[str, dict[str, Any]]]] = []
 
     def _tokens(self, doc, index: int, *, only_if_read: bool = False) -> list[Token]:
         """Words on a sheet. ``only_if_read`` takes outlined text only when the plate heights already needed that sheet read."""
@@ -1342,6 +1343,7 @@ class OpeningHeightReader:
         if self._schedules is None:
             import fitz
 
+            from pb_residential_opening_schedule import drawn_types
             from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
 
             self._schedules, self._tables = [], []
@@ -1367,7 +1369,23 @@ class OpeningHeightReader:
                     rows, unread = read_schedule(shared_native_drawings(doc[i]), tokens)
                     if rows:
                         self._schedules.append((i, rows, unread))
+                        self._types.append((i, drawn_types(rows, tokens)))
         return self._schedules
+
+    def types_drawn(self, page_index: int) -> dict[str, dict[str, Any]]:
+        """{tag: how it opens, schedule_page} for one plan, off the schedules that draw each window and door."""
+        self.schedules()
+        home = self._homes.get(page_index)
+        out: dict[str, dict[str, Any]] = {}
+        unsure: set[str] = set()
+        for i, types in self._types:
+            if home and self._homes.get(i) and home != self._homes[i]:
+                continue
+            for tag, said in types.items():
+                held = out.setdefault(tag, {**said, "schedule_page": i + 1})
+                if {k: v for k, v in held.items() if k != "schedule_page"} != said:
+                    unsure.add(tag)
+        return {t: v for t, v in out.items() if t not in unsure}
 
     def __call__(self, page_index: int, openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]] = ()) -> dict[str, dict[str, Any]]:
         # with no outer wall traced the side is not known, but a window is in an outside wall

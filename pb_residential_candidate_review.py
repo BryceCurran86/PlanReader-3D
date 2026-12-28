@@ -759,6 +759,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         printed_floor_area,
     )
     note_frames_side_by_side(nine_trade_takeoff.get("openings") or (),scale)
+    types_drawn=opening_heights.types_drawn(page_index) if hasattr(opening_heights,"types_drawn") else {}
+    if types_drawn:
+        tags_read={oid:row.get("schedule_tag") for oid,row in read_heights.items()}
+        say_on_openings(nine_trade_takeoff.get("openings") or (),types_drawn,tags_read)
     if opening_schedule:
         say_on_openings(nine_trade_takeoff.get("openings") or (),opening_schedule)
         nine_trade_takeoff["opening_schedule_check"]=schedule_against_plan(

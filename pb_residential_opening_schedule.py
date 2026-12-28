@@ -198,15 +198,35 @@ def schedule_for(path: Any, page_index: int, plans: Sequence[int] = ()) -> dict[
     return {t: v for t, v in out.items() if t not in unsure and len(v) > 1}
 
 
-def say_on_openings(openings: Sequence[dict[str, Any]], schedule: Mapping[str, Mapping[str, Any]]) -> int:
-    """Put what the schedule says of its tag on each opening. How many it named."""
+def drawn_types(rows: Mapping[str, Mapping[str, Any]], tokens: Sequence[tuple[str, Sequence[float]]]) -> dict[str, dict[str, Any]]:
+    """{tag: how it opens} from a schedule that draws each window and door, by what is lettered inside its frame: AW, CW, SD, FG."""
+    out: dict[str, dict[str, Any]] = {}
+    for tag, row in rows.items():
+        f = row.get("frame_pdf_pts")
+        if not f or not TAG_RE.fullmatch(tag):
+            continue
+        inside = " ".join(str(t).upper() for t, b in tokens if f[0] <= (b[0] + b[2]) / 2.0 <= f[2] and f[1] <= (b[1] + b[3]) / 2.0 <= f[3])
+        said = {k: v for k, v in what_it_says(inside).items() if k in ("opens", "glass", "fire_rating")}
+        fixed = bool(re.search(r"\bFG\b|\bFIXED\s+GLASS\b", inside))
+        if tag_key(tag).lstrip("GFIESX-").startswith("W"):
+            if fixed:
+                said.setdefault("opens", "fixed")
+        elif fixed and "LEAF" not in inside:
+            said["leaf"] = "glazed"
+        if said:
+            out[tag_key(tag)] = said
+    return out
+
+
+def say_on_openings(openings: Sequence[dict[str, Any]], schedule: Mapping[str, Mapping[str, Any]], tags: Mapping[str, Any] | None = None) -> int:
+    """Put what the schedule says of its tag on each opening. ``tags`` gives the tag of an opening with none beside it. How many it named."""
     named = 0
     for o in openings:
-        entry = next((schedule[k] for part in re.split(r"[\s/,]+", str(o.get("label") or "").upper()) if (k := tag_key(part)) in schedule), None)
+        entry = next((schedule[k] for part in re.split(r"[\s/,]+", str(o.get("label") or (tags or {}).get(str(o.get("opening_id"))) or "").upper()) if (k := tag_key(part)) in schedule), None)
         if entry:
             o["schedule"] = dict(entry)
             named += 1
     return named
 
 
-__all__ = ["entries_on", "say_on_openings", "listed_tags", "schedule_for", "tag_key", "what_it_says"]
+__all__ = ["drawn_types", "entries_on", "say_on_openings", "listed_tags", "schedule_for", "tag_key", "what_it_says"]

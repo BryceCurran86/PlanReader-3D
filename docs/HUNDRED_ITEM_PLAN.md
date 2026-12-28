@@ -28,16 +28,16 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 20. Demolition take-off from demolition plans
 
 ## 3. Doors and windows
-- [ ] 21. Openings with no size take it from their drawn width and tag type
-- [ ] 22. Window schedules drawn as pictures read by OCR
-- [ ] 23. Elevations supplied as pictures measured for window heights
-- [ ] 24. Door schedule: type, leaf, material and fire rating on each door
-- [ ] 25. Glazing area by window and by glass type
-- [ ] 26. Window and door hardware and flashing counts
-- [ ] 27. Louvres, highlights and sidelights as part of their opening
-- [ ] 28. Commercial shopfront glazing measured as walls of glass
-- [ ] 29. Schedule against plan check: listed but not drawn, drawn but not listed
-- [ ] 30. Reveals and sills by opening
+- [x] 21. Openings with no size take it from their drawn width and tag type
+- [x] 22. Window schedules drawn as pictures read by OCR
+- [x] 23. Elevations supplied as pictures measured for window heights
+- [x] 24. Door schedule: type, leaf, material and fire rating on each door
+- [x] 25. Glazing area by window and by glass type
+- [x] 26. Window and door hardware and flashing counts
+- [x] 27. Louvres, highlights and sidelights as part of their opening
+- [x] 28. Commercial shopfront glazing measured as walls of glass
+- [x] 29. Schedule against plan check: listed but not drawn, drawn but not listed
+- [x] 30. Reveals and sills by opening
 
 ## 4. Wet areas, tiling and joinery
 - [ ] 31. Wall tiles by room from tiling notes and wet area elevations

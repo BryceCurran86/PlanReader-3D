@@ -178,3 +178,15 @@ def test_a_ceiling_height_between_levels_with_their_names_written_out():
     page.insert_text((60, 168), "U1 Ground floor FFL", fontsize=8)
     page.insert_text((112, 143), "2400", fontsize=8, rotate=90)
     assert [(s["value_mm"], s["kind"], s["storey"]) for s in read_labelled_height_spans(page)] == [(2400, "ceiling", "G")]
+
+
+def test_a_schedule_that_draws_each_window_gives_its_type_inside_the_frame():
+    from pb_residential_opening_schedule import drawn_types
+
+    rows = {t: {"frame_pdf_pts": [x, 100.0, x + 60.0, 200.0]} for t, x in (("W2", 0.0), ("SD1", 100.0), ("W1", 200.0), ("D1", 200.0), ("D2", 300.0), ("W9", 400.0))}
+    at = lambda x, y: (x, y, x + 8.0, y + 6.0)
+    tokens = [("AW", at(5, 105)), ("FG", at(5, 160)), ("SD", at(140, 105)), ("FG", at(205, 105)), ("DOOR LEAF", at(230, 105)), ("FG", at(340, 105)),
+              ("CW", at(5, 250))]                                     # the legend, outside every frame
+    said = drawn_types(rows, tokens)
+    assert {t: v.get("opens") for t, v in said.items()} == {"W2": "awning", "SD1": "sliding", "W1": "fixed", "D2": None}
+    assert said["D2"]["leaf"] == "glazed" and "D1" not in said and "W9" not in said
