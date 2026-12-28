@@ -191,13 +191,16 @@ def _what_is_missing(st, report, source, key):
 def _to_check(st, report, source, key):
     """At most five things to settle for the whole set, first on the screen. Returns the report with the settled rows marked."""
     from pb_plan_editor_ui import corrections_folder
-    from pb_residential_review_questions import CHOICES, HEIGHTS, answer_to, review_questions, save_answer, saved_answers, with_answers
+    from pb_residential_electrical_counts import offer_to_count_again, render_counts_to_add, saved_counts, with_counts
+    from pb_residential_review_questions import CHOICES, COUNTS, HEIGHTS, answer_to, review_questions, save_answer, saved_answers, with_answers
 
     folder = corrections_folder()
+    report = with_counts(report, saved_counts(folder, source.digest))
     report = with_answers(report, saved_answers(folder, source.digest))
     asked = review_questions(report)
     if not hasattr(st, "expander") or not hasattr(st, "button"):
         return report
+    offer_to_count_again(st, folder, source.digest, key)
     if not asked:
         st.success("Nothing is left to check on this plan.")
         return report
@@ -217,6 +220,8 @@ def _to_check(st, report, source, key):
                         ordered_review_report(st.session_state, source, launch=True)
                     if hasattr(st, "rerun"):
                         st.rerun()
+            if q["topic"] == COUNTS and render_counts_to_add(st, report, source.path, folder, source.digest, key):
+                continue            # a count with items left out of it is not one to call right
             if q["topic"] != HEIGHTS and answer_to(q) and st.button("These are right", key=f"settled_{key}_{q['topic']}"):
                 save_answer(folder, source.digest, q["topic"], answer_to(q))
                 if hasattr(st, "rerun"):

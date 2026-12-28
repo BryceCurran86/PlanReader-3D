@@ -24,7 +24,7 @@ WHAT_TO_DO = {
     PLAN: "Look at the coloured plan. Move the outside wall, or add, move or delete a window, door or room, then measure again. If it is already right, say so.",
     STOREYS: "Look at the roof and slab rows on each floor. If they are right, say so.",
     CHOICES: "Look at these rows. If they are right, say so. Where wall tiles are missing, enter how high you tile wet rooms; it is kept for every plan that does not say.",
-    COUNTS: "These were counted from labels on the plan. If they are right, say so.",
+    COUNTS: "These were counted from the plan. Type in any the app could not count, or say so if they are right.",
 }
 _CAUSES = (
     (HEIGHTS, re.compile(r"no height on the plans|No wall height is printed|wall height are both known")),

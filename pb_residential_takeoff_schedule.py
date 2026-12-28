@@ -574,6 +574,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         partly = found.get("partly_counted_from_symbols") or {}
         symbol_note = ("Counted from the symbols drawn on PDF page " + ", ".join(str(p) for p in found.get("symbol_pages") or ())
                        + ", matched to that sheet's legend")
+        if found.get("count_basis") == "SYMBOLS_DRAWN_ON_THE_PLAN":
+            note = symbol_note
         if at_house:
             settled, note = ESTIMATE, "One for each label printed at the house. A fixture drawn with no label is not in this count"
         if found.get("count_basis") == "ALL_THAT_IS_DRAWN_OVER_THE_FLOOR_PLAN":
@@ -610,6 +612,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if whole and whole["status"] == REVIEW and parts and all(r["status"] != REVIEW for r in parts):
             whole["status"] = MEASURED if all(r["status"] == MEASURED for r in parts) else ESTIMATE      # nothing in it waits on anybody
             whole["note"] = note if found.get("count_basis") == "ALL_THAT_IS_DRAWN_OVER_THE_FLOOR_PLAN" else "The lines below, added up" if by_symbol else "The lines below, added up. A fixture drawn with no label is not in this count"
+        untold = found.get("symbols_not_told_apart") or ()
+        if whole and untold:       # some of them have no line of their own to say it on
+            whole["status"] = REVIEW
+            whole["note"] += ". Not counted, as their symbols could not be told apart: " + ", ".join(" ".join(n.split()).capitalize() for n in untold)
         absent = found.get("in_the_legend_only") or ()
         if whole and absent:
             whole["note"] += ". In the legend but not marked anywhere on the plan: " + ", ".join(_words(g) for g in absent)
