@@ -730,6 +730,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     slab_sw["upper_slab_to_price_m2"]=upper_slab_to_price(slab_sw,stands_on_a_storey=bool((storey or {}).get("storey_below")),
                                                           storeys=int((storey or {}).get("storeys_in_building") or 0))
     nine_trade_takeoff["stairs"]=stairs_on_this_floor(result.get("stair_wells") or (),words,scale,storey=storey)
+    from pb_residential_homes import homes_on_this_floor
+    nine_trade_takeoff["homes"]=homes_on_this_floor(consolidated_regions,result.get("openings") or (),words,scale,result.get("stair_wells") or ())
     live_trade_costing=compute_live_trade_costing(
         nine_trade_takeoff,
         roof_exterior=roof_exterior,

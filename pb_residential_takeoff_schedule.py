@@ -368,6 +368,15 @@ def _existing_and_new(t: "_Rows", key: str, section: str, what: str, rooms: Sequ
           kind="same", of=key, note="Every room the plan does not mark as existing")
 
 
+def _party_wall(t: "_Rows", found: Mapping[str, Any] | None) -> None:
+    if not found or not found.get("party_wall_lm"):
+        return
+    sizes = " and ".join(f"{a:g}" for a in found["home_areas_m2"])
+    t.add("party_wall", "Framing", "Party wall between homes", found["party_wall_lm"], "lm", (), status=ESTIMATE, kind="same", of="frame.inner",
+          note=f"{found['homes']} homes on this floor, {sizes} m² of rooms. Measured where one home's rooms face the other's across one wall. "
+               "It is already in the inside walls, so do not add it. It needs its own fire and sound rated build")
+
+
 def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
     if not found:
         return
@@ -588,6 +597,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add("frame.inner", "Framing", "Inside walls", fr.get("internal_wall_frame_run_lm"), "lm", (), kind="part", of="frame", status=outline_status)
     checks.append(_check("Outside and inside frames add up", fr.get("estimated_wall_frame_run_lm"),
                          [fr.get("exterior_wall_frame_run_lm"), fr.get("internal_wall_frame_run_lm")], "lm"))
+    _party_wall(t, takeoff.get("homes"))
     add("plates", "Framing", "Wall plates, one bottom and two top", fr.get("total_wall_plates_lm"), "lm", ("Carpentry",), status=outline_status)
     add("lintels", "Framing", "Lintels, with 150 mm bearing each end", fr.get("total_lintel_order_length_lm"), "lm", ("Carpentry",),
         note=f"{fr.get('lintel_count')} openings")
