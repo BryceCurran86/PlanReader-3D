@@ -757,6 +757,12 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 if r["key"] == "slab":
                     r["note"] = (f"The floor above reaches {floor_above_past_m2:,.1f} m² past this one. If that part stands on the ground, "
                                  f"it needs a slab that is not counted here. {r['note']}").strip()
+    if roof.get("roof_outline_basis") == "storey_above_not_traced":
+        for r in t.rows:
+            if r["section"] == "Roof" and r["quantity"] is not None and r["key"] != "downpipes":
+                r["status"] = REVIEW
+                if r["kind"] == "total":
+                    r["note"] = f"A floor above reaches over this one, but its outside wall was not traced, so how much roof is left here is not known. {r['note']}".strip()
     if storeys_may_overlap:
         for r in t.rows:
             if r["section"] in ("Roof", "Slab") and r["quantity"] is not None:

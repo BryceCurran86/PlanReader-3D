@@ -76,3 +76,28 @@ def test_a_basement_under_a_floor_that_did_not_close_is_not_a_building_of_its_ow
     assert [(out[i]["storey_below"], out[i]["storey_above"]) for i in (2, 3, 4, 5)] == [(False, True), (True, True), (True, True), (True, False)]
     assert [out[i]["level"] for i in (2, 3, 4, 5)] == [0, 1, 2, 3]
     assert out[2]["outline_above"] is None and out[4]["outline_above"] is not None
+
+
+def test_a_roof_terrace_that_did_not_close_does_not_stop_the_floors_under_it_being_stacked():
+    terrace = {**level(6, UPPER), "exterior_wall_envelope": {"status": "ABSTAINED"}}
+    titles = {3: "GROUND FLOOR PLAN", 4: "FIRST FLOOR PLAN", 6: "ROOF TERRACE PLAN"}
+    out = storeys_by_their_outer_walls([level(3, GROUND), level(4, UPPER), terrace], titles)
+    assert [out[i]["level"] for i in (3, 4, 6)] == [0, 1, 2]
+    assert not out[3]["storey_below"] and out[3]["outline_above"] is not None
+    assert out[4]["storey_above"] and out[4]["outline_above"] is None                      # what the terrace covers is not known
+    assert out[6]["storey_below"] and not out[6]["storey_above"]
+    # one floor and a terrace: nothing shows the two sheets are one building
+    assert storeys_by_their_outer_walls([level(4, UPPER), terrace], {4: "GROUND FLOOR PLAN", 6: "ROOF TERRACE PLAN"}) == {}
+
+
+def test_a_roof_under_a_floor_that_was_not_traced_is_never_settled():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    def roof(basis):
+        rows = build_takeoff_schedule({"roof_and_exterior": {"roof_and_drainage": {"status": "MEASURED", "roof_outline_basis": basis,
+                                                                                    "sloped_main_roof_sheeting_area_m2": 80.0, "gutter_lm": 30.0}}})["rows"]
+        return {r["key"]: (r["status"], r["note"]) for r in rows if r["section"] == "Roof"}
+
+    held, settled = roof("storey_above_not_traced"), roof("outer_wall_line")
+    assert held["roof"][0] == held["gutter"][0] == "Needs review" and "was not traced" in held["roof"][1]
+    assert settled["roof"][0] == "Measured"

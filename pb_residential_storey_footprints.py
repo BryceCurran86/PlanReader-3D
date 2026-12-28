@@ -252,6 +252,11 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
         return {}                                           # a storey between them is on no plan that was read
     # a basement or ground floor whose outer wall did not close is known to be below the rest: the floors above are stacked without it
     traced = [(p.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE" for p in levels]
+    # and a roof terrace or attic whose outer wall did not close is known to be above them
+    over_all = []
+    while levels and not traced[-1] and sum(traced) >= 2:
+        over_all.insert(0, levels.pop())
+        traced.pop(), order.pop()
     first = max((i + 1 for i, ok in enumerate(traced) if not ok), default=0)
     under_gap, levels, order = levels[:first], levels[first:], order[first:]
     if any(traced[:first]) and len(levels) < 2:
@@ -283,7 +288,7 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     out = _stacked(levels, [(-x * scale / 1000.0, -y * scale / 1000.0) for x, y in at])
     for s in out.values():
         s["stacked_by"] = "outer_walls_and_shared_lines" if by_lines else "outer_walls"
-    if order[0] >= 0.5 or len(levels) < len(ranks):         # the first floor is the lowest one read, but it stands on another: no slab under it
+    if order[0] >= 0.5 or len(under_gap):         # the first floor is the lowest one read, but it stands on another: no slab under it
         out[int(levels[0]["page_index"])]["storey_below"] = True
     if any(traced[:first]):
         # floors under one whose walls did not close have a storey over them, at a place that is not known: no roof, and one slab
@@ -292,6 +297,13 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
                                          "stacked_by": "titles_under_a_floor_not_traced"}
         for p in levels:
             out[int(p["page_index"])]["level"] += len(under_gap)
+    if over_all:
+        # how far it covers the floor under it is not known, so that floor's roof is held; nothing of either stands on the ground
+        top = out[int(levels[-1]["page_index"])]
+        top.update(storey_above=True, outline_above=None)
+        for i, p in enumerate(over_all, 1):
+            out[int(p["page_index"])] = {"level": top["level"] + i, "shift_to_lowest_pts": None, "storey_below": True, "storey_above": i < len(over_all), "outline_above": None,
+                                         "stacked_by": "titles_over_a_floor_not_traced"}
     return out
 
 
