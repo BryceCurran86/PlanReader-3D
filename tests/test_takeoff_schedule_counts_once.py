@@ -234,3 +234,16 @@ def test_a_store_the_size_of_a_car_park_is_not_trimmed():
 
     assert held("STORE", 1212.0) == ["skirting", "frame.outer", "cornice.cornice"]
     assert held("STORE", 12.0) == [] and held("LIVING", 400.0) == []
+
+
+def test_a_living_room_read_with_its_balcony_is_not_final():
+    from pb_residential_takeoff_schedule import _indoors_read_with_outdoors
+
+    def held(*labels):
+        class Rows:
+            rows = [{"key": k, "quantity": 10.0, "status": "Measured", "note": ""} for k in ("floor", "ceiling", "openings")]
+        _indoors_read_with_outdoors(Rows, [{"role": "named_region", "labels": list(labels), "display_name": " / ".join(labels), "area_m2": 50.0}])
+        return [r["key"] for r in Rows.rows if r["status"] == "Needs review"]
+
+    assert held("LIVING", "BALCONY") == ["floor", "ceiling"]
+    assert held("BALCONY") == [] and held("LIVING", "DINING") == [] and held("PORCH", "DECK") == []

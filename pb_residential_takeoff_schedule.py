@@ -91,6 +91,24 @@ def _stores_as_big_as_a_car_park(t: "_Rows", regions: Sequence[Mapping[str, Any]
             row["note"] = f"{why}. {row['note']}".strip()
 
 
+_INDOORS_RE = re.compile(r"\b(?:BED(?:ROOM)?|MASTER|LIVING|KITCHEN|DINING|FAMILY|LOUNGE|MEALS|BATH(?:ROOM)?|ENS(?:UITE)?|W?ROBES?|W\.?I\.?R|ENTRY|HALL|GARAGE|LAUNDRY|L'?DRY|GUEST|STUDY)\b", re.IGNORECASE)
+
+
+def _indoors_read_with_outdoors(t: "_Rows", regions: Sequence[Mapping[str, Any]] | None) -> None:
+    """A living room read as one space with its balcony: how much of it is indoors is not known, so nothing that turns on it is final."""
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    mixed = [r for r in regions or () if r.get("role") == "named_region" and any(OUTDOOR_SPACE_RE.search(str(n)) for n in r.get("labels") or ())
+             and any(_INDOORS_RE.search(str(n)) and not OUTDOOR_SPACE_RE.search(str(n)) for n in r.get("labels") or ())]
+    if not mixed:
+        return
+    why = f"Rooms and an outdoor space were read as one ({', '.join(str(r.get('display_name')) for r in mixed[:3])}), so how much is indoors is not known"
+    for row in t.rows:
+        if row["key"].split(".")[0] in ("floor", "ceiling", "skirting", "cornice", "inner_wall", "insulation") and row["quantity"] is not None:
+            row["status"] = REVIEW
+            row["note"] = f"{why}. {row['note']}".strip()
+
+
 def _check(name: str, whole: Any, parts: Sequence[Any], unit: str) -> Optional[dict[str, Any]]:
     total, values = _num(whole), [_num(p) or 0.0 for p in parts]
     if total is None:
@@ -914,6 +932,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
     _lines_that_need_room_names(t, regions, m.get("mm_per_pt"))
     _stores_as_big_as_a_car_park(t, regions)
+    _indoors_read_with_outdoors(t, regions)
     from pb_residential_room_geometry import names_the_lists_do_not_know, voids_with_a_hall_in_them, wet_rooms_read_with_a_dry_one
     part_wet = wet_rooms_read_with_a_dry_one(regions)
     unknown, halls = names_the_lists_do_not_know(regions), voids_with_a_hall_in_them(regions, openings, m.get("mm_per_pt"))
