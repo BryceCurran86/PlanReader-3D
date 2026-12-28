@@ -2189,6 +2189,37 @@ def _close_wall_junction_gaps(draft_walls: list[dict[str, Any]]) -> int:
     return closed
 
 
+MAX_PLACED_ITEMS = 300          # the editor holds no more
+SERVICE_REACH_M = 0.9           # a point is drawn beside the wall it is on
+
+
+def _wall_point(walls: Sequence[Mapping[str, Any]], x: float, z: float, height_m: float) -> Optional[dict[str, Any]]:
+    """The spot on the nearest wall for a point drawn beside it, on the side it is drawn and clear of doors and windows."""
+    best: Optional[tuple[float, dict[str, Any]]] = None
+    for wall in walls:
+        (x0, z0), (x1, z1) = wall["start"], wall["end"]
+        long = math.hypot(x1 - x0, z1 - z0)
+        if long < 0.25 or height_m > float(wall.get("heightM") or 0.0) - 0.1:
+            continue
+        ux, uz = (x1 - x0) / long, (z1 - z0) / long
+        along = min(long - 0.09, max(0.09, (x - x0) * ux + (z - z0) * uz))
+        for o in wall.get("openings") or ():
+            low, high = float(o["offsetM"]), float(o["offsetM"]) + float(o["widthM"])
+            sill = float(o.get("sillHeightM") or 0.0)
+            if low - 0.09 < along < high + 0.09 and sill - 0.07 < height_m < sill + float(o["heightM"]) + 0.07:
+                along = low - 0.1 if along - low < high - along else high + 0.1      # beside the opening, not in it
+        if not 0.05 <= along <= long - 0.05:
+            continue
+        px, pz = x0 + ux * along, z0 + uz * along
+        off = math.hypot(x - px, z - pz)
+        if off > SERVICE_REACH_M or best is not None and off >= best[0]:
+            continue
+        side = 1 if (x - px) * uz - (z - pz) * ux >= 0 else -1
+        best = off, {"hostId": f"draft-wall:{wall['proposalId']}", "target": "wall", "point": [round(px, 3), round(height_m, 3), round(pz, 3)],
+                     "normal": [round(uz * side, 6), 0, round(-ux * side, 6)], "side": side, "anchor": {"kind": "wall", "offsetM": round(along, 3)}}
+    return best[1] if best else None
+
+
 def build_vr_editable_design_from_ordered_geometry(
     page_result: Mapping[str, Any],
     manifest: Mapping[str, Any],
@@ -2588,7 +2619,7 @@ def build_vr_editable_design_from_ordered_geometry(
     # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
     placed_fixtures = 0
-    placed_downlights = 0
+    placed_downlights = placed_wall_services = services_not_placed = 0
     fixtures_outside = 0
     src_floor_fx: list[Mapping[str, Any]] = list(source_fx.get("floor_fixtures") or ())
     src_ceil_fx: list[Mapping[str, Any]] = list(source_fx.get("ceiling_fixtures") or ())
@@ -2672,14 +2703,12 @@ def build_vr_editable_design_from_ordered_geometry(
             placed_fixtures += 1
 
         # 6B. Place exact source-evidenced ceiling electrical points (smoke alarms, downlights, ceiling fans, exhaust fans)
-        has_src_downlights = any(c.get("kind") == "downlight" for c in src_ceil_fx)
-        has_src_fans = any(c.get("kind") == "ceiling_fan" for c in src_ceil_fx)
-        has_src_exhaust = any(c.get("kind") == "exhaust_fan" for c in src_ceil_fx)
         for ei, cf in enumerate(src_ceil_fx):
             wx = round(float(cf["cx_pt"]) * scale_m - ox, 3)
             wz = round(float(cf["cy_pt"]) * scale_m - oy, 3)
             c_item = _find_ceiling_host_for_xz(wx, wz)
-            if not c_item:
+            if not c_item or len(placed_items) >= MAX_PLACED_ITEMS:
+                services_not_placed += 1
                 continue
             x0, z0 = c_item["start"]
             x1, z1 = c_item["end"]
@@ -2698,113 +2727,14 @@ def build_vr_editable_design_from_ordered_geometry(
             })
             placed_downlights += 1
 
-        # 6C. Smart room ceiling lights, 3D ceiling fans & exhaust grilles (only when not already drawn on Electrical Plan)
-        # Floor fixtures and furniture are placed only where the plan draws them; none is guessed into a room.
-        elec_info = (complete_trades.get("electrical_and_plumbing") or {}).get("electrical") or {}
-        has_lights = bool(elec_info.get("total_fixture_count") or 0) or True
-        ceil_by_idx = {int(c["proposalId"].split("-")[-1]) - 1: c for c in draft_ceilings if c["proposalId"].split("-")[-1].isdigit()}
-        for idx, entry in enumerate(room_entries):
-            c_item = ceil_by_idx.get(idx)
-            if not c_item:
+        # 6C. Power points, switches and other points on the walls, where the electrical plan draws them. No light, fan or point is guessed into a room.
+        for wi, ws in enumerate(source_fx.get("wall_services") or ()):
+            hit = _wall_point(draft_walls, float(ws["cx_pt"]) * scale_m - ox, float(ws["cy_pt"]) * scale_m - oy, float(ws.get("height_mm") or 300.0) / 1000.0)
+            if hit is None or len(placed_items) >= MAX_PLACED_ITEMS:
+                services_not_placed += 1
                 continue
-            dname = str(entry.get("display_name") or "").upper()
-            poly_m: Polygon = entry["poly_m"]
-            area_m2 = float(poly_m.area)
-            rp = poly_m.representative_point()
-            rx = round(float(rp.x) - ox, 3)
-            rz = round(float(rp.y) - oy, 3)
-            x0, z0 = c_item["start"]
-            x1, z1 = c_item["end"]
-            is_unlabelled_sliver = "UNLABELLED" in dname and area_m2 < 3.0
-            is_closet = bool(re.search(r"\b(?:ROBE|WIR|LINEN|CUPBOARD)\b", dname))
-
-            if (x1 - x0) > 0.35 and (z1 - z0) > 0.35 and not is_unlabelled_sliver:
-                xf = round(min(0.9, max(0.1, (rx - x0) / (x1 - x0))), 3)
-                zf = round(min(0.9, max(0.1, (rz - z0) / (z1 - z0))), 3)
-
-                # 3D Ceiling Fan in Bedrooms, Living, Media, Patio (if not already drawn on electrical plan)
-                is_fan_room = (
-                    not has_src_fans
-                    and area_m2 >= 7.5
-                    and bool(re.search(r"\b(?:BED\s*\d+|BEDROOM|MASTER|LIVING|FAMILY|MEDIA|LOUNGE|PATIO|ALFRESCO)\b", dname))
-                    and not re.search(r"\b(?:GARAGE|BATH|ENS|WC|LDRY|LAUNDRY)\b", dname)
-                )
-                if is_fan_room:
-                    placed_items.append({
-                        "id": f"auto-fan-{idx + 1:03d}",
-                        "itemId": "lights-ceiling-fan-1320-mm-white",
-                        "hostId": f"draft-ceiling:{c_item['proposalId']}",
-                        "target": "ceiling",
-                        "point": [rx, wall_h_m, rz],
-                        "normal": [0, -1, 0],
-                        "side": 1,
-                        "turn": 0,
-                        "anchor": {"kind": "ceiling", "xFraction": xf, "zFraction": zf},
-                    })
-                    placed_downlights += 1
-
-                # Ceiling Exhaust Grille in Bathrooms, Ensuites & WCs (if not already drawn on electrical plan)
-                is_wet_exhaust = (
-                    not has_src_exhaust
-                    and area_m2 <= 18.0
-                    and bool(re.search(r"\b(?:BATH|BATHROOM|ENS|ENSUITE|WC|TOILET|POWDER)\b", dname))
-                    and not re.search(r"\b(?:LIVING|DINING|KITCHEN|BED)\b", dname)
-                )
-                if is_wet_exhaust:
-                    placed_items.append({
-                        "id": f"auto-exh-{idx + 1:03d}",
-                        "itemId": "lights-ceiling-exhaust-grille-white",
-                        "hostId": f"draft-ceiling:{c_item['proposalId']}",
-                        "target": "ceiling",
-                        "point": [rx, wall_h_m, rz],
-                        "normal": [0, -1, 0],
-                        "side": 1,
-                        "turn": 0,
-                        "anchor": {"kind": "ceiling", "xFraction": xf, "zFraction": zf},
-                    })
-                    placed_downlights += 1
-
-                # Recessed LED Ceiling Downlights (if not already drawn on electrical plan)
-                if has_lights and not has_src_downlights and not is_closet:
-                    # Place 2-4 downlights in large rooms (offset from center fan), or 1 in compact rooms
-                    dl_pts: list[tuple[float, float]] = []
-                    if area_m2 >= 18.0:
-                        inner_c = poly_m.buffer(-0.65)
-                        if not inner_c.is_empty:
-                            bx0, by0, bx1, by1 = inner_c.bounds
-                            for fx_f in (0.25, 0.75):
-                                for fz_f in (0.28, 0.72):
-                                    px = bx0 + (bx1 - bx0) * fx_f
-                                    py = by0 + (by1 - by0) * fz_f
-                                    if inner_c.contains(Point(px, py)):
-                                        dl_pts.append((round(px - ox, 3), round(py - oy, 3)))
-                    elif is_fan_room and area_m2 >= 9.0:
-                        # Place 2 downlights flanking the ceiling fan in bedrooms/media
-                        inner_c = poly_m.buffer(-0.55)
-                        if not inner_c.is_empty:
-                            bx0, by0, bx1, by1 = inner_c.bounds
-                            for fx_f in (0.28, 0.72):
-                                px = bx0 + (bx1 - bx0) * fx_f
-                                py = 0.5 * (by0 + by1)
-                                if inner_c.contains(Point(px, py)):
-                                    dl_pts.append((round(px - ox, 3), round(py - oy, 3)))
-                    if not dl_pts and not is_fan_room:
-                        dl_pts.append((rx, rz))
-                    for dli, (dx_m, dz_m) in enumerate(dl_pts):
-                        dxf = round(min(0.92, max(0.08, (dx_m - x0) / (x1 - x0))), 3)
-                        dzf = round(min(0.92, max(0.08, (dz_m - z0) / (z1 - z0))), 3)
-                        placed_items.append({
-                            "id": f"auto-dl-{idx + 1:03d}" if dli == 0 else f"auto-dl-{idx + 1:03d}-{dli + 1}",
-                            "itemId": "lights-recessed-downlight-90-mm-white",
-                            "hostId": f"draft-ceiling:{c_item['proposalId']}",
-                            "target": "ceiling",
-                            "point": [dx_m, wall_h_m, dz_m],
-                            "normal": [0, -1, 0],
-                            "side": 1,
-                            "turn": 0,
-                            "anchor": {"kind": "ceiling", "xFraction": dxf, "zFraction": dzf},
-                        })
-                        placed_downlights += 1
+            placed_items.append({"id": f"src-ws-{wi + 1:03d}", "itemId": str(ws["item_id"]), "turn": 0, **hit})
+            placed_wall_services += 1
 
     raked_by_id = {x["proposalId"]: x for x in draft_ceilings if (x.get("profile") or {}).get("kind") == "raked"}
     for item in placed_items:                                    # lights and fans hang from the slope, not from the plate height
@@ -2856,6 +2786,8 @@ def build_vr_editable_design_from_ordered_geometry(
             "placedFixtures": placed_fixtures,
             "fixturesOutsideHouse": fixtures_outside,
             "placedDownlights": placed_downlights,
+            "placedWallServices": placed_wall_services,
+            "servicesNotPlaced": services_not_placed,
             "slabThicknessMm": slab_mm,
             "lowerFloors": len(low_floors),
             "roofMode": "split" if (shell.get("roofOptions") or {}).get("sections") else shell["roof"],
@@ -3109,18 +3041,42 @@ def recalculate_takeoff_from_vr_draft(
 # ---------------------------------------------------------------------------
 # T73: Multi-storey VR design exporter (designStoreys + multi-level walls/ceilings)
 # ---------------------------------------------------------------------------
+MAX_WALLS, MAX_STOREYS = 495, 9
+
+
+def buildings_to_stack(report: Mapping[str, Any]) -> list[list[Mapping[str, Any]]]:
+    """The floor plans of each building whose storeys are known to stand one over another, lowest first."""
+    found: dict[str, dict[int, Mapping[str, Any]]] = {}
+    for p in report.get("pages") or ():
+        at = p.get("storey_standing")
+        if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on") and at:
+            found.setdefault(str(at.get("building") or ""), {}).setdefault(int(at["level"]), p)
+    return [[storeys[k] for k in sorted(storeys)] for storeys in found.values() if len(storeys) > 1]
+
+
+def _levels_drawn_here(page: Mapping[str, Any]) -> int:
+    schedule = ((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule") or {}
+    levels = schedule.get("levels_on_this_plan")
+    return levels if isinstance(levels, int) and 1 < levels <= 60 else 1
+
+
 def build_multistorey_vr_design_from_ordered_geometry(
     report: Mapping[str, Any],
     manifest: Mapping[str, Any],
     *,
     user_confirmed_wall_height_mm: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Combine multiple candidate floor-plan pages into one stacked multi-storey planreader-local-vr-review v1 draft (T73)."""
+    """Combine multiple candidate floor-plan pages into one stacked multi-storey planreader-local-vr-review v1 draft (T73).
+
+    Every storey brings its walls, ceilings, floor finishes, fittings and services. A storey that would not fit whole in the editor is left
+    out whole, and named in the summary."""
     import hashlib as _hl
 
     candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on")]
     if not candidates:
         raise ValueError("no_candidate_pages_for_multistorey_vr")
+    if all(p.get("storey_standing") for p in candidates):
+        candidates.sort(key=lambda p: int(p["storey_standing"]["level"]))
 
     base_design = build_vr_editable_design_from_ordered_geometry(
         candidates[0], manifest, user_confirmed_wall_height_mm=user_confirmed_wall_height_mm,
@@ -3128,73 +3084,165 @@ def build_multistorey_vr_design_from_ordered_geometry(
     if len(candidates) == 1:
         return base_design
 
+    base_walls, base_ceilings, base_items = (len(base_design["geometry"]["walls"]), len(base_design["geometry"]["ceilings"]), len(base_design["catalogue"]["items"]))
     all_walls = list(base_design["geometry"]["walls"])
     all_ceilings = list(base_design["geometry"]["ceilings"])
+    all_items = list(base_design["catalogue"]["items"])
     design_storeys: list[dict[str, Any]] = []
     prev_level_id = "level-1"
 
-    # Each storey is drawn from its own corner; the stair drawn on every level says where one stands over the other.
+    # Each storey is drawn from its own corner; the reading says where one stands over the other, or the stair drawn on every level does.
     from pb_residential_stair_wells import shared_stair_corners_m
 
-    stair = shared_stair_corners_m(candidates)
-    origins = [_extract_rooms_and_origin(p)[3:5] for p in candidates] if stair else []
+    origins = [_extract_rooms_and_origin(p)[2:5] for p in candidates]
+    stood = [p.get("storey_standing") for p in candidates]
+    lined_up_by = "storeys_as_read"
+    if all(stood) and len({str(s.get("building") or "") for s in stood}) == 1:
+        moves = [tuple(origins[k][1 + a] + float(s["shift_to_lowest_pts"][a]) * origins[k][0] - origins[0][1 + a]
+                       - float(stood[0]["shift_to_lowest_pts"][a]) * origins[0][0] for a in (0, 1)) for k, s in enumerate(stood)]
+    elif stair := shared_stair_corners_m(candidates):
+        lined_up_by = "shared_drawn_stair"
+        moves = [tuple((origins[k][1 + a] - stair[k][a]) - (origins[0][1 + a] - stair[0][a]) for a in (0, 1)) for k in range(len(candidates))]
+    else:
+        lined_up_by = "not_lined_up_no_shared_stair"
+        moves = [(0.0, 0.0)] * len(candidates)
 
-    def _over_the_first(point: Sequence[float], k: int) -> list[float]:
-        return [round(point[a] + (origins[k][a] - stair[k][a]) - (origins[0][a] - stair[0][a]), 3) for a in (0, 1)] if stair else list(point)
+    copies = [(k, n) for k, p in enumerate(candidates) for n in range(_levels_drawn_here(p))][1:]      # "LEVEL 1-3" is one plan and three storeys
+    subs: dict[int, dict[str, Any]] = {0: base_design}
+    left_out: list[int] = []
+    top_page, top_level = 0, "level-1"
+    items_left_out = 0
+    for lvl_idx, (k, _copy) in enumerate(copies, start=2):
+        sub = subs.get(k) or subs.setdefault(k, build_vr_editable_design_from_ordered_geometry(
+            candidates[k], manifest, user_confirmed_wall_height_mm=user_confirmed_wall_height_mm))
+        walls = subs[0]["geometry"]["walls"][:base_walls] if k == 0 else sub["geometry"]["walls"]
+        ceilings = subs[0]["geometry"]["ceilings"][:base_ceilings] if k == 0 else sub["geometry"]["ceilings"]
+        if left_out or lvl_idx > MAX_STOREYS or len(all_walls) + len(walls) > MAX_WALLS or len(all_ceilings) + len(ceilings) > MAX_WALLS:
+            left_out.append(int(candidates[k].get("page_index", k)) + 1)
+            continue
 
-    for lvl_idx, page_res in enumerate(candidates[1:], start=2):
+        def _over(point: Sequence[float], by: tuple[float, float] = moves[k]) -> list[float]:
+            return [round(point[0] + by[0], 3), round(point[-1] + by[1], 3)]
+
         # Match vr-editor designStoreys.ts regex /^design-level-[a-f0-9]{32}$/
         lvl_hash = _hl.md5(f"{manifest['scope']['sourceSha256']}:storey:{lvl_idx}".encode("utf-8")).hexdigest()
         lvl_id = f"design-level-{lvl_hash}"
-        sub = build_vr_editable_design_from_ordered_geometry(
-            page_res, manifest, user_confirmed_wall_height_mm=user_confirmed_wall_height_mm,
-        )
-        sub_h = max((float(w["heightM"]) for w in sub["geometry"]["walls"]), default=2.4)
+        sub_h = max((float(w["heightM"]) for w in walls), default=2.4)
         design_storeys.append({
             "id": lvl_id,
             "above": prev_level_id,
             "heightM": round(max(2.0, min(6.0, sub_h)), 3),
             "floorDepthM": 0.30,
         })
-        for w in sub["geometry"]["walls"]:
-            if len(all_walls) < 495:
-                w2 = dict(w)
-                base_pid = str(w["proposalId"]).removeprefix("design-")
-                w2["proposalId"] = f"design-s{lvl_idx}-{base_pid}"
-                w2["levelId"] = lvl_id
-                w2["start"], w2["end"] = (_over_the_first(w[end], lvl_idx - 1) for end in ("start", "end"))
-                all_walls.append(w2)
-        for c in sub["geometry"]["ceilings"]:
-            if len(all_ceilings) < 495:
-                c2 = dict(c)
-                base_cid = str(c["proposalId"]).removeprefix("design-")
-                c2["proposalId"] = f"design-s{lvl_idx}-{base_cid}"
-                c2["levelId"] = lvl_id
-                c2["start"], c2["end"] = (_over_the_first(c[end], lvl_idx - 1) for end in ("start", "end"))
-                if c.get("polygon"):
-                    c2["polygon"] = [_over_the_first(q, lvl_idx - 1) for q in c["polygon"]]
-                all_ceilings.append(c2)
-        prev_level_id = lvl_id
+        renamed: dict[str, str] = {}
+        for w in walls:
+            w2 = dict(w)
+            w2["proposalId"] = renamed[str(w["proposalId"])] = f"design-s{lvl_idx}-{str(w['proposalId']).removeprefix('design-')}"
+            w2["levelId"] = lvl_id
+            w2["start"], w2["end"] = _over(w["start"]), _over(w["end"])
+            all_walls.append(w2)
+        for c in ceilings:
+            c2 = dict(c)
+            c2["proposalId"] = renamed[str(c["proposalId"])] = f"design-s{lvl_idx}-{str(c['proposalId']).removeprefix('design-')}"
+            c2["levelId"] = lvl_id
+            c2["start"], c2["end"] = _over(c["start"]), _over(c["end"])
+            if c.get("polygon"):
+                c2["polygon"] = [_over(q) for q in c["polygon"]]
+            all_ceilings.append(c2)
+        own_items = subs[0]["catalogue"]["items"][:base_items] if k == 0 else sub["catalogue"]["items"]
+        for item in own_items:
+            if len(all_items) >= MAX_PLACED_ITEMS:
+                items_left_out += 1
+                continue
+            host, _, on = str(item["hostId"]).partition(":")
+            on = lvl_id if host == "draft-floor" else f"s{lvl_idx}-{on}" if host == "worktop" else renamed.get(on, "")
+            if not on:
+                items_left_out += 1
+                continue
+            x, z = _over((item["point"][0], item["point"][2]))
+            all_items.append({**item, "id": f"s{lvl_idx}-{item['id']}", "hostId": f"{host}:{on}", "point": [x, item["point"][1], z]})
+        prev_level_id = top_level = lvl_id
+        top_page = k
 
     base_design["geometry"]["walls"] = all_walls
     base_design["geometry"]["ceilings"] = all_ceilings
     base_design["geometry"]["designStoreys"] = design_storeys
+    base_design["catalogue"]["items"] = all_items
     shell = base_design["shell"]
-    if shell["roof"] == "gable":
-        shell.pop("roofOptions", None)                          # those gables belong to a house of one storey
-        drainage = (((candidates[-1].get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("roof_and_exterior") or {}).get("roof_and_drainage") or {}
-        eave_m = min(1.2, max(0.0, float(drainage.get("eave_overhang_mm") or 0.0) / 1000.0))
-        ox, oy = _extract_rooms_and_origin(candidates[0])[3:5]
+    summary = base_design["orderedGeometrySummary"]
+    top_shell = subs[top_page]["shell"]
+    traced = [] if left_out or not design_storeys else list((top_shell.get("roofOptions") or {}).get("sections") or ())
+    measured = subs[top_page]["orderedGeometrySummary"].get("roofAuthority") == "slopes_traced_on_the_roof_plan"
+    pitched = next((s for s in (top_shell, shell) if s.get("roof") == "gable"), None)
+    ground_walls = [w for w in all_walls if w["levelId"] == "level-1"]
+    ground_options = shell.pop("roofOptions", None) or {}                                  # those belong to a house of one storey
+    if left_out:
+        shell.update(roof="off")                                                           # the top of the building is not shown
+    elif traced and measured:
+        number = len(design_storeys) + 1
+        wall_names = {str(w["proposalId"]).removeprefix("design-"): w["proposalId"] for w in all_walls if w["levelId"] == top_level}
+        carried = []
+        for section in traced:
+            x, z = _over_by((section["x"], section["z"]), moves[top_page])
+            carried.append({**section, "id": f"s{number}-{section['id']}", "levelId": top_level, "x": x, "z": z, **({"follows": [
+                [f[0], wall_names[f"s{number}-{str(f[1]).removeprefix('design-')}"], *f[2:]] for f in section["follows"]
+                if f"s{number}-{str(f[1]).removeprefix('design-')}" in wall_names]} if section.get("follows") else {})})
+        lower = _roofs_below_the_top(candidates, all_walls, design_storeys, pitched, float(carried[0].get("pitch") or 22.5))
+        shell.update(roof="off", roofOptions={**ROOF_TRIM, "sections": carried + lower})
+        summary.update(roofMode="split", roofShapeAuthority="slopes_traced_on_the_roof_plan", roofAuthority="slopes_traced_on_the_roof_plan")
+    elif pitched:
+        eave_m = _eave_of(candidates[-1])
+        ox, oy = origins[0][1:]
         patios = _patios_on_the_plan(candidates[0])
-        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(shell["pitchDeg"]), eave_m,
+        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(pitched["pitchDeg"]), eave_m,
                                   [Polygon([(x - ox, y - oy) for x, y in c["outline_m"]]).buffer(0) for c in patios]):
-            ground = [w for w in all_walls if w["levelId"] == "level-1"]
             hips = _HipsOver([x for x in roofs["sections"] if x["levelId"] == "level-1"])
-            posts, _floors, beams = _outdoor_floors_and_posts(patios, hips, ground, ox=ox, oy=oy, slab_mm=100)
+            posts, _floors, beams = _outdoor_floors_and_posts(patios, hips, ground_walls, ox=ox, oy=oy, slab_mm=100)
             roofs.update({k: v for k, v in (("posts", posts), ("beams", beams)) if v})
             shell.update(roof="off", roofOptions=roofs)
-            base_design["orderedGeometrySummary"].update(roofMode="hip_sections", roofShapeAuthority="stand_in_not_read_from_elevations")
-    base_design["orderedGeometrySummary"]["storeyCount"] = 1 + len(design_storeys)
-    base_design["orderedGeometrySummary"]["storeysLinedUpBy"] = "shared_drawn_stair" if stair else "not_lined_up_no_shared_stair"
+            summary.update(roofMode="hip_sections", roofShapeAuthority="stand_in_not_read_from_elevations")
+    elif ground_options.get("sections"):
+        shell.update(roof="off")                                                           # a roof over the ground floor is not this building's
+        summary.update(roofMode="off", roofAuthority="unresolved_no_fabricated_roof")
+    for key in ("exteriorWalls", "internalWalls", "doors", "windows", "passages", "roomCeilings", "placedFixtures", "placedDownlights", "placedWallServices", "servicesNotPlaced"):
+        summary[key] = sum(int(subs[k]["orderedGeometrySummary"].get(key) or 0) for k in [0, *(k for k, _n in copies[:len(design_storeys)])])
+    summary["storeyCount"] = 1 + len(design_storeys)
+    summary["storeysLinedUpBy"] = lined_up_by
+    summary["pagesNotShown"] = sorted(set(left_out))
+    summary["itemsNotShown"] = items_left_out
     return base_design
 
+
+def _over_by(point: Sequence[float], by: Sequence[float]) -> tuple[float, float]:
+    return round(point[0] + by[0], 3), round(point[1] + by[1], 3)
+
+
+def _eave_of(page: Mapping[str, Any]) -> float:
+    drainage = (((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("roof_and_exterior") or {}).get("roof_and_drainage") or {}
+    return min(1.2, max(0.0, float(drainage.get("eave_overhang_mm") or 0.0) / 1000.0))
+
+
+def _roofs_below_the_top(candidates: Sequence[Mapping[str, Any]], walls: Sequence[Mapping[str, Any]], storeys: Sequence[Mapping[str, Any]],
+                         pitched: Optional[Mapping[str, Any]], pitch: float) -> list[dict[str, Any]]:
+    """The roofs over what each lower storey reaches past the one above, where the plans say this building's roof is pitched."""
+    if not pitched and pitch < 5.0:
+        return []
+    levels = ["level-1", *(s["id"] for s in storeys)]
+    roofs = _hipped_roofs(walls, levels, float((pitched or {}).get("pitchDeg") or pitch), _eave_of(candidates[-1])) or {}
+    return [s for s in roofs.get("sections") or () if s["levelId"] != levels[-1]]
+
+
+def takeoff_reference(pages: Sequence[Mapping[str, Any]], design: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """What the model's parts are called in the take-off, storey by storey from the lowest, so that a part tapped in 3D can show its lines and its plan page."""
+    storeys = []
+    for page in pages:
+        takeoff = (page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}
+        rows = (takeoff.get("schedule") or {}).get("rows") or ()
+        rooms = {f"design-ceiling-{i + 1:03d}": [str(e.get("display_name") or "Room"), round(float(e["poly_m"].area), 2)]
+                 for i, e in enumerate(_extract_rooms_and_origin(page)[0])}
+        openings = {str(o["opening_id"]): [str(o.get("opening_category") or "").replace("_", " "), o.get("takeoff_width_mm"), o.get("opening_height_mm"), [str(n) for n in o.get("adjacent_room_names") or ()]]
+                    for o in takeoff.get("openings") or () if o.get("opening_id")}
+        storeys += [{"page": int(page.get("page_index", 0)) + 1, "rooms": rooms, "openings": openings,
+                     "lines": {str(r["key"]): [str(r["item"]), r.get("quantity"), str(r.get("unit") or ""), str(r.get("status") or "")] for r in rows}}] * _levels_drawn_here(page)
+    shown = 1 + len(((design or {}).get("geometry") or {}).get("designStoreys") or ()) if design is not None else len(storeys)
+    return {"storeys": storeys[:shown]}

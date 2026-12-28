@@ -22,6 +22,7 @@ export const isLiningStage=(stage:ConstructionStage):stage is "sheeted"|"set"|"s
 export const CATALOGUE_DRAG_TYPE = "application/x-planreader-catalogue";
 export const OPENING_DRAG_TYPE = "application/x-planreader-opening";
 const roughIns: readonly CatalogueGroup[] = ["plumbing-rough-in", "electrical-rough-in", "air-conditioning"];
+const electricalPoints: readonly CatalogueGroup[] = ["lights", "electrical"];
 const envelope: readonly CatalogueGroup[] = ["roofing", "roof-components", "facades", "substrates", "soffits",
   "entry", "windows", "sliding-doors", "flyovers"];
 
@@ -29,8 +30,9 @@ export const isRoughIn = (item: CatalogueItem) => roughIns.includes(item.group);
 
 export function showConstructionItem(stage: ConstructionStage, item: CatalogueItem) {
   if (stage === "slab") return false;
-  if (stage === "framing") return item.group === "stairs" || roughIns.includes(item.group);
-  if (stage === "rough-in") return roughIns.includes(item.group);
+  if (stage === "framing") return item.group === "stairs" || roughIns.includes(item.group) || electricalPoints.includes(item.group);
+  // the lights and points read off the electrical plan, and the fixtures the pipes run to
+  if (stage === "rough-in") return roughIns.includes(item.group) || electricalPoints.includes(item.group) || item.group === "bathroom" || item.group === "tapware";
   if (stage === "lock-up" || stage === "insulation") return envelope.includes(item.group) || item.group === "boards";
   if(isLiningStage(stage))return envelope.includes(item.group)||item.group==="boards";
   return !roughIns.includes(item.group);

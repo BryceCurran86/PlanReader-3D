@@ -656,6 +656,7 @@ def compute_material_purchasing_packs(
     order("Tiling", "Floor tiles (1.44 m² box)", ["floor.tiles"], 10.0, 1.44, "boxes")
     order("Tiling", "Wall tiles (1.44 m² box)", ["inner_wall.tiled"], 12.0, 1.44, "boxes")
     order("Tiling", "Tile adhesive (20 kg bag at 5 m²)", ["floor.tiles", "inner_wall.tiled"], 5.0, 5.0, "20 kg bags")
+    order("Tiling", "Grout (5 kg bag at 0.5 kg/m²)", ["floor.tiles", "inner_wall.tiled"], 5.0, 10.0, "5 kg bags")
     order("Flooring", "Vinyl or timber boards (2.2 m² box)", ["floor.vinyl", "floor.timber"], 8.0, 2.2, "boxes")
     order("Carpentry Trim", "Skirting (5.4 m lengths)", ["skirting"], 10.0, 5.4, "5.4 m lengths")
     order("Carpentry Trim", "Architraves (5.4 m lengths)", ["architrave"], 10.0, 5.4, "5.4 m lengths")
@@ -663,6 +664,9 @@ def compute_material_purchasing_packs(
     order("Insulation", "Ceiling batts (7.0 m² pack)", ["insulation.ceiling"], 5.0, 7.0, "batt packs")
     order("Insulation", "Outside wall batts (8.6 m² pack)", ["insulation.wall"], 5.0, 8.6, "batt packs")
     order("Insulation", "Roof blanket (60 m² roll)", ["insulation.roof"], 10.0, 60.0, "60 m² rolls")
+    order("Concreting", "Concrete for the ground slab, before footings and beams", ["slab_volume"], 5.0, 0.2, "loads of 0.2 m³")
+    order("Concreting", "Concrete for the upper floor slab", ["slab_upper_volume"], 5.0, 0.2, "loads of 0.2 m³")
+    order("Bricklaying", "Face bricks", ["bricks"], 5.0, 500.0, "packs of 500")
     order("Framing", "Wall plates, one bottom and two top (4.8 m lengths)", ["plates"], 8.0, 4.8, "4.8 m lengths")
     cut = framing_cutting_list or {}
     if cut.get("total_studs_count") and cut.get("stud_stock_length_m"):

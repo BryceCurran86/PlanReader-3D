@@ -54,6 +54,7 @@ def generate_client_quote_pdf(
     project_meta: Mapping[str, Any],
     company_profile: Optional[Mapping[str, Any]] = None,
     signoff: Optional[Mapping[str, Any]] = None,
+    scope: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> bytes:
     """Generate a clean, branded customer-ready residential Quotation PDF (zero third-party names)."""
     from reportlab.lib import colors
@@ -103,7 +104,7 @@ def generate_client_quote_pdf(
     hdr_table = Table(
         [
             ["Project:", proj_name, "Date:", quote_date],
-            ["Client:", client_name, "Status:", status_banner],
+            ["Client:", client_name, "Status:", Paragraph(status_banner, body_st)],
             ["Site Address:", site_addr, "Source SHA:", str(project_meta.get("source_sha256") or "")[:16]],
         ],
         colWidths=[26 * mm, 76 * mm, 24 * mm, 52 * mm],
@@ -177,6 +178,10 @@ def generate_client_quote_pdf(
     story.append(totals)
     story.append(Spacer(1, 5 * mm))
 
+    for heading, key in (("What is included", "inclusions"), ("Allowances, to be confirmed", "allowances"), ("What is not included", "exclusions")):
+        if (scope or {}).get(key):
+            story.append(Paragraph(heading, h2_st))
+            story.append(Paragraph("<br/>".join(f"\u2022 {escape(str(x))}" for x in scope[key]), body_st))
     story.append(Paragraph("Standard Progress Payment Stages", h2_st))
     stages = Table(
         [

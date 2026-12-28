@@ -10,7 +10,7 @@ import {closingWallMesh} from "./closingWallVisual";
 import {sourceRoomFinishBatches,doorwayFinishes,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
 import {validFloorFinishRegions,finishVertices,snapPointInsideBoundary} from "./floorFinishRegions";
-import {localDesignElevations} from "./designStoreys";
+import {designLevelIds,localDesignElevations} from "./designStoreys";
 import {lowestFloorDrop,wallsFromMainFloor} from "./steppedFloors";
 import {localBuildingShell} from "./connectedDraftShell";
 import {installSkylights} from "./skylightGeometry";
@@ -2720,7 +2720,18 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         camera.lookAt(controls.target);controls.update();camera.updateMatrixWorld(true);
       }
     }
+    // "What is this part?": the tap is answered from the take-off instead of selecting or moving anything.
+    let askedAt:{id:number;x:number;y:number}|null=null;
+    function reportTouchedPart(){
+      const state=build.current.buildState,source=[...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))];
+      const shown=(o:THREE.Object3D)=>{for(let p:THREE.Object3D|null=o;p;p=p.parent)if(!p.visible)return false;return true;};
+      const hit=raycaster.intersectObjects(scene.children,true).find(h=>h.object instanceof THREE.Mesh&&shown(h.object)&&!h.object.userData.isGround&&(Array.isArray(h.object.material)?h.object.material:[h.object.material]).some((m:THREE.Material)=>m.visible&&(!m.transparent||m.opacity>.02)));
+      const levels=designLevelIds(source,state),shownLevel=interaction.current.level,stacked=levels.length>1&&(!build.current.buildLevel||shownLevel==="all");
+      window.dispatchEvent(new CustomEvent("planreader:part-touched",{detail:{point:hit?hit.point.toArray():null,workspaceId:manifest.scope.workspaceId,
+        model:{walls:state.walls,ceilings:state.ceilings,items:itemControls.current.items,levels,elevations:localDesignElevations(source,state),level:stacked||levels.length<2?null:build.current.buildLevel??shownLevel}}}));
+    }
     function pointerDown(e: PointerEvent) {
+      if(document.documentElement.dataset.askPart==="on"&&!renderer.xr.isPresenting){if(e.button===0&&e.isPrimary)askedAt={id:e.pointerId,x:e.clientX,y:e.clientY};return;}
       if (renderer.xr.isPresenting || e.button !== 0 || !e.isPrimary ||
           e.altKey || e.ctrlKey || e.metaKey || !trackPointer(e)) return;
       // A throttled frame can still be displaying the previous view or selection.
@@ -2787,6 +2798,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       clearObjectDimension();leaveCanvas();
     }
     function pointerUp(e: PointerEvent) {
+      if(askedAt){
+        const from=askedAt;askedAt=null;
+        if(from.id!==e.pointerId||Math.hypot(e.clientX-from.x,e.clientY-from.y)>6||!trackPointer(e))return;
+        camera.updateMatrixWorld(true);raycaster.setFromCamera(mouse,camera);reportTouchedPart();return;
+      }
       const start = startPointer;
       if (!start || start.id !== e.pointerId) return;
       startPointer = null;

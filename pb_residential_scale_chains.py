@@ -44,13 +44,62 @@ def _joined(segments: Sequence[tuple[float, float, float]]) -> list[tuple[float,
     return [(a, b, c) for a, b, c in out]
 
 
+def _own_frame(across: Sequence[tuple[float, float, float]], along: Sequence[tuple[float, float, float]], span: tuple[float, float], level: float, height: float) -> tuple | None:
+    """The two sides, and the two levels, of a box drawn tightly round a number: a background for the words, not a pair of ticks.
+
+    A box has a top and a bottom edge as well; the ticks at the ends of a short dimension line have neither."""
+    edge = lambda at, a, b: any(abs(line[0] - at) <= 0.3 and line[1] <= a + 0.5 and line[2] >= b - 0.5 for line in along)
+    near = [line for line in across if line[1] <= level <= line[2] and line[2] - line[1] <= 2.2 * height]
+    for left in near:
+        if not -0.2 * height <= span[0] - left[0] <= 0.5 * height:
+            continue
+        for right in near:
+            if -0.2 * height <= right[0] - span[1] <= 0.5 * height and abs(left[1] - right[1]) <= 0.1 and abs(left[2] - right[2]) <= 0.1 and edge(left[1], left[0], right[0]) and edge(left[2], left[0], right[0]):
+                return left, right, round(left[1], 1), round(left[2], 1)
+    return None
+
+
+FEWEST_SPACED = 6
+
+
+def with_spaced_thousands(tokens: Iterable[tuple[str, tuple[float, float, float, float]]]) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Sizes written with a space for the thousands ("3 500") as one number, on a sheet that writes six or more of them that way.
+
+    A word reader hands over "3" and "500". They are one size when they stand on one line a space apart; two sizes side by side on a
+    chain stand further off, and a wall's thickness (70, 90) is never the thousands of anything that long.
+    """
+    tokens = [(str(t).strip(), tuple(float(v) for v in b)) for t, b in tokens]
+    heads = [(i, t, b) for i, (t, b) in enumerate(tokens) if re.fullmatch(r"[1-9]|[1-3]\d", t)]
+    tails = [(i, t, b) for i, (t, b) in enumerate(tokens) if re.fullmatch(r"\d{3}", t)]
+    pairs, used = {}, set()
+    for i, head, a in heads:
+        best = None
+        for j, tail, b in tails:
+            if j in used:
+                continue
+            if b[2] - b[0] >= b[3] - b[1]:                             # level: the thousands stand to the left
+                high, off, gap = b[3] - b[1], abs((a[1] + a[3]) - (b[1] + b[3])) / 2, b[0] - a[2]
+            else:                                                      # turned to read upwards: they stand below
+                high, off, gap = b[2] - b[0], abs((a[0] + a[2]) - (b[0] + b[2])) / 2, a[1] - b[3]
+            if off <= 0.15 * high and -0.1 * high <= gap <= 0.45 * high and (best is None or gap < best[0]):
+                best = (gap, j, tail, b)
+        if best is not None:
+            _gap, j, tail, b = best
+            used.add(j)
+            pairs[i] = (j, (head + tail, (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))))
+    if len(pairs) < FEWEST_SPACED:
+        return tokens
+    gone = {j for j, _joined_up in pairs.values()}
+    return [pairs[i][1] if i in pairs else token for i, token in enumerate(tokens) if i not in gone]
+
+
 def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
                         drawings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Each printed number with the one drawn interval it is centred on."""
     segments = _axis_segments(drawings)
     lines = {axis: _joined(segments[axis]) for axis in segments}
     found = []
-    for text, (x0, y0, x1, y1) in tokens:
+    for text, (x0, y0, x1, y1) in with_spaced_thousands(tokens):
         if not _NUMBER.fullmatch(text.strip()):
             continue
         value = float(text.replace(",", ""))
@@ -63,6 +112,10 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
                       if abs(line[0] - level) <= 1.6 * height and line[1] < centre < line[2] and line[2] - line[1] >= MIN_LINE_PT)
         for _gap, (at, lo, hi) in near[:3]:
             across = lines["v" if axis == "h" else "h"]
+            frame = _own_frame(across, lines[axis], (x0, x1) if axis == "h" else (y0, y1), level, height)
+            if frame and at in (frame[2], frame[3]):
+                continue                                               # the edge of the box the number stands in
+            across = [line for line in across if line not in frame[:2]] if frame else across
             stops = sorted({round(p, 2) for p, a, b in across if a - 0.6 <= at <= b + 0.6 and lo - 1.0 <= p <= hi + 1.0} | {lo, hi})
             left = max((p for p in stops if p < centre - 0.2), default=None)
             right = min((p for p in stops if p > centre + 0.2), default=None)
@@ -73,7 +126,44 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
             found.append({"value_mm": value, "axis": axis, "drawn_pt": round(right - left, 3), "level_pt": at,
                           "from_pt": left, "to_pt": right, "mm_per_pt": value / (right - left)})
             break
-    return found
+    return _out_to_the_arrow_points(found)
+
+
+FEWEST_WITH_ARROWS, ARROWS_PT = 12, (3.0, 30.0)
+
+
+def _out_to_the_arrow_points(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Dimension lines that stop at the back of their arrowheads, taken out to the points.
+
+    Every one of them is then short by the same amount, whatever it measures. That shows only when most of the sizes, in both
+    directions, agree on one scale and one shortfall, and no scale alone suits half of them.
+    """
+    if len(found) < FEWEST_WITH_ARROWS:
+        return found
+    allowed = lambda value: max(TOLERANCE * value, 12.0)
+    if any(2 * sum(abs(i["drawn_pt"] * j["mm_per_pt"] - i["value_mm"]) <= allowed(i["value_mm"]) for i in found) >= len(found) for j in found):
+        return found
+    rows = sorted(found, key=lambda i: i["value_mm"])
+    best: tuple[int, float, float] = (0, 0.0, 0.0)
+    for low in rows[:len(rows) // 2]:
+        for high in rows[len(rows) // 2:]:
+            if high["value_mm"] < 2.0 * low["value_mm"] or high["drawn_pt"] <= low["drawn_pt"]:
+                continue
+            scale = (high["value_mm"] - low["value_mm"]) / (high["drawn_pt"] - low["drawn_pt"])
+            short = low["value_mm"] / scale - low["drawn_pt"]
+            if ARROWS_PT[0] <= short <= ARROWS_PT[1]:
+                hits = sum(abs((i["drawn_pt"] + short) * scale - i["value_mm"]) <= allowed(i["value_mm"]) for i in rows)
+                best = max(best, (hits, scale, short))
+    hits, scale, short = best
+    fits = lambda i: abs((i["drawn_pt"] + short) * scale - i["value_mm"]) <= allowed(i["value_mm"])
+    if hits < FEWEST_WITH_ARROWS or 3 * hits < 2 * len(found) or {i["axis"] for i in found if fits(i)} != {"h", "v"}:
+        return found
+    kept = [i for i in found if fits(i)]                       # the best line through all of them, not just through the two that found it
+    mean_pt, mean_mm = math.fsum(i["drawn_pt"] for i in kept) / len(kept), math.fsum(i["value_mm"] for i in kept) / len(kept)
+    scale = (math.fsum((i["drawn_pt"] - mean_pt) * (i["value_mm"] - mean_mm) for i in kept) / math.fsum((i["drawn_pt"] - mean_pt) ** 2 for i in kept))
+    short = mean_mm / scale - mean_pt
+    return [dict(i, drawn_pt=round(i["drawn_pt"] + short, 3), from_pt=i["from_pt"] - short / 2.0, to_pt=i["to_pt"] + short / 2.0,
+                 mm_per_pt=i["value_mm"] / (i["drawn_pt"] + short)) if fits(i) else i for i in found]
 
 
 def _largest_agreement_groups(intervals: Sequence[Mapping[str, Any]], *, minimum_sample_mm: float = 0.0) -> list[list[Mapping[str, Any]]]:

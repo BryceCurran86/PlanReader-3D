@@ -75,10 +75,41 @@ def spelled_out(name: str) -> str:
     return re.sub(r"^\d{1,2}(?:\.\d)?\s?M\s+(?=[A-Z])", "", name)          # "4M LIVING" says how wide the living room is
 
 
+_GOES_ON_RE = re.compile(r"^(?:DRAINAGE|OVERFLOW|DIMENSIONS?|JOINERY|LAYOUTS?|BALUSTRADES?|SHELVING|NOTES?)\b", re.IGNORECASE)
+_LEADS_TO_RE = re.compile(r"\b(?:TO|OF|FOR|THE|AND|WITH|REFER)$|\bNOTES?\s*:$", re.IGNORECASE)
+LINE_APART, LETTERS_ALIKE = 1.8, 0.2
+
+
+def names_inside_a_note(words: Sequence[Sequence[Any]], pattern) -> list[tuple[float, float]]:
+    """Where a room's name is one line of a longer note: "BALCONY" over "DRAINAGE", or "KITCHEN" under "REFER TO"."""
+    lines: dict[tuple, list] = {}
+    for w in words or ():
+        if len(w) >= 8 and w[7] is not None:
+            lines.setdefault((w[5], w[6]), []).append(w)
+    rows = [(" ".join(str(w[4]) for w in ws).strip(), min(w[0] for w in ws), min(w[1] for w in ws), max(w[2] for w in ws), max(w[3] for w in ws))
+            for ws in lines.values()]
+    level = [r for r in rows if r[3] - r[1] > 0.8 * (r[4] - r[2])]
+    leads, goes_on = [r for r in level if _LEADS_TO_RE.search(r[0])], [r for r in level if _GOES_ON_RE.match(r[0])]
+    out = []
+    for name in (r for r in level if (leads or goes_on) and len(r[0]) <= 30 and pattern.search(r[0]) and "VOID" not in r[0].upper()):
+        high = name[4] - name[2]
+
+        def under(a, b) -> bool:
+            return (0.0 < b[2] - a[2] <= LINE_APART * high and all(abs((r[4] - r[2]) - high) <= LETTERS_ALIKE * high for r in (a, b))
+                    and (abs(a[1] - b[1]) <= high or abs((a[1] + a[3]) - (b[1] + b[3])) <= 2 * high))
+
+        if any(under(name, r) for r in goes_on) or any(under(r, name) for r in leads):
+            out.append(((name[1] + name[3]) / 2.0, (name[2] + name[4]) / 2.0))
+    return out
+
+
 def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float]]:
     """Room names as printed, a number kept with its word: "BED 01"."""
     out = []
+    in_notes = names_inside_a_note(words, pattern)
     for text, x, y, _height in _with_room_below(_lines(words), pattern):
+        if any(abs(x - a) < 1.0 and abs(y - b) < 1.0 for a, b in in_notes):
+            continue
         if text.upper() == "PRIVATE":                  # "PRIVATE / OPEN / SPACE", a word to a line on apartment plans
             out.append(("PRIVATE OPEN SPACE", x, y))
             continue
@@ -109,6 +140,28 @@ def names_on_dimension_lines(names: Sequence[tuple[str, float, float]], words: S
     return [n for n in captions if n[0] in in_rooms]
 
 
+def without_rooms_figured_twice(regions, names: Sequence[tuple[str, float, float]], words: Sequence[Sequence[Any]]) -> list[dict[str, Any]]:
+    """A room sized from the dimension lines alone, standing clear of the room of that name the walls enclose, is the same room again.
+
+    A plan that prints the name in as many rooms as there are boxes keeps them all: only a name read off a dimension line is left over.
+    """
+    from shapely.geometry import Polygon
+
+    captions = names_beside_a_size(names, words)
+    in_rooms = [str(n[0]).upper() for n in names if n not in captions]
+    shaped = [(r, Polygon(r["polygon_pdf_pts"]).buffer(0), {part.strip().upper() for t in r.get("labels") or () for part in str(t).split("/")})
+              for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    traced = [(s, named) for r, s, named in shaped if not str(r.get("region_id") or "").startswith("outlined-figured-") and r.get("role") == "named_region"]
+    gone = set()
+    for r, shape, named in shaped:
+        if not str(r.get("region_id") or "").startswith("outlined-figured-") or not named:
+            continue
+        same = [s for s, other in traced if named & other]
+        if same and all(s.intersection(shape).area <= 0.1 * shape.area for s in same) and all(in_rooms.count(n) <= len(same) for n in named):
+            gone.add(r["region_id"])
+    return [r for r in regions if r.get("region_id") not in gone]
+
+
 def without_dimension_line_rooms(regions, captions, names, outer_wall, beside_sizes=()) -> list[dict[str, Any]]:
     """Spaces outside the traced outer wall that only a dimension line names are the dimension line's own boxes, not rooms.
 
@@ -132,6 +185,33 @@ def without_dimension_line_rooms(regions, captions, names, outer_wall, beside_si
             if (shape.difference(outline).area > 0.9 * shape.area and any(shape.contains(Point(x, y)) for _t, x, y in captions)
                     and not any(shape.contains(Point(x, y)) for _t, x, y in names)):
                 continue
+        out.append(r)
+    return out
+
+
+_NOTE_HEADING_RE = re.compile(r"\bNOTES?\s*:?$", re.IGNORECASE)
+MOST_NOTE_BOX_M2 = 12.0
+
+
+def without_boxes_of_notes(regions, names: Sequence[tuple[str, float, float]], words: Sequence[Sequence[Any]]) -> list[dict[str, Any]]:
+    """A framed note ("KITCHEN NOTE:" over its lines) is no room, and neither is a space closed by carrying walls on over a gap
+    when the only names in it are those the dimension lines give their sizes."""
+    from shapely.geometry import Point, Polygon
+
+    headings = [(x, y) for text, x, y, _height in _lines(words) if _NOTE_HEADING_RE.search(text) and len(text.split()) >= 2]
+    captions = names_beside_a_size(names, words)
+    out = []
+    for r in regions:
+        ring = r.get("polygon_pdf_pts") or ()
+        if len(ring) >= 3 and (headings or captions):
+            shape = Polygon(ring).buffer(0)
+            if (float(r.get("area_m2") or 0.0) <= MOST_NOTE_BOX_M2 and any(shape.contains(Point(p)) for p in headings)
+                    and sum(shape.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words) >= 6):
+                continue
+            if str(r.get("region_id") or "").startswith("gap-closed-region-"):
+                inside = [n for n in names if shape.contains(Point(n[1], n[2]))]
+                if inside and all(n in captions for n in inside):
+                    continue
         out.append(r)
     return out
 

@@ -14,6 +14,7 @@ from statistics import median
 from typing import Any, Mapping, Optional, Sequence
 
 from shapely.geometry import Point, Polygon, box
+from shapely.ops import unary_union
 
 OPENING_KINDS = {"window": "Window", "door": "Hinged door", "sliding_door": "Sliding door", "garage_door": "Garage door",
                  "robe_slider": "Robe doors", "open_passage": "Opening with no door"}
@@ -26,6 +27,7 @@ USUAL_WALL_MM = 110.0
 SAME_PLACE_MM = 120.0
 LEAST_OPENING_MM, MOST_OPENING_MM = 250.0, 9000.0
 LEAST_OUTLINE_M2, LEAST_ROOM_M2 = 6.0, 0.2
+JOIN_ACROSS_MM = 320.0         # the widest wall two joined rooms can have had between them
 
 _CORRECTIONS: ContextVar[Mapping[str, Mapping[str, Any]]] = ContextVar("plan_corrections", default={})
 _PLAN_ON_SHEET: ContextVar[Mapping[int, tuple[int, int]]] = ContextVar("plan_on_sheet", default={})
@@ -214,6 +216,43 @@ def _with_shape(region: Mapping[str, Any], shape: Polygon, mm_per_pt: float) -> 
     if "area_m2" in out:
         out["area_m2"] = round(shape.area * (mm_per_pt / 1000.0) ** 2, 3)
     return out
+
+
+def room_edit(regions: Sequence[Mapping[str, Any]], what: str, ids: Sequence[str], mm_per_pt: float, *, name: str = "", other_name: str = "", across: bool = True, share: float = 0.5) -> list[dict[str, Any]]:
+    """Rename one room, join rooms that touch, or split one with a straight wall, as rooms the estimator drew."""
+    def shape_of(rid: str) -> Polygon:
+        row = next((r for r in regions if str(r.get("region_id")) == rid), None)
+        shape = Polygon((row or {}).get("polygon_pdf_pts") or ()).buffer(0) if row and len(row.get("polygon_pdf_pts") or ()) >= 3 else Polygon()
+        if shape.is_empty or shape.geom_type != "Polygon":
+            raise ValueError("Pick a room that is on the plan.")
+        return shape
+
+    def drawn(shape: Polygon, called: str) -> dict[str, Any]:
+        return {"points": [[round(x, 3), round(y, 3)] for x, y in list(shape.exterior.coords)[:-1]], "name": " ".join(called.split())[:60]}
+
+    if what == "rename":
+        if not name.strip():
+            raise ValueError("Type the room's new name.")
+        return [drawn(shape_of(ids[0]), name)]
+    if what == "join":
+        if len(ids) < 2:
+            raise ValueError("Pick two or more rooms to join.")
+        reach = JOIN_ACROSS_MM / mm_per_pt / 2.0          # the wall that was between them is floor now
+        whole = unary_union([shape_of(i).buffer(reach, join_style=2) for i in ids]).buffer(-reach, join_style=2)
+        if whole.geom_type != "Polygon":
+            raise ValueError("These rooms do not touch, so they cannot be joined.")
+        return [drawn(whole.simplify(0.05), name or "ROOM")]
+    if what == "split":
+        shape = shape_of(ids[0])
+        x0, y0, x1, y1 = shape.bounds
+        share = min(0.95, max(0.05, float(share)))
+        cut = y0 + (y1 - y0) * share if across else x0 + (x1 - x0) * share
+        first, second = (box(x0 - 1, y0 - 1, x1 + 1, cut), box(x0 - 1, cut, x1 + 1, y1 + 1)) if across else (box(x0 - 1, y0 - 1, cut, y1 + 1), box(cut, y0 - 1, x1 + 1, y1 + 1))
+        halves = [max(_parts(shape.intersection(b)), key=lambda p: p.area, default=Polygon()) for b in (first, second)]
+        if any(h.is_empty or h.area * (mm_per_pt / 1000.0) ** 2 < LEAST_ROOM_M2 for h in halves):
+            raise ValueError("One side of the split is too small to be a room.")
+        return [drawn(halves[0], name or "ROOM 1"), drawn(halves[1], other_name or "ROOM 2")]
+    raise ValueError("Choose rename, join or split.")
 
 
 def corrected_rooms(regions: Sequence[Mapping[str, Any]], page_index: int, mm_per_pt: Optional[float]) -> list[Mapping[str, Any]]:

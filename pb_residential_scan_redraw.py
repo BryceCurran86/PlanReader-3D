@@ -51,6 +51,18 @@ def _picture(page: Any) -> tuple[Any, float]:
     return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, :pix.width].copy(), pix.width / page.rect.width
 
 
+def _tiles_alone(page: Any) -> Any:
+    """A sheet with only the picture on it: the lettering and dimension lines laid over the tiles are not the building."""
+    import fitz
+
+    out = fitz.open()
+    new = out.new_page(width=page.rect.width, height=page.rect.height)
+    for info in page.get_image_info(xrefs=True):
+        if info.get("xref"):
+            new.insert_image(fitz.Rect(info["bbox"]), stream=page.parent.extract_image(info["xref"])["image"], keep_proportion=False)
+    return out
+
+
 def ink_of(grey: Any) -> Any:
     """Black where there is ink: darker than the paper by a clear margin, thin pale strokes included."""
     paper = float(np.percentile(grey, 90))
@@ -434,12 +446,19 @@ def _ringed_words(grey: Any, ink: Any, words: Sequence[Any], ocr_engine: Any) ->
     return out
 
 
-def redraw_page(out: Any, page: Any, ocr_engine: Any) -> dict[str, int]:
-    """Add to ``out`` a page the size of ``page`` with its ink as drawing. Returns what was drawn."""
+def redraw_page(out: Any, page: Any, ocr_engine: Any, *, tiles: bool = False) -> dict[str, int]:
+    """Add to ``out`` a page the size of ``page`` with its ink as drawing. Returns what was drawn.
+
+    ``tiles``: the building is in the picture and the lettering lies over it, so only the picture is redrawn and no ink is lost under a word.
+    """
     import cv2
     import fitz
 
-    grey, per = _picture(page)
+    if tiles:
+        with _tiles_alone(page) as only:
+            grey, per = _picture(only[0])
+    else:
+        grey, per = _picture(page)
     ink = ink_of(grey)
     have = [w for w in page.get_text("words") if str(w[4]).strip()]
     if len(have) >= FEW_WORDS:
@@ -449,7 +468,7 @@ def redraw_page(out: Any, page: Any, ocr_engine: Any) -> dict[str, int]:
     if ocr_engine is not None:
         words = [*words, *_ringed_words(grey, ink, words, ocr_engine)]
     bare = ink.copy()
-    for _t, x0, y0, x1, y1, _up in words:
+    for _t, x0, y0, x1, y1, _up in () if tiles else words:
         bare[max(0, int(y0)):int(y1) + 1, max(0, int(x0)):int(x1) + 1] = 0
     rings, solid, close = filled_walls(bare, grey)
     ridges = (grey.astype(np.int16) < cv2.blur(grey, (5, 5)).astype(np.int16) - 6).astype(np.uint8)
@@ -461,7 +480,7 @@ def redraw_page(out: Any, page: Any, ocr_engine: Any) -> dict[str, int]:
         lines += straight_lines(whole, grey, LONG_LINE_PX, flat)
         long[flat] = cv2.dilate(_runs(whole, LONG_LINE_PX, flat), np.ones((3, 1) if flat else (1, 3), np.uint8))
         left &= ~long[flat]
-    lines = carried_past_words(lines, words)
+    lines = lines if tiles else carried_past_words(lines, words)
     faint = (grey.astype(np.int16) < cv2.blur(grey, (25, 25)).astype(np.int16) - FAINT).astype(np.uint8)
     arcs = door_arcs(left, faint | strokes)
     for cx, cy, r, a, b in arcs:
@@ -528,6 +547,35 @@ def _is_a_drawing(page: Any) -> bool:
     return all(int((_runs(ink, LONG_LINE_PX, flat).sum(axis=1 if flat else 0) > 0).sum()) >= FEWEST_RULED for flat in (True, False))
 
 
+def _in_tiles(page: Any) -> bool:
+    """The drawing itself is a picture laid down in tiles, with real lettering and dimension lines over it."""
+    from pb_new_source_modality_router import classify_source_page_modality
+
+    return page.rotation == 0 and classify_source_page_modality(page).route == "tiled_raster_underlay"
+
+
+def _walls_not_painted(page: Any) -> bool:
+    """The reading made for tiled pictures follows painted walls; this plan draws its walls as two bare lines, so it finds none."""
+    from pb_new_source_modality_router import classify_source_page_modality
+    from pb_raster_perimeter_candidate import trace_source_raster_inside_face_candidate
+
+    ring, _why = trace_source_raster_inside_face_candidate(page, source_raster_xrefs=classify_source_page_modality(page).raster_unique_xrefs)
+    return not ring
+
+
+def tiled_drawings(doc: Any, payload: bytes) -> list[int]:
+    """Sheets drawn as a tiled picture, in a set where a floor plan drawn that way has no painted walls to follow."""
+    tiled = [i for i in range(len(doc)) if len(doc[i].get_images()) >= 4 and _in_tiles(doc[i])]
+    if not tiled:
+        return []
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, _classify_owned_pdf_scope
+
+    plans = {d.page_index for d in _classify_owned_pdf_scope(payload).decisions if d.classification == FLOOR_PLAN}
+    if not any(i in plans and _walls_not_painted(doc[i]) for i in tiled):
+        return []
+    return [i for i in tiled if _is_a_drawing(doc[i])]
+
+
 def scans_redrawn(payload: bytes, ocr_engine: Any, *, progress=lambda stage: None) -> tuple[bytes, dict[int, dict[str, int]]]:
     """The document with each scanned drawing replaced by its redrawing, and what was drawn on each. Other sheets are untouched.
 
@@ -538,6 +586,8 @@ def scans_redrawn(payload: bytes, ocr_engine: Any, *, progress=lambda stage: Non
     drawn: dict[int, dict[str, int]] = {}
     with fitz.open(stream=payload, filetype="pdf") as doc:
         scans = [i for i in range(len(doc)) if is_scan(doc[i]) and _is_a_drawing(doc[i])]
+        tiled = set(tiled_drawings(doc, payload))
+        scans = sorted({*scans, *tiled})
         if not scans:
             return payload, drawn
         for i in scans:
@@ -545,7 +595,7 @@ def scans_redrawn(payload: bytes, ocr_engine: Any, *, progress=lambda stage: Non
             page = doc[i]
             lettered = len(page.get_text("words")) >= FEW_WORDS
             sheet = fitz.open()
-            drawn[i] = redraw_page(sheet, page, None if lettered else ocr_engine())
+            drawn[i] = redraw_page(sheet, page, None if lettered else ocr_engine(), tiles=i in tiled and lettered)
             turn, box = page.rotation, fitz.Rect(0, 0, page.mediabox.width, page.mediabox.height)
             doc.delete_page(i)
             if turn:                                               # laid down as the scanner filed it, so places stay the original's
@@ -591,4 +641,4 @@ def as_read_from_a_scan(schedule: dict[str, Any]) -> None:
     schedule["rows_needing_review"] = sum(r.get("status") == "Needs review" for r in schedule.get("rows") or ())
 
 
-__all__: Sequence[str] = ["as_read_from_a_scan", "is_scan", "pages_from_scans", "read_from_a_scan", "redraw_page", "scans_redrawn"]
+__all__: Sequence[str] = ["as_read_from_a_scan", "is_scan", "pages_from_scans", "read_from_a_scan", "redraw_page", "scans_redrawn", "tiled_drawings"]

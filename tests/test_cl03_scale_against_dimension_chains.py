@@ -211,3 +211,14 @@ def test_run_that_starts_at_a_thicker_wall_is_not_called_wrong():
     tokens, lines = plan([(90, 3600, 90), (100, 1900, 70, 1620, 90)])
     r = reconcile_sub_chains(tokens, lines, MM)
     assert r["open_count"] == 0
+
+
+def test_the_ticks_of_a_short_dimension_are_no_box_round_its_number():
+    from pb_residential_scale_chains import dimension_intervals
+
+    line = lambda a, b: {"items": [("l", a, b)]}
+    ticks = [line((90, 105), (117, 105)), line((95, 98), (95, 112)), line((112, 98), (112, 112))]
+    word = [("600", (97.0, 100.0, 110.0, 108.0))]
+    assert [round(i["drawn_pt"], 1) for i in dimension_intervals(word, ticks)] == [17.0]
+    boxed = [*ticks, line((95, 98), (112, 98)), line((95, 112), (112, 112))]
+    assert [round(i["drawn_pt"], 1) for i in dimension_intervals(word, boxed)] == [27.0]

@@ -670,6 +670,19 @@ def filled_walls(drawings: Any, room_polys: list[Polygon], mm_per_pt: float) -> 
     return out
 
 
+def fixtures_drawn_on(page: Any, regions: Any, mm_per_pt: float, walls: Any = None, ocr_words: Any = None) -> list[dict[str, Any]]:
+    """What the plan draws in its kitchens, bathrooms and laundries."""
+    from pb_residential_drawn_fixtures import drawn_fixtures
+    from pb_shared_native_vector_inventory import shared_native_drawings
+
+    native_words = page.get_text("words")
+    return drawn_fixtures(
+        shared_native_drawings(page), regions, mm_per_pt=mm_per_pt, page=page,
+        walls=[(w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end"), w.get("thickness_mm") or 0.0) for w in walls or ()],
+        words=native_words if len(native_words) >= 10 or not ocr_words else ocr_words,
+    )
+
+
 def extract_source_fixtures_and_electrical(
     pdf_path: str,
     floor_page_index: int,
@@ -679,6 +692,7 @@ def extract_source_fixtures_and_electrical(
     structural_wall_segments_pdf_pts: list[dict[str, Any]] | None = None,
     electrical_page_index: int | None = None,
     ocr_words: list[Any] | None = None,
+    drawn: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Extract source-evidenced cabinetry, plumbing fixtures & electrical ceiling points."""
     doc = fitz.open(pdf_path)
@@ -720,15 +734,11 @@ def extract_source_fixtures_and_electrical(
                 wall_lines.append(LineString(rp.exterior.coords))
 
         # What the plan draws comes first; the search by room name below is for plans without lines to read
-        from pb_residential_drawn_fixtures import drawn_fixtures
         from pb_shared_native_vector_inventory import shared_native_drawings
 
         native_words = page.get_text("words")
-        drawn = drawn_fixtures(
-            shared_native_drawings(page), resolved_regions, mm_per_pt=pt_to_m * 1000.0, page=page,
-            walls=[(w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end"), w.get("thickness_mm") or 0.0) for w in structural_wall_segments_pdf_pts or ()],
-            words=native_words if len(native_words) >= 10 or not ocr_words else ocr_words,
-        )
+        if drawn is None:
+            drawn = fixtures_drawn_on(page, resolved_regions, pt_to_m * 1000.0, structural_wall_segments_pdf_pts, ocr_words)
 
         walls_filled_in = filled_walls(shared_native_drawings(page), room_polys, pt_to_m * 1000.0)
         segs = [] if drawn else _extract_dark_segments(page, house_bbox)

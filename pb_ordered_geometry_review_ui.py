@@ -104,8 +104,13 @@ def _with_kept_readings(run):
     """Text already read from this very drawing is not read again, however often the plan is opened."""
     from pb_ocr_readings_kept import keep_in
 
+    from pb_page_traces_kept import keeping_page_traces
     keep_in(Path(os.environ.get("PLANREADER_DATA_DIR", Path.cwd() / "planreader_data")) / "text_readings")
-    return run
+
+    def again(*args, **kwargs):
+        with keeping_page_traces():          # after a correction, only what the correction changes is worked out again
+            return run(*args, **kwargs)
+    return again
 
 
 def _usual_heights_path():
@@ -266,6 +271,8 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
         if not launch:
             raise ValueError("Refresh requires an explicit ordered review launch.")
         cache.release_source_runtime_memory(source_sha256=source.digest)
+        from pb_page_traces_kept import forget
+        forget()          # asked for from scratch
     else:
         saved = cache.get(key)
         if saved is not None:
@@ -417,10 +424,11 @@ def render_plan_to_put_right(st, *, path, workspace_id, document_id, registered_
             st.info("The plan has not been measured yet in this session.")
             if not st.button("Measure this plan", type="primary", key=f"plan_fix_measure_{workspace_id}_{document_id}"):
                 return
-            live = st.empty()
+            from pb_whole_building_ui import ReadingProgress
+            live = ReadingProgress(st, f"fix_{workspace_id}_{document_id}")
             with st.spinner("Reading the plan..."):
-                report = ordered_review_report(st.session_state, source, launch=True, progress=lambda message: live.info(message))
-            live.empty()
+                report = ordered_review_report(st.session_state, source, launch=True, progress=live)
+            live.done()
         pages = [p for p in report["pages"] if p["page_index"] == page_index and p["status"] == "CANDIDATE"]
         if not pages:
             measured = sorted({p["page_index"] + 1 for p in report["pages"] if p["status"] == "CANDIDATE"})
@@ -443,12 +451,13 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         report = ordered_review_report(st.session_state, source)
         if st.button("Run ordered geometry" if report is None else "Refresh ordered geometry",
                      key=f"ordered_review_run_{workspace_id}_{document_id}"):
-            live = st.empty()
+            from pb_whole_building_ui import ReadingProgress
+            live = ReadingProgress(st, f"{workspace_id}_{document_id}")
             with st.spinner("Running ordered source geometry..."):
                 report = ordered_review_report(st.session_state, source, launch=True,
                                                refresh=report is not None,
-                                               progress=lambda message:live.info(message))
-            live.empty()
+                                               progress=live)
+            live.done()
         if report is None:
             st.info("Run the review once. Changing pages will reuse the same document result.")
             return
@@ -507,6 +516,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                     "Put this take-off in the job schedule",type="primary",key=f"ordered_load_all_{workspace_id}_{document_id}"):
                 _n=sum(on_load_to_workspace(cost,int(i)+1) for i,cost in _costs if cost and any(float(l.get("quantity") or 0)>0 for l in cost.get("lines") or ()))
                 st.success(f"{_n} rows are in the job schedule, one set for each plan page. They are for review, and replaced the first-look drafts.")
+        from pb_whole_building_ui import render_whole_building
+        render_whole_building(st,source,report,job=str(workspace_id),name=Path(str(path)).stem,key=f"{workspace_id}_{document_id}",
+                              project_meta={"project_name":f"PR-{workspace_id}","job_no":f"PR-{workspace_id}","source_sha256":str(source.digest)})
         _typed=entered_wall_heights(st.session_state,source)
         _asked=sorted({*pages_without_a_wall_height(report),*_typed})
         if _asked and hasattr(st,"number_input"):
@@ -598,6 +610,30 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 ],
                                 use_container_width=True,
                             )
+                        by_room = (nine_trade.get("complete_trades") or {}).get("tiles_by_room") or []
+                        if by_room:
+                            st.caption("Wet rooms one by one. An empty wall tile figure means the plans do not say how far that room is tiled:")
+                            st.dataframe([{"Room": r["room"], "Floor membrane (m²)": r["floor_membrane_m2"], "Shower membrane (m²)": r["shower_membrane_m2"], "Turn-up (lm)": r["upturn_lm"],
+                                           "Floor tiles (m²)": r["floor_tiles_m2"], "Wall tiles (m²)": r["wall_tiles_m2"], "Tiles, 10% waste (No.)": r.get("tiles_no"),
+                                           "Adhesive (20 kg bags)": r.get("adhesive_20kg_bags"), "Grout (kg)": r.get("grout_kg")} for r in by_room],
+                                         use_container_width=True, hide_index=True)
+                        from pb_residential_outside_works import finishes_by_room
+                        if by_room := finishes_by_room(nine_trade.get("measurements") or {}):
+                            st.caption("Finishes room by room, with 2400 x 1200 plasterboard sheets and 10% for waste:")
+                            st.dataframe([{"Room": r["room"], "Floor finish": r["floor_finish"], "Floor m²": r["floor_m2"], "Ceiling m²": r["ceiling_m2"], "Wall m²": r["wall_m2"],
+                                           "Wall sheets": r["wall_sheets"], "Ceiling sheets": r["ceiling_sheets"]} for r in by_room], use_container_width=True, hide_index=True)
+                        works = (nine_trade.get("complete_trades") or {}).get("outside_works") or {}
+                        if works.get("elevations"):
+                            st.caption("Wall materials named on each elevation:")
+                            st.dataframe([{"Elevation": e["elevation"], "PDF page": e["page"], "Materials": ", ".join(e["materials"])} for e in works["elevations"]], use_container_width=True, hide_index=True)
+                        if works.get("rated"):
+                            st.caption("Fire and acoustic ratings printed on the plans. Price these walls and ceilings on their own:")
+                            st.dataframe([{"What it says": r["says"], "PDF pages": ", ".join(map(str, r["pages"]))} for r in works["rated"]], use_container_width=True, hide_index=True)
+                        points = ((nine_trade.get("complete_trades") or {}).get("services") or {}).get("points_by_room") or []
+                        if points:
+                            st.caption("Electrical points by room, each given to the nearest room name on the electrical plan:")
+                            st.dataframe([{"Room": r["room"], "Points": r["total"], "What they are": ", ".join(f"{n} {k}" for k, n in r["points"].items())} for r in points],
+                                         use_container_width=True, hide_index=True)
                         audit_ops = audit.get("openings") or []
                         if audit_ops:
                             st.caption(f"Opening Schedule ({audit.get('host_bound_count', 0)}/{len(audit_ops)} wall-host bound):")
@@ -775,6 +811,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 from pb_vr_ordered_geometry_exporter import (
                                     build_vr_editable_design_from_ordered_geometry,
                                     build_vr_scene_manifest_from_ordered_geometry,
+                                    takeoff_reference,
                                 )
                                 _vr_manifest = build_vr_scene_manifest_from_ordered_geometry(
                                     page,
@@ -783,6 +820,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     for_editable_overlay=True,
                                 )
                                 _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
+                                _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference([page])["storeys"][:1]}
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
                                 st.caption(
                                     f"3D/VR Model Ready: {_vr_sum.get('exteriorWalls', 0)} exterior walls · "

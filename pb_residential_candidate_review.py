@@ -10,6 +10,7 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
+import logging
 import math
 import re
 
@@ -625,11 +626,27 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         openings=openings["openings"],
         mm_per_pt=scale,
     )
+    fixtures_on_plan = None                          # the fittings the plan draws, read once for the take-off and the 3D view
+    fitted: dict[str, Any] = {}
+    robes: list[dict[str, Any]] = []
+    rooms_read = consolidated_regions or result.get("regions") or []
+    if result.get("mm_per_pt") or scale:
+        from pb_residential_fitted_rooms import fitted_rooms, robe_shelving
+        from pb_residential_source_fixtures import fixtures_drawn_on
+        plan_mm = float(result.get("mm_per_pt") or scale)
+        try:
+            with fitz.open(source) as _plan_doc:
+                fixtures_on_plan = fixtures_drawn_on(_plan_doc[page_index], rooms_read, plan_mm, result.get("structural_wall_segments_pdf_pts"), result.get("ocr_words"))
+        except Exception:
+            logging.getLogger(__name__).exception("the fittings drawn on sheet %s were not read", page_index + 1)
+        fitted = fitted_rooms(fixtures_on_plan or (), included, openings["openings"], plan_mm)
+        robes = robe_shelving(included, plan_mm)
     cab_detail = compute_detailed_cabinetry_measurements(
         source,
         regions=included,
         cabinetry_takeoff=nine_trade_takeoff.get("cabinetry") or {},
         mm_per_pt=scale,
+        fitted=fitted,
     )
     wp_takeoff = compute_ncc_waterproofing_takeoff(
         included,
@@ -637,6 +654,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         mm_per_pt=scale,
         space_accounting=space_accounting,
         drawn_wall_tiles=wt_split.get("wall_tiling_drawn"),
+        fitted=fitted,
     )
     # Source review is account-neutral; authorised scoped pricing is applied in the UI.
     saved_rb: dict[str, Any] = {}
@@ -665,7 +683,41 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         "waterproofing": wp_takeoff,
         "bracing_and_steel": bracing_steel,
         "electrical_and_plumbing": elec_plumb,
+        "fitted_rooms": fitted,
+        "robe_shelving": robes,
     }
+    try:
+        from pb_residential_structure import structure_said
+        with fitz.open(source) as _set:
+            complete_trades["structure"] = structure_said(_set, page_index, included)
+        complete_trades["structure"]["wall_height_mm"] = heights.get("ceiling_height_mm") or heights.get("plate_height_mm")
+    except Exception:
+        logging.getLogger(__name__).exception("the structural notes for sheet %s were not read", page_index + 1)
+    try:
+        from pb_residential_services import services_said
+        site_pages = [int(s["page_index"]) for s in (registration or {}).get("sheets") or () if "site" in str(s.get("sheet_role") or s.get("role") or "").lower() and isinstance(s.get("page_index"), int)]
+        with fitz.open(source) as _set:
+            complete_trades["services"] = services_said(_set, page_index, included, elec_plumb["electrical"], fitted, mm_per_pt=result.get("mm_per_pt") or scale, site_pages=site_pages,
+                                                         words=_set[page_index].get_text("words") or result.get("ocr_words") or ())
+    except Exception:
+        logging.getLogger(__name__).exception("the services on sheet %s were not read", page_index + 1)
+    try:
+        from pb_residential_outside_works import outside_works_said
+        sheet_roles = [(int(s["page_index"]), str(s.get("sheet_role") or s.get("role") or "").lower()) for s in (registration or {}).get("sheets") or () if isinstance(s.get("page_index"), int)]
+        with fitz.open(source) as _set:
+            complete_trades["outside_works"] = outside_works_said(_set, [i for i, r in sheet_roles if "site" in r], [i for i, r in sheet_roles if "elevation" in r and "internal" not in r])
+    except Exception:
+        logging.getLogger(__name__).exception("the outside works for sheet %s were not read", page_index + 1)
+    try:
+        from pb_residential_fitted_rooms import overheads_said, printed_tile_size, tall_units, tiles_by_room
+        with fitz.open(source) as _set:
+            _texts = [page_text(pg, "text") or "" for pg in _set]
+            complete_trades["tall_units"] = tall_units(_set[page_index].get_text("words") or result.get("ocr_words") or (), included)
+        cab_detail["overheads_named"] = overheads_said(_texts)
+        complete_trades["tiles_by_room"] = tiles_by_room(wp_takeoff.get("rooms") or (), wt_split, wall_m_nt.get("rooms") or (),
+                                                         (nine_trade_takeoff.get("measurements") or {}).get("floor_measurements") or (), printed_tile_size(_texts))
+    except Exception:
+        logging.getLogger(__name__).exception("the wet rooms on sheet %s were not listed one by one", page_index + 1)
     nine_trade_takeoff["complete_trades"] = complete_trades
     ins_info = roof_ins["insulation"]
     rcap_info = roof_ins["roof_capping"]
@@ -754,6 +806,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
     from pb_residential_takeoff_schedule import (
         build_takeoff_schedule,
+        floor_only_partly_read,
+        openings_seen_but_not_placed,
         levels_on_one_plan,
         niches_on_the_plan,
         printed_floor_area,
@@ -769,6 +823,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             nine_trade_takeoff.get("openings") or (),*listed_tags(source,page_index,plan_sheets))
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
+        openings_left_out=openings_seen_but_not_placed(result.get("drawn_opening_audit"), len(result.get("openings") or ())),
+        partly_read=floor_only_partly_read(words, consolidated_regions, (outer_wall or {}).get("footprint_area_m2") if (outer_wall or {}).get("status") == "CANDIDATE" else None),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
         openings=result.get("openings") or (),
         storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
@@ -874,7 +930,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         if _elec_idx is None:
             for _ep in (el_info.get("source_pages") or []):
                 try:
-                    _pi = int(_ep)
+                    _pi = int(_ep) - 1          # these are printed page numbers
                     if _pi >= 0 and _pi != int(page_index):
                         _elec_idx = _pi
                         break
@@ -889,7 +945,20 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             structural_wall_segments_pdf_pts=result.get("structural_wall_segments_pdf_pts") or [],
             electrical_page_index=_elec_idx,
             ocr_words=result.get("ocr_words") or [],
+            drawn=fixtures_on_plan if result.get("mm_per_pt") else None,
         )
+        from pb_residential_services_in_place import no_more_than_counted, services_in_place
+        from shapely.geometry import Polygon as _Polygon
+        from shapely.ops import unary_union as _union
+        _rooms = [_Polygon(r["polygon_pdf_pts"]).buffer(0) for r in result.get("regions") or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+        if _rooms:
+            with fitz.open(source) as _doc:
+                _placed = services_in_place(_doc, int(page_index), el_info, _union(_rooms))
+            if _placed:
+                source_fixtures_and_electrical["ceiling_fixtures"] = [p for p in _placed if p["target"] == "ceiling"]
+                source_fixtures_and_electrical["wall_services"] = [p for p in _placed if p["target"] == "wall"]
+            else:
+                source_fixtures_and_electrical["ceiling_fixtures"] = no_more_than_counted(source_fixtures_and_electrical.get("ceiling_fixtures") or (), el_info)
     except Exception:
         source_fixtures_and_electrical = {}
     payload=dict(

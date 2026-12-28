@@ -70,3 +70,67 @@ def test_figures_from_a_scan_are_to_be_checked():
 def test_two_glass_lines_close_together_are_two_lines():
     assert [round(p) for p, _t in R._two_strokes(np.array([0.1, 0.8, 0.2, 0.8, 0.1]))] == [2, 4] or len(R._two_strokes(np.array([0.1, 0.8, 0.2, 0.8, 0.1]))) == 2
     assert R._two_strokes(np.array([0.1, 0.8, 0.9, 0.8, 0.1])) == []
+
+
+def _tiled_house():
+    """A sheet whose walls are a picture in four tiles, with real lettering and a dimension line laid over it."""
+    import io
+
+    import fitz
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (3368, 2380), "white")
+    ink = ImageDraw.Draw(im)
+    for inset in (0, 28):                                              # two bare lines to a wall
+        ink.rectangle([600 + inset, 500 + inset, 2600 - inset, 1800 - inset], outline="black", width=4)
+    for x in (1600, 1628):
+        ink.line([x, 528, x, 1772], fill="black", width=4)
+    for k in range(50):                                                # a tiled floor, so there are ruled lines both ways
+        ink.line([700 + 16 * k, 560, 700 + 16 * k, 900], fill=(90, 90, 90), width=1)
+        ink.line([700, 560 + 6 * k, 1484, 560 + 6 * k], fill=(90, 90, 90), width=1)
+    doc = fitz.open()
+    page = doc.new_page(width=842, height=595)
+    for x in (0, 1):
+        for y in (0, 1):
+            part = io.BytesIO()
+            im.crop((x * 1684, y * 1190, (x + 1) * 1684, (y + 1) * 1190)).save(part, "PNG")
+            page.insert_image(fitz.Rect(x * 421, y * 297.5, (x + 1) * 421, (y + 1) * 297.5), stream=part.getvalue())
+    page.draw_line(fitz.Point(150, 90), fitz.Point(650, 90), width=0.3)
+    page.insert_text(fitz.Point(60, 560), "GROUND FLOOR PLAN", fontsize=14)
+    page.insert_text(fitz.Point(60, 578), "SCALE 1:100", fontsize=8)
+    for k in range(30):
+        page.insert_text(fitz.Point(200 + (k % 6) * 30, 260 + (k // 6) * 20), "BED", fontsize=7)
+    return doc
+
+
+def test_a_plan_drawn_as_picture_tiles_with_bare_walls_is_redrawn_without_its_dimension_lines(monkeypatch):
+    from types import SimpleNamespace
+
+    import fitz
+    import pb_source_floor_plan_page_scope as scope
+    from pb_residential_scan_redraw import scans_redrawn
+
+    plan = SimpleNamespace(page_index=0, classification=scope.FLOOR_PLAN)
+    monkeypatch.setattr(scope, "_classify_owned_pdf_scope", lambda payload: SimpleNamespace(decisions=(plan,)))
+
+    data, drawn = scans_redrawn(_tiled_house().tobytes(), lambda: None)
+    assert list(drawn) == [0]
+    with fitz.open(stream=data, filetype="pdf") as out:
+        page = out[0]
+        lines = [it for d in page.get_drawings() for it in d["items"] if it[0] == "l"]
+        assert not page.get_images() and "BED" in page.get_text()
+        assert not [l for l in lines if abs(l[1].y - 90) < 3 and abs(l[2].y - 90) < 3]        # the dimension line is not a wall
+        assert [l for l in lines if abs(l[1].y - 125) < 3 and abs(l[2].x - l[1].x) > 400]      # the outside wall is
+
+
+def test_tiled_pictures_the_painted_wall_reading_can_follow_are_left_alone(monkeypatch):
+    from types import SimpleNamespace
+
+    import pb_residential_scan_redraw as S
+    import pb_source_floor_plan_page_scope as scope
+
+    plan = SimpleNamespace(page_index=0, classification=scope.FLOOR_PLAN)
+    monkeypatch.setattr(scope, "_classify_owned_pdf_scope", lambda payload: SimpleNamespace(decisions=(plan,)))
+    monkeypatch.setattr(S, "_walls_not_painted", lambda page: False)
+    payload = _tiled_house().tobytes()
+    assert S.scans_redrawn(payload, lambda: None) == (payload, {})

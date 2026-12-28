@@ -832,9 +832,19 @@ def extract_and_measure_roof_exterior_envelope(
             gable_evidenced=gable_evidenced,
         )
 
+    from pb_residential_roof_parts import labels_on_the_roof, printed_centres
+    roof_labels, centres = {}, {}
+    if roof_plan_area_m2:
+        with fitz.open(pdf_path) as _set:
+            centres = printed_centres([page_text(pg, "text") or "" for pg in _set])
+            if drawn_roof:
+                roof_labels = labels_on_the_roof(_set[drawn_roof["page_index"]])
+
     return {
         "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
         "roof_and_drainage": {
+            "roof_labels": roof_labels,
+            "printed_centres": centres,
             "acknowledged": roof_plan_area_m2 is not None,
             "status": "MEASURED" if drawn_roof else "PROVISIONAL_ENVELOPE_ESTIMATE" if sloped_roof_area_m2 is not None else ("ACKNOWLEDGED_PARTIAL" if roof_plan_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
             "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",

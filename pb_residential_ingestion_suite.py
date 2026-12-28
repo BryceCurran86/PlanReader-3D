@@ -742,7 +742,7 @@ _OUTLINED_ROOM_RE = re.compile(
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
     r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
     r"PANTRY|P['\u2019\u00b4]?TRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
-    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|FLEX(?:IBLE)?\s+ROOM|(?<!\S\s)FLEXIBLE(?=\s*$)|"
+    r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|PAVILION|STUDIO|FLEX(?:IBLE)?\s+ROOM|(?<!\S\s)FLEXIBLE(?=\s*$)|"
     r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?)\b",
     re.IGNORECASE,
 )
@@ -1276,6 +1276,7 @@ def _box_round_the_named_rooms(box_found: tuple[float, float, float, float], wal
 
 
 A_BUILDING_SHARE = 0.25
+ROOMS_OF_A_STOREY = 4
 
 
 def _walls_joined_on(walls, others, mm_per_pt: float) -> list[Any]:
@@ -1529,6 +1530,10 @@ def trace_outlined_vector_floor_plan(
             ) and not NOTE_ABOUT_A_ROOM_RE.search(txt):
                 room_anchors.append({"name": spelled_out(txt.upper()), "cx": tk["cx"], "cy": tk["cy"], "source": "direct_ocr"})
 
+        from pb_residential_room_cells import names_inside_a_note
+        in_notes = names_inside_a_note(page_text(page, "words") or (), _OUTLINED_ROOM_RE)
+        room_anchors = [a for a in room_anchors if a["source"] != "direct_ocr" or not any(abs(a["cx"] - x) < 4.0 and abs(a["cy"] - y) < 4.0 for x, y in in_notes)]
+
         numbered_rooms: list[Any] = []
         if not use_key_legend:
             # rooms numbered here and named in a room schedule, on this sheet or another
@@ -1542,6 +1547,13 @@ def trace_outlined_vector_floor_plan(
         if grey_walls:
             from pb_residential_grey_walls import old_walls_in_black
             drw = old_walls_in_black(drw, mm_per_pt)
+        # An office that draws its walls whole and lays a white patch at each opening: read what the sheet shows, not what lies under it.
+        from pb_residential_drawn_over import whole_plan_as_seen
+        from pb_residential_swing_door_arcs import find_swing_arcs
+        # Openings are looked for in what is seen; the walls themselves are the whole ones, which close the rooms and the house better.
+        cut_at_openings = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt)
+        from pb_residential_one_weight_walls import walls_in_a_wall_pen
+        drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt) or drw
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
         named, _ = _collect_strips(wall_ink)
         dark = _collect_dark_painted_source_wall_strips(wall_ink)
@@ -1724,6 +1736,15 @@ def trace_outlined_vector_floor_plan(
             if n_sh > 1:
                 best_sh = 1 + int(np.argmax(s_sh[1:, cv2.CC_STAT_AREA]))
                 main_sh[l_sh == best_sh] = 255
+                # a sheet can draw a second storey beside the first: as good as the largest where it holds a floor's worth of named rooms
+                for other in range(1, n_sh):
+                    if other == best_sh or s_sh[other, cv2.CC_STAT_AREA] < A_BUILDING_SHARE * s_sh[best_sh, cv2.CC_STAT_AREA]:
+                        continue
+                    named_here = {ra["name"] for ra in room_anchors
+                                  if 0 <= int(ra["cy"] * px_per_pt) < H_px and 0 <= int(ra["cx"] * px_per_pt) < W_px
+                                  and l_sh[int(ra["cy"] * px_per_pt), int(ra["cx"] * px_per_pt)] == other}
+                    if len(named_here) >= ROOMS_OF_A_STOREY:
+                        main_sh[l_sh == other] = 255
             intr = cv2.bitwise_and(intr, main_sh)
             num_l, lbls, st, _ = cv2.connectedComponentsWithStats(intr, connectivity=4)
             found: list[dict[str, Any]] = []
@@ -2151,6 +2172,7 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_opening_heights import scheduled_widths
         widths_by_tag = scheduled_widths(str(pdf_path), Path(pdf_path).stat().st_mtime)
         def _openings_in(ink):
+            ink = cut_at_openings if cut_at_openings is not None and ink is drw else ink
             return detect_drawn_plan_openings(
                 ink, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (), scheduled_widths=widths_by_tag,
                 solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone))
@@ -2252,6 +2274,14 @@ def trace_outlined_vector_floor_plan(
             # drawn lettering puts the dimension lines' own room names among the plan's
             on_sizes = names_beside_a_size(left_out, [*native_words, *(w[:5] for w in ocr_words)])
             left_out = [n for n in left_out if n not in on_sizes]
+            if left_out and rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt):
+                # a room named nowhere else stands outside: walls drawn as pairs of heavy lines may close round it too
+                from pb_residential_wall_strip_outline import envelope_of_wall_strips
+                other = envelope_of_wall_strips({"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False,
+                                                 "commercial_publishable": False, "status": "ABSTAINED", "reason": "named_rooms_just_outside_the_first_outline"},
+                                                drw, drawn_openings.get("openings") or (), rooms, native_words, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
+                if other.get("status") == "CANDIDATE" and takes_the_named_rooms_in(other, left_out, first):
+                    return outline_without_decks(other, rooms, mm_per_pt=mm_per_pt)
             if len(rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt)) >= ROOMS_THAT_SHOW_A_WING:
                 return {"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
                         "status": "ABSTAINED", "reason": "indoor_rooms_outside_traced_envelope", "candidate_perimeter_m": first.get("perimeter_m")}
@@ -2388,8 +2418,10 @@ def trace_outlined_vector_floor_plan(
         stair_wells = with_printed_sizes(find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions), [*native_words, *(w[:5] for w in ocr_words)], mm_per_pt)
 
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
-        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_dimension_line_rooms, without_rooms_inside_rooms
+        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_boxes_of_notes, without_dimension_line_rooms, without_rooms_figured_twice, without_rooms_inside_rooms
         regions = without_dimension_line_rooms(regions, on_dimension_lines, names_printed, exterior_wall_envelope, names_beside_a_size(names_printed, native_words))
+        regions = without_boxes_of_notes(without_rooms_figured_twice(regions, names_printed, native_words), names_printed, native_words)
+        figured_room_matches = {k: v for k, v in figured_room_matches.items() if not k.startswith("outlined-figured-") or any(r["region_id"] == k for r in regions)}
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
         regions = floor_given_to_its_rooms(
             exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
@@ -2411,6 +2443,7 @@ def trace_outlined_vector_floor_plan(
         regions = named_by_what_is_printed_inside(regions, names_printed)
         regions = outdoors_kept_outside(regions, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
+        regions = without_boxes_of_notes(regions, names_printed, native_words)
         regions = corrected_rooms(regions, page_index, mm_per_pt)
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")

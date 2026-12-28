@@ -14,6 +14,20 @@ MOST_PATCHES = 2000
 LENGTH_MM, DEPTH_MM, TAG_REACH_MM = (450.0, 7000.0), (40.0, 450.0), 1300.0
 
 
+def _two_triangles(drawing: Mapping[str, Any]):
+    """A filled four-sided shape as some drawing programs paint it: two triangles sharing a side, in one path."""
+    from shapely.geometry import Polygon
+
+    items = drawing.get("items") or ()
+    if len(items) != 6 or any(i[0] != "l" for i in items):
+        return None
+    halves = [Polygon([(float(i[1][0]), float(i[1][1])) for i in part]) for part in (items[:3], items[3:])]
+    if any(not h.is_valid or h.area < 0.2 for h in halves) or halves[0].intersection(halves[1]).area > 0.02 * halves[0].area:
+        return None
+    whole = halves[0].union(halves[1])
+    return whole if whole.geom_type == "Polygon" and whole.area >= 0.97 * whole.minimum_rotated_rectangle.area else None
+
+
 def _patch(drawing: Mapping[str, Any]):
     """The white shape this path paints, or None."""
     from shapely.geometry import Polygon
@@ -21,6 +35,8 @@ def _patch(drawing: Mapping[str, Any]):
     fill = drawing.get("fill")
     if fill is None or min(float(c) for c in fill) < WHITE or (drawing.get("fill_opacity") or 1.0) < WHITE:
         return None
+    if (whole := _two_triangles(drawing)) is not None:
+        return whole
     ring: list[tuple[float, float]] = []
     for item in drawing.get("items") or ():
         if item[0] == "re" and len(drawing["items"]) == 1:
@@ -51,10 +67,6 @@ def _is_opening_sized(shape, near, mm_per_pt: float) -> bool:
 
 def as_seen(drawings: Sequence[Mapping[str, Any]], near: Sequence[tuple[float, float]], *, mm_per_pt: float) -> list[Mapping[str, Any]] | None:
     """The same paths, one for one, without the line parts under a patch beside one of the tags at ``near``; None when no patch covers a line."""
-    import fitz
-    from shapely.geometry import LineString, box
-    from shapely.strtree import STRtree
-
     reach = LENGTH_MM[1] / mm_per_pt
 
     def close(r) -> bool:
@@ -64,6 +76,15 @@ def as_seen(drawings: Sequence[Mapping[str, Any]], near: Sequence[tuple[float, f
     for i, d in enumerate(drawings):
         if d.get("fill") is not None and d.get("rect") is not None and close(d["rect"]) and (shape := _patch(d)) is not None and _is_opening_sized(shape, near, mm_per_pt):
             patches.append((i, shape.buffer(EDGE_PT, join_style=2)))
+    return _without_covered_lines(drawings, patches, close)
+
+
+def _without_covered_lines(drawings, patches, close) -> list[Mapping[str, Any]] | None:
+    """The paths with each line cut where one of ``patches`` (path number, shape), painted later, lies over it."""
+    import fitz
+    from shapely.geometry import LineString, box
+    from shapely.strtree import STRtree
+
     if not patches or len(patches) > MOST_PATCHES:
         return None
     tree = STRtree([p for _, p in patches])
@@ -94,6 +115,64 @@ def as_seen(drawings: Sequence[Mapping[str, Any]], near: Sequence[tuple[float, f
         changed = changed or cut
         out.append({**d, "items": items} if cut else d)
     return out if changed else None
+
+
+FEWEST_HUNG = 3                 # swings hung at the end of a patch: this office lays patches where its openings go
+
+
+def _walls_under(shape, before) -> bool:
+    """Two level lines run right through under the patch along its length: a wall drawn whole."""
+    x0, y0, x1, y1 = shape.bounds
+    axis = 0 if x1 - x0 >= y1 - y0 else 1
+    lo, hi, b0, b1 = (x0, x1, y0, y1) if axis == 0 else (y0, y1, x0, x1)
+    through = {round(at, 1) for ax, at, a, b in before if ax == axis and b0 - 0.1 <= at <= b1 + 0.1 and a <= lo + 0.5 and b >= hi - 0.5}
+    return len(through) >= 2 and max(through) - min(through) >= 0.4 * (b1 - b0)
+
+
+def whole_plan_as_seen(drawings: Sequence[Mapping[str, Any]], swings: Sequence[Any], words: Sequence[Sequence[Any]], *, mm_per_pt: float) -> list[Mapping[str, Any]] | None:
+    """The paths as the sheet shows them, where the office draws walls whole and lays a white patch at every opening; None on any other sheet.
+
+    Such an office gives itself away: door swings hinge at the end of patches that cover both faces of a wall. A patch behind lettering is
+    a background for the words, not an opening, and stays out.
+    """
+    found: list[tuple[int, Any]] = []
+    for i, d in enumerate(drawings):
+        if d.get("fill") is None or (shape := _patch(d)) is None:
+            continue
+        x0, y0, x1, y1 = shape.bounds
+        long, deep = max(x1 - x0, y1 - y0) * mm_per_pt, min(x1 - x0, y1 - y0) * mm_per_pt
+        if LENGTH_MM[0] <= long <= LENGTH_MM[1] and DEPTH_MM[0] <= deep <= DEPTH_MM[1] and not any(
+                x0 <= (float(w[0]) + float(w[2])) / 2 <= x1 and y0 <= (float(w[1]) + float(w[3])) / 2 <= y1 for w in words):
+            found.append((i, shape))
+    if len(found) < FEWEST_HUNG:
+        return None
+    level: list[tuple[int, int, float, float, float]] = []
+    for i, d in enumerate(drawings):
+        if d.get("color") is None or min(float(c) for c in d["color"]) >= WHITE:
+            continue
+        for item in d.get("items") or ():
+            if item[0] == "l":
+                a, b = item[1], item[2]
+                for ax in (0, 1):
+                    if abs(a[1 - ax] - b[1 - ax]) <= 0.1 and abs(a[ax] - b[ax]) * mm_per_pt >= LENGTH_MM[0]:
+                        level.append((i, ax, float(a[1 - ax]), min(a[ax], b[ax]), max(a[ax], b[ax])))
+    over = [(i, shape) for i, shape in found if _walls_under(shape, [row[1:] for row in level if row[0] < i])]
+    reach = 80.0 / mm_per_pt
+
+    def hung(shape) -> bool:
+        x0, y0, x1, y1 = shape.bounds
+        for a in swings:
+            (cx, cy), r = a.centre, a.radius_pt
+            if x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach:
+                across = x1 - x0 >= y1 - y0
+                at, lo, hi = (cx, x0, x1) if across else (cy, y0, y1)
+                if min(abs(at - lo), abs(at - hi)) <= reach and 0.8 * r <= hi - lo <= 2.3 * r:
+                    return True
+        return False
+
+    if sum(hung(shape) for _i, shape in over) < FEWEST_HUNG:
+        return None
+    return _without_covered_lines(drawings, [(i, shape.buffer(EDGE_PT, join_style=2)) for i, shape in over], lambda r: True)
 
 
 GLASS_SHARE, SASH_SHARE = 0.9, 0.6     # a sash drawn as a thin rectangle stops short of the frame; it counts where the schedule gives the width
@@ -157,4 +236,4 @@ def frames_with_glass(drawings: Sequence[Mapping[str, Any]], tags: Mapping[str, 
     return out
 
 
-__all__ = ["as_seen", "frames_with_glass"]
+__all__ = ["as_seen", "frames_with_glass", "whole_plan_as_seen"]

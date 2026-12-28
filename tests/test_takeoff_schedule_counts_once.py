@@ -177,3 +177,73 @@ def test_a_top_floor_with_no_roof_slope_keeps_its_roof_line():
     assert len(held) == 1 and held[0]["quantity"] is None and held[0]["status"] == "Needs review" and "255.9 m²" in held[0]["note"]
     assert not roof(roof_plan_area_incl_eaves_m2=0.0) and not roof()                   # under another floor, or under ground
     assert len(roof(roof_plan_area_incl_eaves_m2=90.0, roof_outline_basis="storey_above_not_traced")) == 1
+
+
+def test_a_plan_with_spaces_but_no_named_room_keeps_its_floor_and_ceiling_lines():
+    def none_measured(t):
+        t["measurements"].update(floor_measurements=[], ceiling_measurements=[], floor_totals_by_finish_m2={})
+    s = build(none_measured)
+    for key in ("floor", "ceiling"):
+        assert row(s, key)["quantity"] is None and row(s, key)["status"] == "Needs review"
+    assert not [r for r in build(none_measured, regions=[])["rows"] if r["key"] in ("floor", "ceiling")]
+
+
+def test_a_pavilion_and_a_studio_are_rooms():
+    from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
+
+    assert all(_OUTLINED_ROOM_RE.search(t) for t in ("PROPOSED PAVILION", "STUDIO")) and not _OUTLINED_ROOM_RE.search("STUDIOS PTY LTD")
+
+
+def test_a_floor_printed_far_larger_than_what_was_read_holds_every_figure():
+    from pb_residential_takeoff_schedule import floor_only_partly_read
+
+    line = lambda text, x, y, n: [(x + 30 * i, y, x + 30 * i + 28, y + 8, w, 0, n) for i, w in enumerate(text.split())]
+    corners = [{"polygon_pdf_pts": SQ(0, 0, 60, 60), "area_m2": 40.0}, {"polygon_pdf_pts": SQ(900, 500, 960, 560), "area_m2": 40.0}]
+    on_plan = line("BASEMENT 1", 400, 300, 1) + line("A: 1,958.08 m2", 390, 310, 2)
+    found = floor_only_partly_read(on_plan, corners, 80.0)
+    assert found == {"name": "BASEMENT 1", "area_m2": 1958.08}
+    assert floor_only_partly_read(line("BASEMENT 1", 1400, 300, 1) + line("A: 1,958.08 m2", 1390, 310, 2), corners, 80.0) is None      # a table beside the drawing
+    assert floor_only_partly_read(on_plan, corners, 1900.0) is None                                                                    # the floor was read
+    assert floor_only_partly_read(line("STORE", 400, 300, 1) + line("A: 1,958.08 m2", 390, 310, 2), corners, 80.0) is None
+    s = build(partly_read=found)
+    assert all(r["status"] == "Needs review" for r in s["rows"] if r["quantity"] is not None) and "BASEMENT 1" in row(s, "floor")["note"]
+
+
+def test_a_count_is_held_when_the_plan_draws_doors_that_were_not_placed():
+    from pb_residential_takeoff_schedule import openings_seen_but_not_placed
+
+    arc = lambda why="no_unique_wall_gap_for_closed_leaf": {"centre_pdf_pts": [1.0, 1.0], "reason": why}
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc()] * 13}, 3) == 13
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc()], "sliding_panels_without_a_name": [{}]}, 5) == 2
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc()] * 2}, 22) == 0                 # two robe doors among twenty-two
+    assert openings_seen_but_not_placed({"abstained_arcs": [arc("wall_gap_claimed_twice")] * 4}, 9) == 0
+    assert openings_seen_but_not_placed(None, 0) == 0
+    row = {r["key"]: r for r in build_takeoff_schedule(copy.deepcopy(TAKEOFF), regions=REGIONS, outer_wall=OUTER, openings_left_out=13)["rows"]}
+    assert row["openings"]["status"] == "Needs review" and "13 more doors" in row["openings"]["note"]
+    assert row["inner_wall"]["status"] == "Needs review" and row["floor"]["status"] == "Measured"
+
+
+def test_a_store_the_size_of_a_car_park_is_not_trimmed():
+    from pb_residential_takeoff_schedule import _stores_as_big_as_a_car_park
+
+    def held(name, area):
+        class Rows:
+            rows = [{"key": k, "quantity": 10.0, "status": "Measured", "note": ""} for k in ("floor", "skirting", "frame.outer", "cornice.cornice", "slab")]
+        _stores_as_big_as_a_car_park(Rows, [{"role": "named_region", "labels": [name], "area_m2": area}])
+        return [r["key"] for r in Rows.rows if r["status"] == "Needs review"]
+
+    assert held("STORE", 1212.0) == ["skirting", "frame.outer", "cornice.cornice"]
+    assert held("STORE", 12.0) == [] and held("LIVING", 400.0) == []
+
+
+def test_a_living_room_read_with_its_balcony_is_not_final():
+    from pb_residential_takeoff_schedule import _indoors_read_with_outdoors
+
+    def held(*labels):
+        class Rows:
+            rows = [{"key": k, "quantity": 10.0, "status": "Measured", "note": ""} for k in ("floor", "ceiling", "openings")]
+        _indoors_read_with_outdoors(Rows, [{"role": "named_region", "labels": list(labels), "display_name": " / ".join(labels), "area_m2": 50.0}])
+        return [r["key"] for r in Rows.rows if r["status"] == "Needs review"]
+
+    assert held("LIVING", "BALCONY") == ["floor", "ceiling"]
+    assert held("BALCONY") == [] and held("LIVING", "DINING") == [] and held("PORCH", "DECK") == []

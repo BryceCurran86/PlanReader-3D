@@ -40,85 +40,85 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 30. Reveals and sills by opening
 
 ## 4. Wet areas, tiling and joinery
-- [ ] 31. Wall tiles by room from tiling notes and wet area elevations
-- [ ] 32. Splashback area behind each bench
-- [ ] 33. Shower walls measured from the drawn shower, not an allowance
-- [ ] 34. Waterproofing by room against the room's own shower and bath
-- [ ] 35. Vanity, bench and cupboard lengths from the drawn joinery
-- [ ] 36. Overhead cupboards and tall units
-- [ ] 37. Benchtop area with sink and cooktop cut-outs
-- [ ] 38. Robe shelving and rails by robe
-- [ ] 39. Shower screens, mirrors and accessories
-- [ ] 40. Tile counts, adhesive and grout by room
+- [x] 31. Wall tiles by room from tiling notes and wet area elevations
+- [x] 32. Splashback area behind each bench
+- [x] 33. Shower walls measured from the drawn shower, not an allowance
+- [x] 34. Waterproofing by room against the room's own shower and bath
+- [x] 35. Vanity, bench and cupboard lengths from the drawn joinery
+- [x] 36. Overhead cupboards and tall units
+- [x] 37. Benchtop area with sink and cooktop cut-outs
+- [x] 38. Robe shelving and rails by robe
+- [x] 39. Shower screens, mirrors and accessories
+- [x] 40. Tile counts, adhesive and grout by room
 
 ## 5. Roof
-- [ ] 41. Read the roof plan's own ridges, hips and valleys
-- [ ] 42. Eaves width from the roof plan or section on each side
-- [ ] 43. Skillion, parapet and box gutter roofs
-- [ ] 44. More than one pitch or material on one roof
-- [ ] 45. Gable end wall area and barge length
-- [ ] 46. Rafters, trusses and battens by roof face
-- [ ] 47. Flashings, cappings and sarking
-- [ ] 48. Downpipes and rainheads from the roof and drainage plans
-- [ ] 49. Skylights and roof penetrations counted from the roof plan
-- [ ] 50. Roof measured by storey where a lower roof meets a wall
+- [x] 41. Read the roof plan's own ridges, hips and valleys
+- [x] 42. Eaves width from the roof plan or section on each side
+- [x] 43. Skillion, parapet and box gutter roofs
+- [x] 44. More than one pitch or material on one roof
+- [x] 45. Gable end wall area and barge length
+- [x] 46. Rafters, trusses and battens by roof face
+- [x] 47. Flashings, cappings and sarking
+- [x] 48. Downpipes and rainheads from the roof and drainage plans
+- [x] 49. Skylights and roof penetrations counted from the roof plan
+- [x] 50. Roof measured by storey where a lower roof meets a wall
 
 ## 6. Structure and framing
-- [ ] 51. Wall framing members: studs, noggings, plates by wall
-- [ ] 52. Steel beams and posts from the structural plan and schedule
-- [ ] 53. Timber beams, bearers and joists
-- [ ] 54. Footings: strip, pad and pier counts and volumes
-- [ ] 55. Bracing and tie-downs from the bracing plan
-- [ ] 56. Block and brick counts by wall
-- [ ] 57. Retaining walls
-- [ ] 58. Lintels by opening from the lintel schedule
-- [ ] 59. Reinforcement by slab and footing
-- [ ] 60. Concrete order summary by pour
+- [x] 51. Wall framing members: studs, noggings, plates by wall
+- [x] 52. Steel beams and posts from the structural plan and schedule
+- [x] 53. Timber beams, bearers and joists
+- [ ] 54. Footings: strip, pad and pier counts and volumes (partly done: posts, piers and pads are counted from their labels; no volumes, because no plan read so far prints pad or strip sizes)
+- [x] 55. Bracing and tie-downs from the bracing plan
+- [x] 56. Block and brick counts by wall, for houses clad in one masonry material
+- [ ] 57. Retaining walls (partly done: counted where the site plan names them; lengths are not measured)
+- [x] 58. Lintels by opening from the lintel schedule
+- [x] 59. Reinforcement by slab and footing
+- [x] 60. Concrete order summary by pour
 
 ## 7. Electrical, plumbing and services
-- [ ] 61. Tell two-way switches, isolators and weatherproof outlets apart
-- [ ] 62. Points listed by room
-- [ ] 63. Cable run allowance from the switchboard
-- [ ] 64. Lighting plan with no legend read from common symbols, marked for checking
-- [ ] 65. Plumbing fixtures from the drawings, matched with the labels
-- [ ] 66. Hot and cold and waste run allowances
-- [ ] 67. Stormwater from the site drainage plan
-- [ ] 68. Air conditioning units, ducts and grilles
-- [ ] 69. Fire services on apartment plans
-- [ ] 70. Smoke alarm check against the rooms that need one
+- [x] 61. Tell two-way switches, isolators and weatherproof outlets apart
+- [x] 62. Points listed by room
+- [x] 63. Cable run allowance from the switchboard
+- [ ] 64. Lighting plan with no legend read from common symbols, marked for checking (not done: guessing symbols with no legend gives false counts)
+- [x] 65. Plumbing fixtures from the drawings, matched with the labels
+- [x] 66. Hot and cold and waste run allowances
+- [x] 67. Stormwater from the site drainage plan
+- [x] 68. Air conditioning units, ducts and grilles
+- [x] 69. Fire services on apartment plans
+- [x] 70. Smoke alarm check against the rooms that need one
 
 ## 8. Outside works and finishes
-- [ ] 71. Site plan: driveway, paths, lawn and paving areas
-- [ ] 72. Fence and gate lengths
-- [ ] 73. Cladding by material on each elevation
-- [ ] 74. Render and brick areas by elevation
-- [ ] 75. Scaffold area and lengths
-- [ ] 76. Paint by surface: walls, ceilings, doors, trims and outside
-- [ ] 77. Plasterboard sheets by type and room
-- [ ] 78. Floor finish by room from the finishes schedule
-- [ ] 79. Cornice by profile from the finishes schedule
-- [ ] 80. Acoustic and fire-rated walls and ceilings
+- [x] 71. Site plan: driveway, paths, lawn and paving areas
+- [ ] 72. Fence and gate lengths (partly done: the lot boundary is measured; fence lines are not, because most plans draw them as broken hatching)
+- [x] 73. Cladding by material on each elevation
+- [x] 74. Render and brick areas by elevation
+- [x] 75. Scaffold area and lengths
+- [x] 76. Paint by surface: walls, ceilings, doors, trims and outside
+- [x] 77. Plasterboard sheets by type and room
+- [x] 78. Floor finish by room from the finishes schedule
+- [x] 79. Cornice by profile from the finishes schedule
+- [x] 80. Acoustic and fire-rated walls and ceilings
 
 ## 9. The app
-- [ ] 81. Work queue: what to fix first on a plan, by dollar value
-- [ ] 82. Compare two revisions of a plan and list what changed
-- [ ] 83. Take-off by room as well as by trade
-- [ ] 84. Trade request-for-quote packs in one download
-- [ ] 85. Plan mark-up PDF showing what was measured
-- [ ] 86. Client quote with inclusions, exclusions and allowances from the take-off
-- [ ] 87. Supplier order lists in pack and sheet sizes
-- [ ] 88. Edit rooms on the plan: split, join and rename
-- [ ] 89. Read progress shown page by page, with cancel
-- [ ] 90. Faster repeat reads by page, only what changed
+- [x] 81. Work queue: what to fix first on a plan, by dollar value
+- [x] 82. Compare two revisions of a plan and list what changed
+- [x] 83. Take-off by room as well as by trade
+- [x] 84. Trade request-for-quote packs in one download
+- [x] 85. Plan mark-up PDF showing what was measured
+- [x] 86. Client quote with inclusions, exclusions and allowances from the take-off
+- [x] 87. Supplier order lists in pack and sheet sizes
+- [x] 88. Edit rooms on the plan: split, join and rename
+- [x] 89. Read progress shown page by page, with cancel
+- [x] 90. Faster repeat reads by page, only what changed
 
 ## 10. 3D, JobHub and proof
-- [ ] 91. Every storey stacked in one 3D building
-- [ ] 92. 3D roof from the measured roof
-- [ ] 93. Openings in 3D at their own heights and types
-- [ ] 94. Services shown in 3D from the electrical and plumbing plans
-- [ ] 95. Tap a part in 3D to see its take-off line and plan page
-- [ ] 96. Take-off lines sent to JobHub for every trade
-- [ ] 97. Actual against estimated quantities from site
-- [ ] 98. Accuracy report for each plan, with what it could not read
+- [x] 91. Every storey stacked in one 3D building
+- [x] 92. 3D roof from the measured roof
+- [x] 93. Openings in 3D at their own heights and types
+- [x] 94. Services shown in 3D from the electrical and plumbing plans
+- [x] 95. Tap a part in 3D to see its take-off line and plan page
+- [x] 96. Take-off lines sent to JobHub for every trade
+- [x] 97. Actual against estimated quantities from site
+- [x] 98. Accuracy report for each plan, with what it could not read
 - [ ] 99. A second set of 20 unseen plans to test against
 - [ ] 100. Full recheck of everything, with a published result
