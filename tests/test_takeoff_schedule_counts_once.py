@@ -221,3 +221,16 @@ def test_a_count_is_held_when_the_plan_draws_doors_that_were_not_placed():
     row = {r["key"]: r for r in build_takeoff_schedule(copy.deepcopy(TAKEOFF), regions=REGIONS, outer_wall=OUTER, openings_left_out=13)["rows"]}
     assert row["openings"]["status"] == "Needs review" and "13 more doors" in row["openings"]["note"]
     assert row["inner_wall"]["status"] == "Needs review" and row["floor"]["status"] == "Measured"
+
+
+def test_a_store_the_size_of_a_car_park_is_not_trimmed():
+    from pb_residential_takeoff_schedule import _stores_as_big_as_a_car_park
+
+    def held(name, area):
+        class Rows:
+            rows = [{"key": k, "quantity": 10.0, "status": "Measured", "note": ""} for k in ("floor", "skirting", "frame.outer", "cornice.cornice", "slab")]
+        _stores_as_big_as_a_car_park(Rows, [{"role": "named_region", "labels": [name], "area_m2": area}])
+        return [r["key"] for r in Rows.rows if r["status"] == "Needs review"]
+
+    assert held("STORE", 1212.0) == ["skirting", "frame.outer", "cornice.cornice"]
+    assert held("STORE", 12.0) == [] and held("LIVING", 400.0) == []

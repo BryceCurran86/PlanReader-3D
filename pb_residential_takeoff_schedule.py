@@ -72,6 +72,25 @@ def _lines_that_need_room_names(t: "_Rows", regions: Sequence[Mapping[str, Any]]
             row["note"] = f"May be short: {where}, so which are wet rooms is not known. {row['note']}".strip()
 
 
+BIGGEST_STORE_M2 = 150.0
+_FITTED_OUT = ("skirting", "cornice", "ceiling", "frame", "plates", "noggings", "studs", "lintels", "inner_wall", "insulation", "paint")
+_A_STORE_RE = re.compile(r"^ROOM$|^(?:STORES?|STORAGE|STR|SERVICES?|CUPBOARD|CPD|W?ROBES?|LINEN|LIN|BINS?|BIKES?)\b", re.IGNORECASE)
+
+
+def _stores_as_big_as_a_car_park(t: "_Rows", regions: Sequence[Mapping[str, Any]] | None) -> None:
+    """A space the size of a car park named only by the stores along its wall is no room to line and trim: its floor stands, the fit-out waits."""
+    big = [r for r in regions or () if r.get("role") == "named_region" and (_num(r.get("area_m2")) or 0.0) > BIGGEST_STORE_M2
+           and r.get("labels") and all(_A_STORE_RE.match(str(name).strip()) for name in r["labels"])]
+    if not big:
+        return
+    why = (f"The space named {str(big[0]['labels'][0]).title()} is {_num(big[0].get('area_m2')) or 0.0:,.0f} m², so the name is only one corner of it. "
+           "If it is a car park or an open shed, leave this out")
+    for row in t.rows:
+        if row["key"].split(".")[0] in _FITTED_OUT and row["quantity"] is not None:
+            row["status"] = REVIEW
+            row["note"] = f"{why}. {row['note']}".strip()
+
+
 def _check(name: str, whole: Any, parts: Sequence[Any], unit: str) -> Optional[dict[str, Any]]:
     total, values = _num(whole), [_num(p) or 0.0 for p in parts]
     if total is None:
@@ -894,6 +913,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         add("outdoor_unread", "Floors", "Outdoor floor not measured: " + ", ".join(outdoor[:6]), None, "m²", (), always=True,
             note="Named on the plan, with no closed edge to measure to. Not in the floor total")
     _lines_that_need_room_names(t, regions, m.get("mm_per_pt"))
+    _stores_as_big_as_a_car_park(t, regions)
     from pb_residential_room_geometry import names_the_lists_do_not_know, voids_with_a_hall_in_them, wet_rooms_read_with_a_dry_one
     part_wet = wet_rooms_read_with_a_dry_one(regions)
     unknown, halls = names_the_lists_do_not_know(regions), voids_with_a_hall_in_them(regions, openings, m.get("mm_per_pt"))
