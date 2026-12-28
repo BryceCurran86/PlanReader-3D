@@ -524,7 +524,8 @@ def compute_detailed_cabinetry_measurements(
         poly = poly_by_id.get(str(asm.get("region_id") or ""))
         if not scale_m or poly is None or ctype in benches.get(str(asm.get("region_id") or ""), ()):
             continue
-        if ctype in some and (ctype in ("kitchen_joinery", "bathroom_vanity") or re.search(r"\bHALL\b", str(asm.get("room_name") or ""), re.IGNORECASE)):
+        if ctype in some and not (ctype == "bathroom_vanity" and str(asm.get("region_id") or "") in ((fitted or {}).get("bathrooms_without_a_vanity") or ())) and (
+                ctype in ("kitchen_joinery", "bathroom_vanity") or re.search(r"\bHALL\b", str(asm.get("room_name") or ""), re.IGNORECASE)):
             continue                                               # named in a space beside the one its bench is drawn in
         allowed_for += ctype in ("kitchen_joinery", "laundry_joinery", "bathroom_vanity")
         x0, y0, x1, y1 = poly.bounds

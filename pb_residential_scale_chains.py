@@ -44,14 +44,17 @@ def _joined(segments: Sequence[tuple[float, float, float]]) -> list[tuple[float,
     return [(a, b, c) for a, b, c in out]
 
 
-def _own_frame(across: Sequence[tuple[float, float, float]], span: tuple[float, float], level: float, height: float) -> tuple | None:
-    """The two sides, and the two levels, of a box drawn tightly round a number: a background for the words, not a pair of ticks."""
+def _own_frame(across: Sequence[tuple[float, float, float]], along: Sequence[tuple[float, float, float]], span: tuple[float, float], level: float, height: float) -> tuple | None:
+    """The two sides, and the two levels, of a box drawn tightly round a number: a background for the words, not a pair of ticks.
+
+    A box has a top and a bottom edge as well; the ticks at the ends of a short dimension line have neither."""
+    edge = lambda at, a, b: any(abs(line[0] - at) <= 0.3 and line[1] <= a + 0.5 and line[2] >= b - 0.5 for line in along)
     near = [line for line in across if line[1] <= level <= line[2] and line[2] - line[1] <= 2.2 * height]
     for left in near:
         if not -0.2 * height <= span[0] - left[0] <= 0.5 * height:
             continue
         for right in near:
-            if -0.2 * height <= right[0] - span[1] <= 0.5 * height and abs(left[1] - right[1]) <= 0.1 and abs(left[2] - right[2]) <= 0.1:
+            if -0.2 * height <= right[0] - span[1] <= 0.5 * height and abs(left[1] - right[1]) <= 0.1 and abs(left[2] - right[2]) <= 0.1 and edge(left[1], left[0], right[0]) and edge(left[2], left[0], right[0]):
                 return left, right, round(left[1], 1), round(left[2], 1)
     return None
 
@@ -109,7 +112,7 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
                       if abs(line[0] - level) <= 1.6 * height and line[1] < centre < line[2] and line[2] - line[1] >= MIN_LINE_PT)
         for _gap, (at, lo, hi) in near[:3]:
             across = lines["v" if axis == "h" else "h"]
-            frame = _own_frame(across, (x0, x1) if axis == "h" else (y0, y1), level, height)
+            frame = _own_frame(across, lines[axis], (x0, x1) if axis == "h" else (y0, y1), level, height)
             if frame and at in (frame[2], frame[3]):
                 continue                                               # the edge of the box the number stands in
             across = [line for line in across if line not in frame[:2]] if frame else across

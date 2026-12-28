@@ -24,8 +24,21 @@ def _shapes(regions: Sequence[Mapping[str, Any]]) -> list[tuple[Mapping[str, Any
     return [(r, p) for r, p in out if not p.is_empty]
 
 
-def _room_of(b: Sequence[float], shapes, mm: float):
+WET_RE = re.compile(r"\b(?:BATH(?:ROOM)?|ENS|ENSUITE|SHOWER|WET|W\.?C|TOILET|POWDER|PDR|PWD)\b", re.IGNORECASE)
+OWN_VANITY_RE = re.compile(r"^(?:BATH(?:ROOM)?|ENS(?:UITE)?)\b(?!.*\b(?:WC|W\.C|TOILET)\b)", re.IGNORECASE)
+COOKED_IN_RE = re.compile(r"\b(?:KITCHEN|KIT|LIVING|DINING|MEALS|FAMILY)\b", re.IGNORECASE)
+LEAST_BATHROOM_M2 = 2.5
+
+
+def _room_of(b: Sequence[float], shapes, mm: float, wet: bool = False):
+    """The room a fitting stands in. A wet room traced only as far as its vanity still owns it, before the bedroom behind the wall does."""
     at = Point((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+    if wet:
+        whole = Polygon([(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])])
+        beside = [s for s in shapes if WET_RE.search(str(s[0].get("display_name") or "")) and s[1].distance(whole) * mm <= 60.0]
+        inside = [s for s in shapes if s[1].contains(at)]
+        if beside and not any(s in beside for s in inside):
+            return max(beside, key=lambda s: s[1].intersection(whole.buffer(100.0 / mm)).area)
     near = min(shapes, key=lambda s: s[1].distance(at), default=None)
     return near if near and near[1].distance(at) * mm <= 600.0 else None
 
@@ -68,8 +81,8 @@ def fitted_rooms(fixtures: Sequence[Mapping[str, Any]], regions: Sequence[Mappin
         return {}
     rooms: dict[str, dict[str, Any]] = {}
 
-    def room(b):
-        near = _room_of(b, shapes, mm)
+    def room(b, kind):
+        near = _room_of(b, shapes, mm, kind in ("shower", "bath", "toilet", "vanity"))
         if near is None:
             return None, None
         r, poly = near
@@ -77,7 +90,7 @@ def fitted_rooms(fixtures: Sequence[Mapping[str, Any]], regions: Sequence[Mappin
         return rooms.setdefault(key, {"region_id": key, "room": str(r.get("display_name") or ""), "showers": [], "baths": [], "benches": [], "toilets": 0, "sinks": 0, "cooktops": 0}), poly
 
     for f in drawn:
-        here, poly = room(f["bounds_pt"])
+        here, poly = room(f["bounds_pt"], f["kind"])
         if here is None:
             continue
         b, kind = f["bounds_pt"], f["kind"]
@@ -107,8 +120,12 @@ def fitted_rooms(fixtures: Sequence[Mapping[str, Any]], regions: Sequence[Mappin
     splash = lambda *kinds: round(sum(b.get("splashback_m2") or 0.0 for b in every if b["kind"] in kinds), 3)
     cuts = {"kitchen_sink": sum(r["sinks"] for r in rooms.values()), "cooktop": sum(r["cooktops"] for r in rooms.values())}
     showers = [s for r in rooms.values() for s in r["showers"]]
+    has = lambda key, *kinds: any(b["kind"] in kinds for b in (rooms.get(key) or {"benches": ()})["benches"])
+    bare = [str(r.get("region_id")) for r, poly in shapes if OWN_VANITY_RE.search(str(r.get("display_name") or "").strip())
+            and poly.area * (mm / 1000.0) ** 2 >= LEAST_BATHROOM_M2 and not has(str(r.get("region_id")), "vanity")]
+    unread_kitchens = [r["room"] for k, r in rooms.items() if r["sinks"] and COOKED_IN_RE.search(r["room"]) and not has(k, "kitchen_bench", "kitchen_island")]
     return {
-        "rooms": list(rooms.values()),
+        "rooms": list(rooms.values()), "bathrooms_without_a_vanity": bare, "bathrooms_to_check": [str(r.get("display_name")) for r, _p in shapes if str(r.get("region_id")) in bare], "kitchens_without_a_bench": unread_kitchens,
         "kitchen_bench_lm": length("kitchen_bench"), "island_lm": length("kitchen_island"), "laundry_bench_lm": length("laundry_cabinet"), "vanity_lm": length("vanity"),
         "vanities": sum(b["kind"] == "vanity" for b in every),
         "benchtop_m2": {k: round(sum(b["top_m2"] for b in every if b["kind"] == k), 3) for k in dict.fromkeys(b["kind"] for b in every)},
@@ -218,7 +235,7 @@ def add_fitting_rows(add: Any, trades: Mapping[str, Any], *, estimate: str, meas
     fitted, robes = trades.get("fitted_rooms") or {}, trades.get("robe_shelving") or ()
     if fitted:
         joinery = trades.get("detailed_cabinetry") or {}
-        sure = measured if not joinery.get("benches_allowed_for") else estimate
+        sure = measured if not joinery.get("benches_allowed_for") and not fitted.get("kitchens_without_a_bench") else estimate
         for key, item, value in (("kitchen", "Kitchen benches", fitted["kitchen_bench_lm"]), ("island", "Island benches", fitted["island_lm"]), ("laundry", "Laundry bench", joinery.get("laundry_cabinetry_run_lm")),
                                  ("vanity", "Vanities", joinery.get("vanity_run_lm")), ("storage", "Robes, linen and pantry", joinery.get("storage_robe_pantry_run_lm"))):
             if key in ("kitchen", "island") and not value and joinery.get("kitchen_cabinetry_run_lm") and not fitted["kitchen_bench_lm"] and not fitted["island_lm"]:

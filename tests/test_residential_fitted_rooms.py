@@ -89,3 +89,12 @@ def test_one_printed_tile_size_is_used_and_two_are_not_chosen_between():
 def test_a_fridge_space_is_counted_where_it_is_labelled_inside_the_house():
     words = [(50, 50, 60, 58, "FR."), (52, 60, 62, 66, "FR"), (900, 900, 910, 908, "FR")]
     assert tall_units(words, [BATH]) == {"Fridge space": 1}
+
+
+def test_a_vanity_belongs_to_the_bathroom_beside_it_and_a_bathroom_without_one_is_told():
+    bath, bed = room("BATH", "b", 0, 0, 300, 145), room("BED 1", "d", 0, 175, 300, 500)
+    vanity = fitting("vanity", 100, 147, 220, 192)
+    got = fitted_rooms([vanity], [bath, bed, ENS, room("ENS TOILET", "t", 600, 0, 700, 300)], [], MM)
+    assert [r["room"] for r in got["rooms"]] == ["BATH"] and got["bathrooms_without_a_vanity"] == ["e"] and got["bathrooms_to_check"] == ["ENS"]
+    living = room("LDRY / LIVING", "l", 1000, 0, 1600, 500)
+    assert fitted_rooms([fitting("kitchen_sink", 1100, 10, 1150, 50)], [living], [], MM)["kitchens_without_a_bench"] == ["LDRY / LIVING"]

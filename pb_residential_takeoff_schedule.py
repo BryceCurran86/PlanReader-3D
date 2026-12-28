@@ -683,15 +683,23 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         note="Labelled on the floor plan. Their sides are not in the wall tiles, so check the size")
     add("waterstop", "Wet areas", "Doorway waterstop angles", wet.get("doorway_waterstop_angles_lm"), "lm", ("Waterproofing",))
 
+    fitted_out = trades.get("fitted_rooms") or {}
     if cab.get("counts_by_type"):
         units = dict(cab["counts_by_type"])
-        if (trades.get("fitted_rooms") or {}).get("vanities"):         # the vanities drawn, not the rooms that might hold one
-            units["bathroom_vanity"] = trades["fitted_rooms"]["vanities"]
-        add("cabinetry", "Cabinetry", "Total cabinetry units", sum(units.values()), "No.", ())
+        bare = len(fitted_out.get("bathrooms_without_a_vanity") or ())
+        if fitted_out.get("vanities"):                                 # the vanities drawn, not the rooms that might hold one
+            units["bathroom_vanity"] = fitted_out["vanities"] + bare
+        said_bare = f"No vanity could be found in {bare} {'bathroom' if bare == 1 else 'bathrooms'}: {', '.join(fitted_out.get('bathrooms_to_check') or ())}. One is allowed for in each, so check them on the plan" if bare else ""
+        add("cabinetry", "Cabinetry", "Total cabinetry units", sum(units.values()), "No.", (), status=REVIEW if bare else MEASURED, note=said_bare)
         for kind, n in sorted(units.items()):
-            add(f"cabinetry.{kind}", "Cabinetry", _words(kind).capitalize(), n, "No.", ("Cabinetry",), kind="part", of="cabinetry")
+            doubt = bare and kind == "bathroom_vanity"
+            add(f"cabinetry.{kind}", "Cabinetry", _words(kind).capitalize(), n, "No.", ("Cabinetry",), kind="part", of="cabinetry",
+                status=REVIEW if doubt else MEASURED, note=said_bare if doubt else "")
     seen_on_plan = MEASURED if joinery.get("benches_drawn") and not joinery.get("benches_allowed_for") else ESTIMATE
     said_so = "" if not joinery.get("benches_drawn") else "Measured from the benches drawn on the plan" + (", with an allowance where a room draws none" if joinery.get("benches_allowed_for") else "")
+    if short := fitted_out.get("kitchens_without_a_bench"):
+        seen_on_plan = REVIEW
+        said_so = f"{len(short)} {'kitchen draws' if len(short) == 1 else 'kitchens draw'} a sink but its bench could not be read, so this is short. Add what is missing"
     add("cabinetry_run", "Cabinetry", "Cabinetry length", joinery.get("total_joinery_linear_m"), "lm", (), status=seen_on_plan, note=said_so)
     add("benchtop", "Cabinetry", "Benchtops", joinery.get("estimated_benchtop_area_m2"), "m²", ("Cabinetry",), status=seen_on_plan, note=said_so)
     from pb_residential_fitted_rooms import add_fitting_rows
