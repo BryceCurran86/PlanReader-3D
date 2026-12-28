@@ -2,7 +2,8 @@ import {ISSUE_TYPES,ISSUE_LABELS,FLAG_KINDS,type IssueType} from "./reviewFlags.
 import type {ObjectGripMode} from "./objectEditHandles.ts";
 import type {DraftGripMode} from "./draftEditHandles.ts";
 import {SLAB_FINISHES} from "./independentSlabs.ts";
-import type {IndependentSlab,SlabKind,SlabAdjustment,SlabFinish} from "./independentSlabs.ts";
+import {SLAB_SHAPES,SLAB_SHAPE_LABELS} from "./independentSlabs.ts";
+import type {SlabShape,IndependentSlab,SlabKind,SlabAdjustment,SlabFinish} from "./independentSlabs.ts";
 import type {FenceSettings,FenceStyle} from "./siteFence.ts";
 import { activeStart, BUILD_TOOLS } from "./buildPlacement.ts";
 import {wallAngleDegrees} from "./buildPlacement.ts";
@@ -44,9 +45,16 @@ export type ItemAction =
 type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category" | "page" | "group-page"; step: number }
   | { kind: "choose-group"; index: number };
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
-export type WorkspacePage="home"|"build"|"edit"|"finishes"|"furnish"|"view"|"review"|"settings"|"precision"|"comfort"|"advanced";
+export type WorkspacePage="home"|"build"|"edit"|"finishes"|"furnish"|"view"|"review"|"settings"|"precision"|"comfort"|"advanced"|"walls"|"openings"|"rooms"|"slabs"|"roof"|"items"|"framing"|"site"|"nudge";
 export type MenuAction =
   | {area:"workspace";page:WorkspacePage}
+  /** The same plain controls the desktop has: nudge, stretch, group, square up, shapes. */
+  | {area:"easy";action:"nudge";way:import("./NudgeCard.tsx").NudgeDirection}
+  | {area:"easy";action:"stretch";end:0|1;longer:boolean}
+  | {area:"easy";action:"step";mm:number}
+  | {area:"easy";action:"whole"|"joined"|"group"|"square-up"|"delete"|"draw-slab"|"roof-space"}
+  | {area:"easy";action:"slab";shape:SlabShape}
+  | {area:"easy";action:"roof";roof:ShellSettings["roof"]}
   | {area:"workspace-recent";itemId:string}
   | {area:"floor-polygon";action:"start"|"finish"|"undo"|"cancel"|"material";itemId?:string}
   | {area:"object-grip";mode:ObjectGripMode}
@@ -85,7 +93,7 @@ export type MenuAction =
   | { area: "number"; action: "start" | "digit" | "erase" | "clear" | "apply" | "cancel";
       field?: NumericDraftField; digit?: string }
   | { area: "wall-angle"; action:"step"|"pivot"|"connected"|"panel"; degrees?:number }
-  | { area: "opening"; action: "drag" | "shift" | "width" | "height" | "mechanism" | "toggle";
+  | { area: "opening"; action: "drag" | "shift" | "width" | "height" | "mechanism" | "toggle" | "flip-hinge" | "flip-side";
       deltaMm: number }
   | { area: "draft"; action: "move" | "stretch" | "nudge" | "rotate" | "duplicate" | "delete";
       direction?: "left" | "right" | "forward" | "back" };
@@ -97,7 +105,7 @@ export type MenuButton = {
 export type MenuLayout = { title: string; width: number; height: number;
   note: string; subtitle?: string; buttons: MenuButton[];
   sections?: { label: string; y: number }[]; helpLines?: string[]; radial?:boolean };
-export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
+export type NumericDraftField = "nudge" | "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
   workspace?:WorkspacePage;recentItems?:readonly string[];
@@ -114,7 +122,7 @@ export type QuestMenuState = {
   simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;selectedSlab?:IndependentSlab;canAddSlab?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
   selectedWall: PlacedWall | null; selectedCeiling?:CeilingDraft|null; gripMode?:DraftGripMode; objectGripModes?:ObjectGripMode[];objectGripMode?:ObjectGripMode;objectTitle?:string;selectedFeature?:{led:boolean;finish?:string}; gridM: 0.05 | 0.1 | 0.25;
-  axis: WallAxis; nudgeM: 0.05 | 0.1 | 0.25;
+  axis: WallAxis; nudgeM: number; wholeSide?:boolean; canNudge?:boolean; nudgeEnds?:readonly [string,string]|null; grouped?:boolean; hasRoof?:boolean;
   pinned: boolean; help: boolean; deleteArmed: boolean;
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
@@ -245,7 +253,7 @@ export function buildMenuLayout(
     const sky=quest.shellSettings?.roofOptions?.skylights?.find(s=>s.id===skyId);
     if(sky){
       let y=88;
-      for(const [field,label] of [["xM","X position"],["zM","Z position"],["widthM","Width"],["depthM","Depth"]] as const){
+      for(const [field,label] of [["xM","X position"],["zM","Y position"],["widthM","Width"],["depthM","Depth"]] as const){
        add(label+" −100 mm ("+Math.round(sky[field]*1000)+")",24,y,440,64,{area:"skylight",action:"adjust",field,delta:-.1});
        add(label+" +100 mm",484,y,440,64,{area:"skylight",action:"adjust",field,delta:.1});y+=74;
       }
@@ -331,7 +339,7 @@ export function buildMenuLayout(
       add("Next",476,354,210,68,{area:"finish",action:"page",step:1},{disabled:p===max});
       add("Close",702,354,210,68,{area:"finish",action:"close"});
       const editing=!!c.entry&&canEditFloorFixture(c.entry);
-      if(editing){const actions:[string,FixtureEdit][]=[["Rotate 90°","rotate"],["X −100","left"],["X +100","right"],["Z −100","forward"],["Z +100","back"],["Duplicate","duplicate"]];actions.forEach(([label,edit],i)=>add(label,24+i*150,438,142,64,items({kind:"edit-fixture",id:c.entry!.id,edit})));}
+      if(editing){const actions:[string,FixtureEdit][]=[["Rotate 90°","rotate"],["X −100","left"],["X +100","right"],["Y −100","forward"],["Y +100","back"],["Duplicate","duplicate"]];actions.forEach(([label,edit],i)=>add(label,24+i*150,438,142,64,items({kind:"edit-fixture",id:c.entry!.id,edit})));}
       const height=editing?560:476;const extra=contextRows(height-28);
       return {buttons,title:(quest.multiSelect&&c.hit.target==="wall"?`Paint ${quest.selectedCount??0} selected walls`:contextTitle(c))+" · "+finishGroupLabel(group)+" "+(p+1)+"/"+(max+1),width:936,height:height+extra,note:editing?"Change finish or edit this fitting · movement in mm, local design.":"Choose a finish to apply directly to the selected item or face."};
     }
@@ -368,7 +376,7 @@ export function buildMenuLayout(
     };
     const selected=quest.selectedSlab;
     if(selected){
-      const rows:[string,SlabAdjustment,number][]=[["Width −250", "widthM",-.25],["Width +250","widthM",.25],["Depth −250","depthM",-.25],["Depth +250","depthM",.25],["Thickness −25","thicknessMm",-25],["Thickness +25","thicknessMm",25],["X −250","x",-.25],["X +250","x",.25],["Z −250","z",-.25],["Z +250","z",.25]];
+      const rows:[string,SlabAdjustment,number][]=[["Width −250", "widthM",-.25],["Width +250","widthM",.25],["Depth −250","depthM",-.25],["Depth +250","depthM",.25],["Thickness −25","thicknessMm",-25],["Thickness +25","thicknessMm",25],["X −250","x",-.25],["X +250","x",.25],["Y −250","z",-.25],["Y +250","z",.25]];
       rows.forEach(([label,field,delta],i)=>add(label,24+i%2*460,88+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"adjust",field,delta}));
       add("Drag handles",24,448,440,66,{area:"independent-slab",action:"handles"});add(quest.deleteArmed?"Confirm remove":"Remove slab…",484,448,440,66,{area:"independent-slab",action:"remove"});
       SLAB_FINISHES.forEach((finish,i)=>add(finish,24+i%2*460,526+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"finish",finish},{active:(selected.finish??"plain")===finish}));
@@ -393,6 +401,16 @@ export function buildMenuLayout(
   // reachable under Advanced, and active modal workflows retain priority.
   if(quest?.workspace&&quest.workspace!=="advanced"&&!quest.flagCategory&&!quest.flagClassify&&!quest.finishContext&&!quest.layersOpen&&!quest.wallProfilesOpen&&!quest.budgetOpen&&!quest.help&&!quest.numeric&&!quest.angleTools&&!quest.openingTools&&!quest.multiSelect&&!viewsOpen&&!browser.open&&!footprint.enabled&&!(quest.workspace==="home"&&(quest.selectedWall||quest.selectedCeiling||quest.objectGripModes?.length))){
     const page=quest.workspace, canDraw=!!levelId&&!footprint.changed;
+    if(page==="nudge"){
+      const go=(label:string,x:number,y:number,w:number,action:MenuAction,settings={})=>add(label,x,y,w,66,action,settings),off={disabled:!quest.canNudge},mm=Math.round(quest.nudgeM*1000);
+      [10,50,100,500].forEach((v,i)=>go(v+" mm",24+i*178,88,166,{area:"easy",action:"step",mm:v},{active:mm===v}));go("Type "+([10,50,100,500].includes(mm)?"a size":mm+" mm"),736,88,176,{area:"number",action:"start",field:"nudge"},{active:![10,50,100,500].includes(mm)});
+      const way=(label:string,x:number,y:number,w:import("./NudgeCard.tsx").NudgeDirection)=>go(label,x,y,190,{area:"easy",action:"nudge",way:w},off);
+      way("Away",224,172,"forward");way("Left",24,250,"left");way("Right",424,250,"right");way("Closer",224,328,"back");way("Raise",722,172,"up");way("Lower",722,250,"down");
+      let y=412;if(quest.nudgeEnds)quest.nudgeEnds.forEach((name,i)=>{go(name+" longer",24,y,440,{area:"easy",action:"stretch",end:i as 0|1,longer:true});go(name+" shorter",484,y,428,{area:"easy",action:"stretch",end:i as 0|1,longer:false});y+=78;});
+      go(quest.wholeSide?"Moves the whole side":"Moves one piece",24,y,288,{area:"easy",action:"whole"},{active:quest.wholeSide});go(quest.grouped?"Ungroup walls":"Group whole side",324,y,288,{area:"easy",action:"group"},{disabled:!quest.selectedWall});go("Delete",624,y,288,{area:"easy",action:"delete"},off);y+=78;
+      go("Undo",24,y,288,{area:"history",action:"undo"},{disabled:!interaction?.canUndo});go("Home",324,y,288,{area:"workspace",page:"home"});go("Close",624,y,288,questAction("hide-tools"));
+      return {buttons,title:"NUDGE BY "+mm+" MM",width:936,height:y+90,note:quest.canNudge?"Moves what you picked, as you are facing it.":"Close this, pick a wall, slab, door, window or fitting, then come back."};
+    }
     const hasWall=build.walls.some(w=>w.levelId===levelId),canMove=hasWall||build.ceilings.some(c=>c.levelId===levelId);
     type Entry={label:string;action:MenuAction;disabled?:boolean;active?:boolean;swatch?:number};
     const q=(label:string,action:Extract<MenuAction,{area:"quest"}>["action"],disabled=false):Entry=>({label,action:questAction(action),disabled});
@@ -405,9 +423,18 @@ export function buildMenuLayout(
     const recent=(finish:boolean)=>(quest.recentItems??[]).flatMap(id=>{const found=ITEM_CATALOGUE.find(i=>i.id===id);return found&&isFinish(found)===finish?[{label:found.label,action:{area:"workspace-recent",itemId:id} as MenuAction,swatch:found.visual.color}]:[]}).slice(0,3);
     const category=(key:CatalogueGroup,label:string):Entry=>entry(label,browse({kind:"choose-group",index:CATALOGUE_GROUPS.findIndex(g=>g[0]===key)}));
     const pages:Record<Exclude<WorkspacePage,"advanced">,Entry[]>={
-      home:[nav("Build","build"),nav("Edit","edit"),nav("Finishes","finishes"),nav("Furnish","furnish"),nav("View","view"),nav("Review","review")],
+      home:[nav("Walls","walls"),nav("Doors & windows","openings"),nav("Rooms","rooms"),nav("Slabs","slabs"),nav("Roof","roof"),nav("Items","items"),nav("Framing","framing"),nav("View","view"),nav("Site","site"),nav("Check","review"),nav("Finishes","finishes"),nav("Nudge","nudge")],
+      walls:[tool("wall","Draw a wall"),tool("move","Move",canDraw&&hasWall),tool("stretch","Stretch",canDraw&&hasWall),entry(quest.wholeSide?"Moves the whole side":"Moves one piece",{area:"easy",action:"whole"}),entry(quest.connectedRotation===false?"Walls move alone":"Walls stay joined",{area:"easy",action:"joined"}),entry("Square up walls",{area:"easy",action:"square-up"},!hasWall),q("Pick several walls","multi-select",!hasWall),q("Wall construction","wall-profiles")],
+      openings:[tool("door","Door",canDraw&&hasWall),tool("window","Window",canDraw&&hasWall),tool("frame","Open frame",canDraw&&hasWall),tool("opening-move","Slide opening",canDraw&&build.walls.some(w=>w.levelId===levelId&&w.openings.length>0))],
+      rooms:[tool("ceiling","Flat ceiling"),tool("ceiling-polygon","Ceiling corner by corner"),entry("Fit ceilings and floors",{area:"build",action:{kind:"sync-auto-ceilings"}},!hasWall),entry("Floor finish polygon",{area:"floor-polygon",action:"start"},!canDraw||!quest.canDrawFloorPolygon),category("floors","Floor coverings"),category("paint","Paint")],
+      slabs:[entry("Draw any shape",{area:"easy",action:"draw-slab"},!quest.canAddSlab),...SLAB_SHAPES.map(shape=>entry(SLAB_SHAPE_LABELS[shape],{area:"easy",action:"slab",shape},!quest.canAddSlab)),entry("House slab",{area:"slab"})],
+      roof:[...(["off","flat","gable"] as const).map(roof=>({label:roof==="off"?"No roof":roof==="flat"?"Flat roof":"Pitched roof",action:{area:"easy",action:"roof",roof} as MenuAction,active:quest.shellSettings?.roof===roof})),category("roofing","Roof finishes"),entry("Climb into the roof",{area:"easy",action:"roof-space"},!quest.hasRoof)],
+      items:[nav("Furniture and fixtures","furnish"),nav("Paint and finishes","finishes"),groups],
+      framing:[{label:stage==="framing"?"Show finished house":"Show every timber",action:{area:"view",stage:stage==="framing"?"finished":"framing"},active:stage==="framing"},entry("Construction stages",{area:"view"}),q("Construction layers","layers"),entry("Climb into the roof",{area:"easy",action:"roof-space"},!quest.hasRoof)],
+      site:[entry("Property fence",{area:"fence"}),entry("Add blank storey",{area:"storey",copy:false},!interaction?.canAddStorey||!canDraw),entry("Copy storey above",{area:"storey",copy:true},!interaction?.canAddStorey||!canDraw)],
+      nudge:[],
       build:[tool("wall","Wall"),tool("door","Door",canDraw&&hasWall),tool("window","Window",canDraw&&hasWall),tool("frame","Open frame",canDraw&&hasWall),tool("ceiling","Flat ceiling"),tool("ceiling-polygon","Ceiling polygon"),entry("Concrete slabs",{area:"slab"}),entry("Property fence",{area:"fence"}),entry("Add blank storey",{area:"storey",copy:false},!interaction?.canAddStorey||!canDraw),entry("Copy storey above",{area:"storey",copy:true},!interaction?.canAddStorey||!canDraw)],
-      edit:[tool("move","Move",canDraw&&canMove),tool("stretch","Stretch",canDraw&&canMove),tool("opening-move","Slide opening",canDraw&&build.walls.some(w=>w.levelId===levelId&&w.openings.length>0)),entry("Resize footprint",{area:"footprint"},!footprint.available),entry("Reset footprint",{area:"footprint",reset:true},!footprint.changed),q("Multi-select","multi-select",!canMove||footprint.changed),q("Wall construction","wall-profiles"),nav("Advanced edit","advanced")],
+      edit:[tool("move","Move",canDraw&&canMove),tool("stretch","Stretch",canDraw&&canMove),tool("opening-move","Slide opening",canDraw&&build.walls.some(w=>w.levelId===levelId&&w.openings.length>0)),q("Multi-select","multi-select",!canMove||footprint.changed),q("Wall construction","wall-profiles"),nav("Advanced edit","advanced")],
       finishes:[category("paint","Paint"),category("floors","Floor coverings"),category("walls","Wall coverings"),category("roofing","Roof finishes"),entry("Floor finish polygon",{area:"floor-polygon",action:"start"},!canDraw||!quest.canDrawFloorPolygon),groups,...recent(true)],
       furnish:[category("furniture","Furniture"),category("cabinets","Cabinetry"),category("bathroom","Bathroom"),category("lights","Lighting"),category("window-coverings","Curtains & blinds"),groups,...recent(false)],
       view:[q(quest.elevatedView?"Walkthrough":"Bird's-eye","elevated-view"),q(quest.overview?"Hide plan":"Floor plan","overview"),q("Next storey","next-floor",!(interaction?.levels&&interaction.levels.length>1)),entry("Construction stages",{area:"view"}),q("Construction layers","layers"),q(quest.outdoor?"Hide landscape":"Show landscape","environment"),q(quest.night?"Daylight":"Night view","lighting-night"),q(quest.previewLights?"Lights off":"Lights on","lighting-on"),q(quest.dimensions?"Hide dimensions":"Show dimensions","dimensions"),q(quest.allDimensions?"Hide all dimensions":"Show all dimensions","all-dimensions")],
@@ -438,13 +465,14 @@ export function buildMenuLayout(
       quest.objectGripModes.forEach((mode,i)=>add(labels[mode],24+(i%2)*460,88+Math.floor(i/2)*86,440,76,{area:"object-grip",mode},{active:quest.objectGripMode===mode}));
       let y=100+Math.ceil(quest.objectGripModes.length/2)*86;
       if(quest.selectedFeature){const f=quest.selectedFeature;add(f.led?"LED strip: ON":"LED strip: OFF",24,y,440,68,{area:"ceiling-feature",action:"led"},{active:f.led});add("Remove feature",484,y,440,68,{area:"ceiling-feature",action:"remove"});y+=78;(["plaster","timber","dark","white"] as const).forEach((finish,i)=>add(finish,24+(i%2)*460,y+Math.floor(i/2)*74,440,66,{area:"ceiling-feature",action:"finish",finish},{active:(f.finish??"plaster")===finish}));y+=148;}
-      add("Home",24,y,440,68,questAction("home"));add("Close",484,y,440,68,questAction("hide-tools"));
+      add("Home",24,y,288,68,questAction("home"));add("Nudge by a number",324,y,288,68,{area:"workspace",page:"nudge"});add("Close",624,y,288,68,questAction("hide-tools"));
       return {buttons,title:quest.objectTitle??"OBJECT WORKBENCH",width:936,height:y+110,note:"Choose an operation, then drag. Right grip: materials and detailed controls."};
     }
     const selected=quest.selectedWall&&!build.tool&&!item;
     const ceiling=quest.selectedCeiling&&!build.tool&&!item;
     const entries:{label:string;action:MenuAction;disabled?:boolean}[]=selected?[
       {label:"Move wall",action:{area:"draft-grip",mode:"move"}},
+      {label:"Nudge by a number",action:{area:"workspace",page:"nudge"}},
       {label:"Stretch wall",action:{area:"draft-grip",mode:"stretch"}},
       {label:"Rotate wall",action:{area:"draft-grip",mode:"rotate"}},
       {label:"Height",action:{area:"draft-grip",mode:"height"}},
@@ -455,6 +483,7 @@ export function buildMenuLayout(
         action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
     ]:ceiling?[
       {label:"Move ceiling",action:{area:"draft-grip",mode:"move"}},
+      {label:"Nudge by a number",action:{area:"workspace",page:"nudge"}},
       {label:"Stretch ceiling",action:{area:"draft-grip",mode:"stretch"}},
       {label:"Raise one side / rake",action:{area:"draft-grip",mode:"rake"},disabled:quest.selectedCeiling?.profile?.kind==="vaulted"},
       {label:"Flatten ceiling",action:{area:"draft-grip",mode:"flatten"},disabled:!quest.selectedCeiling?.profile},
@@ -469,7 +498,6 @@ export function buildMenuLayout(
       {label:quest.outdoor?"Grass & sky: ON":"Grass & sky: OFF",action:questAction("environment")},
       {label:"Construction stages",action:{area:"view"}},
       {label:"Budget",action:questAction("budget")},
-      {label:"Resize footprint",action:{area:"footprint"},disabled:!footprint.available},
       {label:quest.slabMm?"Concrete slab · "+quest.slabMm+" mm":"Concrete slabs",action:{area:"slab"}},
       ...(quest.canResetStarter?[{label:"Reset starter house…",action:{area:"starter-reset",action:"ask"} as const}]:[]),
     ];
@@ -541,7 +569,7 @@ export function buildMenuLayout(
       note:unverifiedOpeningCount(build)>0?"Unverified opening dimensions affect this draft budget. Not a customer quote.":
         "Rates and assumptions are entered in desktop review. Not a customer quote."};
   }
-  if (quest?.numeric && quest.selectedWall) {
+  if (quest?.numeric && (quest.selectedWall || quest.numeric.field === "nudge")) {
     const { field, digits } = quest.numeric;
     const number = (action: Extract<MenuAction,{area:"number"}>["action"],digit?:string): MenuAction =>
       ({area:"number",action,digit});
@@ -553,7 +581,7 @@ export function buildMenuLayout(
     add(field==="angle"?"Apply angle °":"Apply exact mm",20,405,300,65,number("apply"),{disabled:!digits||digits==="-"});
     add("Clear",338,405,300,65,number("clear"));
     add("Cancel",655,405,300,65,number("cancel"));
-    return {buttons,title:"EXACT "+field.toUpperCase()+" · "+(digits||"—")+(field==="angle"?"°":" mm"),
+    return {buttons,title:(field==="nudge"?"NUDGE BY":field==="z"?"EXACT Y":"EXACT "+field.toUpperCase())+" · "+(digits||"—")+(field==="angle"?"°":" mm"),
       width:WIDTH,height:530,note:field==="angle"?"Enter 0–360 degrees. Fixed pivot: "+(quest.rotationPivot??"start")+".":"Enter millimetres. Invalid sizes or openings cannot be applied.",
       sections:[{label:"DRAFT ONLY · TRIGGER A NUMBER",y:99}]};
   }
@@ -631,14 +659,14 @@ export function buildMenuLayout(
         {label:"Exact width",action:field("opening-width")},
         {label:"Exact height",action:field("opening-height")},
         {label:"Exact sill",action:field("opening-sill")},
-        ...(opening.openingKind==="door"?[{label:"Type: "+(opening.doorMechanism??"swing"),action:adjust("mechanism",0)},{label:"Open / close",action:adjust("toggle",0)}]:[]),
+        ...(opening.openingKind==="door"?[{label:"Type: "+(opening.doorMechanism??"swing"),action:adjust("mechanism",0)},{label:"Open / close",action:adjust("toggle",0)},...((opening.doorMechanism??"swing")==="swing"?[{label:"Hinge other side",action:adjust("flip-hinge",0)},{label:"Open other way",action:adjust("flip-side",0)}]:[])]:[]),
         {label:"Back to wall",action:questAction("openings")},
       ];
       for(const [i,entry] of controls.entries()) add(entry.label,
         20+(i%3)*315,115+Math.floor(i/3)*79,300,66,entry.action);
       return {buttons,title:opening.openingKind.toUpperCase()+" · "+
         Math.round(opening.widthM*1000)+"×"+Math.round(opening.heightM*1000)+" mm",
-        width:WIDTH,height:510,sections:[{label:"OPENING "+((quest.openingIndex??0)%list.length+1)+"/"+list.length,y:98}],
+        width:WIDTH,height:Math.max(510,130+Math.ceil(controls.length/3)*79),sections:[{label:"OPENING "+((quest.openingIndex??0)%list.length+1)+"/"+list.length,y:98}],
         note:opening.widthUnverified||opening.heightUnverified||opening.sillUnverified||opening.doorSwingUnverified||opening.doorMotionUnverified?
           `${[opening.widthUnverified?"Width unverified":"",opening.heightUnverified?"Height unverified":"",opening.sillUnverified?"Sill unverified":"",opening.doorSwingUnverified?"Door swing unverified; motion disabled":"",opening.doorMotionUnverified?"Door track unverified; motion disabled":""].filter(Boolean).join(" · ")}. Verify against the source before use.`:
           "Draft wall opening only. Changes preserve host and reject overlap."};
@@ -658,7 +686,7 @@ export function buildMenuLayout(
       {label:"Exact length",action:{area:"number",action:"start",field:"length"}},
       {label:"Exact height",action:{area:"number",action:"start",field:"height"}},
       {label:"Set X (start)",action:{area:"number",action:"start",field:"x"}},
-      {label:"Set Z (start)",action:{area:"number",action:"start",field:"z"}},
+      {label:"Set Y (start)",action:{area:"number",action:"start",field:"z"}},
       {label:"Edit openings",action:questAction("openings"),disabled:!wall.openings.length},
       {label:"Review + cost",action:questAction("review")},
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
@@ -769,9 +797,6 @@ export function buildMenuLayout(
   }
   if(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed)actions.push({label:"Copy storey above",target:{area:"storey",copy:true}},{label:"Add blank storey",target:{area:"storey",copy:false}});
   actions.push({label:"Floor polygon",target:{area:"floor-polygon",action:"start"},disabled:!levelId||footprint.enabled||footprint.changed});
-  if (footprint.available) actions.push({ label: footprint.enabled ? "Done resizing" : "Footprint",
-    target: { area: "footprint" }, active: footprint.enabled });
-  if (footprint.changed) actions.push({ label: "Reset size", target: { area: "footprint", reset: true } });
   if (item && itemCanRotate(item)) actions.push({ label: "Rotate " + turn * 90 + "°", target: items({ kind: "rotate" }) });
   if (quest?.compact) {
     const compact: {label:string;action:MenuAction;disabled?:boolean}[]=[

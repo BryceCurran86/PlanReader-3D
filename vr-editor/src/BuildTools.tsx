@@ -2,9 +2,11 @@ import { BUILD_TOOLS, planLength, STARTING_SIZES, wallAngleDegrees } from "./bui
 import type { BuildAction, BuildSizes, BuildState, WallRotationPivot } from "./buildPlacement";
 import { OPENING_DRAG_TYPE } from "./constructionStages";
 import { WALL_PROFILES, defaultWallAssembly, wallAssembly, wallDimensionText } from "./wallProfiles";
+import type { ToolboxId } from "./desktopKeys";
 import type { WallProfileId } from "./wallProfiles";
 
 type Props = {
+  group: ToolboxId;
   state: BuildState;
   sizes: BuildSizes;
   levelId: string | null;
@@ -13,8 +15,6 @@ type Props = {
   onSizes: (sizes: BuildSizes) => void;
   onReview: (proposalId: string) => void;
   hint: string;
-  catalogueOpen: boolean;
-  onCatalogueToggle: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -24,8 +24,8 @@ type Props = {
   undoLabel: string;
 };
 
-export function BuildTools({ state, sizes, levelId, layoutEnabled, onAction, onSizes, onReview,
-  hint, catalogueOpen, onCatalogueToggle, canUndo, canRedo, onUndo, onRedo, onDone, busy, undoLabel }: Props) {
+export function BuildTools({ group, state, sizes, levelId, layoutEnabled, onAction, onSizes, onReview,
+  hint, canUndo, canRedo, onUndo, onRedo, onDone, busy, undoLabel }: Props) {
   const walls = state.walls.filter(wall => !levelId || wall.levelId === levelId);
   function sizeInput(key: Exclude<keyof BuildSizes,"wallAssembly">, label: string) {
     const mm = Math.round((sizes[key] ?? STARTING_SIZES[key] ?? sizes.wallHeightM) * 1000);
@@ -41,10 +41,11 @@ export function BuildTools({ state, sizes, levelId, layoutEnabled, onAction, onS
         }}/>
     </label>;
   }
+  const drawing = group === "walls" ? ["wall", "move", "stretch"] : group === "openings" ? ["door", "window", "frame", "opening-move"] : group === "rooms" ? ["ceiling", "ceiling-polygon", "move", "stretch"] : [];
   return <section className="build-tools" aria-label="Editing tools">
     <div className="build-actions">
-      <div className="tool-group" aria-label="Draw and edit draft geometry" role="group">
-        {BUILD_TOOLS.map(({ id, label }) => {
+      <div className="tool-group" aria-label="Draw and edit draft geometry" role="group" data-group={group}>
+        {BUILD_TOOLS.filter(t => drawing.includes(t.id)).map(({ id, label }) => {
           const isOpening = id === "door" || id === "frame" || id === "window";
           const available = !!levelId && layoutEnabled && (!isOpening || walls.length > 0) &&
             (id !== "opening-move" || walls.some(wall=>wall.openings.length>0)) &&
@@ -74,23 +75,20 @@ export function BuildTools({ state, sizes, levelId, layoutEnabled, onAction, onS
         })}
       </div>
       <div className="tool-group" role="group" aria-label="Items and editing history">
-        <button type="button" aria-expanded={catalogueOpen} aria-controls="item-catalogue"
-          title="Open 3D fixtures, cabinetry, finishes & furniture catalogue"
-          onClick={onCatalogueToggle}>Items</button>
         <button type="button" disabled={!canUndo} title={canUndo ? "Undo " + undoLabel + " (Ctrl+Z)" : "Nothing to undo"} onClick={onUndo}>Undo</button>
         <button type="button" disabled={!canRedo} title={canRedo ? "Redo " + undoLabel + " (Ctrl+Y)" : "Nothing to redo"} onClick={onRedo}>Redo</button>
         <button type="button" disabled={!busy} title={busy ? "Finish active tool · Esc" : "No active tool"} onClick={onDone}>Done</button>
       </div>
     </div>
     <p className="build-hint" id="editor-instructions">{hint}</p>
-    <div className="build-options">
-      <details><summary>Wall construction · new walls</summary>
+    <div className="build-options" hidden={!["walls","openings","rooms"].includes(group)}>
+      <details data-group="walls" hidden={group!=="walls"}><summary>Wall construction · new walls</summary>
         <label>Assembly <select value={wallAssembly(sizes.wallAssembly).profile} onChange={e=>onSizes({...sizes,wallAssembly:defaultWallAssembly(e.currentTarget.value as WallProfileId)})}>{WALL_PROFILES.map(p=><option key={p.id} value={p.id}>{p.label} · {p.thicknessMm} mm</option>)}</select></label>
         <label>Overall thickness (mm) <input type="number" min={50} max={600} step={1} key={wallAssembly(sizes.wallAssembly).thicknessMm} defaultValue={wallAssembly(sizes.wallAssembly).thicknessMm} onBlur={e=>{const n=Math.round(e.currentTarget.valueAsNumber);if(Number.isInteger(n)&&n>=50&&n<=600)onSizes({...sizes,wallAssembly:{...wallAssembly(sizes.wallAssembly),thicknessMm:n}});else e.currentTarget.value=String(wallAssembly(sizes.wallAssembly).thicknessMm);}}/></label>
         <label>Exterior side (looking along wall start → end) <select value={wallAssembly(sizes.wallAssembly).exteriorSide} onChange={e=>onSizes({...sizes,wallAssembly:{...wallAssembly(sizes.wallAssembly),exteriorSide:e.currentTarget.value==="right"?"right":"left"}})}><option value="left">Left</option><option value="right">Right</option></select></label>
         <p>Nominal design assembly. Imported wall specifications must be verified; no structural certification.</p>
       </details>
-      <details>
+      <details data-group="openings walls rooms">
         <summary>Placement sizes</summary>
         <div className="build-sizes">
           {sizeInput("wallHeightM", "Wall height (mm)")}
@@ -102,7 +100,7 @@ export function BuildTools({ state, sizes, levelId, layoutEnabled, onAction, onS
           {sizeInput("windowSillM", "Window sill (mm)")}
         </div>
       </details>
-      {walls.length > 0 && <details>
+      {walls.length > 0 && <details data-group="walls" hidden={group!=="walls"}>
         <summary>Draft walls ({walls.length})</summary>
         <ul>{walls.map((wall, index) => <li key={wall.proposalId}>
           <button type="button" onClick={() => onReview(wall.proposalId)}>

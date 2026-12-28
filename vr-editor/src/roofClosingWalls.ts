@@ -26,15 +26,26 @@ export function roofOverWalls(sections:readonly RoofSection[],walls:readonly Pla
   if(!s.outline||!s.follows?.length)return s;
   const before=outline(s),ring=before.map(p=>[...p] as P),n=ring.length;let moved=false;
   const turn=before.reduce((a,p,i)=>{const q=before[(i+1)%n];return a+p[0]*q[1]-q[0]*p[1];},0)>0?1:-1;
+  const steps=new Map<number,P[]>();
   for(const [i,id,past] of s.follows){
-   const w=walls.find(w=>w.proposalId===id),a=before[i],b=before[(i+1)%n],run=Math.hypot(b[0]-a[0],b[1]-a[1]);if(!w||run<.02)continue;
+   const pieces=walls.filter(w=>w.proposalId===id||w.splitFrom===id),w=pieces.find(w=>w.proposalId===id)??pieces[0],a=before[i],b=before[(i+1)%n],run=Math.hypot(b[0]-a[0],b[1]-a[1]);if(!w||run<.02)continue;
    const ux=(b[0]-a[0])/run,uz=(b[1]-a[1])/run,nx=uz*turn,nz=-ux*turn,l=Math.hypot(w.end[0]-w.start[0],w.end[1]-w.start[1]);
    if(l<.05||Math.abs((w.end[0]-w.start[0])*uz-(w.end[1]-w.start[1])*ux)/l>.05)continue;
-   const d=past-((a[0]-w.start[0])*nx+(a[1]-w.start[1])*nz);if(Math.abs(d)<.002)continue;
+   const out=(w:PlacedWall)=>past-((a[0]-w.start[0])*nx+(a[1]-w.start[1])*nz),t=(p:P)=>(p[0]-a[0])*ux+(p[1]-a[1])*uz;
+   // a wall cut into pieces can stand at more than one line: the eave steps where they do
+   const parts=pieces.filter(p=>{const m=Math.hypot(p.end[0]-p.start[0],p.end[1]-p.start[1]);return m>=.05&&Math.abs((p.end[0]-p.start[0])*uz-(p.end[1]-p.start[1])*ux)/m<=.05;}).map(p=>({d:out(p),lo:Math.min(t(p.start),t(p.end)),hi:Math.max(t(p.start),t(p.end))})).sort((p,q)=>p.lo-q.lo);
+   if(parts.some(p=>Math.abs(p.d-parts[0].d)>.02)){
+    const first=parts[0].d,last=parts[parts.length-1].d,extra:P[]=[];
+    for(let k=1;k<parts.length;k++){const p=parts[k-1],q=parts[k];if(Math.abs(p.d-q.d)<=.02)continue;
+     const at=Math.max(.01,Math.min(run-.01,(p.hi+q.lo)/2+(q.d>p.d?-1:1)*Math.max(0,past)));for(const d of [p.d,q.d])extra.push([a[0]+ux*at+nx*d,a[1]+uz*at+nz*d]);}
+    ring[i]=[ring[i][0]+nx*first,ring[i][1]+nz*first];const e=(i+1)%n;ring[e]=[ring[e][0]+nx*last,ring[e][1]+nz*last];steps.set(i,extra);moved=true;continue;
+   }
+   const d=out(w);if(Math.abs(d)<.002)continue;
    for(const k of [i,(i+1)%n])ring[k]=[ring[k][0]+nx*d,ring[k][1]+nz*d];
    moved=true;
   }
   if(!moved)return s;
+  if(steps.size)ring.splice(0,ring.length,...ring.flatMap((p,i)=>[p,...(steps.get(i)??[])]));
   const xs=ring.map(p=>p[0]),zs=ring.map(p=>p[1]),x=Math.min(...xs),z=Math.min(...zs),width=Math.max(...xs)-x,depth=Math.max(...zs)-z;
   if(width<.2||depth<.2)return s;
   const low:P=[s.high==="min"?x+width:x,s.high==="min"?z+depth:z],y=s.kind==="flat"?s.y:Math.max(s.y,sectionHeightAt(s,...low));

@@ -36,6 +36,7 @@ export function replaceSlab(slabs: IndependentSlab[], previous: IndependentSlab,
   if (previous.kind === next.kind && previous.x === next.x && previous.z === next.z &&
       previous.widthM === next.widthM && previous.depthM === next.depthM &&
       previous.topM === next.topM && previous.thicknessMm === next.thicknessMm &&
-      (previous.finish ?? "plain") === (next.finish ?? "plain")) return slabs;
+      (previous.finish ?? "plain") === (next.finish ?? "plain") &&
+      JSON.stringify(previous.outline) === JSON.stringify(next.outline)) return slabs;
   return slabs.map((slab, i) => i === index ? next : slab);
 }
