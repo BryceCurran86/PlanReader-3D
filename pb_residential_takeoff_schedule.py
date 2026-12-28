@@ -349,6 +349,25 @@ def _floor_over_another_storey(t: "_Rows", slab: Mapping[str, Any], *, stands_on
               note="The area to cover once. Take the bars, layers and laps from the structural drawings")
 
 
+_MARKED_EXISTING_RE = re.compile(r"(?:(?:EX|EXIST|EXISTING)(?:\.\s*|\s+)|\(E\)\s*)[A-Z]", re.IGNORECASE)
+
+
+def marked_existing(name: Any) -> bool:
+    """A room an alteration plan names as existing: "EX. BED 2". Two spaces read as one are existing only when both are."""
+    return all(_MARKED_EXISTING_RE.match(part.strip()) for part in str(name or "").split(" / "))
+
+
+def _existing_and_new(t: "_Rows", key: str, section: str, what: str, rooms: Sequence[tuple[Any, float | None]]) -> None:
+    """On an alteration plan, how much of a total stands in rooms marked existing and how much in the others."""
+    old = sum(area or 0.0 for name, area in rooms if marked_existing(name))
+    if not old:
+        return
+    t.add(f"{key}.existing", section, f"{what} in rooms marked existing", old, "m²", (), kind="same", of=key,
+          note="The plan names these rooms as existing. Take them off the total if no work is done there")
+    t.add(f"{key}.new", section, f"{what} in new or altered rooms", sum(area or 0.0 for name, area in rooms if not marked_existing(name)), "m²", (),
+          kind="same", of=key, note="Every room the plan does not mark as existing")
+
+
 def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
     if not found:
         return
@@ -413,6 +432,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             add(f"floor.{finish or 'unspecified'}", "Floors", "Finish not printed on the plan" if unknown else f"{_words(finish).capitalize()} floor",
                 area, "m²", (trade,), kind="part", of="floor",
                 note="The area is measured. Choose the finish before ordering" if unknown else "")
+        _existing_and_new(t, "floor", "Floors", "Floor", [(r.get("display_name"), _num(r.get("finished_installation_area_m2"))) for r in floors])
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
     add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
         note="Left out of the floor and ceiling totals")
@@ -434,6 +454,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if len(shapes) > 1 and not unread:
             for shape, area in sorted(shapes.items(), key=lambda p: -p[1]):
                 add(f"ceiling.{shape}", "Ceilings", f"{_words(shape).capitalize()} ceilings", area, "m²", (), kind="part", of="ceiling")
+        if not unread:
+            _existing_and_new(t, "ceiling", "Ceilings", "Ceiling", [(r.get("display_name"), _num(r.get("measured_ceiling_area_m2"))) for r in ceilings])
         checks.append(_check("Rooms add up to the ceiling total", m.get("known_ceiling_projection_subtotal_m2"),
                              [r.get("measured_ceiling_area_m2") for r in ceilings], "m²"))
 
@@ -889,6 +911,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
                 r["note"] = f"Uses the wall height you entered, {entered_wall_height_mm:,.0f} mm. {r['note']}".strip()
+    settled = {r["key"]: r["status"] for r in t.rows}
+    for r in t.rows:
+        if r["key"] in ("floor.existing", "floor.new", "ceiling.existing", "ceiling.new") and r["quantity"] is not None:
+            r["status"] = MEASURED if settled.get(r["of"]) == MEASURED else ESTIMATE          # the total says what to check; it is asked once
     listed = {r["key"] for r in t.rows}
     for r in t.rows:
         if r["kind"] in ("part", "same") and r["of"] not in listed:
