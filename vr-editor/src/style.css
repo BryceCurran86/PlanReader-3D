@@ -14,24 +14,40 @@ body { margin: 0; }
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: .65rem 1rem;
-  min-height: 58px;
-  padding: .55rem 1rem;
+  gap: .45rem .65rem;
+  min-height: 52px;
+  padding: .42rem .85rem;
   border-bottom: 1px solid #2b3e4a;
   background: linear-gradient(180deg, #13232e 0%, #0f1c25 100%);
 }
-.app-header h1 { font-size: clamp(17px, 2.2vw, 21px); letter-spacing: -.02em; margin: 0; white-space: nowrap; }
-.project-actions, .empty-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
-.project-actions select { width: auto; margin-top: 0; padding: .36rem .55rem; font-size: 12px; }
-.project-actions button { padding: .36rem .62rem; font-size: 12px; }
+.app-header h1 { font-size: clamp(15px, 1.5vw, 18px); letter-spacing: -.02em; margin: 0; white-space: nowrap; flex-shrink: 0; }
+.project-actions, .empty-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .32rem; min-width: 0; }
+.project-actions select { width: auto; flex-shrink: 0; margin-top: 0; padding: .3rem .45rem; font-size: 11.5px; }
+.project-actions button { padding: .3rem .52rem; font-size: 11.5px; white-space: nowrap; flex-shrink: 0; }
+.project-actions > a { white-space: nowrap; flex-shrink: 0; }
+.perf-hud-pill {
+  color: #9ec5d1;
+  font-size: 11px;
+  padding: .22rem .48rem;
+  border: 1px solid #2b4553;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 .live-quote-pill {
   background: linear-gradient(135deg, #134e4a 0%, #0f3d3e 100%);
   color: #ccfbf1;
   border: 1px solid #2dd4bf;
   font-weight: 650;
-  font-size: 12px;
-  padding: .36rem .72rem;
+  font-size: 11.5px;
+  padding: .3rem .62rem;
   border-radius: 999px;
+  white-space: nowrap;
+}
+@media (min-width: 1180px) {
+  .app-header { flex-wrap: nowrap; }
+  .project-actions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .project-actions::-webkit-scrollbar { display: none; }
+  .header-state { display: none; }
 }
 .live-quote-pill:hover { border-color: #99f6e4; background: #155e59; }
 .live-cost-drawer {
@@ -403,7 +419,7 @@ dl > .dlrow { display: contents; }
   background: linear-gradient(135deg, #0f1d27 0%, #162a38 100%);
   border-bottom: 1px solid rgba(94, 234, 212, 0.22);
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
-  padding: 0.7rem 1.35rem;
+  padding: 0.42rem 0.85rem;
 }
 .app-header h1 {
   font-weight: 700;
@@ -518,5 +534,5 @@ button[aria-expanded="true"] {
   background: rgba(15, 118, 110, 0.2);
   border: 1px solid rgba(45, 212, 191, 0.4);
   color: #99f6e4;
-  padding: 4px 10px;
+  padding: 3px 8px;
 }
