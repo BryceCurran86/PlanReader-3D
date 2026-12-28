@@ -36,8 +36,9 @@ def _joined(segments: Sequence[tuple[float, float, float]]) -> list[tuple[float,
     """Touching pieces of one drawn line as one line."""
     out: list[list[float]] = []
     for level, lo, hi in sorted((round(a, 1), b, c) for a, b, c in segments):
-        if out and abs(out[-1][0] - level) <= 0.1 and lo <= out[-1][2] + 0.3:
-            out[-1][2] = max(out[-1][2], hi)
+        # a line a hair lower down but far along the sheet is another line
+        if out and abs(out[-1][0] - level) <= 0.1 and lo <= out[-1][2] + 0.3 and hi >= out[-1][1] - 0.3:
+            out[-1][1:] = [min(out[-1][1], lo), max(out[-1][2], hi)]
         else:
             out.append([level, lo, hi])
     return [(a, b, c) for a, b, c in out]

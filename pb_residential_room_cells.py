@@ -109,15 +109,21 @@ def names_on_dimension_lines(names: Sequence[tuple[str, float, float]], words: S
     return [n for n in captions if n[0] in in_rooms]
 
 
-def without_dimension_line_rooms(regions, captions, names, outer_wall) -> list[dict[str, Any]]:
-    """Spaces outside the traced outer wall that only a dimension line names are the dimension line's own boxes, not rooms."""
+def without_dimension_line_rooms(regions, captions, names, outer_wall, beside_sizes=()) -> list[dict[str, Any]]:
+    """Spaces outside the traced outer wall that only a dimension line names are the dimension line's own boxes, not rooms.
+
+    ``beside_sizes``: names with a size against them. Outside the wall one is a caption when the room it names was read inside."""
     from shapely.geometry import Point, Polygon
 
     from pb_residential_wall_envelope import outline_shape
 
     outline = outline_shape(outer_wall)
-    if outline is None or not captions:
+    if outline is None or not (captions or beside_sizes):
         return list(regions)
+    shaped = [(r, Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in regions if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3]
+    inside = {str(t).upper() for r, s in shaped if s.intersection(outline).area > 0.9 * s.area for t in r.get("labels") or ()}
+    captions = [*captions, *(n for n in beside_sizes if n[0].upper() in inside)]
+    names = [n for n in names if n not in captions]
     out = []
     for r in regions:
         ring = r.get("polygon_pdf_pts") or ()

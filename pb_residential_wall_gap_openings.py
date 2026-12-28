@@ -560,8 +560,9 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
             off = arc.centre[1 - axis]
             lo, hi = min(h, e), max(h, e)
             slack, wide = 75.0 * pt, MAX_WALL_MM * pt
+            hinge = 135.0 * pt                    # some symbols set the hinge in from the jamb by the frame and its stop; the latch still meets its own
             lines = [s[1:] for s in segs if s[0] == axis and abs(s[1] - off) <= wide and s[3] > lo - 600.0 * pt and s[2] < hi + 600.0 * pt]
-            across = [s[1:4] for s in segs if s[0] != axis and lo - slack <= s[1] <= hi + slack and s[2] <= off + slack and s[3] >= off - slack]
+            across = [s[1:4] for s in segs if s[0] != axis and lo - hinge <= s[1] <= hi + hinge and s[2] <= off + slack and s[3] >= off - slack]
             if not across:
                 continue
             best = None
@@ -576,7 +577,8 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
             jambs = [(k, a, b) for k, spans in caps.items() for a, b in _merge(spans, 0.2) if (b - a) * mm_per_pt >= MIN_WALL_MM - 5.0]
             for p, p0, p1 in jambs:
                 for q, q0, q1 in jambs:
-                    if not (abs(p - lo) <= slack and abs(q - hi) <= slack and q > p):
+                    at_hinge, at_latch = (abs(p - lo), abs(q - hi)) if h <= e else (abs(q - hi), abs(p - lo))
+                    if not (at_latch <= slack and at_hinge <= (hinge if (p <= lo + slack and q >= hi - slack) else slack) and q > p):
                         continue
                     if max(p0, q0) > off + slack or min(p1, q1) < off - slack:
                         continue

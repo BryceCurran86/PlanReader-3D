@@ -393,6 +393,8 @@ def test_room_names_on_a_dimension_line_are_not_rooms():
     inside, outside = ({"role": "named_region", "labels": ["STORE"], "polygon_pdf_pts": SQ(x, 80, x + 60, 130)} for x in (80, 380))
     assert without_dimension_line_rooms([inside, outside], captions, names[1:], wall) == [inside]
     assert without_dimension_line_rooms([inside, outside], captions, names[1:], None) == [inside, outside]
+    # the room's own name has a size by it too, its door's: where each stands settles which one is the caption
+    assert without_dimension_line_rooms([inside, outside], [], names, wall, names) == [inside]
 
 
 def test_wall_areas_say_when_an_opening_is_still_in_them():

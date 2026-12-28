@@ -471,6 +471,7 @@ DOOR_GAP_TOLERANCE_MM = 150.0
 FAR_FACE_SHARE = 0.25
 SWING_ONLY_GAPS = ("beside_cross_wall", "between_drawn_jambs")
 SIDELIGHT_GLAZED_SHARE = 0.8
+HUNG_OFF_THE_WALL_MM = 90.0      # a door symbol drawn with its hinge standing clear of the wall's face
 
 
 def _remainder_glazed_share(gap, door_line) -> float:
@@ -499,8 +500,8 @@ def _square_to_hinge(centre, end):
     return (centre[0], end[1]) if abs(dx) <= FAR_FACE_SHARE * abs(dy) else end
 
 
-def _line_in_gap(p, q, gap) -> bool:
-    """True when segment p->q runs along wall gap *gap* (bounds + axis)."""
+def _line_in_gap(p, q, gap, tol: float = 1.0) -> bool:
+    """True when segment p->q runs along wall gap *gap* (bounds + axis), or within ``tol`` of it."""
     x0, y0, x1, y1 = gap["bounds_pdf_pts"]
     horizontal = gap["axis"] == "horizontal"
     dx, dy = q[0] - p[0], q[1] - p[1]
@@ -509,7 +510,6 @@ def _line_in_gap(p, q, gap) -> bool:
         return False
     if horizontal and abs(dy) > 0.15 * length or (not horizontal) and abs(dx) > 0.15 * length:
         return False
-    tol = 1.0
     if horizontal:
         if not (y0 - tol <= (p[1] + q[1]) / 2 <= y1 + tol):
             return False
@@ -629,6 +629,13 @@ def detect_swing_doors(
             m_start, m_end = beside(a.centre, a.start), beside(a.centre, a.end)
         if not m_start and not m_end:     # a threshold or face line runs across the doorway
             m_start, m_end = (beside(a.centre, _square_to_hinge(a.centre, e), "between_drawn_jambs") for e in (a.start, a.end))
+        if not m_start and not m_end:     # the symbol stands just off the face it opens from, before a gap of its own width
+            def off_the_face(closed, opened, a=a):
+                fits = [k for k, g in enumerate(gaps) if _line_in_gap(a.centre, _square_to_hinge(a.centre, closed), g, HUNG_OFF_THE_WALL_MM / mm_per_pt)
+                        and -25.0 <= float(g["gap_width_mm"]) - a.radius_pt * mm_per_pt <= DOOR_GAP_TOLERANCE_MM]
+                side = lambda g, pt: pt[1] - (g["bounds_pdf_pts"][1] + g["bounds_pdf_pts"][3]) / 2 if g["axis"] == "horizontal" else pt[0] - (g["bounds_pdf_pts"][0] + g["bounds_pdf_pts"][2]) / 2
+                return [k for k in fits if side(gaps[k], a.centre) * side(gaps[k], opened) > 0]
+            m_start, m_end = off_the_face(a.start, a.end), off_the_face(a.end, a.start)
         if len(m_start) == 1 and not m_end:
             groups.append(("swing", [(a, a.start)], m_start[0]))
         elif len(m_end) == 1 and not m_start:
