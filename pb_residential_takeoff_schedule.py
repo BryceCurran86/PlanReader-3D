@@ -862,8 +862,9 @@ def points_listed_on_each_plan(schedules: Sequence[Mapping[str, Any]], sheets: S
     """The same electrical sheets counted on more than one floor plan here: nothing says whose the points are, so no plan's count is settled.
 
     ``sheets`` holds, for each schedule, the electrical sheets its points came from."""
-    for s, of in zip(schedules, sheets):
-        if not of or sum(tuple(o) == tuple(of) for o in sheets) < 2:
+    for i, (s, of) in enumerate(zip(schedules, sheets)):
+        shared = [o for k, o in enumerate(sheets) if k != i and set(o or ()) & set(of or ())]
+        if not of or not any(len(o) <= len(of) for o in shared):       # a plan with only its own sheet keeps it: the plan that took more is the one in doubt
             continue
         for r in s.get("rows") or ():
             if (r["key"] == "electrical" or r["of"] == "electrical") and r["quantity"] is not None:

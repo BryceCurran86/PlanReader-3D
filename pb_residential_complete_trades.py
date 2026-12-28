@@ -792,6 +792,14 @@ def extract_electrical_and_plumbing_fixtures(
                 if "ELECTRICAL PLAN" in t or ("GPO" in t and ("DOWNLIGHT" in t or "CEILING FAN" in t or "SMOKE" in t or "LED" in t)):
                     elec_pages.append(idx)
 
+        if 0 <= floor_plan_page_index < len(doc):          # a sheet to each unit or storey: this plan's own, not the sum of them all
+            from pb_residential_electrical_legend import sheets_of_this_plan
+
+            lines_of = lambda i: (page_text(doc[i], "text") or "").splitlines()
+            own = sheets_of_this_plan({s["page_index"]: lines_of(s["page_index"]) for s in legends}, lines_of(floor_plan_page_index)) if len(legends) > 1 else None
+            legends = [s for s in legends if own is None or s["page_index"] in own]
+            in_set = [i for i in elec_pages if 0 <= i < len(doc)]
+            elec_pages = sheets_of_this_plan({i: lines_of(i) for i in in_set}, lines_of(floor_plan_page_index)) if len(in_set) > 1 else in_set
         for idx in elec_pages:
             if not (0 <= idx < len(doc)):
                 continue

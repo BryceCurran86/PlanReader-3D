@@ -192,6 +192,38 @@ _LEVEL_RE = re.compile(r"\b(?:GROUND|FIRST|SECOND|UPPER|LOWER|BASEMENT|LEVEL \d|
 _HOUSE_RE = re.compile(r"\b(?:TYPE|UNIT|DWELLING|HOUSE|TOWNHOUSE|LOT|DESIGN)\s*([A-Z0-9]{1,3})\b")
 
 
+_ELECTRICAL_TITLE_RE = re.compile(r"\bELECTRICAL\b.*\b(?:PLAN|LAYOUT)\b", re.IGNORECASE)
+_FLOOR_TITLE_RE = re.compile(r"\bFLOOR\b.*\bPLAN\b", re.IGNORECASE)
+_NOT_A_TITLE_RE = re.compile(r"\b(?:LEGEND|REFER|SEE|NOTES?|INDICATED)\b", re.IGNORECASE)
+
+
+def _whose(lines: Sequence[str], title: re.Pattern[str], other: re.Pattern[str] | None = None) -> tuple[str | None, str | None] | None:
+    """The one storey and the one home a sheet's own title names, either of them alone, or None when it names neither or more than one."""
+    from pb_residential_storey_footprints import _HOME_RE, _STOREY_RE
+
+    storeys, homes = set(), set()
+    for line in lines:
+        text = " ".join(str(line).split())
+        if len(text) > 60 or not title.search(text) or _NOT_A_TITLE_RE.search(text) or other is not None and other.search(text):
+            continue
+        storeys |= {m.upper() for m in _STOREY_RE.findall(text)}
+        homes |= {" ".join(m.upper().split()) for m in _HOME_RE.findall(text)}
+    if len(storeys) > 1 or len(homes) > 1 or not storeys | homes:
+        return None
+    return next(iter(storeys), None), next(iter(homes), None)
+
+
+def sheets_of_this_plan(sheet_lines: dict[int, Sequence[str]], plan_lines: Sequence[str]) -> list[int]:
+    """Of several electrical sheets, each titled for its own storey or home, the one titled for this floor plan. All of them unless that is plain."""
+    pages = sorted(sheet_lines)
+    whose = [_whose(sheet_lines[i], _ELECTRICAL_TITLE_RE) for i in pages]
+    mine = _whose(plan_lines, _FLOOR_TITLE_RE, _ELECTRICAL_TITLE_RE)
+    if len(pages) < 2 or mine is None or None in whose or len(set(whose)) != len(whose):
+        return pages
+    fits = [i for i, its in zip(pages, whose) if any(a and a == b for a, b in zip(its, mine)) and not any(a and b and a != b for a, b in zip(its, mine))]
+    return fits if len(fits) == 1 else pages
+
+
 def one_building_of_sheets(sheets: Sequence[Any], pages: Sequence[int]) -> bool:
     """True when the legends add up to one job: a single list, or one list to each level of the same building."""
     if len(pages) <= 1:
