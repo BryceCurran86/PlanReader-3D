@@ -312,6 +312,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         STANDARD_DOOR_SOURCE, STANDARD_GARAGE_DOOR_HEIGHT_MM, STANDARD_GARAGE_DOOR_SOURCE, entered_wall_height as _entered_wall, standard_door_height_mm)
     door_mm=standard_door_height_mm(heights.get("ceiling_height_mm") or result.get("authenticated_ceiling_height_mm") or heights.get("plate_height_mm")
                                      or _entered_wall(page_index))
+    if not door_mm:                       # no ceiling height: floors too close for a ceiling of 3,000 mm say enough
+        from pb_residential_floor_rise import ceiling_is_under
+        from pb_residential_heights_ceilings import STANDARD_DOOR_HEIGHT_MM, TALL_CEILING_MM
+        door_mm=STANDARD_DOOR_HEIGHT_MM if ceiling_is_under((storey or {}).get("rise_to_next_floor_mm"),TALL_CEILING_MM) else None
     if door_mm and not (heights.get("joinery_head_height_mm") or result.get("authenticated_door_height_mm")):    # a head height the plans print wins
         read_heights={**{str(o.get("opening_id")):{"height_mm":door_mm,"height_source":STANDARD_DOOR_SOURCE}
                          for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="door"},**read_heights}

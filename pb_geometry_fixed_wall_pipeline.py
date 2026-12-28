@@ -429,6 +429,14 @@ def storeys_of_the_set(reports,page_titles,payload):
             for r in reports:
                 if r.get('status')=='CANDIDATE' and draws_several_storeys(r,storey_doc[r['page_index']].get_text()):
                     storeys.setdefault(int(r['page_index']),{})['may_count_twice']=True
+            from pb_residential_floor_rise import level_of_the_floor, rises_on_elevations, rises_to_the_next_floor
+            from pb_residential_numbered_storey_heights import storeys_and_sizes
+            spans={int(r['page_index']):storey_span(sheet_storey_title((storey_doc[r['page_index']].get_text() or '').splitlines()) or page_titles.get(int(r['page_index']))) for r in plans}
+            if len(plans)>1 or any(spans.values()):
+                here={int(r['page_index']):(spans[int(r['page_index'])],level_of_the_floor(storey_doc[r['page_index']].get_text('words'),r['regions'])) for r in plans}
+                drawn=[storeys_and_sizes(storey_doc[i])[0] for i in range(len(storey_doc)) if i not in here]
+                for i,rise in {**rises_on_elevations([s for s in drawn if s],spans),**rises_to_the_next_floor(here)}.items():
+                    storeys.setdefault(i,{})['rise_to_next_floor_mm']=rise
     except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
         raise RuntimeError('ordered_geometry_storey_reconciliation_failed') from exc
     return storeys
