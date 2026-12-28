@@ -656,6 +656,7 @@ def compute_material_purchasing_packs(
     order("Tiling", "Floor tiles (1.44 m² box)", ["floor.tiles"], 10.0, 1.44, "boxes")
     order("Tiling", "Wall tiles (1.44 m² box)", ["inner_wall.tiled"], 12.0, 1.44, "boxes")
     order("Tiling", "Tile adhesive (20 kg bag at 5 m²)", ["floor.tiles", "inner_wall.tiled"], 5.0, 5.0, "20 kg bags")
+    order("Tiling", "Grout (5 kg bag at 0.5 kg/m²)", ["floor.tiles", "inner_wall.tiled"], 5.0, 10.0, "5 kg bags")
     order("Flooring", "Vinyl or timber boards (2.2 m² box)", ["floor.vinyl", "floor.timber"], 8.0, 2.2, "boxes")
     order("Carpentry Trim", "Skirting (5.4 m lengths)", ["skirting"], 10.0, 5.4, "5.4 m lengths")
     order("Carpentry Trim", "Architraves (5.4 m lengths)", ["architrave"], 10.0, 5.4, "5.4 m lengths")

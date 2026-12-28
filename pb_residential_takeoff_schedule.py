@@ -600,11 +600,18 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add("waterstop", "Wet areas", "Doorway waterstop angles", wet.get("doorway_waterstop_angles_lm"), "lm", ("Waterproofing",))
 
     if cab.get("counts_by_type"):
-        add("cabinetry", "Cabinetry", "Total cabinetry units", sum(cab["counts_by_type"].values()), "No.", ())
-        for kind, n in sorted(cab["counts_by_type"].items()):
+        units = dict(cab["counts_by_type"])
+        if (trades.get("fitted_rooms") or {}).get("vanities"):         # the vanities drawn, not the rooms that might hold one
+            units["bathroom_vanity"] = trades["fitted_rooms"]["vanities"]
+        add("cabinetry", "Cabinetry", "Total cabinetry units", sum(units.values()), "No.", ())
+        for kind, n in sorted(units.items()):
             add(f"cabinetry.{kind}", "Cabinetry", _words(kind).capitalize(), n, "No.", ("Cabinetry",), kind="part", of="cabinetry")
-    add("cabinetry_run", "Cabinetry", "Cabinetry length", joinery.get("total_joinery_linear_m"), "lm", (), status=ESTIMATE)
-    add("benchtop", "Cabinetry", "Benchtops", joinery.get("estimated_benchtop_area_m2"), "m²", ("Cabinetry",), status=ESTIMATE)
+    seen_on_plan = MEASURED if joinery.get("benches_drawn") and not joinery.get("benches_allowed_for") else ESTIMATE
+    said_so = "" if not joinery.get("benches_drawn") else "Measured from the benches drawn on the plan" + (", with an allowance where a room draws none" if joinery.get("benches_allowed_for") else "")
+    add("cabinetry_run", "Cabinetry", "Cabinetry length", joinery.get("total_joinery_linear_m"), "lm", (), status=seen_on_plan, note=said_so)
+    add("benchtop", "Cabinetry", "Benchtops", joinery.get("estimated_benchtop_area_m2"), "m²", ("Cabinetry",), status=seen_on_plan, note=said_so)
+    from pb_residential_fitted_rooms import add_fitting_rows
+    add_fitting_rows(add, trades, estimate=ESTIMATE, measured=MEASURED)
 
     outline_status = ESTIMATE if w.get("exterior_perimeter_basis") == "room_union_envelope" else MEASURED
     add("frame", "Framing", "Wall frame length", fr.get("estimated_wall_frame_run_lm"), "lm", (), status=outline_status)

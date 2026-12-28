@@ -598,6 +598,13 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 ],
                                 use_container_width=True,
                             )
+                        by_room = (nine_trade.get("complete_trades") or {}).get("tiles_by_room") or []
+                        if by_room:
+                            st.caption("Wet rooms one by one. An empty wall tile figure means the plans do not say how far that room is tiled:")
+                            st.dataframe([{"Room": r["room"], "Floor membrane (m²)": r["floor_membrane_m2"], "Shower membrane (m²)": r["shower_membrane_m2"], "Turn-up (lm)": r["upturn_lm"],
+                                           "Floor tiles (m²)": r["floor_tiles_m2"], "Wall tiles (m²)": r["wall_tiles_m2"], "Tiles, 10% waste (No.)": r.get("tiles_no"),
+                                           "Adhesive (20 kg bags)": r.get("adhesive_20kg_bags"), "Grout (kg)": r.get("grout_kg")} for r in by_room],
+                                         use_container_width=True, hide_index=True)
                         audit_ops = audit.get("openings") or []
                         if audit_ops:
                             st.caption(f"Opening Schedule ({audit.get('host_bound_count', 0)}/{len(audit_ops)} wall-host bound):")

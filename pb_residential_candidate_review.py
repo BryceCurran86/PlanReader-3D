@@ -10,6 +10,7 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
+import logging
 import math
 import re
 
@@ -625,11 +626,27 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         openings=openings["openings"],
         mm_per_pt=scale,
     )
+    fixtures_on_plan = None                          # the fittings the plan draws, read once for the take-off and the 3D view
+    fitted: dict[str, Any] = {}
+    robes: list[dict[str, Any]] = []
+    rooms_read = consolidated_regions or result.get("regions") or []
+    if result.get("mm_per_pt") or scale:
+        from pb_residential_fitted_rooms import fitted_rooms, robe_shelving
+        from pb_residential_source_fixtures import fixtures_drawn_on
+        plan_mm = float(result.get("mm_per_pt") or scale)
+        try:
+            with fitz.open(source) as _plan_doc:
+                fixtures_on_plan = fixtures_drawn_on(_plan_doc[page_index], rooms_read, plan_mm, result.get("structural_wall_segments_pdf_pts"), result.get("ocr_words"))
+        except Exception:
+            logging.getLogger(__name__).exception("the fittings drawn on sheet %s were not read", page_index + 1)
+        fitted = fitted_rooms(fixtures_on_plan or (), included, openings["openings"], plan_mm)
+        robes = robe_shelving(included, plan_mm)
     cab_detail = compute_detailed_cabinetry_measurements(
         source,
         regions=included,
         cabinetry_takeoff=nine_trade_takeoff.get("cabinetry") or {},
         mm_per_pt=scale,
+        fitted=fitted,
     )
     wp_takeoff = compute_ncc_waterproofing_takeoff(
         included,
@@ -637,6 +654,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         mm_per_pt=scale,
         space_accounting=space_accounting,
         drawn_wall_tiles=wt_split.get("wall_tiling_drawn"),
+        fitted=fitted,
     )
     # Source review is account-neutral; authorised scoped pricing is applied in the UI.
     saved_rb: dict[str, Any] = {}
@@ -665,7 +683,19 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         "waterproofing": wp_takeoff,
         "bracing_and_steel": bracing_steel,
         "electrical_and_plumbing": elec_plumb,
+        "fitted_rooms": fitted,
+        "robe_shelving": robes,
     }
+    try:
+        from pb_residential_fitted_rooms import overheads_said, printed_tile_size, tall_units, tiles_by_room
+        with fitz.open(source) as _set:
+            _texts = [page_text(pg, "text") or "" for pg in _set]
+            complete_trades["tall_units"] = tall_units(_set[page_index].get_text("words") or result.get("ocr_words") or (), included)
+        cab_detail["overheads_named"] = overheads_said(_texts)
+        complete_trades["tiles_by_room"] = tiles_by_room(wp_takeoff.get("rooms") or (), wt_split, wall_m_nt.get("rooms") or (),
+                                                         (nine_trade_takeoff.get("measurements") or {}).get("floor_measurements") or (), printed_tile_size(_texts))
+    except Exception:
+        logging.getLogger(__name__).exception("the wet rooms on sheet %s were not listed one by one", page_index + 1)
     nine_trade_takeoff["complete_trades"] = complete_trades
     ins_info = roof_ins["insulation"]
     rcap_info = roof_ins["roof_capping"]
@@ -889,6 +919,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             structural_wall_segments_pdf_pts=result.get("structural_wall_segments_pdf_pts") or [],
             electrical_page_index=_elec_idx,
             ocr_words=result.get("ocr_words") or [],
+            drawn=fixtures_on_plan if result.get("mm_per_pt") else None,
         )
     except Exception:
         source_fixtures_and_electrical = {}

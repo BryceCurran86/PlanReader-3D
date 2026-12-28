@@ -492,6 +492,7 @@ def compute_detailed_cabinetry_measurements(
     regions: Sequence[Mapping[str, Any]],
     cabinetry_takeoff: Mapping[str, Any],
     mm_per_pt: Optional[float],
+    fitted: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Item #4: Detailed benchtop m², kitchen/laundry cabinet lm, vanity widths & storage lm."""
     vanity_widths_mm: list[int] = []
@@ -509,12 +510,23 @@ def compute_detailed_cabinetry_measurements(
     laundry_bench_lm = 0.0
     vanity_lm = 0.0
 
+    # a bench the plan draws is measured; only a room that draws none keeps the allowance
+    benches: dict[str, set[str]] = {}
+    for room in (fitted or {}).get("rooms") or ():
+        benches[str(room["region_id"])] = {{"kitchen_bench": "kitchen_joinery", "kitchen_island": "kitchen_joinery", "laundry_cabinet": "laundry_joinery",
+                                            "vanity": "bathroom_vanity"}[b["kind"]] for b in room["benches"]}
+    some = set().union(*benches.values()) if benches else set()
+    allowed_for = 0
+
     poly_by_id = {str(r.get("region_id") or ""): _polygon_from_region(r) for r in regions}
     for asm in cabinetry_takeoff.get("assemblies") or ():
         ctype = str(asm.get("cabinetry_type") or "")
         poly = poly_by_id.get(str(asm.get("region_id") or ""))
-        if not scale_m or poly is None:
+        if not scale_m or poly is None or ctype in benches.get(str(asm.get("region_id") or ""), ()):
             continue
+        if ctype in some and (ctype in ("kitchen_joinery", "bathroom_vanity") or re.search(r"\bHALL\b", str(asm.get("room_name") or ""), re.IGNORECASE)):
+            continue                                               # named in a space beside the one its bench is drawn in
+        allowed_for += ctype in ("kitchen_joinery", "laundry_joinery", "bathroom_vanity")
         x0, y0, x1, y1 = poly.bounds
         w_m, h_m = (x1 - x0) * scale_m, (y1 - y0) * scale_m
         short_s, long_s = min(w_m, h_m), max(w_m, h_m)
@@ -532,6 +544,11 @@ def compute_detailed_cabinetry_measurements(
 
     # Standard 600 mm benchtop depth (900 mm for kitchen island averaged to 0.72 m effective depth for kitchen)
     benchtop_area_m2 = round(kitchen_bench_lm * 0.72 + laundry_bench_lm * 0.60 + vanity_lm * 0.50, 3)
+    if some:
+        kitchen_bench_lm += fitted["kitchen_bench_lm"] + fitted["island_lm"]
+        laundry_bench_lm += fitted["laundry_bench_lm"]
+        vanity_lm += fitted["vanity_lm"]
+        benchtop_area_m2 = round(benchtop_area_m2 + sum(fitted["benchtop_m2"].values()), 3)
 
     return {
         "kitchen_cabinetry_run_lm": round(kitchen_bench_lm, 2),
@@ -540,6 +557,8 @@ def compute_detailed_cabinetry_measurements(
         "storage_robe_pantry_run_lm": round(storage_lm, 2),
         "total_joinery_linear_m": round(kitchen_bench_lm + laundry_bench_lm + vanity_lm + storage_lm, 2),
         "estimated_benchtop_area_m2": benchtop_area_m2,
+        "benches_drawn": bool(some),
+        "benches_allowed_for": allowed_for,
         "documented_vanity_widths_mm": sorted(set(vanity_widths_mm)),
     }
 
@@ -555,6 +574,13 @@ def wet_room_holds_dry_rooms(region: Mapping[str, Any]) -> bool:
     return region.get("role") != "circulation_candidate" and len(names) > 1 and any(_DRY_ROOM_RE.search(n) for n in names)
 
 
+def _has_no_shower(name: str, fittings: Optional[Mapping[str, Any]]) -> bool:
+    """On a plan that draws its showers: a room whose other fittings are drawn and no shower, or one that is only a hall or a toilet. A bath alone may have one over it."""
+    if re.search(r"\b(?:HALL|TOILET)\b", name, re.IGNORECASE):
+        return True
+    return bool(fittings and not fittings["baths"] and (fittings["toilets"] or fittings["benches"]))
+
+
 def compute_ncc_waterproofing_takeoff(
     regions: Sequence[Mapping[str, Any]],
     openings: Sequence[Mapping[str, Any]],
@@ -562,6 +588,7 @@ def compute_ncc_waterproofing_takeoff(
     mm_per_pt: Optional[float],
     space_accounting: Optional[Mapping[str, Any]] = None,
     drawn_wall_tiles: Optional[Mapping[str, Any]] = None,
+    fitted: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Item #5: NCC 2022 Part 10.2 wet-area waterproofing membrane (floor m², shower walls m², upturn lm, waterstops lm)."""
     if not isinstance(mm_per_pt, (int, float)) or mm_per_pt <= 0:
@@ -574,6 +601,8 @@ def compute_ncc_waterproofing_takeoff(
         for s in ((space_accounting or {}).get("spaces") or ())
     }
 
+    on_plan = {str(r["region_id"]): sum(s["membrane_m2"] for s in r["showers"]) for r in (fitted or {}).get("rooms") or () if r["showers"]}
+    seen_in = {str(r["region_id"]): r for r in (fitted or {}).get("rooms") or ()}
     floor_membrane_m2 = 0.0
     shower_wall_membrane_m2 = 0.0
     upturn_perimeter_lm = 0.0
@@ -604,7 +633,7 @@ def compute_ncc_waterproofing_takeoff(
         floor_membrane_m2 += area_m2
         upturn_perimeter_lm += perim_m
         # NCC 2022 shower enclosure walls: 1.8m height along 2 walls of standard shower (~2.4m perimeter = 4.32 m² per bath/ensuite)
-        shower_m2 = round(2.4 * 1.8, 3) if is_bath_ens else 0.0
+        shower_m2 = round(on_plan[rid], 3) if rid in on_plan else round(2.4 * 1.8, 3) if is_bath_ens and not (on_plan and _has_no_shower(dn, seen_in.get(rid))) else 0.0
         shower_wall_membrane_m2 += shower_m2
         wet_rooms_detail.append({
             "region_id": rid,
@@ -621,7 +650,10 @@ def compute_ncc_waterproofing_takeoff(
             drawn_showers[wall["room"]] = drawn_showers.get(wall["room"], 0.0) + float(wall["shower_wall_width_mm"])
     shower_basis = "allowance_2_4_m_x_1_8_m_per_bathroom_not_measured"
     allowed = [r for r in wet_rooms_detail if r["shower_wall_membrane_m2"]]
-    if drawn_showers and allowed:
+    if seen := [r for r in allowed if r["region_id"] in on_plan]:
+        rest = len(allowed) - len(seen)
+        shower_basis = "walls_beside_each_shower_drawn_on_the_plan_to_1.8_m" + (f"_and_allowance_of_2.4_m_x_1.8_m_for_{rest}_not_drawn" if rest else "")
+    if drawn_showers and allowed and not (seen and len(seen) == len(allowed) > len(drawn_showers)):
         not_drawn = max(0, len(allowed) - len(drawn_showers))
         shower_wall_membrane_m2 = sum(drawn_showers.values()) / 1000.0 * 1.8 + not_drawn * round(2.4 * 1.8, 3)
         shower_basis = "shower_walls_drawn_on_elevations_x_assumed_1_8_m_height" + (f"_and_allowance_for_{not_drawn}_not_drawn" if not_drawn else "")
