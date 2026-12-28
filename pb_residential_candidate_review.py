@@ -22,7 +22,7 @@ from pb_residential_heights_ceilings import (
     extract_floor_and_ceiling_heights, extract_ceiling_pitches_and_features, extract_rcp_ceiling_evidence,
     ocr_eave_widths_of_outlined_pages, ocr_text_of_outlined_pages, ocr_words_on_a_roof_sheet,
 )
-from pb_residential_storey_footprints import floor_above_past_this_one_m2, garage_to_the_outside, storey_footprint
+from pb_residential_storey_footprints import basement_past_the_floor_above_m2, floor_above_past_this_one_m2, garage_to_the_outside, storey_footprint
 from pb_residential_materials_measurements import (
     classify_dwelling_wings_and_ceiling_planes,
     compute_independent_residential_measurements,
@@ -748,7 +748,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or (),
         stands_on_a_storey=bool((storey or {}).get("storey_below")),
         bulkheads=features.get("keyed_bulkheads"),niches=niches_on_the_plan(words),stands_on_the_ground=on_ground,
-        floor_above_past_m2=floor_above_past_this_one_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale))
+        floor_above_past_m2=floor_above_past_this_one_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale),
+        storeys_in_building=int((storey or {}).get("storeys_in_building") or 0),
+        basement_past_the_floor_above_m2=basement_past_the_floor_above_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale))
     apply_costing_review_holds(live_trade_costing,nine_trade_takeoff)
     with fitz.open(source) as plan_doc:
         levels=levels_on_one_plan((page_text(plan_doc[page_index],"text") or "").splitlines())

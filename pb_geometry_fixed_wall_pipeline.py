@@ -537,6 +537,8 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)
+        standing=[s for s in storeys.values() if 'level' in s]
+        for s in standing: s['storeys_in_building']=len(standing)
         from pb_residential_storey_footprints import draws_several_storeys
         with fitz.open(stream=payload,filetype='pdf') as storey_doc:
             for r in reports:

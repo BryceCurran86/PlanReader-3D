@@ -130,6 +130,23 @@ def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:
     return poly
 
 
+# What the plans say a floor over another storey is made of. "Concrete slab" on its own may be the one on the ground.
+_CONCRETE_FLOORS_RE = re.compile(r"\bSUSPENDED\s+(?:CONCRETE\s+|R\.?C\.?\s+)?SLABS?\b|\bCONCRETE\s+(?:FLOOR\s+)?SLABS\b|\bFLOOR\s+SLABS\b|"
+                                 r"\bCONCRETE\s+FLOOR\s+(?:SLABS?\s+)?(?:OVER|ABOVE)\b|\bPOST[-\s]?TENSION", re.IGNORECASE)
+_TIMBER_FLOORS_RE = re.compile(r"\bCLT\b|\bFLOOR\s+(?:JOISTS?|TRUSS(?:ES)?|BEARERS?)\b|\bSUSPENDED\s+(?:TIMBER\s+)?FLOOR\s+FRAMING\b|\bTIMBER\s+FLOOR\s+FRAM", re.IGNORECASE)
+
+
+def floors_between_storeys(texts: Sequence[str]) -> dict[str, Any]:
+    """Whether the plans name concrete or timber floors over other storeys, with the first page that does."""
+    out: dict[str, Any] = {}
+    for page, text in enumerate(texts, 1):
+        flat = " ".join(str(text or "").split())
+        for key, pattern in (("concrete_page", _CONCRETE_FLOORS_RE), ("timber_page", _TIMBER_FLOORS_RE)):
+            if key not in out and pattern.search(flat):
+                out[key] = page
+    return out
+
+
 def extract_and_measure_slab_and_siteworks(
     pdf_path: str | Path,
     *,
@@ -146,10 +163,12 @@ def extract_and_measure_slab_and_siteworks(
     setdowns: list[str] = []
     siteworks: Counter[str] = Counter()
     poured_with_main = on_stumps = garage_slab = False
+    texts: list[str] = []
 
     with fitz.open(pdf_path) as doc:
         for pg in doc:
             txt = " ".join((page_text(pg, "text") or "").split())
+            texts.append(txt)
             if re.search(r"POURED\s+WITH\s+MAIN\s+SLAB", txt, re.IGNORECASE):
                 poured_with_main = True
             on_stumps, garage_slab = on_stumps or bool(_ON_STUMPS_RE.search(txt)), garage_slab or bool(_GARAGE_SLAB_RE.search(txt))
@@ -194,6 +213,7 @@ def extract_and_measure_slab_and_siteworks(
         "status": "MEASURED" if (total_slab_area_m2 and thick_mm) else ("ACKNOWLEDGED_PARTIAL" if total_slab_area_m2 else "ABSTAINED_MISSING_SOURCE_EVIDENCE"),
         "stands_on_stumps": on_stumps,
         "garage_slab_only": bool(own_garage),
+        "floors_between_storeys": floors_between_storeys(texts),
         "garage_slab_printed": garage_slab,
         "slab_system": slab_systems.most_common(1)[0][0] if slab_systems else "unspecified_slab_system",
         "dwelling_slab_area_m2": round(env_m2, 3) if env_m2 > 0 else None,

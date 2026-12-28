@@ -343,6 +343,16 @@ def floor_above_past_this_one_m2(footprint, storey: Mapping[str, Any] | None, mm
     return round(past, 1) if past >= PAST_THE_LOWER_M2 else 0.0
 
 
+def basement_past_the_floor_above_m2(footprint, storey: Mapping[str, Any] | None, mm_per_pt: float) -> float:
+    """How much of a basement no floor stands on: it has a slab over it all the same."""
+    above = (storey or {}).get("outline_above")
+    if footprint is None or above is None or not (storey or {}).get("under_ground") or not mm_per_pt:
+        return 0.0
+    reach = OUTLINE_TOLERANCE_MM / mm_per_pt
+    past = footprint.difference(above).buffer(-reach, join_style=2).buffer(reach, join_style=2).area * (mm_per_pt / 1000.0) ** 2
+    return round(past, 1) if past >= PAST_THE_LOWER_M2 else 0.0
+
+
 GARAGE_WALL_MM = 250.0
 
 

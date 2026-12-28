@@ -296,6 +296,32 @@ def _outline_is_broken(region: Mapping[str, Any]) -> bool:
     return read is None or read.area < 0.98 * make_valid(drawn).area
 
 
+APARTMENT_STOREYS = 3
+
+
+def _floor_over_another_storey(t: "_Rows", said: Mapping[str, Any], outer_wall: Mapping[str, Any], voids_m2: float, *, stands_on_a_storey: bool, storeys: int) -> None:
+    """The slab this floor stands on, over the storey below it.
+
+    A house of two storeys may have a timber floor, so it gets a line only where its plans name concrete ones. A taller building always gets the area,
+    held until the plans or the estimator say what it is made of."""
+    concrete, timber = said.get("concrete_page"), said.get("timber_page")
+    if not stands_on_a_storey or not (storeys >= APARTMENT_STOREYS or (concrete and not timber)):
+        return
+    gross = _num(outer_wall.get("footprint_area_m2")) if outer_wall.get("status") == "CANDIDATE" else None
+    basis = ("Measured to the outside of the walls. " + (f"{voids_m2:,.1f} m² of voids taken out; stair" if voids_m2 else "Stair")
+             + ", lift and shaft openings are not taken out, and balconies outside the walls are not in it. Not in the priced quote")
+    if gross is None:
+        why = "The outside wall did not close on this floor, so the slab under it is not measured"
+    elif concrete and not timber:
+        why = f"The plans name concrete floor slabs (PDF page {concrete}). {basis}"
+    elif concrete:
+        why = f"The plans name both concrete slabs (PDF page {concrete}) and timber floors (PDF page {timber}), so check which this is. {basis}"
+    else:
+        why = f"The plans do not say whether the floors between storeys are concrete{f'; they name timber floors on PDF page {timber}' if timber else ''}. {basis}"
+    t.add("slab_between", "Slab", "Floor slab over the storey below", None if gross is None else max(0.0, gross - voids_m2), "m²", ("Concreting",),
+          status=MEASURED if concrete and not timber else REVIEW, always=True, note=why)
+
+
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
@@ -303,7 +329,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
                            niches: int = 0, stands_on_the_ground: bool = False,
-                           floor_above_past_m2: float = 0.0, stands_on_a_storey: bool = False) -> dict[str, Any]:
+                           floor_above_past_m2: float = 0.0, stands_on_a_storey: bool = False, storeys_in_building: int = 0,
+                           basement_past_the_floor_above_m2: float = 0.0) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
 
@@ -551,6 +578,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             status=slab_status)
         checks.append(_check("Slab areas add up", slab_total, [slab.get("dwelling_slab_area_m2"), slab.get("outdoor_poured_with_main_slab_m2")], "m²"))
     add("slab_edge", "Slab", "Slab edge", slab.get("slab_edge_perimeter_lm"), "lm", ("Concreting",), status=slab_status)
+    _floor_over_another_storey(t, slab.get("floors_between_storeys") or {}, outer_wall or {}, sum(_num(r.get("traced_finished_area_m2")) or 0.0 for r in voids),
+                               stands_on_a_storey=stands_on_a_storey, storeys=storeys_in_building)
+    if basement_past_the_floor_above_m2 >= 1.0:
+        add("slab_over_basement", "Slab", "Slab over the basement, outside the floor above", basement_past_the_floor_above_m2, "m²", ("Concreting",), status=REVIEW,
+            note="The basement reaches past the walls of the floor above it. That part needs a slab over it, and is not in any floor's slab area. Not in the priced quote")
     add("slab_volume", "Slab", "Slab concrete", slab.get("slab_topping_concrete_volume_m3"), "m³", ("Concreting",), status=slab_status)
 
     batts = detail.get("insulation") or {}
