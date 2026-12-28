@@ -60,6 +60,17 @@ function simplifyCollinear(pts: readonly PlanPoint[]): PlanPoint[] {
   return out;
 }
 
+function withoutShortEdges(pts: readonly PlanPoint[]): PlanPoint[] {
+  const out = [...pts];
+  for (let i = 0; i < out.length && out.length > 3; ) {
+    if (dist(out[i], out[(i + 1) % out.length]) < 0.052) {
+      out.splice((i + 1) % out.length, 1);
+      i = 0;
+    } else i++;
+  }
+  return out;
+}
+
 function pointInPolygon(p: PlanPoint, poly: readonly PlanPoint[]): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -286,10 +297,24 @@ export function extractWallGraphTopology(
         b = nextNode;
       }
       if (!closed || ringIds.length < 3) continue;
-      // Only keep simple cycles (no repeated vertices / figure-8)
-      if (new Set(ringIds).size !== ringIds.length) continue;
-      const rawPoly = ringIds.map(id => nodes[id]);
-      const sa = signedArea(rawPoly);
+      // A room with a smaller room joined to it by one wall or one corner passes that vertex twice: take the
+      // walk apart into simple loops, the largest being the room itself and the others standing inside it.
+      const loops: PlanPoint[][] = [];
+      const trail: number[] = [];
+      for (const id of [...ringIds, ringIds[0]]) {
+        const seen = trail.indexOf(id);
+        if (seen >= 0) {
+          const loop = trail.splice(seen);
+          if (loop.length >= 3) loops.push(loop.map(k => nodes[k]));
+        }
+        trail.push(id);
+      }
+      if (!loops.length) continue;
+      const loopAreas = loops.map(signedArea);
+      const main = loopAreas.reduce((m, v, k) => (Math.abs(v) > Math.abs(loopAreas[m]) ? k : m), 0);
+      const rawPoly = loops[main];
+      const sa = loopAreas[main];
+      const insideM2 = loopAreas.reduce((sum, v) => (v * sa < 0 ? sum + Math.abs(v) : sum), 0);
       const absArea = Math.abs(sa);
       if (!Number.isFinite(absArea) || absArea < 0.15) continue;
 
@@ -301,14 +326,15 @@ export function extractWallGraphTopology(
           bestOuter = { pts: ccw, areaM2: validA };
         }
       } else {
-        const clean = simplifyCollinear(rawPoly);
+        // Two walls meeting a few centimetres out of line leave an edge too short to be an outline: close it up.
+        const clean = simplifyCollinear(withoutShortEdges(simplifyCollinear(rawPoly)));
         const validA = outlineArea(clean);
         if (validA !== null && validA >= 0.15) {
           const xs = clean.map(p => p[0]);
           const zs = clean.map(p => p[1]);
           interiorFaces.push({
             polygon: clean,
-            areaM2: validA,
+            areaM2: validA - insideM2 >= 0.15 ? validA - insideM2 : validA,
             centroid: polygonCentroid(clean),
             minX: Math.min(...xs),
             maxX: Math.max(...xs),

@@ -1250,10 +1250,11 @@ def _extract_internal_wall_segments_m(
         L = math.hypot(dx, dy)
         if L < 1e-6:
             return a, b, False
-        if abs(dx) <= 0.08 * L:
+        square = 0.25 if L < 0.9 else 0.08
+        if abs(dx) <= square * L:
             xm = round((a[0] + b[0]) * 0.5, 3)
             return (xm, round(a[1], 3)), (xm, round(b[1], 3)), True
-        if abs(dy) <= 0.08 * L:
+        if abs(dy) <= square * L:
             ym = round((a[1] + b[1]) * 0.5, 3)
             return (round(a[0], 3), ym), (round(b[0], 3), ym), True
         return (round(a[0], 3), round(a[1], 3)), (round(b[0], 3), round(b[1], 3)), False
@@ -1361,6 +1362,163 @@ def _extract_internal_wall_segments_m(
             sb = (round(a[0] + ux * hi, 3), round(a[1] + uy * hi, 3))
             internals.append((sa, sb))
     return internals
+
+
+def _floors_under_fittings(room_entries: Sequence[dict[str, Any]], fixtures: Sequence[Mapping[str, Any]], scale_m: float) -> None:
+    """A room traced round its vanity or its bench runs on under it, or the fitting's front would be built as a wall."""
+    rooms = [e["poly_m"] for e in room_entries]
+    for fx in fixtures:
+        b = fx.get("bounds_pt") or ()
+        if fx.get("source") != "drawn" or fx.get("host_kind") or fx.get("kind") == "shower" or len(b) != 4:
+            continue
+        x0, y0, x1, y1 = (float(v) * scale_m for v in b)
+        front = {0: ((x0 + x1) / 2.0, y1 + 0.10), 1: (x1 + 0.10, (y0 + y1) / 2.0), 2: ((x0 + x1) / 2.0, y0 - 0.10), 3: (x0 - 0.10, (y0 + y1) / 2.0)}[int(fx.get("turn") or 0) % 4]
+        at = min(range(len(rooms)), key=lambda k: rooms[k].distance(Point(*front)), default=None)
+        if at is None or rooms[at].distance(Point(*front)) > 0.15:
+            continue
+        others = unary_union([p.buffer(0.06, join_style=2) for k, p in enumerate(rooms) if k != at] or [Polygon()])
+        under = box(x0, y0, x1, y1).difference(others)
+        whole = unary_union([rooms[at].buffer(0.05, join_style=2), under.buffer(0.05, join_style=2)]).buffer(-0.05, join_style=2).difference(others.buffer(-0.06, join_style=2))
+        if whole.geom_type == "Polygon" and whole.area >= rooms[at].area:
+            rooms[at] = whole
+            room_entries[at]["poly_m"] = whole
+
+
+def _straight_runs(shape: Any, *, thin: float = 0.05, thick: float = 0.26, least: float = 0.30) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """The middle lines of the straight wall-thick strips a shape is made of."""
+    from shapely.affinity import translate
+
+    out: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    if shape.is_empty:
+        return out
+    for along in (0, 1):
+        def shift(g: Any, d: float, along: int = along) -> Any:
+            return translate(g, d, 0.0) if along == 0 else translate(g, 0.0, d)
+
+        steps = [k * least / 6.0 for k in range(7)]
+        core = shape
+        for d in steps[1:]:
+            core = core.intersection(shift(shape, -d))
+        runs = unary_union([shift(core, d) for d in steps]) if not core.is_empty else core
+        for part in getattr(runs, "geoms", [runs]):
+            if part.is_empty or part.geom_type != "Polygon":
+                continue
+            bx = part.bounds
+            long, wide = bx[along + 2] - bx[along], bx[3 - along] - bx[1 - along]
+            if thin <= wide <= thick and long >= max(least, 2.0 * wide) and part.area >= 0.75 * long * wide:
+                mid = (bx[1 - along] + bx[3 - along]) / 2.0
+                out.append(((bx[0], mid), (bx[2], mid)) if along == 0 else ((mid, bx[1]), (mid, bx[3])))
+    return sorted(out, key=lambda w: -math.dist(*w))
+
+
+def _not_yet_walled(around_rooms: Sequence[tuple[tuple[float, float], tuple[float, float]]], drawn: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+                    ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """The room edges no drawn wall stands on: a wall drawn in lines the reader missed still parts the two rooms."""
+    out = []
+    for a, b in around_rooms:
+        long = math.dist(a, b)
+        ux, uy = (b[0] - a[0]) / long, (b[1] - a[1]) / long
+        cuts = []
+        for c, d in drawn:
+            if abs((d[0] - c[0]) * uy - (d[1] - c[1]) * ux) > 0.1 * math.dist(c, d) or abs(-(c[0] - a[0]) * uy + (c[1] - a[1]) * ux) > 0.36:
+                continue
+            lo, hi = sorted((q[0] - a[0]) * ux + (q[1] - a[1]) * uy for q in (c, d))
+            if hi > 0.0 and lo < long:
+                cuts.append((max(0.0, lo), min(long, hi)))
+        out += [((round(a[0] + ux * lo, 3), round(a[1] + uy * lo, 3)), (round(a[0] + ux * hi, 3), round(a[1] + uy * hi, 3)))
+                for lo, hi in _subtract_intervals(long, cuts, min_seg=0.40)]
+    return out
+
+
+def _slots_in_floors(room_entries: Sequence[Mapping[str, Any]], ox: float, oy: float) -> list[Any]:
+    """The slots a wall's thickness wide that the floors were traced round."""
+    from shapely.affinity import translate
+
+    floors = [translate(e["poly_m"], -ox, -oy) for e in room_entries if not _outdoors(e)]
+    return [f.buffer(0.14, join_style=2).buffer(-0.14, join_style=2).difference(f.buffer(0.002)) for f in floors]
+
+
+def _walls_inside_rooms(room_entries: Sequence[Mapping[str, Any]], internals: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+                        ext_ring_pts: Sequence[tuple[float, float]], shapes: Sequence[Any], *, ox: float, oy: float,
+                        ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Walls standing in one open room, a pantry's or a nib: the straight runs of these shapes that no wall stands on yet."""
+    from shapely.affinity import translate
+
+    indoors = unary_union([translate(e["poly_m"], -ox, -oy).buffer(0.15) for e in room_entries if not _outdoors(e)] or [Polygon()])
+    have = [LineString(w) for w in internals]
+    ring = [LineString([a, b]) for a, b in zip(ext_ring_pts, (*ext_ring_pts[1:], *ext_ring_pts[:1]))]
+    out: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for shape in shapes:
+        for line in _straight_runs(shape):
+            body = LineString(line)
+            along = 0 if line[0][1] == line[1][1] else 1
+            near = [w.buffer(0.30, cap_style=2) for w in (*have, *ring) if abs(w.coords[0][1 - along] - w.coords[-1][1 - along]) < 0.05]
+            if near and body.intersection(unary_union(near)).length > 0.3 * body.length or body.intersection(indoors).length < 0.9 * body.length:
+                continue
+            out.append(tuple((round(q[0], 3), round(q[1], 3)) for q in line))
+            have.append(body)
+    return out
+
+
+_SHELVED_ROOM_RE = re.compile(r"\b(?:WIR|W\.I\.R|ROBE|WALK.IN|DRESS\w*|LINEN|STORE|PANTRY|WIP|WIL)\b", re.IGNORECASE)
+
+
+def _without_fittings_and_leaves(internals: Sequence[tuple[tuple[float, float], tuple[float, float]]], room_entries: Sequence[Mapping[str, Any]],
+                                 fixtures: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]], *, scale_m: float, ox: float, oy: float,
+                                 ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Leave out a line that parts no two rooms and is the edge of a bench or a bath, the front of a shelf, or an open door leaf."""
+    from shapely.affinity import translate
+
+    rooms = [(str(e.get("display_name") or ""), translate(e["poly_m"], -ox, -oy).buffer(0.06, join_style=2)) for e in room_entries]
+    edges = []
+    for fx in fixtures:
+        b = fx.get("bounds_pt") or ()
+        if fx.get("source") == "drawn" and not fx.get("host_kind") and len(b) == 4:
+            x0, y0, x1, y1 = (float(v) * scale_m - (ox, oy)[k % 2] for k, v in enumerate(b))
+            out = [0.12] * 4                                             # left, top, right, bottom; nothing behind it, where its wall stands
+            out[{0: 1, 1: 0, 2: 3, 3: 2}[int(fx.get("turn") or 0) % 4]] = -0.02
+            edges.append(box(x0 - out[0], y0 - out[1], x1 + out[2], y1 + out[3]))
+    doors = [box(b[0] * scale_m - ox, b[1] * scale_m - oy, b[2] * scale_m - ox, b[3] * scale_m - oy) for b in
+             ([float(v) for v in o["bounds_pdf_pts"]] for o in openings if o.get("kind") != "window" and len(o.get("bounds_pdf_pts") or ()) == 4)]
+
+    def open_leaf(a: Sequence[float], b: Sequence[float]) -> bool:
+        """It stands square to a doorway from one jamb, is as long as the doorway is wide, and its far end touches nothing."""
+        long = math.dist(a, b)
+        for door in doors:
+            x0, y0, x1, y1 = door.bounds
+            across = x1 - x0 >= y1 - y0
+            if abs((b[0] - a[0]) if across else (b[1] - a[1])) > 0.1 * long or not 0.75 <= long / max(x1 - x0, y1 - y0, 0.1) <= 1.2:
+                continue
+            near, far = sorted((a, b), key=lambda q: door.distance(Point(*q)))
+            jamb = min(abs(near[0] - x0), abs(near[0] - x1)) if across else min(abs(near[1] - y0), abs(near[1] - y1))
+            if door.distance(Point(*near)) <= 0.2 and jamb <= 0.2 and not any(LineString(w).distance(Point(*far)) < 0.12 for w in internals if w != (a, b)):
+                return True
+        return False
+
+    def parting(w: Sequence[Sequence[float]]) -> bool:
+        long = math.dist(*w)
+        nx, ny = -(w[1][1] - w[0][1]) / long, (w[1][0] - w[0][0]) / long
+        return not any(all(room.intersection(LineString([(q[0] + d * nx, q[1] + d * ny) for q in w])).length > 0.8 * long for d in (0.2, -0.2)) for _, room in rooms)
+
+    firm = [LineString(w) for w in internals if parting(w)]
+    kept = []
+    for a, b in internals:
+        long = math.dist(a, b)
+        nx, ny = -(b[1] - a[1]) / long, (b[0] - a[0]) / long
+        body = LineString([a, b])
+        sides = [LineString([(q[0] + d * nx, q[1] + d * ny) for q in (a, b)]) for d in (0.2, -0.2)]
+        same = next((name for name, room in rooms if all(room.intersection(side).length > 0.8 * long for side in sides)), None)
+        if same is not None:
+            if any(shape.intersection(body).length > 0.85 * long for shape in edges) or open_leaf(a, b):
+                continue
+            shelf = [LineString(w) for w in internals if w != (a, b) and abs((w[1][0] - w[0][0]) * nx + (w[1][1] - w[0][1]) * ny) < 0.05 * math.dist(*w)
+                     and 0.3 <= abs((w[0][0] - a[0]) * nx + (w[0][1] - a[1]) * ny) <= 0.7] if _SHELVED_ROOM_RE.search(same) else []
+            beside = lambda line: min((line.distance(w) for w in firm if abs((w.coords[1][0] - w.coords[0][0]) * nx + (w.coords[1][1] - w.coords[0][1]) * ny) < 0.05 * w.length  # noqa: E731
+                                       and w.buffer(6.0, cap_style=2).intersection(line).length > 0.5 * line.length), default=99.0)
+            if any(w.buffer(0.75, cap_style=2).intersection(body).length > 0.6 * long and (w in firm or beside(body) < beside(w)) for w in shelf):
+                continue
+        kept.append((a, b))
+    return kept
 
 
 def _recover_uncovered_partition_tails(
@@ -1472,6 +1630,21 @@ def _carry_walls_across_end_openings(walls: list[dict[str, Any]], openings: Sequ
             w[end] = point
             carried += 1
             break
+        else:
+            # no wall stands in line with it at all: it stands in one of its own, between the walls it runs from and to
+            if any(abs(w["start"][1 - axis] - level) <= 0.35 and abs(w["end"][1 - axis] - level) <= 0.35 and min(h, hi[axis]) > max(l, lo[axis])
+                   for w in walls for l, h in [sorted((w["start"][axis], w["end"][axis]))]):
+                continue
+            stops = [w["start"][axis] for w in walls if abs(w["start"][axis] - w["end"][axis]) < 0.05
+                     and min(w["start"][1 - axis], w["end"][1 - axis]) - 0.45 <= level <= max(w["start"][1 - axis], w["end"][1 - axis]) + 0.45]
+            before = [v for v in stops if lo[axis] - 1.0 <= v <= lo[axis] + 0.1]
+            after = [v for v in stops if hi[axis] - 0.1 <= v <= hi[axis] + 1.0]
+            like = next((w for w in walls if (w.get("assembly") or {}).get("sourceRole") == "internal"), None)
+            if not before or not after or like is None or len(walls) >= 490:
+                continue
+            ends = [[round(v, 3), round(level, 3)] if axis == 0 else [round(level, 3), round(v, 3)] for v in (max(before), min(after))]
+            walls.append({**like, "assembly": dict(like["assembly"]), "proposalId": f"design-int-door-wall-{carried + 1:03d}", "start": ends[0], "end": ends[1], "openings": []})
+            carried += 1
     return carried
 
 
@@ -1491,6 +1664,34 @@ def _drawn_swing(
     if abs(across) < 0.25:
         return None
     return ("start" if (hx - sx) * ux + (hy - sy) * uy < mid else "end"), ("left" if across > 0 else "right")
+
+
+def _mark_doors_without_a_track(draft_walls: Sequence[Mapping[str, Any]]) -> None:
+    """Sliding/cavity doors need a clear adjacent track on their host wall (matching localDoorMotion.ts); the editor refuses the
+    whole building over one that claims a track it does not have, so this runs again once the walls have their final lengths."""
+    for wall in draft_walls:
+        ops = wall["openings"]
+        ops.sort(key=lambda r: r["offsetM"])
+        w_len = math.hypot(wall["end"][0] - wall["start"][0], wall["end"][1] - wall["start"][1])
+        for idx, row in enumerate(ops):
+            mech = row.get("doorMechanism")
+            if mech not in ("sliding", "cavity"):
+                continue
+            off = float(row["offsetM"])
+            wid = float(row["widthM"])
+            others = [e for j, e in enumerate(ops) if j != idx]
+            has_right = (off + 2.0 * wid) <= w_len + 1e-6 and not any(
+                e["offsetM"] < (off + 2.0 * wid - 1e-6) and (e["offsetM"] + e["widthM"]) > (off + wid + 1e-6)
+                for e in others
+            )
+            has_left = (off - wid) >= -1e-6 and not any(
+                e["offsetM"] < (off - 1e-6) and (e["offsetM"] + e["widthM"]) > (off - wid + 1e-6)
+                for e in others
+            )
+            if has_right or has_left:
+                row.pop("doorMotionUnverified", None)
+            else:
+                row["doorMotionUnverified"] = True
 
 
 def _project_openings_onto_draft_walls(
@@ -1683,29 +1884,7 @@ def _project_openings_onto_draft_walls(
         existing.append(entry)
         counts[op_kind] += 1
 
-    # Post-pass: verify sliding/cavity doors have clear adjacent tracks on their host wall (matching localDoorMotion.ts)
-    for wall in draft_walls:
-        ops = wall["openings"]
-        ops.sort(key=lambda r: r["offsetM"])
-        w_len = math.hypot(wall["end"][0] - wall["start"][0], wall["end"][1] - wall["start"][1])
-        for idx, row in enumerate(ops):
-            mech = row.get("doorMechanism")
-            if mech not in ("sliding", "cavity"):
-                continue
-            off = float(row["offsetM"])
-            wid = float(row["widthM"])
-            others = [e for j, e in enumerate(ops) if j != idx]
-            has_right = (off + 2.0 * wid) <= w_len + 1e-6 and not any(
-                e["offsetM"] < (off + 2.0 * wid - 1e-6) and (e["offsetM"] + e["widthM"]) > (off + wid + 1e-6)
-                for e in others
-            )
-            has_left = (off - wid) >= -1e-6 and not any(
-                e["offsetM"] < (off - 1e-6) and (e["offsetM"] + e["widthM"]) > (off - wid + 1e-6)
-                for e in others
-            )
-            if not (has_right or has_left):
-                row["doorMotionUnverified"] = True
-
+    _mark_doors_without_a_track(draft_walls)
     return counts
 
 
@@ -2112,6 +2291,9 @@ def build_vr_editable_design_from_ordered_geometry(
         env = further if further.geom_type == "Polygon" and not further.is_empty else env
     ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.14, min_edge_m=0.22) if env is not None else None
     direct_cad_segs = page_result.get("structural_wall_segments_pdf_pts") or ()
+    _res_rev = page_result.get("residential_review") if isinstance(page_result.get("residential_review"), Mapping) else {}
+    source_fx = page_result.get("source_fixtures_and_electrical") or _res_rev.get("source_fixtures_and_electrical") or {}
+    _floors_under_fittings(room_entries, source_fx.get("floor_fixtures") or (), scale_m)
     internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
     using_direct_cad_walls = False
     if direct_cad_segs:
@@ -2127,7 +2309,26 @@ def build_vr_editable_design_from_ordered_geometry(
         # the walls around the rooms only when they account for them; otherwise whole rooms would lose their walls and doors.
         around_rooms = sum(math.dist(a, b) for a, b in internal_segs)
         if sum(math.dist(a, b) for a, b in drawn_segs) >= DIRECT_WALL_MIN_SHARE * around_rooms:
-            internal_segs, using_direct_cad_walls = drawn_segs, True
+            internal_segs, using_direct_cad_walls = [*drawn_segs, *_not_yet_walled(internal_segs, drawn_segs)], True
+    if not using_direct_cad_walls:
+        # too few drawn bars to go by alone, but one that starts at a wall and stands on none yet is a wall inside an open room
+        bars = _extract_internal_walls_from_direct_cad_segments(
+            [w for w in direct_cad_segs if 60.0 <= float(w.get("thickness_mm") or 0.0) <= 160.0], ext_ring or (), env, scale_m=scale_m, ox=ox, oy=oy)
+        ring = list(zip(ext_ring or (), (*(ext_ring or ())[1:], *(ext_ring or ())[:1])))
+        standing = [LineString(w) for w in (*internal_segs, *ring)]
+        internal_segs = [*internal_segs, *(w for w in _not_yet_walled(bars, [*internal_segs, *ring]) if math.dist(*w) >= 0.7
+                                           and any(line.distance(Point(*q)) < 0.25 for line in standing for q in w))]
+        internal_segs = [*internal_segs, *_walls_inside_rooms(room_entries, internal_segs, ext_ring or (), _slots_in_floors(room_entries, ox, oy), ox=ox, oy=oy)]
+    internal_segs = _without_fittings_and_leaves(internal_segs, room_entries, source_fx.get("floor_fixtures") or (),
+                                                 [o for o in page_result.get("openings") or () if isinstance(o, Mapping)], scale_m=scale_m, ox=ox, oy=oy)
+    filled = [Polygon([(float(x) * scale_m - ox, float(y) * scale_m - oy) for x, y in q]).buffer(0) for q in source_fx.get("filled_walls_pdf_pts") or () if len(q) >= 4]
+    if filled:
+        inside = _walls_inside_rooms(room_entries, internal_segs, ext_ring or (), [unary_union(filled)], ox=ox, oy=oy)
+        every = [LineString(w) for w in (*internal_segs, *inside, *zip(ext_ring or (), (*(ext_ring or ())[1:], *(ext_ring or ())[:1])))]
+        # one that touches no other wall and runs along an island is the island's own back
+        alone = [w for w in inside if sum(line.distance(LineString(w)) < 0.3 for line in every) < 2]
+        backs = [w for w in alone if w not in _without_fittings_and_leaves(alone, room_entries, source_fx.get("floor_fixtures") or (), (), scale_m=scale_m, ox=ox, oy=oy)]
+        internal_segs = [*internal_segs, *(w for w in inside if w not in backs)]
 
     draft_walls: list[dict[str, Any]] = []
     # 1. Closed exterior wall ring -> drives connectedDraftShell (slab + pitched roof + eaves + fascia + gutters!)
@@ -2384,17 +2585,12 @@ def build_vr_editable_design_from_ordered_geometry(
         for slab in slabs:                                      # a patio at house level stands on the lower ground round it
             slab["thicknessMm"] = int(min(600, slab["thicknessMm"] + 1000 * max((d for _p, d in low_floors), default=0.0)))
 
+    _mark_doors_without_a_track(draft_walls)
     # 6. Source-first exact cabinetry, plumbing fixtures, ceiling lights, ceiling fans & smoke alarms
     placed_items: list[dict[str, Any]] = []
     placed_fixtures = 0
     placed_downlights = 0
     fixtures_outside = 0
-    _res_rev = page_result.get("residential_review") if isinstance(page_result.get("residential_review"), Mapping) else {}
-    source_fx = (
-        page_result.get("source_fixtures_and_electrical")
-        or _res_rev.get("source_fixtures_and_electrical")
-        or {}
-    )
     src_floor_fx: list[Mapping[str, Any]] = list(source_fx.get("floor_fixtures") or ())
     src_ceil_fx: list[Mapping[str, Any]] = list(source_fx.get("ceiling_fixtures") or ())
 

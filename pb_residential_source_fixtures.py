@@ -636,6 +636,40 @@ def _extract_electrical_symbols(
     return extracted
 
 
+def filled_walls(drawings: Any, room_polys: list[Polygon], mm_per_pt: float) -> list[list[list[float]]]:
+    """Walls a plan fills in one tone, however light: taken when that tone draws many wall-thick strips and most stand along the rooms' edges."""
+    tones: dict[float, list[Polygon]] = {}
+    for d in drawings or ():
+        fill = d.get("fill")
+        if not fill or max(fill) > 0.86 or max(fill) - min(fill) > 0.04:
+            continue
+        points: list[tuple[float, float]] = []
+        for item in d.get("items") or ():
+            if item[0] == "l":
+                points += [(float(q.x), float(q.y)) for q in item[1:3]]
+            elif item[0] == "c":
+                points += [(float(item[k].x), float(item[k].y)) for k in (1, 4)]
+            elif item[0] == "re" and not points:
+                r = item[1]
+                points = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
+            else:
+                points = []
+                break
+        if len(points) < 4:
+            continue
+        poly = Polygon(points).buffer(0)
+        if poly.geom_type == "Polygon" and not poly.is_empty and 50.0 <= 2.0 * poly.area / poly.length * mm_per_pt <= 320.0 and poly.length * mm_per_pt >= 700.0:
+            tones.setdefault(round(sum(fill) / len(fill), 2), []).append(poly)
+    edges = unary_union([p.boundary for p in room_polys]).buffer(150.0 / mm_per_pt)
+    house = unary_union(room_polys).buffer(300.0 / mm_per_pt)
+    out: list[list[list[float]]] = []
+    for shapes in tones.values():
+        shapes = [q for q in shapes if q.intersects(house)]
+        if len(shapes) >= 8 and sum(q.intersection(edges).area for q in shapes) >= 0.6 * sum(q.area for q in shapes):
+            out += [[[round(x, 2), round(y, 2)] for x, y in q.exterior.coords] for q in shapes]
+    return out
+
+
 def extract_source_fixtures_and_electrical(
     pdf_path: str,
     floor_page_index: int,
@@ -696,6 +730,7 @@ def extract_source_fixtures_and_electrical(
             words=native_words if len(native_words) >= 10 or not ocr_words else ocr_words,
         )
 
+        walls_filled_in = filled_walls(shared_native_drawings(page), room_polys, pt_to_m * 1000.0)
         segs = [] if drawn else _extract_dark_segments(page, house_bbox)
         merged = unary_union(segs) if segs else None
         dark_polys = list(polygonize(merged)) if merged is not None else []
@@ -935,6 +970,7 @@ def extract_source_fixtures_and_electrical(
 
         return {
             "floor_fixtures": floor_fixtures,
+            "filled_walls_pdf_pts": walls_filled_in,
             "ceiling_fixtures": ceiling_fixtures,
             "counts": dict(counts),
         }

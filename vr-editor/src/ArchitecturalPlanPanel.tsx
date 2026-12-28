@@ -3,6 +3,7 @@ import type {IndependentSlab} from "./independentSlabs";
 import {useEffect,useMemo,useRef,useState} from "react";
 import type {PointerEvent} from "react";
 import {architecturalPlan,architecturalVerticalDrawing,paintArchitecturalPlan,planEditDimensions} from "./architecturalPlan";
+import {currentPlanFittings} from "./planFittings";
 import {millimetrePoint,validEditedWall,validCeiling,newPlacementId} from "./buildPlacement";
 import type {BuildAction,BuildState,PlanPoint,PlacedWall,CeilingDraft} from "./buildPlacement";
 type Inputs=Parameters<typeof architecturalPlan>;
@@ -30,7 +31,7 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
  );
  const [drawingMode,setDrawingMode]=useState<"plan"|"elevation-x"|"elevation-z"|"section-x"|"section-z">("plan");
  const [sectionCut,setSectionCut]=useState(0);
- const drawing=useMemo(()=>drawingMode!=="plan"?architecturalVerticalDrawing(scene,build,drawingMode.endsWith("x")?"x":"z",drawingMode.startsWith("section")?sectionCut:null):architecturalPlan(scene,build,level,visible,projection,moves,extra,shell,slabs,kind==="ceiling"),[scene,build.walls,build.ceilings,level,visible,projection,moves,extra,shell,slabs,kind,drawingMode,sectionCut,build.designStoreys]);
+ const drawing=useMemo(()=>drawingMode!=="plan"?architecturalVerticalDrawing(scene,build,drawingMode.endsWith("x")?"x":"z",drawingMode.startsWith("section")?sectionCut:null):architecturalPlan(scene,build,level,visible,projection,moves,extra,shell,slabs,kind==="ceiling",currentPlanFittings()),[scene,build.walls,build.ceilings,level,visible,projection,moves,extra,shell,slabs,kind,drawingMode,sectionCut,build.designStoreys]);
  const t=useMemo(()=>transform(drawing.bounds),[drawing]);
  const [edit,setEdit]=useState<"move"|"stretch"|"split">("move");
  const [split,setSplit]=useState<{wall:PlacedWall;offsetM:number}|null>(null);

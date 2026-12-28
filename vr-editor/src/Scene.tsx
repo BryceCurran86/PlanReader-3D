@@ -103,6 +103,7 @@ import { buildMenuLayout, EMPTY_ITEM_BROWSER, updateItemBrowser } from "./catalo
 import type { ItemAction, MenuAction, NumericDraftField } from "./catalogueMenu";
 import { verifiedSourceWallAnchors } from "./vrDraftSourceSnaps";
 import { createVrPlanOverview } from "./vrPlanOverview";
+import { showPlanItems } from "./planFittings";
 import {planPresentationFrame} from "./planPresentationFrame";
 import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace, flightInput, turnAxis, verticalFlightStep, hoverClearsWalls, flightSpeed, thumbstickPressed, descentFloorLift, groundReturnDelta, inspectionTop, inspectionBounds } from "./vrStationaryNavigation";
 import type { NavigationWall, NavOffset } from "./vrStationaryNavigation";
@@ -462,6 +463,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   const serviceLinks=useRef(serviceConnections);serviceLinks.current=serviceConnections;
   const itemControls = useRef(catalogue);
   itemControls.current = catalogue;
+  showPlanItems(catalogue.items);
   const moveSettings = useRef({ moveMode, wallMoveState, onMoveDelta });
   moveSettings.current = { moveMode, wallMoveState, onMoveDelta };
   const sessionReportCallback = useRef(onPcVrSessionReport);

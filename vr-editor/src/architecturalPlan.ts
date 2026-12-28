@@ -10,6 +10,7 @@ import {wallCornerJoins} from "./wallCornerJoin.ts";
 import type {DraftShell} from "./connectedDraftShell.ts";
 import {projectPlan,projectWall} from "./footprintResize.ts";
 import type {FootprintProjection} from "./footprintResize.ts";
+import type {PlanFitting} from "./planFittings.ts";
 
 type PlanEditTarget =
  | {kind:"wall"; object:PlacedWall}
@@ -39,13 +40,13 @@ export function planEditDimensions(target: PlanEditTarget): string {
  }
 }
 
-type PlanLine={a:PlanPoint;b:PlanPoint;kind:"wall"|"source"|"review"|"opening"|"window"|"door"|"dimension"|"floor"|"ceiling";weight:number};
+type PlanLine={a:PlanPoint;b:PlanPoint;kind:"wall"|"source"|"review"|"opening"|"window"|"door"|"dimension"|"floor"|"ceiling"|"fitting";weight:number};
 type PlanText={at:PlanPoint;text:string};
 export type PlanDrawing={lines:PlanLine[];labels:PlanText[];bounds:[number,number,number,number];level:string;unlocated:number};
 type Move={objectId:string;dx:number;dz:number};
 /** All geometry in model metres. Only editable draft walls have known physical thickness.
  * Source lines and positioned openings remain review evidence, never invented assemblies. */
-export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"walls">&Partial<Pick<BuildState,"ceilings">>,level:string,visible?:ReadonlySet<string>,projection:FootprintProjection|null=null,moves:readonly Move[]=[],extra:readonly WallVisual[]=[],shell:DraftShell|null=null,slabs:readonly IndependentSlab[]=[],showCeilings=false):PlanDrawing{
+export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"walls">&Partial<Pick<BuildState,"ceilings">>,level:string,visible?:ReadonlySet<string>,projection:FootprintProjection|null=null,moves:readonly Move[]=[],extra:readonly WallVisual[]=[],shell:DraftShell|null=null,slabs:readonly IndependentSlab[]=[],showCeilings=false,fittings:readonly PlanFitting[]=[]):PlanDrawing{
  const lines:PlanLine[]=[],labels:PlanText[]=[];let unlocated=0;
  const moveMap=new Map(moves.map(m=>[m.objectId,m]));
  function line(a:PlanPoint,b:PlanPoint,kind:PlanLine["kind"],weight=1){
@@ -161,6 +162,7 @@ export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"wal
    }
   }
  }
+ for(const f of fittings)if(level==="all"||f.levelId===level)for(const [a,b] of f.lines)line(projection?projectPlan(a,projection):a,projection?projectPlan(b,projection):b,"fitting",.6);
  for(const slab of slabs){if(level!=="all"&&slab.levelId!==level)continue;const corners=slabCorners(slab);for(let i=0;i<4;i++)line(corners[i],corners[(i+1)%4],"floor",2);labels.push({at:[slab.x+slab.widthM/2,slab.z+slab.depthM/2],text:slab.kind+" slab"});}
  if(showCeilings)for(const ceiling of build.ceilings??[]){
   if(level!=="all"&&ceiling.levelId!==level)continue;
@@ -183,22 +185,28 @@ export function paintArchitecturalPlan(ctx:CanvasRenderingContext2D,plan:PlanDra
  const scale=Math.min((width-2*pad)/Math.max(x1-x0,.1),(height-top-bottom)/Math.max(z1-z0,.1));
  const ox=(width-(x1-x0)*scale)/2,oz=top+(height-top-bottom-(z1-z0)*scale)/2;
  const pos=(p:PlanPoint):PlanPoint=>[ox+(p[0]-x0)*scale,oz+(p[1]-z0)*scale];
- const colors={wall:"#25313a",source:"#505a64",review:"#99703f",opening:"#99703f",window:"#397b99",door:"#496272",dimension:"#78818a",floor:"#b1aaa0",ceiling:"#087f8c"};
+ const colors={wall:"#25313a",source:"#505a64",review:"#99703f",opening:"#99703f",window:"#397b99",door:"#496272",dimension:"#78818a",floor:"#b1aaa0",ceiling:"#087f8c",fitting:"#7a6f8f"};
  ctx.lineCap="butt";
- for(const l of [...plan.lines.filter(l=>l.kind==="floor"),...plan.lines.filter(l=>l.kind!=="floor")]){
+ for(const l of [...plan.lines.filter(l=>l.kind==="floor"||l.kind==="fitting"),...plan.lines.filter(l=>l.kind!=="floor"&&l.kind!=="fitting")]){
   const a=pos(l.a),b=pos(l.b);
   ctx.strokeStyle=colors[l.kind];ctx.lineWidth=Math.max(1,width/1000*l.weight*1.6);
   ctx.setLineDash(l.kind==="review"||l.kind==="opening"||l.kind==="ceiling"?[5,4]:[]);
   ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.stroke();
  }
- ctx.setLineDash([]);ctx.textAlign="center";ctx.font=Math.max(11,width*.014)+"px sans-serif";ctx.fillStyle="#4c5560";
- for(const l of plan.labels){const p=pos(l.at);ctx.fillText(l.text,p[0],p[1]);}
+ ctx.setLineDash([]);ctx.textAlign="center";const letter=Math.max(11,width*.0105);ctx.font=letter+"px sans-serif";ctx.fillStyle="#4c5560";
+ // Two sizes on top of each other read as neither: the first one stands and the drawing still carries its line.
+ const taken:number[][]=[];
+ for(const l of plan.labels){
+  const p=pos(l.at),half=(ctx.measureText?.(l.text)?.width??l.text.length*letter*.55)/2+2,b=[p[0]-half,p[1]-letter,p[0]+half,p[1]+letter*.25];
+  if(taken.some(o=>b[0]<o[2]&&b[2]>o[0]&&b[1]<o[3]&&b[3]>o[1]))continue;
+  taken.push(b);ctx.fillText(l.text,p[0],p[1]);
+ }
  ctx.textAlign="left";ctx.fillStyle="#25313a";ctx.font="bold "+Math.round(width*.029)+"px sans-serif";
  ctx.fillText("ARCHITECTURAL PLAN · "+plan.level.toUpperCase(),pad,top*.5,width-2*pad);
  const available=(width*.28)/scale,bar=[.1,.2,.5,1,2,5,10,20,50,100].filter(x=>x<=available).pop()??available;
  const y=height-bottom*.8;ctx.fillRect(pad,y,bar*scale,4);
  ctx.font=Math.round(width*.016)+"px sans-serif";ctx.fillText(bar.toPrecision(2)+" m",pad,y-5);
- ctx.font=Math.round(width*.015)+"px sans-serif";ctx.fillText("Dark: draft walls  ·  Grey/ochre: source evidence  ·  Blue: openings",pad,height-bottom*.35,width-2*pad);
+ ctx.font=Math.round(width*.015)+"px sans-serif";ctx.fillText("Dark: draft walls  ·  Grey/ochre: source evidence  ·  Blue: openings  ·  Purple: fittings",pad,height-bottom*.35,width-2*pad);
  ctx.fillText("Draft dimensions in mm · Not a certified drawing"+(plan.unlocated?" · "+plan.unlocated+" unlocated openings":""),pad,height-bottom*.12,width-2*pad);
 }
 
