@@ -160,3 +160,28 @@ def test_a_sheet_of_area_sums_repeats_floors_that_have_their_own_sheet():
     assert [d.page_index for d in _without_the_drawing_list(doc, called) if d.classification == FLOOR_PLAN] == [0, 1]
     doc.delete_page(1)
     assert all(d.classification == FLOOR_PLAN for d in _without_the_drawing_list(doc, called[:2]))     # the only sheet with a first floor stays
+
+
+def test_a_room_name_that_is_one_line_of_a_note_names_no_room():
+    import re
+
+    from pb_residential_room_cells import names_inside_a_note, printed_room_names
+
+    doc = fitz.open()
+    page = doc.new_page()
+    for y, text in ((100, "GUEST"), (200, "BALCONY"), (207, "DRAINAGE"), (300, "REFER TO"), (307, "KITCHEN"), (400, "BALCONY"), (440, "DRAINAGE")):
+        page.insert_text((60, y), text, fontsize=6)
+    words, rooms = page.get_text("words"), re.compile(r"\b(?:GUEST|BALCONY|KITCHEN)\b", re.IGNORECASE)
+    assert len(names_inside_a_note(words, rooms)) == 2
+    assert [(n, round(y, -2)) for n, _x, y in printed_room_names(words, rooms)] == [("GUEST", 100), ("BALCONY", 400)]
+
+
+def test_the_width_printed_in_a_tags_own_line():
+    from pb_residential_wall_gap_openings import widths_in_the_tags_line
+
+    line = lambda text: [(0, 0, 5, 5, t) for t in text.split()]
+    plan = line("W01 - 600 x 2400 W02 - 1500 x 1800 D01 - 2100 x 3600 D02 2100x820")
+    assert widths_in_the_tags_line(plan) == {"W01": 2400.0, "W02": 1800.0, "D01": 3600.0, "D02": 820.0}
+    assert widths_in_the_tags_line(line("D01 820 x 2100 D02 720 x 2100 W01 900 x 600")) == {"D01": 820.0, "D02": 720.0, "W01": 900.0}
+    assert widths_in_the_tags_line(line("W01 - 600 x 2400 W02 - 1500 x 1800 W03 900 x 900")) == {}      # no door to tell height from width
+    assert widths_in_the_tags_line(line("D01 2100 x 2400 D02 2100 x 2100 W01 600 x 900")) == {}

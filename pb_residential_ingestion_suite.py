@@ -1530,6 +1530,10 @@ def trace_outlined_vector_floor_plan(
             ) and not NOTE_ABOUT_A_ROOM_RE.search(txt):
                 room_anchors.append({"name": spelled_out(txt.upper()), "cx": tk["cx"], "cy": tk["cy"], "source": "direct_ocr"})
 
+        from pb_residential_room_cells import names_inside_a_note
+        in_notes = names_inside_a_note(page_text(page, "words") or (), _OUTLINED_ROOM_RE)
+        room_anchors = [a for a in room_anchors if a["source"] != "direct_ocr" or not any(abs(a["cx"] - x) < 4.0 and abs(a["cy"] - y) < 4.0 for x, y in in_notes)]
+
         numbered_rooms: list[Any] = []
         if not use_key_legend:
             # rooms numbered here and named in a room schedule, on this sheet or another

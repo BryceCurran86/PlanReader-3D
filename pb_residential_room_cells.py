@@ -75,10 +75,41 @@ def spelled_out(name: str) -> str:
     return re.sub(r"^\d{1,2}(?:\.\d)?\s?M\s+(?=[A-Z])", "", name)          # "4M LIVING" says how wide the living room is
 
 
+_GOES_ON_RE = re.compile(r"^(?:DRAINAGE|OVERFLOW|DIMENSIONS?|JOINERY|LAYOUTS?|BALUSTRADES?|SHELVING|NOTES?)\b", re.IGNORECASE)
+_LEADS_TO_RE = re.compile(r"\b(?:TO|OF|FOR|THE|AND|WITH|REFER)$", re.IGNORECASE)
+LINE_APART, LETTERS_ALIKE = 1.8, 0.2
+
+
+def names_inside_a_note(words: Sequence[Sequence[Any]], pattern) -> list[tuple[float, float]]:
+    """Where a room's name is one line of a longer note: "BALCONY" over "DRAINAGE", or "KITCHEN" under "REFER TO"."""
+    lines: dict[tuple, list] = {}
+    for w in words or ():
+        if len(w) >= 8 and w[7] is not None:
+            lines.setdefault((w[5], w[6]), []).append(w)
+    rows = [(" ".join(str(w[4]) for w in ws).strip(), min(w[0] for w in ws), min(w[1] for w in ws), max(w[2] for w in ws), max(w[3] for w in ws))
+            for ws in lines.values()]
+    level = [r for r in rows if r[3] - r[1] > 0.8 * (r[4] - r[2])]
+    leads, goes_on = [r for r in level if _LEADS_TO_RE.search(r[0])], [r for r in level if _GOES_ON_RE.match(r[0])]
+    out = []
+    for name in (r for r in level if (leads or goes_on) and len(r[0]) <= 30 and pattern.search(r[0]) and "VOID" not in r[0].upper()):
+        high = name[4] - name[2]
+
+        def under(a, b) -> bool:
+            return (0.0 < b[2] - a[2] <= LINE_APART * high and all(abs((r[4] - r[2]) - high) <= LETTERS_ALIKE * high for r in (a, b))
+                    and (abs(a[1] - b[1]) <= high or abs((a[1] + a[3]) - (b[1] + b[3])) <= 2 * high))
+
+        if any(under(name, r) for r in goes_on) or any(under(r, name) for r in leads):
+            out.append(((name[1] + name[3]) / 2.0, (name[2] + name[4]) / 2.0))
+    return out
+
+
 def printed_room_names(words: Sequence[Sequence[Any]], pattern) -> list[tuple[str, float, float]]:
     """Room names as printed, a number kept with its word: "BED 01"."""
     out = []
+    in_notes = names_inside_a_note(words, pattern)
     for text, x, y, _height in _with_room_below(_lines(words), pattern):
+        if any(abs(x - a) < 1.0 and abs(y - b) < 1.0 for a, b in in_notes):
+            continue
         if text.upper() == "PRIVATE":                  # "PRIVATE / OPEN / SPACE", a word to a line on apartment plans
             out.append(("PRIVATE OPEN SPACE", x, y))
             continue
