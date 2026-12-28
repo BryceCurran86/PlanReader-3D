@@ -824,8 +824,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
         put("bath", f"bathroom-freestanding-bath-{'1700' if max(w, h) >= 1600 else '1500'}-mm-white", room, b, wide=max(w, h), deep=min(w, h), high=0.58,
             turn=0 if w >= h else 1)
         taken.append(box(*b))
-    crossed = _showers(strokes, plan, mm)
-    for b in [*crossed, *(b for b in _sized_trays(words, shapes, plan, mm) if not any(box(*b).buffer(-80.0 / mm).intersects(box(*o)) for o in crossed))]:
+    sized = _sized_trays(words, shapes, plan, mm)              # the size printed in a tray beats lines that may be its tiles
+    for b in [*sized, *(b for b in _showers(strokes, plan, mm) if not any(box(*b).buffer(-80.0 / mm).intersects(box(*o)) for o in sized))]:
         room = plan.room_at((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         if not WET_RE.search(room) or any(t.intersects(box(*b).buffer(-80.0 / mm)) for t in taken):
             continue
