@@ -195,6 +195,9 @@ OUTLINED_PAGE_MAX_NATIVE_WORDS = 20
 _FLOOR_LABEL_RE = re.compile(r"^(?:([GLUF])?F[FS]?L|([GLUF])FSL|([GFLU1])\.?F\.? LEVEL)(?:\s+(\d{2,3}\.\d{2,3}|\d{4,6}))?$", re.IGNORECASE)
 _CEILING_LABEL_RE = re.compile(r"^(?:F?CL|CFL|[GFLU1]\.?F\.?C\.? LEVEL)(?:\s+[\d.]+)?$", re.IGNORECASE)
 _PLATE_LABEL_RE = re.compile(r"^[LU]?TP(?:\s+[\d.]+)?$", re.IGNORECASE)
+# the same levels with their names written out: "U1 GROUND FLOOR FFL", "UPPER FL", "FLOOR"; and "U CL", "CEILING"
+_FLOOR_NAMED_RE = re.compile(r"^(?:U(?:NIT\s*)?\d{1,2}\s+)?(?:(GROUND|LOWER|UPPER|FIRST)\s+)?(?:FLOOR(?:\s+(?:PLAN|LEVEL|F[FS]?L))?|F[FS]?L)(?:\s+\d[\d.]*)?$", re.IGNORECASE)
+_CEILING_NAMED_RE = re.compile(r"^(?:U(?:NIT\s*)?\d{1,2}\s+)?(?:[UL]|GROUND|LOWER|UPPER|FIRST)?(?:\s*(?:FLOOR\s+)?)(?:CEILING(?:\s+LEVEL)?|CL)(?:\s+\d[\d.]*)?$", re.IGNORECASE)
 _PITCHING_HEIGHT_RE = re.compile(r"\bPITCHING\s+HEIGHT(?:\(S\)|S)?\s*[:=]?\s*(\d,?\d{3})\s*(?:MM)?\b", re.IGNORECASE)
 _JOINERY_LABEL_RE = re.compile(r"^[LU]?JL(?:\s+[\d.]+)?$", re.IGNORECASE)
 _PLAN_OF_STOREY_RE = re.compile(r"\bFLOOR\s+PLAN\s*[-\u2013:]?\s*(GROUND|LOWER|UPPER|FIRST|LEVEL\s+[12])\b", re.IGNORECASE)
@@ -391,7 +394,9 @@ def read_labelled_height_spans(page: Any) -> list[dict[str, Any]]:
             floor = _FLOOR_LABEL_RE.match(text)
             if floor:
                 floors.append((*at, (floor.group(1) or floor.group(2) or floor.group(3) or "").upper(), floor.group(4)))
-            elif _CEILING_LABEL_RE.match(text):
+            elif named := _FLOOR_NAMED_RE.match(text):
+                floors.append((*at, (named.group(1) or "")[:1].upper(), None))
+            elif _CEILING_LABEL_RE.match(text) or _CEILING_NAMED_RE.match(text):
                 tops.append((*at, "ceiling"))
             elif _PLATE_LABEL_RE.match(text):
                 tops.append((*at, "plate"))

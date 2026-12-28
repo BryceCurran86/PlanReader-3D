@@ -238,7 +238,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             result["regions"]=corrected_rooms(result.get("regions",()),page_index,scale)
     # what the door and window schedules say of each tag besides its size
     from pb_residential_opening_schedule import listed_tags, say_on_openings, schedule_for
-    from pb_residential_opening_takeoff import doors_by_their_schedule, schedule_against_plan
+    from pb_residential_opening_takeoff import LOWEST_DOOR_MM, doors_by_their_schedule, note_frames_side_by_side, schedule_against_plan
     plan_sheets=tuple(int(s["page_index"]) for s in (registration or {}).get("sheets") or () if s.get("classification")=="floor_plan")
     opening_schedule=schedule_for(source,page_index,plan_sheets)
     if opening_schedule: result["openings"]=doors_by_their_schedule(result.get("openings") or (),opening_schedule)
@@ -296,6 +296,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         openings=_audit_openings(result["openings"])
     # CL14/CL19: a height the plan does not print is read from the elevation or schedule that shows the opening.
     read_heights=opening_heights(page_index,openings["openings"],words) if opening_heights is not None else {}
+    # nobody walks through a door this low: the figure or the outline belongs to something else
+    kinds={str(o.get("opening_id")):str(o.get("opening_category")) for o in openings["openings"]}
+    read_heights={k:v for k,v in read_heights.items() if kinds.get(k)=="window" or not v.get("height_mm") or v["height_mm"]>=LOWEST_DOOR_MM}
     from pb_residential_opening_heights import garage_door_heights_printed_beside
     read_heights={**read_heights,**garage_door_heights_printed_beside([o for o in openings["openings"] if not o.get("opening_height_mm")],words,page_index=page_index)}
     from pb_residential_heights_ceilings import entered_opening_heights, opening_height_kind
@@ -755,6 +758,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         niches_on_the_plan,
         printed_floor_area,
     )
+    note_frames_side_by_side(nine_trade_takeoff.get("openings") or (),scale)
     if opening_schedule:
         say_on_openings(nine_trade_takeoff.get("openings") or (),opening_schedule)
         nine_trade_takeoff["opening_schedule_check"]=schedule_against_plan(

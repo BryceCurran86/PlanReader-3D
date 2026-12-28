@@ -13,6 +13,9 @@ HINGES_TO_A_LEAF = 3
 WIDEST_SINGLE_LEAF_MM = 1250.0
 SILL_FROM_MM = 100.0                       # a window lower than this stands on the floor and has a threshold, not a sill
 FULL_HEIGHT_MM = 2000.0
+LOWEST_DOOR_MM = 1800.0
+FRAMES_APART_MM = 150.0                    # no more than a jamb between a door and its sidelight
+WALL_OF_GLASS_MM = (2400.0, 2100.0)        # at least this wide and this high
 WET_ROOM_RE = re.compile(r"\b(?:WC|W\.C\.?|TOILET|POWDER|PDR|BATH|BATHROOM|ENS|ENSUITE)\b", re.IGNORECASE)
 _OPENS_AS = {"sliding": "sliding_door", "cavity slider": "cavity_slider", "hinged": "door", "bi-fold": "bifold", "stacker": "stacker",
              "roller": "garage_door", "sectional": "garage_door"}
@@ -57,6 +60,42 @@ def glass_of(o: Mapping[str, Any]) -> str:
         return said
     words = f"{o.get('glazing_type') or ''} {o.get('label') or ''}".upper().replace("_", " ")
     return "obscure" if re.search(r"\bOBS(?:CURED?)?\b|\bOPAQUE\b|\bFROSTED\b", words) else ""
+
+
+def note_frames_side_by_side(openings: Sequence[dict[str, Any]], mm_per_pt: Any) -> None:
+    """Put ``frames_beside`` on each outside opening that stands in one line with another, a jamb apart: a door and its sidelight, or windows joined."""
+    mm = _num(mm_per_pt)
+    placed = [o for o in openings if o.get("wall_location") == "external" and (_kind(o) == "window" or _kind(o) in DOOR_KINDS - {"garage_door", "robe_slider", "cavity_slider"})
+              and len(o.get("bounds_pdf_pts") or ()) == 4]
+    if not mm:
+        return
+    for i, a in enumerate(placed):
+        for b in placed[i + 1:]:
+            p, q = a["bounds_pdf_pts"], b["bounds_pdf_pts"]
+            for along in (0, 1):
+                other = 1 - along
+                deep = [v[other + 2] - v[other] for v in (p, q)]
+                level = min(p[other + 2], q[other + 2]) - max(p[other], q[other])
+                gap = (max(p[along], q[along]) - min(p[along + 2], q[along + 2])) * mm
+                if level >= 0.5 * min(deep) and -100.0 <= gap <= FRAMES_APART_MM and all(v[along + 2] - v[along] >= 1.5 * d or _kind(o) in ("door", "hinged_door")
+                                                                                          for v, d, o in zip((p, q), deep, (a, b))):
+                    a.setdefault("frames_beside", []).append(str(b.get("opening_id")))
+                    b.setdefault("frames_beside", []).append(str(a.get("opening_id")))
+                    break
+
+
+def frames_joined(openings: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], int]:
+    """(the windows that are a sidelight to a door, how many windows are joined to other windows)."""
+    by_id = {str(o.get("opening_id")): o for o in openings}
+    lights, joined = [], 0
+    for o in openings:
+        beside = [_kind(by_id[i]) for i in o.get("frames_beside") or () if i in by_id]
+        if _kind(o) == "window" and beside:
+            if set(beside) & {"door", "hinged_door"}:
+                lights.append(o)
+            elif "window" in beside:
+                joined += 1
+    return lights, joined
 
 
 def hardware(openings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -129,6 +168,13 @@ def add_opening_rows(add, openings: Sequence[Mapping[str, Any]], *, measured: st
                     kind="part", of="glass", status=review if bare else measured)
             gap = round(sum(by_glass.values()) - total, 3)
             checks.append({"check": "Glass types add up", "total": total, "sum_of_parts": round(sum(by_glass.values()), 3), "difference": gap, "unit": "m²", "passed": abs(gap) <= 0.02})
+    walls = [o for o in sized if _wide(o) >= WALL_OF_GLASS_MM[0] and _high(o) >= WALL_OF_GLASS_MM[1]]
+    if walls:
+        add("walls_of_glass", SECTION, "Full-height glass, 2.4 m wide or more", sum(_num(o["opening_area_m2"]) for o in walls), "m²", ("Glazing",),
+            note=f"{len(walls)} opening{'s' if len(walls) > 1 else ''}. Already in the glazed area above")
+    lights, joined = frames_joined(openings)
+    add("sidelights", SECTION, "Sidelights beside doors", len(lights), "No.", (), note="Already in the windows above. Order with the door frame")
+    add("joined_windows", SECTION, "Windows joined to the window beside them", joined, "No.", (), note="Already in the windows above. Allow for a joining mullion")
     for key, title, said, of_kind in (("listed_windows", "Windows with a type on the schedule", "opens", lambda o: _kind(o) == "window"),
                                       ("listed_doors", "Doors with a leaf type on the schedule", "leaf", lambda o: _kind(o) in DOOR_KINDS)):
         named: dict[str, int] = {}
@@ -175,4 +221,4 @@ def note_the_schedule_check(rows: Sequence[dict[str, Any]], found: Mapping[str, 
         row["note"] = ". ".join([p for p in (row["note"],) if p] + said)
 
 
-__all__ = ["add_opening_rows", "doors_by_their_schedule", "glass_of", "hardware", "is_glazed", "note_the_schedule_check", "schedule_against_plan"]
+__all__ = ["add_opening_rows", "doors_by_their_schedule", "frames_joined", "glass_of", "hardware", "is_glazed", "note_frames_side_by_side", "note_the_schedule_check", "schedule_against_plan"]

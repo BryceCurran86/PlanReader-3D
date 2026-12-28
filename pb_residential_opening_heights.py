@@ -1294,6 +1294,8 @@ class OpeningHeightReader:
         if self._elevations is None:
             import fitz
 
+            from pb_residential_pictured_elevations import is_pictured, pictured_frames
+            from pb_residential_scan_redraw import read_from_a_scan
             from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
 
             self._elevations = {}
@@ -1312,6 +1314,9 @@ class OpeningHeightReader:
                         plan_mm = float(self.reports[0]["mm_per_pt"])
                         k = elevation_to_plan_scale(shared_native_words(doc[i]), plan_mm)      # an elevation drawn smaller or larger than the plan
                         frames = drawn_frames(shared_native_drawings(doc[i]), plan_mm * k, turn=doc[i].rotation_matrix if doc[i].rotation else None)
+                        if is_pictured(doc[i]) and not read_from_a_scan(i):
+                            upright = [(*b, t) for t, b in self._upright_tokens(doc, i)]
+                            frames = [*frames, *pictured_frames(doc[i], plan_mm * k, upright, frames)]
                         sheets.append({"page_index": i, "named": role == "elevation",
                                        "tokens": lambda i=i, k=k: [(t, tuple(v * k for v in b)) for t, b in self._upright_tokens(doc, i)],
                                        "home": _home_of_the_sheet(doc[i], "", "ELEVATION"),

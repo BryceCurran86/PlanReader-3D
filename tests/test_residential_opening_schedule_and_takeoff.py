@@ -4,7 +4,10 @@ import pytest
 
 from pb_residential_opening_heights import elevation_to_plan_scale
 from pb_residential_opening_schedule import entries_on, say_on_openings, schedule_for, what_it_says
-from pb_residential_opening_takeoff import add_opening_rows, doors_by_their_schedule, hardware, note_the_schedule_check, schedule_against_plan
+from pb_residential_heights_ceilings import read_labelled_height_spans
+from pb_residential_opening_takeoff import (add_opening_rows, doors_by_their_schedule, frames_joined, hardware, note_frames_side_by_side,
+                                            note_the_schedule_check, schedule_against_plan)
+from pb_residential_pictured_elevations import is_pictured, pictured_frames
 
 
 def _put(page, rows, x=60, y=100, dx=90, dy=16):
@@ -125,3 +128,53 @@ def test_an_elevation_at_half_the_plans_scale_is_doubled():
     assert elevation_to_plan_scale(words("ELEVATION 1:100"), plan) == 1.0
     assert elevation_to_plan_scale(words("1:100 1:200"), plan) == 1.0
     assert elevation_to_plan_scale(words("1:200"), plan * 1.06) == 1.0
+
+
+def test_a_sidelight_goes_with_its_door_and_a_window_further_along_does_not():
+    mm = 35.278
+    ops = [{"opening_id": "d", "opening_category": "door", "wall_location": "external", "bounds_pdf_pts": [100, 100, 127, 107], "takeoff_width_mm": 950.0},
+           {"opening_id": "s", "opening_category": "window", "wall_location": "external", "bounds_pdf_pts": [130, 100, 144, 107], "takeoff_width_mm": 500.0},
+           {"opening_id": "w", "opening_category": "window", "wall_location": "external", "bounds_pdf_pts": [170, 100, 220, 107], "takeoff_width_mm": 1800.0},
+           {"opening_id": "x", "opening_category": "window", "wall_location": "external", "bounds_pdf_pts": [222, 100, 272, 107], "takeoff_width_mm": 1800.0}]
+    note_frames_side_by_side(ops, mm)
+    lights, joined = frames_joined(ops)
+    assert [o["opening_id"] for o in lights] == ["s"] and joined == 2
+
+
+def _picture_sheet(tmp_path, rail=False):
+    """An elevation that is only a picture: a white wall, a window with a double frame, and a door that a rail may cross."""
+    import cv2
+    import numpy as np
+    z = 4.0                                                        # pixels to a point, 1:100
+    img = np.full((1600, 2400, 3), 250, np.uint8)
+    px = lambda mm: int(mm / 35.278 * z)
+
+    def box(x, y, w, h, t=2):
+        cv2.rectangle(img, (px(x), px(y)), (px(x + w), px(y + h)), (40, 40, 40), t)
+    box(2000, 3000, 1800, 1200); box(2060, 3060, 1680, 1080)
+    box(8000, 3000, 2400, 2100); box(8060, 3060, 2280, 1980)
+    if rail:
+        cv2.line(img, (px(5000), px(4100)), (px(14000), px(4100)), (40, 40, 40), 3)
+        for x in range(5000, 14000, 120):
+            cv2.line(img, (px(x), px(4100)), (px(x), px(5100)), (40, 40, 40), 1)
+    cv2.imwrite(str(tmp_path / "e.png"), img)
+    page = fitz.open().new_page(width=600, height=400)
+    page.insert_image(page.rect, filename=str(tmp_path / "e.png"))
+    return page
+
+
+def test_windows_are_measured_off_a_picture_and_a_door_behind_a_rail_is_never_cut_short(tmp_path):
+    mm = 35.278
+    sizes = lambda page: sorted((round((b[2] - b[0]) * mm, -2), round((b[3] - b[1]) * mm, -2)) for b in pictured_frames(page, mm))
+    page = _picture_sheet(tmp_path)
+    assert is_pictured(page) and sizes(page) == [(1800.0, 1200.0), (2400.0, 2100.0)]
+    behind = sizes(_picture_sheet(tmp_path, rail=True))           # seen through the bars or not at all, never cut short at the rail
+    assert (1800.0, 1200.0) in behind and all(h == 2100.0 for w, h in behind if w == 2400.0)
+
+
+def test_a_ceiling_height_between_levels_with_their_names_written_out():
+    page = _page()
+    page.insert_text((100, 100), "CL", fontsize=8)
+    page.insert_text((60, 168), "U1 Ground floor FFL", fontsize=8)
+    page.insert_text((112, 143), "2400", fontsize=8, rotate=90)
+    assert [(s["value_mm"], s["kind"], s["storey"]) for s in read_labelled_height_spans(page)] == [(2400, "ceiling", "G")]
