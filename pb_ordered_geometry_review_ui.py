@@ -484,6 +484,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
             if _twice:
                 st.caption("Left out of the building totals, so no floor is counted twice: "+", ".join(
                     f"PDF page {p['page_index']+1} ("+("the plan of one flat" if p["already_drawn_on"]["reason"]=="plan_of_one_flat"
+                    else f"another version of the plan on PDF page {p['already_drawn_on']['page_index']+1}" if p["already_drawn_on"]["reason"]=="another_version"
                     else f"the same flats as PDF page {p['already_drawn_on']['page_index']+1}")+")" for p in _twice)+".")
             _costs=[(p["page_index"],((p["residential_review"].get("unified_nine_trade_takeoff") or {}).get("live_trade_costing") or p["residential_review"].get("live_trade_costing")))
                     for p in report["pages"] if p.get("residential_review") and not p.get("already_drawn_on")]

@@ -1259,6 +1259,8 @@ class OpeningHeightReader:
             if env.get("status") != "CANDIDATE" or not ring or len(ring) < 4:
                 stacked = False
                 continue
+            if stack.get("building") != (self.storeys.get(int(self.reports[0]["page_index"])) or {}).get("building"):
+                stacked = False                                   # two dwellings, each on its own ground
             if len(self.reports) > 1 and (stack.get("stacking_unproven") or stack.get("shift_to_lowest_pts") is None):
                 stacked = False
             # a sheet that draws two floors or two buildings beside each other has an outline round each

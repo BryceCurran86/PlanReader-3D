@@ -62,8 +62,45 @@ def sheets_drawn_twice(sheets: Sequence[tuple[int, str]]) -> dict[int, dict[str,
     return out
 
 
+_VERSION_RE = re.compile(r"\b(?:ALT|ALTERNAT(?:E|IVE)|OPTION)\b(?=.*\bPLAN\b)", re.IGNORECASE)
+
+
+def sheet_title_lines(page: Any) -> list[tuple[float, str]]:
+    """Every line of lettering on a sheet with the size it is printed at, largest first."""
+    found = [(round(max(float(s["size"]) for s in line["spans"]), 1), " ".join("".join(s["text"] for s in line["spans"]).split()))
+             for block in page.get_text("dict").get("blocks") or () for line in block.get("lines") or () if line.get("spans")]
+    return sorted((f for f in found if f[1]), key=lambda f: -f[0])
+
+
+def sheet_home(lines: Sequence[tuple[float, str]]) -> Optional[str]:
+    """The one dwelling a floor plan's own title names: "DWELLING 2 - PROPOSED UPPER FLOOR PLAN". An area table names the others in smaller print."""
+    titles = [(size, home.group().upper()) for size, text in lines if len(text) <= 60 and (home := _HOME_RE.search(text))
+              and re.search(r"\bFLOOR\b|\bLEVEL\b", text, re.IGNORECASE) and not re.search(r"\bAREA|FLOOR\s+COVER", text, re.IGNORECASE)]
+    top = {" ".join(h.split()) for size, h in titles if size == titles[0][0]}
+    return top.pop() if len(top) == 1 else None
+
+
+def plans_by_home(homes: Mapping[int, Optional[str]]) -> list[list[int]]:
+    """The plans of each dwelling on their own where every plan's title names one, and they are not all the same; else all together."""
+    groups: dict[str, list[int]] = {}
+    for i, home in homes.items():
+        if home is None:
+            return [list(homes)]
+        groups.setdefault(home, []).append(i)
+    return list(groups.values())
+
+
+def other_versions(lines: Mapping[int, Sequence[tuple[float, str]]]) -> dict[int, dict[str, Any]]:
+    """Plans titled as an alternative to the set's own floor plan: one of them is built, not all."""
+    alt = [i for i, found in lines.items() if any(len(t) <= 60 and _VERSION_RE.search(t) for _size, t in found)]
+    main = [i for i in lines if i not in alt]
+    return {i: {"page_index": main[0], "reason": "another_version"} for i in alt} if main else {}
+
+
 def may_be_storeys_of_one_building(titles: Sequence[Optional[str]]) -> bool:
     """False only when the plan titles show no plan stands on another: every one names the same storey, or each names its own home."""
+    if len(titles) < 2:
+        return False
     storeys = [tuple(sorted({m.upper() for m in _STOREY_RE.findall(str(t or ""))})) for t in titles]
     homes = [tuple(sorted({m.upper() for m in _HOME_RE.findall(str(t or ""))})) for t in titles]
     if all(storeys) and len(set(storeys)) == 1:
@@ -234,8 +271,46 @@ def place_by_shared_lines(lower, upper, mm_per_pt: float, lines_on, pages: tuple
     return step if shared >= INSIDE_THE_LOWER * moved.area else None
 
 
+LIFTS_AGREE_MM = 150.0
+
+
+def lifts_named(page: Any) -> list[tuple[float, float]]:
+    """Where a sheet names a lift: the word on a line of its own, as "LIFT CONTROL" is a note."""
+    return [((line["bbox"][0] + line["bbox"][2]) / 2.0, (line["bbox"][1] + line["bbox"][3]) / 2.0)
+            for block in page.get_text("dict").get("blocks") or () for line in block.get("lines") or ()
+            if re.fullmatch(r"\W*(?:PASSENGER\s+)?LIFT(?:\s*(?:NO\.?\s*)?\d)?\W*", " ".join("".join(s["text"] for s in line["spans"]).split()), re.IGNORECASE)]
+
+
+def place_by_lifts(lower, upper, mm_per_pt: float, lower_lifts, upper_lifts, *, over_the_ground: bool) -> Optional[tuple[float, float]]:
+    """The same from the lifts both plans name, as a lift stands over itself on every floor. Where one place fits as well as another, none."""
+    from shapely.affinity import translate
+    from shapely.geometry import Point
+
+    a = [p for p in lower_lifts if lower.buffer(1000.0 / mm_per_pt).contains(Point(p))]
+    b = [p for p in upper_lifts if upper.buffer(1000.0 / mm_per_pt).contains(Point(p))]
+    if not a or not b or len(a) * len(b) > 400:
+        return None
+    near = lower.boundary.buffer(EDGE_ON_EDGE_MM / mm_per_pt)
+    places: list[tuple[int, float, tuple[float, float]]] = []
+    for p in a:
+        for q in b:
+            step = (p[0] - q[0], p[1] - q[1])
+            if any(max(abs(step[0] - o[2][0]), abs(step[1] - o[2][1])) * mm_per_pt <= LIFTS_AGREE_MM for o in places):
+                continue
+            on = sum(any(max(abs(t[0] + step[0] - s[0]), abs(t[1] + step[1] - s[1])) * mm_per_pt <= LIFTS_AGREE_MM for s in a) for t in b)
+            moved = translate(upper, *step)
+            shared = moved.intersection(lower).area
+            least = OVERLAP_BY_SHARED_LINES * min(moved.area, lower.area) if over_the_ground else INSIDE_THE_LOWER * moved.area
+            if shared >= least:
+                places.append((on, moved.boundary.intersection(near).length / moved.length, step))
+    places.sort(key=lambda o: (-o[0], -o[1]))
+    if not places or len(places) > 1 and places[1][0] == places[0][0] and places[1][1] > min(0.6 * places[0][1], places[0][1] - 0.2):
+        return None
+    return places[0][2]
+
+
 def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Mapping[int, Optional[str]], *, drawn_twice: Sequence[int] = (),
-                                 lines_on=None) -> dict[int, dict[str, Any]]:
+                                 lines_on=None, lifts_on=None) -> dict[int, dict[str, Any]]:
     """Storeys stacked where no stair shows it: each titled as a storey of its own, and its outer wall standing on the one below at one clear place.
 
     ``lines_on(lower page, upper page)`` gives both sheets' lines and the lines of the sheet frame, asked for only where the walls do not tell.
@@ -274,20 +349,24 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
             return {}
         outlines.append(unary_union(parts))
     at = [(0.0, 0.0)]
-    by_lines = False
+    by_lines = by_lifts = False
     for k, (lower, upper) in enumerate(zip(outlines, outlines[1:])):
         step = place_on(lower, upper, scale)
         if step is None and lines_on is not None:
             step = place_by_shared_lines(lower, upper, scale, lines_on, (int(levels[k]["page_index"]), int(levels[k + 1]["page_index"])),
                                          over_the_ground=order[k] >= 0.0)
             by_lines = by_lines or step is not None
+        if step is None and lifts_on is not None:
+            step = place_by_lifts(lower, upper, scale, lifts_on(int(levels[k]["page_index"])), lifts_on(int(levels[k + 1]["page_index"])),
+                                  over_the_ground=order[k] >= 0.0)
+            by_lifts = by_lifts or step is not None
         if step is None:
             return {}
         at.append((at[-1][0] + step[0], at[-1][1] + step[1]))
     # the same point of the building on every sheet, in metres
     out = _stacked(levels, [(-x * scale / 1000.0, -y * scale / 1000.0) for x, y in at])
     for s in out.values():
-        s["stacked_by"] = "outer_walls_and_shared_lines" if by_lines else "outer_walls"
+        s["stacked_by"] = "outer_walls_and_lifts" if by_lifts else "outer_walls_and_shared_lines" if by_lines else "outer_walls"
     if order[0] >= 0.5 or len(under_gap):         # the first floor is the lowest one read, but it stands on another: no slab under it
         out[int(levels[0]["page_index"])]["storey_below"] = True
     if any(traced[:first]):

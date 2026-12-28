@@ -334,6 +334,67 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     return report
 
 
+def storeys_of_the_set(reports,page_titles,payload):
+    """Which storey each floor plan is and what stands on it, dwelling by dwelling where the set draws several."""
+    storeys={}
+    try:
+        from pb_residential_storey_footprints import (may_be_storeys_of_one_building, other_versions, plans_by_home, sheet_home, sheet_title_lines,
+                                                      stacked_storeys, storeys_by_their_outer_walls)
+        plans=[r for r in reports if r.get('status')=='CANDIDATE' and r.get('regions')]
+        # each dwelling of the set stands on its own, and so does another version of the same house
+        groups=[[int(r['page_index']) for r in plans]]
+        if len(plans)>1:
+            with fitz.open(stream=payload,filetype='pdf') as home_doc:
+                lines={i:sheet_title_lines(home_doc[i]) for i in groups[0]}
+            versions=other_versions(lines)
+            groups=[*([i] for i in versions),*plans_by_home({i:sheet_home(t) for i,t in lines.items() if i not in versions})]
+        for group in groups:
+            here=[r for r in plans if int(r['page_index']) in group]
+            storeys.update(stacked_storeys(here))
+        for group in groups:
+            here=[r for r in plans if int(r['page_index']) in group]
+            unproven=[i for i in group if storeys.get(i,{}).get('stacking_unproven')]
+            if not unproven: continue
+            from pb_source_floor_plan_page_scope import drawn_floor_plan_title
+            titles=page_titles
+            from pb_residential_storey_footprints import sheets_drawn_twice
+            with fitz.open(stream=payload,filetype='pdf') as title_doc:
+                from pb_residential_shared_sheet_lines import sheet_frame, sheet_lines
+                from pb_residential_storey_footprints import sheet_storey_title
+                storey_titles=[titles.get(i) or drawn_floor_plan_title(title_doc[i]) for i in unproven]
+                storey_titles=[sheet_storey_title((title_doc[i].get_text() or '').splitlines()) or t for i,t in zip(unproven,storey_titles)]
+                twice=sheets_drawn_twice([(i,title_doc[i].get_text()) for i in unproven])
+                others=[i for i in range(len(title_doc)) if i not in {int(r['page_index']) for r in plans}]
+                seen={}
+                def _lines_on(lower,upper):
+                    if 'frame' not in seen:
+                        some=others[::max(1,len(others)//4)][:4]
+                        seen['frame']=sheet_frame(sheet_lines(title_doc[i]) for i in some)
+                    for i in (lower,upper):
+                        if i not in seen: seen[i]=sheet_lines(title_doc[i])
+                    return seen[lower],seen[upper],seen['frame']
+                from pb_residential_storey_footprints import lifts_named
+                def _lifts_on(i): return lifts_named(title_doc[i])
+                by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on)
+            if may_be_storeys_of_one_building(storey_titles):
+                for i in unproven: storeys[i]['may_count_twice']=True
+            storeys.update(by_walls)
+        for group in groups:
+            standing=[storeys[i] for i in group if 'level' in storeys.get(i,{})]
+            for s in standing: s['storeys_in_building']=len(standing)
+            if len(groups)>1:
+                for i in group:
+                    if i in storeys: storeys[i]['building']=group[0]
+        from pb_residential_storey_footprints import draws_several_storeys
+        with fitz.open(stream=payload,filetype='pdf') as storey_doc:
+            for r in reports:
+                if r.get('status')=='CANDIDATE' and draws_several_storeys(r,storey_doc[r['page_index']].get_text()):
+                    storeys.setdefault(int(r['page_index']),{})['may_count_twice']=True
+    except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
+        raise RuntimeError('ordered_geometry_storey_reconciliation_failed') from exc
+    return storeys
+
+
 def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """Automatic document classification, then one locked pipeline per plan.
 
@@ -509,43 +570,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                                 quantity_authorized=False,commercial_publishable=False,
                                 pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
     # Evidence waits until every storey is traced: a lower roof stops where the storey above stands on it.
-    storeys={}
-    try:
-        from pb_residential_storey_footprints import may_be_storeys_of_one_building, stacked_storeys, storeys_by_their_outer_walls
-        storeys=stacked_storeys(reports)
-        unproven=[i for i,s in storeys.items() if s.get('stacking_unproven')]
-        if unproven:
-            from pb_source_floor_plan_page_scope import drawn_floor_plan_title
-            titles={d.page_index:d.title for d in decisions}
-            from pb_residential_storey_footprints import sheets_drawn_twice
-            with fitz.open(stream=payload,filetype='pdf') as title_doc:
-                from pb_residential_shared_sheet_lines import sheet_frame, sheet_lines
-                from pb_residential_storey_footprints import sheet_storey_title
-                storey_titles=[titles.get(i) or drawn_floor_plan_title(title_doc[i]) for i in unproven]
-                storey_titles=[sheet_storey_title((title_doc[i].get_text() or '').splitlines()) or t for i,t in zip(unproven,storey_titles)]
-                twice=sheets_drawn_twice([(i,title_doc[i].get_text()) for i in unproven])
-                others=[i for i in range(len(title_doc)) if i not in storeys]
-                seen={}
-                def _lines_on(lower,upper):
-                    if 'frame' not in seen:
-                        some=others[::max(1,len(others)//4)][:4]
-                        seen['frame']=sheet_frame(sheet_lines(title_doc[i]) for i in some)
-                    for i in (lower,upper):
-                        if i not in seen: seen[i]=sheet_lines(title_doc[i])
-                    return seen[lower],seen[upper],seen['frame']
-                by_walls=storeys_by_their_outer_walls(reports,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on)
-            if may_be_storeys_of_one_building(storey_titles):
-                for i in unproven: storeys[i]['may_count_twice']=True
-            storeys.update(by_walls)
-        standing=[s for s in storeys.values() if 'level' in s]
-        for s in standing: s['storeys_in_building']=len(standing)
-        from pb_residential_storey_footprints import draws_several_storeys
-        with fitz.open(stream=payload,filetype='pdf') as storey_doc:
-            for r in reports:
-                if r.get('status')=='CANDIDATE' and draws_several_storeys(r,storey_doc[r['page_index']].get_text()):
-                    storeys.setdefault(int(r['page_index']),{})['may_count_twice']=True
-    except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
-        raise RuntimeError('ordered_geometry_storey_reconciliation_failed') from exc
+    storeys=storeys_of_the_set(reports,{d.page_index:getattr(d,'title',None) for d in decisions},payload)
     opening_heights=None
     for slot,d,stages,result,dimension_stage in awaiting_evidence:
         try:
@@ -590,11 +615,12 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     page_selection=[dict(page_index=d.page_index,classification=d.classification,
                                          selected=d.page_index in selected,source_route=routes.get(d.page_index))
                                     for d in decisions])
-    from pb_residential_storey_footprints import sheets_drawn_twice
+    from pb_residential_storey_footprints import other_versions, sheet_title_lines, sheets_drawn_twice
     read=[r for r in reports if r.get('status')=='CANDIDATE']
     if len(read)>1:
         with fitz.open(source) as doc:
-            twice=sheets_drawn_twice([(r['page_index'],doc[r['page_index']].get_text()) for r in read])
+            twice={**sheets_drawn_twice([(r['page_index'],doc[r['page_index']].get_text()) for r in read]),
+                   **other_versions({r['page_index']:sheet_title_lines(doc[r['page_index']]) for r in read})}
         for r in read:
             if r['page_index'] in twice: r['already_drawn_on']=twice[r['page_index']]
         from pb_residential_takeoff_schedule import points_listed_on_each_plan
