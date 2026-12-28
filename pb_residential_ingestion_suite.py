@@ -1529,6 +1529,14 @@ def trace_outlined_vector_floor_plan(
             ) and not NOTE_ABOUT_A_ROOM_RE.search(txt):
                 room_anchors.append({"name": spelled_out(txt.upper()), "cx": tk["cx"], "cy": tk["cy"], "source": "direct_ocr"})
 
+        numbered_rooms: list[Any] = []
+        if not use_key_legend:
+            # rooms numbered here and named in a room schedule, on this sheet or another
+            from pb_residential_room_schedule import numbers_on_the_plan, schedule_of
+            scheduled_rooms = dict(schedule_of(str(pdf_path), Path(pdf_path).stat().st_mtime))
+            numbered_rooms = numbers_on_the_plan(page, scheduled_rooms, (0.0, 0.0, max(w_pt, drw_w), max(h_pt, drw_h))) if scheduled_rooms else []
+            room_anchors += [{"name": name, "cx": x, "cy": y, "source": "room_schedule"} for name, x, y in numbered_rooms]
+
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
         drw = shared_native_drawings(page)
         if grey_walls:
@@ -2177,6 +2185,7 @@ def trace_outlined_vector_floor_plan(
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
         if drawn_lettering:
             names_printed += printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
+        names_printed += [n for n in numbered_rooms if n[0] not in {p[0] for p in names_printed}]
         numbers_read: list[Any] = []
         if use_key_legend and len({ra["name"] for ra in room_anchors if ra["source"] == "key_legend"}) >= 3:
             # a sheet that numbers its rooms: each number on the plan is that room's printed name

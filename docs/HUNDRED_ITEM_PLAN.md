@@ -16,16 +16,16 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 10. Slab volume, mesh and edge form for upper slabs where the plans give the thickness
 
 ## 2. Outside walls and rooms
-- [ ] 11. Close outside walls drawn as thin double lines with breaks at piers
-- [ ] 12. Close outside walls on plans drawn mostly in grey or in colour
-- [ ] 13. Close party walls between townhouses, one outline per dwelling
-- [ ] 14. Outside wall beside garages, porches and verandahs that share a roof
-- [ ] 15. Read rooms on picture (scanned) plans to the wall faces
-- [ ] 16. Name rooms from a numbered room schedule on another sheet
-- [ ] 17. Split open-plan rooms by floor finish where the plan draws the change
-- [ ] 18. Measure decks, patios and porches with no closed edge from their roof or paving line
-- [ ] 19. Existing and new work separated on alteration plans
-- [ ] 20. Demolition take-off from demolition plans
+- [x] 11. Close outside walls drawn as thin double lines with breaks at piers (still open: a round house, shipping containers, part plans and some basements)
+- [x] 12. Close outside walls on plans drawn mostly in grey or in colour
+- [x] 13. Close party walls between townhouses, one outline per dwelling
+- [x] 14. Outside wall beside garages, porches and verandahs that share a roof
+- [ ] 15. Read rooms on picture (scanned) plans to the wall faces (part done: outside walls, scale and some rooms and doors read, every figure held for checking)
+- [x] 16. Name rooms from a numbered room schedule on another sheet
+- [x] 17. Split open-plan rooms by floor finish where the plan draws the change
+- [x] 18. Measure decks, patios and porches with no closed edge from their roof or paving line
+- [x] 19. Existing and new work separated on alteration plans
+- [x] 20. Demolition take-off from demolition plans
 
 ## 3. Doors and windows
 - [ ] 21. Openings with no size take it from their drawn width and tag type
