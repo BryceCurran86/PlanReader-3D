@@ -326,6 +326,22 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         for row in openings["openings"]:
             if str(row.get("opening_id")) in read_heights:
                 row["height_evidence"]=read_heights[str(row["opening_id"])]
+    # CL14/CL19: a plan is cut at one height, so of two windows one over the other it shows one. The elevation shows both.
+    if hasattr(opening_heights,"stacked"):
+        rows={str(o.get("opening_id")):o for o in openings["openings"]}
+        over=opening_heights.stacked(page_index,{k:o.get("opening_height_mm") for k,o in rows.items()})
+        if over:
+            from pb_residential_stacked_windows import further_windows
+            read=[dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm","opening_category")
+                            if read_heights[str(o.get("opening_id"))].get(k) is not None}) if str(o.get("opening_id")) in read_heights else o for o in result.get("openings",())]
+            more=further_windows(read,rows,over,head_mm=heights.get("joinery_head_height_mm") or result.get("authenticated_door_height_mm"))
+            evidence={str(o["opening_id"]):o.get("height_evidence") for o in openings["openings"] if o.get("height_evidence")}
+            openings=_audit_openings([*read,*more])
+            said={m["opening_id"]:m for m in more}
+            for row in openings["openings"]:
+                oid=str(row.get("opening_id"))
+                if oid in evidence: row["height_evidence"]=evidence[oid]
+                if oid in said: row.update(stacked_with=said[oid]["stacked_with"],height_evidence=said[oid]["height_evidence"])
     openings["physical_opening_authority"]=False
     done("dimension_consensus_and_jamb_candidates_reviewed")
     # Keep printed TP/JL datums but reject a nominal top plate as a universal

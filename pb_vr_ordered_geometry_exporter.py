@@ -1811,7 +1811,9 @@ def _project_openings_onto_draft_walls(
         hi = round(best_offset + best_clamped_w, 4)
         w_len = math.hypot(best_wall["end"][0] - best_wall["start"][0], best_wall["end"][1] - best_wall["start"][1])
         overlap = False
-        for e in existing:
+        # one window may stand over another: only what shares the same piece of wall is in the way
+        beside = [e for e in existing if min(sill_m + h_m, float(e["sillHeightM"]) + float(e["heightM"])) - max(sill_m, float(e["sillHeightM"])) > -0.02]
+        for e in beside:
             elo = float(e["offsetM"])
             ehi = elo + float(e["widthM"])
             ov = min(hi, ehi) - max(lo, elo)
@@ -1826,7 +1828,7 @@ def _project_openings_onto_draft_walls(
         if overlap or (hi - lo) < 0.30 or lo < 0.0 or hi > w_len:
             counts["unhosted"] += 1
             continue
-        if any(min(hi, float(e["offsetM"]) + float(e["widthM"])) - max(lo, float(e["offsetM"])) > -0.002 for e in existing):
+        if any(min(hi, float(e["offsetM"]) + float(e["widthM"])) - max(lo, float(e["offsetM"])) > -0.002 for e in beside):
             counts["unhosted"] += 1
             continue
 

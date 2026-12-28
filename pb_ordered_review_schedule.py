@@ -37,7 +37,9 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
     rows, keys = [], set()
     for line in live_costing.get("lines") or ():
         qty, rate = float(line["quantity"]), float(line["unit_rate"])
-        if not math.isfinite(qty) or not math.isfinite(rate) or qty < 0 or rate < 0:
+        # as priced, with its waste: the schedule multiplies quantity by rate and has to come to the quoted line
+        priced = float(line["effective_quantity"]) if line.get("effective_quantity") is not None else qty
+        if not math.isfinite(priced) or priced < 0 or not math.isfinite(qty) or not math.isfinite(rate) or qty < 0 or rate < 0:
             raise ValueError("Invalid ordered review quantity or rate")
         if qty == 0:
             continue
@@ -61,7 +63,7 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
                     location=f"PDF page {page}, {item}",
                     substrate="Other",
                     finish_system="Provisional Review",
-                    quantity=round(qty, 3),
+                    quantity=round(priced, 3),
                     unit=str(line.get("unit") or "item"),
                     quantity_status="Estimated",
                     source_page=f"PDF page {page}",
@@ -72,7 +74,7 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
                     productivity_m2_per_hour=0.0,
                     rate_per_unit=round(rate, 2),
                     confidence="Provisional",
-                    notes=" ".join(filter(None, (str(line.get("check_first") or ""), f"rate_key={key} | review_only | trade={_classify_line_to_trade_pack(key, item)}"))),
+                    notes=" ".join(filter(None, (str(line.get("check_first") or ""), f"Includes waste; {qty:g} measured." if abs(priced - qty) > 0.0005 else "", f"rate_key={key} | review_only | trade={_classify_line_to_trade_pack(key, item)}"))),
                     row_role="candidate_review",
                     commercial_authority_status="review_only",
                     commercial_authority_source="",

@@ -1229,6 +1229,8 @@ class OpeningHeightReader:
         self.reports = [r for r in reports if r.get("status") == "CANDIDATE" and r.get("openings") and r.get("mm_per_pt")]
         self.sheets = list((registration or {}).get("sheets") or ())
         self._elevations: Optional[dict[tuple[int, str], dict[str, Any]]] = None
+        self._drawn: tuple[list[dict[str, Any]], list[dict[str, Any]]] = ([], [])     # the plans and elevation sheets the match was made on
+        self._stacked: Optional[dict[tuple[int, str], list[dict[str, Any]]]] = None
         self._tables: list[tuple[int, list[dict[str, Any]]]] = []
         self._homes: dict[int, set[str]] = {}                       # the home each plan or schedule sheet is titled for
         self._schedules: Optional[list[tuple[int, dict[str, dict[str, Any]], list[tuple[float, float]]]]] = None
@@ -1320,11 +1322,12 @@ class OpeningHeightReader:
                             frames = [*frames, *pictured_frames(doc[i], plan_mm * k, upright, frames)]
                         sheets.append({"page_index": i, "named": role == "elevation",
                                        "tokens": lambda i=i, k=k: [(t, tuple(v * k for v in b)) for t, b in self._upright_tokens(doc, i)],
-                                       "home": _home_of_the_sheet(doc[i], "", "ELEVATION"),
+                                       "home": _home_of_the_sheet(doc[i], "", "ELEVATION"), "frames_scale": k,
                                        "frames": [tuple(v * k for v in f) for f in frames]})
                     homes = {int(r["page_index"]): _home_of_the_sheet(doc[int(r["page_index"])], "", "FLOOR PLAN") for r in self.reports}
                     for st in plans:
                         st["home"] = homes[st["page_index"]]
+                    self._drawn = (plans, [dict(s, pictured=is_pictured(doc[s["page_index"]]) and not read_from_a_scan(s["page_index"]), k=s["frames_scale"]) for s in sheets])
                     self._elevations = (heights_from_elevations if stacked else heights_storey_by_storey)(plans, sheets)
                     # a home drawn more than once repeats its tags, so every plan counts towards a tag being one opening's
                     words = {int(r["page_index"]): [(str(w[4]), tuple(float(v) for v in w[:4])) for w in shared_native_words(doc[int(r["page_index"])])]
@@ -1338,6 +1341,27 @@ class OpeningHeightReader:
                     for key, row in heights_along_a_wall_line(every, sheets, self._elevations).items():
                         self._elevations.setdefault(key, row)
         return self._elevations
+
+    def stacked(self, page_index: int, heights: Mapping[str, float]) -> dict[str, list[dict[str, Any]]]:
+        """Windows drawn over or under one the plan shows: ``{opening_id: [each further window]}``. ``heights`` are those read so far."""
+        import fitz
+
+        from pb_residential_pictured_elevations import pictured_outlines
+        from pb_residential_stacked_windows import stacked_windows
+
+        self.elevations()
+        plans, sheets = self._drawn
+        if not plans or not sheets:
+            return {}
+        if self._stacked is None:
+            self._stacked = {}
+            with fitz.open(self.source) as doc:
+                for s in sheets:
+                    if s["pictured"] and s["named"]:
+                        mm = float(self.reports[0]["mm_per_pt"]) * s["k"]
+                        s["frames"] = [*s["frames"], *(tuple(v * s["k"] for v in f) for f in pictured_outlines(doc[s["page_index"]], mm))]
+        found = stacked_windows(plans, sheets, {(page_index, k): float(v) for k, v in heights.items() if v})
+        return {oid: rows for (page, oid), rows in found.items() if page == page_index}
 
     def schedules(self) -> list[tuple[int, dict[str, dict[str, Any]], list[tuple[float, float]]]]:
         if self._schedules is None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 from collections import Counter
+from decimal import ROUND_HALF_UP, Decimal
 from datetime import datetime, timezone
 import io
 import json
@@ -55,6 +56,7 @@ def generate_client_quote_pdf(
     company_profile: Optional[Mapping[str, Any]] = None,
     signoff: Optional[Mapping[str, Any]] = None,
     scope: Optional[Mapping[str, Sequence[str]]] = None,
+    unresolved: int = 0,
 ) -> bytes:
     """Generate a clean, branded customer-ready residential Quotation PDF (zero third-party names)."""
     from reportlab.lib import colors
@@ -94,8 +96,13 @@ def generate_client_quote_pdf(
         story.append(Paragraph(" · ".join(meta_bits), sub_st))
     story.append(Spacer(1, 4 * mm))
 
-    approved = bool((signoff or {}).get("approved_for_quote"))
-    status_banner = "APPROVED FOR CLIENT QUOTATION" if approved else "PROVISIONAL ESTIMATE — ESTIMATOR REVIEW ONLY"
+    # A sign-off never turns lines that are still to be confirmed into a firm price, and looking a page over is not a sign-off.
+    signed = bool((signoff or {}).get("approved_for_quote"))
+    open_items = int(unresolved or 0) > 0 or any(ln.get("check_first") for ln in live_costing.get("lines") or ())
+    approved = signed and not open_items and not (signoff or {}).get("acknowledgement_only")
+    status_banner = ("APPROVED FOR CLIENT QUOTATION" if approved else
+                     "PROVISIONAL ESTIMATE — ITEMS STILL TO BE CONFIRMED" if open_items else
+                     "PROVISIONAL ESTIMATE — LOOKED OVER BY ESTIMATOR" if signed else "PROVISIONAL ESTIMATE — ESTIMATOR REVIEW ONLY")
     proj_name = str(project_meta.get("project_name") or project_meta.get("job_no") or "Residential Project")
     client_name = str(project_meta.get("client_name") or "Homeowner / Builder")
     site_addr = str(project_meta.get("site_address") or "Per Architectural Drawings")
@@ -124,7 +131,7 @@ def generate_client_quote_pdf(
     rows: list[list[Any]] = [["Trade / Item", "Qty", "Unit", "Rate (AUD)", "Total Ex GST"]]
     review_rows: list[int] = []
     for ln in live_costing.get("lines") or ():
-        qty = float(ln.get("quantity") or 0.0)
+        qty = float(ln.get("effective_quantity") or ln.get("quantity") or 0.0)  # as priced, with its waste
         if qty <= 0:
             continue
         rows.append([
@@ -605,6 +612,10 @@ def compare_finish_options(
 # ---------------------------------------------------------------------------
 # T66: Accounting & Construction Software Export Connectors
 # ---------------------------------------------------------------------------
+def _cents_with_gst(amount: Any, gst_pct: float) -> Decimal:
+    return (Decimal(str(amount or 0)) * (1 + Decimal(str(gst_pct)) / 100)).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
 def export_accounting_connectors(
     live_costing: Mapping[str, Any],
     *,
@@ -616,46 +627,53 @@ def export_accounting_connectors(
     client = str(meta.get("client_name") or "Residential Client")
     date_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
+    # The quantity each line is priced on, with its waste, so that quantity x rate is the quoted line.
+    priced = []
+    for ln in live_costing.get("lines") or ():
+        qty = float(ln.get("effective_quantity") or ln.get("quantity") or 0.0)
+        if qty > 0:
+            priced.append((ln, qty))
+    margin_pct = float(live_costing.get("margin_pct") or 0.0)
+    margin = round(float(live_costing.get("margin_amount") or 0.0), 2)
+    gst_pct = float(live_costing["gst_pct"]) if live_costing.get("gst_pct") is not None else 10.0
+    margin_name = f"Builder margin ({margin_pct:g}%)"
+
     # 1. Xero Sales Invoice / Quote CSV
     xero_buf = io.StringIO()
     xw = csv.writer(xero_buf)
     xw.writerow(["*ContactName", "*InvoiceNumber", "*InvoiceDate", "*DueDate", "*Description", "*Quantity", "*UnitAmount", "*AccountCode", "*TaxType"])
-    for ln in live_costing.get("lines") or ():
-        qty = float(ln.get("quantity") or 0.0)
-        if qty <= 0:
-            continue
+    for ln, qty in priced:
         xw.writerow([client, f"Q-{job_ref}", date_iso, date_iso, ln.get("item"), qty, ln.get("unit_rate"), "200", "GST on Income"])
+    if margin:
+        xw.writerow([client, f"Q-{job_ref}", date_iso, date_iso, margin_name, 1, margin, "200", "GST on Income"])
 
     # 2. MYOB Item Sales Import CSV
     myob_buf = io.StringIO()
     mw = csv.writer(myob_buf)
     mw.writerow(["Co./Last Name", "Invoice #", "Date", "Item Number", "Quantity", "Description", "Price", "Inc-Tax Total", "Tax Code"])
-    for ln in live_costing.get("lines") or ():
-        qty = float(ln.get("quantity") or 0.0)
-        if qty <= 0:
-            continue
-        tot_inc = round(float(ln.get("line_total") or 0.0) * 1.10, 2)
-        mw.writerow([client, f"Q-{job_ref}", date_iso, ln.get("rate_key"), qty, ln.get("item"), ln.get("unit_rate"), tot_inc, "GST"])
+    myob: list[list[Any]] = []
+    for ln, qty in priced:
+        myob.append([client, f"Q-{job_ref}", date_iso, ln.get("rate_key"), qty, ln.get("item"), ln.get("unit_rate"), _cents_with_gst(ln.get("line_total"), gst_pct), "GST"])
+    if margin:
+        myob.append([client, f"Q-{job_ref}", date_iso, "builder_margin", 1, margin_name, margin, _cents_with_gst(margin, gst_pct), "GST"])
+    if myob and live_costing.get("grand_total_inc_gst") is not None:
+        # GST rounded line by line can differ from GST on the whole job by a few cents: the largest line takes them.
+        short = Decimal(str(live_costing["grand_total_inc_gst"])).quantize(Decimal("0.01"), ROUND_HALF_UP) - sum(row[7] for row in myob)
+        if abs(short) <= Decimal("0.01") * len(myob):
+            max(myob, key=lambda row: row[7])[7] += short
+    mw.writerows(myob)
 
     # 3. Buildxact Estimate Import CSV
     bx_buf = io.StringIO()
     bw = csv.writer(bx_buf)
     bw.writerow(["Category", "Description", "Quantity", "UOM", "Unit Cost", "Markup %", "Tax %"])
-    margin_pct = float(live_costing.get("margin_pct") or 0.0)
-    gst_pct = float(live_costing.get("gst_pct") or 10.0)
-    for ln in live_costing.get("lines") or ():
-        qty = float(ln.get("quantity") or 0.0)
-        if qty <= 0:
-            continue
+    for ln, qty in priced:
         cat = _classify_line_to_trade_pack(str(ln.get("rate_key") or ""), str(ln.get("item") or ""))
         bw.writerow([cat, ln.get("item"), qty, ln.get("unit"), ln.get("unit_rate"), margin_pct, gst_pct])
 
     # 4. SimPRO Cost Centre JSON
     simpro_centres: dict[str, list[dict[str, Any]]] = {}
-    for ln in live_costing.get("lines") or ():
-        qty = float(ln.get("quantity") or 0.0)
-        if qty <= 0:
-            continue
+    for ln, qty in priced:
         cc = _classify_line_to_trade_pack(str(ln.get("rate_key") or ""), str(ln.get("item") or ""))
         simpro_centres.setdefault(cc, []).append({
             "PartNo": ln.get("rate_key"),
@@ -665,13 +683,15 @@ def export_accounting_connectors(
             "UnitPriceExTax": ln.get("unit_rate"),
             "TotalExTax": ln.get("line_total"),
         })
+    if margin:
+        simpro_centres["Builder margin"] = [{"PartNo": "builder_margin", "Name": margin_name, "Qty": 1, "Unit": "item", "UnitPriceExTax": margin, "TotalExTax": margin}]
     simpro_payload = {
         "JobReference": job_ref,
         "CustomerName": client,
         "DateIssued": date_iso,
         "Currency": "AUD",
         "CostCentres": [{"Name": cc, "Items": items} for cc, items in sorted(simpro_centres.items())],
-        "SubtotalExTax": live_costing.get("subtotal_ex_gst"),
+        "SubtotalExTax": live_costing.get("total_ex_gst", live_costing.get("subtotal_ex_gst")),
         "TotalIncTax": live_costing.get("grand_total_inc_gst"),
     }
 
