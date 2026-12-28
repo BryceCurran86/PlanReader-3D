@@ -91,7 +91,7 @@ def _cupboard(lines, hinge, way, leaf_mm: float, open_side: float, mm: float) ->
 
 
 def told_apart(arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> dict[int, str]:
-    """By place in ``arcs``: "cupboard_door", or "no_leaf_drawn" for a curve that is no door at all."""
+    """By place in ``arcs``: "cupboard_door", "pivot_screen", or "no_leaf_drawn" for a curve that is no door at all."""
     if not arcs:
         return {}
     solid, every = _lines(drawings), _lines(drawings, dashed=True)
@@ -105,6 +105,11 @@ def told_apart(arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], mm_pe
                 _leaf_drawn(every, a.centre, o, leaf, mm_per_pt) and _cupboard(solid, a.centre, way, leaf, -(o[0]) * way[1] + o[1] * way[0], mm_per_pt)
                 for way, o in (ways, ways[::-1])):
             out[k] = "cupboard_door"
+    # a leaf drawn swinging both ways off one pivot is a glass screen's; a doorway's leaf is hung to swing one way
+    for k, a in enumerate(arcs):
+        if k not in out and any(b is not a and math.dist(a.centre, b.centre) * mm_per_pt <= 5.0 and abs(a.radius_pt - b.radius_pt) <= 0.03 * a.radius_pt
+                                and math.dist(a.mid, b.mid) > 0.5 * a.radius_pt for b in arcs):
+            out[k] = "pivot_screen"
     # the rest of a row of doors along one front: the same leaf, a leaf or two along
     grown = True
     while grown:

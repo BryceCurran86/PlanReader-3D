@@ -1805,6 +1805,53 @@ def _under_white_patches(drawings, read_so_far, *, mm_per_pt: float, words, tag_
     return out
 
 
+HINGE_AT_THE_JAMB_MM, OFF_THE_GAP_MM, LEAF_IN_GAP_MM = 130.0, 80.0, (-60.0, 200.0)
+
+
+def hang_the_swings_left_over(openings, abstained, arcs, mm_per_pt: float) -> list[dict[str, Any]]:
+    """A gap in a wall read as an open passage, with a swing hung at its jamb that fits it, is that door. Returns the swings still left over.
+
+    ``openings`` are changed in place. A swing at a door already read is that door's too, and is not left over."""
+    if not mm_per_pt or not abstained:
+        return list(abstained)
+    left = [(x, next((a for a in arcs if math.dist(a.centre, x["centre_pdf_pts"]) < 0.01), None)) for x in abstained]
+    gone: set[int] = set()
+    for o in openings:
+        if o.get("opening_category") not in ("open_passage", "door") or not o.get("bounds_pdf_pts"):
+            continue
+        b = [float(v) for v in o["bounds_pdf_pts"]]
+        ax = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        wide = (b[ax + 2] - b[ax]) * mm_per_pt
+        here = []
+        for k, (_x, a) in enumerate(left):
+            if a is None or k in gone:
+                continue
+            c = a.centre
+            end = min((0, 1), key=lambda e: abs(c[ax] - b[ax + 2 * e]))
+            if abs(c[ax] - b[ax + 2 * end]) * mm_per_pt <= HINGE_AT_THE_JAMB_MM and max(b[1 - ax] - c[1 - ax], c[1 - ax] - b[3 - ax]) * mm_per_pt <= OFF_THE_GAP_MM:
+                here.append((k, end, a))
+        fits = lambda leaves: LEAF_IN_GAP_MM[0] <= wide - leaves * mm_per_pt <= LEAF_IN_GAP_MM[1]
+        single = [h for h in here if fits(h[2].radius_pt)]
+        pair = len(here) == 2 and here[0][1] != here[1][1] and abs(here[0][2].radius_pt - here[1][2].radius_pt) <= 0.1 * here[0][2].radius_pt and fits(2 * here[0][2].radius_pt)
+        hung = here if pair else single if len(single) == 1 else []
+        if not hung:
+            continue
+        gone.update(h[0] for h in hung)
+        if o["opening_category"] == "door":
+            continue
+        shut = []
+        for _k, end, a in hung:
+            ends = sorted((a.start, a.end), key=lambda e, a=a, end=end: -(e[ax] - a.centre[ax]) * (1 if end == 0 else -1))
+            shut.append((a, ends[0], ends[1]))
+        o.update(kind="double_swing" if pair else "swing", opening_category="door", detector="drawn_swing_arc",
+                 hinge_pdf_pts=[[round(v, 3) for v in a.centre] for a, _s, _o in shut],
+                 closed_line_pdf_pts=[[round(v, 3) for v in shut[0][0].centre], [round(v, 3) for v in (shut[1][0].centre if pair else shut[0][1])]],
+                 open_leaf_end_pdf_pts=[[round(v, 3) for v in open_] for _a, _s, open_ in shut],
+                 measured_leaf_width_mm=round(sum(a.radius_pt for a, _s, _o in shut) / len(shut) * mm_per_pt, 1), printed_width_mm=o.get("printed_width_mm"), printed_label=o.get("printed_label"),
+                 width_reconciliation_status="drawn_leaf_only_no_printed_width", arc_path_indices=sorted({i for a, _s, _o in shut for i in a.paths}))
+    return [x for k, (x, _a) in enumerate(left) if k not in gone]
+
+
 def _what_they_are(abstained, arcs, drawings, mm_per_pt) -> list[dict[str, Any]]:
     """The swings no opening was found for, with a cupboard's door or a curve that is no door told from a doorway that was missed."""
     from pb_residential_swings_not_doors import told_apart
@@ -2218,6 +2265,7 @@ def detect_drawn_plan_openings(
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
+    abstained = hang_the_swings_left_over(openings, abstained, arcs, mm_per_pt)
     for o in openings if storey else ():
         for key in ("label", "named_by"):
             if re.fullmatch(r"[WD]-?\d{1,3}[A-Z]?", str(o.get(key) or "")):
