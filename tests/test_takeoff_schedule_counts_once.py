@@ -159,3 +159,10 @@ def test_eaves_with_no_width_stay_on_the_list_and_are_held():
     # a roof plan that shows no eaves, or a floor with no roof edge, asks nothing
     for s in (roof("eave_overhang_not_documented_on_sheets", {"eave_widths_mm": []}), roof("eave_overhang_not_documented_on_sheets", {"x": 1}), build()):
         assert not [r for r in s["rows"] if r["key"] == "soffit" and r["quantity"] is None]
+
+
+def test_a_roof_total_measured_without_its_eaves_says_so():
+    def change(t):
+        t["roof_and_exterior"] = {"roof_and_drainage": {"status": "PROVISIONAL_ENVELOPE_ESTIMATE", "sloped_main_roof_sheeting_area_m2": 131.5, "secondary_patio_roof_sheeting_area_m2": 34.5,
+                                                        "eave_overhang_basis": "eave_overhang_not_documented_on_sheets"}}
+    assert "No eaves width" in row(build(change), "roof")["note"]

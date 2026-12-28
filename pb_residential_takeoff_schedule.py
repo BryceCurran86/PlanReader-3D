@@ -642,7 +642,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     main, patio = _num(roof.get("sloped_main_roof_sheeting_area_m2")), _num(roof.get("secondary_patio_roof_sheeting_area_m2"))
     if main is not None:
         if patio:
-            add("roof", "Roof", "Total roof area, on the slope", main + patio, "m²", (), status=roof_status)
+            add("roof", "Roof", "Total roof area, on the slope", main + patio, "m²", (), status=roof_status, note="" if drawn else said)
             add("roof.main", "Roof", "Main roof", main, "m²", ("Roofing",), kind="part", of="roof", status=roof_status,
                 note=". ".join(t for t in (_words(roof.get("roof_material")), said) if t))
             add("roof.patio", "Roof", "Patio, porch and alfresco roof", patio, "m²", ("Roofing",), kind="part", of="roof", status=roof_status)
