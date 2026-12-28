@@ -6,7 +6,7 @@ type DragGain = typeof DRAG_GAINS[number];
 
 export type EditorGestureSettings = {
   magnetic: boolean;
-  magnetDistance: MagnetDistance;
+  magnetDistance: MagnetDistance; /** Drag a whole straight side at once, not just the piece picked. */ wholeSide?: boolean; /** Keep walls joined as they move. */ joined?: boolean;
   dragGain: DragGain;
 };
 
