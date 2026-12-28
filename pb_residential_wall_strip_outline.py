@@ -173,6 +173,10 @@ def envelope_of_wall_strips(envelope, drawings, openings, regions, words, *, mm_
     return out
 
 
+_COURT_RE = re.compile(r"(?:[A-Z]+\s+){0,2}(?:COURT|COURT\s?YARD|LIGHT\s?WELL)", re.IGNORECASE)          # the names open_to_sky takes out of the floor
+LEAST_WALL_ROUND_A_COURT_MM = 60.0
+
+
 def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: float, region_of_interest=None) -> dict[str, Any]:
     from shapely.geometry import LineString, Point, Polygon, box
     from shapely.ops import unary_union
@@ -205,6 +209,8 @@ def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: flo
     boxes = [(o, box(*(float(v) for v in o["bounds_pdf_pts"]))) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4]
     rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
              and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))]
+    courts = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3
+              and _COURT_RE.fullmatch(str(r.get("display_name") or "").strip())]
     if len(indoors) < FEWEST_NAMES:
         # lettering drawn as lines is no text; the names read off the sheet stand in the rooms they were read in
         for r in regions or ():
@@ -256,14 +262,19 @@ def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: flo
         def held(ps, points):
             return sum(any(g.contains(p) for g in ps) for p in points)
 
+        def held_outdoors(ps):
+            """Outdoor names inside the line. A court with walls on every side is inside it, and is taken out of the floor, slab and roof later."""
+            walled = [c for c in courts if any(g.buffer(-LEAST_WALL_ROUND_A_COURT_MM * pt, join_style=2).contains(c) for g in ps)]
+            return held(ps, [p for p in outdoors if not any(c.buffer(0.1).contains(p) for c in walled)])
+
         # a step or a roof edge drawn across a porch reads like a sill: it goes if the rooms stay enclosed without it
         for gap in sorted(gaps, key=lambda g: -g.area):
-            now = held(parts, outdoors)
+            now = held_outdoors(parts)
             if not now:
                 break
             fewer = [g for g in gaps if g is not gap and not (g.intersection(gap).area > 0.6 * min(g.area, gap.area))]
             tried = outline([body, *fewer])
-            if held(tried, outdoors) < now and held(tried, indoors) == held(parts, indoors):
+            if held_outdoors(tried) < now and held(tried, indoors) == held(parts, indoors):
                 gaps, parts = fewer, tried
         parts = [g for g in parts if any(g.contains(p) for p in indoors)]
         if not parts:
@@ -272,7 +283,7 @@ def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: flo
         whole = unary_union(parts)
         room = unary_union(rooms)
         around = whole.buffer(150.0 * pt)
-        if held(parts, outdoors):
+        if held_outdoors(parts):
             fault = "a_porch_or_balcony_is_inside_the_line"
         elif any(g.intersection(room).area < 0.1 * g.area for g in parts):
             fault = "a_building_with_no_room_read_in_it"
