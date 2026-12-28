@@ -664,6 +664,9 @@ def compute_material_purchasing_packs(
     order("Insulation", "Ceiling batts (7.0 m² pack)", ["insulation.ceiling"], 5.0, 7.0, "batt packs")
     order("Insulation", "Outside wall batts (8.6 m² pack)", ["insulation.wall"], 5.0, 8.6, "batt packs")
     order("Insulation", "Roof blanket (60 m² roll)", ["insulation.roof"], 10.0, 60.0, "60 m² rolls")
+    order("Concreting", "Concrete for the ground slab, before footings and beams", ["slab_volume"], 5.0, 0.2, "loads of 0.2 m³")
+    order("Concreting", "Concrete for the upper floor slab", ["slab_upper_volume"], 5.0, 0.2, "loads of 0.2 m³")
+    order("Bricklaying", "Face bricks", ["bricks"], 5.0, 500.0, "packs of 500")
     order("Framing", "Wall plates, one bottom and two top (4.8 m lengths)", ["plates"], 8.0, 4.8, "4.8 m lengths")
     cut = framing_cutting_list or {}
     if cut.get("total_studs_count") and cut.get("stud_stock_length_m"):

@@ -18,9 +18,9 @@ from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA_VERSION = "pb_residential_takeoff_schedule.v1"
 SECTIONS = ("Floors", "Ceilings", "Internal walls", "External walls", "Doors and windows", "Skirting, architraves and cornice",
-            "Wet areas", "Cabinetry", "Framing", "Stairs", "Roof", "Slab", "Insulation", "Electrical and plumbing", "Demolition")
+            "Wet areas", "Cabinetry", "Framing", "Structural members", "Masonry", "Stairs", "Roof", "Slab", "Insulation", "Electrical and plumbing", "Demolition")
 ALL_TRADES = ("Painting", "Plastering", "Flooring", "Tiling", "Waterproofing", "Carpentry", "Cabinetry", "Glazing", "Cladding",
-              "Roofing", "Concreting", "Insulation", "Electrical", "Plumbing", "Demolition")
+              "Roofing", "Concreting", "Bricklaying", "Insulation", "Electrical", "Plumbing", "Demolition")
 MEASURED, ESTIMATE, REVIEW = "Measured", "Estimate", "Needs review"
 CONFIRMED = "Confirmed by you"
 _TOLERANCE = 0.02
@@ -623,6 +623,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add("plates", "Framing", "Wall plates, one bottom and two top", fr.get("total_wall_plates_lm"), "lm", ("Carpentry",), status=outline_status)
     add("lintels", "Framing", "Lintels, with 150 mm bearing each end", fr.get("total_lintel_order_length_lm"), "lm", ("Carpentry",),
         note=f"{fr.get('lintel_count')} openings")
+    from pb_residential_structure import add_structure_rows, lintels_by_width
+    for b in lintels_by_width(fr.get("lintels") or ()):
+        add("lintels." + re.sub(r"\W+", "_", b["width"].replace(",", "")), "Framing", f"Over openings {b['width']} wide", b["length_lm"], "lm", (), kind="part", of="lintels",
+            note=f"{b['count']} {'opening' if b['count'] == 1 else 'openings'}")
     at = steel.get("stud_spacing_by_wall_mm") or {}
     add("studs", "Framing", "Studs", steel.get("estimated_stud_count"), "No.", ("Carpentry",), status=ESTIMATE,
         note=f"Outside walls at {at['external']} mm and inside walls at {at['internal']} mm centres, as printed. Extra studs at corners and openings are not in it"
@@ -688,6 +692,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if basement_past_the_floor_above_m2 >= 1.0:
         add("slab_over_basement", "Slab", "Slab over the basement, outside the floor above", basement_past_the_floor_above_m2, "m²", ("Concreting",), status=REVIEW,
             note="The basement reaches past the walls of the floor above it. That part needs a slab over it, and is not in any floor's slab area. Not in the priced quote")
+    add_structure_rows(add, takeoff, trades, wall_height_mm=(trades.get("structure") or {}).get("wall_height_mm"),
+                       outer_wall_m2=next((r["quantity"] for r in t.rows if r["key"] == "outer_wall" and r["status"] != REVIEW), None),
+                       cladding=tuple(outside.get("all_detected_cladding_systems") or ()), slab_m2=None if slab_held else _num(slab_total),
+                       slab_edge_lm=_num(slab.get("slab_edge_perimeter_lm")), on_ground=stands_on_the_ground, estimate=ESTIMATE, measured=MEASURED)
     add("slab_volume", "Slab", "Slab concrete", slab.get("slab_topping_concrete_volume_m3"), "m³", ("Concreting",), status=slab_status)
 
     batts = detail.get("insulation") or {}

@@ -81,7 +81,7 @@ def slope_edges(faces: Sequence[Mapping[str, Any]], roof: Any, house: Any = None
     if got["high_edge"] > 1.05 * low_sides or (back_to_back and not got["ridge"] + got["hip"] + got["box_gutter"] and got["high_edge"] + got["wall_flashing"] > 0.5 * low_sides):
         return {}                                            # slopes that climb towards each other and never meet: the roof was not read whole
     got.pop("low_edge", None)
-    return {**{f"{k}_lm": round(v, 2) for k, v in got.items() if v >= 0.3}, "gable_wall_m2": round(gable_m2, 2), "high_wall_m2": round(high_m2, 2)}
+    return {**{f"{k}_lm": round(v, 2) for k, v in got.items() if v >= (1.0 if k in ("high_edge", "wall_flashing") else 0.3)}, "gable_wall_m2": round(gable_m2, 2), "high_wall_m2": round(high_m2, 2)}
 
 
 def _low_eave(face: Mapping[str, Any], walls: Any, dx: float, dy: float) -> float:

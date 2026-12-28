@@ -687,6 +687,13 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         "robe_shelving": robes,
     }
     try:
+        from pb_residential_structure import structure_said
+        with fitz.open(source) as _set:
+            complete_trades["structure"] = structure_said(_set, page_index, included)
+        complete_trades["structure"]["wall_height_mm"] = heights.get("ceiling_height_mm") or heights.get("plate_height_mm")
+    except Exception:
+        logging.getLogger(__name__).exception("the structural notes for sheet %s were not read", page_index + 1)
+    try:
         from pb_residential_fitted_rooms import overheads_said, printed_tile_size, tall_units, tiles_by_room
         with fitz.open(source) as _set:
             _texts = [page_text(pg, "text") or "" for pg in _set]

@@ -40,28 +40,28 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 30. Reveals and sills by opening
 
 ## 4. Wet areas, tiling and joinery
-- [ ] 31. Wall tiles by room from tiling notes and wet area elevations
-- [ ] 32. Splashback area behind each bench
-- [ ] 33. Shower walls measured from the drawn shower, not an allowance
-- [ ] 34. Waterproofing by room against the room's own shower and bath
-- [ ] 35. Vanity, bench and cupboard lengths from the drawn joinery
-- [ ] 36. Overhead cupboards and tall units
-- [ ] 37. Benchtop area with sink and cooktop cut-outs
-- [ ] 38. Robe shelving and rails by robe
-- [ ] 39. Shower screens, mirrors and accessories
-- [ ] 40. Tile counts, adhesive and grout by room
+- [x] 31. Wall tiles by room from tiling notes and wet area elevations
+- [x] 32. Splashback area behind each bench
+- [x] 33. Shower walls measured from the drawn shower, not an allowance
+- [x] 34. Waterproofing by room against the room's own shower and bath
+- [x] 35. Vanity, bench and cupboard lengths from the drawn joinery
+- [x] 36. Overhead cupboards and tall units
+- [x] 37. Benchtop area with sink and cooktop cut-outs
+- [x] 38. Robe shelving and rails by robe
+- [x] 39. Shower screens, mirrors and accessories
+- [x] 40. Tile counts, adhesive and grout by room
 
 ## 5. Roof
-- [ ] 41. Read the roof plan's own ridges, hips and valleys
-- [ ] 42. Eaves width from the roof plan or section on each side
-- [ ] 43. Skillion, parapet and box gutter roofs
-- [ ] 44. More than one pitch or material on one roof
-- [ ] 45. Gable end wall area and barge length
-- [ ] 46. Rafters, trusses and battens by roof face
-- [ ] 47. Flashings, cappings and sarking
-- [ ] 48. Downpipes and rainheads from the roof and drainage plans
-- [ ] 49. Skylights and roof penetrations counted from the roof plan
-- [ ] 50. Roof measured by storey where a lower roof meets a wall
+- [x] 41. Read the roof plan's own ridges, hips and valleys
+- [x] 42. Eaves width from the roof plan or section on each side
+- [x] 43. Skillion, parapet and box gutter roofs
+- [x] 44. More than one pitch or material on one roof
+- [x] 45. Gable end wall area and barge length
+- [x] 46. Rafters, trusses and battens by roof face
+- [x] 47. Flashings, cappings and sarking
+- [x] 48. Downpipes and rainheads from the roof and drainage plans
+- [x] 49. Skylights and roof penetrations counted from the roof plan
+- [x] 50. Roof measured by storey where a lower roof meets a wall
 
 ## 6. Structure and framing
 - [ ] 51. Wall framing members: studs, noggings, plates by wall
