@@ -1276,6 +1276,7 @@ def _box_round_the_named_rooms(box_found: tuple[float, float, float, float], wal
 
 
 A_BUILDING_SHARE = 0.25
+ROOMS_OF_A_STOREY = 4
 
 
 def _walls_joined_on(walls, others, mm_per_pt: float) -> list[Any]:
@@ -1546,6 +1547,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_drawn_over import whole_plan_as_seen
         from pb_residential_swing_door_arcs import find_swing_arcs
         drw = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt) or drw
+        from pb_residential_one_weight_walls import walls_in_a_wall_pen
+        drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt) or drw
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
         named, _ = _collect_strips(wall_ink)
         dark = _collect_dark_painted_source_wall_strips(wall_ink)
@@ -1728,6 +1731,15 @@ def trace_outlined_vector_floor_plan(
             if n_sh > 1:
                 best_sh = 1 + int(np.argmax(s_sh[1:, cv2.CC_STAT_AREA]))
                 main_sh[l_sh == best_sh] = 255
+                # a sheet can draw a second storey beside the first: as good as the largest where it holds a floor's worth of named rooms
+                for other in range(1, n_sh):
+                    if other == best_sh or s_sh[other, cv2.CC_STAT_AREA] < A_BUILDING_SHARE * s_sh[best_sh, cv2.CC_STAT_AREA]:
+                        continue
+                    named_here = {ra["name"] for ra in room_anchors
+                                  if 0 <= int(ra["cy"] * px_per_pt) < H_px and 0 <= int(ra["cx"] * px_per_pt) < W_px
+                                  and l_sh[int(ra["cy"] * px_per_pt), int(ra["cx"] * px_per_pt)] == other}
+                    if len(named_here) >= ROOMS_OF_A_STOREY:
+                        main_sh[l_sh == other] = 255
             intr = cv2.bitwise_and(intr, main_sh)
             num_l, lbls, st, _ = cv2.connectedComponentsWithStats(intr, connectivity=4)
             found: list[dict[str, Any]] = []
