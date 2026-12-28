@@ -2192,6 +2192,16 @@ def trace_outlined_vector_floor_plan(
                 ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(missed)]
                 drawn_openings = _openings_in(drw)
 
+        if cut_at_openings is not None:
+            from pb_residential_drawn_over import doors_named_on_their_patch
+            said = doors_named_on_their_patch(drw, page_text(page, "words") or (), [o["bounds_pdf_pts"] for o in drawn_openings.get("openings") or ()], mm_per_pt=mm_per_pt)
+            if said:
+                near = 150.0 / mm_per_pt
+                hung = lambda c: any(o["bounds_pdf_pts"][0] - near <= c[0] <= o["bounds_pdf_pts"][2] + near and o["bounds_pdf_pts"][1] - near <= c[1] <= o["bounds_pdf_pts"][3] + near for o in said)
+                drawn_openings = dict(drawn_openings, status="CANDIDATE", reason=None,
+                                      openings=[*(drawn_openings.get("openings") or ()), *(dict(o, opening_id=f"patch-opening-{k:03d}") for k, o in enumerate(said, 1))],
+                                      abstained_arcs=[a for a in drawn_openings.get("abstained_arcs") or () if not hung(a["centre_pdf_pts"])])
+
         # what the estimator put right on the plan by clicking stands in place of what was read
         from pb_residential_plan_corrections import corrected_openings, corrected_outer_wall, corrected_rooms, rooms_within_the_drawn_wall
         def _drawn_lines():

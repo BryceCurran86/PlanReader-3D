@@ -5,6 +5,7 @@ PDF, and a reader that sees them finds no gap. Here each straight line loses the
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, Sequence
 
 WHITE = 0.98
@@ -165,7 +166,7 @@ def whole_plan_as_seen(drawings: Sequence[Mapping[str, Any]], swings: Sequence[A
     """The paths as the sheet shows them, where the office draws walls whole and lays a white patch at every opening; None on any other sheet.
 
     Such an office gives itself away: door swings hinge at the end of patches that cover both faces of a wall. A patch behind lettering is
-    a background for the words, not an opening, and stays out.
+    a background for the words, not an opening, and stays out, unless the words are the width of the door itself.
     """
     found: list[tuple[int, Any]] = []
     for i, d in enumerate(drawings):
@@ -173,8 +174,10 @@ def whole_plan_as_seen(drawings: Sequence[Mapping[str, Any]], swings: Sequence[A
             continue
         x0, y0, x1, y1 = shape.bounds
         long, deep = max(x1 - x0, y1 - y0) * mm_per_pt, min(x1 - x0, y1 - y0) * mm_per_pt
-        if LENGTH_MM[0] <= long <= LENGTH_MM[1] and DEPTH_MM[0] <= deep <= DEPTH_MM[1] and not any(
-                x0 <= (float(w[0]) + float(w[2])) / 2 <= x1 and y0 <= (float(w[1]) + float(w[3])) / 2 <= y1 for w in words):
+        on_it = [str(w[4]) for w in words if x0 <= (float(w[0]) + float(w[2])) / 2 <= x1 and y0 <= (float(w[1]) + float(w[3])) / 2 <= y1] if (
+            LENGTH_MM[0] <= long <= LENGTH_MM[1] and DEPTH_MM[0] <= deep <= DEPTH_MM[1]) else None
+        # "870" on a patch a little longer than that is the door's own width, not words the patch was laid for
+        if on_it is not None and all(re.fullmatch(r"\d{3,4}", t) and -30.0 <= long - int(t) <= 200.0 for t in on_it):
             found.append((i, shape))
     found += [(next((k for k, d in enumerate(drawings) if int(d.get("seqno") or 0) > at), len(drawings)), shape) for at, shape in pictures]
     if len(found) < FEWEST_HUNG:
@@ -208,6 +211,52 @@ def whole_plan_as_seen(drawings: Sequence[Mapping[str, Any]], swings: Sequence[A
     return _without_covered_lines(drawings, [(i, shape.buffer(EDGE_PT, join_style=2)) for i, shape in over], lambda r: True)
 
 
+def doors_named_on_their_patch(drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], taken: Sequence[Sequence[float]], *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """Each white patch laid across a wall with a door's width printed on it, "870", where no opening was read.
+
+    A leaf drawn as a thin box in the wall beside the patch slides into it. For a sheet known to paint its openings out."""
+    from shapely.geometry import box
+
+    level, thin, found = [], [], []
+    for i, d in enumerate(drawings):
+        if d.get("color") is not None and min(float(c) for c in d["color"]) < WHITE:
+            for item in d.get("items") or ():
+                if item[0] == "l":
+                    a, b = item[1], item[2]
+                    for ax in (0, 1):
+                        if abs(a[1 - ax] - b[1 - ax]) <= 0.1 and abs(a[ax] - b[ax]) * mm_per_pt >= LENGTH_MM[0]:
+                            level.append((i, ax, float(a[1 - ax]), min(a[ax], b[ax]), max(a[ax], b[ax])))
+                elif item[0] in ("re", "qu"):
+                    r = item[1] if item[0] == "re" else item[1].rect
+                    if 15.0 <= min(r.width, r.height) * mm_per_pt <= 60.0 and max(r.width, r.height) * mm_per_pt >= 500.0:
+                        thin.append((r.x0, r.y0, r.x1, r.y1))
+        if d.get("fill") is not None and (shape := _patch(d)) is not None:
+            found.append((i, shape))
+    out: list[dict[str, Any]] = []
+    for i, shape in found:
+        x0, y0, x1, y1 = shape.bounds
+        ax = 0 if x1 - x0 >= y1 - y0 else 1
+        long, deep = max(x1 - x0, y1 - y0) * mm_per_pt, min(x1 - x0, y1 - y0) * mm_per_pt
+        on_it = [str(w[4]) for w in words if x0 <= (float(w[0]) + float(w[2])) / 2 <= x1 and y0 <= (float(w[1]) + float(w[3])) / 2 <= y1]
+        if len(on_it) != 1 or not re.fullmatch(r"\d{3,4}", on_it[0]) or not DOOR_WIDE_MM[0] <= int(on_it[0]) <= DOOR_WIDE_MM[1] or not (
+                -30.0 <= long - int(on_it[0]) <= 200.0 and DEPTH_MM[0] <= deep <= DEPTH_MM[1]):
+            continue
+        whole = shape.buffer(EDGE_PT)
+        if not _walls_under(shape, [row[1:] for row in level if row[0] < i]) or any(
+                box(*b).intersection(whole).area > 0.1 * min(box(*b).area, shape.area) for b in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+            continue
+        lo, hi, b0, b1 = (x0, x1, y0, y1) if ax == 0 else (y0, y1, x0, x1)
+        slides = any((t[2] - t[0] >= t[3] - t[1]) == (ax == 0) and b0 - 0.3 <= t[1 - ax] and t[3 - ax] <= b1 + 0.3
+                     and (t[ax] < lo - 1.0 and t[ax + 2] <= hi - 0.5 * (hi - lo) or t[ax + 2] > hi + 1.0 and t[ax] >= lo + 0.5 * (hi - lo)) and t[ax + 2] >= lo - 2.0 and t[ax] <= hi + 2.0
+                     for t in thin)
+        out.append({"axis": "horizontal" if ax == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in shape.bounds], "gap_width_mm": float(on_it[0]), "printed_width_mm": float(on_it[0]),
+                    "measured_opening_width_mm": round(long, 1), "wall_thickness_mm": round(deep, 1), "glazing_line_count": 0, "inner_line_intervals_pdf_pts": [], "gap_kind": "between_drawn_jambs",
+                    "kind": "wall_gap_named_by_width", "opening_category": "cavity_slider" if slides else "door", "detector": "white_patch_with_a_door_width", "label": None, "tag_bound": False,
+                    "physical_opening_authenticated": False, "evidence_basis": "patch_over_a_wall_with_the_doors_width_printed_on_it"})
+    return out
+
+
+DOOR_WIDE_MM = (520, 1300)
 GLASS_SHARE, SASH_SHARE = 0.9, 0.6     # a sash drawn as a thin rectangle stops short of the frame; it counts where the schedule gives the width
 
 
@@ -269,4 +318,4 @@ def frames_with_glass(drawings: Sequence[Mapping[str, Any]], tags: Mapping[str, 
     return out
 
 
-__all__ = ["as_seen", "frames_with_glass", "whole_plan_as_seen"]
+__all__ = ["as_seen", "doors_named_on_their_patch", "frames_with_glass", "whole_plan_as_seen"]
