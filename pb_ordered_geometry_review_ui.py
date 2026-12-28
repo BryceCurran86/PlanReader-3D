@@ -605,6 +605,11 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                            "Floor tiles (m²)": r["floor_tiles_m2"], "Wall tiles (m²)": r["wall_tiles_m2"], "Tiles, 10% waste (No.)": r.get("tiles_no"),
                                            "Adhesive (20 kg bags)": r.get("adhesive_20kg_bags"), "Grout (kg)": r.get("grout_kg")} for r in by_room],
                                          use_container_width=True, hide_index=True)
+                        points = ((nine_trade.get("complete_trades") or {}).get("services") or {}).get("points_by_room") or []
+                        if points:
+                            st.caption("Electrical points by room, each given to the nearest room name on the electrical plan:")
+                            st.dataframe([{"Room": r["room"], "Points": r["total"], "What they are": ", ".join(f"{n} {k}" for k, n in r["points"].items())} for r in points],
+                                         use_container_width=True, hide_index=True)
                         audit_ops = audit.get("openings") or []
                         if audit_ops:
                             st.caption(f"Opening Schedule ({audit.get('host_bound_count', 0)}/{len(audit_ops)} wall-host bound):")

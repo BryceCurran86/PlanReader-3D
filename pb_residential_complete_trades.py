@@ -618,7 +618,7 @@ def compute_ncc_waterproofing_takeoff(
         sclass = class_by_id.get(rid, "")
         is_bath_ens = bool(re.search(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE)\b", dn, re.IGNORECASE))
         is_laundry = bool(re.search(r"\b(?:LAUNDRY|L['\u2019]?DRY)\b", dn, re.IGNORECASE))
-        if not (is_bath_ens or is_laundry or sclass == "wet_area"):
+        if not (is_bath_ens or is_laundry or sclass == "wet_area" or rid in on_plan):      # a shower drawn in it makes any room wet
             continue
         poly = _polygon_from_region(reg)
         if poly is None:

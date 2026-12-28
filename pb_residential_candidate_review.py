@@ -694,6 +694,14 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     except Exception:
         logging.getLogger(__name__).exception("the structural notes for sheet %s were not read", page_index + 1)
     try:
+        from pb_residential_services import services_said
+        site_pages = [int(s["page_index"]) for s in (registration or {}).get("sheets") or () if "site" in str(s.get("sheet_role") or s.get("role") or "").lower() and isinstance(s.get("page_index"), int)]
+        with fitz.open(source) as _set:
+            complete_trades["services"] = services_said(_set, page_index, included, elec_plumb["electrical"], fitted, mm_per_pt=result.get("mm_per_pt") or scale, site_pages=site_pages,
+                                                         words=_set[page_index].get_text("words") or result.get("ocr_words") or ())
+    except Exception:
+        logging.getLogger(__name__).exception("the services on sheet %s were not read", page_index + 1)
+    try:
         from pb_residential_fitted_rooms import overheads_said, printed_tile_size, tall_units, tiles_by_room
         with fitz.open(source) as _set:
             _texts = [page_text(pg, "text") or "" for pg in _set]

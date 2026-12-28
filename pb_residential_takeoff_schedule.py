@@ -767,6 +767,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         if counts:
             checks.append(_check(f"{trade} points add up", found.get("total_fixture_count"), list(counts.values()), "No."))
 
+    from pb_residential_services import add_service_rows
+    add_service_rows(add, t.rows, trades, estimate=ESTIMATE, review=REVIEW)
+
     shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in [*floors, *courts, *voids]], m.get("mm_per_pt"))
     if regions:
         checks.append({"check": "No two rooms cover the same floor", "total": 0, "sum_of_parts": round(sum(s["shared_floor_m2"] for s in shared), 3),

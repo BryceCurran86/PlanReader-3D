@@ -13,7 +13,7 @@ BRICKS_PER_M2, BLOCKS_PER_M2 = 48.5, 12.5
 MESH_LAP = 1.15
 _SCHEDULE_RE = re.compile(r"\b(?:MEMBER|BEAM|STEEL|STRUCTURAL|FOOTING|PIER|COLUMN|POST|LINTEL|PAD)S?\s+SCHEDULE\b", re.IGNORECASE)
 _MARK_RE = re.compile(r"^(?:SB|TB|RB|FB|SL|PF|SF|BP|MB|[BCFLP])\d{1,2}[A-Z]?$")
-_SIZE_RE = re.compile(r"\b\d{2,3}\s*(?:PFC|UB|UC|WB|WC)\s*\d*(?:\.\d+)?|\b\d{2,3}\s*[xX\u00d7]\s*\d{2,3}(?:\s*[xX\u00d7]\s*\d+(?:\.\d+)?)?\s*(?:SHS|RHS|CHS|EA|UA|LVL|MGP\s?\d\d|F\d\d|HWD|GL\d*|HYSPAN)\b"
+_SIZE_RE = re.compile(r"\b\d\s*(?:TIMBER\s+)?STUDS?\s+\d{2,3}\s*[xX]\s*\d{2}\b|\b\d{2,3}\s*(?:PFC|UB|UC|WB|WC)\s*\d*(?:\.\d+)?|\b\d{2,3}\s*[xX\u00d7]\s*\d{2,3}(?:\s*[xX\u00d7]\s*\d+(?:\.\d+)?)?\s*(?:SHS|RHS|CHS|EA|UA|LVL|MGP\s?\d\d|F\d\d|HWD|GL\d*|HYSPAN)\b"
                       r"|\b\d{2,4}\s*(?:MM)?\s*(?:DIA|\u00d8|\u00f8)[^,;]{0,20}(?:PIER|FOOTING)?|\b\d{3,4}\s*[xX\u00d7]\s*\d{3,4}(?:\s*[xX\u00d7]\s*\d{3,4})?\b", re.IGNORECASE)
 _POST_RE = re.compile(r"\b(\d{2,3})\s*[xX\u00d7]\s*(\d{2,3})(?:\s*[xX\u00d7]\s*\d+(?:\.\d+)?)?\s*(?:MM)?\s*(?:(SHS|RHS)\b(?:\s+POSTS?)?|((?:TIMBER|STEEL|TREATED\s+PINE|HWD|HARDWOOD|BRICK|MASONRY)\s+)?(POSTS?|COLUMNS?|PIERS?)\b)", re.IGNORECASE)
 _BRACING_RE = re.compile(r"\bBRACING\s+SCHEDULE\s+([A-Z])\b[^=]{0,40}=\s*(\d+(?:\.\d+)?)\s*KN", re.IGNORECASE)
@@ -38,7 +38,7 @@ def member_schedule(doc: Any) -> list[dict[str, Any]]:
             continue
         for head in heads:
             for t, b in rows:
-                first = t.split(" ")[0].strip(".:")
+                first = re.sub(r"\(\d\)$", "", t.split(" ")[0].strip(".:"))
                 if not _MARK_RE.match(first) or b[1] < head[1] - 2 or first in marks:
                     continue
                 beside = " ".join(q for q, c in sorted(rows, key=lambda r: r[1][0]) if abs((c[1] + c[3]) - (b[1] + b[3])) / 2.0 <= 4.0 and c[0] >= b[0] - 1 and c[0] - b[2] <= 260.0)
@@ -78,7 +78,10 @@ def posts_on_the_plan(page: Any, house: Optional[Sequence[float]], reach_pt: flo
 
 def structure_said(doc: Any, page_index: int, regions: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     texts = [" ".join((page_text(p, "text") or "").split()) for p in doc]
-    bracing = {m.group(1).upper(): float(m.group(2)) for t in texts for m in _BRACING_RE.finditer(t)}
+    read = list(dict.fromkeys((i, m.group(1).upper(), float(m.group(2))) for i, t in enumerate(texts) for m in _BRACING_RE.finditer(t)))
+    pages = {i for i, _s, _kn in read}
+    # two buildings, or two storeys, each have a schedule A on a plan of their own
+    bracing = {s if len(pages) == 1 else f"{s} on PDF page {i + 1}": kn for i, s, kn in read}
     slab = {f"SL{m}" for t in texts if re.search(r"\bSLAB\b", t, re.IGNORECASE) for m in _SLAB_MESH_RE.findall(t) if m in ("52", "62", "72", "81", "82", "92", "102")}
     trench = {(int(n), int(d)) for t in texts for n, d in _TRENCH_RE.findall(t)}
     pts = [p for r in regions or () for p in r.get("polygon_pdf_pts") or ()]
@@ -110,7 +113,7 @@ def add_structure_rows(add: Any, takeoff: Mapping[str, Any], trades: Mapping[str
             add("noggings", "Framing", "Noggings between studs", float(run) * rows, "lm", ("Carpentry",), status=estimate,
                 note=f"{rows} {'row' if rows == 1 else 'rows'} in walls {wall_height_mm:,.0f} mm high, so no stud is held further apart than 1,350 mm. Openings are not taken out")
     for schedule, kn in sorted((said.get("bracing_kn") or {}).items()):
-        add(f"bracing.{schedule.lower()}", "Framing", f"Bracing strength needed, schedule {schedule}", kn, "kN", ("Carpentry",), status=measured, note="As printed on the bracing plan")
+        add("bracing." + re.sub(r"\W+", "_", schedule.lower()), "Framing", f"Bracing strength needed, schedule {schedule}", kn, "kN", ("Carpentry",), status=measured, note="As printed on the bracing plan")
     for m in said.get("members") or ():
         if m["count"]:
             add(f"member.{m['mark'].lower()}", "Structural members", f"{m['mark']}: {m['size']}", m["count"], "No.", ("Carpentry",), status=estimate,
