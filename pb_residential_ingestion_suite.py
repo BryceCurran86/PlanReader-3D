@@ -1307,6 +1307,7 @@ def trace_outlined_vector_floor_plan(
     ocr_engine: Any = None,
     dpi_ocr: int = 180,
     read_at_mm_per_pt: Optional[float] = None,
+    grey_walls: bool = False,
 ) -> dict[str, Any]:
     """General ISO-128 CAD wall + drawn-frame + ROI-OCR floor plan review tracer.
 
@@ -1512,6 +1513,9 @@ def trace_outlined_vector_floor_plan(
 
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
         drw = shared_native_drawings(page)
+        if grey_walls:
+            from pb_residential_grey_walls import old_walls_in_black
+            drw = old_walls_in_black(drw, mm_per_pt)
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
         named, _ = _collect_strips(wall_ink)
         dark = _collect_dark_painted_source_wall_strips(wall_ink)
@@ -2405,6 +2409,16 @@ def trace_outlined_vector_floor_plan(
             else "printed_overall_size" if scale_cross_check.get("status") in ("VERIFIED", "PARTIAL")
             else "printed_room_areas" if areas_confirm_scale(regions, printed_area_places, mm_per_pt)
             else "ordinary_door_widths" if doors_confirm_scale(drawn_openings.get("openings") or ()) else None)
+        if not grey_walls and exterior_wall_envelope.get("status") != "CANDIDATE":
+            # the black walls alone do not close: on an alteration plan the old house may be drawn in grey beside them
+            from pb_residential_grey_walls import grey_wall_tone
+            if grey_wall_tone(shared_native_drawings(page), mm_per_pt) is not None:
+                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr,
+                                                         read_at_mm_per_pt=read_at_mm_per_pt, grey_walls=True)
+                if again.get("source_sha256") != digest or again.get("page_index") != page_index:
+                    raise ValueError("outlined_vector_retry_source_identity_mismatch")
+                if again.get("status") == "CANDIDATE" and (again.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE":
+                    return again
         if scale_confirmed_by is None and not read_at_mm_per_pt:
             others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
             for other in others:

@@ -818,6 +818,7 @@ MAX_GAP_LINES = 6000
 BESIDE_A_ROOM_NAME = frozenset("EX EXISTING NEW PROPOSED ROOM SUITE AREA OPEN PLAN".split())
 ROUND_THE_PLAN_MM = 3000.0
 NAME_SLIP_MM = 900.0
+SAME_LINE_MM = 200.0
 
 
 FADED_TEXT_MIN_GREY = 0.55
@@ -900,7 +901,32 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
         if not any(s.distance(Point(x, y)) * mm_per_pt <= (NAME_SLIP_MM if text in (r.get("labels") or ()) else 0.0) for r, s in named) and plan.contains(Point(x, y)) and not re.search(r"\d{3}", text) and {
                 w for w in re.findall(r"[A-Z']{2,}", pattern.sub(" ", text.upper()))} <= BESIDE_A_ROOM_NAME:
             left.append(text)
+    if outline is not None:
+        left += _names_just_past_the_wall(names, outline, named, pattern, mm_per_pt=mm_per_pt, faded=faded)
     return sorted(set(left))
+
+
+def _names_just_past_the_wall(names, outline, named, pattern, *, mm_per_pt: float, faded=()) -> list[str]:
+    """A room built onto the house whose own walls were not read, as a sunroom of light frames: its name stands by itself close to the wall.
+
+    The same names stand along the dimension lines too. Those share a line with one another, carry a size, or name a room already read."""
+    from shapely.geometry import Point
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    read = {" ".join(str(t).upper().split()) for r, _s in named for t in [*(r.get("labels") or ()), *str(r.get("display_name") or "").split(" / ")]}
+    line = SAME_LINE_MM / mm_per_pt
+    past = [(t, x, y) for t, x, y in names if 0 < outline.distance(Point(x, y)) * mm_per_pt <= ROUND_THE_PLAN_MM]
+    out = []
+    for text, x, y in past:
+        said = " ".join(text.upper().split())
+        if (re.search(r"\d{2}", said) or said in read or OUTDOOR_SPACE_RE.search(said) or NOT_FLOOR_RE.search(said) or not pattern.fullmatch(said)
+                or any(s.contains(Point(x, y)) for _r, s in named)
+                or any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in faded)
+                or any((u, v) != (x, y) and (abs(u - x) <= line or abs(v - y) <= line) for _t, u, v in past)):
+            continue
+        out.append(text)
+    return out
 
 
 def names_a_room_in_words(name: str) -> bool:
