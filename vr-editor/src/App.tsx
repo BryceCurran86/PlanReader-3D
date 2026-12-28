@@ -38,8 +38,8 @@ import {
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
 import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
-import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
-import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
+import {SLAB_KINDS,SLAB_FINISHES,SLAB_SHAPES,SLAB_SHAPE_LABELS,slabArea,slabVolume,slabCorners,slabFromCorners,editSlabCorner,addIndependentSlab} from "./independentSlabs";
+import type {IndependentSlab,SlabKind,SlabFinish,SlabShape} from "./independentSlabs";
 import { freshSlabHistory, recordSlabEdit, replaceSlab, stepSlabHistory } from "./slabHistory";
 import {newSlabOverlaps} from "./slabEdgeSnap";
 import { restoreStarterGeometry, sameStarterDesign, starterResetDestination } from "./starterReset";
@@ -52,14 +52,24 @@ import type {AutoFenceSettings} from "./siteFenceFallback";
 import type {LiningBoard} from "./constructionLiningVisual";
 import type {LayerOverrides} from "./constructionLayers";
 import {itemLayerVisible,itemLayer} from "./constructionLayers";
-import { activeControl, EMPTY_RESIZE_HISTORY, historyShortcut, historyTarget, recordResize, stepResize } from "./editorControls";
-import type { ControlMode, HistoryAction, HistoryTarget, ResizeHistory } from "./editorControls";
+import { activeControl, historyShortcut, historyTarget } from "./editorControls";
+import type { ControlMode, HistoryAction, HistoryTarget } from "./editorControls";
 import { DEFAULT_GESTURE_SETTINGS, DRAG_GAINS } from "./editorGestureSettings";
 import { MAGNET_DISTANCES } from "./wallMagnet";
-import { FootprintTools } from "./FootprintTools";
-import {commitLocalFootprint} from "./localFootprintEdit";
-import { footprintBounds, footprintDepth, footprintWidth, originalPlacement, previewFootprint, sameFootprint, projectWall, projectCeiling } from "./footprintResize";
-import type { FootprintBounds } from "./footprintResize";
+import {FindOption,KeyCard,ToolboxBar} from "./Toolbox";
+import type {ToolboxId} from "./desktopKeys";
+import {TOOLBOXES} from "./desktopKeys";
+import {roofSpace} from "./roofSpace";
+import {ClashPanel,useClashes} from "./ClashPanel";
+import {NudgeCard,wallEnds} from "./NudgeCard";
+import type {NudgeDirection,NudgeTarget} from "./NudgeCard";
+import type {PlanMarker} from "./axisMarkers";
+import {squareResult} from "./buildPlacement";
+import {carryWallItems} from "./squareItems";
+import {furthest,squareDelta,wallSide,wallsToMove} from "./squareWallEdit";
+import type {SquareMove} from "./buildPlacement";
+import { footprintBounds, originalPlacement, projectWall, projectCeiling } from "./footprintResize";
+import type { FootprintProjection } from "./footprintResize";
 import { CataloguePricingPanel } from "./CataloguePricingPanel";
 import { isRoughIn } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
@@ -68,7 +78,8 @@ import { ITEM_CATALOGUE, getCatalogueItem, itemCanRotate } from "./itemCatalogue
 import { applyWallPaintBatch, restoreSurfaceFinishes, originalLocalFixture, restoreLocalFloorFixture, currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
 import type { ItemDraft, ItemHit, PlacedItem } from "./itemPlacement";
 import type { ItemAction } from "./catalogueMenu";
-import { activeStart, buildGuide, EMPTY_BUILD, newPlacementId, STARTING_SIZES, updateBuild } from "./buildPlacement";
+import {roomFloorCentre} from "./roomFloorRegions";
+import { activeStart, millimetrePoint, viewRelativeNudge, buildGuide, EMPTY_BUILD, newPlacementId, STARTING_SIZES, updateBuild } from "./buildPlacement";
 import type { BuildAction, BuildState, WallVisual } from "./buildPlacement";
 import {CeilingPolygonPanel} from "./CeilingPolygonPanel";
 import { LocalOutlinePanel } from "./LocalOutlinePanel";
@@ -112,6 +123,18 @@ import {
   type CoPresenceRole,
 } from "./vrCoPresence";
 import { buildCommercialProposalHtml, buildTradeBoqCsv } from "./commercialProposal";
+import {
+  AU_BENCHTOP_SWATCHES,
+  AU_CABINETRY_SWATCHES,
+  AU_COLORBOND_SWATCHES,
+  AU_DULUX_WALL_SWATCHES,
+  AU_FLOOR_SWATCHES,
+  buildSelectionsScheduleHtml,
+  computeSelectionDeltaAud,
+  type ClientSelectionRecord,
+  type FinishSwatch,
+} from "./auFinishSwatches";
+import { buildServerQrImageUrl, WebRtcVoiceRoom } from "./vrVoiceChat";
 import type { SurfaceDetail } from "./surfaceDetail";
 import { DEFAULT_INSPECTION, filterEvidence, nextReview, sourceSheets, summarizeEvidence } from "./reviewInspection";
 import { sourceDimensionCount } from "./sourceDimensions";
@@ -125,6 +148,14 @@ const NO_ITEMS: readonly PlacedItem[] = [];
 
 const EMPTY_SLAB_HISTORY = freshSlabHistory();
 
+/** Cut each wall where another one meets it, so every length can be moved by itself. Skipped if any fitting would be lost. */
+function splitAtJunctions(scene:SceneManifest,from:{build:BuildState;items:ItemDraft},level:string){
+  const next=subdivideLocalJunctions(from.build,from.items,scopeKey(scene),level,STARTING_SIZES,()=>newPlacementId("wall"));
+  if(!next.count)return from;
+  const collect=(d:ItemDraft,b:BuildState)=>new Set(currentItemPlacements(d.items,scene,b.walls,false,b.ceilings).map(p=>p.id));
+  const kept=collect(next.items,next.build);
+  return [...collect(from.items,from.build)].every(id=>kept.has(id))?{build:{...next.build,history:from.build.history,future:from.build.future},items:next.items}:from;
+}
 const EMPTY_SERVICE_CONNECTIONS:ServiceConnection[]=[];
 export function App() {
   const [serviceStore,setServiceStore]=useState<{scene:SceneManifest;connections:ServiceConnection[]}|null>(null);
@@ -162,6 +193,18 @@ export function App() {
   const [lotPresetId, setLotPresetId] = useState<string>(AU_LOT_PRESETS[1].id);
   const [selectedCeilingId, setSelectedCeilingId] = useState<string>("");
   const catalogueOpen = panel === "items";
+  const [lastToolbox,setLastToolbox]=useState<ToolboxId>("walls");
+  // Other parts of the app open a panel; the toolbox shown always agrees with it.
+  const toolbox:ToolboxId=panel==="items"?"items":panel==="review"?"check":panel==="plan"?"file":panel==="settings"?(lastToolbox==="framing"?"framing":"view"):["items","check","file","framing","view"].includes(lastToolbox)?"walls":lastToolbox;
+  const inBox=(...ids:ToolboxId[])=>({"data-group":ids.join(" "),hidden:!ids.includes(toolbox)});
+  const [findOpen,setFindOpen]=useState(false);
+  const [headView,setHeadView]=useState(true);
+  const facing=useRef<[number,number]>([0,-1]);
+  const [marker,setMarker]=useState<PlanMarker|null>(null);
+  const [nudgeMm,setNudgeMm]=useState(100);
+  const [slabDraw,setSlabDraw]=useState<SlabKind|null>(null);
+  const [slabKind,setSlabKind]=useState<SlabKind>("driveway");
+  const [pickedObject,setPickedObject]=useState<{kind:"slab"|"item";id:string}|{kind:"opening";wallId:string;id:string}|null>(null);
   const [stage, setStage] = useState<ConstructionStage>("finished");
   const [windClass, setWindClass] = useState<AuWindClass>("N2");
   const [auJurisdiction, setAuJurisdiction] = useState("QLD");
@@ -170,9 +213,6 @@ export function App() {
   const [gestureSettings,setGestureSettings]=useState(DEFAULT_GESTURE_SETTINGS);
   const [liningBoard,setLiningBoard]=useState<LiningBoard>("standard");
   const [layers,setLayers]=useState<LayerOverrides>({});
-  const [resize, setResize] = useState<{
-    scene: SceneManifest; enabled: boolean; hint: string;
-  } & ResizeHistory | null>(null);
   const [catalogueSession, setCatalogueSession] = useState<CatalogueSession | null>(null);
   const [wallReview, setWallReview] = useState<{ scene: SceneManifest; proposalId: string; request: number } | null>(null);
   const wallReviewPanel = useRef<HTMLDetailsElement>(null);
@@ -227,6 +267,19 @@ export function App() {
   const [unsavedEdits, setUnsavedEdits] = useState(false);
   const [autosaveRecovery, setAutosaveRecovery] = useState<{ savedAt: string; walls: BuildState["walls"]; ceilings: BuildState["ceilings"] } | null>(null);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [auFinishesOpen, setAuFinishesOpen] = useState(false);
+  const [auSelections, setAuSelections] = useState<ClientSelectionRecord>({
+    roof: AU_COLORBOND_SWATCHES[0],
+    wall: AU_DULUX_WALL_SWATCHES[0],
+    floor: AU_FLOOR_SWATCHES[1],
+    cabinetry: AU_CABINETRY_SWATCHES[0],
+    benchtop: AU_BENCHTOP_SWATCHES[2],
+  });
+  const voiceRoomRef = useRef<WebRtcVoiceRoom | null>(null);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState("");
   const [serverRevisions, setServerRevisions] = useState<Array<{ revision_id: string; saved_at: string; walls: number; ceilings: number; items: number }>>([]);
   const [serverSignoffs, setServerSignoffs] = useState<Array<{ approval_id: string; recorded_at: string; client_name: string; builder_name: string; grand_total_inc_gst: number; notes?: string }>>([]);
   const [surfaceDetail, setSurfaceDetail] = useState<SurfaceDetail>("subtle");
@@ -242,7 +295,7 @@ export function App() {
   const [costDrawerOpen, setCostDrawerOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
-  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]}>({mode:"isometric",focus:"scene",serial:0});
+  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]; look?: [number, number, number]}>({mode:"isometric",focus:"scene",serial:0});
   const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
   const [captureSerial,setCaptureSerial]=useState(0);
   const [capture8k,setCapture8k]=useState(false);
@@ -263,8 +316,8 @@ export function App() {
   }, []);
   const inspect = (patch: Partial<InspectionSettings>) =>
     setInspection(current => ({ ...current, ...patch }));
-  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene", point?: [number, number, number]) =>
-    setCameraRequest(current => ({ mode, focus, point, serial: current.serial + 1 }));
+  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene", point?: [number, number, number], look?: [number, number, number]) =>
+    setCameraRequest(current => ({ mode, focus, point, look, serial: current.serial + 1 }));
   async function copySelectedRef() {
     const row = manifest?.objects.find(o => o.objectId === selectedId);
     if (!row) return;
@@ -366,7 +419,6 @@ export function App() {
       setPlaced(null);
       setCatalogueSession(null);
     }
-    setResize(null);
     setShellStore(origin==="starter"||origin==="scratch"?{scene:result,settings:origin==="scratch"?BLANK_BLOCK_SHELL:STARTER_SHELL}:null);
     setAddedWallSketch(null); setAddedWallBatchSketches([]); setWallReview(null);
     setSelectedId(null); setClipboardMessage(null); setCaptureStatus(null);
@@ -410,12 +462,16 @@ export function App() {
             if (latestManifest.current === data) {
               const leftOut: string[] = [];
               const restored = restoreVrReview(data, draftData, leftOut);
-              setPlaced({ scene: data, build: restored.build });
+              let split = { build: restored.build, items: restored.itemDraft };
+              for (const lv of new Set(restored.build.walls.map(w => w.levelId)))
+                split = splitAtJunctions(data, split, lv);
+              setPlaced({ scene: data, build: split.build });
               setServiceStore({ scene: data, connections: restored.services });
               setSiteStore(restored.site ? { scene: data, ...restored.site } : null);
               setSlabStore({ scene: data, history: freshSlabHistory(restored.slabs) });
               setShellStore(restored.shell ? { scene: data, settings: restored.shell } : null);
-              setCatalogueSession({ scene: data, itemId: null, turn: 0, draft: restored.itemDraft });
+              setCatalogueSession({ scene: data, itemId: null, turn: 0, draft: split.items });
+              setPanel("build");
               setLastEdit("draw");
               if (leftOut.length) setToolMessage(`Building loaded. ${leftOut.length} fitting${leftOut.length === 1 ? "" : "s"} could not be read and ${leftOut.length === 1 ? "was" : "were"} left out: ${leftOut.slice(0, 5).join(", ")}${leftOut.length > 5 ? "…" : ""}`);
             }
@@ -520,13 +576,31 @@ export function App() {
         void saveDraftToServer();
         return;
       }
-      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "?") { setHelpOpen(v => !v); return; }
-      if (e.key.toLowerCase() === "m") { setDesktopNavMode(m => (m === "navigate" ? "edit" : "navigate")); return; }
-      if (e.key >= "1" && e.key <= "5") {
-        const opt = cameraOptions[Number(e.key) - 1];
-        if (opt) { setPlanPreview(false); requestCamera(opt[0]); }
+      if ((e.ctrlKey || e.metaKey) && !typing && !e.altKey) {
+        const way = ({ ArrowLeft: "left", ArrowRight: "right", ArrowUp: "forward", ArrowDown: "back", PageUp: "up", PageDown: "down" } as Record<string, NudgeDirection>)[e.key];
+        if (way) { e.preventDefault(); nudgePicked(way); return; }
       }
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = e.key.toLowerCase(), box = TOOLBOXES.find(t => t.key === e.key);
+      if (box) { openToolbox(box.id); return; }
+      if (e.key === "?") { setHelpOpen(v => !v); return; }
+      if (e.key === "/") { e.preventDefault(); setFindOpen(true); return; }
+      if (e.shiftKey || !manifest) return;
+      if (key === "m") setDesktopNavMode(m => (m === "navigate" ? "edit" : "navigate"));
+      else if (key === "o") setHeadView(v => { setToolMessage(v ? "The mouse now swings round the house." : "You now turn on the spot, like a head."); return !v; });
+      else if (key === "f") standInside();
+      else if (key === "b") { setPlanPreview(false); requestCamera("isometric"); }
+      else if (key === "t") { setPlanPreview(false); requestCamera("plan"); }
+      else if (key === "p") { enterMode("inspect"); setPlanPreview(v => !v); }
+      else if (key === "x") onStage(stage === "framing" ? "finished" : "framing");
+      else if (key === "l") changeGesture({ wholeSide: !gestureSettings.wholeSide });
+      else if (key === "j") changeGesture({ joined: gestureSettings.joined === false });
+      else if (key === "g") groupSelectedSide();
+      else if (key === "u") onBuildAction({ kind: "square-up" });
+      else if (key === "n") { openToolbox("walls"); onBuildAction({ kind: "tool", tool: "wall" }); }
+      else if (key === "h") flipPickedDoor("hinge");
+      else if (key === "k") flipPickedDoor("side");
+      else if (e.key === "Delete") deletePicked();
     };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
@@ -652,7 +726,8 @@ export function App() {
   const baseFootprint = useMemo(() => {
     if (!manifest) return null;
     // An opened plan keeps its own outline: one drawn wall must not become the whole building.
-    const planned = isStarter ? null : footprintBounds(manifest, isDemo);
+    const built = buildState.walls.filter(w => w.levelId === (buildState.walls[0]?.levelId)).length >= 4;
+    const planned = isStarter || built ? null : footprintBounds(manifest, isDemo);
     if (planned) return planned;
     if (buildState.walls.length > 0) {
       const sb = starterBounds(buildState.walls);
@@ -677,8 +752,8 @@ export function App() {
   function editSite(bounds:SiteBounds|null,nextFence=fence,autoFence=site?.autoFence){if(manifest&&(!bounds||validSiteBounds(bounds))&&validFence(nextFence))setSiteStore({scene:manifest,bounds,fence:nextFence,...(autoFence?{autoFence}:{})});}
   /** Automatic-fence settings are kept with the site so drafts, alternatives and recovery restore them. */
   function setFallbackFence(next:AutoFenceSettings){editSite(siteBounds,fence,next);}
-  const scopedResize = resize?.scene === manifest ? resize : null;
-  const projection = scopedResize?.projection ?? null;
+  // The building's outline follows its walls by itself; there is nothing to resize by hand.
+  const projection = null as FootprintProjection | null, resizeEnabled = false;
   const studyGeometry=useMemo(()=>projection?{walls:buildState.walls.map(w=>projectWall(w,projection)),ceilings:buildState.ceilings.map(w=>projectCeiling(w,projection))}:{walls:buildState.walls,ceilings:buildState.ceilings,floorFinishRegions:buildState.floorFinishRegions},[projection,buildState.walls,buildState.ceilings,buildState.floorFinishRegions]);
   const shellHistory:ShellHistory=shellStore&&shellStore.scene===manifest?shellStore:{settings:DEFAULT_SHELL};
   const shellSettings=shellHistory.settings;
@@ -686,7 +761,6 @@ export function App() {
   const shell=useMemo(()=>manifest&&buildLevel?localBuildingShell(studyGeometry.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest)),studyGeometry.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)),shellSettings):null,[manifest,buildLevel,studyGeometry,shellSettings]);
   const trussPreview=useMemo(()=>shell?nominalRoofTrusses(shell):null,[shell]);
   const pricedStudyGeometry=useMemo(()=>pricedDesignGeometry(studyGeometry,manifest?scopeKey(manifest):null,buildLevel,level,independentSlabs,shellSettings,buildState.designStoreys),[manifest,buildLevel,level,studyGeometry,independentSlabs,shellSettings,buildState.designStoreys]);
-  const resizeEnabled = scopedResize?.enabled ?? false;
   const activeFootprint = projection?.draft ?? baseFootprint;
   const sourceCommandsEnabled = authenticatedSource && !projection && !resizeEnabled;
   const displayedSite=useMemo(()=>resolveSiteFence({stored:siteBounds,planBoundaryAvailable:manifest?.siteBoundary!==undefined,fence:site?.fence??null,footprint:activeFootprint??null,slabs:independentSlabs,auto:fallbackFence}),[siteBounds,manifest,site,activeFootprint,independentSlabs,fallbackFence]);
@@ -803,8 +877,6 @@ export function App() {
     if (next !== "draw" && buildState.tool) applyBuild({ kind: "done" });
     if (next !== "place" && activeItem)
       changeCatalogue(current => ({ ...current, itemId: null }));
-    if (next !== "resize" && resizeEnabled)
-      setResize(current => current?.scene === manifest ? { ...current, enabled: false, drag: null } : current);
     if (next !== "wall-move" && moveMode === "move") setMoveMode("inspect");
     if (next !== "teleport" && teleportMode) setTeleportMode(false);
     setBuildHint(""); setToolMessage(""); setMoveError(null); setTeleportMessage(null);
@@ -812,7 +884,6 @@ export function App() {
 
   function deselectAll() {
     enterMode("inspect");
-    if(resizeEnabled)setResize(null);
     handleSelect(null);setDraftSelection(null);setWallReview(null);setDeselectSerial(n=>n+1);
   }
   function starterRestoreAction(id: string) {
@@ -847,7 +918,6 @@ export function App() {
 
   function cancelTool() {
     if (mode === "inspect") deselectAll();
-    else if(mode==="resize")toggleFootprint();
     else enterMode("inspect");
   }
 
@@ -1051,17 +1121,18 @@ export function App() {
       const afterMap=resizeJournal.current.get(next.walls)??new WeakMap();afterMap.set(buildState.walls,{items:after,otherItems:before});resizeJournal.current.set(next.walls,afterMap);
       setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:after}));setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall sections split; compatible finishes and fittings retained.");return;
     }
-    if(action.kind==="adjust"||action.kind==="adjust-ceiling"||action.kind==="reshape-ceiling"||action.kind==="edit-local-outline"){
+    if(action.kind==="square-edit"||action.kind==="square-up"||action.kind==="adjust"||action.kind==="adjust-ceiling"||action.kind==="reshape-ceiling"||action.kind==="edit-local-outline"){
       const editLevel=buildLevel??(level==="all"&&buildState.designStoreys?.length&&(action.kind==="adjust"||action.kind==="adjust-ceiling")?action.previous.levelId:null);
       const next=updateBuild(buildState,action,scopeKey(manifest),editLevel,buildSizes);
-      if(next===buildState){setToolMessage("Edit rejected: check connected walls, openings and ceiling geometry.");return;}
+      const square=action.kind==="square-edit"||action.kind==="adjust"?action.square:undefined;
+      if(next===buildState){setToolMessage(action.kind==="square-up"?"These walls are already square, or a door or window leaves no room to straighten them.":square?squareResult(buildState.walls,square).reason??"That change does not fit.":"Edit rejected: check connected walls, openings and ceiling geometry.");return;}
       const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
-      const rehosted=action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
+      const squared=square?squareResult(buildState.walls,square).edit:action.kind==="square-up"?{walls:next.walls,carried:[],startShift:new Map<string,number>(),openings:[],added:[],delta:[0,0] as [number,number],removed:buildState.walls.filter(w=>!next.walls.some(n=>n.proposalId===w.proposalId)).map(w=>w.proposalId)}:null;
+      const rehosted=squared?carryWallItems(before,buildState.walls,squared):action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
       if(!rehosted){setToolMessage("Outline edit would invalidate a hosted fitting or combine incompatible finishes.");return;}
       const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,editLevel??undefined,buildState.walls):rehosted;
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
-      const readOffPlan=buildState.walls.some(w=>w.proposalId.startsWith("design-"));
-      const integrated=next.walls!==buildState.walls&&editLevel&&!readOffPlan?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
+      const integrated=next.walls!==buildState.walls&&editLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
       if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,editLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
       const items=retainRoomFinishes(integrated?.count?integrated.items:after,buildState.ceilings,buildState.walls,geometry.ceilings,geometry.walls);
@@ -1111,47 +1182,129 @@ export function App() {
     applyBuild(action);
   }
 
-  function toggleFootprint() {
-    if (!manifest || !baseFootprint) return;
-    if (resizeEnabled) {
-      if(isStarter&&projection){
-        const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
-        const next=commitLocalFootprint(manifest,buildState,before,projection);
-        if(!next){setToolMessage("Cannot apply resize: a wall, opening or hosted item would be invalid.");return;}
-        const beforeMap=resizeJournal.current.get(buildState.walls)??new WeakMap();beforeMap.set(next.build.walls,{items:before,otherItems:next.items});resizeJournal.current.set(buildState.walls,beforeMap);
-        const afterMap=resizeJournal.current.get(next.build.walls)??new WeakMap();afterMap.set(buildState.walls,{items:next.items,otherItems:before});resizeJournal.current.set(next.build.walls,afterMap);
-        setPlaced({scene:manifest,build:next.build});changeCatalogue(current=>({...current,draft:next.items}));
-        setResize(null);setLastEdit("draw");setToolMessage("Footprint applied to local building and plan. Continue editing walls.");return;
-      }
-      enterMode("inspect");
+  function openToolbox(id: ToolboxId) {
+    setLastToolbox(id);
+    openPanel(id === "items" ? "items" : id === "check" ? "review" : id === "file" ? "plan" : id === "view" || id === "framing" ? "settings" : "build");
+    if (id === "framing" && toolbox !== "framing" && stage === "finished") onStage("framing");
+  }
+  function changeGesture(patch: Partial<typeof gestureSettings>) {
+    setGestureSettings(s => ({ ...s, ...patch }));
+    if (patch.wholeSide !== undefined) setToolMessage(patch.wholeSide ? "Moving a wall now takes its whole side." : "Moving a wall now takes just that piece.");
+    if (patch.joined !== undefined) setToolMessage(patch.joined ? "Walls stay joined as they move." : "Walls now move on their own.");
+  }
+  function standInRoof() {
+    if (!shell) return;
+    const space = roofSpace(shell), spot = space.spot();
+    if (!spot) { setToolMessage(shell.roofM2 ? "This roof sits too close to the ceiling to get inside it." : "Add a roof first."); return; }
+    setPlanPreview(false);
+    requestCamera("walk", "scene", spot, space.outlook(spot));
+  }
+  function standInside() {
+    setPlanPreview(false);
+    const room = [...levelCeilings].sort((a, b) => Math.abs((b.end[0] - b.start[0]) * (b.end[1] - b.start[1])) - Math.abs((a.end[0] - a.start[0]) * (a.end[1] - a.start[1])))[0];
+    const at = room && roomFloorCentre(room);
+    requestCamera("walk", "scene", at ? [at[0], 1.65, at[1]] : undefined);
+  }
+  const pickedWall = buildState.walls.find(w => w.proposalId === draftSelection);
+  const pickedCeiling = buildState.ceilings.find(c => c.proposalId === draftSelection);
+  const picked: NudgeTarget | null = pickedWall ? { kind: "wall", wall: pickedWall } : pickedCeiling ? { kind: "ceiling", ceiling: pickedCeiling } : pickedObject?.kind === "slab" ? (s => s ? { kind: "slab", slab: s } as const : null)(independentSlabs.find(s => s.id === pickedObject.id)) :
+    pickedObject?.kind === "opening" ? ((w, o) => w && o ? { kind: "opening", wall: w, opening: o } as const : null)(buildState.walls.find(w => w.proposalId === pickedObject.wallId), buildState.walls.find(w => w.proposalId === pickedObject.wallId)?.openings.find(o => o.openingId === pickedObject.id)) :
+    pickedObject?.kind === "item" ? { kind: "item", id: pickedObject.id } : null;
+  /** The part of a move that fits, with the reason it stopped, as one undo step. */
+  function runSquare(make: (k: number) => SquareMove, distance: number) {
+    const best = furthest(k => squareResult(buildState.walls, make(k)), distance), edit = best.result.edit;
+    if (!edit) { setToolMessage(best.result.reason ?? "That change does not fit."); return; }
+    const full = make(1), size = full.kind === "move" ? Math.hypot(...full.delta) : Math.abs(full.distanceM), done = Math.hypot(...edit.delta);
+    onBuildAction({ kind: "square-edit", square: size ? make(done / size) : full });
+    if (best.stopped) setToolMessage(`Moved ${Math.round(done * 1000)} mm, then stopped: ${best.stopped.toLowerCase()}`);
+  }
+  function nudgePicked(way: NudgeDirection, mm = nudgeMm) {
+    if (!manifest || !picked) { setToolMessage("Click something first, then nudge it."); return; }
+    const step = mm / 1000;
+    if (!(step > 0)) { setToolMessage("Type how far to nudge, in millimetres."); return; }
+    if (way === "up" || way === "down") {
+      const by = way === "up" ? step : -step, at = (n: number) => Math.round((n + by) * 1000) / 1000;
+      if (picked.kind === "slab") editLocalSlab(picked.slab, { ...picked.slab, topM: at(picked.slab.topM) });
+      else if (picked.kind === "ceiling") onBuildAction({ kind: "adjust-ceiling", previous: picked.ceiling, ceiling: { ...picked.ceiling, heightM: at(picked.ceiling.heightM) } });
+      else if (picked.kind === "wall") onBuildAction({ kind: "exact-local-wall", proposalId: picked.wall.proposalId, field: "height", valueMm: Math.round(at(picked.wall.heightM) * 1000) });
+      else if (picked.kind === "opening") onBuildAction({ kind: "exact-local-opening", proposalId: picked.wall.proposalId, openingId: picked.opening.openingId, field: "sill", valueMm: Math.round(at(picked.opening.sillHeightM) * 1000) });
+      else setToolMessage("This stands on the floor, so it cannot be raised.");
       return;
     }
-    setPlanPreview(false);enterMode("resize");
-    requestCamera("plan");
-    setLastEdit("resize");
-    setResize(current => ({ ...(current?.scene === manifest ? current : EMPTY_RESIZE_HISTORY),
-      scene: manifest, enabled: true, hint: "", drag: null }));
+    const d = viewRelativeNudge(way, facing.current, step);
+    if (!d) return;
+    if (picked.kind === "wall") {
+      const wall = picked.wall;
+      if (gestureSettings.joined === false) {
+        const shift = (p: [number, number]) => millimetrePoint([p[0] + d[0], p[1] + d[1]])!;
+        onBuildAction({ kind: "adjust", previous: wall, wall: { ...wall, start: shift(wall.start), end: shift(wall.end) } });
+        return;
+      }
+      const ids = wallsToMove(buildState.walls, wall.proposalId, gestureSettings.wholeSide), real = squareDelta(buildState.walls, ids, d);
+      if (Math.hypot(...real) < step * .5) { setToolMessage("This wall is joined at its ends, so it only moves sideways. Use Longer or Shorter to change its length."); return; }
+      runSquare(k => ({ kind: "move", ids, delta: [real[0] * k, real[1] * k] }), Math.hypot(...real));
+    } else if (picked.kind === "slab") editLocalSlab(picked.slab, { ...picked.slab, x: Math.round((picked.slab.x + d[0]) * 1000) / 1000, z: Math.round((picked.slab.z + d[1]) * 1000) / 1000 });
+    else if (picked.kind === "ceiling") {
+      const shift = (p: [number, number]) => millimetrePoint([p[0] + d[0], p[1] + d[1]])!, c = picked.ceiling;
+      onBuildAction({ kind: "adjust-ceiling", previous: c, ceiling: { ...c, start: shift(c.start), end: shift(c.end), ...(c.polygon ? { polygon: c.polygon.map(shift) } : {}) } });
+    } else if (picked.kind === "opening") {
+      const w = picked.wall, len = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]), along = (d[0] * (w.end[0] - w.start[0]) + d[1] * (w.end[1] - w.start[1])) / len;
+      if (Math.abs(along) < step * .5) { setToolMessage("A door or window slides along its wall. Try the other arrows."); return; }
+      onBuildAction({ kind: "exact-local-opening", proposalId: w.proposalId, openingId: picked.opening.openingId, field: "offset", valueMm: Math.round((picked.opening.offsetM + along) * 1000) });
+    } else onItemAction({ kind: "edit-fixture-group", ids: [picked.id], edit: { kind: "move", dx: d[0], dz: d[1] } });
   }
-
-  function resizeFootprint(bounds: FootprintBounds | null, drag?: symbol) {
-    if (!manifest || !baseFootprint || !resizeEnabled) return;
-    if (bounds && activeFootprint && sameFootprint(bounds, activeFootprint)) return;
-    const walls = [...buildState.walls, ...activeBatchSketches, ...(activeAddedWallSketch ? [activeAddedWallSketch] : [])];
-    const next = bounds ? previewFootprint(manifest, baseFootprint, bounds, walls, buildState.ceilings) :
-      { projection: null, error: "Keep the corners separated and enter a positive width and depth." };
-    const hint = next.error ?? "";
-    setResize(previous => {
-      if (previous?.scene !== manifest || !previous.enabled) return previous;
-      const current = hint ? previous : recordResize(previous, next.projection, drag);
-      return current.hint === hint ? current : { ...current, hint };
-    });
+  function stretchPicked(end: "start" | "end", longer: boolean, mm = nudgeMm) {
+    if (picked?.kind !== "wall") return;
+    const id = picked.wall.proposalId, by = (longer ? 1 : -1) * mm / 1000, whole = gestureSettings.wholeSide;
+    if (gestureSettings.joined === false) {
+      const w = picked.wall, len = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]), u = [(w.end[0] - w.start[0]) / len * by, (w.end[1] - w.start[1]) / len * by];
+      const next = end === "end" ? { ...w, end: millimetrePoint([w.end[0] + u[0], w.end[1] + u[1]])! } : { ...w, start: millimetrePoint([w.start[0] - u[0], w.start[1] - u[1]])! };
+      onBuildAction({ kind: "adjust", previous: w, wall: next });
+      return;
+    }
+    runSquare(k => ({ kind: "stretch", id, end, distanceM: by * k, ...(whole ? { whole: true } : {}) }), Math.abs(by));
   }
-
-  function resetFootprint() {
-    setLastEdit("resize");
-    setResize(previous => previous?.scene === manifest ? { ...recordResize(previous, null), hint: "" } : previous);
+  function groupSelectedSide() {
+    if (!pickedWall) { setToolMessage("Click a wall first, then group its side."); return; }
+    if (pickedWall.groupId) { onBuildAction({ kind: "group-walls", proposalIds: buildState.walls.filter(w => w.groupId === pickedWall.groupId).map(w => w.proposalId), groupId: null }); setToolMessage("Walls ungrouped. Each piece moves by itself."); return; }
+    const ids = wallSide(buildState.walls, pickedWall.proposalId);
+    onBuildAction({ kind: "group-walls", proposalIds: ids, groupId: newPlacementId("group") });
+    setToolMessage(ids.length > 1 ? `${ids.length} walls grouped. They now move together.` : "This side is a single wall already.");
   }
-
+  function flipPickedDoor(flip: "hinge" | "side") {
+    if (picked?.kind !== "opening" || picked.opening.openingKind !== "door") { setToolMessage("Click a door first, then flip it."); return; }
+    if ((picked.opening.doorMechanism ?? "swing") !== "swing") { setToolMessage("This door slides, so it has no hinge to flip."); return; }
+    onBuildAction({ kind: "flip-door", proposalId: picked.wall.proposalId, openingId: picked.opening.openingId, flip });
+    setToolMessage(flip === "hinge" ? "The door is now hinged on the other side." : "The door now opens the other way.");
+  }
+  function deletePicked() {
+    if (!picked) return;
+    if (picked.kind === "wall") { onBuildAction({ kind: "delete-local-wall", proposalId: picked.wall.proposalId }); setDraftSelection(null); }
+    else if (picked.kind === "slab") deleteLocalSlab(picked.slab.id, picked.slab.levelId);
+    else if (picked.kind === "item") onItemAction({ kind: "remove-context-item", id: picked.id });
+    else if (picked.kind === "opening") onBuildAction({ kind: "adjust", previous: picked.wall, wall: { ...picked.wall, openings: picked.wall.openings.filter(o => o !== picked.opening) } });
+    else return;
+    setToolMessage("Deleted. Undo brings it back.");
+  }
+  /** Show on the ground where the X or Y box being typed in points to. */
+  function markField(target: EventTarget | null) {
+    const field = target instanceof HTMLInputElement && target.dataset.axis ? target : null;
+    if (!field) { setMarker(null); return; }
+    const home = field.closest("[data-point]") ?? field.parentElement!, read = (axis: string) => {
+      const f = field.dataset.axis === axis ? field : home.querySelector<HTMLInputElement>(`input[data-axis="${axis}"]`), n = f ? f.valueAsNumber : NaN;
+      return Number.isFinite(n) ? n / (f!.dataset.unit === "mm" ? 1000 : 1) : undefined;
+    };
+    setMarker({ x: read("x"), y: read("y"), label: field.dataset.markLabel });
+  }
+  function drawnSlab(kind: SlabKind, points: [number, number][]) {
+    if (!buildLevel) return false;
+    const slab = slabFromCorners({ id: newPlacementId("slab"), kind, levelId: buildLevel, topM: .01, thicknessMm: 100 }, points);
+    if (!slab) { setToolMessage("Those sides cross or are too short. Take back a corner and try again."); return false; }
+    if (newSlabOverlaps(null, slab, independentSlabs).length) { setToolMessage("That overlaps another slab at the same level."); return false; }
+    changeIndependentSlabs(slabs => slabs.length < 100 ? [...slabs, slab] : slabs);
+    setToolMessage(`Slab added · ${slabArea(slab).toFixed(2)} m² · ${slabVolume(slab).toFixed(2)} m³ of concrete.`);
+    return true;
+  }
   function changeIndependentSlabs(update: (slabs: IndependentSlab[]) => IndependentSlab[]) {
     if (!manifest || resizeEnabled || projection) return;
     const next = update(independentSlabs);
@@ -1164,15 +1317,15 @@ export function App() {
     setLastEdit("slab");
   }
 
-  function createLocalSlab(kind: SlabKind, centre?:[number,number]):IndependentSlab|null {
+  function createLocalSlab(kind: SlabKind, centre?:[number,number], shape?: SlabShape):IndependentSlab|null {
     if (!buildLevel) return null;
     const id = newPlacementId("slab");
     const x=centre?centre[0]-1.5:baseFootprint?.minX??0;
     let z=centre?centre[1]-1.5:(baseFootprint?.minZ??0)-3;
-    const trial=(at:number)=>addIndependentSlab(independentSlabs,id,buildLevel,kind,x,at).find(s=>s.id===id);
+    const trial=(at:number)=>addIndependentSlab(independentSlabs,id,buildLevel,kind,x,at,shape).find(s=>s.id===id);
     // The default spot steps forward past existing slabs; an aimed spot is the user's choice and is refused if it overlaps.
     for(let i=0;!centre&&i<30;i++){const c=trial(z);if(!c||!newSlabOverlaps(null,c,independentSlabs).length)break;z-=3.2;}
-    const add=(slabs:IndependentSlab[])=>addIndependentSlab(slabs,id,buildLevel,kind,x,z);
+    const add=(slabs:IndependentSlab[])=>addIndependentSlab(slabs,id,buildLevel,kind,x,z,shape);
     const created=add(independentSlabs).find(s=>s.id===id);
     if(!created)return null;
     if(newSlabOverlaps(null,created,independentSlabs).length){setToolMessage("A new slab cannot overlap an existing slab at the same level. Aim beside it.");return null;}
@@ -1279,6 +1432,8 @@ export function App() {
     scopeKey: scopeKey(manifest),
   }) : null, [manifest, buildState.walls, buildState.ceilings, buildState.designStoreys, placedItems, windClass, auJurisdiction, auBuildingClass, buildLevel]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
+  const clashInput = { walls: buildState.walls, ceilings: buildState.ceilings, items: placedItems, routes: serviceStudy.routes, shell, levelId: buildLevel };
+  const clashes = useClashes(clashInput, toolbox === "framing" || stage === "framing");
   const routedStudyGeometry=useMemo(()=>({...pricedStudyGeometry,...(serviceConnections.length?{serviceLengths:serviceStudy.lengths}:{}),siteFence:displayedSite}),[pricedStudyGeometry,serviceStudy,serviceConnections.length,displayedSite]);
   const assemblyStudy=useAssemblyStudy(routedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const serviceEndpoints=placedItems.filter(p=>serviceEndpointKinds(p).includes(serviceKind));
@@ -1289,12 +1444,10 @@ export function App() {
   const starterRedo=!projection?starterResetDestination(scopedStarterReset,currentStarter,"redo"):null;
   const canUndo = undoTarget === "starter" ? !!starterUndo : undoTarget === "draw" ? !projection && (!!buildState.history.length || !!activeStart(buildState, buildLevel)) :
     undoTarget === "place" ? !!catalogue?.draft.history.length :
-    undoTarget === "resize" ? !!scopedResize?.past.length :
     undoTarget === "slab" ? !projection && !!slabHistory.past.length :
     undoTarget === "shell" ? !projection && !!shellHistoryDestination(shellHistory,"undo",hasHostedFloorItems) : !!movements?.past.length;
   const canRedo = undoTarget === "starter" ? !!starterRedo : undoTarget === "draw" ? !projection && !!buildState.future?.length :
     undoTarget === "place" ? !!catalogue?.draft.future?.length :
-    undoTarget === "resize" ? !!scopedResize?.future.length :
     undoTarget === "slab" ? !projection && !!slabHistory.future.length :
     undoTarget === "shell" ? !projection && !!shellHistoryDestination(shellHistory,"redo",hasHostedFloorItems) : !!movements?.future.length;
 
@@ -1314,8 +1467,6 @@ export function App() {
       setSlabStore(current => current?.scene === manifest
         ? { scene: manifest, history: stepSlabHistory(current.history, action) }
         : current);
-    } else if (undoTarget === "resize") {
-      setResize(current => current?.scene === manifest ? { ...stepResize(current, action), hint: "" } : current);
     } else if (undoTarget === "wall-move") {
       setWallMoveState(current => current?.scopeKey === scopeKey(manifest) ?
         (action === "undo" ? undoWallMove(current) : redoWallMove(current)) : current);
@@ -1379,7 +1530,7 @@ export function App() {
   const canMoveSelected = !!selected?.geometry && selected.objectType === "wall";
   const historyLabel = { draw: "draft geometry", place: "item placement", resize: "footprint resize",
     "wall-move": "wall position", source: "source study", slab: "independent slabs", starter: "starter house reset", shell: "roof and main slab" }[undoTarget];
-  const hint = toolMessage || (mode === "resize" ? "Drag a corner or enter a size." :
+  const hint = toolMessage || (
     mode === "place" && activeItem ? buildHint || itemGuide(activeItem) :
     mode === "draw" ? buildHint || buildGuide(buildState, buildLevel) :
     mode === "wall-move" ? "Select a source wall. Use the arrow keys or hold the headset grip to move it." :
@@ -1390,8 +1541,6 @@ export function App() {
   const cameraOptions: readonly [CameraView, string][] = [
     ["isometric", "3D"], ["walk", "Walk (Eye Level)"], ["plan", "Top 3D"], ["north", "Front"], ["east", "Side"],
   ];
-  const panels = manifest ? [["plan", "Plan"], ["build", "Build & Site"], ["items", "Items"], ["review", "Review"], ["settings", "Settings"]] as const :
-    [["plan", "Plan"], ["settings", "Settings"]] as const;
   const levelCeilings = useMemo(
     () => manifest && buildLevel ? buildState.ceilings.filter(c => c.levelId === buildLevel && c.scopeKey === scopeKey(manifest)) : [],
     [manifest, buildLevel, buildState.ceilings],
@@ -1661,6 +1810,105 @@ export function App() {
     }
   }
 
+  useEffect(() => {
+    if (voiceActive && voiceRoomRef.current) {
+      void voiceRoomRef.current.syncPeers(coPresencePeers.map(p => p.peerId));
+    }
+  }, [voiceActive, coPresencePeers]);
+  useEffect(() => {
+    if (!coPresenceJoined && voiceRoomRef.current) {
+      voiceRoomRef.current.stop();
+      voiceRoomRef.current = null;
+      setVoiceActive(false);
+      setVoiceMuted(false);
+      setVoiceStatus("");
+    }
+  }, [coPresenceJoined]);
+  useEffect(() => () => { voiceRoomRef.current?.stop(); }, []);
+  async function toggleVrVoiceChat() {
+    if (voiceActive) {
+      voiceRoomRef.current?.stop();
+      voiceRoomRef.current = null;
+      setVoiceActive(false);
+      setVoiceMuted(false);
+      setVoiceStatus("Voice disconnected.");
+      return;
+    }
+    const roomCode = sanitizeRoomCode(coPresenceRoomInput || manifest?.scope.workspaceId || "HOUSE1");
+    const vrVoice = new WebRtcVoiceRoom(roomCode, coPresencePeerId);
+    try {
+      const ok = await vrVoice.start(coPresencePeers.map(p => p.peerId));
+      if (!ok) { setVoiceStatus("Microphone / WebRTC unavailable on this browser."); return; }
+      voiceRoomRef.current = vrVoice;
+      setVoiceActive(true);
+      setVoiceMuted(false);
+      setVoiceStatus("Voice live · talking in " + roomCode);
+    } catch {
+      setVoiceStatus("Microphone permission denied.");
+    }
+  }
+  function applyAuSwatch(swatch: FinishSwatch) {
+    setAuSelections(prev => ({ ...prev, [swatch.category]: swatch }));
+    if (swatch.category === "roof") {
+      const nextMats = {
+        ...(shellSettings.roofOptions?.materials ?? {}),
+        skin: { color: swatch.colorInt, material: "steel" as const },
+        fascia: { color: swatch.colorInt, material: "steel" as const },
+        gutter: { color: swatch.colorInt, material: "steel" as const },
+        ridge: { color: swatch.colorInt, material: "steel" as const },
+        bargeboard: { color: swatch.colorInt, material: "steel" as const },
+      };
+      editShellSettings({
+        ...shellSettings,
+        roofOptions: {
+          overhangM: 0.45,
+          fasciaM: 0.18,
+          gutterWidthM: 0.12,
+          gutterDepthM: 0.12,
+          ...(shellSettings.roofOptions ?? {}),
+          materials: nextMats,
+        },
+      });
+      setToolMessage(`Applied Colorbond ${swatch.label} to roof, fascia & gutters.`);
+    } else if (swatch.category === "floor" && swatch.floorHint && manifest) {
+      onBuildAction({ kind: "batch-room-properties", ceilingIds: [], allRooms: true, floorFinish: swatch.floorHint });
+      setToolMessage(`Applied ${swatch.brand} ${swatch.label} flooring across house.`);
+    } else {
+      setToolMessage(`Selected ${swatch.brand} ${swatch.label} (${swatch.deltaAud > 0 ? `+$${swatch.deltaAud}` : "Included"}).`);
+    }
+  }
+  function exportSelectionsSchedulePdf() {
+    if (!manifest) return;
+    const canvas = document.querySelector(".scene-canvas canvas") as HTMLCanvasElement | null;
+    let snapshotDataUrl: string | null = null;
+    try { snapshotDataUrl = canvas ? canvas.toDataURL("image/png") : null; } catch {}
+    const html = buildSelectionsScheduleHtml({
+      builderName: builderName.trim() || "PlanReader Builder",
+      clientName: clientNameInput.trim() || "Valued Client",
+      projectName: manifest.scope.projectId || manifest.scope.workspaceId,
+      workspaceId: manifest.scope.workspaceId,
+      selections: auSelections,
+      baseTotalIncGst: liveQuoteData?.grand_total_inc_gst ?? 0,
+      snapshotDataUrl,
+    });
+    const win = window.open("", "_blank", "noopener,noreferrer");
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      setTimeout(() => { try { win.print(); } catch {} }, 350);
+    } else {
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(manifest.scope.workspaceId || "selections").replace(/[^a-z0-9-_]/gi, "_")}_selections_schedule.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+    setToolMessage("Generated printable Client Colour & Selections Schedule PDF.");
+  }
+
   function exportTradeBoqCsv() {
     if (!manifest || !liveQuoteData) return;
     const csv = buildTradeBoqCsv(
@@ -1783,11 +2031,21 @@ export function App() {
             {liveQuoteSync} {costDrawerOpen ? "▴" : "▾"}
           </button>
         )}
-        {manifest && <button type="button" onClick={() => void syncLiveTakeoffQuote(false)}>Recalculate Quote</button>}
-        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void saveDraftToServer()}>Save Revision</button>}
-        {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => void generateVariationOrder()}>Variation Order</button>}
-        {manifest && <button type="button" onClick={export2dFloorPlanSvg}>2D Plan SVG</button>}
-        {manifest && <button type="button" onClick={exportViewportSnapshotPng}>Snapshot PNG</button>}
+        {manifest && (
+          <button
+            type="button"
+            aria-expanded={auFinishesOpen}
+            onClick={() => setAuFinishesOpen(v => !v)}
+            style={{
+              background: auFinishesOpen ? "#0f766e" : undefined,
+              color: auFinishesOpen ? "#f0fdfa" : undefined,
+              borderColor: auFinishesOpen ? "#2dd4bf" : undefined,
+            }}
+            title="1-click Australian Colorbond, Dulux, flooring, cabinetry & stone benchtop finishes + Client Selections Schedule PDF"
+          >
+            AU Finishes{computeSelectionDeltaAud(auSelections) > 0 ? ` (+$${computeSelectionDeltaAud(auSelections).toLocaleString("en-AU")})` : ""}
+          </button>
+        )}
         {manifest && (
           <button
             type="button"
@@ -1800,7 +2058,7 @@ export function App() {
             }}
             title="Select 1 room, multiple rooms, or the entire internal area to change wall paint, flooring, ceiling height, and cornice/square-set all at once"
           >
-            Rooms &amp; Bulk Finishes
+            Rooms &amp; Bulk
           </button>
         )}
         {manifest && (
@@ -1813,11 +2071,11 @@ export function App() {
               color: coPresenceJoined ? "#ecfdf5" : undefined,
               borderColor: coPresenceJoined ? "#10b981" : undefined,
             }}
-            title="Link 2 or more Quest 3 headsets / desktops into the same VR house (Builder + Clients)"
+            title="Link 2 or more Quest 3 headsets / desktops into the same VR house with QR code & live voice chat"
           >
             {coPresenceJoined
-              ? `● Multi-VR (${Math.max(1, coPresencePeers.length)} in ${sanitizeRoomCode(coPresenceRoomInput)})`
-              : "Multi-VR Session"}
+              ? `● Multi-VR (${Math.max(1, coPresencePeers.length)})${voiceActive ? " 🎙" : ""}`
+              : "Multi-VR"}
           </button>
         )}
         {manifest && (
@@ -1830,29 +2088,14 @@ export function App() {
               color: clientApproval || proposalDrawerOpen ? "#f0f9ff" : undefined,
               borderColor: clientApproval ? "#10b981" : proposalDrawerOpen ? "#38bdf8" : undefined,
             }}
-            title="Generate print-ready Client Proposal PDF & record Client Sign-Off"
+            title="Generate print-ready Client Proposal PDF, record Client Sign-Off & Send to JobHub"
           >
-            {clientApproval ? `✓ Approved (${clientApproval.id})` : "Proposal & Sign-Off"}
+            {clientApproval ? `✓ Approved` : "Proposal"}
           </button>
         )}
-        {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server">● Unsaved</span>}
-        {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified">✓ Saved {savedRevisionAt}</span>}
-        {manifest && authenticatedSource && !clientMode && (
-          <button
-            type="button"
-            aria-expanded={revisionsOpen}
-            onClick={() => {
-              const next = !revisionsOpen;
-              setRevisionsOpen(next);
-              if (next) void loadWorkspaceRevisions();
-            }}
-            title="View saved revisions and recorded client sign-offs"
-          >
-            Revisions &amp; Approvals
-          </button>
-        )}
-        {manifest && <button type="button" aria-pressed={helpOpen} onClick={() => setHelpOpen(v => !v)} title="Keyboard shortcuts & VR controls (?)">? Help</button>}
-        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator Mode" : "Client Walkthrough"}</button>}
+        {manifest && unsavedEdits && <span className="pill review" title="Press Ctrl+S or Save Revision to save to server" style={{ whiteSpace: "nowrap" }}>● Unsaved</span>}
+        {manifest && !unsavedEdits && savedRevisionAt && <span className="pill verified" style={{ whiteSpace: "nowrap" }}>✓ Saved</span>}
+        {manifest && <button type="button" aria-pressed={clientMode} onClick={() => setClientMode(v => !v)}>{clientMode ? "Estimator" : "Client Tour"}</button>}
         {!clientMode && availableWorkspaces.length > 0 && (
           <select
             aria-label="Switch published residential project"
@@ -1868,8 +2111,23 @@ export function App() {
             {availableWorkspaces.map(ws => <option key={ws} value={ws}>{ws.toUpperCase()}</option>)}
           </select>
         )}
-        {!clientMode && <button type="button" onClick={() => startBlankBlock()}>New Blank Block</button>}
-        {!clientMode && <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>}
+        <div style={{ position: "relative", display: "inline-block", flexShrink: 0 }}>
+          <button type="button" aria-expanded={fileMenuOpen} onClick={() => setFileMenuOpen(v => !v)}>File &amp; Export ▾</button>
+          {fileMenuOpen && (
+            <div style={{ position: "fixed", right: "14px", top: "52px", zIndex: 90, minWidth: "220px", background: "#0f1d26", border: "1px solid #3b5866", borderRadius: "8px", padding: "6px", display: "flex", flexDirection: "column", gap: "4px", boxShadow: "0 12px 32px rgba(0,0,0,0.45)" }}>
+              {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); void saveDraftToServer(); }}>Save Revision (Ctrl+S)</button>}
+              {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); setRevisionsOpen(true); void loadWorkspaceRevisions(); }}>Revisions &amp; Approvals</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); void syncLiveTakeoffQuote(false); }}>Recalculate Live Quote</button>}
+              {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); void generateVariationOrder(); }}>Export Variation Order</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); export2dFloorPlanSvg(); }}>Export 2D Plan SVG</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportViewportSnapshotPng(); }}>Export 3D Snapshot PNG</button>}
+              {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportSelectionsSchedulePdf(); }}>Export Selections Schedule PDF</button>}
+              {!clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); startBlankBlock(); }}>+ New Blank Block</button>}
+              {!clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); planFile.current?.click(); }}>Open Scene JSON…</button>}
+            </div>
+          )}
+        </div>
+        {manifest && <button type="button" aria-pressed={helpOpen} onClick={() => setHelpOpen(v => !v)} title="Keyboard shortcuts & VR controls (?)">?</button>}
         <input ref={planFile} type="file" accept="application/json,.json" hidden
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
@@ -1892,19 +2150,6 @@ export function App() {
           }}>Dismiss</button>
         </div>
       </div>
-    )}
-    {helpOpen && (
-      <section className="live-cost-drawer" aria-label="Keyboard shortcuts and VR controls" style={{ borderColor: "#38bdf8" }}>
-        <div className="live-cost-drawer-head">
-          <strong>Desktop &amp; Quest 3 VR Quick Reference</strong>
-          <button type="button" onClick={() => setHelpOpen(false)}>Close ✕</button>
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "10px", fontSize: "12px" }}>
-          <div><strong>Navigation:</strong> Left-drag orbit anywhere · Right-drag pan · Scroll zoom · Arrows / WASD walk · Q/E height · Shift sprint · Alt slow</div>
-          <div><strong>Shortcuts:</strong> <code>M</code> toggle Orbit / Drag Walls · <code>1–5</code> camera views · <code>Ctrl+S</code> Save Revision · <code>Ctrl+Z / Y</code> Undo/Redo · <code>Esc</code> cancel · <code>?</code> toggle help</div>
-          <div><strong>Quest 3 VR:</strong> Trigger select/place · Hold trigger drag · Left thumbstick walk · Right thumbstick turn · B deselect · Multi-VR links Builder + Clients</div>
-        </div>
-      </section>
     )}
     {proposalDrawerOpen && manifest && (
       <section className="live-cost-drawer" aria-label="Client proposal and sign-off panel" style={{ borderColor: "#38bdf8" }}>
@@ -2018,6 +2263,47 @@ export function App() {
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+    )}
+    {auFinishesOpen && manifest && (
+      <section className="live-cost-drawer" aria-label="Australian Finish Swatch Bar" style={{ borderColor: "#2dd4bf" }}>
+        <div className="live-cost-drawer-head">
+          <div>
+            <strong>Australian Finish Swatch Bar &amp; Selections Schedule</strong>
+            <span className="muted"> · 1-click Colorbond, Dulux, flooring, cabinetry &amp; stone benchtop presets · Upgrade Delta: <strong>+${computeSelectionDeltaAud(auSelections).toLocaleString("en-AU")} ex GST</strong></span>
+          </div>
+          <div className="quick-preset-row" style={{ margin: 0 }}>
+            <button type="button" style={{ background: "#0f766e", color: "#fff" }} onClick={exportSelectionsSchedulePdf}>Print / Save Selections Schedule PDF</button>
+            <button type="button" onClick={() => setAuFinishesOpen(false)}>Close ✕</button>
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px", marginTop: "8px", fontSize: "12px" }}>
+          {([
+            ["Colorbond Roof & Fascia", AU_COLORBOND_SWATCHES, auSelections.roof?.id],
+            ["Dulux Wall Paint", AU_DULUX_WALL_SWATCHES, auSelections.wall?.id],
+            ["Primary Flooring", AU_FLOOR_SWATCHES, auSelections.floor?.id],
+            ["Cabinetry (Laminex/Polytec)", AU_CABINETRY_SWATCHES, auSelections.cabinetry?.id],
+            ["Stone Benchtops", AU_BENCHTOP_SWATCHES, auSelections.benchtop?.id],
+          ] as const).map(([title, list, activeId]) => (
+            <div key={title}>
+              <div style={{ fontWeight: 650, marginBottom: "4px", color: "#99f6e4" }}>{title}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+                {list.map(s => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    aria-pressed={activeId === s.id}
+                    onClick={() => applyAuSwatch(s)}
+                    style={{ display: "inline-flex", alignItems: "center", gap: "5px", padding: "3px 7px", fontSize: "11px" }}
+                  >
+                    <span style={{ width: "12px", height: "12px", borderRadius: "3px", background: s.hex, border: "1px solid rgba(255,255,255,0.45)", display: "inline-block" }} />
+                    {s.label}{s.deltaAud > 0 ? ` (+$${s.deltaAud})` : ""}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </section>
     )}
@@ -2205,13 +2491,42 @@ export function App() {
           }}>Copy Client 2 Quest 3 Link</button>
         </div>
         {coPresenceJoined && (
-          <div style={{ marginTop: "8px", fontSize: "13px" }}>
-            <strong>Connected in {sanitizeRoomCode(coPresenceRoomInput)} ({Math.max(1, coPresencePeers.length)}): </strong>
-            {(coPresencePeers.length ? coPresencePeers : [{ peerId: coPresencePeerId, name: coPresenceNameInput || "You", role: coPresenceRoleInput, color: coPresenceRoleInput === "builder" ? "#f59e0b" : "#38bdf8", inVr: false } as CoPresencePeer]).map(p => (
-              <span key={p.peerId} style={{ display: "inline-block", marginRight: "10px", padding: "2px 8px", borderRadius: "999px", border: `1px solid ${p.color}`, background: "rgba(15,23,42,0.75)", color: "#f8fafc" }}>
-                ● {p.name} ({p.role === "builder" ? "Builder" : "Client"}{p.inVr ? " · VR" : " · Desktop"}){p.peerId === coPresencePeerId ? " [You]" : ""}
-              </span>
-            ))}
+          <div style={{ marginTop: "10px", display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "center" }}>
+            <div>
+              <div style={{ fontSize: "13px", marginBottom: "6px" }}>
+                <strong>Connected in {sanitizeRoomCode(coPresenceRoomInput)} ({Math.max(1, coPresencePeers.length)}): </strong>
+                {(coPresencePeers.length ? coPresencePeers : [{ peerId: coPresencePeerId, name: coPresenceNameInput || "You", role: coPresenceRoleInput, color: coPresenceRoleInput === "builder" ? "#f59e0b" : "#38bdf8", inVr: false } as CoPresencePeer]).map(p => (
+                  <span key={p.peerId} style={{ display: "inline-block", marginRight: "8px", padding: "2px 8px", borderRadius: "999px", border: `1px solid ${p.color}`, background: "rgba(15,23,42,0.75)", color: "#f8fafc" }}>
+                    ● {p.name} ({p.role === "builder" ? "Builder" : "Client"}{p.inVr ? " · VR" : " · Desktop"}){p.peerId === coPresencePeerId ? " [You]" : ""}
+                  </span>
+                ))}
+              </div>
+              <div className="quick-preset-row" style={{ margin: 0 }}>
+                <button type="button" style={{ background: voiceActive ? "#059669" : "#1d4ed8", color: "#fff" }} onClick={() => void toggleVrVoiceChat()}>
+                  {voiceActive ? "Leave Voice Mic" : "Join Voice Chat (Mic)"}
+                </button>
+                {voiceActive && (
+                  <button type="button" onClick={() => { const next = !voiceMuted; setVoiceMuted(next); voiceRoomRef.current?.setMuted(next); }}>
+                    {voiceMuted ? "Unmute Mic" : "Mute Mic"}
+                  </button>
+                )}
+                {voiceStatus && <span className="muted">{voiceStatus}</span>}
+              </div>
+            </div>
+            {(() => {
+              const base = questHttpsOrigin || window.location.origin;
+              const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
+              const c1Url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+              return (
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", background: "#fff", color: "#0f172a", padding: "6px 10px", borderRadius: "8px" }}>
+                  <img src={buildServerQrImageUrl(c1Url)} alt="Quest 3 Multi-VR Join QR Code" width={92} height={92} style={{ display: "block" }} />
+                  <div style={{ fontSize: "11px", maxWidth: "180px" }}>
+                    <strong>Scan on Quest 3</strong>
+                    <div>Auto-joins room <code>{sanitizeRoomCode(coPresenceRoomInput || ws || "HOUSE1")}</code> as Client 1 over LAN HTTPS.</div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
       </section>
@@ -2231,36 +2546,30 @@ export function App() {
     <main className="workspace-layout">
       <section className="viewer-panel" aria-label="Building scene">
         {manifest ? <>
-          <div className="view-toolbar" aria-label="Scene views">
-            <ConstructionView stage={stage} onStage={onStage} />
-            <label title="AS 4055 Wind Class driving live AS 1684.2/3 bracing and cyclone tie-down rods">Wind
-              <select value={windClass} onChange={e => setWindClass(e.currentTarget.value as AuWindClass)}>
-                {AU_WIND_CLASSES.map(code => <option key={code} value={code}>{code}</option>)}
-              </select>
-            </label>
-            {auCompliance && <button type="button" onClick={() => setPanel("settings")}
-              title={auCompliance.disclaimer}
-              style={{
-                background: auCompliance.summary.fail > 0 ? "#6a2128" : auCompliance.summary.warn > 0 ? "#5a3f11" : "#174b3a",
-                color: "#fff",
-                border: "1px solid rgba(255,255,255,0.22)",
-              }}>
-              AU Standards ({windClass}): {auCompliance.summary.pass}✓ {auCompliance.summary.warn > 0 ? `· ${auCompliance.summary.warn}⚠` : ""} {auCompliance.summary.fail > 0 ? `· ${auCompliance.summary.fail}✕` : ""}
-            </button>}
-            <button type="button" aria-pressed={outdoor} onClick={()=>setOutdoor(v=>!v)}>{outdoor?"Grass & sky: on":"Grass & sky: off"}</button>
-            <label>Preview board <select value={liningBoard} onChange={e=>setLiningBoard(e.currentTarget.value as LiningBoard)} title="Visual board colour only, not a certified assembly"><option value="standard">Standard</option><option value="wet-area">Wet-area</option><option value="fire-rated">Fire-rated</option></select></label>
-            <ConstructionLayerPanel layers={layers} onLayers={setLayers}/>
-            <label><input type="checkbox" checked={allDimensions} onChange={e=>setAllDimensions(e.currentTarget.checked)}/> Persistent dimensions (up to 40 labels)</label>
-            {levels.length > 1 && <label>Level
-              <select value={level} onChange={event => changeLevel(event.currentTarget.value)}>
-                <option value="all">All levels</option>
-                {levels.map((id, idx) => {
-                  const dsIdx = buildState.designStoreys?.findIndex(s => s.id === id) ?? -1;
-                  const friendly = dsIdx >= 0 ? `Level ${dsIdx + 2}` : (id === "level-1" ? "Ground Floor" : `Level ${idx + 1}`);
-                  return <option key={id} value={id}>{friendly}</option>;
-                })}
-              </select>
-            </label>}
+          <ToolboxBar active={toolbox} onOpen={openToolbox} onFind={() => setFindOpen(true)} keysOpen={helpOpen} onKeys={() => setHelpOpen(v => !v)} />
+          {findOpen && <FindOption onOpen={openToolbox} onClose={() => setFindOpen(false)} />}
+          {helpOpen && <KeyCard onClose={() => setHelpOpen(false)} />}
+          <div className="tool-strip" role="toolbar" aria-label="Tools for the open toolbox">
+            <div {...inBox("slabs")}>
+              <label>Slab for <select value={slabKind} onChange={e => setSlabKind(e.currentTarget.value as SlabKind)}>{SLAB_KINDS.map(k => <option key={k} value={k}>{k}</option>)}</select></label>
+              <button type="button" className="primary-tool" disabled={!buildLevel} aria-pressed={!!slabDraw} title="Click each corner on the ground. Click the first corner again, or press Enter, to finish." onClick={() => { enterMode("inspect"); setPlanPreview(false); setSlabDraw(v => v ? null : slabKind); if (!slabDraw) requestCamera("plan"); }}>{slabDraw ? "Stop drawing" : "Draw any shape"}</button>
+              {SLAB_SHAPES.map(shape => <button key={shape} type="button" disabled={!buildLevel || independentSlabs.length >= 100} onClick={() => { const made = createLocalSlab(slabKind, undefined, shape); if (made) setToolMessage(SLAB_SHAPE_LABELS[shape] + " slab added beside the building. Drag it into place, or type its size below."); }}>{SLAB_SHAPE_LABELS[shape]}</button>)}
+              <label>House slab (mm) <input type="number" min={0} max={600} step={5} key={shellSettings.slabMm + String(shellSettings.slabEnabled)} defaultValue={(shellSettings.slabEnabled ?? shellSettings.roof !== "off") ? shellSettings.slabMm : 0} onBlur={e => { const n = e.currentTarget.valueAsNumber; if (n === 0 || n >= 50 && n <= 600) changeSlab(n); }} /></label>
+            </div>
+            <div {...inBox("roof")}>
+              {([["off", "No roof"], ["flat", "Flat roof"], ["gable", "Pitched roof"]] as const).map(([id, label]) => <button key={id} type="button" aria-pressed={shellSettings.roof === id} onClick={() => { if (id !== "off" && shellSettings.roofOptions?.sections?.some(s => s.levelId === buildLevel)) { setToolMessage("This house already has the roof read from its plan. Remove its roof sections first."); return; } editShellSettings({ ...shellSettings, roof: id }); }}>{label}</button>)}
+              <label>Pitch (degrees) <input type="number" min={5} max={60} step={.5} key={"strip" + shellSettings.pitchDeg} defaultValue={shellSettings.pitchDeg} onBlur={e => { const n = e.currentTarget.valueAsNumber; if (n >= 5 && n <= 60) editShellSettings({ ...shellSettings, pitchDeg: n }); }} /></label>
+              {shell && <span>{shell.roofM2.toFixed(1)} m² of roof</span>}
+            </div>
+            <div {...inBox("framing")}>
+              <ConstructionView stage={stage} onStage={onStage} />
+              <button type="button" aria-pressed={stage === "framing"} onClick={() => onStage(stage === "framing" ? "finished" : "framing")}>{stage === "framing" ? "Show finished house" : "Show every timber"}</button>
+              <button type="button" onClick={standInRoof} disabled={!shell || !shell.roofM2}>Climb into the roof</button>
+              <label>Wind <select value={windClass} onChange={e => setWindClass(e.currentTarget.value as AuWindClass)}>{AU_WIND_CLASSES.map(code => <option key={code} value={code}>{code}</option>)}</select></label>
+              <ConstructionLayerPanel layers={layers} onLayers={setLayers} />
+              <label>Board <select value={liningBoard} onChange={e => setLiningBoard(e.currentTarget.value as LiningBoard)} title="Board colour only, not a certified assembly"><option value="standard">Standard</option><option value="wet-area">Wet-area</option><option value="fire-rated">Fire-rated</option></select></label>
+            </div>
+            <div {...inBox("view")}>
             <div className="tool-group" role="group" aria-label="Camera view">
               <button
                 type="button"
@@ -2272,10 +2581,10 @@ export function App() {
                   border: "1px solid rgba(255,255,255,0.25)",
                 }}
                 title={desktopNavMode === "navigate"
-                  ? "Navigate mode: Left-drag rotates view anywhere (even over walls). Click once to select. Switch to Edit Drag or hold Shift+drag to move walls."
-                  : "Edit Drag mode: Left-drag directly moves walls, ceilings & objects. Switch back to Orbit View to look around freely."}
+                  ? "Drag to look around. Click to pick. Hold Shift and drag to move a wall. Key M."
+                  : "Drag walls, slabs and fittings straight away. Key M."}
               >
-                {desktopNavMode === "navigate" ? "Mouse: Orbit View" : "Mouse: Drag Walls"}
+                {desktopNavMode === "navigate" ? "Mouse looks around" : "Mouse drags walls"}
               </button>
               {cameraOptions.map(([orientation, label]) => <button key={orientation} type="button"
                 aria-pressed={cameraRequest.mode === orientation && cameraRequest.focus === "scene"}
@@ -2285,24 +2594,31 @@ export function App() {
                 Focus selection
               </button>
             </div>
-            {activeFootprint && <button type="button" aria-expanded={resizeEnabled} onClick={toggleFootprint}>
-              {projection ? "Edit footprint draft" : "Resize footprint"}
-            </button>}
+              <button type="button" onClick={standInside}>First person</button>
+              <button type="button" aria-pressed={headView} onClick={() => setHeadView(v => !v)} title="Key O">{headView ? "Turning on the spot" : "Swinging round the house"}</button>
+              <button type="button" aria-pressed={outdoor} onClick={() => setOutdoor(v => !v)}>Grass and sky</button>
+              <label><input type="checkbox" checked={inspection.showGrid} onChange={e => inspect({ showGrid: e.currentTarget.checked })} /> X and Y lines</label>
+              <label><input type="checkbox" checked={allDimensions} onChange={e => setAllDimensions(e.currentTarget.checked)} /> All sizes</label>
+            </div>
+            <div {...inBox("site")}>
+              <button type="button" disabled={!storeySupport} onClick={() => addDesignLevel(true)}>Copy this storey above</button>
+              <button type="button" disabled={!storeySupport} onClick={() => addDesignLevel(false)}>Blank storey above</button>
+              <button type="button" onClick={() => startBlankBlock(customLotW, customLotD)}>New blank block</button>
+            </div>
+            <div {...inBox("rooms")}>
+              <button type="button" disabled={!buildLevel} onClick={() => onBuildAction({ kind: "sync-auto-ceilings" })}>Fit ceilings and floors to the walls</button>
+              <button type="button" aria-expanded={roomsBulkOpen} onClick={() => setRoomsBulkOpen(v => !v)}>Finish several rooms at once</button>
+            </div>
+            <div {...inBox("check")}>
+              {auCompliance && <button type="button" onClick={() => openToolbox("framing")} title={auCompliance.disclaimer}>Standards: {auCompliance.summary.pass} pass · {auCompliance.summary.warn} check · {auCompliance.summary.fail} fail</button>}
+              <button type="button" onClick={() => setCostDrawerOpen(v => !v)}>Costs</button>
+            </div>
           </div>
-
-          {activeFootprint && resizeEnabled && <FootprintTools box={activeFootprint} changed={!!projection}
-            hint={scopedResize?.hint ?? ""} onApply={resizeFootprint} onReset={resetFootprint} onDone={toggleFootprint} />}
-          {projection && activeFootprint && <p className="draft-notice" role="status">
-            Footprint draft · {footprintWidth(activeFootprint).toFixed(2)} × {footprintDepth(activeFootprint).toFixed(2)} m
-            {!resizeEnabled && <button type="button" onClick={resetFootprint}>Return to source size</button>}
-          </p>}
-
-          <BuildTools state={buildState} sizes={buildSizes} levelId={buildLevel}
+          <BuildTools group={toolbox} state={buildState} sizes={buildSizes} levelId={buildLevel}
             layoutEnabled={!projection && !resizeEnabled} hint={hint} onAction={onBuildAction} onSizes={setBuildSizes}
-            onReview={reviewWall} catalogueOpen={catalogueOpen} busy={mode !== "inspect"}
+            onReview={reviewWall} busy={mode !== "inspect"}
             undoLabel={historyLabel} canUndo={canUndo} canRedo={canRedo}
-            onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")} onDone={cancelTool}
-            onCatalogueToggle={() => openPanel(catalogueOpen ? "build" : "items")} />
+            onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")} onDone={cancelTool} />
           {toolMessage && <span className="sr-only" role="status">{toolMessage}</span>}
 
           <div className="viewport">
@@ -2310,7 +2626,7 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} canAddStorey={!!storeySupport&&!projection&&!resizeEnabled} onAddStorey={addDesignLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} headView={headView} facing={facing} marker={marker} issues={clashes} slabDraw={slabDraw} onSlabDraw={setSlabDraw} onSlabDrawn={drawnSlab} onObjectSelected={setPickedObject} easyEdits={{ nudge: nudgePicked, stretch: stretchPicked, group: groupSelectedSide, squareUp: () => onBuildAction({ kind: "square-up" }), remove: deletePicked, gesture: changeGesture, roof: roof => { if (roof !== "off" && shellSettings.roofOptions?.sections?.some(s => s.levelId === buildLevel)) { setToolMessage("This house already has the roof read from its plan."); return; } editShellSettings({ ...shellSettings, roof }); }, ends: pickedWall ? wallEnds(pickedWall) : null, canNudge: !!picked, grouped: !!pickedWall?.groupId }} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
                   if (coPresenceRoleInput === "builder" || !sharedDraft || typeof sharedDraft !== "object") return;
                   const d = sharedDraft as { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] };
                   if (Array.isArray(d.walls) && Array.isArray(d.ceilings)) {
@@ -2326,8 +2642,7 @@ export function App() {
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
                 buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} windClass={windClass} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={editShellSettings} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
-                footprint={{ box: activeFootprint, projection, enabled: resizeEnabled, hint: scopedResize?.hint ?? "",
-                  onToggle: toggleFootprint, onResize: resizeFootprint, onReset: resetFootprint }}
+                footprint={{ box: activeFootprint, projection, enabled: false, hint: "", onToggle: () => {}, onResize: () => {}, onReset: () => {} }}
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}
                 catalogue={{ active: activeItem, items: placedItems, demo: isDemo,
                   canUndo: !!catalogue?.draft.history.length, turn: catalogue?.turn ?? 0,
@@ -2340,7 +2655,7 @@ export function App() {
             </Suspense>}
           </div>
           <div className="viewer-footer">
-            <span>{desktopNavMode === "navigate" ? "Left-drag orbit (anywhere) · Click select · Shift+drag move wall · Right-drag pan · Scroll zoom · Arrows/WASD walk · Q/E height" : "Edit Drag: Left-drag moves walls/objects · Right-drag pan · Scroll zoom · Arrows/WASD walk · Switch to Orbit View to rotate over walls"}</span>
+            <span>{desktopNavMode === "navigate" ? "Drag to look around · click to pick · Shift and drag moves a wall" : "Drag moves walls and objects · click empty ground to look around"} · arrows turn · W A S D walk · Ctrl and arrows nudge · ? shows every key</span>
             <span>VR · trigger select/place · Multi-VR links Builder &amp; Clients</span>
           </div>
         </> : <div className="viewer-empty">
@@ -2353,13 +2668,13 @@ export function App() {
         </div>}
       </section>
 
-      <aside className="inspector" aria-label="Plan tools" hidden={clientMode && panel !== "items"}>
-        <div className="inspector-nav" role="group" aria-label="Plan tools sections">
-          {panels.map(([id, title]) => <button key={id} type="button" aria-pressed={panel === id}
-            aria-controls={"panel-" + id} onClick={() => openPanel(id)}>{title}</button>)}
-        </div>
+      <aside className="inspector" aria-label="Plan tools" hidden={clientMode && panel !== "items"} onFocusCapture={e => markField(e.target)} onInputCapture={e => markField(e.target)} onBlurCapture={() => setMarker(null)}>
+        <h2 className="inspector-title">{TOOLBOXES.find(t => t.id === toolbox)?.label ?? "Plan and files"}{toolbox !== "file" && <button type="button" onClick={() => openToolbox("file")}>Plan and files</button>}</h2>
+        {manifest && ["walls", "openings", "rooms", "slabs", "view"].includes(toolbox) && <NudgeCard target={picked} stepMm={nudgeMm} onStep={setNudgeMm} onNudge={nudgePicked} onStretch={stretchPicked}
+          whole={!!gestureSettings.wholeSide} joined={gestureSettings.joined !== false} onWhole={wholeSide => changeGesture({ wholeSide })} onJoined={joined => changeGesture({ joined })} onGroup={groupSelectedSide}
+          onSquare={() => onBuildAction({ kind: "square-up" })} onDelete={deletePicked} onFlip={flipPickedDoor} onMark={setMarker} grouped={pickedWall?.groupId ? buildState.walls.filter(w => w.groupId === pickedWall.groupId).length : 0} />}
 
-        <section id="panel-plan" hidden={panel !== "plan"} aria-label="Plan and revisions">
+        <section id="panel-plan" {...inBox("file")} aria-label="Plan and revisions">
           <div className="section-block">
             <h2>{manifest ? planKind : "Scene files"}</h2>
             {manifest ? <div className="scope-info">
@@ -2380,8 +2695,8 @@ export function App() {
           </div>}
         </section>
 
-        {manifest && <section id="panel-build" hidden={panel !== "build"} aria-label="Build and site tools">
-          <details className="footprint-tools" open><summary>Build from scratch · Lot &amp; Quick Rooms</summary>
+        {manifest && <section id="panel-build" hidden={["items","check","file"].includes(toolbox)} aria-label="Build and site tools">
+          <details className="footprint-tools" {...inBox("site","rooms")} open><summary>Build from scratch · Lot &amp; Quick Rooms</summary>
             <p>Start on a clean Australian residential block with editable boundary, setbacks, automatic concrete slab, ceilings &amp; roof.</p>
             <label>Australian lot preset <select value={lotPresetId} onChange={e=>{const id=e.currentTarget.value;setLotPresetId(id);const p=AU_LOT_PRESETS.find(x=>x.id===id);if(p){setCustomLotW(p.widthM);setCustomLotD(p.depthM);}}}>{AU_LOT_PRESETS.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></label>
             <div className="quick-preset-row">
@@ -2408,7 +2723,7 @@ export function App() {
             </div>
           </details>
 
-          <details className="footprint-tools"><summary>3D Laser Tape Measure ({measureLaserSegment(laserA, laserB).distanceMm} mm)</summary>
+          <details className="footprint-tools" {...inBox("view","walls")}><summary>3D Laser Tape Measure ({measureLaserSegment(laserA, laserB).distanceMm} mm)</summary>
             {(()=>{const m=measureLaserSegment(laserA,laserB);return <>
               <p><strong>{m.distanceM.toFixed(3)} m</strong> ({m.distanceMm} mm) · Horiz {m.horizontalM.toFixed(2)} m · Vert {m.verticalM.toFixed(2)} m · Slope {m.slopeDeg}°</p>
               <div className="quick-preset-row">
@@ -2420,7 +2735,7 @@ export function App() {
             </>;})()}
           </details>
 
-          <details className="footprint-tools"><summary>Live room schedule ({liveRoomSchedule.length} rooms · {liveQtyPill?.floorAreaM2.toFixed(1) ?? "0.0"} m²)</summary>
+          <details className="footprint-tools" {...inBox("rooms")}><summary>Live room schedule ({liveRoomSchedule.length} rooms · {liveQtyPill?.floorAreaM2.toFixed(1) ?? "0.0"} m²)</summary>
             {liveRoomSchedule.length === 0 ? <p className="muted">Close a wall loop or drop a template to measure enclosed rooms live.</p> : (
               <table className="room-schedule-table">
                 <thead><tr><th>Room</th><th>Floor m²</th><th>Perim m</th><th>Height</th></tr></thead>
@@ -2429,7 +2744,7 @@ export function App() {
             )}
           </details>
 
-          <details className="footprint-tools"><summary>Performance, daylight &amp; style presets</summary>
+          <details className="footprint-tools" {...inBox("view")}><summary>Performance, daylight &amp; style presets</summary>
             <label>GPU Quality Tier
               <select value={qualityTier} onChange={e=>setQualityTier(e.currentTarget.value as QualityTier)}>
                 {(Object.keys(QUALITY_PRESETS) as QualityTier[]).map(k=><option key={k} value={k}>{QUALITY_PRESETS[k].label} (DPR ≤ {QUALITY_PRESETS[k].maxPixelRatio}×)</option>)}
@@ -2443,7 +2758,7 @@ export function App() {
             </div>
           </details>
 
-          <details className="footprint-tools" open><summary>Direct object editing &amp; snapping</summary>
+          <details className="footprint-tools" {...inBox("walls","openings")} open><summary>Direct object editing &amp; snapping</summary>
             <div className="tool-group" aria-label="Direct object editing">
               <button type="button" onClick={deselectAll}>Deselect All</button>
               {isStarter&&<button type="button" disabled={!canResetStarter} onClick={()=>{
@@ -2477,7 +2792,7 @@ export function App() {
             </details>
           </details>
 
-          <details className="footprint-tools"><summary>Property boundary &amp; visual fence</summary>
+          <details className="footprint-tools" {...inBox("site")}><summary>Property boundary &amp; visual fence</summary>
             {setbackCompliance && <div className={setbackCompliance.compliant ? "setback-ok" : "setback-warn"} role="status">
               <strong>{setbackCompliance.insideBoundary ? (setbackCompliance.compliant ? "Setbacks compliant" : "Setback check") : "Building outside boundary"}</strong>
               <span>Front {setbackCompliance.clearances.frontM.toFixed(2)}m · Rear {setbackCompliance.clearances.rearM.toFixed(2)}m · Left {setbackCompliance.clearances.leftM.toFixed(2)}m · Right {setbackCompliance.clearances.rightM.toFixed(2)}m</span>
@@ -2487,7 +2802,7 @@ export function App() {
             {siteBounds?.evidence&&<p>Source-matched review candidate · site page {siteBounds.evidence.pageIndex+1}{siteBounds.evidence.dwellingPageIndex!==undefined?` · dwelling page ${siteBounds.evidence.dwellingPageIndex+1}`:" · graphical dwelling match"}. Not a verified cadastral survey.</p>}
             <p>Manual site outline only, not a verified survey. Coordinates are model metres.</p>
             {!siteBounds?<button type="button" onClick={()=>{if(baseFootprint)editSite({minX:baseFootprint.minX-3,maxX:baseFootprint.maxX+3,minZ:baseFootprint.minZ-3,maxZ:baseFootprint.maxZ+3});else editSite(createLotSiteBounds(15,30));}}>Create illustrative boundary (3 m around building)</button>:<>
-              {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))editSite({...siteBounds,[key]:n});}}/></label>)}
+              {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Y"],["maxZ","Rear boundary Y"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))editSite({...siteBounds,[key]:n});}}/></label>)}
               <p>Draft site: {siteArea(siteBounds).toFixed(2)} m² · {sitePerimeter(siteBounds).toFixed(2)} m perimeter · {siteBounds.verticesXZ?.length??4} edges</p>
               <button type="button" onClick={()=>editSite(null)}>Hide boundary</button></>}
             {!siteBounds&&manifest.siteBoundary===undefined&&<>
@@ -2500,27 +2815,27 @@ export function App() {
             <label>Fence colour<input type="color" value={displayedSite.fence.color} onChange={e=>editDisplayedFence({...displayedSite.fence,color:e.currentTarget.value})}/></label>
             {displayedSite.bounds&&<><p>{fenceLayout(displayedSite.bounds,displayedSite.fence).fenceM.toFixed(2)} m net fencing · {fenceLayout(displayedSite.bounds,displayedSite.fence).gateCount} gates · {fenceLayout(displayedSite.bounds,displayedSite.fence).unresolved} unresolved gate positions.</p>
             {displayedSite.source==="fallback"&&<button type="button" onClick={()=>editSite(displayedSite.bounds,displayedSite.fence)}>Make current fence manually editable</button>}
-            {siteBounds&&!siteBounds.evidence&&<details><summary>Edit individual fence corners (metres)</summary>{siteCorners(siteBounds).map((v,i)=><fieldset key={i}><legend>Corner {i+1}</legend>{([0,1] as const).map(k=><label key={k}>{k===0?"X":"Z"}<input type="number" step=".05" key={v[k]} defaultValue={v[k]} onBlur={e=>{const q:[number,number]=[...v];q[k]=e.currentTarget.valueAsNumber;const b=moveFenceVertex(siteBounds,i,q);if(b)editSite(b);else setToolMessage("Invalid or intersecting fence corner.");}}/></label>)}</fieldset>)}</details>}
+            {siteBounds&&!siteBounds.evidence&&<details><summary>Edit individual fence corners (metres)</summary>{siteCorners(siteBounds).map((v,i)=><fieldset key={i} data-point><legend>Corner {i+1}</legend>{([0,1] as const).map(k=><label key={k}>{k===0?"X":"Y"}<input type="number" data-axis={k===0?"x":"y"} step=".05" key={v[k]} defaultValue={v[k]} onBlur={e=>{const q:[number,number]=[...v];q[k]=e.currentTarget.valueAsNumber;const b=moveFenceVertex(siteBounds,i,q);if(b)editSite(b);else setToolMessage("Invalid or intersecting fence corner.");}}/></label>)}</fieldset>)}</details>}
             {displayedSite.source!=="fallback"&&<details><summary>Gate placement</summary><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:[...(displayedSite.fence.gates??[]),{edge:0,center:.5,widthM:1}]})}>Add gate</button>{(displayedSite.fence.gates??[]).map((g,i)=>{const edit=(patch:Partial<typeof g>)=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.map((v,j)=>j===i?{...v,...patch}:v)});return <fieldset key={i}><legend>Gate {i+1}</legend><label>Fence edge<select value={g.edge} onChange={e=>edit({edge:Number(e.currentTarget.value)})}>{siteCorners(displayedSite.bounds!).map((_,j)=><option key={j} value={j}>{j+1}</option>)}</select></label><label>Position (0–1)<input type="number" min=".01" max=".99" step=".01" key={g.center} defaultValue={g.center} onBlur={e=>edit({center:e.currentTarget.valueAsNumber})}/></label><label>Width (m)<input type="number" min=".6" max="6" step=".05" key={g.widthM} defaultValue={g.widthM} onBlur={e=>edit({widthM:e.currentTarget.valueAsNumber})}/></label><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.filter((_,j)=>j!==i)})}>Remove gate</button></fieldset>;})}</details>}</>}
           </details>
 
-          {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
+          {buildLevel&&<details className="footprint-tools" {...inBox("roof")}><summary>Roof details</summary>
             <p>Automatically follows your closed exterior wall footprint — extending concrete slab, ceiling, and roof as walls are built or extended.</p>
             <label>Shell roof <select value={shellSettings.roof} onChange={e=>{const roof=e.currentTarget.value as ShellSettings["roof"];if(roof!=="off"&&shellSettings.roofOptions?.sections?.some(s=>s.levelId===buildLevel)){setToolMessage("Remove independent sections before enabling the generated roof.");return;}editShellSettings({...shellSettings,roof});}}><option value="off">Off</option><option value="flat">Flat</option><option value="gable">Two-plane pitched roof</option></select></label>
             <label>Roof pitch (degrees) <input type="number" min="5" max="60" step=".5" key={shellSettings.pitchDeg} defaultValue={shellSettings.pitchDeg} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=5&&n<=60)editShellSettings({...shellSettings,pitchDeg:n});else e.currentTarget.value=String(shellSettings.pitchDeg);}}/></label>
             {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>editShellSettings({...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined})}/></label>
-            {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" key={shellSettings.ridgeDeg} defaultValue={shellSettings.ridgeDeg} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=0&&n<=360)editShellSettings({...shellSettings,ridgeDeg:n});else e.currentTarget.value=String(shellSettings.ridgeDeg);}}/></label>}</>}
+            {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, from X toward Y)<input type="number" min="0" max="360" step="1" key={shellSettings.ridgeDeg} defaultValue={shellSettings.ridgeDeg} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=0&&n<=360)editShellSettings({...shellSettings,ridgeDeg:n});else e.currentTarget.value=String(shellSettings.ridgeDeg);}}/></label>}</>}
             {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=>{const curMm=Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000);return <label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" key={curMm} defaultValue={curMm} onBlur={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))editShellSettings({...shellSettings,roofOptions:options});else e.currentTarget.value=String(curMm);}}/></label>;})}
             <fieldset><legend>Independent roof sections</legend>
-              {shellSettings.roof==="off"&&<form onSubmit={e=>{e.preventDefault();if(!buildLevel)return;const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const id=Array.from({length:100},(_,i)=>"roof@north~"+i).find(id=>!o.sections?.some(s=>s.id===id));if(!id)return;const next=upsertRoofSection(o,{id,levelId:buildLevel,kind:String(d.get("kind")) as import("./roofPresentation").RoofSection["kind"],ridge:String(d.get("ridge")) as "x"|"z",x:n("x"),z:n("z"),y:n("y"),width:n("w"),depth:n("d"),pitch:n("p")});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Invalid or overlapping roof section.");}}>
-                <label>Type<select name="kind"><option value="gable">Pitched</option><option value="flat">Flat</option><option value="skillion">Skillion</option><option value="hip">Hip</option></select></label><label>Ridge direction<select name="ridge"><option value="x">X</option><option value="z">Z</option></select></label>
-                {([["x","X (m)",0],["z","Z (m)",0],["y","Bearing height (m)",2.7],["w","Width (m)",4],["d","Depth (m)",4],["p","Pitch (deg)",22.5]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" required step=".01" defaultValue={v}/></label>)}
+              {shellSettings.roof==="off"&&<form data-point onSubmit={e=>{e.preventDefault();if(!buildLevel)return;const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const id=Array.from({length:100},(_,i)=>"roof@north~"+i).find(id=>!o.sections?.some(s=>s.id===id));if(!id)return;const next=upsertRoofSection(o,{id,levelId:buildLevel,kind:String(d.get("kind")) as import("./roofPresentation").RoofSection["kind"],ridge:String(d.get("ridge")) as "x"|"z",x:n("x"),z:n("z"),y:n("y"),width:n("w"),depth:n("d"),pitch:n("p")});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Invalid or overlapping roof section.");}}>
+                <label>Type<select name="kind"><option value="gable">Pitched</option><option value="flat">Flat</option><option value="skillion">Skillion</option><option value="hip">Hip</option></select></label><label>Ridge direction<select name="ridge"><option value="x">X</option><option value="z">Y</option></select></label>
+                {([["x","X (m)",0],["z","Y (m)",0],["y","Bearing height (m)",2.7],["w","Width (m)",4],["d","Depth (m)",4],["p","Pitch (deg)",22.5]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" data-axis={/^g?x$/.test(k)?"x":/^g?z$/.test(k)?"y":undefined} required step=".01" defaultValue={v}/></label>)}
                 <button type="submit">Add roof section</button>
               </form>}
               {(shellSettings.roofOptions?.sections??[]).filter(s=>s.levelId===buildLevel).map(s=><fieldset key={s.id}><legend>{s.id} · {sectionArea(s).toFixed(2)} m²</legend>
-                <form key={JSON.stringify(s)} onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const next=upsertRoofSection(o,{...s,x:n("x"),z:n("z"),y:n("y"),width:n("width"),depth:n("depth"),pitch:n("pitch"),kind:String(d.get("kind")) as typeof s.kind,ridge:String(d.get("ridge")) as typeof s.ridge});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Invalid or overlapping roof edit.");}}>
-                  <label>Type<select name="kind" defaultValue={s.kind}><option value="gable">Pitched</option><option value="flat">Flat</option><option value="skillion">Skillion</option><option value="hip">Hip</option></select></label><label>Ridge<select name="ridge" defaultValue={s.ridge}><option value="x">X</option><option value="z">Z</option></select></label>
-                  {(["x","z","y","width","depth","pitch"] as const).map(k=><label key={k}>{k}<input name={k} type="number" required step=".01" defaultValue={s[k]}/></label>)}<button type="submit">Apply roof edit</button>
+                <form key={JSON.stringify(s)} data-point onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const next=upsertRoofSection(o,{...s,x:n("x"),z:n("z"),y:n("y"),width:n("width"),depth:n("depth"),pitch:n("pitch"),kind:String(d.get("kind")) as typeof s.kind,ridge:String(d.get("ridge")) as typeof s.ridge});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Invalid or overlapping roof edit.");}}>
+                  <label>Type<select name="kind" defaultValue={s.kind}><option value="gable">Pitched</option><option value="flat">Flat</option><option value="skillion">Skillion</option><option value="hip">Hip</option></select></label><label>Ridge<select name="ridge" defaultValue={s.ridge}><option value="x">X</option><option value="z">Y</option></select></label>
+                  {([["x","X (m)"],["z","Y (m)"],["y","Height (m)"],["width","Width (m)"],["depth","Depth (m)"],["pitch","Pitch (deg)"]] as const).map(([k,label])=><label key={k}>{label}<input name={k} type="number" data-axis={k==="x"?"x":k==="z"?"y":undefined} required step=".01" defaultValue={s[k]}/></label>)}<button type="submit">Apply roof edit</button>
                 </form><button type="button" onClick={()=>editShellSettings({...shellSettings,roofOptions:removeRoofSection(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,s.id)})}>Remove roof section (retain gables)</button>
               </fieldset>)}
               <p>{sectionSeams(shellSettings.roofOptions?.sections??[]).length} matching edges · {shell?.roofUnion?.joins.filter(j=>j.kind==="valley").length??0} resolved valley segments.</p>
@@ -2528,13 +2843,13 @@ export function App() {
             <fieldset><legend>Independent gable walls</legend>
               {(shell?.gableCandidates??[]).map(g=><button key={g.id} type="button" disabled={!!shellSettings.roofOptions?.gables?.some(v=>v.id===g.id)} onClick={()=>editShellSettings({...shellSettings,roofOptions:addGableDraft(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g)})}>Install {g.id}</button>)}
               <form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const x=n("gx"),z=n("gz"),y=n("gy"),w=n("gw"),h=n("gh"),angle=n("ga")*Math.PI/180;if(!(w>0&&h>0))return;const k=Array.from({length:100},(_,i)=>"gable@north~"+i).find(id=>!o.gables?.some(g=>g.id===id));if(!k)return;const next=addGableDraft(o,{id:k,vertices:[[x,y,z],[x+w*Math.cos(angle),y,z+w*Math.sin(angle)],[x+w/2*Math.cos(angle),y+h,z+w/2*Math.sin(angle)]]});if(next!==o)editShellSettings({...shellSettings,roofOptions:next});}}>
-                {([["gx","Start X (m)",0],["gz","Start Z (m)",0],["gy","Base height (m)",2.7],["gw","Width (m)",3],["gh","Rise (m)",1],["ga","Direction (deg)",0]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" required step=".01" defaultValue={v}/></label>)}
+                {([["gx","Start X (m)",0],["gz","Start Y (m)",0],["gy","Base height (m)",2.7],["gw","Width (m)",3],["gh","Rise (m)",1],["ga","Direction (deg)",0]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" data-axis={/^g?x$/.test(k)?"x":/^g?z$/.test(k)?"y":undefined} required step=".01" defaultValue={v}/></label>)}
                 <button type="submit">Add independent gable</button>
               </form>
               {(shellSettings.roofOptions?.gables??[]).map(g=><fieldset key={g.id}><legend>{g.id} · {gableArea(g).toFixed(2)} m²</legend>
                 {g.connection?<button type="button" onClick={()=>editShellSettings({...shellSettings,roofOptions:disconnectSectionGable(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)})}>Disconnect from roof (retain shape)</button>:<form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const next=connectSectionGable(o,g.id,String(d.get("section")),String(d.get("end")) as "start"|"end");if(next!==o)editShellSettings({...shellSettings,roofOptions:next});else setToolMessage("Connection unavailable or already occupied.");}}><label>Roof section<select name="section">{(shellSettings.roofOptions?.sections??[]).filter(s=>s.levelId===buildLevel&&s.kind==="gable").map(s=><option key={s.id} value={s.id}>{s.id}</option>)}</select></label><label>End<select name="end"><option value="start">Start</option><option value="end">End</option></select></label><button type="submit">Snap gable to roof end</button></form>}
                 <form onSubmit={e=>{e.preventDefault();const d=new FormData(e.currentTarget),o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const n=(k:string)=>Number(d.get(k));const next=transformGableDraft(o,g.id,n("dx"),n("dy"),n("dz"),n("ws"),n("hs"));if(next!==o)editShellSettings({...shellSettings,roofOptions:next});}}>
-                  {([["dx","Move X (m)",0],["dy","Move Y (m)",0],["dz","Move Z (m)",0],["ws","Width multiplier",1],["hs","Height multiplier",1]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" step=".01" required defaultValue={v}/></label>)}
+                  {([["dx","Move X (m)",0],["dy","Raise (m)",0],["dz","Move Y (m)",0],["ws","Width multiplier",1],["hs","Height multiplier",1]] as const).map(([k,label,v])=><label key={k}>{label}<input name={k} type="number" step=".01" required defaultValue={v}/></label>)}
                   <button type="submit" disabled={!!g.connection}>Apply gable edit</button>
                 </form>
                 <label>Cladding finish <select value={roofComponentMaterial(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,g.id)?.material??""} onChange={e=>{const o=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const material=e.currentTarget.value as import("./roofPresentation").RoofMaterial;if(material)editShellSettings({...shellSettings,roofOptions:setRoofComponentMaterial(o,g.id,material,roofComponentMaterial(o,g.id)?.color??0xbcb8ac)});}}><option value="" disabled>Unspecified</option>{["steel","tile","painted","timber","aluminium"].map(m=><option key={m}>{m}</option>)}</select></label>
@@ -2544,14 +2859,14 @@ export function App() {
             </fieldset>
             <fieldset><legend>Skylights · generated roof and ceiling</legend>
               <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const skylights=[...(options.skylights??[]),{id:crypto.randomUUID(),xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable:data.get("sky-operable")==="on",openDeg:0}];const roofOptions={...options,skylights};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight dimensions or overlapping opening.");}}>
-                <label>Skylight centre X (mm)<input name="sky-x" type="number" required step="1"/></label><label>Skylight centre Z (mm)<input name="sky-z" type="number" required step="1"/></label>
+                <label>Skylight centre X (mm)<input name="sky-x" type="number" data-axis="x" data-unit="mm" required step="1"/></label><label>Skylight centre Y (mm)<input name="sky-z" type="number" data-axis="y" data-unit="mm" required step="1"/></label>
                 <label>Skylight width (mm)<input name="sky-width" type="number" min="300" max="3000" required defaultValue="600"/></label><label>Skylight depth (mm)<input name="sky-depth" type="number" min="300" max="3000" required defaultValue="900"/></label>
                 <label>Opening skylight<input name="sky-operable" type="checkbox"/></label>
                 <button type="submit" disabled={!shell||shellSettings.roof==="off"||(shellSettings.roofOptions?.skylights?.length??0)>=12}>Install skylight</button>
               </form>
               {(shellSettings.roofOptions?.skylights??[]).map((f,i)=><fieldset key={f.id}><legend>Skylight {i+1}</legend>
-                <form key={JSON.stringify(f)} onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,operable=data.get("sky-operable")==="on";const changed={...f,xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable,openDeg:operable?Number(data.get("sky-angle")):0};const roofOptions={...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?changed:s)};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight edit.");}}>
-                  {([["sky-x","Centre X",f.xM],["sky-z","Centre Z",f.zM],["sky-width","Width",f.widthM],["sky-depth","Depth",f.depthM]] as const).map(([name,label,value])=><label key={name}>{label} (mm)<input name={name} type="number" required step="1" defaultValue={Math.round(value*1000)}/></label>)}
+                <form key={JSON.stringify(f)} data-point onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,operable=data.get("sky-operable")==="on";const changed={...f,xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable,openDeg:operable?Number(data.get("sky-angle")):0};const roofOptions={...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?changed:s)};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight edit.");}}>
+                  {([["sky-x","Centre X",f.xM],["sky-z","Centre Y",f.zM],["sky-width","Width",f.widthM],["sky-depth","Depth",f.depthM]] as const).map(([name,label,value])=><label key={name}>{label} (mm)<input name={name} type="number" data-axis={name==="sky-x"?"x":name==="sky-z"?"y":undefined} data-unit="mm" required step="1" defaultValue={Math.round(value*1000)}/></label>)}
                   <label>Opening skylight<input name="sky-operable" type="checkbox" defaultChecked={f.operable}/></label>
                   <label>Opening angle (degrees)<input name="sky-angle" type="number" min="0" max="45" required defaultValue={f.openDeg??0}/></label>
                   <button type="submit">Apply skylight edit</button>
@@ -2573,24 +2888,25 @@ export function App() {
             {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {(shell.gableM2??0).toFixed(2)} m² independent gables · {shell.slabM3.toFixed(2)} m³ nominal slab.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: close an exterior wall loop to generate slab and roof.</p>:null}
           </details>}
 
-          <details className="footprint-tools"><summary>Independent concrete slabs</summary>
+          <details className="footprint-tools" {...inBox("slabs")}><summary>Your slabs</summary>
             <p>Local design rectangles (driveway, patio, alfresco, garage), independent of the building shell.</p>
             <button type="button" disabled={!buildLevel || resizeEnabled || !!projection || independentSlabs.length >= 100}
               onClick={() => createLocalSlab("driveway")}>Add independent slab</button>
-            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>editLocalSlab(s,{...s,...patch});return <fieldset key={s.id} disabled={resizeEnabled||!!projection}><legend>{s.kind} · {s.levelId}</legend>
+            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>editLocalSlab(s,{...s,...patch});return <fieldset key={s.id} data-point><legend>{s.kind} · {s.levelId}</legend>
               <label>Type <select value={s.kind} onChange={e=>edit({kind:e.currentTarget.value as SlabKind})}>{SLAB_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
-              {([["x","X (m)"],["z","Z (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
+              {([["x","X (m)"],["z","Y (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" data-axis={k==="x"?"x":k==="z"?"y":undefined} step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
               <label>Slab finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
+              <details><summary>Corners ({slabCorners(s).length})</summary>{slabCorners(s).map((p,i)=><div key={i+":"+p.join()} className="corner-row" data-point><span>{i+1}</span>{([0,1] as const).map(k=><label key={k}>{k?"Y":"X"} (mm)<input type="number" step={10} data-axis={k?"y":"x"} data-unit="mm" data-mark-label={"Corner "+(i+1)} defaultValue={Math.round(p[k]*1000)} onBlur={e=>{const v=e.currentTarget.valueAsNumber/1000;if(!Number.isFinite(v)||Math.abs(v-p[k])<5e-4)return;const to:[number,number]=[...p];to[k]=v;const next=editSlabCorner(s,i,{to});if(next)editLocalSlab(s,next);else{e.currentTarget.value=String(Math.round(p[k]*1000));setToolMessage("That corner would make the sides cross.");}}}/></label>)}<button type="button" title="Add a corner after this one" onClick={()=>{const next=editSlabCorner(s,i,{insert:true});if(next)editLocalSlab(s,next);}}>Add</button><button type="button" disabled={slabCorners(s).length<=3} onClick={()=>{const next=editSlabCorner(s,i,{remove:true});if(next)editLocalSlab(s,next);}}>Remove</button></div>)}</details>
               <p>{slabArea(s).toFixed(2)} m² · {slabVolume(s).toFixed(3)} m³ nominal concrete</p>
               <button type="button" onClick={()=>deleteLocalSlab(s.id,s.levelId)}>Remove slab</button></fieldset>;})}
           </details>
 
-          {buildLevel && <LocalOutlinePanel key={"outline:"+scopeKey(manifest)+":"+buildLevel}
+          <div {...inBox("walls")}>{buildLevel && <LocalOutlinePanel key={"outline:"+scopeKey(manifest)+":"+buildLevel}
             walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
             blocked={!!(projection||resizeEnabled)}
-            onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
+            onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}</div>
 
-          {levelCeilings.length > 0 && <div className="footprint-tools">
+          {levelCeilings.length > 0 && <div className="footprint-tools" {...inBox("rooms")}>
             <label>Edit room ceiling ({levelCeilings.length} rooms)
               <select value={activeCeilingForPanel?.proposalId ?? ""} onChange={e=>setSelectedCeilingId(e.currentTarget.value)}>
                 {levelCeilings.map((c, idx) => <option key={c.proposalId} value={c.proposalId}>Room {idx + 1} · {c.proposalId}</option>)}
@@ -2599,12 +2915,12 @@ export function App() {
             {activeCeilingForPanel && <CeilingPolygonPanel key={activeCeilingForPanel.proposalId} ceiling={activeCeilingForPanel} blocked={!!(projection||resizeEnabled)} onEdit={polygon=>{enterMode("inspect");onBuildAction({kind:"reshape-ceiling",proposalId:activeCeilingForPanel.proposalId,polygon});}} onFeatures={features=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:activeCeilingForPanel,ceiling:{...activeCeilingForPanel,features}});}} onProfile={profile=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:activeCeilingForPanel,ceiling:{...activeCeilingForPanel,profile}});}}/>}
           </div>}
 
-          <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
-          <FloorFinishPanel key={"floor-finish:"+scopeKey(manifest)+":"+buildLevel} state={buildState} scope={scopeKey(manifest)} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
-          <PreciseCommandPanel key={"precise-command:"+scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
+          <details className="footprint-tools" {...inBox("site")}><summary>Add another storey</summary><p>Choose the supporting level. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
+          <div {...inBox("rooms")}><FloorFinishPanel key={"floor-finish:"+scopeKey(manifest)+":"+buildLevel} state={buildState} scope={scopeKey(manifest)} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/></div>
+          <div {...inBox("walls")}><PreciseCommandPanel key={"precise-command:"+scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/></div>
         </section>}
 
-        {manifest && <section id="panel-items" hidden={!catalogueOpen} aria-label="Items">
+        {manifest && <section id="panel-items" {...inBox("items")} aria-label="Items">
           <div className="section-block catalogue-section">
             <ItemCataloguePanel key={manifest.scope.snapshotId} active={activeItem} items={placedItems}
               canUndo={!!catalogue?.draft.history.length} turn={catalogue?.turn ?? 0}
@@ -2622,7 +2938,7 @@ export function App() {
           </div>
         </section>}
 
-        {manifest && visible && <section id="panel-review" hidden={panel !== "review"} aria-label="Source and draft review">
+        {manifest && visible && <section id="panel-review" {...inBox("check")} aria-label="Source and draft review">
           <VrDraftReviewPanel build={buildState} rate={vrRate} onRate={setVrRate}
             onSave={exportLocalVrDraft} onRestore={file=>{void reopenLocalVrDraft(file);}}
             status={vrDraftStatus}/>
@@ -2781,8 +3097,8 @@ export function App() {
           </div>
         </section>}
 
-        <section id="panel-settings" hidden={panel !== "settings"} aria-label="Display and headset settings">
-          <details className="section-block" open>
+        <section id="panel-settings" hidden={toolbox!=="view"&&toolbox!=="framing"} aria-label="Display and headset settings">
+          <details className="section-block" {...inBox("view")}>
             <summary>Headset setup</summary>
             <PcVr2SetupPanel session={pcVrSession} />
             {manifest && <div className="vr-teleport-panel">
@@ -2795,7 +3111,7 @@ export function App() {
               {teleportMessage && <p role="status" className="muted">{teleportMessage}</p>}
             </div>}
           </details>
-          <div className="section-block">
+          <div className="section-block" {...inBox("view")}>
             <h2>Display</h2>
             <label htmlFor="lighting-mood">Lighting
               <select id="lighting-mood" value={lightingMood} onChange={event => setLightingMood(event.currentTarget.value as LightingMood)}>
@@ -2824,7 +3140,8 @@ export function App() {
             </div>
             {manifest && <p className="muted">{sourceDimensionCount(visible?.objects ?? [])} source dimension labels available.</p>}
           </div>
-          <div className="section-block"><StandardsPanel windClass={windClass} onWindClass={setWindClass} compliance={auCompliance} jurisdiction={auJurisdiction} onJurisdiction={setAuJurisdiction} buildingClass={auBuildingClass} onBuildingClass={setAuBuildingClass} /></div>
+          {manifest && <div {...inBox("framing")}><ClashPanel clashes={clashes} input={clashInput} onShow={c => { setPlanPreview(false); requestCamera("walk", "scene", undefined, c.at); }} /></div>}
+          <div className="section-block" {...inBox("framing")}><StandardsPanel windClass={windClass} onWindClass={setWindClass} compliance={auCompliance} jurisdiction={auJurisdiction} onJurisdiction={setAuJurisdiction} buildingClass={auBuildingClass} onBuildingClass={setAuBuildingClass} /></div>
         </section>
       </aside>
     </main>

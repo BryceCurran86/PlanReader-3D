@@ -37,7 +37,9 @@ try {
   page.on("request", request=>{if(/^https?:/.test(request.url())&&!request.url().startsWith("http://127.0.0.1:"))externalRequests.push(request.url());});
   await page.goto("http://127.0.0.1:" + server.address().port);
   const canvas = page.locator(".viewport canvas");
-  await page.locator(".header-state").getByText("Editable starter house", {exact:true}).waitFor();
+  await page.locator(".header-state").getByText("Editable starter house", {exact:true}).waitFor({state:"attached"});
+  // Toolboxes open from the bar or by their own key.
+  const openBox=name=>page.locator(".toolbox-bar").getByRole("button",{name:new RegExp(name+"$")}).click();
   await canvas.waitFor();
   await page.waitForFunction(()=>document.querySelector(".viewport canvas")?.dataset.architecturalEnvironment==="loaded",{},{timeout:30000});
   const photoFiles=await page.evaluate(async()=>{
@@ -105,7 +107,8 @@ try {
   await selection.selectOption("living-ceiling");
   assert.equal(await ceilingHeight.inputValue(), originalHeight, "Redo must restore the original house");
   // Exercise the actual shared shell history on the integrated trial build.
-  const shellPanel=page.locator("details").filter({has:page.locator("summary").getByText("Connected draft building shell",{exact:true})});
+  const shellPanel=page.locator("details").filter({has:page.locator("summary").getByText("Roof details",{exact:true})});
+  await openBox("Roof");
   await shellPanel.locator(":scope > summary").click();
   const pitch=shellPanel.getByLabel("Roof pitch (degrees)",{exact:true});
   const thickness=shellPanel.getByLabel("Slab thickness (mm)",{exact:true});
@@ -130,7 +133,7 @@ try {
   await shellUndo.click();
   await shellUndo.click();
   await shellPanel.locator(":scope > summary").click();
-  await page.locator(".inspector-nav").getByRole("button", {name:"Items", exact:true}).click();
+  await openBox("Items");
   const starterSchedule=page.locator("#item-catalogue .catalogue-schedule");
   await starterSchedule.locator(":scope > summary").click();
   await starterSchedule.getByText("Individual placements", {exact:true}).click();
@@ -145,10 +148,11 @@ try {
   await restoreIsland.waitFor();
   await page.locator("#item-catalogue").getByRole("button", {name:"Undo item placement", exact:true}).click();
   await restoreIsland.waitFor({state:"hidden"});
-  await page.locator(".inspector-nav").getByRole("button", {name:"Plan", exact:true}).click();
+  await openBox("Walls");
+  await page.getByRole("button",{name:"Plan and files",exact:true}).click();
   await canvas.evaluate(element=>{window.starterCanvas=element;});
   await page.getByRole("button", { name: "Open example", exact: true }).click();
-  try{await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor({timeout:40000});}
+  try{await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor({state:"attached",timeout:40000});}
   catch(error){console.error("Example transition diagnostics",JSON.stringify({errors,assetErrors,header:await page.locator(".header-state").textContent(),alerts:await page.getByRole("alert").allTextContents()}));throw error;}
   await page.waitForFunction(()=>!window.starterCanvas.isConnected);
   await canvas.waitFor();
@@ -161,10 +165,12 @@ try {
   assert.equal(await layoutClear(), true, "The editing toolbar must leave the canvas clear");
   await canvas.evaluate(element => { window.testCanvas = element; });
 
-  const view = page.locator(".view-toolbar");
+  const view = page.locator(".tool-strip");
   const tools = page.locator(".build-tools");
   const button = (area, name) => area.getByRole("button", { name, exact: true });
+  await openBox("View");
   await button(view, "Top 3D").click();
+  await page.keyboard.press("1");
   await button(tools, "Wall").click();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await canvas.scrollIntoViewIfNeeded();
@@ -178,7 +184,7 @@ try {
   await page.keyboard.press("Control+Shift+z");
   await walls.waitFor();
   await button(tools,"Done").click();
-  await page.locator(".inspector-nav").getByRole("button",{name:"Build & Site",exact:true}).click();
+  await openBox("Walls");
   await page.getByLabel("Pick",{exact:true}).selectOption("walls");
   const wallId=await selection.locator("option").nth(1).getAttribute("value");
   await selection.selectOption(wallId);
@@ -204,7 +210,7 @@ try {
   await page.waitForFunction(after=>document.querySelector('output[aria-label="Selected draft position"]')?.textContent===after,movedPosition);
   await walls.waitFor();
 
-  await button(tools, "Items").click();
+  await openBox("Items");
   const catalogue = page.locator("#item-catalogue");
   await catalogue.getByRole("searchbox").fill("sliding door");
   const results = catalogue.locator(".catalogue-results button");
@@ -214,7 +220,7 @@ try {
   await page.keyboard.press("Escape");
   await page.locator(".catalogue-instructions").waitFor({ state: "hidden" });
 
-  await button(page.locator(".inspector-nav"), "Review").click();
+  await openBox("Check");
   const review = page.locator("#panel-review");
   await review.locator("#review-status").selectOption("verified");
   await review.getByText("No objects match the current filters.").waitFor();
@@ -222,22 +228,44 @@ try {
     "Source filters must preserve the existing canvas");
   await button(review, "Clear filters").click();
 
-  await button(view, "Resize footprint").click();
-  const footprint = page.locator(".footprint-tools");
-  const width = footprint.locator("input[name=width]");
-  await width.fill(String(Number(await width.inputValue()) + 1000));
-  await button(footprint, "Resize").click();
-  const notice = page.locator(".draft-notice");
-  await notice.waitFor();
-  await page.keyboard.press("Control+z");
-  await notice.waitFor({ state: "hidden" });
-  await page.keyboard.press("Control+Shift+z");
-  await notice.waitFor();
-  await button(footprint, "Done").click();
-  await button(notice, "Return to source size").click();
+  assert.equal(await page.getByRole("button",{name:/resize footprint/i}).count(),0,"The outline follows the walls; there is nothing to resize by hand");
+  // The nudge pad moves a picked wall by exactly the typed distance, on the pad and with Ctrl and an arrow.
+  await openBox("Walls");
+  await selection.selectOption(wallId);
+  const nudge=page.locator(".nudge-card"),start=async()=>(await position.textContent()).match(/-?\d+/g).map(Number);
+  await nudge.getByLabel("Nudge by (mm)").fill("137");
+  const at=await start();
+  await nudge.getByRole("button",{name:"Nudge down",exact:true}).click();
+  await page.waitForFunction(before=>document.querySelector('output[aria-label="Selected draft position"]')?.textContent.match(/-?\d+/g).map(Number)[1]!==before,at[1]);
+  assert.deepEqual((await start()).map((v,i)=>v-at[i]),[0,137,0,137]);
+  await canvas.focus();
+  await page.keyboard.press("Control+ArrowUp");
+  await page.waitForFunction(before=>document.querySelector('output[aria-label="Selected draft position"]')?.textContent.match(/-?\d+/g).map(Number)[1]===before,at[1]);
+  // Every key is listed, and any option can be found by name.
+  await page.keyboard.press("?");
+  await page.locator(".key-card").getByText("Turn your head left or right on the spot").waitFor();
+  await page.keyboard.press("?");
+  await page.keyboard.press("/");
+  await page.locator(".find-option input").fill("roof pitch");
+  await page.keyboard.press("Enter");
+  await page.locator(".inspector-title").filter({hasText:/^Roof/}).waitFor();
+  // Turning on the spot keeps your feet still: the wall you look at leaves, the canvas stays.
+  await page.keyboard.press("f");
+  await page.keyboard.down("ArrowRight");await page.waitForTimeout(300);await page.keyboard.up("ArrowRight");
+  assert.equal(await canvas.evaluate(element=>window.testCanvas===element&&element.isConnected),true);
+  await page.keyboard.press("t");
+  // An odd-shaped slab from four corners and Enter.
+  await openBox("Slabs");
+  await button(view,"Draw any shape").click();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const ground=await canvas.boundingBox();
+  for(const [x,y] of [[.1,.12],[.24,.12],[.24,.2],[.17,.2],[.17,.32],[.1,.32]]){await page.mouse.move(ground.x+ground.width*x,ground.y+ground.height*y);await page.waitForTimeout(80);await page.mouse.click(ground.x+ground.width*x,ground.y+ground.height*y);}
+  await page.keyboard.press("Enter");
+  await page.locator(".build-hint").getByText(/Slab added/).waitFor();
+  await openBox("Framing");
 
   const stage=view.locator(".stage-select select");
-  const board=view.getByLabel("Preview board");
+  const board=view.locator("label").filter({hasText:/^Board/}).locator("select");
   for(const value of ["framing","rough-in","lock-up","insulation","set","undercoat","finished"]){
     await stage.selectOption(value);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
@@ -254,9 +282,10 @@ try {
   await page.waitForFunction(() => innerWidth === 390 && document.documentElement.scrollWidth <= 391);
   assert.equal(await layoutClear(), true, "The toolbar obscures the narrow-view canvas");
   await page.setViewportSize({width:1280,height:900});
-  await button(page.locator(".inspector-nav"),"Build & Site").click();
+  await openBox("Walls");
   await selection.selectOption(wallId);
   assert.equal(await selection.inputValue(),wallId);
+  await openBox("View");
   await button(view,"Architectural plan (2D)").click();
   const plan=page.getByRole("region",{name:"Architectural plan preview"});
   await plan.waitFor();
@@ -305,7 +334,7 @@ try {
   assert.deepEqual(errors, [], "Browser runtime exceptions");
   assert.deepEqual(assetErrors, [], "Photographic assets must load without decoder errors");
   assert.deepEqual(externalRequests, [], "Runtime must not contact an external asset provider");
-  console.log("Browser checks passed: plan opening, tool switching, drawing, undo/redo, filtering, footprint resize, construction stage/board switching, architectural plan and narrow layout.");
+  console.log("Browser checks passed: plan opening, tool switching, drawing, undo/redo, filtering, nudging, key list, option search, slab drawing, construction stage/board switching, architectural plan and narrow layout.");
 } finally {
   await browser?.close();
   server.closeAllConnections();

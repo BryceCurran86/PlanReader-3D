@@ -163,13 +163,13 @@ export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"wal
   }
  }
  for(const f of fittings)if(level==="all"||f.levelId===level)for(const [a,b] of f.lines)line(projection?projectPlan(a,projection):a,projection?projectPlan(b,projection):b,"fitting",.6);
- for(const slab of slabs){if(level!=="all"&&slab.levelId!==level)continue;const corners=slabCorners(slab);for(let i=0;i<4;i++)line(corners[i],corners[(i+1)%4],"floor",2);labels.push({at:[slab.x+slab.widthM/2,slab.z+slab.depthM/2],text:slab.kind+" slab"});}
+ for(const slab of slabs){if(level!=="all"&&slab.levelId!==level)continue;const corners=slabCorners(slab);for(let i=0;i<corners.length;i++)line(corners[i],corners[(i+1)%corners.length],"floor",2);labels.push({at:[slab.x+slab.widthM/2,slab.z+slab.depthM/2],text:slab.kind+" slab"});}
  if(showCeilings)for(const ceiling of build.ceilings??[]){
   if(level!=="all"&&ceiling.levelId!==level)continue;
   const a=projection?projectPlan(ceiling.start,projection):ceiling.start,b=projection?projectPlan(ceiling.end,projection):ceiling.end;
   if(![...a,...b,ceiling.heightM].every(Number.isFinite)||ceiling.heightM<=0||Math.abs(a[0]-b[0])<1e-7||Math.abs(a[1]-b[1])<1e-7)continue;
   const corners:PlanPoint[]=[a,[b[0],a[1]],b,[a[0],b[1]]];
-  for(let i=0;i<4;i++)line(corners[i],corners[(i+1)%4],"ceiling",1);
+  for(let i=0;i<corners.length;i++)line(corners[i],corners[(i+1)%corners.length],"ceiling",1);
   if(labels.length<120)labels.push({at:[(a[0]+b[0])/2,(a[1]+b[1])/2],text:"Ceiling "+Math.round(ceiling.heightM*1000)+" mm"});
  }
  let minX=Infinity,minZ=Infinity,maxX=-Infinity,maxZ=-Infinity;

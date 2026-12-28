@@ -113,7 +113,7 @@ test("window tool, slider styles and drapery use the correct opening and separat
   assert.equal(hosts.find(host => host.target === "opening").mesh.children.length, 2);
 });
 
-test("site items find their own draft ground and the headset menu exposes footprint controls", () => {
+test("site items find their own draft ground and the headset menu has no footprint resizing", () => {
   const scene = new THREE.Scene();
   const site = draftSiteHost(scene);
   const view = createCatalogueScene(scene);
@@ -124,5 +124,5 @@ test("site items find their own draft ground and the headset menu exposes footpr
   const layout = buildMenuLayout(EMPTY_BUILD, "ground", EMPTY_ITEM_BROWSER, undefined, false, 0, "",
     "finished", false, {available: true, enabled: true, changed: true});
   assert.deepEqual(layout.buttons.filter(button => button.action.area === "footprint").map(button => button.label),
-    ["Done resizing", "Reset size"]);
+    []);
 });

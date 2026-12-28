@@ -54,6 +54,14 @@ import type { BuildAction, BuildHit, BuildSizes, BuildState, WallVisual } from "
 import { aimBuild, beginDraftGesture, createBuildOverlay, displayCeilingDraft,
   displayWallDraft, draftGesturePreview, magneticDraftWalls, directDraftGesture } from "./buildScene";
 import type { DraftGesture, DraftPickKind } from "./buildScene";
+import type {NudgeDirection} from "./NudgeCard";
+import {roofSpace} from "./roofSpace";
+import {turnHead,TURN_SPEED,LOOK_SPEED} from "./desktopHead";
+import {createAxisMarkers} from "./axisMarkers";
+import type {PlanMarker} from "./axisMarkers";
+import {slabPick} from "./slabDrawing";
+import {slabCorners,SLAB_SHAPES} from "./independentSlabs";
+import type {SlabShape,SlabKind} from "./independentSlabs";
 import {createDraftEditHandles,pickDraftEditHandle,createEditTag,activeDraftHandles} from "./draftEditHandles";
 import type {HandleShape,DraftGripMode} from "./draftEditHandles";
 import { roofEdges } from "./roofComponents";
@@ -174,7 +182,7 @@ type Props = {
   siteBounds:SiteBounds|null;
   independentSlabs:readonly IndependentSlab[];
   onIndependentSlabEdit:(previous:IndependentSlab,next:IndependentSlab)=>void;
-  onIndependentSlabAdd:(kind:IndependentSlab["kind"],centre?:[number,number])=>IndependentSlab|null;
+  onIndependentSlabAdd:(kind:IndependentSlab["kind"],centre?:[number,number],shape?:SlabShape)=>IndependentSlab|null;
   onIndependentSlabRemove:(id:string)=>void;
   fence:FenceSettings;
   onFence:(fence:FenceSettings)=>void;
@@ -188,6 +196,18 @@ type Props = {
   onQuality:(quality:RenderQuality)=>void;
   lockHighVr?: boolean;
   desktopNavMode?: "navigate" | "edit";
+  /** Turn on the spot like a head. Off: swing round the building. */
+  headView?: boolean;
+  /** Which way the desktop view faces on the plan, for nudging left, right, up and down as seen. */
+  facing?: {current:[number,number]};
+  marker?: PlanMarker|null;
+  issues?: readonly {at:readonly [number,number,number];level:string}[];
+  slabDraw?: SlabKind|null;
+  onSlabDraw?: (kind:SlabKind|null) => void;
+  onSlabDrawn?: (kind:SlabKind,points:[number,number][]) => boolean;
+  /** Desktop and headset run the same edits. */
+  easyEdits?: {nudge:(way:NudgeDirection,mm:number)=>void;stretch:(end:"start"|"end",longer:boolean,mm:number)=>void;group:()=>void;squareUp:()=>void;remove:()=>void;gesture:(patch:Partial<EditorGestureSettings>)=>void;roof:(roof:ShellSettings["roof"])=>void;ends:readonly {end:"start"|"end";name:string}[]|null;canNudge:boolean;grouped:boolean};
+  onObjectSelected?: (object:{kind:"slab"|"item";id:string}|{kind:"opening";wallId:string;id:string}|null) => void;
   coPresence?: CoPresenceConfig | null;
   coPresenceDraft?: unknown;
   coPresenceDraftRevision?: number;
@@ -250,7 +270,7 @@ type Props = {
   onCapture: (message:string)=>void;
   onPcVrSessionReport: (status: PcVrSessionReport) => void;
   inspection: InspectionSettings;
-  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]};
+  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]; look?: [number, number, number]};
 };
 
 function point2(value: unknown): value is [number, number] {
@@ -356,7 +376,8 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, desktopNavMode = "navigate", coPresence = null, coPresenceDraft = null, coPresenceDraftRevision = 0, onCoPresencePeers, onCoPresenceSharedDraft, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+const NO_ISSUES:readonly {at:readonly [number,number,number];level:string}[]=[];
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, desktopNavMode = "navigate", headView = true, facing, marker = null, issues = NO_ISSUES, slabDraw = null, onSlabDraw, onSlabDrawn, onObjectSelected, easyEdits, coPresence = null, coPresenceDraft = null, coPresenceDraftRevision = 0, onCoPresencePeers, onCoPresenceSharedDraft, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -364,6 +385,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   interaction.current = { visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const starterReset = useRef({ canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject });
   starterReset.current = { canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject };
+  const easy = useRef({headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected,easyEdits});
+  easy.current = {headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected,easyEdits};
   const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
   gestures.current = { settings: gestureSettings, onChange: onGestureSettings };
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -697,7 +720,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let snapGrid: 0.05 | 0.1 | 0.25 = 0.05;
     let objectGrid=0.01;
     let snapAxis: WallAxis = "auto";
-    let nudgeStep: 0.05 | 0.1 | 0.25 = 0.05;
+    let nudgeStep = 0.1;
     let panelPinned = true;
     let helpOpen = false;
     let toolsOpen=false,wallProfilesOpen=false,dimensions=false,radial=false,layersOpen=false;
@@ -786,7 +809,39 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let openingIndex = 0;
     let numberPad: {field:NumericDraftField;digits:string}|null = null;
     let rotationPivot:WallRotationPivot="start";
-    let connectedRotation=true,angleTools=false;
+    let angleTools=false;
+    const joined=()=>gestures.current.settings.joined!==false;
+    const axisMarkers=createAxisMarkers(scene);
+    let slabPoints:[number,number][]=[],slabDrawing:SlabKind|null=null,slabShape:SlabShape="rectangle",slabFree=false;
+    const slabGuideGroup=new THREE.Group();slabGuideGroup.name="Slab being drawn";scene.add(slabGuideGroup);
+    const slabLine=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0xffa92e,depthTest:false})),slabDots=new THREE.Points(new THREE.BufferGeometry(),new THREE.PointsMaterial({color:0xffc44d,size:.16,depthTest:false}));
+    slabLine.renderOrder=slabDots.renderOrder=100;slabLine.frustumCulled=slabDots.frustumCulled=false;slabGuideGroup.add(slabLine,slabDots);
+    let slabTag:ReturnType<typeof createEditTag>|null=null,slabTagText="",slabGuideKey="";
+    function slabGuides():[number,number][]{const level=build.current.buildLevel;return [...build.current.buildState.walls.filter(w=>w.levelId===level).flatMap(w=>[w.start,w.end]),...visualSettings.current.independentSlabs.filter(s=>s.levelId===level).flatMap(s=>s.outline&&s.outline.length>12?[]:slabCorners(s))];}
+    function slabAimPick(){const hit=raycaster.ray.intersectPlane(SCRATCH_PLANE_Y0,new THREE.Vector3());return hit&&hit.distanceTo(raycaster.ray.origin)<=200?slabPick(slabPoints,[hit.x,hit.z],slabGuides(),slabFree):null;}
+    function updateSlabGuide(){
+      const wanted=slabDrawing??easy.current.slabDraw;
+      if(wanted!==slabDrawing||!wanted&&slabPoints.length){slabDrawing=wanted;slabPoints=[];}
+      slabGuideGroup.visible=!!slabDrawing;if(!slabDrawing){if(slabTag){scene.remove(slabTag.sprite);slabTag.dispose();slabTag=null;slabTagText="";}slabGuideKey="";return;}
+      if(!renderer.xr.isPresenting)raycaster.setFromCamera(mouse,camera);const next=slabAimPick(),all=next?[...slabPoints,next.point]:slabPoints,key=JSON.stringify(all);if(key===slabGuideKey)return;slabGuideKey=key;
+      const v=all.map(p=>new THREE.Vector3(p[0],.05,p[1]));if(all.length>2&&!next?.closes)v.push(v[0].clone());
+      slabLine.geometry.dispose();slabLine.geometry=new THREE.BufferGeometry().setFromPoints(v);slabDots.geometry.dispose();slabDots.geometry=new THREE.BufferGeometry().setFromPoints(v);
+      const last=slabPoints[slabPoints.length-1],text=!next?"":next.closes?"Click to finish":last?Math.round(Math.hypot(next.point[0]-last[0],next.point[1]-last[1])*1000)+" mm":"First corner";
+      if(text!==slabTagText){if(slabTag){scene.remove(slabTag.sprite);slabTag.dispose();}slabTag=text?createEditTag(text,0xffa92e):null;slabTagText=text;if(slabTag)scene.add(slabTag.sprite);}
+      if(slabTag&&next)slabTag.sprite.position.set(next.point[0],.5,next.point[1]);
+    }
+    function finishSlabDrawing(){
+      if(!slabDrawing)return;if(slabPoints.length<3){reportTool("Pick at least three corners.");return;}
+      if(!easy.current.onSlabDrawn?.(slabDrawing,[...slabPoints]))return;
+      stopSlabDrawing();
+    }
+    function stopSlabDrawing(){slabPoints=[];slabDrawing=null;easy.current.onSlabDraw?.(null);easy.current.slabDraw=null;updateSlabGuide();}
+    function addSlabCorner(){
+      const pick=slabAimPick();if(!slabDrawing||!pick){reportTool("Aim at the ground.");return;}
+      if(pick.closes){finishSlabDrawing();return;}
+      if(slabPoints.length>=64||slabPoints.some(p=>Math.hypot(p[0]-pick.point[0],p[1]-pick.point[1])<.05)){reportTool("Pick a different corner.");return;}
+      slabPoints.push(pick.point);reportTool(slabPoints.length<3?"Corner "+slabPoints.length+" set. Pick the next one.":"Pick the next corner, or click the first one to finish.");
+    }
     const nextStep = (value: 0.05 | 0.1 | 0.25): 0.05 | 0.1 | 0.25 =>
       value === 0.05 ? 0.1 : value === 0.1 ? 0.25 : 0.05;
     function selectedDraftWall() {
@@ -801,7 +856,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     };
     function pointerContext() {
       return [interaction.current.mode, build.current.buildState.tool, build.current.buildLevel,
-        itemControls.current.active?.id, construction.current.stage, [...interaction.current.visibleIds].sort().join("\u0000"),JSON.stringify(construction.current.layers),build.current.buildState.walls,build.current.buildState.ceilings,directSelection.current.kind,topEditing(),resize.current.enabled?null:resize.current.projection,connectedRotation] as const;
+        itemControls.current.active?.id, construction.current.stage, [...interaction.current.visibleIds].sort().join("\u0000"),JSON.stringify(construction.current.layers),build.current.buildState.walls,build.current.buildState.ceilings,directSelection.current.kind,topEditing(),resize.current.enabled?null:resize.current.projection,joined()] as const;
     }
     type PointerContext = ReturnType<typeof pointerContext>;
     const samePointerContext = (expected: PointerContext) =>
@@ -829,7 +884,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         anchorKey=key;
         cachedAnchors=resize.current.projection ? [] : verifiedSourceWallAnchors(manifest,build.current.buildLevel,interaction.current.visibleIds);
       }
-      return {gridM:snapGrid,axis:snapAxis,magnetic,magneticDistanceM:magnetDistance,preferredDraftId:wallLock?.target.kind==="draft"?wallLock.target.id:null,
+      return {gridM:snapGrid,axis:snapAxis,wholeSide:gestures.current.settings.wholeSide===true,magnetic,magneticDistanceM:magnetDistance,preferredDraftId:wallLock?.target.kind==="draft"?wallLock.target.id:null,
         wallSegments:cachedSegments,
         verifiedAnchors: cachedAnchors};
     }
@@ -851,8 +906,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
           workspace,recentItems,simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,canDrawFloorPolygon:!!buildLevel&&!!construction.current.shell&&!resize.current.projection&&!resize.current.enabled&&floorChoices.length>0,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
-           selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
-          nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
+           selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation:joined(), angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
+          nudgeM: nudgeStep, wholeSide:gestures.current.settings.wholeSide===true,canNudge:easy.current.easyEdits?.canNudge,grouped:easy.current.easyEdits?.grouped,nudgeEnds:easy.current.easyEdits?.ends?[easy.current.easyEdits.ends[0].name,easy.current.easyEdits.ends[1].name]:null,hasRoof:!!construction.current.shell?.roofM2,pinned: panelPinned, help: helpOpen, deleteArmed,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
@@ -870,7 +925,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(choice.area==="workspace"){
         workspace=choice.page;simpleHome=choice.page!=="advanced";radial=false;compactMenu=false;
         finishContext=null;finishGroup=null;itemBrowser=EMPTY_ITEM_BROWSER;
-        if(choice.page!=="advanced"){objectSelection=null;objectGripMode="all";updateDraftSelection(null);}
+        if(choice.page!=="advanced"&&choice.page!=="nudge"){objectSelection=null;objectGripMode="all";updateDraftSelection(null);}
         return;
       }
       if(choice.area==="workspace-recent"){
@@ -879,6 +934,22 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(choice.area==="items"&&choice.action.kind==="choose"){
         const id=choice.action.itemId;recentItems=[id,...recentItems.filter(i=>i!==id)].slice(0,8);
         try{localStorage.setItem("planreader-vr-recent-items-v1",JSON.stringify(recentItems));}catch{}
+      }
+      if(choice.area==="easy"){
+        const e=easy.current.easyEdits;if(!e)return;const mm=Math.round(nudgeStep*1000);
+        if(choice.action==="step"){nudgeStep=choice.mm/1000;return;}
+        if(choice.action==="nudge"){e.nudge(choice.way,mm);return;}
+        if(choice.action==="stretch"){const end=e.ends?.[choice.end];if(end)e.stretch(end.end,choice.longer,mm);return;}
+        if(choice.action==="whole"){e.gesture({wholeSide:!gestures.current.settings.wholeSide});return;}
+        if(choice.action==="joined"){e.gesture({joined:!joined()});return;}
+        if(choice.action==="group"){e.group();return;}
+        if(choice.action==="square-up"){e.squareUp();return;}
+        if(choice.action==="delete"){if(!deleteArmed){deleteArmed=true;reportTool("Press Delete again to remove it.");return;}deleteArmed=false;e.remove();closeTools();return;}
+        if(choice.action==="roof"){e.roof(choice.roof);return;}
+        if(choice.action==="slab"){slabShape=choice.shape;slabPlacement="driveway";objectSelection=null;updateDraftSelection(null);closeTools();reportTool("Aim at the ground and press trigger to place it.");return;}
+        if(choice.action==="draw-slab"){slabPlacement=null;slabPoints=[];slabDrawing="driveway";easy.current.slabDraw="driveway";easy.current.onSlabDraw?.("driveway");closeTools();reportTool("Trigger at each corner. Trigger the first corner again to finish.");return;}
+        if(choice.action==="roof-space"){climbIntoRoof();closeTools();return;}
+        return;
       }
       if(choice.area==="floor-polygon"){
         if(choice.action==="start"){
@@ -1095,10 +1166,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(resize.current.enabled||resize.current.projection||multiSelect)return;
         const wall=selectedDraftWall();if(!wall)return;
         if(choice.action==="panel"){angleTools=!angleTools;radial=!angleTools;openingTools=false;numberPad=null;deleteArmed=false;return;}
-        if(choice.action==="connected"){connectedRotation=!connectedRotation;return;}
+        if(choice.action==="connected"){changeGestureSettings({joined:!joined()});return;}
         if(choice.action==="pivot"){rotationPivot=rotationPivot==="start"?"centre":rotationPivot==="centre"?"end":"start";return;}
         if(choice.degrees!==undefined){
-          build.current.onBuildAction({kind:"rotate-local-wall",previous:wall,angleDeg:choice.degrees,relative:true,pivot:rotationPivot,connected:connectedRotation});
+          build.current.onBuildAction({kind:"rotate-local-wall",previous:wall,angleDeg:choice.degrees,relative:true,pivot:rotationPivot,connected:joined()});
           // App reports the validated result, not an optimistic success message.
         }
         return;
@@ -1109,7 +1180,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
         const wall=selectedDraftWall();
         if (choice.action === "start") {
-          if (wall && choice.field && (!choice.field.startsWith("opening-") ||
+          if(choice.field==="nudge")numberPad={field:"nudge",digits:""};
+          else if (wall && choice.field && (!choice.field.startsWith("opening-") ||
             wall.openings[openingIndex%wall.openings.length])) {
             numberPad={field:choice.field,digits:""};
           }
@@ -1125,10 +1197,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
                (digit==="-"&&negative&&!text)) numberPad={...numberPad,digits:text+digit};
           } else if (choice.action === "apply") {
             const number=Number(numberPad.digits), field=numberPad.field;
+            if(field==="nudge"){if(number>=1&&number<=20000){nudgeStep=number/1000;numberPad=null;}else reportTool("Enter 1 to 20000 mm.");return;}
             if (wall && /^-?[0-9]+$/.test(numberPad.digits) && Number.isSafeInteger(number)) {
               if(field==="angle"){
                 if(number<0||number>360){reportTool("Enter an angle from 0 to 360 degrees.");return;}
-                build.current.onBuildAction({kind:"rotate-local-wall",previous:wall,angleDeg:number,pivot:rotationPivot,connected:connectedRotation});
+                build.current.onBuildAction({kind:"rotate-local-wall",previous:wall,angleDeg:number,pivot:rotationPivot,connected:joined()});
               } else if (field.startsWith("opening-")) {
                 const opening=wall.openings[openingIndex%wall.openings.length];
                 if (opening) build.current.onBuildAction({kind:"exact-local-opening",
@@ -1157,6 +1230,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const wall=selectedDraftWall();
         const opening=wall?.openings[openingIndex%(wall.openings.length||1)];
         if (wall && opening) {
+          if(choice.action==="flip-hinge"||choice.action==="flip-side"){build.current.onBuildAction({kind:"flip-door",proposalId:wall.proposalId,openingId:opening.openingId,flip:choice.action==="flip-hinge"?"hinge":"side"});return;}
           if(choice.action==="mechanism"){
             if(opening.openingKind==="door")build.current.onBuildAction({kind:"set-door-mechanism",proposalId:wall.proposalId,openingId:opening.openingId,mechanism:nextDoorMechanism(opening.doorMechanism)});
             return;
@@ -1243,7 +1317,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const dragGain=nextDragGain(gestures.current.settings.dragGain);
           changeGestureSettings({dragGain});reportTool("Drag sensitivity · "+dragGain+"×");return;
         }
-        if (choice.action === "nudge-size") nudgeStep = nextStep(nudgeStep);
+        if (choice.action === "nudge-size") nudgeStep = nudgeStep===.01?.05:nudgeStep===.05?.1:nudgeStep===.1?.25:nudgeStep===.25?.5:.01;
         if (choice.action === "axis") {
           const axes: WallAxis[] = ["auto","free","horizontal","vertical"];
           snapAxis = axes[(axes.indexOf(snapAxis)+1)%axes.length];
@@ -1540,8 +1614,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(!next){reportTool("Gate does not fit here; choose a clear fence section.");return;}
       visualSettings.current.onFenceGateEdit(bounds,next);gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;reportTool("Gate updated · fence quantities and cost recalculated.");
     }
+    /** Tell the desktop panel what is picked so its nudge keys act on it. */
+    let announced="";
+    function announceObject(){const o=currentObject(),v=o?.kind==="slab"?{kind:"slab" as const,id:o.slab.id}:o?.kind==="item"?{kind:"item" as const,id:o.entry.id}:o?.kind==="opening"?{kind:"opening" as const,wallId:o.wall.proposalId,id:o.id}:null,key=JSON.stringify(v);if(key===announced)return;announced=key;easy.current.onObjectSelected?.(v);}
     function slabAim(){return raycaster.ray.intersectPlane(SCRATCH_PLANE_Y0,SCRATCH_VEC3_B.set(0,0,0))?.clone()??null;}
-    function placeSlabAtAim(){const point=slabAim(),kind=slabPlacement;if(!kind||!point){reportTool("Aim down at the ground to place your slab.");return;}const slab=visualSettings.current.onIndependentSlabAdd(kind,[Math.round(point.x*100)/100,Math.round(point.z*100)/100]);if(!slab){reportTool("Slab could not be added on this level.");return;}slabPlacement=null;chooseObject({kind:"slab",slab});reportTool("Slab placed · grab the surface to move, or drag a width/depth grip.");}
+    function placeSlabAtAim(){const point=slabAim(),kind=slabPlacement;if(!kind||!point){reportTool("Aim down at the ground to place your slab.");return;}const slab=visualSettings.current.onIndependentSlabAdd(kind,[Math.round(point.x*100)/100,Math.round(point.z*100)/100],slabShape);if(!slab){reportTool("Slab could not be added on this level.");return;}slabPlacement=null;chooseObject({kind:"slab",slab});reportTool("Slab placed · grab the surface to move, or drag a width/depth grip.");}
     function objectMovement(d:ObjectDrag,index?:number){
       const {dragGain,magnetic} = gestures.current.settings;
       return objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),dragGain,magnetic?objectGrid:0);
@@ -1681,6 +1758,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const mesh=new THREE.Mesh(g,material);mesh.position.y=y+.008;mesh.receiveShadow=true;mesh.userData.surfaceKind="floor";mesh.userData.floorFinishRegion=r.id;mesh.name="Floor finish "+item.label;parent.add(mesh);
       }
     }
+    // Up in the roof the timbers are always there, as they are in a finished house; from the rooms the ceiling hides them.
+    let inRoofSpace=false,spaceShell:DraftShell|null=null,space:ReturnType<typeof roofSpace>|null=null;const spaceEye=new THREE.Vector3(1e9,0,0);
+    function checkRoofSpace(eye:THREE.Vector3){
+      if(spaceShell!==currentShell){spaceShell=currentShell;space=currentShell?roofSpace(currentShell):null;spaceEye.x=1e9;}
+      if(spaceEye.distanceToSquared(eye)<.0025)return;spaceEye.copy(eye);const h=eye.y>1.9?space?.at(eye.x,eye.z):null;inRoofSpace=!!h&&eye.y>h.bottom+.02&&eye.y<h.top+.02;
+    }
     function refreshShell(){
       const next=construction.current.shell;
       const {walls,ceilings}=build.current.buildState;
@@ -1813,7 +1896,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }
         }
       }
-      const visibilityInputs=[construction.current.stage,construction.current.layers,construction.current.liningBoard,!!elevatedReturn,topEditing(),directSelection.current.kind,gripMode,selectedDraftId];
+      const visibilityInputs=[construction.current.stage,construction.current.layers,construction.current.liningBoard,!!elevatedReturn,topEditing(),directSelection.current.kind,gripMode,selectedDraftId,inRoofSpace];
       if(visibilityInputs.every((v,i)=>v===shellVisibilityInputs[i]))return;
       shellVisibilityInputs=visibilityInputs;
       for(const mesh of shellGroup.children){
@@ -1822,7 +1905,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const stage=construction.current.stage;
           mesh.visible=isLiningStage(stage)&&displaySurface(stage,"ceiling")&&layerVisible(construction.current.layers,"lining",true);
           if(isLiningStage(stage))setLiningAppearance(mesh,stage,construction.current.liningBoard);
-        }else mesh.visible=accessory==="tie-down"?layerVisible(construction.current.layers,"tie-down",construction.current.stage==="framing"):accessory==="waterproofing"?layerVisible(construction.current.layers,"waterproofing",construction.current.stage==="lock-up"||construction.current.stage==="insulation"):accessory==="slab-detail"?layerVisible(construction.current.layers,"slab-detail",construction.current.stage==="slab"):accessory==="roof-frame"||accessory==="ceiling-frame"?!elevatedReturn&&layerVisible(construction.current.layers,accessory,construction.current.stage==="framing"):displaySurface(construction.current.stage,mesh.userData.surfaceKind);
+        }else mesh.visible=accessory==="tie-down"?layerVisible(construction.current.layers,"tie-down",construction.current.stage==="framing"):accessory==="waterproofing"?layerVisible(construction.current.layers,"waterproofing",construction.current.stage==="lock-up"||construction.current.stage==="insulation"):accessory==="slab-detail"?layerVisible(construction.current.layers,"slab-detail",construction.current.stage==="slab"):accessory==="roof-frame"||accessory==="ceiling-frame"?!elevatedReturn&&layerVisible(construction.current.layers,accessory,construction.current.stage==="framing"||inRoofSpace):displaySurface(construction.current.stage,mesh.userData.surfaceKind);
       }
     }
     const buildOverlay = createBuildOverlay(scene);
@@ -2526,7 +2609,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const hand = controllerIndex === undefined || (topEditing()&&gesture.handleY===undefined) ? undefined :
         controllers[controllerIndex].getWorldPosition(new THREE.Vector3());
       const preview=draftGesturePreview(gesture, buildSizes, localRay, buildState,
-        hand ? [hand.x, hand.z] : undefined,stacked?{magnetic:false}:snapOptions(),connectedRotation,gestures.current.settings.dragGain,hand?hand.y-elevation:undefined);
+        hand ? [hand.x, hand.z] : undefined,stacked?{magnetic:false}:snapOptions(),joined(),gestures.current.settings.dragGain,hand?hand.y-elevation:undefined);
       if(preview?.action&&gesture.handleY!==undefined&&"previous" in gesture){
         const action=preview.action;
         const before:HandleShape|null=gesture.kind==="wall"?{kind:"wall",object:gesture.previous}:gesture.kind==="ceiling"?{kind:"ceiling",object:gesture.previous}:null;
@@ -2542,8 +2625,22 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(stacked&&preview){for(const v of preview.aim.line??[])v.y+=elevation;if(preview.aim.dimensionPosition)preview.aim.dimensionPosition.y+=elevation;}
       return preview;
     }
+    // What was on screen is what gets built: letting go of a trigger or button always jogs the hand a little.
+    const dragTrail=new WeakMap<DraftGesture,{at:number;preview:NonNullable<ReturnType<typeof previewDrag>>}[]>();
+    function trackDrag(gesture:DraftGesture,index?:number){
+      const preview=previewDrag(gesture,index);if(!preview)return preview;
+      const trail=dragTrail.get(gesture)??[];trail.push({at:performance.now(),preview});while(trail.length>2&&trail[1].at<performance.now()-400)trail.shift();dragTrail.set(gesture,trail);return preview;
+    }
+    function settledDrag(gesture:DraftGesture,index?:number){
+      const now=performance.now(),trail=dragTrail.get(gesture),last=trail?.[trail.length-1];
+      if(!trail||!last||!("previous" in gesture))return previewDrag(gesture,index);
+      const held=index===undefined?last:[...trail].reverse().find(t=>t.at<=now-130)??trail[0];
+      const at=(t:typeof last)=>t.preview.aim.line?.[0],a=at(held),b=at(last);
+      // a quick flick is still followed to its end; only the small twitch of release is ignored
+      return (a&&b&&a.distanceTo(b)>.12?last:held).preview;
+    }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
-      const preview = previewDrag(gesture, controllerIndex);
+      const preview = settledDrag(gesture, controllerIndex);
       if (!preview) {if(gesture.direct){reportTool("No measurable movement. Hold the selected diamond and translate your controller.");return true;}return false;}
       const { action } = preview;
       if (action?.kind === "drag") {
@@ -2569,7 +2666,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const center = bounds.getCenter(new THREE.Vector3());
       const diagonal = Math.max(3, bounds.getSize(new THREE.Vector3()).length());
-      const distance = Math.max(4, diagonal * 1.15);
+      const distance = Math.max(4, diagonal * (requestedCamera.mode==="plan" ? .95 : 1.15));
       const offset = new THREE.Vector3();
       switch (requestedCamera.mode) {
         case "plan": offset.set(0, distance, 0.0001); break;
@@ -2578,12 +2675,20 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         case "walk": {
           // Eye-level desktop walkthrough (1.65 m) — into a specific room if point is provided, otherwise house centre
           controls.enableRotate = true;
-          controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+          if(requestedCamera.look&&requestedCamera.point){camera.up.set(0,1,0);camera.position.set(...requestedCamera.point);controls.target.set(...requestedCamera.look);camera.lookAt(controls.target);controls.update();camera.updateMatrixWorld(true);lastCameraSerial=requestedCamera.serial;return;}
+          if(requestedCamera.look){
+            // stand a couple of metres off, on the side of the middle of the house, and look straight at it
+            const [lx,ly,lz]=requestedCamera.look,away=new THREE.Vector3(center.x-lx,0,center.z-lz);if(away.length()<.5)away.set(1,0,1);away.setLength(1.7);
+            camera.up.set(0,1,0);camera.position.set(lx+away.x,ly>2.55?ly+.35:Math.max(1.5,Math.min(1.75,ly+.4)),lz+away.z);controls.target.set(lx,ly,lz);
+            camera.lookAt(controls.target);controls.update();camera.updateMatrixWorld(true);lastCameraSerial=requestedCamera.serial;return;
+          }
           const eyeY = requestedCamera.point?.[1] ?? 1.65;
           if (requestedCamera.point) {
             const [rx, , rz] = requestedCamera.point;
-            camera.position.set(rx - 0.65, eyeY, rz + 0.65);
-            controls.target.set(rx + 0.85, eyeY, rz - 0.85);
+            // stand exactly there and face the length of the house
+            const size=bounds.getSize(new THREE.Vector3()),alongX=size.x>=size.z,to=alongX?Math.sign(center.x-rx)||1:Math.sign(center.z-rz)||1;
+            camera.position.set(rx, eyeY, rz);
+            controls.target.set(rx+(alongX?to*1.5:.4), eyeY-.05, rz+(alongX?.4:to*1.5));
           } else {
             camera.position.set(center.x, eyeY, bounds.max.z + 2.2);
             controls.target.set(center.x, eyeY, center.z);
@@ -2637,6 +2742,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       if(captureFlag())return;
+      if(slabDrawing??easy.current.slabDraw){updateSlabGuide();slabFree=e.shiftKey;startPointer={id:e.pointerId,x:e.clientX,y:e.clientY,gesture:null,resize:null,object:null,target:null,context:pointerContext()};headDrag=headMode()?{id:e.pointerId,x:e.clientX,y:e.clientY}:null;return;}
       const directDragAllowed = visualSettings.current.desktopNavMode === "edit" || e.shiftKey;
       const resizing = startResize();
       // In Navigate mode (default), left-drag rotates the camera even over walls/objects.
@@ -2655,7 +2761,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // can move the canvas and invalidate the drag ray. Select on release.
         controls.enabled = false;
         renderer.domElement.setPointerCapture(e.pointerId);
-      }
+      } else if(headMode()){headDrag={id:e.pointerId,x:e.clientX,y:e.clientY};renderer.domElement.setPointerCapture(e.pointerId);}
+    }
+    /** Look around from where you stand. The plan view keeps its own pan. */
+    const headMode=()=>easy.current.headView&&visualSettings.current.cameraRequest.mode!=="plan"&&!renderer.xr.isPresenting;
+    let headDrag:{id:number;x:number;y:number}|null=null;
+    const headFacing=new THREE.Vector3();
+    function turnView(yaw:number,pitch:number){
+      camera.getWorldDirection(headFacing);const d=turnHead([headFacing.x,headFacing.y,headFacing.z],yaw,pitch),reach=Math.max(1,camera.position.distanceTo(controls.target));
+      controls.target.set(camera.position.x+d[0]*reach,camera.position.y+d[1]*reach,camera.position.z+d[2]*reach);camera.lookAt(controls.target);
+    }
+    function headMove(e:PointerEvent){
+      if(!headDrag||headDrag.id!==e.pointerId||!(e.buttons&1)){headDrag=null;return;}
+      const h=renderer.domElement.clientHeight||800,k=camera.fov*Math.PI/180/h*1.6;turnView((e.clientX-headDrag.x)*k,-(e.clientY-headDrag.y)*k);headDrag.x=e.clientX;headDrag.y=e.clientY;
     }
     function trackPointer(e: MouseEvent) {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -2695,6 +2813,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       raycaster.setFromCamera(mouse, camera);
       if(!slabPlacement&&Math.hypot(e.clientX-start.x,e.clientY-start.y)<=6&&selectStackedDraft())return;
       if(slabPlacement){placeSlabAtAim();return;}
+      if(slabDrawing){if(Math.hypot(e.clientX-start.x,e.clientY-start.y)<=6)addSlabCorner();return;}
       if(start.object){finishObject(start.object);return;}
       if(start.target){chooseObject(start.target);return;}
       objectSelection=null;
@@ -2766,6 +2885,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     renderer.domElement.addEventListener("pointerdown", pointerDown, true);
     renderer.domElement.addEventListener("pointerup", pointerUp);
     renderer.domElement.addEventListener("pointermove", trackPointer);
+    renderer.domElement.addEventListener("pointermove", headMove);
     renderer.domElement.addEventListener("pointerleave", leaveCanvas);
     renderer.domElement.addEventListener("pointercancel", cancelPointer);
     renderer.domElement.addEventListener("lostpointercapture", cancelPointer);
@@ -2898,7 +3018,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&gestures.current.settings.magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
       if(gateMode){menuConsumed[index]=true;handleFenceGateAim();return;}
-      if(slabPlacement)return;
+      if(slabPlacement||slabDrawing)return;
       const stacked=stackedGesture();
       if(stacked&&"previous" in stacked){menuConsumed[index]=true;interaction.current.onStackedEdit?.(stacked.levelId,stacked.previous.proposalId);reportTool("Storey object selected. Aim at an edit diamond to move it.");return;}
       xrResize[index] = startResize(index);
@@ -2971,8 +3091,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       reportTool("");
       const { buildState } = build.current;
       if(floorPolygon&&!toolsOpen){pickFloorCorner();return;}
-      if(!xrGestures[index]&&!toolsOpen&&!gateMode&&!slabPlacement&&selectStackedDraft())return;
+      if(!xrGestures[index]&&!toolsOpen&&!gateMode&&!slabPlacement&&!slabDrawing&&selectStackedDraft())return;
       if(gateMode&&!toolsOpen){handleFenceGateAim();return;}
+      if(slabDrawing){addSlabCorner();return;}
       if(slabPlacement){placeSlabAtAim();return;}
       const resizing = xrResize[index];
       if (resizing) {
@@ -3048,6 +3169,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         );
       }
     };
+    /** Stand up through the ceiling under the highest part of the roof. The ground control brings you back. */
+    function climbIntoRoof(){
+      const space=renderer.xr.getReferenceSpace();if(!renderer.xr.isPresenting||!space||typeof XRRigidTransform==="undefined"||!currentShell)return;
+      const spot=roofSpace(currentShell).spot();if(!spot){reportTool("There is no roof space to climb into.");return;}
+      try{
+        if(elevatedReturn)toggleElevatedView();const head=renderer.xr.getCamera().getWorldPosition(new THREE.Vector3()),[x,y,z]=spot;
+        flightOrigin??=navOffset;moveNavOffset(navigationOffset(head,{x:x-head.x,y:y-head.y,z:z-head.z},0));reportTool("You are in the roof. Look around, then return to the ground.");
+      }catch{reportTool("The headset declined the move.");}
+    }
     function toggleElevatedView(){
       const space=renderer.xr.getReferenceSpace();
       if(!renderer.xr.isPresenting||!space||typeof XRRigidTransform==="undefined")return;
@@ -3432,6 +3562,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       walkShift = e.shiftKey;
       walkAlt = e.altKey;
     };
+    const onSlabKey = (e: KeyboardEvent) => {
+      slabFree=e.shiftKey;if(!slabDrawing||renderer.xr.isPresenting||isTypingTarget(e.target))return;
+      if(e.key==="Enter")finishSlabDrawing();else if(e.key==="Escape")stopSlabDrawing();else if(e.key==="Backspace"){slabPoints.pop();slabGuideKey="";}else return;
+      e.preventDefault();e.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown",onSlabKey,true);
     const onWalkKeyUp = (e: KeyboardEvent) => {
       walkKeys.delete(e.code);
       walkShift = e.shiftKey;
@@ -3457,10 +3593,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           kbWalkForward.normalize();
           kbWalkRight.crossVectors(kbWalkForward, camera.up).normalize();
           kbWalkDelta.set(0, 0, 0);
-          if (walkKeys.has("ArrowUp") || walkKeys.has("KeyW")) kbWalkDelta.add(kbWalkForward);
-          if (walkKeys.has("ArrowDown") || walkKeys.has("KeyS")) kbWalkDelta.sub(kbWalkForward);
-          if (walkKeys.has("ArrowRight") || walkKeys.has("KeyD")) kbWalkDelta.add(kbWalkRight);
-          if (walkKeys.has("ArrowLeft") || walkKeys.has("KeyA")) kbWalkDelta.sub(kbWalkRight);
+          // arrows turn the head; on the flat plan they slide it instead
+          const flat=visualSettings.current.cameraRequest.mode==="plan",key=(k:string)=>walkKeys.has(k)?1:0,slow=walkAlt?.35:walkShift?1.8:1;
+          if(flat)kbWalkForward.set(0,0,-1),kbWalkRight.set(1,0,0);
+          else{const yaw=(key("ArrowRight")-key("ArrowLeft"))*TURN_SPEED*slow*dt,look=(key("ArrowUp")-key("ArrowDown"))*LOOK_SPEED*slow*dt;if(yaw||look)turnView(yaw,look);}
+          if (flat&&walkKeys.has("ArrowUp") || walkKeys.has("KeyW")) kbWalkDelta.add(kbWalkForward);
+          if (flat&&walkKeys.has("ArrowDown") || walkKeys.has("KeyS")) kbWalkDelta.sub(kbWalkForward);
+          if (flat&&walkKeys.has("ArrowRight") || walkKeys.has("KeyD")) kbWalkDelta.add(kbWalkRight);
+          if (flat&&walkKeys.has("ArrowLeft") || walkKeys.has("KeyA")) kbWalkDelta.sub(kbWalkRight);
           if (kbWalkDelta.lengthSq() > 0) kbWalkDelta.normalize().multiplyScalar(speed * dt);
           if (walkKeys.has("KeyE") || walkKeys.has("PageUp")) kbWalkDelta.y += speed * 0.65 * dt;
           if (walkKeys.has("KeyQ") || walkKeys.has("PageDown")) kbWalkDelta.y -= speed * 0.65 * dt;
@@ -3469,14 +3609,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           controls.target.add(kbWalkDelta);
         }
         lastWalkNow = now;
+        controls.mouseButtons.LEFT=headMode()?-1 as unknown as THREE.MOUSE:visualSettings.current.cameraRequest.mode==="plan"?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
+        if(easy.current.facing){camera.getWorldDirection(headFacing);if(visualSettings.current.cameraRequest.mode==="plan")easy.current.facing.current=[0,-1];else easy.current.facing.current=[headFacing.x,headFacing.z];}
         if((!walking && performance.now()<desktopInputUntil)||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
         const state=[visualSettings.current.captureSerial,desktopGovernor.cap,flagRevision.current,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
-        if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining||walking)){desktopGovernor.idle();return;}
+        if(!desktopDemand.shouldDraw(now,state,!!startPointer||!!headDrag||!!slabDrawing||pendingLining||walking)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
       const renderStarted=performance.now();
       stationaryNavigation(now);
+      updateSlabGuide();
+      const axisBox=gardenBounds??resize.current.box;axisMarkers.update(axisBox,visualSettings.current.inspection.showGrid&&(renderer.xr.isPresenting?!!elevatedReturn:visualSettings.current.cameraRequest.mode!=="walk"));axisMarkers.issues(easy.current.issues,easy.current.issues.length>0);
+      announceObject();if(renderer.xr.isPresenting&&easy.current.facing){renderer.xr.getCamera().getWorldDirection(headFacing);if(Math.hypot(headFacing.x,headFacing.z)>.05)easy.current.facing.current=elevatedReturn?[0,-1]:[headFacing.x,headFacing.z];}
+      const eye=camera.getWorldPosition(SCRATCH_VEC3_B);checkRoofSpace(eye);
+axisMarkers.mark(easy.current.marker,axisBox);
       // Multi-user VR co-presence: animate remote Builder/Client avatars smoothly and sync poses over LAN/HTTPS.
       const cpState = coPresenceRef.current;
       const cpDt = lastAvatarTick ? Math.min(0.1, Math.max(0.001, (now - lastAvatarTick) / 1000)) : 0.016;
@@ -3827,7 +3974,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           !helpOpen && !resize.current.enabled;
         const itemPick = ready && item ? itemView.candidate(raycaster, item, itemControls.current.turn) : null;
         const drag = held >= 0 && xrPress[held] && samePointerContext(xrPress[held]!.context) ? xrGestures[held] : null;
-        const dragPreview=drag ? previewDrag(drag, held) : null;
+        const dragPreview=drag ? trackDrag(drag, held) : null;
         const buildTarget = dragPreview?.aim ?? (ready&&!item?aim():null);
         const draftAction=dragPreview?.action;
         buildOverlay.showWallGhost(draftAction?.kind==="adjust" ? draftAction.wall :
@@ -3868,7 +4015,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if (canAim && hoverThrottle.shouldProbe(now, false, !!drag)) {
           raycaster.setFromCamera(mouse, camera);
           const itemPick = item ? itemView.candidate(raycaster, item, itemControls.current.turn) : null;
-          const dragPreview=!item&&drag?previewDrag(drag):null;
+          const dragPreview=!item&&drag?trackDrag(drag):null;
           const buildTarget=!item ? dragPreview?.aim??aim() : null;
           const draftAction=dragPreview?.action;
           buildOverlay.showWallGhost(draftAction?.kind==="adjust" ? draftAction.wall :
@@ -4276,6 +4423,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.setAnimationLoop(null);
       for(const type of ["pointerdown","pointerup","keydown","input","change"])window.removeEventListener(type,yieldDesktopInput,true);
       window.removeEventListener("keydown", onWalkKeyDown);
+      window.removeEventListener("keydown",onSlabKey,true);
       window.removeEventListener("keyup", onWalkKeyUp);
       window.removeEventListener("blur", onWalkBlur);
       resizeObserver.disconnect();
@@ -4294,6 +4442,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.domElement.removeEventListener("pointerdown", pointerDown, true);
       renderer.domElement.removeEventListener("pointerup", pointerUp);
       renderer.domElement.removeEventListener("pointermove", trackPointer);
+      renderer.domElement.removeEventListener("pointermove", headMove);
+      axisMarkers.dispose();
       renderer.domElement.removeEventListener("pointerleave", leaveCanvas);
       renderer.domElement.removeEventListener("pointercancel", cancelPointer);
       renderer.domElement.removeEventListener("lostpointercapture", cancelPointer);

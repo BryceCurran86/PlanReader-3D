@@ -25,14 +25,14 @@ export function LocalOutlinePanel({walls,blocked,onEdit}:Props){
   {ring.points.map((p,j)=>{const [x,y]=xy(p);return <g key={j} onClick={()=>setIndex(j)}><circle cx={x} cy={y} r={j===i?6:4} fill={j===i?"#df9b26":"#218d79"}/><text x={x+8} y={y-3} fill="currentColor" fontSize="11">{j+1}</text></g>;})}
  </svg>
  <label>Vertex / outgoing edge <select value={i} onChange={e=>{setIndex(Number(e.target.value));setMessage("");}}>{ring.points.map((_,j)=><option key={j} value={j}>Point {j+1} / edge {j+1}–{(j+1)%n+1}</option>)}</select></label>
- <form key={JSON.stringify([i,p,q])} onSubmit={e=>{
+ <form data-point key={JSON.stringify([i,p,q])} onSubmit={e=>{
   e.preventDefault();const data=new FormData(e.currentTarget);const operation=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
   const x=Number(data.get("x"))/1000,z=Number(data.get("z"))/1000;
   if(operation==="move")commit({kind:"move-point",index:i,point:[x,z]});
   if(operation==="insert")commit({kind:"insert-point",index:i,point:[x,z],newId:newPlacementId("outline-wall")});
  }}>
- <label>X (mm) <input name="x" type="number" step="1" defaultValue={Math.round(p[0]*1000)} required/></label>
- <label>Z (mm) <input name="z" type="number" step="1" defaultValue={Math.round(p[1]*1000)} required/></label>
+ <label>X (mm) <input name="x" type="number" data-axis="x" data-unit="mm" step="1" defaultValue={Math.round(p[0]*1000)} required/></label>
+ <label>Y (mm) <input name="z" type="number" data-axis="y" data-unit="mm" step="1" defaultValue={Math.round(p[1]*1000)} required/></label>
  <button disabled={blocked} type="submit" value="move">Move point</button>
  <button disabled={blocked||n>=128} type="submit" value="insert">Insert point on outgoing edge</button>
  <button disabled={blocked||n>=128} type="button" onClick={()=>commit({kind:"insert-point",index:i,point:[(p[0]+q[0])/2,(p[1]+q[1])/2],newId:newPlacementId("outline-wall")})}>Split edge at midpoint</button>
@@ -40,7 +40,7 @@ export function LocalOutlinePanel({walls,blocked,onEdit}:Props){
  </form>
  <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);commit({kind:"move-edge",index:i,delta:[Number(data.get("dx"))/1000,Number(data.get("dz"))/1000]});}}>
   <label>Edge X shift (mm) <input name="dx" type="number" step="1" defaultValue="0" required/></label>
-  <label>Edge Z shift (mm) <input name="dz" type="number" step="1" defaultValue="0" required/></label>
+  <label>Edge Y shift (mm) <input name="dz" type="number" step="1" defaultValue="0" required/></label>
   <button type="submit" disabled={blocked}>Move entire edge</button>
  </form>
  <p role="status">{blocked?"Unavailable while footprint preview is active.":message||"Opening widths stay fixed; invalid or intersecting changes are rejected. Existing partition junctions must be retained."}</p>

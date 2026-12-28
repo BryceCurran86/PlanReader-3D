@@ -244,6 +244,12 @@ function faceFall([a,b,c]:Point[]):[number,number]|null{
  const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2],ny=uz*vx-ux*vz,nx=uy*vz-uz*vy,nz=ux*vy-uy*vx,l=Math.hypot(nx,nz);
  return Math.abs(ny)>1e-8&&l>1e-8?[nx/l*Math.sign(ny),nz/l*Math.sign(ny)]:null;
 }
+/** The roof timbers the 3D view draws, for lists and clash checks. */
+export function shellTimbers(shell:DraftShell):Member[]{
+ const simple=shell.roofUnion?.meshes.length?null:nominalRoofTrusses(shell);
+ if(simple&&simple.stations&&!simple.blocked)return simple.members;
+ const cut=cutRoofFraming(shell);return cut.stations?cut.trusses:simple?.members??[];
+}
 export function nominalShellFraming(shell:DraftShell){
  const group=new THREE.Group(),ceiling=shell.surfaces.find(s=>s.kind==="ceiling"),roof=shell.surfaces.find(s=>s.kind==="roof");
  const simple=shell.roofUnion?.meshes.length?null:nominalRoofTrusses(shell);

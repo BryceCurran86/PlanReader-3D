@@ -507,17 +507,15 @@ In **Items → Live material pricing**, select a placement on an authenticated s
 
 The host mounts the existing live-costing WSGI app and supplies its optional **load_catalogue_rate(principal, workspace, item_id, row)** provider. Return a **CatalogueRateBinding** with the selected item, takeoff row, canonical object, current company rate-book revision and rate provenance. The endpoint is **POST /api/editor/workspaces/{workspace}/costing/catalogue**. All identity fields are checked against the current source, workspace, ledger and rate book before previewing. Drafts and missing or unverified rate bindings appear without a price.
 
-### Resize a footprint
+### Move and stretch walls
 
-Choose **Resize footprint** or use **Footprint** in the headset menu. Drag a corner in the plan view or enter a width and depth in millimetres. Corner drags retain the opposite corner. The draft moves the model's existing floor, wall, ceiling and roof geometry in plan. Heights stay the same, so changed roof spans can change roof pitch. Draft door and window sizes stay the same and follow their hosts. An edit that makes adjacent openings overlap or no longer fit is held at the last valid size.
+The outline of the building follows its walls, so there is nothing to resize by hand. A joined wall slides square to itself. Walls that meet it get longer or shorter, a wall in line with it stays where it is, and a square return is added between them. Rooms, floor coverings, slab and roof follow. Walls split where another wall meets them. **Move the whole side** or **Group whole side** moves the pieces together. A move that cannot be built stops at the last place that fits and says why. The rules are in `src/squareWallEdit.ts`.
 
-Finishes, fixtures, and wall-mounted flyovers follow their hosts. Site pools, planting and other independent site items keep their positions and sizes. Use **Done** to inspect the resized draft or place materials. **Reset footprint** restores the original geometry for source commands and source-based pricing.
+Pick anything and nudge it by a typed distance, on the pad or with **Ctrl** and the arrow keys. The toolboxes are on keys **1** to **0**, **/** finds any option and **?** lists every key (`src/desktopKeys.ts`). The arrow keys and the mouse turn the view on the spot; **O** switches to swinging round the house.
 
-### Stairs, window styles and outdoor design choices
+### Find clashes before building
 
-Drag **Window** onto a draft wall or click a draft wall after arming the tool. Set the window width, height and sill in **Placement sizes**. Choose a window style and a curtain or blind from **Items** and aim at the opening. Sliding door styles use draft door openings. Stairs and interior balustrading mount on floor surfaces. Choose the outside face of a wall to align a patio flyover. Pools, pool-barrier panels and landscaping use the draft site ground plane.
-
-These assemblies provide design layouts. The Australian standards panel links the corresponding references for stairs, barriers, glazing, patio structures and pools. Confirm each design, site level, structural detail and regulatory sign-off for the project.
+The Framing toolbox lists what gets in the way of what, from the timbers and fittings that are drawn, with **Show me** for each one and a timber list. It does not check strength, and sizes are nominal (`src/buildingClashes.ts`).
 
 ### Editor controls
 

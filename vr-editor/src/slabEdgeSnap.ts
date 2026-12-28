@@ -1,4 +1,5 @@
-import {validSlab,SLAB_KINDS} from "./independentSlabs.ts";
+import {ShapeUtils,Vector2} from "three";
+import {validSlab,SLAB_KINDS,slabCorners} from "./independentSlabs.ts";
 import type {IndependentSlab,SlabKind} from "./independentSlabs.ts";
 
 /**
@@ -20,9 +21,22 @@ const EPS=1e-6;
 
 function overlapLength(aMin:number,aMax:number,bMin:number,bMax:number){return Math.min(aMax,bMax)-Math.max(aMin,bMin);}
 
+type Ring=readonly [number,number][];
+/** Do two outlines share any floor? Sides that only touch do not count. */
+function shapesOverlap(a:Ring,b:Ring):boolean{
+ const side=(p:readonly number[],q:readonly number[],r:readonly number[])=>(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+ const inside=(ring:Ring,p:readonly number[])=>{let hit=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const s=ring[i],t=ring[j],l=Math.hypot(t[0]-s[0],t[1]-s[1]);if(l&&Math.abs(side(s,t,p))/l<1e-5&&(p[0]-s[0])*(p[0]-t[0])+(p[1]-s[1])*(p[1]-t[1])<=0)return false;if((s[1]>p[1])!==(t[1]>p[1])&&p[0]<(t[0]-s[0])*(p[1]-s[1])/(t[1]-s[1])+s[0])hit=!hit;}return hit;};
+ for(let i=0;i<a.length;i++)for(let j=0;j<b.length;j++){
+  const p=a[i],q=a[(i+1)%a.length],r=b[j],s=b[(j+1)%b.length],e=1e-6;
+  if(side(p,q,r)*side(p,q,s)<-e*e&&side(r,s,p)*side(r,s,q)<-e*e)return true;
+ }
+ const triangles=(ring:Ring)=>ShapeUtils.triangulateShape(ring.map(p=>new Vector2(...p)),[]).map(t=>[0,1].map(k=>t.reduce((n,i)=>n+ring[i][k]/3,0)));
+ return triangles(a).some(p=>inside(b,p))||triangles(b).some(p=>inside(a,p))||a.some(p=>inside(b,p))||b.some(p=>inside(a,p));
+}
 /** Positive-area plan intersection; abutting edges (zero width) are not an overlap. */
 export function slabsOverlapInPlan(a:IndependentSlab,b:IndependentSlab){
  const p=box(a),q=box(b);
+ if((a.outline||b.outline)&&!shapesOverlap(slabCorners(a),slabCorners(b)))return false;
  return overlapLength(p.min[0],p.max[0],q.min[0],q.max[0])>EPS&&overlapLength(p.min[1],p.max[1],q.min[1],q.max[1])>EPS;
 }
 /** Conflicting overlap: same level, positive plan area and intersecting concrete depth. Vertically separated slabs do not conflict. */

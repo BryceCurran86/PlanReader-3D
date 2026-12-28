@@ -3,6 +3,7 @@ import type {IndependentSlab} from "./independentSlabs";
 import {useEffect,useMemo,useRef,useState} from "react";
 import type {PointerEvent} from "react";
 import {architecturalPlan,architecturalVerticalDrawing,paintArchitecturalPlan,planEditDimensions} from "./architecturalPlan";
+import {flushDelta,wallsToMove} from "./squareWallEdit";
 import {currentPlanFittings} from "./planFittings";
 import {millimetrePoint,validEditedWall,validCeiling,newPlacementId} from "./buildPlacement";
 import type {BuildAction,BuildState,PlanPoint,PlacedWall,CeilingDraft} from "./buildPlacement";
@@ -145,7 +146,12 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
   if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);
   if(!enabled)return;
   if(!next){setHint("Selected. Drag farther to move, or disable connected junctions for an independent wall.");return;}
-  if(next.kind==="wall"&&d.target.kind==="wall")onEdit?.({kind:"adjust",previous:d.target.object,wall:next.object,...(connected?{connected:true,allowTJunctions:true}:{})});
+  if(next.kind==="wall"&&d.target.kind==="wall"&&connected){
+   // the same square rules as the 3D view: neighbours stretch and in-line walls stay put
+   const was=d.target.object,now=next.object,length=Math.hypot(was.end[0]-was.start[0],was.end[1]-was.start[1]),u:PlanPoint=[(was.end[0]-was.start[0])/length,(was.end[1]-was.start[1])/length],end=d.first?"start" as const:"end" as const,by:PlanPoint=[now[end][0]-was[end][0],now[end][1]-was[end][1]];
+   onEdit?.({kind:"square-edit",square:edit==="move"?{kind:"move",ids:wallsToMove(build.walls,was.proposalId),delta:flushDelta(build.walls,[was.proposalId],by)}:{kind:"stretch",id:was.proposalId,end,distanceM:(d.first?-1:1)*(by[0]*u[0]+by[1]*u[1])}});
+  }
+  else if(next.kind==="wall"&&d.target.kind==="wall")onEdit?.({kind:"adjust",previous:d.target.object,wall:next.object,...(connected?{connected:true,allowTJunctions:true}:{})});
   if(next.kind==="ceiling"&&d.target.kind==="ceiling")onEdit?.({kind:"adjust-ceiling",previous:d.target.object,ceiling:next.object});
   setHint("Edit submitted to shared building model. Check the geometry and feedback.");
  }
