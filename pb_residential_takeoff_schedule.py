@@ -353,15 +353,16 @@ def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
     if not found:
         return
     part_drawn = found["risers"] < 10 and not found["printed"]          # fewer than climb a storey: the rest is drawn elsewhere, or is a few steps
-    flights = f"{found['stairs']} stair{'s' if found['stairs'] != 1 else ''}, {len(found['flights'])} flight{'s' if len(found['flights']) != 1 else ''}"
-    basis = "Printed on the plan" if found["printed"] else "Counted from the lines drawn on the plan"
+    flights = f"{found['stairs']} stair{'s' if found['stairs'] != 1 else ''}, {found['flights']} flight{'s' if found['flights'] != 1 else ''}"
+    basis = "Printed on the plan" if found["printed"] else "Counted from the lines drawn on the plan" + (
+        f", with {found['printed_on']} read from the sizes printed on it" if found["printed_on"] else "")
     note = f"{basis}: {flights}" + (". Fewer than climb a storey, so check whether the rest is drawn on another sheet" if part_drawn else "")
     status = MEASURED if found["printed"] else ESTIMATE
     t.add("stair_risers", "Stairs", "Stair risers", found["risers"], "No.", ("Carpentry",), status=status, note=note)
     t.add("stair_treads", "Stairs", "Stair treads", found["treads"], "No.", ("Carpentry",), status=status,
           note=f"{' and '.join(f'{g:,}' for g in found['going_mm'])} mm going. Landings and winders are not in it")
     t.add("stair_rail", "Stairs", "Handrail, one side of the flights", found["rail_lm"], "lm", ("Carpentry",), status=ESTIMATE,
-          note=("On the slope, at the printed riser heights" if found["riser_mm"] and found["printed"] else "On the slope, taking 180 mm a riser") + ". Rails round landings and openings are not in it")
+          note=("On the slope, at the printed riser heights" if found["printed"] else "On the slope, taking 180 mm a riser") + ". Rails round landings and openings are not in it")
 
 
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),

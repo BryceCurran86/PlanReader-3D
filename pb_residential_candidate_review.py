@@ -648,9 +648,6 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         regions=consolidated_regions or result.get("regions") or (),
         mm_per_pt=result.get("mm_per_pt") or scale,
     )
-    if not on_ground and elec_plumb["electrical"]["acknowledged"]:
-        elec_plumb["electrical"].update(acknowledged=False, status="DEFERRED_TO_LOWEST_STOREY_UNVERIFIED",
-                                       total_fixture_count=None, counts_by_type={})
     complete_trades = {
         "slab_and_siteworks": slab_sw,
         "roof_details_and_insulation": roof_ins,
@@ -732,8 +729,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         stairs_from_below=(storey or {}).get("stairs_from_below") or (),words=words)
     slab_sw["upper_slab_to_price_m2"]=upper_slab_to_price(slab_sw,stands_on_a_storey=bool((storey or {}).get("storey_below")),
                                                           storeys=int((storey or {}).get("storeys_in_building") or 0))
-    nine_trade_takeoff["stairs"]=stairs_on_this_floor(result.get("stair_wells") or (),"\n".join(str(w[4]) for w in words).replace("\n"," "),
-                                                      storey=storey)
+    nine_trade_takeoff["stairs"]=stairs_on_this_floor(result.get("stair_wells") or (),words,scale,storey=storey)
     live_trade_costing=compute_live_trade_costing(
         nine_trade_takeoff,
         roof_exterior=roof_exterior,
