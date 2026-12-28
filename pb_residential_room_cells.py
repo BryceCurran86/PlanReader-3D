@@ -794,7 +794,7 @@ def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_pe
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
     out: list[dict[str, Any]] = []
     for corners in (False, True):
-        missing = set(room_names_without_a_room([*regions, *out], names, pattern, mm_per_pt=mm_per_pt, outer_wall=outer_wall))
+        missing = set(room_names_without_a_room([*regions, *out], names, pattern, mm_per_pt=mm_per_pt, outer_wall=outer_wall, past_the_wall=False))
         if not missing or not 4 <= len(plain) + len(angled) <= MAX_GAP_LINES:
             break
         lines = (_corners_closed(plain, GAP_REACH_MM, mm_per_pt) if corners else _gaps_closed(plain, GAP_REACH_MM, mm_per_pt)) + angled
@@ -871,7 +871,7 @@ def outdoors_named_by_an_arrow(regions, drawings, words) -> list[dict[str, Any]]
     return out
 
 
-def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, outer_wall=None, faded=()) -> list[str]:
+def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, outer_wall=None, faded=(), past_the_wall: bool = True) -> list[str]:
     """Room names printed on the plan in no space that was read. A name printed faded is the building as it stands, not the work.
 
     The plan is the ground the rooms that were read take up, and a little round it when no outer wall was traced to say where it ends.
@@ -901,7 +901,7 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
         if not any(s.distance(Point(x, y)) * mm_per_pt <= (NAME_SLIP_MM if text in (r.get("labels") or ()) else 0.0) for r, s in named) and plan.contains(Point(x, y)) and not re.search(r"\d{3}", text) and {
                 w for w in re.findall(r"[A-Z']{2,}", pattern.sub(" ", text.upper()))} <= BESIDE_A_ROOM_NAME:
             left.append(text)
-    if outline is not None:
+    if outline is not None and past_the_wall:
         left += _names_just_past_the_wall(names, outline, named, pattern, mm_per_pt=mm_per_pt, faded=faded)
     return sorted(set(left))
 

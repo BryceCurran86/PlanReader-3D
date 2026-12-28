@@ -2325,8 +2325,11 @@ def trace_outlined_vector_floor_plan(
         # the printed dimension marks settle the outside wall before the rooms are finished inside it
         from pb_residential_outline_on_marks import outside_wall_by_the_marks
         from pb_residential_scale_chains import dimension_intervals
+        from pb_residential_brick_skin import wall_out_to_its_brick
+        printed_sizes = list(dimension_intervals(figures, drw))
         exterior_wall_envelope, regions = outside_wall_by_the_marks(
-            exterior_wall_envelope, lambda: _outer_wall_of([]), regions, dimension_intervals(figures, drw), mm_per_pt=mm_per_pt)
+            exterior_wall_envelope, lambda: _outer_wall_of([]), regions, printed_sizes, mm_per_pt=mm_per_pt)
+        exterior_wall_envelope = wall_out_to_its_brick(exterior_wall_envelope, drw, printed_sizes, mm_per_pt=mm_per_pt)
         exterior_wall_envelope = corrected_outer_wall(exterior_wall_envelope, page_index, mm_per_pt)
         regions = rooms_within_the_drawn_wall(regions, page_index, exterior_wall_envelope, mm_per_pt, OUTDOOR_SPACE_RE.search)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
