@@ -1300,6 +1300,24 @@ def _walls_joined_on(walls, others, mm_per_pt: float) -> list[Any]:
     return out
 
 
+def _with_finish_shares(regions, words, drawings, mm_per_pt: float) -> list[dict[str, Any]]:
+    """An open room where the plan prints two finishes and draws where one stops carries each finish's share of its floor."""
+    from shapely.geometry import Polygon
+
+    from pb_residential_finish_codes import finish_shares, finishes_by_code
+    from pb_residential_room_cells import printed_finishes
+
+    printed = [*finishes_by_code(words), *(f[:3] for f in printed_finishes(words, _FLOOR_FINISH_HINT_RE))]
+    if len({f for f, _x, _y in printed}) < 2:
+        return regions
+    out = [dict(r) for r in regions]
+    for r in out:
+        shape = Polygon(r["polygon_pdf_pts"]).buffer(0) if len(r.get("polygon_pdf_pts") or ()) >= 3 else None
+        if shape is not None and shape.geom_type == "Polygon" and (shares := finish_shares(shape, printed, drawings, mm_per_pt)):
+            r["finish_shares"] = {f.lower(): round(s, 4) for f, s in shares.items()}
+    return out
+
+
 def trace_outlined_vector_floor_plan(
     pdf_path: str | Path,
     page_index: int,
@@ -2453,7 +2471,7 @@ def trace_outlined_vector_floor_plan(
             "ocr_room_anchor_count": len(room_anchors),
             "authenticated_ceiling_height_mm": ceiling_height_mm,
             "authenticated_door_height_mm": door_heights_mm[0] if door_heights_mm else None,
-            "regions": regions,
+            "regions": _with_finish_shares(regions, native_words, drw, mm_per_pt),
             "figured_room_matches": figured_room_matches,
             "printed_areas_without_a_traced_space": [
                 {"name": p["name"], "area_m2": p["area_m2"]} for p in printed_area_places if not p.get("region_id")],

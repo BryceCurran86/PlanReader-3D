@@ -139,6 +139,9 @@ def identify_room_flooring_finishes(
          sub-space connects via openings to a unique non-garage parent finish,
          inherit that finish without guessing on conflicts.
     """
+    from pb_residential_finish_codes import words_with_codes_spelled
+
+    page_words = words_with_codes_spelled(page_words)
     lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
     blocks: dict[Any, list[tuple[Any, ...]]] = {}
     for w in page_words:
@@ -562,6 +565,9 @@ def compute_independent_residential_measurements(
             "included_subregion_ids": list(fig_info.get("included_subregion_ids") or ()),
             "finished_installation_area_m2": round(finished_floor_m2, 4),
         }
+        shares = reg.get("finish_shares")
+        if shares and set(shares) == set(finfo.get("all_detected_finishes") or ()):
+            floor_row["finish_shares"] = dict(shares)
         if stair_m2:
             floor_row["stair_left_out_m2"] = round(stair_m2, 4)
         if reg.get("primary_region_area_m2") is not None:
@@ -703,9 +709,8 @@ def compute_independent_residential_measurements(
         if row.get("included_in_parent_figured_region_id") or row.get("open_to_sky") or row.get("void_to_below"):
             continue
         fin = row["flooring_finish"]
-        floor_totals_by_finish[fin] = round(
-            floor_totals_by_finish.get(fin, 0.0) + row["finished_installation_area_m2"], 4
-        )
+        for kind, share in (row.get("finish_shares") or {fin: 1.0}).items():
+            floor_totals_by_finish[kind] = round(floor_totals_by_finish.get(kind, 0.0) + share * row["finished_installation_area_m2"], 4)
 
     # Exact exterior building envelope & wall-frame geometry (zero heuristics):
     # Buffer room polygons slightly to bridge internal partition thickness (~110 mm),

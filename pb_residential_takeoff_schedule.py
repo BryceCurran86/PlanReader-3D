@@ -437,10 +437,16 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             note=(f"No floor area could be measured in: {', '.join(no_area[:6])}. " if no_area else "") + said_outdoors + "Inside wall faces, with the lap under the plaster and at doorways")
         for finish, area in sorted(by_finish.items(), key=lambda p: -p[1]):
             unknown = finish in ("unspecified", "unknown", "")
+            if finish.startswith("mixed:"):
+                add(f"floor.{finish}", "Floors", f"{' and '.join(finish[6:].split('+')).capitalize()} in one open room", area, "m²", (), kind="part", of="floor", status=REVIEW,
+                    note="The plan prints both finishes in this room and does not draw where one stops. Measure the change on site or ask, then split this area")
+                continue
+            parted = [str(r.get("display_name")) for r in floors if finish in (r.get("finish_shares") or {})]
             trade = "Tiling" if "til" in finish else "Concreting" if finish in ("concrete", "epoxy") else "Flooring"
             add(f"floor.{finish or 'unspecified'}", "Floors", "Finish not printed on the plan" if unknown else f"{_words(finish).capitalize()} floor",
-                area, "m²", (trade,), kind="part", of="floor",
-                note="The area is measured. Choose the finish before ordering" if unknown else "")
+                area, "m²", (trade,), kind="part", of="floor", **({"status": ESTIMATE} if parted else {}),
+                note="The area is measured. Choose the finish before ordering" if unknown
+                else f"{', '.join(parted[:3])} has two finishes, parted at the line drawn between its walls. Check where the change falls" if parted else "")
         _existing_and_new(t, "floor", "Floors", "Floor", [(r.get("display_name"), _num(r.get("finished_installation_area_m2"))) for r in floors])
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
     add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
