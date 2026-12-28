@@ -919,6 +919,7 @@ DEFAULT_EDITABLE_TRADE_RATES_AUD: dict[str, dict[str, Any]] = {
     "gutters": {"label": "Eaves Gutters", "unit": "lm", "rate": 18.00, "source": "Standard estimating default"},
     "downpipes": {"label": "Downpipes", "unit": "No.", "rate": 32.00, "source": "Standard estimating default"},
     "slab_concrete_area": {"label": "Concrete Slab & Footing System (Plan Area)", "unit": "m²", "rate": 165.00, "source": "Editable trade default"},
+    "suspended_slab_area": {"label": "Suspended Concrete Floors & Balconies (Plan Area)", "unit": "m²", "rate": 280.00, "source": "Editable trade default"},
     "insulation_ceiling_batts": {"label": "Insulation — Ceiling Batts (Excl. Garage)", "unit": "m²", "rate": 16.00, "source": "Editable trade default"},
     "insulation_wall_batts": {"label": "Insulation — External Wall Batts & Wrap", "unit": "m²", "rate": 14.00, "source": "Editable trade default"},
     "insulation_roof_sarking": {"label": "Insulation — Roof Sarking / Anticon Blanket", "unit": "m²", "rate": 18.00, "source": "Editable trade default"},
@@ -1004,6 +1005,7 @@ def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeo
         "architraves": "architrave",
         "framing_lintels": "lintels",
         "framing_wall_plates": "plates",
+        "suspended_slab_area": "slab_between",
         "electrical_fixtures": "electrical",
         "plumbing_fixtures": "plumbing",
     }
@@ -1088,6 +1090,7 @@ def compute_live_trade_costing(
 
     raw_quantities: list[tuple[str, Optional[float]]] = [
         ("slab_concrete_area", slab_info.get("total_slab_area_m2")),
+        ("suspended_slab_area", slab_info.get("upper_slab_to_price_m2")),
         ("internal_walls_dry_plasterboard", wm.get("internal_dry_plasterboard_net_m2")),
         ("internal_walls_wet_area", wet_paint_m2),
         ("internal_wall_tiling", wet_tile_wall_m2),

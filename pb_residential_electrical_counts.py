@@ -107,6 +107,41 @@ def with_counts(report: dict[str, Any], counts: Mapping[str, Mapping[str, int]])
     return report
 
 
+def listed_once_for_the_building(pages: Sequence[Mapping[str, Any]]) -> list[int]:
+    """One set of electrical sheets counted on several floor plans is the building's count: it stays on the first of them, said to be for all, and leaves
+    the others. Returns the plans it was taken off."""
+    groups: dict[tuple[int, ...], list[Mapping[str, Any]]] = {}
+    for page in pages:
+        found = ((_nine(page).get("complete_trades") or {}).get("electrical_and_plumbing") or {}).get("electrical") or {}
+        if found.get("total_fixture_count") and _nine(page).get("schedule") and not page.get("already_drawn_on"):
+            groups.setdefault(tuple(sorted(int(p) for p in found.get("source_pages") or ())), []).append(page)
+    off = []
+    for sheets, plans in groups.items():
+        if not sheets or len(plans) < 2:
+            continue
+        first, others = plans[0], plans[1:]
+        for r in _nine(first)["schedule"]["rows"]:
+            if r["key"] == "electrical":
+                r["note"] = (f"For the whole building, listed here once: the electrical sheets are not split by floor. It is not on PDF page"
+                             f"{'s' if len(others) > 1 else ''} {', '.join(str(int(p['page_index']) + 1) for p in others)}. {r['note']}").strip()
+        for page in others:
+            for read in _electrical(page):
+                read.update(total_fixture_count=None, counts_by_type={}, symbols_not_told_apart=[], counted_with_pdf_page=int(first["page_index"]) + 1)
+            for row in _nine(page).get("trade_ledger") or ():
+                if row.get("trade") == "16_electrical_fixtures":
+                    row["primary_quantity"], row["notes"] = None, f"counted once for the building, with PDF page {int(first['page_index']) + 1}"
+            schedule = _nine(page)["schedule"]
+            schedule["rows"] = [r for r in schedule["rows"] if r["key"] != "electrical" and r["of"] != "electrical"]
+            schedule["checks"] = [c for c in schedule.get("checks") or () if c.get("check") != "Electrical points add up"]
+            schedule["rows_needing_review"] = sum(r["status"] == "Needs review" for r in schedule["rows"])
+            _reprice(page, 0.0, None)
+            for costing in (_nine(page).get("live_trade_costing"), (page.get("residential_review") or {}).get("live_trade_costing")):
+                if costing and costing.get("lines"):
+                    costing["lines"] = [ln for ln in costing["lines"] if ln.get("rate_key") != "electrical_fixtures"]
+            off.append(int(page["page_index"]))
+    return off
+
+
 def _reprice(page: Mapping[str, Any], quantity: float, check_first: str | None) -> None:
     from pb_residential_roof_exterior_costing import _money
 

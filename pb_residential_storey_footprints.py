@@ -271,6 +271,36 @@ def place_by_shared_lines(lower, upper, mm_per_pt: float, lines_on, pages: tuple
     return step if shared >= INSIDE_THE_LOWER * moved.area else None
 
 
+def mark_shared_stairs(reports: Sequence[Mapping[str, Any]], storeys: dict[int, dict[str, Any]]) -> None:
+    """The same stair is drawn on the floor it leaves and the floor it reaches. Each storey learns which of its stairs come up through its floor
+    (``stairs_from_below``) and which are drawn again above (``stairs_also_above``), by their place on numbers in ``stair_wells``."""
+    from shapely.affinity import translate
+
+    from pb_residential_stair_wells import stair_shape
+
+    standing: dict[tuple[Any, int], tuple[int, float, list[Any], list[Any]]] = {}
+    for r in reports:
+        i = int(r["page_index"])
+        s = storeys.get(i) or {}
+        shift = s.get("shift_to_lowest_pts")
+        if r.get("status") == "CANDIDATE" and shift is not None and s.get("level") is not None and r.get("mm_per_pt"):
+            standing[(s.get("building"), s["level"])] = (i, float(r["mm_per_pt"]), [translate(stair_shape(w), *shift) for w in r.get("stair_wells") or ()],
+                                                       [list(w.get("directions") or ()) for w in r.get("stair_wells") or ()])
+    for (building, level), (i, mm, wells, marks) in standing.items():
+        over = standing.get((building, level + 1))
+        if not over or abs(over[1] / mm - 1.0) > 0.01:
+            continue
+        pairs = {(a, b) for a, low in enumerate(wells) for b, high in enumerate(over[2]) if low.intersection(high).area >= 0.4 * min(low.area, high.area) > 0}
+        # a flight marked UP is cut short below, so it may miss the rest of its stair: the one still marked DN above is the same stair
+        up = [a for a, d in enumerate(marks) if d == ["UP"] and a not in {p[0] for p in pairs}]
+        down = [b for b, d in enumerate(over[3]) if d == ["DN"] and b not in {p[1] for p in pairs}]
+        if len(up) == len(down):
+            pairs |= set(zip(up, down))
+        for a, b in sorted(pairs):
+            storeys[i].setdefault("stairs_also_above", []).append(a)
+            storeys[over[0]].setdefault("stairs_from_below", []).append(b)
+
+
 LIFTS_AGREE_MM = 150.0
 
 

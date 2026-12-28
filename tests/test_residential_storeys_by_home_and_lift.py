@@ -68,3 +68,13 @@ def test_two_dwellings_each_stand_on_their_own_ground():
     assert [got[i]["storey_below"] for i in range(4)] == [False, True, False, True]
     assert [got[i]["building"] for i in range(4)] == [0, 0, 2, 2]
     assert all(got[i]["storeys_in_building"] == 2 for i in range(4))
+
+
+def test_a_basement_lined_up_by_its_stairs_is_under_the_ground():
+    def floor(i, ring, mark):
+        well = {"bbox_pdf_pts": [200, 200, 260, 300], "width_mm": 2100, "depth_mm": 3500, "directions": [mark], "tread_lines": [9, 9], "going_mm": 250, "floor_is_open": mark == "DN"}
+        return {**_plan(i, ring), "stair_wells": [well]}
+    payload = _set([(100, 600, 14, "BASEMENT FLOOR PLAN")], [(100, 600, 14, "GROUND FLOOR PLAN")])
+    got = pipeline.storeys_of_the_set([floor(0, _ring(100, 100, 600, 400), "UP"), floor(1, _ring(100, 100, 500, 400), "DN")], {}, payload)
+    assert got[0]["storey_above"] and got[0].get("under_ground") and not got[1].get("under_ground")
+    assert "stacked_by" not in got[0]          # placed by the stair, not by the walls

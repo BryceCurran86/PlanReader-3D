@@ -156,6 +156,8 @@ def extract_and_measure_slab_and_siteworks(
     garage: Optional[Mapping[str, float]] = None,
 ) -> dict[str, Any]:
     """Item #1: Concrete slab footprint, documented thickness/volume, setdowns, mesh & siteworks."""
+    from pb_residential_upper_slabs import printed_upper_slab_thickness
+
     slab_systems: Counter[str] = Counter()
     thicknesses: Counter[int] = Counter()
     pod_voids: Counter[int] = Counter()
@@ -214,6 +216,7 @@ def extract_and_measure_slab_and_siteworks(
         "stands_on_stumps": on_stumps,
         "garage_slab_only": bool(own_garage),
         "floors_between_storeys": floors_between_storeys(texts),
+        "upper_slab_thickness": printed_upper_slab_thickness(texts),
         "garage_slab_printed": garage_slab,
         "slab_system": slab_systems.most_common(1)[0][0] if slab_systems else "unspecified_slab_system",
         "dwelling_slab_area_m2": round(env_m2, 3) if env_m2 > 0 else None,

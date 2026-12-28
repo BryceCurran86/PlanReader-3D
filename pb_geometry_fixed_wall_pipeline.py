@@ -385,8 +385,13 @@ def storeys_of_the_set(reports,page_titles,payload):
             if len(groups)>1:
                 for i in group:
                     if i in storeys: storeys[i]['building']=group[0]
-        from pb_residential_storey_footprints import draws_several_storeys
+        from pb_residential_storey_footprints import draws_several_storeys, mark_shared_stairs, sheet_storey_title, storey_span
+        mark_shared_stairs(reports,storeys)
         with fitz.open(stream=payload,filetype='pdf') as storey_doc:
+            for i,s in storeys.items():          # a basement has ground over the part past the floor above, however its place was found
+                if s.get('storey_above') and not s.get('storey_below') and not s.get('under_ground'):
+                    span=storey_span(sheet_storey_title((storey_doc[i].get_text() or '').splitlines()) or page_titles.get(i))
+                    if span and span[1]<=-1: s['under_ground']=True
             for r in reports:
                 if r.get('status')=='CANDIDATE' and draws_several_storeys(r,storey_doc[r['page_index']].get_text()):
                     storeys.setdefault(int(r['page_index']),{})['may_count_twice']=True
@@ -623,7 +628,9 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                    **other_versions({r['page_index']:sheet_title_lines(doc[r['page_index']]) for r in read})}
         for r in read:
             if r['page_index'] in twice: r['already_drawn_on']=twice[r['page_index']]
+        from pb_residential_electrical_counts import listed_once_for_the_building
         from pb_residential_takeoff_schedule import points_listed_on_each_plan
+        listed_once_for_the_building(read)
         taken=[(r.get('residential_review') or {}).get('unified_nine_trade_takeoff') or {} for r in read]
         listed=[t for t in taken if t.get('schedule') and ((t.get('complete_trades') or {}).get('electrical_and_plumbing') or {}).get('electrical')]
         wired=[t['complete_trades']['electrical_and_plumbing']['electrical'] for t in listed]

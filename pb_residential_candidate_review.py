@@ -724,6 +724,16 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     ])
     nine_trade_takeoff["total_trades"]=len(nine_trade_takeoff["trade_ledger"])
     nine_trade_takeoff["trades_acknowledged_count"]=sum(1 for row in nine_trade_takeoff["trade_ledger"] if row.get("acknowledged"))
+    from pb_residential_stair_takeoff import stairs_on_this_floor
+    from pb_residential_takeoff_schedule import upper_slab_to_price
+    from pb_residential_upper_slabs import slab_of_this_floor
+    slab_sw["upper_slab"]=slab_of_this_floor(outer_wall,consolidated_regions,result.get("stair_wells") or (),scale,slab_sw.get("upper_slab_thickness"),
+        [r["region_id"] for r in (nine_trade_takeoff.get("measurements") or {}).get("floor_measurements") or () if r.get("void_to_below") and r.get("region_id")],
+        stairs_from_below=(storey or {}).get("stairs_from_below") or (),words=words)
+    slab_sw["upper_slab_to_price_m2"]=upper_slab_to_price(slab_sw,stands_on_a_storey=bool((storey or {}).get("storey_below")),
+                                                          storeys=int((storey or {}).get("storeys_in_building") or 0))
+    nine_trade_takeoff["stairs"]=stairs_on_this_floor(result.get("stair_wells") or (),"\n".join(str(w[4]) for w in words).replace("\n"," "),
+                                                      storey=storey)
     live_trade_costing=compute_live_trade_costing(
         nine_trade_takeoff,
         roof_exterior=roof_exterior,

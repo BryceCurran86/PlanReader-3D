@@ -124,7 +124,7 @@ def usual_heights():
 def save_usual_heights(heights):
     path = _usual_heights_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({str(k): float(v) for k, v in heights.items() if float(v) >= 300.0}), encoding="utf-8")
+    path.write_text(json.dumps({str(k): float(v) for k, v in heights.items() if float(v) >= (80.0 if k == "upper_slab" else 300.0)}), encoding="utf-8")
 
 
 def render_usual_heights(st, key):
@@ -140,6 +140,10 @@ def render_usual_heights(st, key):
         new = {k: float(st.number_input(f"{name} (mm)", min_value=0.0, max_value=6000.0, value=float(saved.get(k, 0.0)), step=10.0,
                                         key=f"usual_height_{k}_{key}")) for k, name in names.items()}
         new = {k: h for k, h in new.items() if h >= (2000.0 if k == "wall" else 300.0)}
+        slab = float(st.number_input("Concrete floors between storeys, thickness (mm)", min_value=0.0, max_value=600.0, value=float(saved.get("upper_slab", 0.0)), step=10.0,
+                                     key=f"usual_height_upper_slab_{key}"))
+        if slab >= 80.0:
+            new["upper_slab"] = slab
         if "wall_tile" in saved:
             new["wall_tile"] = saved["wall_tile"]
         if new != saved and st.button("Save my usual heights", key=f"usual_heights_save_{key}"):
@@ -275,8 +279,9 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
     from pb_residential_plan_corrections import plan_corrections
     from pb_residential_complete_trades import wall_tile_height_entered
+    from pb_residential_upper_slabs import THICKNESS_KEY, upper_slab_thickness_entered
     with (wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
-          wall_tile_height_entered(typed_openings.get("wall_tile"))):
+          wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY))):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
             source,
@@ -474,12 +479,19 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 + f") · Combined Total (Inc GST): ${ms.get('combined_grand_total_inc_gst', 0.0):,.2f} AUD"
             )
             st.dataframe(ms.get("levels") or [], use_container_width=True)
-        from pb_residential_takeoff_schedule import building_totals
+        from pb_residential_takeoff_schedule import building_summary, building_totals, summary_csv
         _by_page=[(p["page_index"],((p.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("schedule")) for p in report["pages"] if not p.get("already_drawn_on")]
         _schedules,_unread=[s for _i,s in _by_page if s],[i for i,s in _by_page if not s]
         if _schedules:
             st.write("**Building totals**")
             st.dataframe([{k:v for k,v in row.items() if k!="key"} for row in building_totals(_schedules,_unread)], use_container_width=True)
+            if len(_schedules)>1 and hasattr(st,"expander"):
+                _named={p["page_index"]:str((p.get("sheet_title") or "")).strip() for p in report["pages"]}
+                _summary=building_summary(_schedules,[_named.get(i) or f"PDF page {i+1}" for i,s in _by_page if s],_unread)
+                with st.expander("Every total, storey by storey"):
+                    st.dataframe(_summary,use_container_width=True,hide_index=True)
+                    if hasattr(st,"download_button"):
+                        st.download_button("Download the building summary (CSV)",summary_csv(_summary),"building_summary.csv","text/csv",key=f"building_summary_{workspace_id}_{document_id}")
             _twice=[p for p in report["pages"] if p.get("already_drawn_on")]
             if _twice:
                 st.caption("Left out of the building totals, so no floor is counted twice: "+", ".join(

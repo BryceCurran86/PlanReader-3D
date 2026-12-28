@@ -18,7 +18,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA_VERSION = "pb_residential_takeoff_schedule.v1"
 SECTIONS = ("Floors", "Ceilings", "Internal walls", "External walls", "Doors and windows", "Skirting, architraves and cornice",
-            "Wet areas", "Cabinetry", "Framing", "Roof", "Slab", "Insulation", "Electrical and plumbing")
+            "Wet areas", "Cabinetry", "Framing", "Stairs", "Roof", "Slab", "Insulation", "Electrical and plumbing")
 ALL_TRADES = ("Painting", "Plastering", "Flooring", "Tiling", "Waterproofing", "Carpentry", "Cabinetry", "Glazing", "Cladding",
               "Roofing", "Concreting", "Insulation", "Electrical", "Plumbing")
 MEASURED, ESTIMATE, REVIEW = "Measured", "Estimate", "Needs review"
@@ -303,18 +303,28 @@ def _slabs_listed_between(said: Mapping[str, Any], storeys: int) -> bool:
     return storeys >= APARTMENT_STOREYS or bool(storeys > 1 and said.get("concrete_page") and not said.get("timber_page"))
 
 
-def _floor_over_another_storey(t: "_Rows", said: Mapping[str, Any], outer_wall: Mapping[str, Any], voids_m2: float, *, stands_on_a_storey: bool, storeys: int) -> None:
+def upper_slab_to_price(slab: Mapping[str, Any], *, stands_on_a_storey: bool, storeys: int) -> float | None:
+    """The concrete floor over the storey below, with its balconies: priced unless the plans name timber floors."""
+    said, own = slab.get("floors_between_storeys") or {}, slab.get("upper_slab") or {}
+    if not own or not stands_on_a_storey or said.get("timber_page") or not _slabs_listed_between(said, storeys):
+        return None
+    return round(own["net_m2"] + own["balconies_m2"], 3)
+
+
+def _floor_over_another_storey(t: "_Rows", slab: Mapping[str, Any], *, stands_on_a_storey: bool, storeys: int) -> None:
     """The slab this floor stands on, over the storey below it.
 
     A house of two storeys may have a timber floor, so it gets a line only where its plans name concrete ones. A taller building always gets the area,
     held until the plans or the estimator say what it is made of."""
+    said, own = slab.get("floors_between_storeys") or {}, slab.get("upper_slab") or {}
     concrete, timber = said.get("concrete_page"), said.get("timber_page")
     if not stands_on_a_storey or not _slabs_listed_between(said, storeys):
         return
-    gross = _num(outer_wall.get("footprint_area_m2")) if outer_wall.get("status") == "CANDIDATE" else None
-    basis = ("Measured to the outside of the walls. " + (f"{voids_m2:,.1f} m² of voids taken out; stair" if voids_m2 else "Stair")
-             + ", lift and shaft openings are not taken out, and balconies outside the walls are not in it. Not in the priced quote")
-    if gross is None:
+    net = _num(own.get("net_m2"))
+    out = _num(own.get("openings_m2")) or 0.0
+    basis = "Measured to the outside of the walls. " + (f"{out:,.1f} m² of openings taken out ({', '.join(own['opening_names'][:6]).lower()})" if out else
+                                                        "No stair, lift or shaft opening was found to take out") + (". Not in the priced quote" if timber else "")
+    if net is None:
         why = "The outside wall did not close on this floor, so the slab under it is not measured"
     elif concrete and not timber:
         why = f"The plans name concrete floor slabs (PDF page {concrete}). {basis}"
@@ -322,8 +332,36 @@ def _floor_over_another_storey(t: "_Rows", said: Mapping[str, Any], outer_wall: 
         why = f"The plans name both concrete slabs (PDF page {concrete}) and timber floors (PDF page {timber}), so check which this is. {basis}"
     else:
         why = f"The plans do not say whether the floors between storeys are concrete{f'; they name timber floors on PDF page {timber}' if timber else ''}. {basis}"
-    t.add("slab_between", "Slab", "Floor slab over the storey below", None if gross is None else max(0.0, gross - voids_m2), "m²", ("Concreting",),
-          status=MEASURED if concrete and not timber else REVIEW, always=True, note=why)
+    status = MEASURED if concrete and not timber else REVIEW
+    t.add("slab_between", "Slab", "Floor slab over the storey below", net, "m²", ("Concreting",), status=status, always=True, note=why)
+    if net is None:
+        return
+    balconies = own.get("balconies_m2") or 0.0
+    t.add("slab_balcony", "Slab", "Balcony slabs, outside the walls", balconies, "m²", ("Concreting",), status=status,
+          note=f"{own.get('balcony_count')} balcon{'y' if own.get('balcony_count') == 1 else 'ies'}, inside their balustrades or edges. Not in the floor slab above")
+    t.add("slab_upper_edge", "Slab", "Edge of the upper floor slab", own.get("edge_lm"), "lm", ("Concreting",), status=status if status == REVIEW else ESTIMATE,
+          note="Round the outside of the walls and balconies. Edges of the openings are not in it")
+    if (thick := _num(own.get("thickness_mm"))):
+        whose = f"{thick:,.0f} mm thick, printed on PDF page {own['thickness_page']}" if own.get("thickness_page") else f"{thick:,.0f} mm thick, the thickness you entered"
+        t.add("slab_upper_volume", "Slab", "Upper floor concrete", (net + balconies) * thick / 1000.0, "m³", ("Concreting",), status=status if status == REVIEW else ESTIMATE,
+              note=f"{whose}, with the balconies. Beams, thickenings and waste are not in it")
+        t.add("slab_upper_mesh", "Slab", "Upper floor reinforcement, one layer", net + balconies, "m²", ("Concreting",), status=status if status == REVIEW else ESTIMATE,
+              note="The area to cover once. Take the bars, layers and laps from the structural drawings")
+
+
+def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
+    if not found:
+        return
+    part_drawn = found["risers"] < 10 and not found["printed"]          # fewer than climb a storey: the rest is drawn elsewhere, or is a few steps
+    flights = f"{found['stairs']} stair{'s' if found['stairs'] != 1 else ''}, {len(found['flights'])} flight{'s' if len(found['flights']) != 1 else ''}"
+    basis = "Printed on the plan" if found["printed"] else "Counted from the lines drawn on the plan"
+    note = f"{basis}: {flights}" + (". Fewer than climb a storey, so check whether the rest is drawn on another sheet" if part_drawn else "")
+    status = MEASURED if found["printed"] else ESTIMATE
+    t.add("stair_risers", "Stairs", "Stair risers", found["risers"], "No.", ("Carpentry",), status=status, note=note)
+    t.add("stair_treads", "Stairs", "Stair treads", found["treads"], "No.", ("Carpentry",), status=status,
+          note=f"{' and '.join(f'{g:,}' for g in found['going_mm'])} mm going. Landings and winders are not in it")
+    t.add("stair_rail", "Stairs", "Handrail, one side of the flights", found["rail_lm"], "lm", ("Carpentry",), status=ESTIMATE,
+          note=("On the slope, at the printed riser heights" if found["riser_mm"] and found["printed"] else "On the slope, taking 180 mm a riser") + ". Rails round landings and openings are not in it")
 
 
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
@@ -582,8 +620,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             status=slab_status)
         checks.append(_check("Slab areas add up", slab_total, [slab.get("dwelling_slab_area_m2"), slab.get("outdoor_poured_with_main_slab_m2")], "m²"))
     add("slab_edge", "Slab", "Slab edge", slab.get("slab_edge_perimeter_lm"), "lm", ("Concreting",), status=slab_status)
-    _floor_over_another_storey(t, slab.get("floors_between_storeys") or {}, outer_wall or {}, sum(_num(r.get("traced_finished_area_m2")) or 0.0 for r in voids),
-                               stands_on_a_storey=stands_on_a_storey, storeys=storeys_in_building)
+    _stairs_drawn(t, takeoff.get("stairs"))
+    _floor_over_another_storey(t, slab, stands_on_a_storey=stands_on_a_storey, storeys=storeys_in_building)
     if basement_past_the_floor_above_m2 >= 1.0:
         add("slab_over_basement", "Slab", "Slab over the basement, outside the floor above", basement_past_the_floor_above_m2, "m²", ("Concreting",), status=REVIEW,
             note="The basement reaches past the walls of the floor above it. That part needs a slab over it, and is not in any floor's slab area. Not in the priced quote")
@@ -939,6 +977,45 @@ def building_totals(schedules: Sequence[Mapping[str, Any]], unread_pages: Sequen
     return out
 
 
+_FOUR_AREAS = ("floor", "ceiling", "inner_wall", "outer_wall")
+
+
+def building_summary(schedules: Sequence[Mapping[str, Any]], names: Sequence[str], unread_pages: Sequence[int] = ()) -> list[dict[str, Any]]:
+    """Every total, storey by storey and for the whole building. A total one storey could not measure stays open for the building too."""
+    from collections import Counter
+
+    twice = {n for n, c in Counter(names).items() if c > 1}
+    names = [f"{n} ({i})" if n in twice else n for i, n in enumerate(names, 1)]
+    rows = [[r for r in s.get("rows") or () if r["kind"] == "total"] for s in schedules]
+    first = {r["key"]: r for page in reversed(rows) for r in page}
+    four = {r["key"]: r for r in building_totals(schedules, unread_pages)}
+    out = []
+    for key in sorted(first, key=lambda k: (SECTIONS.index(first[k]["section"]), min(i for page in rows for i, r in enumerate(page) if r["key"] == k))):
+        about, line, total, worst = first[key], {}, 0.0, MEASURED
+        for name, page, s in zip(names, rows, schedules):
+            r = next((r for r in page if r["key"] == key), None)
+            line[name] = r["quantity"] if r else None
+            if r:
+                once = r["section"] in ("Roof", "Slab") and key not in ("slab_between", "slab_balcony", "slab_upper_edge", "slab_upper_volume", "slab_upper_mesh")
+                times = 1 if once else max(1, len(s.get("levels_on_this_plan") or ()))
+                total = None if total is None or r["quantity"] is None else total + r["quantity"] * times
+                worst = max(worst, r["status"], key=(MEASURED, CONFIRMED, ESTIMATE, REVIEW).index)
+        if key in four:
+            total, worst = four[key]["Total (m²)"], four[key]["Status"]
+        out.append({"Section": about["section"], "Item": about["item"], "Unit": about["unit"], **line,
+                    "Whole building": round(total, 2) if total is not None else None, "Status": worst if total is not None else REVIEW})
+    return out
+
+
+def summary_csv(summary: Sequence[Mapping[str, Any]]) -> str:
+    buf = io.StringIO()
+    if summary:
+        out = csv.DictWriter(buf, fieldnames=list(summary[0]))
+        out.writeheader()
+        out.writerows({k: "" if v is None else v for k, v in row.items()} for row in summary)
+    return buf.getvalue()
+
+
 def export_schedule_csv(schedule: Mapping[str, Any]) -> str:
     buf = io.StringIO()
     out = csv.writer(buf)
@@ -953,5 +1030,5 @@ def export_schedule_csv(schedule: Mapping[str, Any]) -> str:
     return buf.getvalue()
 
 
-__all__ = ["ALL_TRADES", "SECTIONS", "build_takeoff_schedule", "building_totals", "points_listed_on_each_plan", "display_rows", "export_schedule_csv", "overlapping_spaces",
+__all__ = ["ALL_TRADES", "SECTIONS", "build_takeoff_schedule", "building_summary", "building_totals", "summary_csv", "upper_slab_to_price", "points_listed_on_each_plan", "display_rows", "export_schedule_csv", "overlapping_spaces",
            "schedule_problems", "trade_rows", "unread_floor"]
