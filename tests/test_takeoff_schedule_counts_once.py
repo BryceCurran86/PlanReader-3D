@@ -177,3 +177,18 @@ def test_a_top_floor_with_no_roof_slope_keeps_its_roof_line():
     assert len(held) == 1 and held[0]["quantity"] is None and held[0]["status"] == "Needs review" and "255.9 m²" in held[0]["note"]
     assert not roof(roof_plan_area_incl_eaves_m2=0.0) and not roof()                   # under another floor, or under ground
     assert len(roof(roof_plan_area_incl_eaves_m2=90.0, roof_outline_basis="storey_above_not_traced")) == 1
+
+
+def test_a_plan_with_spaces_but_no_named_room_keeps_its_floor_and_ceiling_lines():
+    def none_measured(t):
+        t["measurements"].update(floor_measurements=[], ceiling_measurements=[], floor_totals_by_finish_m2={})
+    s = build(none_measured)
+    for key in ("floor", "ceiling"):
+        assert row(s, key)["quantity"] is None and row(s, key)["status"] == "Needs review"
+    assert not [r for r in build(none_measured, regions=[])["rows"] if r["key"] in ("floor", "ceiling")]
+
+
+def test_a_pavilion_and_a_studio_are_rooms():
+    from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
+
+    assert all(_OUTLINED_ROOM_RE.search(t) for t in ("PROPOSED PAVILION", "STUDIO")) and not _OUTLINED_ROOM_RE.search("STUDIOS PTY LTD")

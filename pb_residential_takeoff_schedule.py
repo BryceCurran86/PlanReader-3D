@@ -455,6 +455,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 else f"{', '.join(parted[:3])} has two finishes, parted at the line drawn between its walls. Check where the change falls" if parted else "")
         _existing_and_new(t, "floor", "Floors", "Floor", [(r.get("display_name"), _num(r.get("finished_installation_area_m2"))) for r in floors])
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
+    elif regions and not (courts or voids):
+        for key, section, item, who in (("floor", "Floors", "Total floor area", ()), ("ceiling", "Ceilings", "Total ceiling area", ("Plastering", "Painting"))):
+            if key == "floor" or not m.get("ceiling_measurements"):
+                add(key, section, item, None, "m²", who, always=True, note="Spaces were found on this plan, but none could be named or measured as a room")
     add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
         note="Left out of the floor and ceiling totals")
 
