@@ -23,7 +23,10 @@ LONG_LINE_PX, SHORT_LINE_PX = 40, 8
 EVEN_TONE = 22.0                      # a fill is one tone right through; lines drawn close together are not
 MOST_LINE_PX = 6                     # ink this thick is a filled wall
 ARC_RADII_PX = (22.0, 260.0)
+UNEVEN_SHARE = 0.12
 FIT_PX = 1.3
+_TAG_RE = re.compile(r"[A-Za-z]{1,3}[-.]?\d{1,3}[A-Za-z]?")
+RING_PX, MOST_RINGS = (20, 90), 160
 FAINT = 14                             # a thin pale stroke is at least this much darker than the paper beside it
 FACE_PT = 0.8
 TICK_PX = 12
@@ -285,7 +288,7 @@ def filled_walls(ink: Any, grey: Any) -> tuple[list[tuple[Any, float]], Any, Any
         if core.sum() >= 0.2 * inside.sum():
             inside = core                                           # a scanner's soft edge runs a pixel or two into the wall
         tones = grey[y:y + h, x:x + w][inside]
-        if tones.size and float(tones.std()) > EVEN_TONE:
+        if tones.size and float((np.abs(tones.astype(float) - float(np.median(tones))) > 1.5 * EVEN_TONE).mean()) > UNEVEN_SHARE:
             close[y:y + h, x:x + w] |= piece
             continue
         keep[y:y + h, x:x + w] |= piece
@@ -382,6 +385,55 @@ def _read_words(grey: Any, ocr_engine: Any) -> list[tuple[str, float, float, flo
     return out
 
 
+def _ringed(ink: Any) -> list[tuple[int, int, int, int]]:
+    """Boxes inside the round or six-sided balloons that carry a tag: hollow shapes about as wide as high, joined to little else."""
+    import cv2
+
+    out = []
+    shapes, _tree = cv2.findContours(1 - ink, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    for shape in shapes:
+        x, y, w, h = cv2.boundingRect(shape)
+        area = cv2.contourArea(shape)
+        if RING_PX[0] <= min(w, h) and max(w, h) <= RING_PX[1] and max(w, h) <= 1.2 * min(w, h) and 0.7 <= area / (w * h) <= 0.88:
+            held = ink[y + 2:y + h - 2, x + 2:x + w - 2]
+            if 0.04 <= held.mean() <= 0.5:
+                out.append((x, y, w, h))
+    return out[:MOST_RINGS]
+
+
+def _ringed_words(grey: Any, ink: Any, words: Sequence[Any], ocr_engine: Any) -> list[tuple[str, float, float, float, float, bool]]:
+    """What is printed in each balloon nothing was read in, looked at close up."""
+    import cv2
+
+    rings = [b for b in _ringed(ink) if not any(b[0] <= (x0 + x1) / 2 <= b[0] + b[2] and b[1] <= (y0 + y1) / 2 <= b[1] + b[3] for _t, x0, y0, x1, y1, _u in words)]
+    if not rings:
+        return []
+    cell, across = 200, 8
+    sheet = np.full((cell * -(-len(rings) // across), cell * across), 255, np.uint8)
+    for n, (x, y, w, h) in enumerate(rings):
+        patch = grey[y:y + h, x:x + w].copy()
+        rows, cols = np.ogrid[:h, :w]
+        patch[((cols - w / 2) / (w / 2 - 2)) ** 2 + ((rows - h / 2) / (h / 2 - 2)) ** 2 > 1.0] = 255          # its own outline is not lettering
+        patch = cv2.resize(patch, (150, 150), interpolation=cv2.INTER_CUBIC)
+        r, c = divmod(n, across)
+        sheet[r * cell + 25:r * cell + 175, c * cell + 25:c * cell + 175] = patch
+    found = ocr_engine(cv2.cvtColor(sheet, cv2.COLOR_GRAY2BGR))
+    out = []
+    for box, text, score in zip(*(getattr(found, k, None) if getattr(found, k, None) is not None else () for k in ("boxes", "txts", "scores"))):
+        if float(score) < 0.6:
+            continue
+        cx, cy = sum(p[0] for p in box) / 4.0, sum(p[1] for p in box) / 4.0
+        n = int(cy // cell) * across + int(cx // cell)
+        if n >= len(rings) or max(p[0] for p in box) - min(p[0] for p in box) > cell:
+            continue
+        x, y, w, h = rings[n]
+        px, py = [x + (p[0] % cell - 25) * w / 150.0 for p in box], [y + (p[1] % cell - 25) * h / 150.0 for p in box]
+        tag = str(text).strip().replace(" ", "")
+        if _TAG_RE.fullmatch(tag) and not any(tag == o[0] and abs(o[1] - x) < RING_PX[1] and abs(o[2] - y) < RING_PX[1] for o in out):
+            out.append((tag, float(max(x, min(px))), float(max(y, min(py))), float(min(x + w, max(px))), float(min(y + h, max(py))), False))
+    return out
+
+
 def redraw_page(out: Any, page: Any, ocr_engine: Any) -> dict[str, int]:
     """Add to ``out`` a page the size of ``page`` with its ink as drawing. Returns what was drawn."""
     import cv2
@@ -394,6 +446,8 @@ def redraw_page(out: Any, page: Any, ocr_engine: Any) -> dict[str, int]:
         words = [(str(w[4]), w[0] * per, w[1] * per, w[2] * per, w[3] * per, (w[3] - w[1]) > 1.6 * (w[2] - w[0]) and len(str(w[4])) > 1) for w in have]
     else:
         words = _read_words(grey, ocr_engine) if ocr_engine is not None else []
+    if ocr_engine is not None:
+        words = [*words, *_ringed_words(grey, ink, words, ocr_engine)]
     bare = ink.copy()
     for _t, x0, y0, x1, y1, _up in words:
         bare[max(0, int(y0)):int(y1) + 1, max(0, int(x0)):int(x1) + 1] = 0
@@ -528,12 +582,13 @@ SCAN_NOTE = "Read from a scanned sheet, so check it against the plan"
 
 
 def as_read_from_a_scan(schedule: dict[str, Any]) -> None:
-    """Nothing read from a picture is called measured: it is an estimate that says so."""
+    """Nothing read from a picture is called measured: a soft line can hide a door or join two rooms, so each figure is to be checked."""
     for row in schedule.get("rows") or ():
-        if row.get("status") == "Measured" and row.get("quantity") is not None:
-            row["status"] = "Estimate"
+        if row.get("quantity") is not None:
+            row["status"] = "Needs review"
             row["note"] = f"{SCAN_NOTE}. {row.get('note') or ''}".strip()
     schedule["read_from_scan"] = True
+    schedule["rows_needing_review"] = sum(r.get("status") == "Needs review" for r in schedule.get("rows") or ())
 
 
 __all__: Sequence[str] = ["as_read_from_a_scan", "is_scan", "pages_from_scans", "read_from_a_scan", "redraw_page", "scans_redrawn"]

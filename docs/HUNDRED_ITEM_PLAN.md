@@ -4,16 +4,16 @@ Ten batches of ten. Each batch goes live after one clean full recheck (all tests
 An item is ticked only when it is coded, wired into the plan-reading order or the app, tested, and checked on real plans. General rules only.
 
 ## 1. Storeys and slabs
-- [ ] 1. Line storeys up by their outside walls where no stair is drawn
-- [ ] 2. Recognise the same floor drawn twice in a set and count it once
-- [ ] 3. Take stair, lift and shaft openings out of the slabs between floors
-- [ ] 4. Measure balcony slabs
-- [ ] 5. Price the slabs between floors in the quote
-- [ ] 6. No gutter, fascia or soffit on a basement lined up by its stairs
-- [ ] 7. List a set-wide electrical count once for the building, not on every floor
-- [ ] 8. Stair take-off: flights, treads, risers and handrail length
-- [ ] 9. Building summary: every total by storey and for the whole building
-- [ ] 10. Slab volume, mesh and edge form for upper slabs where the plans give the thickness
+- [x] 1. Line storeys up by their outside walls where no stair is drawn
+- [x] 2. Recognise the same floor drawn twice in a set and count it once
+- [x] 3. Take stair, lift and shaft openings out of the slabs between floors
+- [x] 4. Measure balcony slabs
+- [x] 5. Price the slabs between floors in the quote
+- [x] 6. No gutter, fascia or soffit on a basement lined up by its stairs
+- [x] 7. List a set-wide electrical count once for the building, not on every floor
+- [x] 8. Stair take-off: flights, treads, risers and handrail length
+- [x] 9. Building summary: every total by storey and for the whole building
+- [x] 10. Slab volume, mesh and edge form for upper slabs where the plans give the thickness
 
 ## 2. Outside walls and rooms
 - [ ] 11. Close outside walls drawn as thin double lines with breaks at piers
