@@ -1550,7 +1550,8 @@ def trace_outlined_vector_floor_plan(
         # An office that draws its walls whole and lays a white patch at each opening: read what the sheet shows, not what lies under it.
         from pb_residential_drawn_over import whole_plan_as_seen
         from pb_residential_swing_door_arcs import find_swing_arcs
-        drw = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt) or drw
+        # Openings are looked for in what is seen; the walls themselves are the whole ones, which close the rooms and the house better.
+        cut_at_openings = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt)
         from pb_residential_one_weight_walls import walls_in_a_wall_pen
         drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt) or drw
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
@@ -2171,6 +2172,7 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_opening_heights import scheduled_widths
         widths_by_tag = scheduled_widths(str(pdf_path), Path(pdf_path).stat().st_mtime)
         def _openings_in(ink):
+            ink = cut_at_openings if cut_at_openings is not None and ink is drw else ink
             return detect_drawn_plan_openings(
                 ink, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (), scheduled_widths=widths_by_tag,
                 solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone))
@@ -2272,6 +2274,14 @@ def trace_outlined_vector_floor_plan(
             # drawn lettering puts the dimension lines' own room names among the plan's
             on_sizes = names_beside_a_size(left_out, [*native_words, *(w[:5] for w in ocr_words)])
             left_out = [n for n in left_out if n not in on_sizes]
+            if left_out and rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt):
+                # a room named nowhere else stands outside: walls drawn as pairs of heavy lines may close round it too
+                from pb_residential_wall_strip_outline import envelope_of_wall_strips
+                other = envelope_of_wall_strips({"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False,
+                                                 "commercial_publishable": False, "status": "ABSTAINED", "reason": "named_rooms_just_outside_the_first_outline"},
+                                                drw, drawn_openings.get("openings") or (), rooms, native_words, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
+                if other.get("status") == "CANDIDATE" and takes_the_named_rooms_in(other, left_out, first):
+                    return outline_without_decks(other, rooms, mm_per_pt=mm_per_pt)
             if len(rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt)) >= ROOMS_THAT_SHOW_A_WING:
                 return {"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
                         "status": "ABSTAINED", "reason": "indoor_rooms_outside_traced_envelope", "candidate_perimeter_m": first.get("perimeter_m")}
