@@ -1412,7 +1412,7 @@ def trace_outlined_vector_floor_plan(
                     continue
 
         # Written dimensions govern: a sheet saved at another paper size still prints the scale it was drawn at.
-        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, check_scale_against_chains, dimensions_confirm, doors_confirm_scale, scale_from_chains, scale_from_room_sizes
+        from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, check_scale_against_chains, dimensions_confirm, doors_confirm_scale, paper_confirms_scale, scale_from_chains, scale_from_room_sizes
 
         figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
         figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
@@ -2483,7 +2483,8 @@ def trace_outlined_vector_floor_plan(
             else "printed_room_sizes" if by_rooms and abs(by_rooms["mm_per_pt"] / mm_per_pt - 1.0) <= 0.06
             else "printed_overall_size" if scale_cross_check.get("status") in ("VERIFIED", "PARTIAL")
             else "printed_room_areas" if areas_confirm_scale(regions, printed_area_places, mm_per_pt)
-            else "ordinary_door_widths" if doors_confirm_scale(drawn_openings.get("openings") or ()) else None)
+            else "ordinary_door_widths" if doors_confirm_scale(drawn_openings.get("openings") or ())
+            else "named_paper_size" if paper_confirms_scale(page_text(page, "text") or "", (page.rect.width, page.rect.height), mm_per_pt) else None)
         if not grey_walls and exterior_wall_envelope.get("status") != "CANDIDATE":
             # the black walls alone do not close: on an alteration plan the old house may be drawn in grey beside them
             from pb_residential_grey_walls import grey_wall_tone

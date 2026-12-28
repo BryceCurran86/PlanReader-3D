@@ -222,3 +222,14 @@ def test_the_ticks_of_a_short_dimension_are_no_box_round_its_number():
     assert [round(i["drawn_pt"], 1) for i in dimension_intervals(word, ticks)] == [17.0]
     boxed = [*ticks, line((95, 98), (112, 98)), line((95, 112), (112, 112))]
     assert [round(i["drawn_pt"], 1) for i in dimension_intervals(word, boxed)] == [27.0]
+
+
+def test_a_sheet_on_the_paper_it_names_keeps_its_printed_scale():
+    from pb_residential_scale_chains import paper_confirms_scale
+
+    a3, mm = (1190.55, 841.89), 100 * 25.4 / 72
+    assert paper_confirms_scale("Scale: 1:100 Paper size: A3", a3, mm) and paper_confirms_scale("SCALE 1:100 @ A3", (841.89, 1190.55), mm)
+    assert not paper_confirms_scale("Scale: 1:100 Paper size: A1", a3, mm)             # saved smaller than it was drawn for
+    assert not paper_confirms_scale("Scale: 1:100", a3, mm)
+    assert not paper_confirms_scale("1:100 1:50 Paper size A3", a3, mm)                # which of them is the plan's is not said
+    assert not paper_confirms_scale("1:200 @ A3", a3, mm)
