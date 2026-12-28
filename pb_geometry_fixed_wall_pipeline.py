@@ -324,6 +324,12 @@ def _run_with_scans_as_lines(source,*,expected_source_sha256=None,progress=lambd
 @shared_native_inventory_scope()
 @_owned_pdf_scope_cache()
 def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
+    from pb_page_traces_kept import tracing
+    with tracing(sha256(Path(pdf_path).read_bytes()).hexdigest()):
+        return _run_registered_document(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
+
+
+def _run_registered_document(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """The ordered review of one document, whichever way its sheets were filed (CL04).
 
     Sheets that read sideways, upside down or slightly tilted are traced from an upright copy made in a temporary folder. The report
@@ -436,6 +442,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     from pb_shared_native_vector_inventory import shared_native_drawings, shared_native_words
     from pb_residential_candidate_review import register_candidate_evidence, collect_candidate_evidence
     from copy import deepcopy
+    import pb_page_traces_kept as page_traces
     source=Path(pdf_path); payload=source.read_bytes(); digest=sha256(payload).hexdigest()
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     progress('Select structural and dimension pages')
@@ -533,7 +540,16 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             if route not in PRODUCER_STAGES:
                 raise ValueError('ordered_geometry_source_route_unsupported')
             progress(f'Page {d.page_index+1}: clean source and trace exterior')
-            if route=='tiled_raster_underlay':
+            with fitz.open(stream=payload,filetype='pdf') as key_doc: trace_key=page_traces.key_for(key_doc,d.page_index,route)
+            traced_before=page_traces.find(trace_key,digest)
+            if traced_before is not None:
+                result,dimension_stage,done_route,done_stages,source_route=traced_before
+                stages=_PageStageOrder(digest,d.page_index,done_route,progress)
+                stages.select()
+                for stage in done_stages: stages.done(stage)
+                stages.require_candidate(result)
+                routes[d.page_index]=source_route
+            elif route=='tiled_raster_underlay':
                 trace,_=source_native_trace_preview(source,d.page_index,include_preview_png=False,raster_ordered_review=True,
                     raster_review_progress=stages.done)
                 stages.require_identity(trace)
@@ -590,6 +606,8 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     result['source_route_fallback']='native_vector_to_cad_review'
                     if dimension_review is not None:
                         result['native_exterior_dimension_review']=dimension_review
+            if traced_before is None:
+                page_traces.keep(trace_key,digest,(result,dimension_stage,stages.route,list(stages.raw),routes[d.page_index]))
             result['pipeline_receipt']=stages.receipt(accepted=True)
             reports.append(result)
             awaiting_evidence.append((len(reports)-1,d,stages,result,dimension_stage))

@@ -104,8 +104,13 @@ def _with_kept_readings(run):
     """Text already read from this very drawing is not read again, however often the plan is opened."""
     from pb_ocr_readings_kept import keep_in
 
+    from pb_page_traces_kept import keeping_page_traces
     keep_in(Path(os.environ.get("PLANREADER_DATA_DIR", Path.cwd() / "planreader_data")) / "text_readings")
-    return run
+
+    def again(*args, **kwargs):
+        with keeping_page_traces():          # after a correction, only what the correction changes is worked out again
+            return run(*args, **kwargs)
+    return again
 
 
 def _usual_heights_path():
@@ -266,6 +271,8 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
         if not launch:
             raise ValueError("Refresh requires an explicit ordered review launch.")
         cache.release_source_runtime_memory(source_sha256=source.digest)
+        from pb_page_traces_kept import forget
+        forget()          # asked for from scratch
     else:
         saved = cache.get(key)
         if saved is not None:
@@ -417,10 +424,11 @@ def render_plan_to_put_right(st, *, path, workspace_id, document_id, registered_
             st.info("The plan has not been measured yet in this session.")
             if not st.button("Measure this plan", type="primary", key=f"plan_fix_measure_{workspace_id}_{document_id}"):
                 return
-            live = st.empty()
+            from pb_whole_building_ui import ReadingProgress
+            live = ReadingProgress(st, f"fix_{workspace_id}_{document_id}")
             with st.spinner("Reading the plan..."):
-                report = ordered_review_report(st.session_state, source, launch=True, progress=lambda message: live.info(message))
-            live.empty()
+                report = ordered_review_report(st.session_state, source, launch=True, progress=live)
+            live.done()
         pages = [p for p in report["pages"] if p["page_index"] == page_index and p["status"] == "CANDIDATE"]
         if not pages:
             measured = sorted({p["page_index"] + 1 for p in report["pages"] if p["status"] == "CANDIDATE"})
@@ -443,12 +451,13 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         report = ordered_review_report(st.session_state, source)
         if st.button("Run ordered geometry" if report is None else "Refresh ordered geometry",
                      key=f"ordered_review_run_{workspace_id}_{document_id}"):
-            live = st.empty()
+            from pb_whole_building_ui import ReadingProgress
+            live = ReadingProgress(st, f"{workspace_id}_{document_id}")
             with st.spinner("Running ordered source geometry..."):
                 report = ordered_review_report(st.session_state, source, launch=True,
                                                refresh=report is not None,
-                                               progress=lambda message:live.info(message))
-            live.empty()
+                                               progress=live)
+            live.done()
         if report is None:
             st.info("Run the review once. Changing pages will reuse the same document result.")
             return
@@ -507,6 +516,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                     "Put this take-off in the job schedule",type="primary",key=f"ordered_load_all_{workspace_id}_{document_id}"):
                 _n=sum(on_load_to_workspace(cost,int(i)+1) for i,cost in _costs if cost and any(float(l.get("quantity") or 0)>0 for l in cost.get("lines") or ()))
                 st.success(f"{_n} rows are in the job schedule, one set for each plan page. They are for review, and replaced the first-look drafts.")
+        from pb_whole_building_ui import render_whole_building
+        render_whole_building(st,source,report,job=str(workspace_id),name=Path(str(path)).stem,key=f"{workspace_id}_{document_id}",
+                              project_meta={"project_name":f"PR-{workspace_id}","job_no":f"PR-{workspace_id}","source_sha256":str(source.digest)})
         _typed=entered_wall_heights(st.session_state,source)
         _asked=sorted({*pages_without_a_wall_height(report),*_typed})
         if _asked and hasattr(st,"number_input"):

@@ -246,6 +246,11 @@ def render_plan_editor(st: Any, source: Any, report: Mapping[str, Any], page: Ma
     for n, s in enumerate(s for s in shapes if s.get("takeoff_row_id") == ROOM and s.get("kind") == "polygon"):
         was = next((b["label"] for b in before if b["id"] == s["id"]), "")
         names[s["id"]] = str(st.text_input(f"Name of the room you drew ({n + 1})", value="" if was == "Room" else was, key=f"plan_fix_room_{key}_{s['id']}") or "")
+    from pb_whole_building_ui import render_room_edit
+    if edited := render_room_edit(st, page, scale=scale, key=f"{key}_{abs(hash(str(change))) % 10**9}"):
+        save_corrections(corrections_folder(), source.digest, {**kept, where: {**change, "rooms": [*(change.get("rooms") or ()), *edited]}})
+        read_again()
+        return
     wanted = change_from(shapes, before, page, view, change, names)
     if wanted != dict(change):
         if st.button("Use these changes and measure again", type="primary", key=f"plan_fix_use_{key}"):
