@@ -128,6 +128,19 @@ def _clean_simple_ring_m(
     return None
 
 
+def _closest_simple_ring_m(poly_m: Polygon, *, ox: float, oy: float) -> list[tuple[float, float]] | None:
+    """The outline the VR editor takes that keeps closest to the room: one straightened further leaves a gap along the walls, with no cornice there."""
+    from shapely.affinity import translate
+
+    room = translate(poly_m.buffer(0), -ox, -oy)
+    best, off = None, math.inf
+    for tol, edge in ((0.004, 0.056), (0.01, 0.056), (0.02, 0.056), (0.05, 0.07)):
+        ring = _clean_simple_ring_m(poly_m, ox=ox, oy=oy, simplify_tol_m=tol, min_edge_m=edge)
+        if ring and (miss := Polygon(ring).buffer(0).symmetric_difference(room).area) < off - 1e-4:
+            best, off = ring, miss
+    return best
+
+
 def _prune_ring_vertices(raw: Sequence[tuple[float, float]], *, min_edge_m: float = 0.08) -> list[tuple[float, float]] | None:
     pts = list(raw)
     for _ in range(12):
@@ -799,8 +812,7 @@ def _ceilings_up_to_the_walls(polys: Sequence[Polygon], walls: Sequence[Mapping[
     """
     if len(ext_ring) < 3:
         return list(polys), []
-    bands = [LineString([w["start"], w["end"]]).buffer(max(0.05, float(w["assembly"]["thicknessMm"]) / 2000.0 if w["assembly"]["sourceRole"] == "internal"
-                                                           else OUTER_WALL_INSET_M), cap_style=3)
+    bands = [LineString([w["start"], w["end"]]).buffer(max(0.05, float(w["assembly"]["thicknessMm"]) / 2000.0), cap_style=3)
              for w in walls if math.dist(w["start"], w["end"]) > 0.02]
     space = Polygon(ext_ring).buffer(0).difference(unary_union(bands))
 
@@ -808,6 +820,12 @@ def _ceilings_up_to_the_walls(polys: Sequence[Polygon], walls: Sequence[Mapping[
         parts = [g for g in getattr(shape, "geoms", [shape]) if g.geom_type == "Polygon" and g.intersection(seed).area > 1e-4]
         return max(parts, key=lambda g: g.intersection(seed).area) if parts else None
 
+    # a hall drawn inside the open living area is its own room: the area round it stops at it, or neither could reach its walls
+    apart = []
+    for i, p in enumerate(polys):
+        inside = [o for k, o in enumerate(polys) if k != i and o.area < p.area and o.intersection(p).area >= 0.5 * o.area]
+        apart.append((joined_to(p.difference(unary_union(inside)), p) or p) if inside else p)
+    polys = apart
     grown: list[Any] = []
     for p in polys:
         start = joined_to(p.intersection(space), p)
@@ -822,10 +840,26 @@ def _ceilings_up_to_the_walls(polys: Sequence[Polygon], walls: Sequence[Mapping[
             wider = joined_to(wider.difference(unary_union(near)) if near else wider, g)
             if wider is not None and wider.area > g.area:
                 grown[i] = wider
-    grown = [Polygon(g.exterior.coords) if g.interiors else g for g in grown]
+    # a post or pier in a room is roofed over; a room that wraps round other rooms leaves them their own ceilings and floors
+    grown = [Polygon(g.exterior.coords, [h for h in g.interiors if any(k != i and Polygon(h).intersection(o).area >= 0.2 for k, o in enumerate(grown))])
+             if g.interiors else g for i, g in enumerate(grown)]
     left = space.difference(unary_union(grown)).buffer(-0.05, join_style=2).buffer(0.05, join_style=2)
     cupboards = [Polygon(g.exterior.coords) for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and g.area >= 0.2]
     return grown, cupboards
+
+
+def _without_holes(poly: Polygon) -> list[Polygon]:
+    """The same area in pieces with no hole in any: cut straight across at each hole, so the pieces meet and nothing is left open between them."""
+    from shapely.geometry import box
+
+    if not poly.interiors:
+        return [poly]
+    x0, y0, x1, y1 = poly.bounds
+    hx0, hy0, hx1, hy1 = Polygon(max(poly.interiors, key=lambda h: Polygon(h).area)).bounds
+    mid = (hx0 + hx1) / 2.0 if x1 - x0 >= y1 - y0 else (hy0 + hy1) / 2.0
+    sides = (box(x0 - 1, y0 - 1, mid, y1 + 1), box(mid, y0 - 1, x1 + 1, y1 + 1)) if x1 - x0 >= y1 - y0 else (box(x0 - 1, y0 - 1, x1 + 1, mid), box(x0 - 1, mid, x1 + 1, y1 + 1))
+    cut = [g for side in sides for g in getattr(poly.intersection(side), "geoms", [poly.intersection(side)]) if g.geom_type == "Polygon" and g.area >= 0.01]
+    return [q for g in cut for q in _without_holes(g)]
 
 
 def _off_square_deg(a: Sequence[float], b: Sequence[float]) -> float:
@@ -2192,13 +2226,11 @@ def build_vr_editable_design_from_ordered_geometry(
     lined = _without_drawn_line_slits([e["poly_m"] for e in room_entries], CEILING_SLIT_M)     # a ceiling runs over a short nib wall
     lined, cupboards = _ceilings_up_to_the_walls([translate(p, -ox, -oy) for p in lined], draft_walls, ext_ring or ())
     lined = [translate(p, ox, oy) for p in (*lined, *cupboards)]
-    for idx, entry in enumerate([*room_entries, *({"display_name": "Cupboard"} for _ in cupboards)]):
-        if _outdoors(entry) or entry.get("open_to_sky"):
-            continue
-        entry = dict(entry, poly_m=lined[idx])
-        ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.05, min_edge_m=0.07)
-        if not ring:
-            ring = _clean_simple_ring_m(entry["poly_m"], ox=ox, oy=oy, simplify_tol_m=0.02, min_edge_m=0.055)
+    pieces = [(idx, part, entry, piece) for idx, entry in enumerate([*room_entries, *({"display_name": "Cupboard"} for _ in cupboards)])
+              if not _outdoors(entry) and not entry.get("open_to_sky") for part, piece in enumerate(_without_holes(lined[idx]))]
+    for idx, part, entry, piece in pieces:
+        entry = dict(entry, poly_m=piece)
+        ring = _closest_simple_ring_m(entry["poly_m"], ox=ox, oy=oy)
         if not ring:
             # Safe fallback: inscribed axis-aligned rectangle strictly inside bounds if polygon had micro-spikes
             bx0, by0, bx1, by1 = entry["poly_m"].bounds
@@ -2218,7 +2250,7 @@ def build_vr_editable_design_from_ordered_geometry(
             continue
         ceil_item: dict[str, Any] = {
             "scopeKey": source_key,
-            "proposalId": f"design-ceiling-{idx + 1:03d}",
+            "proposalId": f"design-ceiling-{idx + 1:03d}" + (f"-{part + 1}" if part else ""),
             "levelId": "level-1",
             "start": [round(x0, 3), round(z0, 3)],
             "end": [round(x1, 3), round(z1, 3)],
@@ -2381,7 +2413,7 @@ def build_vr_editable_design_from_ordered_geometry(
 
     if include_authenticated_fixtures and draft_ceilings:
         # 6A. Place exact source-evidenced floor cabinetry & plumbing fixtures (from CAD floor plan)
-        parent_benches: dict[str, list[dict[str, Any]]] = {}
+        parent_benches: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
         # Place floor-hosted items first so worktop-hosted items (cooktop, kitchen sink) can attach to them
         floor_first = [f for f in src_floor_fx if not f.get("host_kind")]
         worktop_next = [f for f in src_floor_fx if f.get("host_kind")]
@@ -2393,7 +2425,7 @@ def build_vr_editable_design_from_ordered_geometry(
             fb = fx.get("bounds_pt") or ()
             if fx.get("kind") in _BATHROOM_KINDS and len(fb) == 4:
                 middle = Point((fb[0] + fb[2]) * scale_m / 2.0, (fb[1] + fb[3]) * scale_m / 2.0)
-                if any(p.contains(middle) for p in dry_rooms):
+                if fx.get("source") != "drawn" and any(p.contains(middle) for p in dry_rooms):
                     continue                                # robe shelves drawn like a shower tray
             if min(p.distance(Point(wx + ox, wz + oy)) for p in floors) > 0.10:
                 fixtures_outside += 1                       # not standing in the house: never drawn out in the yard
@@ -2416,7 +2448,8 @@ def build_vr_editable_design_from_ordered_geometry(
             placed_items += pieces
             placed_fixtures += 1
             if kind in ("kitchen_island", "kitchen_bench", "vanity", "laundry_cabinet"):
-                parent_benches[kind] = pieces
+                for piece in pieces:
+                    parent_benches.setdefault(kind, []).append((fx.get("bench"), piece))
 
         for wi, fx in enumerate(worktop_next):
             hk = str(fx.get("host_kind") or "")
@@ -2424,7 +2457,8 @@ def build_vr_editable_design_from_ordered_geometry(
                 continue
             wx = round(float(fx["cx_pt"]) * scale_m - ox, 3)
             wz = round(float(fx["cy_pt"]) * scale_m - oy, 3)
-            parent = min(parent_benches[hk], key=lambda b: math.hypot(b["point"][0] - wx, b["point"][2] - wz))
+            under = [b for number, b in parent_benches[hk] if number == fx.get("bench")] or [b for _number, b in parent_benches[hk]]
+            parent = min(under, key=lambda b: math.hypot(b["point"][0] - wx, b["point"][2] - wz))
             parent_pid = parent["id"]
             turn = int(fx.get("turn", 0)) % 4
             on_top = _point_on_worktop(parent, wx, wz, turn, fx)

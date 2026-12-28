@@ -685,19 +685,30 @@ def extract_source_fixtures_and_electrical(
             for rp in room_polys:
                 wall_lines.append(LineString(rp.exterior.coords))
 
-        segs = _extract_dark_segments(page, house_bbox)
+        # What the plan draws comes first; the search by room name below is for plans without lines to read
+        from pb_residential_drawn_fixtures import drawn_fixtures
+        from pb_shared_native_vector_inventory import shared_native_drawings
+
+        native_words = page.get_text("words")
+        drawn = drawn_fixtures(
+            shared_native_drawings(page), resolved_regions, mm_per_pt=pt_to_m * 1000.0, page=page,
+            walls=[(w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end"), w.get("thickness_mm") or 0.0) for w in structural_wall_segments_pdf_pts or ()],
+            words=native_words if len(native_words) >= 10 or not ocr_words else ocr_words,
+        )
+
+        segs = [] if drawn else _extract_dark_segments(page, house_bbox)
         merged = unary_union(segs) if segs else None
         dark_polys = list(polygonize(merged)) if merged is not None else []
-        page_words = page.get_text("words")
+        page_words = native_words
         if len(page_words) < 10 and ocr_words:
             page_words = [
                 (float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]))
                 for w in ocr_words
                 if isinstance(w, (list, tuple)) and len(w) >= 5
             ]
-        anchors = _room_anchors_from_words(page_words, building_shell)
+        anchors = {} if drawn else _room_anchors_from_words(page_words, building_shell)
 
-        floor_fixtures: list[dict[str, Any]] = []
+        floor_fixtures: list[dict[str, Any]] = list(drawn)
         used_boxes: list[Polygon] = []
         m_to_pt = 1.0 / max(pt_to_m, 1e-6)
 
