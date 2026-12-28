@@ -36,13 +36,13 @@ export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,o
      <span>{name}<small>X {wall![end][0].toFixed(3)} · Y {wall![end][1].toFixed(3)}</small></span>
      <button type="button" onClick={()=>onStretch(end,true)}>Longer</button><button type="button" onClick={()=>onStretch(end,false)}>Shorter</button></div>)}
   </div>
-  <div className="nudge-row">
+  {(!target||wall)&&<div className="nudge-row">
    <label><input type="checkbox" checked={whole} onChange={e=>onWhole(e.currentTarget.checked)}/> Move the whole side</label>
    <label><input type="checkbox" checked={joined} onChange={e=>onJoined(e.currentTarget.checked)}/> Keep walls joined</label>
-  </div>
+  </div>}
   <div className="nudge-row">
-   <button type="button" disabled={!wall} onClick={onGroup}>{wall?.groupId?`Ungroup ${grouped} walls`:"Group whole side"}</button>
-   <button type="button" onClick={onSquare}>Square up walls</button>
+   {(!target||wall)&&<button type="button" disabled={!wall} onClick={onGroup}>{wall?.groupId?`Ungroup ${grouped} walls`:"Group whole side"}</button>}
+   {(!target||wall)&&<button type="button" onClick={onSquare}>Square up walls</button>}
    <button type="button" disabled={!target||target.kind==="ceiling"} onClick={onDelete}>Delete</button>
   </div>
  </section>;

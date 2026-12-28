@@ -2674,6 +2674,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         case "walk": {
           // Eye-level desktop walkthrough (1.65 m) — into a specific room if point is provided, otherwise house centre
           controls.enableRotate = true;
+          if(requestedCamera.look&&requestedCamera.point){camera.up.set(0,1,0);camera.position.set(...requestedCamera.point);controls.target.set(...requestedCamera.look);camera.lookAt(controls.target);controls.update();camera.updateMatrixWorld(true);lastCameraSerial=requestedCamera.serial;return;}
           if(requestedCamera.look){
             // stand a couple of metres off, on the side of the middle of the house, and look straight at it
             const [lx,ly,lz]=requestedCamera.look,away=new THREE.Vector3(center.x-lx,0,center.z-lz);if(away.length()<.5)away.set(1,0,1);away.setLength(1.7);
@@ -2683,8 +2684,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const eyeY = requestedCamera.point?.[1] ?? 1.65;
           if (requestedCamera.point) {
             const [rx, , rz] = requestedCamera.point;
-            camera.position.set(rx - 0.65, eyeY, rz + 0.65);
-            controls.target.set(rx + 0.85, eyeY, rz - 0.85);
+            // stand exactly there and face the length of the house
+            const size=bounds.getSize(new THREE.Vector3()),alongX=size.x>=size.z,to=alongX?Math.sign(center.x-rx)||1:Math.sign(center.z-rz)||1;
+            camera.position.set(rx, eyeY, rz);
+            controls.target.set(rx+(alongX?to*1.5:.4), eyeY-.05, rz+(alongX?.4:to*1.5));
           } else {
             camera.position.set(center.x, eyeY, bounds.max.z + 2.2);
             controls.target.set(center.x, eyeY, center.z);

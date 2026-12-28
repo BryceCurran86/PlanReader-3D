@@ -27,5 +27,10 @@ export function roofSpace(shell:DraftShell){
   for(let x=x0+step/2;x<x1;x+=step)for(let z=z0+step/2;z<z1;z+=step){const h=at(x,z);if(!h)continue;const gap=h.top-h.bottom-.002*Math.hypot(x-cx,z-cz);if(gap>room){room=gap;best=[x,h.bottom+Math.min(1.5,(h.top-h.bottom)*.55),z];}}
   return best;
  };
- return {at,spot};
+ /** Which way to face from there: down the longest clear run between roof and ceiling. */
+ const outlook=(eye:readonly [number,number,number]):[number,number,number]=>{
+  let far=0,best:[number,number]=[1,0];for(let k=0;k<16;k++){const a=k*Math.PI/8,d:[number,number]=[Math.cos(a),Math.sin(a)];let run=0;while(run<30){const h=at(eye[0]+d[0]*(run+.4),eye[2]+d[1]*(run+.4));if(!h||eye[1]>h.top||eye[1]<h.bottom)break;run+=.4;}if(run>far){far=run;best=d;}}
+  return [eye[0]+best[0]*2,eye[1]-.05,eye[2]+best[1]*2];
+ };
+ return {at,spot,outlook};
 }

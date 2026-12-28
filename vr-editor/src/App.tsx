@@ -471,6 +471,7 @@ export function App() {
               setSlabStore({ scene: data, history: freshSlabHistory(restored.slabs) });
               setShellStore(restored.shell ? { scene: data, settings: restored.shell } : null);
               setCatalogueSession({ scene: data, itemId: null, turn: 0, draft: split.items });
+              setPanel("build");
               setLastEdit("draw");
               if (leftOut.length) setToolMessage(`Building loaded. ${leftOut.length} fitting${leftOut.length === 1 ? "" : "s"} could not be read and ${leftOut.length === 1 ? "was" : "were"} left out: ${leftOut.slice(0, 5).join(", ")}${leftOut.length > 5 ? "…" : ""}`);
             }
@@ -1191,10 +1192,10 @@ export function App() {
   }
   function standInRoof() {
     if (!shell) return;
-    const spot = roofSpace(shell).spot();
+    const space = roofSpace(shell), spot = space.spot();
     if (!spot) { setToolMessage(shell.roofM2 ? "This roof sits too close to the ceiling to get inside it." : "Add a roof first."); return; }
     setPlanPreview(false);
-    requestCamera("walk", "scene", spot);
+    requestCamera("walk", "scene", spot, space.outlook(spot));
   }
   function standInside() {
     setPlanPreview(false);

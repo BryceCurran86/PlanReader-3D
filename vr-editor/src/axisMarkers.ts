@@ -8,10 +8,10 @@ export function axisTicks(from:number,to:number):number[]{
  for(let v=Math.ceil(from/step)*step;v<=to+1e-9;v+=step)out.push(Math.round(v));return out;
 }
 function tag(text:string,color:number,size=.55){
- const canvas=document.createElement("canvas");canvas.width=256;canvas.height=96;const c=canvas.getContext("2d");
- if(c){c.fillStyle="rgba(16,28,38,.88)";c.beginPath();c.roundRect(4,4,248,88,18);c.fill();c.strokeStyle="#"+color.toString(16).padStart(6,"0");c.lineWidth=7;c.stroke();c.fillStyle="#fff";c.font="bold 50px sans-serif";c.textAlign="center";c.textBaseline="middle";c.fillText(text,128,50,236);}
+ const canvas=document.createElement("canvas");canvas.width=192;canvas.height=96;const c=canvas.getContext("2d");
+ if(c){c.fillStyle="rgba(16,28,38,.88)";c.beginPath();c.roundRect(4,4,184,88,18);c.fill();c.strokeStyle="#"+color.toString(16).padStart(6,"0");c.lineWidth=7;c.stroke();c.fillStyle="#fff";c.font="bold 62px sans-serif";c.textAlign="center";c.textBaseline="middle";c.fillText(text,96,51,176);}
  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
- const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map,depthTest:false,depthWrite:false}));sprite.material.sizeAttenuation=false;sprite.scale.set(size*.107,size*.04,1);sprite.renderOrder=40;return sprite;
+ const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map,depthTest:false,depthWrite:false}));sprite.material.sizeAttenuation=false;sprite.scale.set(size*.107,size*.053,1);sprite.renderOrder=40;return sprite;
 }
 const metres=(n:number)=>(Math.round(n*1000)/1000).toString()+" m";
 export function createAxisMarkers(scene:THREE.Scene){
