@@ -771,11 +771,14 @@ def render_colour_coded_trace_overlay(page, result):
                 sh.commit()
 
         # 2. Openings: Doors (green), Windows (orange), Open passages (yellow)
+        # The picture says what the take-off counted, so a passage it settled on is not coloured as a window.
+        taken = (result.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}
+        counted_as = {str(o.get("opening_id")): o.get("opening_category") for o in taken.get("openings") or ()}
         for op in result.get("openings") or ():
             b = op.get("bounds_pdf_pts")
             if not (isinstance(b, (list, tuple)) and len(b) == 4):
                 continue
-            cat = classify_opening_category(op)
+            cat = counted_as.get(str(op.get("opening_id"))) or classify_opening_category(op)
             if cat == "window":
                 col = WINDOW_ORANGE
             elif cat == "open_passage":

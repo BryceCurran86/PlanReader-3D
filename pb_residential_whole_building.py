@@ -356,7 +356,8 @@ def job_pack(pdf: bytes, report: Mapping[str, Any], *, project_meta: Mapping[str
     cost, out = whole_cost(report), io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as pack:
         if cost["lines"]:
-            pack.writestr("1_client_quote.pdf", generate_client_quote_pdf(cost, project_meta=project_meta, company_profile=company_profile, signoff=signoff, scope=scope_of(report)))
+            pack.writestr("1_client_quote.pdf", generate_client_quote_pdf(cost, project_meta=project_meta, company_profile=company_profile, signoff=signoff, scope=scope_of(report),
+                                                                             unresolved=sum(int(s.get("rows_needing_review") or 0) for _p, s, _n in storeys(report))))
         for name, data in price_requests(report).items():
             pack.writestr(f"2_trade_price_requests/{name}", data)
         for name, data in order_lists(report).items():
@@ -369,6 +370,11 @@ def job_pack(pdf: bytes, report: Mapping[str, Any], *, project_meta: Mapping[str
         if by_wall:
             pack.writestr("9_framing_and_masonry_by_wall.csv", _csv(by_wall))
         pack.writestr("7_what_to_check_first.csv", _csv(work_queue(report)))
+        from pb_residential_line_places import places_table
+        from pb_residential_sheet_overlays import coloured_sheets
+
+        pack.writestr("11_colour_coded_sheets.pdf", coloured_sheets(pdf, report))
+        pack.writestr("10_where_each_figure_comes_from.csv", _csv([r for p, _s, _n in storeys(report) for r in places_table(p)]))
         from pb_residential_site_and_accuracy import accuracy_report
 
         pack.writestr("8_how_sure_each_plan_is.csv", _csv(accuracy_report(report)))

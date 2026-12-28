@@ -10,9 +10,9 @@ from typing import Any
 
 import fitz
 
-KINDS = ("Floors", "Ceilings", "Walls inside rooms", "Outside wall", "Doors and windows")
+KINDS = ("Floors", "Ceilings", "Walls inside rooms", "Outside wall", "Doors and windows", "Take-off lines")
 _COLOURS = {"Floors": (0.05, 0.55, 0.40), "Ceilings": (0.45, 0.25, 0.80), "Walls inside rooms": (0.10, 0.35, 0.90),
-            "Outside wall": (0.85, 0.15, 0.15), "Doors and windows": (0.95, 0.50, 0.05)}
+            "Outside wall": (0.85, 0.15, 0.15), "Doors and windows": (0.95, 0.50, 0.05), "Take-off lines": (0.85, 0.10, 0.55)}
 STRAIGHT_DEG, SHORTEST_SIDE_MM = 2.0, 300.0
 AROUND_PT, PICTURE_PX = 90.0, 1800.0
 
@@ -120,7 +120,9 @@ def draw_item(page: Any, item: Mapping[str, Any], *, close_up: bool = True) -> b
 
 def render_audit_view(st: Any, page: Mapping[str, Any], picture: Any, *, key: str) -> None:
     """The list to pick from and the drawing beside it. ``picture(item, close_up)`` gives the PNG."""
-    items = audit_items(page)
+    from pb_residential_line_places import line_places
+
+    items = [*audit_items(page), *(i for i in line_places(page) if i["rings"])]
     if not items or not hasattr(st, "columns") or not hasattr(st, "radio"):
         return
     st.subheader("Check a measurement on the drawing")
