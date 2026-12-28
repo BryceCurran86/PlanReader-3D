@@ -24,7 +24,7 @@ _BUILD = (("double glazed", r"\bDOUBLE[- ]?GLAZ(?:ED|ING)\b|\bDG\b|\bIGU\b"), ("
           ("low-e", r"\bLOW[- ]?E\b"), ("laminated", r"\bLAMINATED\b"), ("toughened", r"\bTOUGHENED\b|\bTEMPERED\b"))
 _LEAF = (("solid core", r"\bSOLID\s+CORE\b"), ("hollow core", r"\bHOLLOW\s+CORE\b"), ("glazed", r"\bGLAZED\b(?!\s+EXTERNAL)|\bGLASS\s+DOOR\b"),
          ("timber", r"\bTIMBER\b|\bWOOD\b"), ("aluminium", r"\bALUMINIUM\b"), ("steel", r"\bSTEEL\b(?!\s*;)"))
-_FIRE_RE = re.compile(r"\bFRL\s*[:=-]?\s*(-?\s?\d{0,3}\s?/\s?\d{2,3}\s?/\s?\d{2,3})|\b(-/\d{2,3}/\d{2,3})\b|\bFD\s?(30|60|90|120)\b|\b(\d{2,3})\s?MIN\w*\s+FIRE", re.IGNORECASE)
+_FIRE_RE = re.compile(r"\bFRL\s*[:=]?\s*((?:-|\d{1,3})\s?/\s?\d{2,3}\s?/\s?\d{2,3})|(?<![\w/])(-/\d{2,3}/\d{2,3})\b|\bFD\s?(30|60|90|120)\b|\b(\d{2,3})\s?MIN\w*\s+FIRE", re.IGNORECASE)
 FEWEST_ENTRIES = 3
 
 
@@ -72,7 +72,8 @@ def entries_on(words: Sequence[Sequence[Any]], *, headed: bool = False) -> dict[
         above = " ".join(t[0] for t in sorted((t for t in toks if 0 < head[2] - t[2] <= 60.0 and head[1] - 60.0 <= t[1] <= head[1] + 260.0), key=lambda t: (round(t[2]), t[1])))
         m = _TITLE_RE.search(above)
         if m:
-            tags += [(tag_key(m.group(1)[0] + t[0]), t) for t in toks if _BARE_RE.fullmatch(t[0]) and abs((t[1] + t[3]) - (head[1] + head[3])) <= 24.0 and 0 < t[2] - head[2] <= 500.0]
+            numbers = [(tag_key(m.group(1)[0] + t[0]), t) for t in toks if _BARE_RE.fullmatch(t[0]) and abs((t[1] + t[3]) - (head[1] + head[3])) <= 24.0 and 0 < t[2] - head[2] <= 500.0]
+            tags += numbers if len(numbers) >= FEWEST_ENTRIES else []
     found: dict[str, dict[str, Any]] = {}
     unsure: set[str] = set()
 
@@ -90,7 +91,7 @@ def entries_on(words: Sequence[Sequence[Any]], *, headed: bool = False) -> dict[
                 groups.append([tag])
         return [g for g in groups if len({t for t, _w in g}) >= FEWEST_ENTRIES]
 
-    table_words = {"HEIGHT", "WIDTH", "TYPE", "GLASS", "GLAZING", "FRAME", "FINISH", "SIZE", "NOTES", "LOCATION", "HARDWARE", "REMARKS", "DESCRIPTION", "SURFACES", "QTY", "COUNT", "LEAF", "OPERATION", "COMMENTS"}
+    table_words = {"HEIGHT", "WIDTH", "TYPE", "GLASS", "GLAZING", "FRAME", "FINISH", "SIZE", "NOTES", "LOCATION", "HARDWARE", "REMARKS", "DESCRIPTION", "SURFACES", "QTY", "COUNT", "LEAF", "OPERATION", "COMMENTS", "MARKER", "VIEW"}
     for group in together(1):                                       # one below another: each has the line it stands on
         group = sorted(group, key=lambda g: g[1][2])
         steps = [b[1][2] - a[1][2] for a, b in zip(group, group[1:]) if b[1][2] - a[1][2] > 2.0]
@@ -133,8 +134,8 @@ def _sheets(path: str, _changed: float) -> tuple[tuple[int, dict[str, dict[str, 
     with fitz.open(path) as doc:
         for i, page in enumerate(doc):
             words = page_text(page, "words") or ()
-            said = " ".join(str(w[4]).upper() for w in words)
-            if not re.search(r"\b(?:WINDOW|DOOR|GLAZING|OPENING)S?\b.{0,24}\b(?:SCHEDULE|LIST)\b", said):
+            said = {str(w[4]).upper().strip(":.") for w in words}
+            if not said & {"SCHEDULE", "SCHEDULES", "LIST"} or not said & {"WINDOW", "WINDOWS", "DOOR", "DOORS", "GLAZING", "OPENING"}:
                 continue
             if page.rotation:
                 words = [(*(fitz.Rect(w[:4]) * page.rotation_matrix).normalize(), *w[4:]) for w in words]
@@ -160,7 +161,8 @@ def _sheets_for(path: Any, page_index: int, plans: Sequence[int]) -> list[tuple[
 
     changed = Path(path).stat().st_mtime
     home = _home_of_the_plan(str(path), changed, page_index)
-    sheets = [(i, rows) for i, rows, of in _sheets(str(path), changed) if (i == page_index or i not in set(plans)) and not (home and of and home != of)]
+    # a plan that only prints its tags has no table of its own
+    sheets = [(i, rows) for i, rows, of in _sheets(str(path), changed) if (i not in set(plans) or i == page_index and sum(map(bool, rows.values())) >= FEWEST_ENTRIES) and not (home and of and home != of)]
     if any(i == page_index for i, _rows in sheets):
         sheets = [s for s in sheets if s[0] == page_index]
     return sheets

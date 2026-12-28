@@ -1207,6 +1207,20 @@ def _home_of_the_sheet(page, title: str, says: str = "SCHEDULE") -> set[str]:
     return found if len(found) == 1 else set()
 
 
+_PRINTED_SCALE_RE = re.compile(r"\b1\s?:\s?(20|25|50|75|100|125|150|200|250|500)\b(?!\s?:)")
+PT_MM = 25.4 / 72.0
+
+
+def elevation_to_plan_scale(words: Sequence[Sequence[Any]], plan_mm_per_pt: float) -> float:
+    """How many times larger the elevation would be drawn at the plan's scale: 1 unless the sheet prints one scale only, and another than the plan's."""
+    printed = {int(n) for n in _PRINTED_SCALE_RE.findall(" ".join(str(w[4]) for w in words))}
+    plan = plan_mm_per_pt / PT_MM
+    if len(printed) != 1 or not any(abs(plan / n - 1.0) <= 0.01 for n in (20, 25, 50, 75, 100, 125, 150, 200, 250, 500)):
+        return 1.0                                                  # a plan printed off its scale: its elevations are taken as printed with it
+    ratio = printed.pop() / plan
+    return ratio if abs(ratio - 1.0) > 0.01 else 1.0
+
+
 class OpeningHeightReader:
     """Reads the height sheets once for the whole set, and only when some opening has no printed height."""
 
@@ -1295,10 +1309,13 @@ class OpeningHeightReader:
                         if role not in ("elevation", "unproven") and sum(
                                 "ELEVATION" in str(w[4]).upper() for w in shared_native_words(doc[i])) < 2:
                             continue                              # a sheet titled as something else can still draw the elevations
-                        sheets.append({"page_index": i, "named": role == "elevation", "tokens": lambda i=i: self._upright_tokens(doc, i),
+                        plan_mm = float(self.reports[0]["mm_per_pt"])
+                        k = elevation_to_plan_scale(shared_native_words(doc[i]), plan_mm)      # an elevation drawn smaller or larger than the plan
+                        frames = drawn_frames(shared_native_drawings(doc[i]), plan_mm * k, turn=doc[i].rotation_matrix if doc[i].rotation else None)
+                        sheets.append({"page_index": i, "named": role == "elevation",
+                                       "tokens": lambda i=i, k=k: [(t, tuple(v * k for v in b)) for t, b in self._upright_tokens(doc, i)],
                                        "home": _home_of_the_sheet(doc[i], "", "ELEVATION"),
-                                       "frames": drawn_frames(shared_native_drawings(doc[i]), float(self.reports[0]["mm_per_pt"]),
-                                                              turn=doc[i].rotation_matrix if doc[i].rotation else None)})
+                                       "frames": [tuple(v * k for v in f) for f in frames]})
                     homes = {int(r["page_index"]): _home_of_the_sheet(doc[int(r["page_index"])], "", "FLOOR PLAN") for r in self.reports}
                     for st in plans:
                         st["home"] = homes[st["page_index"]]
