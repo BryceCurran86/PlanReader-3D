@@ -399,7 +399,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            printed_floor_area_m2: float | None = None, scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
-                           niches: int = 0, stands_on_the_ground: bool = False,
+                           niches: int = 0, printed_outdoors: Mapping[str, Any] | None = None, stands_on_the_ground: bool = False,
                            floor_above_past_m2: float = 0.0, stands_on_a_storey: bool = False, storeys_in_building: int = 0,
                            basement_past_the_floor_above_m2: float = 0.0) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
@@ -791,6 +791,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if outdoor and all(n.upper() in zones for n in outdoor):
         add("outdoor_floor", "Floors", "Outdoor floor: " + ", ".join(outdoor[:6]), sum(zones[n.upper()] for n in outdoor), "m²", (), always=True,
             note="The area printed on the plan. Not in the floor total")
+    elif outdoor and printed_outdoors and {n.upper() for n in outdoor} <= set(printed_outdoors["names"]):
+        some, count = printed_outdoors["without"], printed_outdoors["printed"]
+        add("outdoor_floor", "Floors", "Outdoor floor: " + ", ".join(outdoor[:6]), printed_outdoors["m2"], "m²", (), status=REVIEW if some else MEASURED, always=True,
+            note=f"{count} area{'s' if count != 1 else ''} printed on the plan beside the name{'s' if count != 1 else ''}, added up."
+                 + (f" {some} more {'print' if some != 1 else 'prints'} no area and {'are' if some != 1 else 'is'} not in this." if some else "") + " Not in the floor total")
     elif outdoor and (under_roof := _covered_floor_under_roof(outdoor, roof, regions, m.get("mm_per_pt"))):
         add("outdoor_floor", "Floors", "Outdoor floor: " + ", ".join(outdoor[:6]), under_roof, "m²", (), status=ESTIMATE, always=True,
             note="No closed edge is drawn round it, so this is the roof over it less the eaves. Not in the floor total")

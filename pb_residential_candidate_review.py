@@ -731,6 +731,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
                                                           storeys=int((storey or {}).get("storeys_in_building") or 0))
     nine_trade_takeoff["stairs"]=stairs_on_this_floor(result.get("stair_wells") or (),words,scale,storey=storey)
     from pb_residential_homes import homes_on_this_floor
+    from pb_residential_outdoor_edges import outdoors_with_printed_areas
     nine_trade_takeoff["homes"]=homes_on_this_floor(consolidated_regions,result.get("openings") or (),words,scale,result.get("stair_wells") or ())
     live_trade_costing=compute_live_trade_costing(
         nine_trade_takeoff,
@@ -755,7 +756,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         storeys_may_overlap=bool((storey or {}).get("may_count_twice")),
         tags_not_read=(result.get("drawn_opening_audit") or {}).get("printed_tags_exceed_openings") or (),
         stands_on_a_storey=bool((storey or {}).get("storey_below")),
-        bulkheads=features.get("keyed_bulkheads"),niches=niches_on_the_plan(words),stands_on_the_ground=on_ground,
+        bulkheads=features.get("keyed_bulkheads"),niches=niches_on_the_plan(words),
+        printed_outdoors=outdoors_with_printed_areas(words,consolidated_regions,outer_wall,mm_per_pt=scale),stands_on_the_ground=on_ground,
         floor_above_past_m2=floor_above_past_this_one_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale),
         storeys_in_building=int((storey or {}).get("storeys_in_building") or 0),
         basement_past_the_floor_above_m2=basement_past_the_floor_above_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale))
