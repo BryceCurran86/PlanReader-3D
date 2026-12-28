@@ -277,16 +277,17 @@ def test_upper_storey_fixture_record_does_not_invent_zero_or_erase_abstention(tm
     takeoff = evidence["unified_nine_trade_takeoff"]
     ledger = {row["trade"]: row for row in takeoff["trade_ledger"]}
     electrical = ledger["16_electrical_fixtures"]
-    assert electrical["primary_quantity"] is None
-    assert electrical["status"] == ("DEFERRED_TO_LOWEST_STOREY_UNVERIFIED" if detected
-                                     else "ABSTAINED_NO_ELECTRICAL_SHEET_EVIDENCE")
+    # an upper floor keeps the count of its own sheet; one sheet shared by several floors is listed once when the whole set is read
+    assert electrical["primary_quantity"] == (1 if detected else None)
+    if not detected:
+        assert electrical["status"] == "ABSTAINED_NO_ELECTRICAL_SHEET_EVIDENCE"
     assert ledger["17_plumbing_fixtures"]["primary_quantity"] is None
-    assert any("16_electrical_fixtures" in item["detail"]
+    assert detected or any("16_electrical_fixtures" in item["detail"]
                for item in evidence["discrepancy_review_checklist"]["items"]
                if item["category"] == "partial_or_abstained_trade")
     fallback = dict(takeoff, schedule=None, measurements=None)
     rows = list(csv.DictReader(io.StringIO(export_nine_trade_boq_csv(fallback))))
-    assert next(row for row in rows if row["Trade"] == "16_electrical_fixtures")["Primary Quantity"] == ""
+    assert next(row for row in rows if row["Trade"] == "16_electrical_fixtures")["Primary Quantity"] == ("1" if detected else "")
 
 
 def test_item_8_multistorey_item_9_ratebook_signoff_and_item_10_vr_cutouts(tmp_path):

@@ -34,8 +34,14 @@ def test_a_middle_floor_keeps_the_flights_that_climb_it():
 
 
 def test_printed_risers_win_and_a_short_flight_is_said():
-    got = stairs_on_this_floor([_well([0, 0, 1, 1], ["DN"], [5, 9])], "5R @ 180 LANDING 11R @ 177")
-    assert (got["risers"], got["rise_mm"], got["printed"]) == (16, 5 * 180 + 11 * 177, True)
+    stair, front_steps = _well([0, 0, 100, 100], ["DN"], [8, 5]), _well([900, 0, 960, 60], [], [6])
+    said = [(10, 10, 40, 20, "16R(187", 1, 0, 0), (41, 10, 50, 20, "mm)", 1, 0, 1), (10, 22, 40, 32, "15G(240", 1, 1, 0), (41, 22, 50, 32, "mm)", 1, 1, 1)]
+    got = stairs_on_this_floor([stair], said, 20.0)
+    assert (got["risers"], got["treads"], got["going_mm"], got["riser_mm"], got["printed"]) == (16, 15, [240], [187], True)
+    both = stairs_on_this_floor([stair, front_steps], said, 20.0)          # the size printed on one stair says nothing about the other
+    assert (both["risers"], both["treads"], both["printed"], both["printed_on"]) == (22, 20, False, 1)
+    two = stairs_on_this_floor([stair], [(10, 10, 40, 20, "5R @ 180", 1, 0, 0), (10, 30, 40, 40, "11R @ 177", 1, 1, 0)], 20.0)
+    assert (two["risers"], two["treads"]) == (16, 14)
     rows = {r["key"]: r for r in build_takeoff_schedule({"stairs": got})["rows"]}
     assert rows["stair_risers"]["status"] == "Measured" and rows["stair_risers"]["section"] == "Stairs"
     few = {r["key"]: r for r in build_takeoff_schedule({"stairs": stairs_on_this_floor([_well([0, 0, 1, 1], ["UP"], [5])])})["rows"]}
