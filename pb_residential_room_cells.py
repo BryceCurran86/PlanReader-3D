@@ -76,7 +76,7 @@ def spelled_out(name: str) -> str:
 
 
 _GOES_ON_RE = re.compile(r"^(?:DRAINAGE|OVERFLOW|DIMENSIONS?|JOINERY|LAYOUTS?|BALUSTRADES?|SHELVING|NOTES?)\b", re.IGNORECASE)
-_LEADS_TO_RE = re.compile(r"\b(?:TO|OF|FOR|THE|AND|WITH|REFER)$", re.IGNORECASE)
+_LEADS_TO_RE = re.compile(r"\b(?:TO|OF|FOR|THE|AND|WITH|REFER)$|\bNOTES?\s*:$", re.IGNORECASE)
 LINE_APART, LETTERS_ALIKE = 1.8, 0.2
 
 
@@ -185,6 +185,33 @@ def without_dimension_line_rooms(regions, captions, names, outer_wall, beside_si
             if (shape.difference(outline).area > 0.9 * shape.area and any(shape.contains(Point(x, y)) for _t, x, y in captions)
                     and not any(shape.contains(Point(x, y)) for _t, x, y in names)):
                 continue
+        out.append(r)
+    return out
+
+
+_NOTE_HEADING_RE = re.compile(r"\bNOTES?\s*:?$", re.IGNORECASE)
+MOST_NOTE_BOX_M2 = 12.0
+
+
+def without_boxes_of_notes(regions, names: Sequence[tuple[str, float, float]], words: Sequence[Sequence[Any]]) -> list[dict[str, Any]]:
+    """A framed note ("KITCHEN NOTE:" over its lines) is no room, and neither is a space closed by carrying walls on over a gap
+    when the only names in it are those the dimension lines give their sizes."""
+    from shapely.geometry import Point, Polygon
+
+    headings = [(x, y) for text, x, y, _height in _lines(words) if _NOTE_HEADING_RE.search(text) and len(text.split()) >= 2]
+    captions = names_beside_a_size(names, words)
+    out = []
+    for r in regions:
+        ring = r.get("polygon_pdf_pts") or ()
+        if len(ring) >= 3 and (headings or captions):
+            shape = Polygon(ring).buffer(0)
+            if (float(r.get("area_m2") or 0.0) <= MOST_NOTE_BOX_M2 and any(shape.contains(Point(p)) for p in headings)
+                    and sum(shape.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words) >= 6):
+                continue
+            if str(r.get("region_id") or "").startswith("gap-closed-region-"):
+                inside = [n for n in names if shape.contains(Point(n[1], n[2]))]
+                if inside and all(n in captions for n in inside):
+                    continue
         out.append(r)
     return out
 

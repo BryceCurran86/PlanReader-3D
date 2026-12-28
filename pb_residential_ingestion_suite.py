@@ -2408,9 +2408,9 @@ def trace_outlined_vector_floor_plan(
         stair_wells = with_printed_sizes(find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions), [*native_words, *(w[:5] for w in ocr_words)], mm_per_pt)
 
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
-        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_dimension_line_rooms, without_rooms_figured_twice, without_rooms_inside_rooms
+        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_boxes_of_notes, without_dimension_line_rooms, without_rooms_figured_twice, without_rooms_inside_rooms
         regions = without_dimension_line_rooms(regions, on_dimension_lines, names_printed, exterior_wall_envelope, names_beside_a_size(names_printed, native_words))
-        regions = without_rooms_figured_twice(regions, names_printed, native_words)
+        regions = without_boxes_of_notes(without_rooms_figured_twice(regions, names_printed, native_words), names_printed, native_words)
         figured_room_matches = {k: v for k, v in figured_room_matches.items() if not k.startswith("outlined-figured-") or any(r["region_id"] == k for r in regions)}
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
         regions = floor_given_to_its_rooms(
@@ -2433,6 +2433,7 @@ def trace_outlined_vector_floor_plan(
         regions = named_by_what_is_printed_inside(regions, names_printed)
         regions = outdoors_kept_outside(regions, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
+        regions = without_boxes_of_notes(regions, names_printed, native_words)
         regions = corrected_rooms(regions, page_index, mm_per_pt)
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")

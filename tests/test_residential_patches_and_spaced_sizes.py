@@ -185,3 +185,16 @@ def test_the_width_printed_in_a_tags_own_line():
     assert widths_in_the_tags_line(line("D01 820 x 2100 D02 720 x 2100 W01 900 x 600")) == {"D01": 820.0, "D02": 720.0, "W01": 900.0}
     assert widths_in_the_tags_line(line("W01 - 600 x 2400 W02 - 1500 x 1800 W03 900 x 900")) == {}      # no door to tell height from width
     assert widths_in_the_tags_line(line("D01 2100 x 2400 D02 2100 x 2100 W01 600 x 900")) == {}
+
+
+def test_a_framed_note_and_a_space_only_a_dimension_line_names_are_no_rooms():
+    from pb_residential_room_cells import without_boxes_of_notes
+
+    box = lambda n, *b, m2=5.0: {"region_id": n, "labels": ["X"], "area_m2": m2, "polygon_pdf_pts": [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]}
+    line = lambda text, x, y, n: [(x + 30 * i, y, x + 30 * i + 28, y + 6, w, n, 0, i) for i, w in enumerate(text.split())]
+    words = [*line("KITCHEN NOTE:", 10, 10, 1), *line("DIMENSIONS ARE APPROX", 10, 20, 2), *line("REFER TO MAKER", 10, 30, 3),
+             *line("ROBE", 300, 300, 4), *line("900", 300, 292, 5), *line("BATH", 300, 500, 6)]
+    note, kitchen = box("wall-cell-region-1", 0, 0, 120, 40), box("outlined-region-1", 0, 0, 120, 40, m2=30.0)
+    beyond, bath = box("gap-closed-region-1", 280, 280, 380, 400), box("gap-closed-region-2", 280, 480, 380, 560)
+    names = [("ROBE", 314.0, 303.0), ("BATH", 314.0, 503.0)]
+    assert [r["region_id"] for r in without_boxes_of_notes([note, kitchen, beyond, bath], names, words)] == ["outlined-region-1", "gap-closed-region-2"]
