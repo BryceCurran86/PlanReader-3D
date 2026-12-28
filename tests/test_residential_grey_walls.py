@@ -51,3 +51,5 @@ def test_a_room_named_by_itself_just_past_the_wall_is_said_to_be_missed():
     assert read([("SUNROOM", 300, 100 + side + 5 * M)]) == []                                # the house next door
     assert read([("SUNROOM", 300, past), ("BED 1", 200, past)]) == []                        # names along a dimension line
     assert read([("LIVING", 300, past), ("PATIO", 200, past + 20)]) == []
+    rooms.append({"role": "named_region", "display_name": "ENSUITE", "polygon_pdf_pts": [[100, 100], [150, 100], [150, 150], [100, 150]]})
+    assert read([("ENS.", 300, past)]) == [] and read([("L'DRY", 300, past)]) == ["L'DRY"]

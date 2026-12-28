@@ -171,8 +171,8 @@ def test_square_set_vs_cornice_styles_and_external_soffit_timber_beading(tmp_pat
         p1 = doc.new_page()
         p1.insert_text((40, 40), "ELEVATIONS")
         p1.insert_text((40, 60), "SELECTED COLORBOND ROOF SHEETING @ 20° PITCH")
-        p1.insert_text((40, 80), "450")
-        p1.insert_text((80, 80), "450")
+        p1.insert_text((40, 80), "450 O/H")
+        p1.insert_text((120, 80), "450 O/H")
         p1.insert_text((40, 100), "19x19mm TIMBER SCOTIA TO EAVES SOFFIT")
         p1.insert_text((40, 120), "90mm COVE CORNICE THROUGHOUT DRY AREAS")
         # Internal elevation with 900mm bench heights must NEVER hijack eave overhang!
@@ -213,3 +213,40 @@ def test_square_set_vs_cornice_styles_and_external_soffit_timber_beading(tmp_pat
     assert cj["cornice_lm"] == 22.0     # LIVING (22m)
     assert cj["total_ceiling_junction_lm"] == 40.0
     assert cj["double_counting_prevented"] is True
+
+
+def test_an_eaves_width_is_a_size_across_the_sheet_that_says_so_or_is_drawn_to_scale():
+    from pb_residential_roof_exterior_costing import _detect_eave_overhang_mm
+
+    def read(draw, title="NORTH ELEVATION  1 : 100"):
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((40, 40), title)
+            draw(page)
+            return _detect_eave_overhang_mm(doc, [0])[0]
+
+    def dimension(page, x, y, wide, size="600"):
+        page.draw_line((x, y), (x + wide, y))
+        for t in (x, x + wide):
+            page.draw_line((t, y - 4), (t, y + 4))
+        page.insert_text((x + wide / 2 - 5, y - 2), size, fontsize=6)
+
+    wide = 600 / (100 * 25.4 / 72)
+    assert read(lambda p: [dimension(p, x, 200, wide) for x in (100, 300)]) == 600
+    assert read(lambda p: [dimension(p, x, 200, 3 * wide) for x in (100, 300)]) is None                      # not that size on the sheet
+    assert read(lambda p: [dimension(p, x, 200, wide) for x in (100, 300)], "FLOOR PLAN  1 : 100") is None    # benches and wardrobes
+    assert read(lambda p: [p.insert_text((x, 200), "300", rotate=90) for x in (100, 300)]) is None            # a floor's thickness, up the side
+    assert read(lambda p: [p.insert_text((x, 200), "900 CRS") for x in (100, 300)]) is None                   # bracing
+    assert read(lambda p: [p.insert_text((x, 200), "600 TYP") for x in (100, 300)]) == 600
+
+
+def test_a_roof_with_no_eaves_width_given_says_so():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    def note(basis):
+        roof = {"sloped_main_roof_sheeting_area_m2": 100.0, "roof_material": "tiles", "eave_overhang_basis": basis}
+        rows = build_takeoff_schedule({"roof_and_exterior": {"roof_and_drainage": roof}})["rows"]
+        return next(r["note"] for r in rows if r["key"] == "roof")
+
+    assert "No eaves width" in note("eave_overhang_not_documented_on_sheets")
+    assert "No eaves width" not in note("elevation_overhang_dimension_consensus")

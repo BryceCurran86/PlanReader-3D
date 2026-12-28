@@ -30,3 +30,8 @@ def test_the_two_parts_make_the_total_and_belong_to_no_trade():
 
 def test_a_new_house_has_no_split():
     assert not any(k.endswith((".existing", ".new")) for k in _rows(["BED 1", "BATH"]))
+
+
+def test_halls_with_no_name_go_with_the_rooms_when_every_named_one_is_existing():
+    rows = _rows(["EX. BED", "EX LOUNGE", "HALL (no name on plan)"])
+    assert rows["floor.existing"]["quantity"] == 33.0 and "floor.new" not in rows and "ceiling.new" not in rows

@@ -912,6 +912,16 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
     return sorted(set(left))
 
 
+_SAME_ROOM = {"ENS": "ENSUITE", "LDRY": "LAUNDRY", "LAUND": "LAUNDRY", "TOILET": "WC", "TOI": "WC", "BATHROOM": "BATH", "BEDROOM": "BED", "KIT": "KITCHEN",
+              "WARDROBE": "ROBE", "PDR": "POWDER", "FAM": "FAMILY", "MASTER": "BED"}
+
+
+def _said_plainly(name: str) -> str:
+    """A room's name with its short form written out, as "Ens." along a dimension line for the ensuite inside."""
+    words = re.findall(r"[A-Z0-9]+", re.sub(r"['’.]", "", str(name).upper()))
+    return " ".join(_SAME_ROOM.get(w, w) for w in words)
+
+
 def _names_just_past_the_wall(names, outline, named, pattern, *, mm_per_pt: float, faded=()) -> list[str]:
     """A room built onto the house whose own walls were not read, as a sunroom of light frames: its name stands by itself close to the wall.
 
@@ -920,13 +930,13 @@ def _names_just_past_the_wall(names, outline, named, pattern, *, mm_per_pt: floa
 
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
-    read = {" ".join(str(t).upper().split()) for r, _s in named for t in [*(r.get("labels") or ()), *str(r.get("display_name") or "").split(" / ")]}
+    read = {_said_plainly(t) for r, _s in named for t in [*(r.get("labels") or ()), *str(r.get("display_name") or "").split(" / ")]}
     line = SAME_LINE_MM / mm_per_pt
     past = [(t, x, y) for t, x, y in names if 0 < outline.distance(Point(x, y)) * mm_per_pt <= ROUND_THE_PLAN_MM]
     out = []
     for text, x, y in past:
         said = " ".join(text.upper().split())
-        if (re.search(r"\d{2}", said) or said in read or OUTDOOR_SPACE_RE.search(said) or NOT_FLOOR_RE.search(said) or not pattern.fullmatch(said)
+        if (re.search(r"\d{2}", said) or _said_plainly(said) in read or OUTDOOR_SPACE_RE.search(said) or NOT_FLOOR_RE.search(said) or not pattern.fullmatch(said)
                 or any(s.contains(Point(x, y)) for _r, s in named)
                 or any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in faded)
                 or any((u, v) != (x, y) and (abs(u - x) <= line or abs(v - y) <= line) for _t, u, v in past)):
