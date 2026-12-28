@@ -130,3 +130,21 @@ def test_the_plan_picture_colours_an_opening_as_the_take_off_counted_it():
         shot = fitz.Pixmap(render_colour_coded_trace_overlay(doc.new_page(width=100, height=60), result))
     red, green, _blue = shot.pixel(80, 60)[:3]
     assert red > 230 and green > 225                                                      # yellow, not orange
+
+
+def test_rows_loaded_into_the_workspace_come_to_the_quote():
+    import sqlite3
+
+    from pb_ordered_review_schedule import replace_ordered_review_rows
+    from pb_takeoff_row_contract import COMMERCIAL_FIELDS
+
+    cost = _cost(waste=7.5)
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE documents(id INTEGER, workspace_id INTEGER)")
+    conn.execute("INSERT INTO documents VALUES(1, 1)")
+    conn.execute(f"CREATE TABLE takeoff_rows(id INTEGER PRIMARY KEY, {', '.join(COMMERCIAL_FIELDS)})")
+    assert replace_ordered_review_rows(conn, 1, 1, 3, cost, "now") == len([x for x in cost["lines"] if x["quantity"] > 0])
+    rows = conn.execute("SELECT quantity, rate_per_unit, notes FROM takeoff_rows").fetchall()
+    total = sum((Decimal(str(q)) * Decimal(str(rate))).quantize(Decimal("0.01"), "ROUND_HALF_UP") for q, rate, _n in rows)
+    assert total == Decimal(str(cost["subtotal_ex_gst"])).quantize(Decimal("0.01"))
+    assert any("Includes waste" in n and "measured" in n for _q, _r, n in rows)
