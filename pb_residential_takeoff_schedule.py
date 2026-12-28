@@ -653,6 +653,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     table["printed"]) or f"The roof plan prints {table['roof_plan_m2']:g} m² flat"
             add("roof", "Roof", "Total roof area, on the slope", main, "m²", ("Roofing",), status=MEASURED if table else roof_status,
                 note=". ".join(t for t in (_words(roof.get("roof_material")), said) if t))
+    elif roof.get("roof_outline_basis") != "storey_above_not_traced" and (flat := _num(roof.get("roof_plan_area_incl_eaves_m2")) or 0.0) >= 1.0:
+        # a floor open to the sky with no slope to work from keeps its roof line, held, so the roof is not forgotten
+        add("roof", "Roof", "Total roof area, on the slope", None, "m²", ("Roofing",), always=True,
+            note=f"No roof slope was found for this floor. It covers {flat:,.1f} m² on the flat: allow for the slope, or take it out if another floor stands on it")
     cap = detail.get("roof_capping") or {}
     for key, item, value, who in (("ridge", "Ridge and hip capping", cap.get("total_ridge_and_hip_lm") if drawn.get("ridge_and_hip_lm") is None else drawn["ridge_and_hip_lm"], ("Roofing",)),
                                   ("valley", "Valley gutters", drawn.get("valley_lm"), ("Roofing",)),

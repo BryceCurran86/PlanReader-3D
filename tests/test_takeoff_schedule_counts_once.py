@@ -166,3 +166,14 @@ def test_a_roof_total_measured_without_its_eaves_says_so():
         t["roof_and_exterior"] = {"roof_and_drainage": {"status": "PROVISIONAL_ENVELOPE_ESTIMATE", "sloped_main_roof_sheeting_area_m2": 131.5, "secondary_patio_roof_sheeting_area_m2": 34.5,
                                                         "eave_overhang_basis": "eave_overhang_not_documented_on_sheets"}}
     assert "No eaves width" in row(build(change), "roof")["note"]
+
+
+def test_a_top_floor_with_no_roof_slope_keeps_its_roof_line():
+    def roof(**k):
+        def change(t):
+            t["roof_and_exterior"] = {"roof_and_drainage": {"status": "ACKNOWLEDGED_PARTIAL", **k}}
+        return [r for r in build(change)["rows"] if r["key"] == "roof"]
+    held = roof(roof_plan_area_incl_eaves_m2=255.9, roof_outline_basis="outer_wall_line")
+    assert len(held) == 1 and held[0]["quantity"] is None and held[0]["status"] == "Needs review" and "255.9 m²" in held[0]["note"]
+    assert not roof(roof_plan_area_incl_eaves_m2=0.0) and not roof()                   # under another floor, or under ground
+    assert len(roof(roof_plan_area_incl_eaves_m2=90.0, roof_outline_basis="storey_above_not_traced")) == 1
