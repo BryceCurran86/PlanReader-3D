@@ -129,6 +129,34 @@ def _versions(folder: Path, job: str) -> Path:
     return Path(folder) / (re.sub(r"\W+", "_", str(job))[:80] or "job")
 
 
+def framing_by_wall(page: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Plates, noggings, studs, bricks and blocks for each outside wall and for the inside walls. The walls of one column add up to its line in the take-off."""
+    takeoff = (page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}
+    rows = {r["key"]: r for r in (takeoff.get("schedule") or {}).get("rows") or ()}
+    outer, inner = rows.get("frame.outer"), rows.get("frame.inner")
+    walls = [(r["item"], float(m.group(1)), float(r["quantity"])) for k, r in rows.items() if k.startswith("outer_wall.") and r["quantity"] and (m := re.match(r"([\d.]+) m of wall", r["note"]))]
+    if not walls or not outer or not outer["quantity"]:
+        return []
+    round_house, area = sum(w[1] for w in walls), sum(w[2] for w in walls)
+    apart = ((takeoff.get("complete_trades") or {}).get("bracing_and_steel") or {}).get("stud_spacing_by_wall_mm") or {}
+    lines = [[name, outer["quantity"] * lm / round_house, m2, float(apart.get("external") or 1.0)] for name, lm, m2 in walls]
+    if inner and inner["quantity"]:
+        lines.append(["Inside walls", float(inner["quantity"]), 0.0, float(apart.get("internal") or 1.0)])
+    out = [{"Wall": name, "Length (m)": round(lm, 2)} for name, lm, _m2, _gap in lines]
+    for key, label, share in (("plates", "Wall plates (lm)", lambda x: x[1]), ("noggings", "Noggings (lm)", lambda x: x[1]), ("studs", "Studs (No.)", lambda x: x[1] / x[3]),
+                              ("bricks", "Bricks (No.)", lambda x: x[2] / area), ("blocks", "Blocks (No.)", lambda x: x[2] / area)):
+        whole = rows.get(key)
+        if not whole or not whole["quantity"]:
+            continue
+        count, parts = whole["unit"] == "No.", [share(x) for x in lines]
+        run = given = 0.0
+        for row, part in zip(out, parts):                    # rounded on the running total, so nothing is lost between walls
+            run += part * float(whole["quantity"]) / sum(parts)
+            row[label] = round(run - given) if count else round(run - given, 2)
+            given += row[label]
+    return out
+
+
 def keep_version(folder: Path, job: str, report: Mapping[str, Any], digest: str, name: str = "") -> None:
     """The totals of this reading, kept so that a later issue of the plans can be set beside it. The same drawing read again replaces its own."""
     rows = [{"plan": n, "page": p["page_index"] + 1, "key": r["key"], "section": r["section"], "item": r["item"], "quantity": r["quantity"], "unit": r["unit"], "status": r["status"], "levels": k}
@@ -337,6 +365,9 @@ def job_pack(pdf: bytes, report: Mapping[str, Any], *, project_meta: Mapping[str
         pack.writestr("5_take_off_by_trade.csv", _csv([{"PDF page": p["page_index"] + 1, "Section": r["section"], "Item": r["item"], "Quantity": r["quantity"], "Unit": r["unit"], "Status": r["status"],
                                                         "Levels": n, "Note": r["note"]} for p, s, n in storeys(report) for r in s["rows"]]))
         pack.writestr("6_take_off_by_room.csv", _csv([{"PDF page": p["page_index"] + 1, **r} for p, _s, _n in storeys(report) for r in takeoff_by_room(p)]))
+        by_wall = [{"PDF page": p["page_index"] + 1, **r} for p, _s, _n in storeys(report) for r in framing_by_wall(p)]
+        if by_wall:
+            pack.writestr("9_framing_and_masonry_by_wall.csv", _csv(by_wall))
         pack.writestr("7_what_to_check_first.csv", _csv(work_queue(report)))
         from pb_residential_site_and_accuracy import accuracy_report
 
@@ -344,4 +375,4 @@ def job_pack(pdf: bytes, report: Mapping[str, Any], *, project_meta: Mapping[str
     return out.getvalue()
 
 
-__all__ = ["storeys", "at_company_rates", "whole_cost", "work_queue", "takeoff_by_room", "keep_version", "versions_kept", "what_changed", "marked_up_plans", "scope_of", "price_requests", "whole_orders", "order_lists", "job_pack"]
+__all__ = ["storeys", "at_company_rates", "whole_cost", "work_queue", "takeoff_by_room", "framing_by_wall", "keep_version", "versions_kept", "what_changed", "marked_up_plans", "scope_of", "price_requests", "whole_orders", "order_lists", "job_pack"]

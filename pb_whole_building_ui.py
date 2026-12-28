@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from pb_residential_site_and_accuracy import accuracy_report, against_site, estimated_lines, keep_site_quantities, site_quantities
-from pb_residential_whole_building import at_company_rates, job_pack, keep_version, marked_up_plans, storeys, takeoff_by_room, versions_kept, what_changed, whole_cost, work_queue
+from pb_residential_whole_building import at_company_rates, framing_by_wall, job_pack, keep_version, marked_up_plans, storeys, takeoff_by_room, versions_kept, what_changed, whole_cost, work_queue
 
 _PAGE = re.compile(r"^Page (\d+): (.+)$")
 _STAGES = (("clean source", "Tracing the walls"), ("exterior", "Tracing the walls"), ("wall", "Tracing the walls"), ("opening", "Finding doors and windows"), ("region", "Closing the rooms"))
@@ -91,6 +91,9 @@ def render_whole_building(st: Any, source: Any, report: Mapping[str, Any], *, jo
         for page, _schedule, levels in storeys(report):
             st.caption(f"PDF page {page['page_index'] + 1}" + (f", one plan drawn for {levels} levels" if levels > 1 else ""))
             st.dataframe(takeoff_by_room(page), use_container_width=True, hide_index=True)
+            if (walls := framing_by_wall(page)):
+                st.caption("Framing and masonry by wall")
+                st.dataframe(walls, use_container_width=True, hide_index=True)
     with st.expander("How sure each plan is, and what was not read"):
         st.dataframe(accuracy_report(report), use_container_width=True, hide_index=True)
     _site(st, priced, job, key)

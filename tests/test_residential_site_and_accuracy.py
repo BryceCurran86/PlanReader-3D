@@ -87,3 +87,18 @@ def test_only_storeys_known_to_stand_over_each_other_make_a_building():
     at = lambda level, building="": {"storey_standing": {"level": level, "building": building, "shift_to_lowest_pts": [0, 0]}}
     pages = [_page(3, **at(1)), _page(2, **at(0)), _page(5), _page(6, **at(0, "B")), {**_page(7, **at(1, "B")), "already_drawn_on": {"page_index": 3}}]
     assert [[p["page_index"] for p in b] for b in buildings_to_stack({"pages": pages})] == [[2, 3]]
+
+
+def test_framing_by_wall_adds_up_to_the_take_off():
+    from pb_residential_whole_building import framing_by_wall
+
+    row = lambda key, item, q, unit, note="": {"key": key, "item": item, "quantity": q, "unit": unit, "note": note}
+    rows = [row("frame.outer", "Outside walls", 30.0, "lm"), row("frame.inner", "Inside walls", 20.0, "lm"), row("plates", "Plates", 150.0, "lm"), row("studs", "Studs", 101.0, "No."),
+            row("bricks", "Bricks", 1001.0, "No."), *(row(f"outer_wall.{s}", s, m2, "m²", f"{lm:g} m of wall") for s, m2, lm in (("top", 20.0, 10.0), ("right", 7.0, 5.0), ("bottom", 25.0, 10.0), ("left", 9.0, 5.0)))]
+    takeoff = {"schedule": {"rows": rows}, "complete_trades": {"bracing_and_steel": {"stud_spacing_by_wall_mm": {"external": 450, "internal": 600}}}}
+    out = framing_by_wall({"residential_review": {"unified_nine_trade_takeoff": takeoff}})
+    assert len(out) == 5
+    for column, whole in (("Wall plates (lm)", 150.0), ("Studs (No.)", 101), ("Bricks (No.)", 1001)):
+        assert sum(r[column] for r in out) == pytest.approx(whole)
+    assert out[-1]["Bricks (No.)"] == 0 and out[0]["Studs (No.)"] > out[-1]["Studs (No.)"] / 2
+    assert framing_by_wall({"residential_review": {"unified_nine_trade_takeoff": {"schedule": {"rows": rows[:3]}}}}) == []

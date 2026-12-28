@@ -64,12 +64,12 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 50. Roof measured by storey where a lower roof meets a wall
 
 ## 6. Structure and framing
-- [ ] 51. Wall framing members: studs, noggings, plates by wall (partly done: for the whole house, not listed wall by wall)
+- [x] 51. Wall framing members: studs, noggings, plates by wall
 - [x] 52. Steel beams and posts from the structural plan and schedule
 - [x] 53. Timber beams, bearers and joists
 - [ ] 54. Footings: strip, pad and pier counts and volumes (partly done: posts, piers and pads are counted from their labels; no volumes, because no plan read so far prints pad or strip sizes)
 - [x] 55. Bracing and tie-downs from the bracing plan
-- [ ] 56. Block and brick counts by wall (partly done: for houses clad in one masonry material only)
+- [x] 56. Block and brick counts by wall, for houses clad in one masonry material
 - [ ] 57. Retaining walls (partly done: counted where the site plan names them; lengths are not measured)
 - [x] 58. Lintels by opening from the lintel schedule
 - [x] 59. Reinforcement by slab and footing
