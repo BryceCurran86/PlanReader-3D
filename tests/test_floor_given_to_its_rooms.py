@@ -144,3 +144,15 @@ def test_a_room_whose_outline_crosses_itself_holds_the_floor_total():
     takeoff = {"measurements": {"floor_measurements": [{"region_id": "a", "display_name": "BED 1", "finished_installation_area_m2": 24.0}]}}
     row = next(r for r in build_takeoff_schedule(takeoff, regions=[good, crossed])["rows"] if r["key"] == "floor")
     assert row["status"] == "Needs review" and "LAUNDRY" in row["note"]
+
+
+def test_unnamed_floor_reached_only_through_an_open_passage_is_part_of_the_room_it_opens_into():
+    def read(category, x1=400):
+        walls = [line(0, 200, 180, 200), line(0, 206, 180, 206), line(220, 200, x1, 200), line(220, 206, x1, 206),
+                 line(180, 200, 180, 206), line(220, 200, 220, 206), line(0, 200, 0, 206), line(x1, 200, x1, 206)]
+        opening = {"opening_category": category, "axis": "horizontal", "bounds_pdf_pts": [180, 200, 220, 206]}
+        return floor_given_to_its_rooms(OUTER, [room(0, 0, 400, 200)], (), walls, [opening], mm_per_pt=MM, wall_stroke_pt=1.0)
+
+    (joined,) = read("open_passage")
+    assert abs(joined["area_m2"] - (32.0 + 15.04 + 0.1)) < 0.2                             # both floors and the threshold, not the wall between
+    assert read("door")[0]["area_m2"] < 32.1                                               # a door closes a room of its own: left for review
