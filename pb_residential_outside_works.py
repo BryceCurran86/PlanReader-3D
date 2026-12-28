@@ -267,9 +267,9 @@ def add_outside_rows(add: Any, rows: Sequence[Mapping[str, Any]], takeoff: Mappi
     skirts = sum((by[k]["quantity"] or 0.0) * w for k, w in (("skirting", 0.09), ("architrave", 0.067)) if k in by and by[k]["status"] != review)
     if skirts:
         add("paint.trims", "Paint by surface", "Skirting and architraves, painted face", skirts, "m²", ("Painting",), status=estimate, note="Skirting 90 mm high and architraves 67 mm wide")
-    faces = sum(2.0 * float(o["opening_area_m2"]) for o in openings or () if o.get("opening_area_m2") and str(o.get("opening_category")) in ("door", "cavity_slider") and "glaz" not in str(o.get("glazing_type") or "").lower())
+    faces = sum(2.0 * float(o["opening_area_m2"]) for o in openings or () if o.get("opening_area_m2") and str(o.get("opening_category")) in ("door", "hinged_door", "cavity_slider") and "glaz" not in str(o.get("glazing_type") or "").lower())
     if faces:
-        add("paint.doors", "Paint by surface", "Doors, both faces", faces, "m²", ("Painting",), status=estimate, note="The opening size of each solid door, twice")
+        add("paint.doors", "Paint by surface", "Doors, both faces", faces, "m²", ("Painting",), status=estimate, note="The opening size of each solid hinged and cavity door, twice. Robe doors are left out")
 
 
 __all__ = ["ground_areas", "site_boundary", "lettered_on_site", "walls_by_side", "scaffold", "finishes_by_room", "rated_parts", "outside_works_said", "add_outside_rows"]

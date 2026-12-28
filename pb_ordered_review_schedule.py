@@ -32,6 +32,8 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
     if min(wid, did, page) <= 0:
         raise ValueError("Invalid review source scope")
     ref = f"{LEGACY_REFERENCE} document={did} page={page}"
+    from pb_residential_commercial_outputs import _classify_line_to_trade_pack
+
     rows, keys = [], set()
     for line in live_costing.get("lines") or ():
         qty, rate = float(line["quantity"]), float(line["unit_rate"])
@@ -55,7 +57,8 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
                     workspace_id=wid,
                     section=section,
                     element=item,
-                    location=f"PDF page {page}",
+                    # JobHub keeps one line for each place and material, so each line has a place of its own or it would replace the one before
+                    location=f"PDF page {page}, {item}",
                     substrate="Other",
                     finish_system="Provisional Review",
                     quantity=round(qty, 3),
@@ -69,7 +72,7 @@ def replace_ordered_review_rows(conn, workspace_id, document_id, page_no, live_c
                     productivity_m2_per_hour=0.0,
                     rate_per_unit=round(rate, 2),
                     confidence="Provisional",
-                    notes=" ".join(filter(None, (str(line.get("check_first") or ""), f"rate_key={key} | review_only"))),
+                    notes=" ".join(filter(None, (str(line.get("check_first") or ""), f"rate_key={key} | review_only | trade={_classify_line_to_trade_pack(key, item)}"))),
                     row_role="candidate_review",
                     commercial_authority_status="review_only",
                     commercial_authority_source="",

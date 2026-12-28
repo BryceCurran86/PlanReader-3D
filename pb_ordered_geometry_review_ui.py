@@ -811,6 +811,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 from pb_vr_ordered_geometry_exporter import (
                                     build_vr_editable_design_from_ordered_geometry,
                                     build_vr_scene_manifest_from_ordered_geometry,
+                                    takeoff_reference,
                                 )
                                 _vr_manifest = build_vr_scene_manifest_from_ordered_geometry(
                                     page,
@@ -819,6 +820,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     for_editable_overlay=True,
                                 )
                                 _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
+                                _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference([page])["storeys"][:1]}
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
                                 st.caption(
                                     f"3D/VR Model Ready: {_vr_sum.get('exteriorWalls', 0)} exterior walls · "

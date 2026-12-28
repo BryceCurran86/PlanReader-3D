@@ -338,6 +338,9 @@ def job_pack(pdf: bytes, report: Mapping[str, Any], *, project_meta: Mapping[str
                                                         "Levels": n, "Note": r["note"]} for p, s, n in storeys(report) for r in s["rows"]]))
         pack.writestr("6_take_off_by_room.csv", _csv([{"PDF page": p["page_index"] + 1, **r} for p, _s, _n in storeys(report) for r in takeoff_by_room(p)]))
         pack.writestr("7_what_to_check_first.csv", _csv(work_queue(report)))
+        from pb_residential_site_and_accuracy import accuracy_report
+
+        pack.writestr("8_how_sure_each_plan_is.csv", _csv(accuracy_report(report)))
     return out.getvalue()
 
 

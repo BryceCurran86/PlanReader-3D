@@ -618,6 +618,10 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                                 pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
     # Evidence waits until every storey is traced: a lower roof stops where the storey above stands on it.
     storeys=storeys_of_the_set(reports,{d.page_index:getattr(d,'title',None) for d in decisions},payload)
+    for r in reports:                       # where each storey stands over the lowest, for the 3D model of the whole building
+        s=storeys.get(int(r['page_index'])) or {}
+        if r.get('status')=='CANDIDATE' and s.get('level') is not None and s.get('shift_to_lowest_pts') is not None:
+            r['storey_standing']=dict(level=int(s['level']),building=str(s.get('building') or ''),shift_to_lowest_pts=[round(float(v),3) for v in s['shift_to_lowest_pts']])
     opening_heights=None
     for slot,d,stages,result,dimension_stage in awaiting_evidence:
         try:

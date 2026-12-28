@@ -926,7 +926,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         if _elec_idx is None:
             for _ep in (el_info.get("source_pages") or []):
                 try:
-                    _pi = int(_ep)
+                    _pi = int(_ep) - 1          # these are printed page numbers
                     if _pi >= 0 and _pi != int(page_index):
                         _elec_idx = _pi
                         break
@@ -943,6 +943,18 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             ocr_words=result.get("ocr_words") or [],
             drawn=fixtures_on_plan if result.get("mm_per_pt") else None,
         )
+        from pb_residential_services_in_place import no_more_than_counted, services_in_place
+        from shapely.geometry import Polygon as _Polygon
+        from shapely.ops import unary_union as _union
+        _rooms = [_Polygon(r["polygon_pdf_pts"]).buffer(0) for r in result.get("regions") or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+        if _rooms:
+            with fitz.open(source) as _doc:
+                _placed = services_in_place(_doc, int(page_index), el_info, _union(_rooms))
+            if _placed:
+                source_fixtures_and_electrical["ceiling_fixtures"] = [p for p in _placed if p["target"] == "ceiling"]
+                source_fixtures_and_electrical["wall_services"] = [p for p in _placed if p["target"] == "wall"]
+            else:
+                source_fixtures_and_electrical["ceiling_fixtures"] = no_more_than_counted(source_fixtures_and_electrical.get("ceiling_fixtures") or (), el_info)
     except Exception:
         source_fixtures_and_electrical = {}
     payload=dict(

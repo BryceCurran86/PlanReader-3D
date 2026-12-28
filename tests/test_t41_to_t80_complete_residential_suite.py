@@ -624,7 +624,7 @@ def test_t67_t68_t72_t73_ag19_ag20_vr_exporter_guards_recalculate_and_multistore
     assert d_ok["orderedGeometrySummary"]["exteriorWalls"] >= 4
     assert d_ok["orderedGeometrySummary"]["rakedCeilings"] >= 1
     assert d_ok["orderedGeometrySummary"]["placedFixtures"] == 0  # this page draws none, and none is guessed
-    assert d_ok["orderedGeometrySummary"]["placedDownlights"] >= 1
+    assert d_ok["orderedGeometrySummary"]["placedDownlights"] == 0  # no electrical plan, so no light is shown
     assert d_ok["orderedGeometrySummary"]["roofMode"] == "gable"
     assert d_ok["orderedGeometrySummary"]["roofPitchDeg"] == 22.5
 

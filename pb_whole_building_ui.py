@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from pb_residential_whole_building import at_company_rates, job_pack, keep_version, marked_up_plans, storeys, takeoff_by_room, versions_kept, what_changed, work_queue
+from pb_residential_site_and_accuracy import accuracy_report, against_site, estimated_lines, keep_site_quantities, site_quantities
+from pb_residential_whole_building import at_company_rates, job_pack, keep_version, marked_up_plans, storeys, takeoff_by_room, versions_kept, what_changed, whole_cost, work_queue
 
 _PAGE = re.compile(r"^Page (\d+): (.+)$")
 _STAGES = (("clean source", "Tracing the walls"), ("exterior", "Tracing the walls"), ("wall", "Tracing the walls"), ("opening", "Finding doors and windows"), ("region", "Closing the rooms"))
@@ -90,8 +91,12 @@ def render_whole_building(st: Any, source: Any, report: Mapping[str, Any], *, jo
         for page, _schedule, levels in storeys(report):
             st.caption(f"PDF page {page['page_index'] + 1}" + (f", one plan drawn for {levels} levels" if levels > 1 else ""))
             st.dataframe(takeoff_by_room(page), use_container_width=True, hide_index=True)
+    with st.expander("How sure each plan is, and what was not read"):
+        st.dataframe(accuracy_report(report), use_container_width=True, hide_index=True)
+    _site(st, priced, job, key)
     if not hasattr(st, "download_button") or not hasattr(st, "button"):
         return
+    _whole_building_in_3d(st, report, priced, job, key)
     st.write("**Take it with you**")
     st.caption("One download with the client quote, a price request for each trade, supplier orders in packs, the marked-up plans, the take-off by trade and by room, and what to check first.")
     ready = f"job_pack_{key}_{source.digest}"
@@ -103,6 +108,64 @@ def render_whole_building(st: Any, source: Any, report: Mapping[str, Any], *, jo
     if made:
         st.download_button("Download the job pack (ZIP)", made["pack"], file_name="job_pack.zip", mime="application/zip", key=f"get_{ready}")
         st.download_button("Download the marked-up plans (PDF)", made["plans"], file_name="marked_up_plans.pdf", mime="application/pdf", key=f"get_plans_{ready}")
+
+
+def _site(st: Any, priced: Mapping[str, Any], job: str, key: str) -> None:
+    """What the site used, typed against each line, beside what was estimated."""
+    lines = estimated_lines(priced)
+    if not lines or not all(hasattr(st, k) for k in ("data_editor", "button")):
+        return
+    folder = versions_folder().parent / "site_quantities"
+    used = site_quantities(folder, job)
+    with st.expander(f"Used on site against the estimate ({sum(x['key'] in used for x in lines)} of {len(lines)} entered)"):
+        st.caption("Type what each trade used on site. The estimate itself does not change.")
+        typed = st.data_editor([{"Trade": x["Trade"], "Item": x["Item"], "Unit": x["Unit"], "Estimated": x["Estimated"], "Used on site": used.get(x["key"])} for x in lines],
+                               disabled=["Trade", "Item", "Unit", "Estimated"], use_container_width=True, hide_index=True, key=f"site_{key}")
+        typed = typed.to_dict("records") if hasattr(typed, "to_dict") else list(typed or ())
+        if st.button("Save site quantities", key=f"site_save_{key}") and len(typed) == len(lines):
+            shown = {x["key"]: row.get("Used on site") for x, row in zip(lines, typed)}
+            keep_site_quantities(folder, job, {**used, **{k: None if v is None or v != v else float(v) for k, v in shown.items()}})
+            used = site_quantities(folder, job)
+            st.success("Saved.")
+        if any(x["key"] in used for x in lines):
+            st.dataframe([r for r in against_site(lines, used) if r["Used on site"] is not None], use_container_width=True, hide_index=True)
+
+
+def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[str, Any], job: str, key: str) -> None:
+    """One 3D model of all the storeys, for each building whose storeys are known to stand one over another."""
+    from pb_vr_ordered_geometry_exporter import buildings_to_stack
+
+    for n, pages in enumerate(buildings_to_stack(report), 1):
+        words = ", ".join(str(p["page_index"] + 1) for p in pages)
+        if not st.button(f"Open the whole building in 3D (PDF pages {words})", key=f"whole_3d_{key}_{n}"):
+            continue
+        try:
+            from pb_vr_local_suite_server import make_qr_badge_svg, publish_workspace_to_local_vr
+
+            manifest, design = building_in_3d(report, pages, job)
+            made = publish_workspace_to_local_vr(f"ws-{job}-building-{n}", manifest=manifest, design_draft=design, base_live_costing=whole_cost({**priced, "pages": [
+                p for p in priced["pages"] if p.get("page_index") in {q["page_index"] for q in pages}]}))
+        except (ValueError, OSError, KeyError) as exc:
+            st.error(f"The building could not be put together: {exc}")
+            continue
+        said = design["orderedGeometrySummary"]
+        st.success(f"{said['storeyCount']} storeys are ready. On this computer: {made['desktop_url']}. On the headset: {made['quest3_url']}")
+        if said["pagesNotShown"]:
+            st.warning("The 3D editor cannot hold this whole building. Not shown: PDF page " + ", ".join(str(i) for i in said["pagesNotShown"]) + ".")
+        if said["itemsNotShown"]:
+            st.warning(f"{said['itemsNotShown']} fittings and points are not shown, because the editor holds 300.")
+        if hasattr(st, "markdown"):
+            st.markdown(make_qr_badge_svg(made["quest3_url"]), unsafe_allow_html=True)
+
+
+def building_in_3d(report: Mapping[str, Any], pages: Any, job: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The scene and the editable model of one building, with the take-off lines of each storey."""
+    from pb_vr_ordered_geometry_exporter import build_multistorey_vr_design_from_ordered_geometry, build_vr_scene_manifest_from_ordered_geometry, takeoff_reference
+
+    manifest = build_vr_scene_manifest_from_ordered_geometry(pages[0], workspace_id=f"ws-{job}", project_id=f"PR-{job}", for_editable_overlay=True)
+    design = build_multistorey_vr_design_from_ordered_geometry({**report, "pages": list(pages)}, manifest)
+    manifest["takeoffReference"] = takeoff_reference(pages, design)
+    return manifest, design
 
 
 def render_room_edit(st: Any, page: Mapping[str, Any], *, scale: float, key: str) -> Optional[list[dict[str, Any]]]:
@@ -135,4 +198,4 @@ def render_room_edit(st: Any, page: Mapping[str, Any], *, scale: float, key: str
             return None
 
 
-__all__ = ["ReadingProgress", "company_book", "render_whole_building", "render_room_edit", "versions_folder"]
+__all__ = ["ReadingProgress", "building_in_3d", "company_book", "render_whole_building", "render_room_edit", "versions_folder"]
