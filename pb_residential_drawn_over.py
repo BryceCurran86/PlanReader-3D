@@ -129,7 +129,39 @@ def _walls_under(shape, before) -> bool:
     return len(through) >= 2 and max(through) - min(through) >= 0.4 * (b1 - b0)
 
 
-def whole_plan_as_seen(drawings: Sequence[Mapping[str, Any]], swings: Sequence[Any], words: Sequence[Sequence[Any]], *, mm_per_pt: float) -> list[Mapping[str, Any]] | None:
+OPAQUE_SHARE = 0.8               # a picture's edge fades out over a dot or two
+
+
+def white_pictures(page: Any, *, mm_per_pt: float) -> list[tuple[int, Any]]:
+    """Pictures of nothing but white, as deep as a wall and as long as an opening, each with its place in the order the sheet is painted.
+
+    Some programs paint their patches as pictures."""
+    import fitz
+    from shapely.geometry import box
+
+    out, plain = [], {}
+    painted = [(k, what[1]) for k, what in enumerate(page.get_bboxlog()) if "image" in what[0]]
+    for info in page.get_image_info(xrefs=True):
+        x0, y0, x1, y1 = info["bbox"]
+        long, deep = max(x1 - x0, y1 - y0) * mm_per_pt, min(x1 - x0, y1 - y0) * mm_per_pt
+        xref = int(info.get("xref") or 0)
+        if not xref or not (LENGTH_MM[0] <= long <= LENGTH_MM[1] and DEPTH_MM[0] <= deep <= DEPTH_MM[1]):
+            continue
+        if xref not in plain:
+            pix = fitz.Pixmap(page.parent, xref)
+            mask = page.parent.extract_image(xref).get("smask") or 0
+            seen = fitz.Pixmap(page.parent, mask).samples if mask else b"\xff"
+            solid = sum(v >= 250 for v in seen) >= OPAQUE_SHARE * len(seen)
+            pix = fitz.Pixmap(fitz.csRGB, pix) if pix.colorspace is None or pix.colorspace.n != 3 else pix
+            plain[xref] = solid and pix.alpha == 0 and min(pix.samples, default=0) >= 250
+        at = next((k for k, b in painted if max(abs(u - v) for u, v in zip(b, info["bbox"])) <= 0.5), None)
+        if plain[xref] and at is not None:
+            out.append((at, box(x0, y0, x1, y1) if page.rotation == 0 else box(*(fitz.Rect(x0, y0, x1, y1) * page.derotation_matrix).normalize())))
+    return out
+
+
+def whole_plan_as_seen(drawings: Sequence[Mapping[str, Any]], swings: Sequence[Any], words: Sequence[Sequence[Any]], *, mm_per_pt: float,
+                       pictures: Sequence[Any] = ()) -> list[Mapping[str, Any]] | None:
     """The paths as the sheet shows them, where the office draws walls whole and lays a white patch at every opening; None on any other sheet.
 
     Such an office gives itself away: door swings hinge at the end of patches that cover both faces of a wall. A patch behind lettering is
@@ -144,6 +176,7 @@ def whole_plan_as_seen(drawings: Sequence[Mapping[str, Any]], swings: Sequence[A
         if LENGTH_MM[0] <= long <= LENGTH_MM[1] and DEPTH_MM[0] <= deep <= DEPTH_MM[1] and not any(
                 x0 <= (float(w[0]) + float(w[2])) / 2 <= x1 and y0 <= (float(w[1]) + float(w[3])) / 2 <= y1 for w in words):
             found.append((i, shape))
+    found += [(next((k for k, d in enumerate(drawings) if int(d.get("seqno") or 0) > at), len(drawings)), shape) for at, shape in pictures]
     if len(found) < FEWEST_HUNG:
         return None
     level: list[tuple[int, int, float, float, float]] = []

@@ -1805,6 +1805,18 @@ def _under_white_patches(drawings, read_so_far, *, mm_per_pt: float, words, tag_
     return out
 
 
+def _what_they_are(abstained, arcs, drawings, mm_per_pt) -> list[dict[str, Any]]:
+    """The swings no opening was found for, with a cupboard's door or a curve that is no door told from a doorway that was missed."""
+    from pb_residential_swings_not_doors import told_apart
+
+    left = {k: next((a for a in arcs if math.dist(a.centre, x["centre_pdf_pts"]) < 0.01), None) for k, x in enumerate(abstained)
+            if x.get("reason") == "no_unique_wall_gap_for_closed_leaf"}
+    left = {k: a for k, a in left.items() if a is not None}
+    why = told_apart(list(left.values()), drawings, mm_per_pt) if left and mm_per_pt else {}
+    named = {k: why[i] for i, k in enumerate(left) if i in why}
+    return [dict(x, reason=named[k]) if k in named else x for k, x in enumerate(abstained)]
+
+
 def detect_drawn_plan_openings(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -2228,7 +2240,7 @@ def detect_drawn_plan_openings(
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
                               "swings_closed": closed, "swings_closed_at_default": first_closed},
-        "abstained_arcs": abstained,
+        "abstained_arcs": _what_they_are(abstained, arcs, drawings, mm_per_pt),
         "not_covered": ["cavity_sliders_without_gap"],
         "one_record_per_gap": True,
         "review_only": True, "quantity_authorized": False, "commercial_publishable": False,

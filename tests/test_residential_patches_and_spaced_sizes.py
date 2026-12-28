@@ -198,3 +198,24 @@ def test_a_framed_note_and_a_space_only_a_dimension_line_names_are_no_rooms():
     beyond, bath = box("gap-closed-region-1", 280, 280, 380, 400), box("gap-closed-region-2", 280, 480, 380, 560)
     names = [("ROBE", 314.0, 303.0), ("BATH", 314.0, 503.0)]
     assert [r["region_id"] for r in without_boxes_of_notes([note, kitchen, beyond, bath], names, words)] == ["outlined-region-1", "gap-closed-region-2"]
+
+
+def test_a_white_picture_over_a_wall_is_a_patch_and_what_is_drawn_after_it_stays():
+    import fitz
+
+    from pb_residential_drawn_over import white_pictures
+
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=400)
+    page.draw_line((50, 100), (350, 100), width=0.8)
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 100, 14), 0)
+    pix.clear_with(255)
+    page.insert_image(fitz.Rect(100, 99, 125, 102.5), pixmap=pix)
+    page.draw_line((100, 101), (125, 101), width=0.2)
+    pix.clear_with(120)
+    page.insert_image(fitz.Rect(200, 99, 225, 102.5), pixmap=pix)
+    page = fitz.open(stream=doc.tobytes(), filetype="pdf")[0]
+    (at, shape), = white_pictures(page, mm_per_pt=35.28)
+    assert [round(v) for v in shape.bounds] == [100, 99, 125, 102]
+    before, after = [d["seqno"] for d in page.get_drawings()]
+    assert before < at < after

@@ -1548,10 +1548,10 @@ def trace_outlined_vector_floor_plan(
             from pb_residential_grey_walls import old_walls_in_black
             drw = old_walls_in_black(drw, mm_per_pt)
         # An office that draws its walls whole and lays a white patch at each opening: read what the sheet shows, not what lies under it.
-        from pb_residential_drawn_over import whole_plan_as_seen
+        from pb_residential_drawn_over import white_pictures, whole_plan_as_seen
         from pb_residential_swing_door_arcs import find_swing_arcs
         # Openings are looked for in what is seen; the walls themselves are the whole ones, which close the rooms and the house better.
-        cut_at_openings = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt)
+        cut_at_openings = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt, pictures=white_pictures(page, mm_per_pt=mm_per_pt))
         from pb_residential_one_weight_walls import walls_in_a_wall_pen
         drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt) or drw
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
