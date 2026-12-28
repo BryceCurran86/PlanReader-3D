@@ -123,7 +123,44 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
             found.append({"value_mm": value, "axis": axis, "drawn_pt": round(right - left, 3), "level_pt": at,
                           "from_pt": left, "to_pt": right, "mm_per_pt": value / (right - left)})
             break
-    return found
+    return _out_to_the_arrow_points(found)
+
+
+FEWEST_WITH_ARROWS, ARROWS_PT = 12, (3.0, 30.0)
+
+
+def _out_to_the_arrow_points(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Dimension lines that stop at the back of their arrowheads, taken out to the points.
+
+    Every one of them is then short by the same amount, whatever it measures. That shows only when most of the sizes, in both
+    directions, agree on one scale and one shortfall, and no scale alone suits half of them.
+    """
+    if len(found) < FEWEST_WITH_ARROWS:
+        return found
+    allowed = lambda value: max(TOLERANCE * value, 12.0)
+    if any(2 * sum(abs(i["drawn_pt"] * j["mm_per_pt"] - i["value_mm"]) <= allowed(i["value_mm"]) for i in found) >= len(found) for j in found):
+        return found
+    rows = sorted(found, key=lambda i: i["value_mm"])
+    best: tuple[int, float, float] = (0, 0.0, 0.0)
+    for low in rows[:len(rows) // 2]:
+        for high in rows[len(rows) // 2:]:
+            if high["value_mm"] < 2.0 * low["value_mm"] or high["drawn_pt"] <= low["drawn_pt"]:
+                continue
+            scale = (high["value_mm"] - low["value_mm"]) / (high["drawn_pt"] - low["drawn_pt"])
+            short = low["value_mm"] / scale - low["drawn_pt"]
+            if ARROWS_PT[0] <= short <= ARROWS_PT[1]:
+                hits = sum(abs((i["drawn_pt"] + short) * scale - i["value_mm"]) <= allowed(i["value_mm"]) for i in rows)
+                best = max(best, (hits, scale, short))
+    hits, scale, short = best
+    fits = lambda i: abs((i["drawn_pt"] + short) * scale - i["value_mm"]) <= allowed(i["value_mm"])
+    if hits < FEWEST_WITH_ARROWS or 3 * hits < 2 * len(found) or {i["axis"] for i in found if fits(i)} != {"h", "v"}:
+        return found
+    kept = [i for i in found if fits(i)]                       # the best line through all of them, not just through the two that found it
+    mean_pt, mean_mm = math.fsum(i["drawn_pt"] for i in kept) / len(kept), math.fsum(i["value_mm"] for i in kept) / len(kept)
+    scale = (math.fsum((i["drawn_pt"] - mean_pt) * (i["value_mm"] - mean_mm) for i in kept) / math.fsum((i["drawn_pt"] - mean_pt) ** 2 for i in kept))
+    short = mean_mm / scale - mean_pt
+    return [dict(i, drawn_pt=round(i["drawn_pt"] + short, 3), from_pt=i["from_pt"] - short / 2.0, to_pt=i["to_pt"] + short / 2.0,
+                 mm_per_pt=i["value_mm"] / (i["drawn_pt"] + short)) if fits(i) else i for i in found]
 
 
 def _largest_agreement_groups(intervals: Sequence[Mapping[str, Any]], *, minimum_sample_mm: float = 0.0) -> list[list[Mapping[str, Any]]]:

@@ -83,3 +83,80 @@ def test_the_box_a_number_stands_in_is_not_its_ticks():
             x += long
     checked = check_scale_against_chains(words, drawings, MM)
     assert checked["agreeing_intervals"] == checked["intervals_measured"] == 6
+
+
+def _chain(values, short, across=False):
+    drawings, words, at = [], [], 20.0
+    for k, v in enumerate(values):
+        long, at_level = v / MM, 60.0 + 40.0 * (k % 2)
+        a, b, mid = at + short / 2, at + long - short / 2, at + long / 2
+        turn = (lambda x, y: (y, x)) if across else (lambda x, y: (x, y))
+        drawings.append(_line(turn(a, at_level), turn(b, at_level), 0.2))
+        x0, y0, x1, y1 = mid - 7, at_level - 8, mid + 7, at_level - 2
+        words.append((str(v), (y0, x0, y1, x1) if across else (x0, y0, x1, y1)))
+        at += long + 6.0
+    return drawings, words
+
+
+def test_dimension_lines_that_stop_at_their_arrowheads_are_taken_out_to_the_points():
+    from pb_residential_scale_chains import scale_from_chains
+
+    level, down = [2400, 3100, 5500, 1850, 4290, 6150, 2900], [3300, 4000, 7250, 2110, 5800, 1990, 9000]
+    for short in (0.0, 17.0):
+        (a, wa), (b, wb) = _chain(level, short), _chain(down, short, across=True)
+        got = scale_from_chains(wa + wb, a + b)
+        assert got and abs(got["mm_per_pt"] / MM - 1.0) < 0.002, short
+    # lines that are wrong by all sorts of amounts prove nothing
+    (a, wa), (b, wb) = _chain(level, 17.0), _chain(down, 17.0, across=True)
+    a = [_line((d["rect"].x0 + 3 * k, d["rect"].y0), (d["rect"].x1, d["rect"].y0), 0.2) for k, d in enumerate(a)]
+    b = [_line((d["rect"].x0, d["rect"].y0 + 4 * k), (d["rect"].x0, d["rect"].y1), 0.2) for k, d in enumerate(b)]
+    assert scale_from_chains(wa + wb, a + b) is None
+
+
+def test_a_room_sized_from_the_dimension_lines_is_not_the_room_again():
+    from pb_residential_room_cells import without_rooms_figured_twice
+
+    box = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    figured = {"region_id": "outlined-figured-1", "labels": ["FAMILY"], "role": "named_region", "polygon_pdf_pts": box(0, 0, 100, 100)}
+    traced = {"region_id": "outlined-region-1", "labels": ["FAMILY", "DINING"], "role": "named_region", "polygon_pdf_pts": box(0, 200, 100, 400)}
+    porch = {"region_id": "outlined-figured-2", "labels": ["PORCH"], "role": "named_region", "polygon_pdf_pts": box(0, 420, 60, 460)}
+    names, words = [("FAMILY", 50.0, 300.0)], [(40, 295, 60, 305, "FAMILY")]
+    assert [r["region_id"] for r in without_rooms_figured_twice([figured, traced, porch], names, words)] == ["outlined-region-1", "outlined-figured-2"]
+    two = [*names, ("FAMILY", 50.0, 50.0)]
+    assert len(without_rooms_figured_twice([figured, traced, porch], two, [*words, (40, 45, 60, 55, "FAMILY")])) == 3
+
+
+def _set_with_a_drawing_list(own_titles):
+    doc = fitz.open()
+    for title in own_titles:
+        page = doc.new_page(width=1190, height=842)
+        for k, name in enumerate(("SITE PLAN", "PROPOSED FLOOR PLAN", "PROPOSED ELEVATIONS", "ROOF PLAN", "WINDOW SCHEDULE")):
+            page.insert_text((900, 100 + 14 * k), name, fontsize=8)
+        page.insert_text((60, 780), title, fontsize=16)
+    return doc
+
+
+def test_a_drawing_list_on_every_sheet_makes_no_floor_plans():
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, SourceFloorPlanPageDecision, _without_the_drawing_list
+
+    called = lambda n: tuple(SourceFloorPlanPageDecision(i, FLOOR_PLAN, "floor_plan_f07_viewport", "DRAWING INDEX", ()) for i in range(n))
+    doc = _set_with_a_drawing_list(["PROPOSED SITE PLAN", "OUTBUILDING FLOOR PLAN", "NORTH ELEVATION", "SCHEDULES"])
+    after = _without_the_drawing_list(doc, called(4))
+    assert [d.page_index for d in after if d.classification == FLOOR_PLAN] == [1] and after[1].title == "OUTBUILDING FLOOR PLAN"
+    assert after[2].sheet_role == "elevation"
+    two = _set_with_a_drawing_list(["PROPOSED SITE PLAN", "NORTH ELEVATION"])
+    assert _without_the_drawing_list(two, called(2)) == called(2)                      # two sheets are too few to call it a list
+
+
+def test_a_sheet_of_area_sums_repeats_floors_that_have_their_own_sheet():
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, SourceFloorPlanPageDecision, _without_the_drawing_list
+
+    doc = fitz.open()
+    for titles in (["GROUND FLOOR PLAN"], ["FIRST FLOOR PLAN"], ["GROUND FLOOR PLAN", "FIRST FLOOR PLAN", "SITE CALCULATION PLAN"]):
+        page = doc.new_page(width=1190, height=842)
+        for k, name in enumerate(titles):
+            page.insert_text((60, 300 + 200 * k), name, fontsize=14)
+    called = tuple(SourceFloorPlanPageDecision(i, FLOOR_PLAN, "floor_plan_bound_title", "x", ("floor_plan",)) for i in range(3))
+    assert [d.page_index for d in _without_the_drawing_list(doc, called) if d.classification == FLOOR_PLAN] == [0, 1]
+    doc.delete_page(1)
+    assert all(d.classification == FLOOR_PLAN for d in _without_the_drawing_list(doc, called[:2]))     # the only sheet with a first floor stays

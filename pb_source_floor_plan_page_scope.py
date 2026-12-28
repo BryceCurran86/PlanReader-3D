@@ -31,7 +31,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import re
 from typing import Any, Iterable, Optional, Sequence
@@ -1025,6 +1025,63 @@ def _with_drawn_titles(doc: Any, decisions: tuple[SourceFloorPlanPageDecision, .
     return tuple(found)
 
 
+_A_DRAWINGS_NAME_RE = re.compile(r"\b(?:PLANS?|ELEVATIONS?|SECTIONS?|SCHEDULES?|DETAILS?|PERSPECTIVES?|3D\s+VIEWS?)\b", re.IGNORECASE)
+_A_FLOORS_NAME_RE = re.compile(r"(?:[\w&/.-]+\s+){0,5}FLOOR\s+PLANS?(?:\s*[-\u2013]\s*[\w ]{1,24})?", re.IGNORECASE)
+_AREA_SUMS_RE = re.compile(r"(?:SITE|AREA|GFA|FSR|FLOOR\s+SPACE|FLOOR\s+AREA)\s+(?:CALCULATIONS?|DIAGRAMS?)(?:\s+(?:PLAN|SHEET|DIAGRAM)S?)?", re.IGNORECASE)
+_LISTED_ON_PAGES, _LISTED_DRAWINGS = 3, 4
+
+
+def _drawing_names_by_page(doc: Any, pages: Sequence[int]) -> dict[int, list[tuple[str, tuple[int, int]]]]:
+    out: dict[int, list[tuple[str, tuple[int, int]]]] = {}
+    for index in pages:
+        found = []
+        for block in doc[index].get_text("dict").get("blocks") or ():
+            for line in block.get("lines") or ():
+                text = " ".join("".join(span.get("text") or "" for span in line.get("spans") or ()).split())
+                if 3 < len(text) <= 60 and _A_DRAWINGS_NAME_RE.search(text):
+                    found.append((text.upper(), (round(line["bbox"][0] / 3.0), round(line["bbox"][1] / 3.0))))
+        out[index] = found
+    return out
+
+
+def _without_the_drawing_list(doc: Any, decisions: tuple[SourceFloorPlanPageDecision, ...]) -> tuple[SourceFloorPlanPageDecision, ...]:
+    """A drawing list printed on every sheet names other sheets, not this one; and a sheet of area sums repeats floors that have their own.
+
+    The list is four or more different drawings, named at the same spots on three or more sheets. A sheet called a floor plan only
+    because the list says "floor plan" is not one.
+    """
+    called = [d for d in decisions if d.classification == FLOOR_PLAN]
+    if len(called) < 2:
+        return decisions
+    try:
+        names = _drawing_names_by_page(doc, [d.page_index for d in called])
+    except Exception:  # noqa: BLE001 - a page that cannot be read keeps its role
+        return decisions
+    seen: dict[tuple[str, tuple[int, int]], int] = {}
+    for found in names.values():
+        for entry in set(found):
+            seen[entry] = seen.get(entry, 0) + 1
+    listed = {entry for entry, times in seen.items() if times >= _LISTED_ON_PAGES}
+    listed = listed if len({text for text, _spot in listed}) >= _LISTED_DRAWINGS else set()
+    own = {index: [entry[0] for entry in found if entry not in listed] for index, found in names.items()}
+    floors = {index: {t for t in found if _A_FLOORS_NAME_RE.fullmatch(t)} for index, found in own.items()}
+    out = []
+    for d in decisions:
+        if d.classification == FLOOR_PLAN:
+            others = set().union(*(f for index, f in floors.items() if index != d.page_index and len(f) == 1), set())
+            only_listed = bool(listed) and not floors[d.page_index] and any(_A_FLOORS_NAME_RE.fullmatch(t) for t, _spot in listed)
+            sums = any(_AREA_SUMS_RE.fullmatch(t) for t in own[d.page_index]) and bool(floors[d.page_index]) and floors[d.page_index] <= others
+            if only_listed or sums:
+                role = "elevation" if any("ELEVATION" in t for t in own[d.page_index]) else "other_drawing"
+                title = next(iter(own[d.page_index]), None)
+                d = replace(d, classification=NOT_FLOOR_PLAN, reason_code=NOT_FLOOR_PLAN_PAGE_BOUND_TITLE, title=title, view_types=(role,),
+                            sheet_role=role, authenticated_floor_plan_viewport_count=0, viewport_types=(role,), is_mixed_sheet=False)
+            elif listed and floors[d.page_index] and not _A_FLOORS_NAME_RE.search(d.title or ""):
+                d = replace(d, title=sorted(floors[d.page_index])[0])                     # "DRAWING INDEX" is the list's heading
+        out.append(d)
+    return tuple(out)
+
+
 def classify_source_floor_plan_pages(
     doc: Any,
     page_indices: Iterable[int],
@@ -1044,7 +1101,7 @@ def classify_source_floor_plan_pages(
         for index, page in ((index, doc[index]) for index in selected)
     )
     if allow_drawn_titles:
-        decisions = _with_drawn_titles(doc, decisions)
+        decisions = _with_drawn_titles(doc, _without_the_drawing_list(doc, decisions))
     if (
         allow_corroborated_ocr_titles
         and decisions

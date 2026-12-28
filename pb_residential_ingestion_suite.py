@@ -2392,8 +2392,10 @@ def trace_outlined_vector_floor_plan(
         stair_wells = with_printed_sizes(find_stair_wells(drw, ocr_words, bars, mm_per_pt, regions), [*native_words, *(w[:5] for w in ocr_words)], mm_per_pt)
 
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
-        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_dimension_line_rooms, without_rooms_inside_rooms
+        from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_dimension_line_rooms, without_rooms_figured_twice, without_rooms_inside_rooms
         regions = without_dimension_line_rooms(regions, on_dimension_lines, names_printed, exterior_wall_envelope, names_beside_a_size(names_printed, native_words))
+        regions = without_rooms_figured_twice(regions, names_printed, native_words)
+        figured_room_matches = {k: v for k, v in figured_room_matches.items() if not k.startswith("outlined-figured-") or any(r["region_id"] == k for r in regions)}
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
         regions = floor_given_to_its_rooms(
             exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,

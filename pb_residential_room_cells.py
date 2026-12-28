@@ -109,6 +109,28 @@ def names_on_dimension_lines(names: Sequence[tuple[str, float, float]], words: S
     return [n for n in captions if n[0] in in_rooms]
 
 
+def without_rooms_figured_twice(regions, names: Sequence[tuple[str, float, float]], words: Sequence[Sequence[Any]]) -> list[dict[str, Any]]:
+    """A room sized from the dimension lines alone, standing clear of the room of that name the walls enclose, is the same room again.
+
+    A plan that prints the name in as many rooms as there are boxes keeps them all: only a name read off a dimension line is left over.
+    """
+    from shapely.geometry import Polygon
+
+    captions = names_beside_a_size(names, words)
+    in_rooms = [str(n[0]).upper() for n in names if n not in captions]
+    shaped = [(r, Polygon(r["polygon_pdf_pts"]).buffer(0), {part.strip().upper() for t in r.get("labels") or () for part in str(t).split("/")})
+              for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    traced = [(s, named) for r, s, named in shaped if not str(r.get("region_id") or "").startswith("outlined-figured-") and r.get("role") == "named_region"]
+    gone = set()
+    for r, shape, named in shaped:
+        if not str(r.get("region_id") or "").startswith("outlined-figured-") or not named:
+            continue
+        same = [s for s, other in traced if named & other]
+        if same and all(s.intersection(shape).area <= 0.1 * shape.area for s in same) and all(in_rooms.count(n) <= len(same) for n in named):
+            gone.add(r["region_id"])
+    return [r for r in regions if r.get("region_id") not in gone]
+
+
 def without_dimension_line_rooms(regions, captions, names, outer_wall, beside_sizes=()) -> list[dict[str, Any]]:
     """Spaces outside the traced outer wall that only a dimension line names are the dimension line's own boxes, not rooms.
 
