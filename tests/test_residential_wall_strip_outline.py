@@ -114,3 +114,21 @@ def test_solid_old_walls_and_new_ones_in_outline_close_together_with_the_glass_b
 def test_an_office_beside_the_line_holds_it_and_a_name_in_a_row_of_sizes_does_not():
     assert _altered(office=True)["status"] == "ABSTAINED"
     assert _altered(dimension=True)["status"] == "CANDIDATE"
+
+
+def _with_a_court(walled):
+    """A courtyard inside the house. When it is not walled in, its space runs through to the outside."""
+    doc = _sheet()
+    page = doc[0]
+    page.insert_text(fitz.Point(150 + 9 * M, 150 + 1.2 * M), "COURTYARD", fontsize=6)
+    spot = ((8.5, 0.6), (10.5, 0.6), (10.5, 2), (8.5, 2)) if walled else ((8.5, -3), (10.5, -3), (10.5, 2), (8.5, 2))
+    poly = lambda q: [(150 + x * M, 150 + y * M) for x, y in q]
+    rooms = [{"role": "named_region", "display_name": "KITCHEN / LIVING", "polygon_pdf_pts": poly(((6.2, 2.2), (12, 2.2), (13, 7.7), (6.2, 7.7)))},
+             {"role": "named_region", "display_name": "COURTYARD", "polygon_pdf_pts": poly(spot)}]
+    return envelope_of_wall_strips({"status": "ABSTAINED"}, page.get_drawings(), (), rooms, page.get_text("words"), mm_per_pt=MM)
+
+
+def test_a_court_walled_in_on_every_side_does_not_hold_the_line_and_an_open_one_does():
+    assert _with_a_court(True)["status"] == "CANDIDATE"
+    held = _with_a_court(False)
+    assert held["status"] == "ABSTAINED" and held["wall_strip_reading"] == "a_porch_or_balcony_is_inside_the_line"

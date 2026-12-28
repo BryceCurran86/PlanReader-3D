@@ -2327,6 +2327,11 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_room_cells import open_plans_take_their_numbers, rooms_named_from_the_key
         regions = open_plans_take_their_numbers(regions, numbers_read)
         regions = rooms_named_from_the_key(page, regions, key_map, ocr_engine, read_already=[n for n, _x, _y in names_printed])
+        if key_map and exterior_wall_envelope.get("status") != "CANDIDATE":
+            # numbered rooms had no names to prove the outside wall by when it was first looked for
+            from pb_residential_wall_strip_outline import envelope_of_wall_strips
+            exterior_wall_envelope = envelope_of_wall_strips(exterior_wall_envelope, drw, drawn_openings.get("openings") or (), regions, native_words,
+                                                             mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
         regions = halls_by_their_doorways(regions, drawn_openings.get("openings") or (), exterior_wall_envelope.get("outer_ring_pdf_pts"), mm_per_pt=mm_per_pt, outer_wall=exterior_wall_envelope)
         hall_m2 = sum(r["area_m2"] for r in regions if r.get("name_basis") == "three_or_more_doorways_open_into_it")
         labelled_net_m2 += hall_m2
