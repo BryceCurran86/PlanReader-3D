@@ -19,6 +19,8 @@ GUTTER_SHARE = 0.015       # blank paper between two drawings, as a share of the
 TITLE_REACH_SHARE = 0.06   # a title stands close to its own drawing
 FRAME_SHARE = 0.6          # ink this wide and this high is the sheet's border
 MIN_PLAN_ROOMS = 2
+MOST_WORDS_IN_A_ROOM_NAME = 5
+KEY_INK_SHARE = 0.2
 EDGE_PT = 3.0              # half a heavy line's thickness stands outside its own box; this much paper was proved blank
 
 Box = tuple[float, float, float, float]
@@ -102,7 +104,11 @@ def _sheet_ink(page: Any):
              and media.x0 - 1 <= b[0] and media.y0 - 1 <= b[1] and b[2] <= media.x1 + 1 and b[3] <= media.y1 + 1]
     sheet = max(media.width, media.height)
     titles = [(a.view_type, tuple(a.bbox)) for a in extract_view_title_anchors(page) if a.view_type not in NOT_DRAWINGS]
-    rooms = [((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in words if _OUTLINED_ROOM_RE.search(str(w[4]))]
+    # a room is named on a short line of its own; "ALL BATHROOM AND LAUNDRY FLOORS SHALL ..." is a note about them
+    on_line: dict[tuple, int] = {}
+    for w in words:
+        on_line[tuple(w[5:7])] = on_line.get(tuple(w[5:7]), 0) + 1
+    rooms = [((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in words if _OUTLINED_ROOM_RE.search(str(w[4])) and on_line[tuple(w[5:7])] <= MOST_WORDS_IN_A_ROOM_NAME]
     return boxes, titles, rooms, sheet
 
 
@@ -119,13 +125,16 @@ def floor_plan_areas(blocks: Sequence[tuple[Box, int]], titles: Sequence[tuple[s
     plans = [b for b, _n in blocks if rooms_in(b) >= MIN_PLAN_ROOMS]
     if len(named) < 2 or len(plans) < 2:
         return None
+    reach = 2 * TITLE_REACH_SHARE * sheet
+    titled = [n for b, n in blocks if rooms_in(b) >= MIN_PLAN_ROOMS and min(_gap(b, t[2]) for t in named) <= reach]
     owner: dict[int, list[Box]] = {}
     for box, n in blocks:
         near = sorted((_gap(box, t[2]), k) for k, t in enumerate(titles))
         gap, k = near[0]
         is_plan = rooms_in(box) >= MIN_PLAN_ROOMS
         if titles[k][0] != "floor_plan" or gap > (2 * TITLE_REACH_SHARE if is_plan else TITLE_REACH_SHARE if n >= 3 else GUTTER_SHARE) * sheet:
-            if is_plan:
+            # a key of abbreviations names rooms too, but holds a scrap of a plan's ink and stands by no floor plan's title
+            if is_plan and not (len(titled) >= 2 and n < KEY_INK_SHARE * min(titled)):
                 return None
             continue
         owner.setdefault(k, []).append(box)
@@ -150,15 +159,36 @@ def _storey_rank(title: str) -> int:
     return 9
 
 
+_PLAN_TITLE_RE = re.compile(r"^(?:PROPOSED\s+)?(?:(LOWER\s+GROUND|UPPER\s+GROUND|GROUND|FIRST|SECOND|THIRD|FOURTH|LOWER|UPPER|BASEMENT|LEVEL\s+\w+)(?:\s+(?:FLOOR|LEVEL))?|(ROOF))"
+                            r"\s+PLAN(?:\s*[-:]?\s*\(?\s*(?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE)S?\b[^()]{0,24}\)?)?$", re.IGNORECASE)
+
+
+def _storey_titles(page: Any) -> list[tuple[str, str, Box]]:
+    """Lines that are wholly a storey plan's title, "First Floor Plan (Units 1-4)", at the largest size such lines are printed in."""
+    found = []
+    for block in page.get_text("dict").get("blocks") or ():
+        for line in block.get("lines") or ():
+            text = " ".join("".join(s["text"] for s in line["spans"]).split())
+            if len(text) <= 60 and (m := _PLAN_TITLE_RE.match(text)):
+                found.append((max(float(s["size"]) for s in line["spans"]), "roof_plan" if m.group(2) else "floor_plan", text, tuple(float(v) for v in line["bbox"])))
+    top = max((f[0] for f in found if f[1] == "floor_plan"), default=0.0)
+    return [f[1:] for f in found if f[0] >= 0.9 * top]
+
+
 def find_floor_plans(page: Any) -> list[dict[str, Any]] | None:
     """Each floor plan's own area where one sheet carries several, kept apart by blank paper."""
     from pb_viewport_segmentation import extract_view_title_anchors
 
     anchors = [a for a in extract_view_title_anchors(page) if a.view_type not in NOT_DRAWINGS]
+    titles = [(a.view_type, a.text, tuple(a.bbox)) for a in anchors]
     if sum(a.view_type == "floor_plan" for a in anchors) < 2:
-        return None
+        more = _storey_titles(page)
+        named = [" ".join(t[1].upper().split()) for t in more if t[0] == "floor_plan"]
+        if len(named) < 2 or len(set(named)) != len(named):         # the same title again is the sheet's own name for its one plan
+            return None
+        titles = [t for t in titles if t[0] != "floor_plan" and all(_gap(t[2], m[2]) > 0 for m in more)] + more
     boxes, _titles, rooms, sheet = _sheet_ink(page)
-    areas = floor_plan_areas(ink_blocks(boxes, GUTTER_SHARE * sheet), [(a.view_type, a.text, tuple(a.bbox)) for a in anchors], rooms, sheet)
+    areas = floor_plan_areas(ink_blocks(boxes, GUTTER_SHARE * sheet), titles, rooms, sheet)
     if areas and all(blank_all_round(page, a["area_pdf_pts"], GUTTER_SHARE * sheet / 2) for a in areas):
         return areas
     return None

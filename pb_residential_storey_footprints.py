@@ -20,7 +20,8 @@ _OPEN_TO_SKY_RE = re.compile(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+
 
 
 _STOREY_RE = re.compile(r"\b(LOWER GROUND|UPPER GROUND|BASEMENT(?: LEVEL)?(?: \d+)?|MEZZANINE|LOFT|ATTIC|GROUND|LOWER|UPPER|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|"
-                        r"(?:LEVEL|STOREY) \d+)\b", re.IGNORECASE)
+                        r"(?:LEVEL|STOREY) (?:\d+|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN))\b", re.IGNORECASE)
+_IN_WORDS = {w: k for k, w in enumerate(("ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN"), 1)}
 _HOME_RE = re.compile(r"\b(?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE|APARTMENT) ?[A-Z0-9]+\b", re.IGNORECASE)
 
 
@@ -164,7 +165,7 @@ def storey_rank(title: Optional[str]) -> Optional[float]:
     if len(found) != 1 or re.search(r"\bTYPICAL\b|\d\s*(?:,|&|\+|-|–|\bAND\b|\bTO\b)\s*\d", str(title), re.IGNORECASE):
         return None
     name = found.pop()
-    number = int(m.group()) if (m := re.search(r"\d+$", name)) else None
+    number = int(m.group()) if (m := re.search(r"\d+$", name)) else _IN_WORDS.get(name.split()[-1])
     if name.startswith("BASEMENT"):
         return -float(number or 1)
     if name.startswith(("LEVEL", "STOREY")):
@@ -356,8 +357,11 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     levels = sorted(levels, key=lambda p: ranks[int(p["page_index"])])
     order = sorted(ranks.values())
     runs = sorted(spans.values())
-    if any(b[0] <= a[1] or b[0] - a[1] > 1.5 and b[0] < 50.0 for a, b in zip(runs, runs[1:])):
-        return {}                                           # a storey between them is on no plan that was read
+    if any(b[0] <= a[1] for a, b in zip(runs, runs[1:])):
+        return {}
+    gap = next((k for k, (a, b) in enumerate(zip(runs, runs[1:]), 1) if b[0] - a[1] > 1.5 and b[0] < 50.0), None)
+    if gap is not None:                                     # a storey between them is on no plan that was read
+        return _either_side_of_a_gap(levels[:gap], levels[gap:], titles, lines_on=lines_on, lifts_on=lifts_on)
     # a basement or ground floor whose outer wall did not close is known to be below the rest: the floors above are stacked without it
     traced = [(p.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE" for p in levels]
     # and a roof terrace or attic whose outer wall did not close is known to be above them
@@ -421,6 +425,25 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
         if span and span[1] <= -1:
             s["under_ground"] = True
     return out
+
+
+def _either_side_of_a_gap(lower, upper, titles, **how) -> dict[int, dict[str, Any]]:
+    """The storeys under a floor nobody read, and those over it, each stacked among themselves.
+
+    The top one below has a storey over it at a place that is not known, so its roof is held; nothing above the gap stands on the ground."""
+    out = storeys_by_their_outer_walls(lower, titles, **how)
+    if not out:
+        return {}
+    over = storeys_by_their_outer_walls(upper, titles, **how) if len(upper) > 1 else {
+        int(upper[0]["page_index"]): {"level": 0, "shift_to_lowest_pts": None, "storey_below": True, "storey_above": False, "outline_above": None}}
+    if not over:
+        return {}
+    top = max(out.values(), key=lambda s: s["level"])
+    top.update(storey_above=True, outline_above=None)
+    base = top["level"] + 2
+    for s in over.values():
+        s.update(level=s["level"] + base, storey_below=True, shift_to_lowest_pts=None, stacked_by="titles_over_a_floor_not_read")
+    return {**out, **over}
 
 
 def _stacked(levels: Sequence[Mapping[str, Any]], corners: Sequence[tuple[float, float]]) -> dict[int, dict[str, Any]]:
