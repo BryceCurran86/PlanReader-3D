@@ -70,6 +70,14 @@ function rakedFrameMembers(members:FrameMember[],wall:WallVisual):FrameMember[]{
 }
 const isFullHeight=(m:FrameMember)=>m.role==="stud"||m.role==="king"||m.role==="end-backing";
 
+/** The timbers of one framed wall, measured along it and up from the floor. Empty for masonry. */
+export function wallTimbers(wall:WallVisual):FrameMember[]{
+  const length=planLength(wall.start,wall.end);
+  if(!Number.isFinite(length)||length<.05||length>200||!(wall.heightM>=.1)||wall.heightM>20||profileDetails(wall.assembly).core==="masonry")return [];
+  const holes=openingsApart((wall.openings??[]).filter(o=>openingFits(wall,o))).map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
+  const end=wall.endHeightM??wall.heightM;
+  try{const members=nominalFrameLayout(length,Math.max(wall.heightM,end),holes);return Math.abs(end-wall.heightM)>1e-4?rakedFrameMembers(members,wall):members;}catch{return [];}
+}
 /** Exact draft-wall timber members from openings (plates/studs/jambs/lintels/noggings).
  * Visual layout only — not engineered sizing, wind design or priced takeoff. */
 export function illustrativeTimberFrame(wall: WallVisual) {
@@ -79,16 +87,12 @@ export function illustrativeTimberFrame(wall: WallVisual) {
   const length = planLength(wall.start, wall.end);
   if (!Number.isFinite(length) || length < .05 || length > 200 || !Number.isFinite(wall.heightM) || wall.heightM < .1 || wall.heightM > 20) return group;
   // The same openings the wall itself is cut for: two that clash must not cost the wall its whole frame.
-  const openings = openingsApart((wall.openings ?? []).filter(o => openingFits(wall,o)));
   const assembly=wallAssembly(wall.assembly),profile=profileDetails(assembly);
   if(profile.core==="masonry")return group;
   const depth = Math.min(profile.frameMm,assembly.thicknessMm)/1000;
   const angle = -Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
-  const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
-  let members:ReturnType<typeof nominalFrameLayout>;
   const endHeight=wall.endHeightM??wall.heightM,raked=Math.abs(endHeight-wall.heightM)>1e-4;
-  try{members=nominalFrameLayout(length,Math.max(wall.heightM,endHeight),holes);}catch{return group;}
-  if(raked)members=rakedFrameMembers(members,wall);
+  const members=wallTimbers(wall);if(!members.length)return group;
   // G07 + P01/P02/P06: Pooled procedural MGP10 pine / LVL / galvanized steel stick framing
   const isSteel=profile.core==="steel";
   const byRole=new Map<string,typeof members>();

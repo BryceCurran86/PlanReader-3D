@@ -199,6 +199,7 @@ type Props = {
   /** Which way the desktop view faces on the plan, for nudging left, right, up and down as seen. */
   facing?: {current:[number,number]};
   marker?: PlanMarker|null;
+  issues?: readonly {at:readonly [number,number,number];level:string}[];
   slabDraw?: SlabKind|null;
   onSlabDraw?: (kind:SlabKind|null) => void;
   onSlabDrawn?: (kind:SlabKind,points:[number,number][]) => boolean;
@@ -265,7 +266,7 @@ type Props = {
   onCapture: (message:string)=>void;
   onPcVrSessionReport: (status: PcVrSessionReport) => void;
   inspection: InspectionSettings;
-  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]};
+  cameraRequest: {mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]; look?: [number, number, number]};
 };
 
 function point2(value: unknown): value is [number, number] {
@@ -371,7 +372,8 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, desktopNavMode = "navigate", headView = true, facing, marker = null, slabDraw = null, onSlabDraw, onSlabDrawn, onObjectSelected, coPresence = null, coPresenceDraft = null, coPresenceDraftRevision = 0, onCoPresencePeers, onCoPresenceSharedDraft, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+const NO_ISSUES:readonly {at:readonly [number,number,number];level:string}[]=[];
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, desktopNavMode = "navigate", headView = true, facing, marker = null, issues = NO_ISSUES, slabDraw = null, onSlabDraw, onSlabDrawn, onObjectSelected, coPresence = null, coPresenceDraft = null, coPresenceDraftRevision = 0, onCoPresencePeers, onCoPresenceSharedDraft, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -379,8 +381,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   interaction.current = { visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const starterReset = useRef({ canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject });
   starterReset.current = { canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject };
-  const easy = useRef({headView,facing,marker,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected});
-  easy.current = {headView,facing,marker,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected};
+  const easy = useRef({headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected});
+  easy.current = {headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected};
   const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
   gestures.current = { settings: gestureSettings, onChange: onGestureSettings };
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -1733,6 +1735,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const mesh=new THREE.Mesh(g,material);mesh.position.y=y+.008;mesh.receiveShadow=true;mesh.userData.surfaceKind="floor";mesh.userData.floorFinishRegion=r.id;mesh.name="Floor finish "+item.label;parent.add(mesh);
       }
     }
+    // Up in the roof the timbers are always there, as they are in a finished house; from the rooms the ceiling hides them.
+    let inRoofSpace=false,peakShell:DraftShell|null|undefined,peakY=0;
+    function roofPeak(){if(peakShell!==currentShell){peakShell=currentShell;peakY=0;for(const v of [...(currentShell?.surfaces.filter(s=>s.kind==="roof").flatMap(s=>s.vertices)??[]),...(currentShell?.roofUnion?.meshes.flatMap(m=>m.vertices)??[])])peakY=Math.max(peakY,v[1]);}return peakY;}
     function refreshShell(){
       const next=construction.current.shell;
       const {walls,ceilings}=build.current.buildState;
@@ -1865,7 +1870,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }
         }
       }
-      const visibilityInputs=[construction.current.stage,construction.current.layers,construction.current.liningBoard,!!elevatedReturn,topEditing(),directSelection.current.kind,gripMode,selectedDraftId];
+      const visibilityInputs=[construction.current.stage,construction.current.layers,construction.current.liningBoard,!!elevatedReturn,topEditing(),directSelection.current.kind,gripMode,selectedDraftId,inRoofSpace];
       if(visibilityInputs.every((v,i)=>v===shellVisibilityInputs[i]))return;
       shellVisibilityInputs=visibilityInputs;
       for(const mesh of shellGroup.children){
@@ -1874,7 +1879,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const stage=construction.current.stage;
           mesh.visible=isLiningStage(stage)&&displaySurface(stage,"ceiling")&&layerVisible(construction.current.layers,"lining",true);
           if(isLiningStage(stage))setLiningAppearance(mesh,stage,construction.current.liningBoard);
-        }else mesh.visible=accessory==="tie-down"?layerVisible(construction.current.layers,"tie-down",construction.current.stage==="framing"):accessory==="waterproofing"?layerVisible(construction.current.layers,"waterproofing",construction.current.stage==="lock-up"||construction.current.stage==="insulation"):accessory==="slab-detail"?layerVisible(construction.current.layers,"slab-detail",construction.current.stage==="slab"):accessory==="roof-frame"||accessory==="ceiling-frame"?!elevatedReturn&&layerVisible(construction.current.layers,accessory,construction.current.stage==="framing"):displaySurface(construction.current.stage,mesh.userData.surfaceKind);
+        }else mesh.visible=accessory==="tie-down"?layerVisible(construction.current.layers,"tie-down",construction.current.stage==="framing"):accessory==="waterproofing"?layerVisible(construction.current.layers,"waterproofing",construction.current.stage==="lock-up"||construction.current.stage==="insulation"):accessory==="slab-detail"?layerVisible(construction.current.layers,"slab-detail",construction.current.stage==="slab"):accessory==="roof-frame"||accessory==="ceiling-frame"?!elevatedReturn&&layerVisible(construction.current.layers,accessory,construction.current.stage==="framing"||inRoofSpace):displaySurface(construction.current.stage,mesh.userData.surfaceKind);
       }
     }
     const buildOverlay = createBuildOverlay(scene);
@@ -2635,7 +2640,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const center = bounds.getCenter(new THREE.Vector3());
       const diagonal = Math.max(3, bounds.getSize(new THREE.Vector3()).length());
-      const distance = Math.max(4, diagonal * 1.15);
+      const distance = Math.max(4, diagonal * (requestedCamera.mode==="plan" ? .95 : 1.15));
       const offset = new THREE.Vector3();
       switch (requestedCamera.mode) {
         case "plan": offset.set(0, distance, 0.0001); break;
@@ -2644,6 +2649,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         case "walk": {
           // Eye-level desktop walkthrough (1.65 m) — into a specific room if point is provided, otherwise house centre
           controls.enableRotate = true;
+          if(requestedCamera.look){
+            // stand a couple of metres off, on the side of the middle of the house, and look straight at it
+            const [lx,ly,lz]=requestedCamera.look,away=new THREE.Vector3(center.x-lx,0,center.z-lz);if(away.length()<.5)away.set(1,0,1);away.setLength(1.7);
+            camera.up.set(0,1,0);camera.position.set(lx+away.x,ly>2.55?ly+.35:Math.max(1.5,Math.min(1.75,ly+.4)),lz+away.z);controls.target.set(lx,ly,lz);
+            camera.lookAt(controls.target);controls.update();camera.updateMatrixWorld(true);lastCameraSerial=requestedCamera.serial;return;
+          }
           const eyeY = requestedCamera.point?.[1] ?? 1.65;
           if (requestedCamera.point) {
             const [rx, , rz] = requestedCamera.point;
@@ -3555,7 +3566,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const renderStarted=performance.now();
       stationaryNavigation(now);
       updateSlabGuide();
-      const axisBox=gardenBounds??resize.current.box;axisMarkers.update(axisBox,visualSettings.current.inspection.showGrid);axisMarkers.mark(easy.current.marker,axisBox);
+      const axisBox=gardenBounds??resize.current.box;axisMarkers.update(axisBox,visualSettings.current.inspection.showGrid&&(renderer.xr.isPresenting?!!elevatedReturn:visualSettings.current.cameraRequest.mode!=="walk"));axisMarkers.issues(easy.current.issues,easy.current.issues.length>0);
+      const eye=camera.getWorldPosition(SCRATCH_VEC3_B);inRoofSpace=!!currentShell&&currentShell.roofM2>0&&eye.y>currentShell.heightM+.02&&!!gardenBounds&&eye.x>gardenBounds.minX&&eye.x<gardenBounds.maxX&&eye.z>gardenBounds.minZ&&eye.z<gardenBounds.maxZ&&eye.y<roofPeak();
+axisMarkers.mark(easy.current.marker,axisBox);
       // Multi-user VR co-presence: animate remote Builder/Client avatars smoothly and sync poses over LAN/HTTPS.
       const cpState = coPresenceRef.current;
       const cpDt = lastAvatarTick ? Math.min(0.1, Math.max(0.001, (now - lastAvatarTick) / 1000)) : 0.016;

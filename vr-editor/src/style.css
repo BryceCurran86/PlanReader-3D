@@ -570,3 +570,8 @@ kbd { font: 700 11px/1 ui-monospace, Consolas, monospace; padding: 3px 5px; bord
 .find-option input { width: 100%; box-sizing: border-box; font-size: 15px; padding: 9px; } .find-option ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
 .find-option li button { width: 100%; text-align: left; display: flex; justify-content: space-between; gap: 12px; } .find-option small { opacity: .75; }
 .found-option { outline: 3px solid #f0a020; outline-offset: 3px; border-radius: 4px; }
+.clash-panel { margin: 0 12px 10px; font-size: 13px; } .clash-panel h3 { margin: 6px 0; font-size: 15px; }
+.clash-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.clash-panel li { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 8px 10px; border-radius: 7px; background: #10202a; border: 1px solid #7a5a1c; } .clash-panel li[data-level="clash"] { border-color: #c4473d; }
+.clash-panel li div { display: grid; gap: 3px; } .clash-panel li button { flex: none; }
+.clash-panel table { border-collapse: collapse; width: 100%; } .clash-panel td, .clash-panel th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #24404d; } .clash-panel td:nth-child(n+3), .clash-panel th:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }

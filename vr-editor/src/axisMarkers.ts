@@ -11,10 +11,11 @@ function tag(text:string,color:number,size=.55){
  const canvas=document.createElement("canvas");canvas.width=256;canvas.height=96;const c=canvas.getContext("2d");
  if(c){c.fillStyle="rgba(16,28,38,.88)";c.beginPath();c.roundRect(4,4,248,88,18);c.fill();c.strokeStyle="#"+color.toString(16).padStart(6,"0");c.lineWidth=7;c.stroke();c.fillStyle="#fff";c.font="bold 50px sans-serif";c.textAlign="center";c.textBaseline="middle";c.fillText(text,128,50,236);}
  const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
- const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map,depthTest:false,depthWrite:false}));sprite.scale.set(size*2.67,size,1);sprite.renderOrder=40;return sprite;
+ const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map,depthTest:false,depthWrite:false}));sprite.material.sizeAttenuation=false;sprite.scale.set(size*.107,size*.04,1);sprite.renderOrder=40;return sprite;
 }
 const metres=(n:number)=>(Math.round(n*1000)/1000).toString()+" m";
 export function createAxisMarkers(scene:THREE.Scene){
+ const issues=new THREE.Group();issues.name="Clash markers";scene.add(issues);let issueKey="";
  const axes=new THREE.Group(),marks=new THREE.Group();axes.name="Plan axes";marks.name="Plan position marker";scene.add(axes,marks);
  const clear=(g:THREE.Group)=>{for(const o of [...g.children]){g.remove(o);if(o instanceof THREE.Sprite){o.material.map?.dispose();o.material.dispose();}else if(o instanceof THREE.Mesh||o instanceof THREE.LineSegments){o.geometry.dispose();(o.material as THREE.Material).dispose();}}};
  const lines=(g:THREE.Group,points:number[],color:number)=>{const m=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(points,3)),new THREE.LineBasicMaterial({color,depthTest:false,transparent:true}));m.renderOrder=38;g.add(m);};
@@ -42,6 +43,11 @@ export function createAxisMarkers(scene:THREE.Scene){
    lines(marks,p,MARK);
    if(m.x!==undefined&&m.y!==undefined){const dot=new THREE.Mesh(new THREE.SphereGeometry(.12,16,12),new THREE.MeshBasicMaterial({color:MARK,depthTest:false}));dot.position.set(m.x,.06,m.y);dot.renderOrder=41;marks.add(dot);if(m.label)put(marks,m.label,MARK,m.x,m.y-.6,.5);}
   },
-  dispose(){clear(axes);clear(marks);scene.remove(axes,marks);},
+  /** A red dot for something to fix and an amber one for something to check. */
+  issues(list:readonly {at:readonly [number,number,number];level:string}[],visible:boolean){
+   issues.visible=visible;const key=JSON.stringify(list.map(i=>[i.at,i.level]));if(key===issueKey)return;issueKey=key;clear(issues);
+   for(const i of list){const m=new THREE.Mesh(new THREE.SphereGeometry(.07,16,12),new THREE.MeshBasicMaterial({color:i.level==="clash"?0xe23b2e:0xf0a020,depthTest:false,transparent:true,opacity:.85}));m.position.set(...i.at as [number,number,number]);m.renderOrder=42;issues.add(m);}
+  },
+  dispose(){clear(issues);scene.remove(issues);clear(axes);clear(marks);scene.remove(axes,marks);},
  };
 }

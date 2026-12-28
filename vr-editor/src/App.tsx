@@ -59,6 +59,7 @@ import { MAGNET_DISTANCES } from "./wallMagnet";
 import {FindOption,KeyCard,ToolboxBar} from "./Toolbox";
 import type {ToolboxId} from "./desktopKeys";
 import {TOOLBOXES} from "./desktopKeys";
+import {ClashPanel,useClashes} from "./ClashPanel";
 import {NudgeCard} from "./NudgeCard";
 import type {NudgeDirection,NudgeTarget} from "./NudgeCard";
 import type {PlanMarker} from "./axisMarkers";
@@ -293,7 +294,7 @@ export function App() {
   const [costDrawerOpen, setCostDrawerOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
-  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]}>({mode:"isometric",focus:"scene",serial:0});
+  const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number; point?: [number, number, number]; look?: [number, number, number]}>({mode:"isometric",focus:"scene",serial:0});
   const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
   const [captureSerial,setCaptureSerial]=useState(0);
   const [capture8k,setCapture8k]=useState(false);
@@ -314,8 +315,8 @@ export function App() {
   }, []);
   const inspect = (patch: Partial<InspectionSettings>) =>
     setInspection(current => ({ ...current, ...patch }));
-  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene", point?: [number, number, number]) =>
-    setCameraRequest(current => ({ mode, focus, point, serial: current.serial + 1 }));
+  const requestCamera = (mode: CameraView, focus: FocusTarget = "scene", point?: [number, number, number], look?: [number, number, number]) =>
+    setCameraRequest(current => ({ mode, focus, point, look, serial: current.serial + 1 }));
   async function copySelectedRef() {
     const row = manifest?.objects.find(o => o.objectId === selectedId);
     if (!row) return;
@@ -1180,7 +1181,7 @@ export function App() {
   function openToolbox(id: ToolboxId) {
     setLastToolbox(id);
     openPanel(id === "items" ? "items" : id === "check" ? "review" : id === "file" ? "plan" : id === "view" || id === "framing" ? "settings" : "build");
-    if (id === "framing" && stage === "finished") onStage("framing");
+    if (id === "framing" && toolbox !== "framing" && stage === "finished") onStage("framing");
   }
   function changeGesture(patch: Partial<typeof gestureSettings>) {
     setGestureSettings(s => ({ ...s, ...patch }));
@@ -1192,7 +1193,7 @@ export function App() {
     const roof = shell.roofUnion?.meshes.length ? shell.roofUnion.meshes.flatMap(m => m.vertices) : shell.surfaces.filter(s => s.kind === "roof").flatMap(s => s.vertices);
     if (!roof.length) { setToolMessage("Add a roof first."); return; }
     const top = Math.max(...roof.map(v => v[1])), peak = roof.filter(v => v[1] > top - .02), x = peak.reduce((n, v) => n + v[0], 0) / peak.length, z = peak.reduce((n, v) => n + v[2], 0) / peak.length;
-    setPlanPreview(false); if (stage !== "framing") onStage("framing");
+    setPlanPreview(false);
     requestCamera("walk", "scene", [x, Math.max(shell.heightM + .35, Math.min(shell.heightM + 1.5, top - .35)), z]);
   }
   function standInside() {
@@ -1422,6 +1423,8 @@ export function App() {
     scopeKey: scopeKey(manifest),
   }) : null, [manifest, buildState.walls, buildState.ceilings, buildState.designStoreys, placedItems, windClass, auJurisdiction, auBuildingClass, buildLevel]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
+  const clashInput = { walls: buildState.walls, ceilings: buildState.ceilings, items: placedItems, routes: serviceStudy.routes, shell, levelId: buildLevel };
+  const clashes = useClashes(clashInput, toolbox === "framing" || stage === "framing");
   const routedStudyGeometry=useMemo(()=>({...pricedStudyGeometry,...(serviceConnections.length?{serviceLengths:serviceStudy.lengths}:{}),siteFence:displayedSite}),[pricedStudyGeometry,serviceStudy,serviceConnections.length,displayedSite]);
   const assemblyStudy=useAssemblyStudy(routedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const serviceEndpoints=placedItems.filter(p=>serviceEndpointKinds(p).includes(serviceKind));
@@ -2614,7 +2617,7 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} canAddStorey={!!storeySupport&&!projection&&!resizeEnabled} onAddStorey={addDesignLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} headView={headView} facing={facing} marker={marker} slabDraw={slabDraw} onSlabDraw={setSlabDraw} onSlabDrawn={drawnSlab} onObjectSelected={setPickedObject} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} headView={headView} facing={facing} marker={marker} issues={clashes} slabDraw={slabDraw} onSlabDraw={setSlabDraw} onSlabDrawn={drawnSlab} onObjectSelected={setPickedObject} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
                   if (coPresenceRoleInput === "builder" || !sharedDraft || typeof sharedDraft !== "object") return;
                   const d = sharedDraft as { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] };
                   if (Array.isArray(d.walls) && Array.isArray(d.ceilings)) {
@@ -3128,6 +3131,7 @@ export function App() {
             </div>
             {manifest && <p className="muted">{sourceDimensionCount(visible?.objects ?? [])} source dimension labels available.</p>}
           </div>
+          {manifest && <div {...inBox("framing")}><ClashPanel clashes={clashes} input={clashInput} onShow={c => { setPlanPreview(false); requestCamera("walk", "scene", undefined, c.at); }} /></div>}
           <div className="section-block" {...inBox("framing")}><StandardsPanel windClass={windClass} onWindClass={setWindClass} compliance={auCompliance} jurisdiction={auJurisdiction} onJurisdiction={setAuJurisdiction} buildingClass={auBuildingClass} onBuildingClass={setAuBuildingClass} /></div>
         </section>
       </aside>
