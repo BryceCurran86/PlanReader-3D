@@ -357,6 +357,8 @@ def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
     basis = "Printed on the plan" if found["printed"] else "Counted from the lines drawn on the plan" + (
         f", with {found['printed_on']} read from the sizes printed on it" if found["printed_on"] else "")
     note = f"{basis}: {flights}" + (". Fewer than climb a storey, so check whether the rest is drawn on another sheet" if part_drawn else "")
+    if found.get("drawn_on_two_floors"):
+        note += ". This sheet draws two floors, and a stair shown on both is counted once"
     status = MEASURED if found["printed"] else ESTIMATE
     t.add("stair_risers", "Stairs", "Stair risers", found["risers"], "No.", ("Carpentry",), status=status, note=note)
     t.add("stair_treads", "Stairs", "Stair treads", found["treads"], "No.", ("Carpentry",), status=status,
