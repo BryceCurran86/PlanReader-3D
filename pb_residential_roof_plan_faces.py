@@ -724,7 +724,10 @@ def _measured(faces: Sequence[dict[str, Any]], roof: Any, house: Any, broken: Se
     printed = next((v for v in found["printed_all"] if min(abs(v - sloped), abs(v - roof.area)) <= AREA_AGREES * v), None) or found.get("printed_by_slope_m2")
     under = _wall_line_outline(house, broken) if move else None
     ridge, valley = _ridges_and_valleys(faces) if gutters is not None else (None, None)
+    from pb_residential_roof_parts import eaves_by_side, slope_edges
     return {
+        "parts": slope_edges(faces, roof, under if under is not None else house if move else None) if gutters is not None else {},
+        "eaves_by_side": eaves_by_side(roof, house, broken) if move else [],
         "page_index": page, "mm_per_pt": round(mm, 4), "drawn_as": found["drawn_as"], "roof_plan_m2": round(roof.area, 2), "sloped_m2": round(sloped, 2),
         "lapped_under_upper_roof_m2": round(lapped, 2), "printed_roof_area_m2": printed, "laid_over_floor_plan": move is not None,
         "gutter_lm": round(gutters, 2) if gutters is not None else None, "verge_lm": round(verges, 2) if gutters is not None else None,

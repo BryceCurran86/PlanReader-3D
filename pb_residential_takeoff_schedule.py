@@ -661,8 +661,14 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add("downpipes", "Roof", "Downpipes", roof.get("downpipe_count"), "No.", ("Roofing",), note=f"{roof.get('total_downpipe_drop_lm')} lm of drop"
         if roof.get("total_downpipe_drop_lm") else "")
     gables = roof.get("gables") or {}
-    add("gables", "Roof", "Gable end walls", gables.get("gable_wall_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status,
-        note="Above the external wall area, not part of it")
+    parts = drawn.get("parts") or {}
+    over_plate = (parts.get("gable_wall_m2") or 0.0) + (parts.get("high_wall_m2") or 0.0)
+    from_the_plan = over_plate >= 0.5 and not _num(gables.get("gable_wall_area_m2"))
+    add("gables", "Roof", "Walls under gables and the high side of a slope" if from_the_plan else "Gable end walls", over_plate if from_the_plan else gables.get("gable_wall_area_m2"),
+        "m²", ("Cladding", "Painting"), status=ESTIMATE if from_the_plan else roof_status,
+        note="Above the external wall area, not part of it" + (". Worked out from each slope's pitch and length on the roof plan" if from_the_plan else ""))
+    from pb_residential_roof_parts import add_roof_part_rows
+    add_roof_part_rows(add, roof, estimate=ESTIMATE, measured=MEASURED)
 
     slab_total = slab.get("total_slab_area_m2")
     slab_status = MEASURED if roof.get("roof_outline_basis") not in ("joined_rooms", None) else ESTIMATE
