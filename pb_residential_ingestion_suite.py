@@ -2339,6 +2339,11 @@ def trace_outlined_vector_floor_plan(
         exterior_wall_envelope, regions = outside_wall_by_the_marks(
             exterior_wall_envelope, lambda: _outer_wall_of([]), regions, printed_sizes, mm_per_pt=mm_per_pt)
         exterior_wall_envelope = wall_out_to_its_brick(exterior_wall_envelope, drw, printed_sizes, mm_per_pt=mm_per_pt)
+        # windows and doors named with their sizes on the dimension lines, whatever way they are drawn in the wall
+        from pb_residential_dimension_line_openings import openings_named_on_dimension_lines
+        named_there = openings_named_on_dimension_lines(figures, drw, exterior_wall_envelope, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
+        if named_there:
+            drawn_openings = dict(drawn_openings, openings=corrected_openings([*(drawn_openings.get("openings") or ()), *named_there], page_index, mm_per_pt, _drawn_lines))
         exterior_wall_envelope = corrected_outer_wall(exterior_wall_envelope, page_index, mm_per_pt)
         regions = rooms_within_the_drawn_wall(regions, page_index, exterior_wall_envelope, mm_per_pt, OUTDOOR_SPACE_RE.search)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
