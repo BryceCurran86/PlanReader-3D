@@ -299,6 +299,28 @@ def _run_with_the_plan_on_its_own(source,*,expected_source_sha256=None,progress=
     return report
 
 
+def _run_with_scans_as_lines(source,*,expected_source_sha256=None,progress=lambda stage:None):
+    """Scanned drawings, by now upright, are redrawn as lines in a temporary copy and the reading runs on that."""
+    from pb_residential_scan_redraw import pages_from_scans, scans_redrawn
+    from pb_sheet_orientation import with_original_digest
+    from tempfile import TemporaryDirectory
+    payload=Path(source).read_bytes(); digest=sha256(payload).hexdigest()
+    def _reader():
+        from pb_parallel_ocr_reads import shared_reader
+        return shared_reader()
+    try: redrawn,drawn=scans_redrawn(payload,_reader,progress=progress)
+    except (ImportError,RuntimeError,ValueError,OSError): redrawn,drawn=payload,{}   # the sheets that are not scans are read either way
+    if not drawn: return _run_with_the_plan_on_its_own(source,expected_source_sha256=expected_source_sha256,progress=progress)
+    if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
+    with TemporaryDirectory(prefix='scans-as-lines-') as folder:
+        copy=Path(folder)/'redrawn.pdf'; copy.write_bytes(redrawn)
+        with pages_from_scans(drawn): report=_run_with_the_plan_on_its_own(copy,progress=progress)
+    copy_digest=sha256(redrawn).hexdigest(); report=with_original_digest(report,copy_digest,digest)
+    report['scans_redrawn']={'basis':'ink_of_the_picture_redrawn_as_lines','redrawn_copy_sha256':copy_digest,
+                             'sheets':[{'page_index':n,**drawn[n]} for n in sorted(drawn)]}
+    return report
+
+
 @shared_native_inventory_scope()
 @_owned_pdf_scope_cache()
 def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
@@ -314,7 +336,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     with fitz.open(source) as doc: turns=native_turns(doc); skews=page_skews(doc)
     if not turns and not skews:
-        report=_run_with_the_plan_on_its_own(source,expected_source_sha256=digest,progress=progress)
+        report=_run_with_scans_as_lines(source,expected_source_sha256=digest,progress=progress)
         if any(p['classification']==FLOOR_PLAN for p in report['page_selection']): return report
         # No floor plan was found: drawn lettering may be lying on its side, which no text can show.
         progress('Check which way the drawn lettering reads')
@@ -326,7 +348,7 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
     upright=upright_pdf(payload,turns,skews)
     with TemporaryDirectory(prefix='upright-sheets-') as folder:
         copy=Path(folder)/'upright.pdf'; copy.write_bytes(upright)
-        report=_run_with_the_plan_on_its_own(copy,progress=progress)
+        report=_run_with_scans_as_lines(copy,progress=progress)
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     record=orientation_record(payload,upright,turns,skews)
     report=with_original_digest(report,record['upright_copy_sha256'],digest)

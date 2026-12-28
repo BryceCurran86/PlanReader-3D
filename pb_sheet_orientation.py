@@ -163,6 +163,26 @@ def _off_axis(dx: float, dy: float) -> float:
     return (math.degrees(math.atan2(dy, dx)) + 45.0) % 90.0 - 45.0
 
 
+def _lines_up_at(ink: Any) -> float | None:
+    """The angle a scan's ruled lines fall into rows and columns at, or None when no angle stands out."""
+    import cv2
+    import numpy as np
+
+    size = 1400.0 / max(ink.shape)
+    small = cv2.resize(ink, None, fx=size, fy=size, interpolation=cv2.INTER_AREA).astype(np.float32) if size < 1.0 else ink.astype(np.float32)
+    h, w = small.shape
+    angles = np.arange(-MAX_SKEW_DEG, MAX_SKEW_DEG + 0.01, 0.1)
+
+    def sharp(angle: float) -> float:
+        turned = cv2.warpAffine(small, cv2.getRotationMatrix2D((w / 2, h / 2), float(angle), 1.0), (w, h))
+        return float(sum(np.square(np.diff(turned.sum(axis=axis))).sum() for axis in (0, 1)))
+
+    scores = np.array([sharp(a) for a in angles])
+    best = int(scores.argmax())
+    apart = scores[np.abs(angles - angles[best]) > 0.45]
+    return float(angles[best]) if 0 < best < len(angles) - 1 and scores[best] >= 1.5 * apart.max() else None
+
+
 def scan_skew(gray: Any) -> float | None:
     """Skew of a scanned sheet from its long ruled lines, refined on where its ink lines up."""
     import cv2
@@ -170,11 +190,13 @@ def scan_skew(gray: Any) -> float | None:
 
     ink = (gray < 160).astype(np.uint8) * 255
     found = cv2.HoughLinesP(ink, 1, np.pi / 1800, 200, minLineLength=200, maxLineGap=3)
-    if found is None:
-        return None
-    seg = found.reshape(-1, 4).astype(float)
-    d = seg[:, 2:] - seg[:, :2]
-    coarse = _shared_angle([_off_axis(x, y) for x, y in d], np.hypot(d[:, 0], d[:, 1]), MIN_LINE_SHARE)
+    coarse = None
+    if found is not None:
+        seg = found.reshape(-1, 4).astype(float)
+        d = seg[:, 2:] - seg[:, :2]
+        coarse = _shared_angle([_off_axis(x, y) for x, y in d], np.hypot(d[:, 0], d[:, 1]), MIN_LINE_SHARE)
+    if coarse is None:
+        coarse = _lines_up_at(ink)                      # blur breaks a tilted line into steps no two of which agree
     if coarse is None:
         return None
     h, w = ink.shape

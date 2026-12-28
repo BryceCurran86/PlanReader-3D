@@ -761,6 +761,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         floor_above_past_m2=floor_above_past_this_one_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale),
         storeys_in_building=int((storey or {}).get("storeys_in_building") or 0),
         basement_past_the_floor_above_m2=basement_past_the_floor_above_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale))
+    from pb_residential_scan_redraw import as_read_from_a_scan, read_from_a_scan
+    if read_from_a_scan(page_index): as_read_from_a_scan(nine_trade_takeoff["schedule"])
     apply_costing_review_holds(live_trade_costing,nine_trade_takeoff)
     with fitz.open(source) as plan_doc:
         levels=levels_on_one_plan((page_text(plan_doc[page_index],"text") or "").splitlines())

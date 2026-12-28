@@ -54,6 +54,11 @@ def plans_set_apart(places: Mapping[int, tuple[int, int]]):
         _PLAN_ON_SHEET.reset(token)
 
 
+def sheet_of(page_index: int) -> int:
+    """The document's own page a plan came from: itself, unless its sheet carries several plans."""
+    return (_PLAN_ON_SHEET.get() or {}).get(page_index, (page_index, 1))[0]
+
+
 def corrections_for(page_index: int) -> Mapping[str, Any]:
     places = _PLAN_ON_SHEET.get()
     sheet, plan = places.get(int(page_index), (int(page_index), 0))
