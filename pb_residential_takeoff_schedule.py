@@ -362,6 +362,10 @@ def _existing_and_new(t: "_Rows", key: str, section: str, what: str, rooms: Sequ
     old = sum(area or 0.0 for name, area in rooms if marked_existing(name))
     if not old:
         return
+    if all(marked_existing(name) or "NO NAME ON PLAN" in str(name).upper() for name, _area in rooms):
+        t.add(f"{key}.existing", section, f"{what} in rooms marked existing", sum(area or 0.0 for _name, area in rooms), "m²", (), kind="same", of=key,
+              note="The plan names every room it names as existing, so the halls and cupboards between them are counted with them. Take it off the total if no work is done there")
+        return
     t.add(f"{key}.existing", section, f"{what} in rooms marked existing", old, "m²", (), kind="same", of=key,
           note="The plan names these rooms as existing. Take them off the total if no work is done there")
     t.add(f"{key}.new", section, f"{what} in new or altered rooms", sum(area or 0.0 for name, area in rooms if not marked_existing(name)), "m²", (),

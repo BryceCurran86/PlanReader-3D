@@ -171,6 +171,40 @@ _ROOM_TARGET_NORMALISE: dict[str, re.Pattern[str]] = {
 }
 
 
+_EAVE_WORD_RE = re.compile(r"O/?H|OVERHANGS?|EAVES?|SOFFITS?|TYP\.?", re.IGNORECASE)
+_OUTSIDE_VIEW_RE = re.compile(r"\bELEVATIONS\b|\bOVERHANGS?\b|\b(?:NORTH|SOUTH|EAST|WEST|FRONT|REAR|LEFT|RIGHT|SIDE|STREET)(?:ERN)?(?:[\s-]+(?:EAST|WEST|SIDE|HAND))?\s+ELEVATION\b", re.IGNORECASE)
+_PLAN_OR_FITTINGS_RE = re.compile(r"\b(?:FLOOR|SITE)\s+PLAN\b|\b(?:KITCHEN|WARDROBE|VANITY|CUPBOARDS?|BENCH\s*TOP|SPLASH\s*BACK|OVEN)\b", re.IGNORECASE)
+_ROOF_SLOPE_RE = re.compile(r"\b\d{1,2}(?:\.\d{1,2})?\s*(?:°|DEG)", re.IGNORECASE)
+_NOT_AN_EAVE_RE = re.compile(r"@|CRS\.?|CTS\.?|CENTRES|MIN\.?|MAX\.?|M2|MM|FCL|FFL|[WD]\d+\w?|\d*[xX]\d*", re.IGNORECASE)
+
+
+def _eave_sizes_drawn(page: fitz.Page, text: str) -> list[int]:
+    """Sizes that say how far a roof stands out on this sheet. An eave is measured across the sheet, never up it, so its size reads across:
+    300 written up the side is a floor's thickness. It is marked as an overhang, or drawn to the sheet's own scale between two ticks."""
+    from pb_residential_scale_chains import dimension_intervals
+
+    words = [(str(w[4]).strip(), tuple(float(v) for v in w[:4])) for w in page_text(page, "words")]
+    sizes = [(t, b) for t, b in words if t.isdigit() and int(t) in _VALID_EAVE_MM and b[2] - b[0] >= 1.2 * (b[3] - b[1])]
+    if not sizes:
+        return []
+    out, unsure = [], []
+    for token, b in sizes:
+        high = b[3] - b[1]
+        near = [t for t, o in words if o != b and max(o[0] - b[2], b[0] - o[2]) <= 1.5 * high and max(o[1] - b[3], b[1] - o[3]) <= 0.6 * high]
+        if any(_NOT_AN_EAVE_RE.fullmatch(t) for t in near):
+            continue
+        if any(_EAVE_WORD_RE.fullmatch(t.strip("()")) for t in near):
+            out.append(int(token))
+        else:
+            unsure.append((token, (b[0], b[1] + 0.15 * high, b[2], b[3] - 0.15 * high)))       # a font's box stands taller than its figures
+    scales = {int(m) * 25.4 / 72.0 for m in re.findall(r"\b1\s*:\s*(\d{2,3})\b", text)}
+    # benches and wardrobes are drawn to scale at these sizes too: a bare size counts only among the outside views of the house
+    if unsure and scales and _OUTSIDE_VIEW_RE.search(text) and not _PLAN_OR_FITTINGS_RE.search(text):
+        out += [int(i["value_mm"]) for i in dimension_intervals(unsure, page.get_drawings())
+                if i["axis"] == "h" and any(abs(i["mm_per_pt"] / k - 1.0) < 0.04 for k in scales)]
+    return out
+
+
 def _detect_eave_overhang_mm(doc: fitz.Document, elevation_and_section_pages: Sequence[int]) -> tuple[Optional[int], str]:
     """Detect printed eave overhang width (mm) from exterior elevations/sections without guessing."""
     explicit_hits: Counter[int] = Counter()
@@ -189,13 +223,9 @@ def _detect_eave_overhang_mm(doc: fitz.Document, elevation_and_section_pages: Se
             has_overhang_note = True
         for m in _EAVE_OVERHANG_EXPLICIT_RE.finditer(txt):
             explicit_hits[int(m.group(1))] += 1
-        # Check repeated standalone eave dimension callouts (300 / 450 / 500 / 600 / 750 / 900) on exterior elevation sheets
-        for w in page_text(pg, "words"):
-            tok = str(w[4]).strip()
-            if tok.isdigit():
-                val = int(tok)
-                if val in _VALID_EAVE_MM:
-                    isolated_dim_hits[val] += 1
+        for val in _eave_sizes_drawn(pg, txt):
+            isolated_dim_hits[val] += 1
+            has_overhang_note = has_overhang_note or bool(_ROOF_SLOPE_RE.search(txt))       # drawn once, beside a roof with its slope given
 
     if explicit_hits:
         return explicit_hits.most_common(1)[0][0], "explicit_eave_overhang_callout"
