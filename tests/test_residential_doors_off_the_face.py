@@ -39,3 +39,7 @@ def test_one_further_off_or_a_gap_of_another_width_is_not_its_doorway(gap, off):
 
 def test_a_door_swinging_back_through_the_wall_it_stands_off_is_not_read():
     assert math.isfinite(R) and _doors(_gap(), 80, down=False) == []
+
+
+def test_a_shower_screen_swinging_beside_a_window_does_not_make_it_a_door():
+    assert _doors({**_gap(), "gap_kind": "glazed", "glazing_line_count": 2}, 80) == []
