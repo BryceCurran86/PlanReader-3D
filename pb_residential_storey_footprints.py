@@ -343,6 +343,66 @@ def place_by_lifts(lower, upper, mm_per_pt: float, lower_lifts, upper_lifts, *, 
     return places[0][2]
 
 
+TREAD_MM, FEWEST_TREADS, TREADS_CLEAR = (600.0, 1600.0), 8, 1.5
+
+
+def level_lines(page: Any) -> Any:
+    """Every line of a sheet that runs level or upright, as (left, top, right, bottom)."""
+    import numpy as np
+
+    from pb_shared_native_vector_inventory import shared_native_drawings
+
+    out = []
+    for d in shared_native_drawings(page):
+        for i in d.get("items") or ():
+            if i[0] == "l":
+                out.append((i[1][0], i[1][1], i[2][0], i[2][1]))
+            elif i[0] == "re":
+                r = i[1]
+                out += [(r.x0, r.y0, r.x1, r.y0), (r.x0, r.y1, r.x1, r.y1), (r.x0, r.y0, r.x0, r.y1), (r.x1, r.y0, r.x1, r.y1)]
+    lines = np.array(out, dtype=float).reshape(-1, 4)
+    lines = np.stack([np.minimum(lines[:, 0], lines[:, 2]), np.minimum(lines[:, 1], lines[:, 3]), np.maximum(lines[:, 0], lines[:, 2]), np.maximum(lines[:, 1], lines[:, 3])], axis=1)
+    return lines[np.minimum(lines[:, 2] - lines[:, 0], lines[:, 3] - lines[:, 1]) < 0.1]
+
+
+def place_by_stair_treads(lower, upper, mm_per_pt: float, lower_lines, upper_lines, upper_wells: Sequence[Any]) -> Optional[tuple[float, float]]:
+    """A stair is drawn on the floor it leaves and the floor it reaches: slide the upper plan until its treads lie on treads of the lower one.
+
+    One place has to bring together eight or more of them, and either every one or half as many again as any other place does."""
+    import numpy as np
+    from shapely.affinity import translate
+
+    if not len(lower_lines) or not len(upper_lines):
+        return None
+    size = lambda a: np.maximum(a[:, 2] - a[:, 0], a[:, 3] - a[:, 1]) * mm_per_pt
+    treads = []
+    for well in upper_wells:
+        x0, y0, x1, y1 = well.buffer(100.0 / mm_per_pt).bounds
+        inside = (upper_lines[:, 0] >= x0) & (upper_lines[:, 2] <= x1) & (upper_lines[:, 1] >= y0) & (upper_lines[:, 3] <= y1)
+        long = size(upper_lines)
+        treads.append(upper_lines[inside & (long >= TREAD_MM[0]) & (long <= TREAD_MM[1])])
+    treads = np.unique(np.round(np.concatenate(treads), 1), axis=0) if treads else np.empty((0, 4))
+    if not FEWEST_TREADS <= len(treads) <= 400:
+        return None
+    cell = 30.0 / mm_per_pt
+    votes: dict[tuple[int, int], set[int]] = {}
+    for k, t in enumerate(treads):
+        same = np.abs((lower_lines[:, 2] - lower_lines[:, 0]) - (t[2] - t[0])) + np.abs((lower_lines[:, 3] - lower_lines[:, 1]) - (t[3] - t[1])) < 20.0 / mm_per_pt
+        for dx, dy in (lower_lines[same][:, :2] - t[:2]):
+            votes.setdefault((round(dx / cell), round(dy / cell)), set()).add(k)
+    near = lambda o: len(set().union(*(votes.get((o[0] + i, o[1] + j), ()) for i in (-1, 0, 1) for j in (-1, 0, 1))))
+    ranked = sorted(((near(o), len(v), o) for o, v in votes.items() if len(v) >= 2), reverse=True)
+    if not ranked or ranked[0][0] < FEWEST_TREADS:
+        return None
+    top = ranked[0]
+    rest = next((n for n, _v, o in ranked if max(abs(o[0] - top[2][0]), abs(o[1] - top[2][1])) * cell * mm_per_pt > 120.0), 0)
+    if top[0] < TREADS_CLEAR * rest and not (top[0] == len(treads) and rest < top[0]):       # a whole flight on a whole flight: one step along, one is left over
+        return None
+    step = (top[2][0] * cell, top[2][1] * cell)
+    moved = translate(upper, *step)
+    return step if moved.intersection(lower).area >= OVERLAP_BY_SHARED_LINES * min(moved.area, lower.area) else None
+
+
 MOSTLY_ON_THE_LOWER = 0.7
 
 
@@ -371,7 +431,7 @@ def place_by_titles(lower, upper, mm_per_pt: float, lower_title, upper_title, *,
 
 
 def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Mapping[int, Optional[str]], *, drawn_twice: Sequence[int] = (),
-                                 lines_on=None, lifts_on=None, title_on=None, layout_known: bool = False) -> dict[int, dict[str, Any]]:
+                                 lines_on=None, lifts_on=None, title_on=None, layout_known: bool = False, level_lines_on=None) -> dict[int, dict[str, Any]]:
     """Storeys stacked where no stair shows it: each titled as a storey of its own, and its outer wall standing on the one below at one clear place.
 
     ``lines_on(lower page, upper page)`` gives both sheets' lines and the lines of the sheet frame, asked for only where the walls do not tell.
@@ -388,7 +448,7 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
         return {}
     gap = next((k for k, (a, b) in enumerate(zip(runs, runs[1:]), 1) if b[0] - a[1] > 1.5 and b[0] < 50.0), None)
     if gap is not None:                                     # a storey between them is on no plan that was read
-        return _either_side_of_a_gap(levels[:gap], levels[gap:], titles, lines_on=lines_on, lifts_on=lifts_on, title_on=title_on, layout_known=layout_known)
+        return _either_side_of_a_gap(levels[:gap], levels[gap:], titles, lines_on=lines_on, lifts_on=lifts_on, title_on=title_on, layout_known=layout_known, level_lines_on=level_lines_on)
     # a basement or ground floor whose outer wall did not close is known to be below the rest: the floors above are stacked without it
     traced = [(p.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE" for p in levels]
     # and a roof terrace or attic whose outer wall did not close is known to be above them
@@ -413,12 +473,18 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
             return {}
         outlines.append(unary_union(parts))
     at = [(0.0, 0.0)]
-    by_lines = by_lifts = by_titles = False
+    by_lines = by_lifts = by_titles = by_treads = False
     for k, (lower, upper) in enumerate(zip(outlines, outlines[1:])):
         step = place_on(lower, upper, scale)
         if step is None and title_on is not None:
             step = place_by_titles(lower, upper, scale, title_on(int(levels[k]["page_index"])), title_on(int(levels[k + 1]["page_index"])), layout_known=layout_known)
             by_titles = by_titles or step is not None
+        if step is None and level_lines_on is not None and levels[k + 1].get("stair_wells"):
+            from pb_residential_stair_wells import stair_shape
+
+            step = place_by_stair_treads(lower, upper, scale, level_lines_on(int(levels[k]["page_index"])), level_lines_on(int(levels[k + 1]["page_index"])),
+                                         [stair_shape(w) for w in levels[k + 1]["stair_wells"]])
+            by_treads = by_treads or step is not None
         if step is None and lines_on is not None:
             step = place_by_shared_lines(lower, upper, scale, lines_on, (int(levels[k]["page_index"]), int(levels[k + 1]["page_index"])),
                                          over_the_ground=order[k] >= 0.0)
@@ -433,7 +499,7 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     # the same point of the building on every sheet, in metres
     out = _stacked(levels, [(-x * scale / 1000.0, -y * scale / 1000.0) for x, y in at])
     for s in out.values():
-        s["stacked_by"] = "outer_walls_and_lifts" if by_lifts else "outer_walls_and_titles" if by_titles else "outer_walls_and_shared_lines" if by_lines else "outer_walls"
+        s["stacked_by"] = "outer_walls_and_lifts" if by_lifts else "outer_walls_and_titles" if by_titles else "stair_treads" if by_treads else "outer_walls_and_shared_lines" if by_lines else "outer_walls"
     if order[0] >= 0.5 or len(under_gap):         # the first floor is the lowest one read, but it stands on another: no slab under it
         out[int(levels[0]["page_index"])]["storey_below"] = True
     if any(traced[:first]):

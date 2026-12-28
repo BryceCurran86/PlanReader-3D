@@ -144,3 +144,18 @@ def test_two_plans_on_one_sheet_stand_apart_as_their_titles_do():
     assert place_by_titles(lower, away, 35.28, (120.0, 500.0), (920.0, 500.0), layout_known=True) == (-800.0, 0.0)
     assert sheet_storey_title(["First Floor Plan (Units 1-4)"]) == "First Floor Plan"
     assert [m.group() for m in _HOME_RE.finditer("Ground Floor Plan (Units 1-4)")] == ["Units 1-4"] and not _HOME_RE.search("Ground Floor Units")
+
+
+def test_a_stair_drawn_on_both_floors_shows_how_they_stand():
+    import numpy as np
+    from shapely.geometry import box
+
+    from pb_residential_storey_footprints import place_by_stair_treads
+
+    treads = lambda x, y, n: np.array([(x, y + 7.0 * k, x + 28.0, y + 7.0 * k) for k in range(n)])
+    lower, upper, well = box(100, 100, 300, 400), box(420, 150, 600, 330), box(500, 200, 530, 300)
+    odd = np.array([(470.0, 100.0, 505.0, 100.0)])
+    got = place_by_stair_treads(lower, upper, 35.28, treads(181, 180, 14), np.concatenate([treads(501, 201, 14), odd]), [well])
+    assert got is not None and abs(got[0] + 320.0) < 1.0 and abs(got[1] + 21.0) < 1.0
+    assert place_by_stair_treads(lower, upper, 35.28, treads(181, 180, 5), treads(501, 201, 14), [well]) is None      # cut short below: it may slide along
+    assert place_by_stair_treads(lower, upper, 35.28, np.empty((0, 4)), treads(501, 201, 14), [well]) is None
