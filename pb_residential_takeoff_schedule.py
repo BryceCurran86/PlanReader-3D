@@ -299,13 +299,17 @@ def _outline_is_broken(region: Mapping[str, Any]) -> bool:
 APARTMENT_STOREYS = 3
 
 
+def _slabs_listed_between(said: Mapping[str, Any], storeys: int) -> bool:
+    return storeys >= APARTMENT_STOREYS or bool(storeys > 1 and said.get("concrete_page") and not said.get("timber_page"))
+
+
 def _floor_over_another_storey(t: "_Rows", said: Mapping[str, Any], outer_wall: Mapping[str, Any], voids_m2: float, *, stands_on_a_storey: bool, storeys: int) -> None:
     """The slab this floor stands on, over the storey below it.
 
     A house of two storeys may have a timber floor, so it gets a line only where its plans name concrete ones. A taller building always gets the area,
     held until the plans or the estimator say what it is made of."""
     concrete, timber = said.get("concrete_page"), said.get("timber_page")
-    if not stands_on_a_storey or not (storeys >= APARTMENT_STOREYS or (concrete and not timber)):
+    if not stands_on_a_storey or not _slabs_listed_between(said, storeys):
         return
     gross = _num(outer_wall.get("footprint_area_m2")) if outer_wall.get("status") == "CANDIDATE" else None
     basis = ("Measured to the outside of the walls. " + (f"{voids_m2:,.1f} m² of voids taken out; stair" if voids_m2 else "Stair")
@@ -787,8 +791,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             if r["key"] in ("slab", "slab_edge") and r["quantity"] is not None:
                 r["status"] = REVIEW
                 if r["key"] == "slab":
-                    r["note"] = (f"The floor above reaches {floor_above_past_m2:,.1f} m² past this one. If that part stands on the ground, "
-                                 f"it needs a slab that is not counted here. {r['note']}").strip()
+                    counted = _slabs_listed_between(slab.get("floors_between_storeys") or {}, storeys_in_building)
+                    r["note"] = (f"The floor above reaches {floor_above_past_m2:,.1f} m² past this one. "
+                                 + ("That part is in the slab listed on the floor above, not here" if counted else
+                                    "If that part stands on the ground, it needs a slab that is not counted here") + f". {r['note']}").strip()
     if roof.get("roof_outline_basis") == "storey_above_not_traced":
         if not any(r["key"] == "roof" for r in t.rows):
             add("roof", "Roof", "Total roof area, on the slope", None, "m²", ("Roofing",), always=True,

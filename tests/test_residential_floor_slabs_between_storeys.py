@@ -47,3 +47,13 @@ def test_a_basement_past_the_ground_floor_has_a_slab_over_it():
     assert basement_past_the_floor_above_m2(box(0, 0, 1000, 1000), storey, 20.0) == 80.0
     assert basement_past_the_floor_above_m2(box(0, 0, 1000, 1000), {**storey, "under_ground": False}, 20.0) == 0.0
     assert _rows({}, storeys=4, below=False, basement_past_the_floor_above_m2=80.0)["slab_over_basement"]["status"] == "Needs review"
+
+
+def test_an_overhang_is_counted_in_one_slab_only():
+    def note(said, storeys):
+        slab = {"total_slab_area_m2": 200.0, "floors_between_storeys": said}
+        rows = build_takeoff_schedule({"complete_trades": {"slab_and_siteworks": slab}}, stands_on_the_ground=True, floor_above_past_m2=27.0,
+                                      storeys_in_building=storeys)["rows"]
+        return next(r["note"] for r in rows if r["key"] == "slab")
+    assert "in the slab listed on the floor above" in note({"concrete_page": 4}, 2)
+    assert "needs a slab that is not counted here" in note({}, 2)
