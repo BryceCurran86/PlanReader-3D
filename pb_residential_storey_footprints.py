@@ -22,7 +22,7 @@ _OPEN_TO_SKY_RE = re.compile(r"\b(?:COURT|COURT\s?YARD|LIGHT\s?WELL|OPEN\s+TO\s+
 _STOREY_RE = re.compile(r"\b(LOWER GROUND|UPPER GROUND|BASEMENT(?: LEVEL)?(?: \d+)?|MEZZANINE|LOFT|ATTIC|GROUND|LOWER|UPPER|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|"
                         r"(?:LEVEL|STOREY) (?:\d+|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN))\b", re.IGNORECASE)
 _IN_WORDS = {w: k for k, w in enumerate(("ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN"), 1)}
-_HOME_RE = re.compile(r"\b(?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE|APARTMENT) ?[A-Z0-9]+\b", re.IGNORECASE)
+_HOME_RE = re.compile(r"\b(?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE|APARTMENT)(?:S? ?\d+[A-Z]?(?: ?(?:-|\u2013|&|TO) ?\d+)?| [A-Z]\d{0,2})\b", re.IGNORECASE)      # "UNITS 1-4" are one building
 
 
 _NUMBERED_FLAT_RE = re.compile(r"\b(?:APT|APARTMENT|UNIT|FLAT)\s*\.?\s*([A-Z]?\d{3,4})\b", re.IGNORECASE)   # 101, 502: the storey is in the number
@@ -198,7 +198,7 @@ def sheet_storey_title(lines: Sequence[str]) -> Optional[str]:
     """The one storey, or run of storeys, a sheet's own "... PLAN" lines name; None when they name none or differ."""
     found: dict[tuple[float, float], str] = {}
     for line in lines:
-        text = " ".join(str(line).split())
+        text = re.sub(r"\s*\((?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE)[^)]*\)$", "", " ".join(str(line).split()), flags=re.IGNORECASE)      # "(Units 1-4)" says whose floor it is
         if len(text) <= 60 and re.search(r"\bPLANS?\s*$", text, re.IGNORECASE) and not re.search(
                 r"\b(?:SITE|MANAGEMENT|AREA|CEILING|LANDSCAPE|DEMOLITION|SLAB|DRAINAGE|LIGHTING|ELECTRICAL|EXISTING)\b", text, re.IGNORECASE):
             span = storey_span(text)
@@ -343,8 +343,35 @@ def place_by_lifts(lower, upper, mm_per_pt: float, lower_lifts, upper_lifts, *, 
     return places[0][2]
 
 
+MOSTLY_ON_THE_LOWER = 0.7
+
+
+def title_place(page: Any) -> Optional[tuple[float, float]]:
+    """Where the one storey title of a sheet starts, on a sheet that holds one."""
+    from pb_sheet_drawing_isolation import _storey_titles
+
+    found = [box for kind, _text, box in _storey_titles(page) if kind == "floor_plan"]
+    return (found[0][0], found[0][1]) if len(found) == 1 else None
+
+
+def place_by_titles(lower, upper, mm_per_pt: float, lower_title, upper_title, *, layout_known: bool = False) -> Optional[tuple[float, float]]:
+    """Two plans of one sheet, side by side with their titles on one line: the titles stand as far apart as the plans do.
+
+    The walls have to bear it out, on these two or (``layout_known``) on another pair of the same set."""
+    from shapely.affinity import translate
+
+    if not lower_title or not upper_title or abs(lower_title[1] - upper_title[1]) > 2.0 or abs(lower_title[0] - upper_title[0]) * mm_per_pt < 1000.0:
+        return None
+    step = (lower_title[0] - upper_title[0], lower_title[1] - upper_title[1])
+    moved = translate(upper, *step)
+    if moved.intersection(lower).area < MOSTLY_ON_THE_LOWER * min(moved.area, lower.area):
+        return None
+    near = lower.boundary.buffer(EDGE_ON_EDGE_MM / mm_per_pt)
+    return step if layout_known or moved.boundary.intersection(near).length >= WALLS_AT_THE_SAME_PLACE * moved.boundary.length else None
+
+
 def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Mapping[int, Optional[str]], *, drawn_twice: Sequence[int] = (),
-                                 lines_on=None, lifts_on=None) -> dict[int, dict[str, Any]]:
+                                 lines_on=None, lifts_on=None, title_on=None, layout_known: bool = False) -> dict[int, dict[str, Any]]:
     """Storeys stacked where no stair shows it: each titled as a storey of its own, and its outer wall standing on the one below at one clear place.
 
     ``lines_on(lower page, upper page)`` gives both sheets' lines and the lines of the sheet frame, asked for only where the walls do not tell.
@@ -361,7 +388,7 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
         return {}
     gap = next((k for k, (a, b) in enumerate(zip(runs, runs[1:]), 1) if b[0] - a[1] > 1.5 and b[0] < 50.0), None)
     if gap is not None:                                     # a storey between them is on no plan that was read
-        return _either_side_of_a_gap(levels[:gap], levels[gap:], titles, lines_on=lines_on, lifts_on=lifts_on)
+        return _either_side_of_a_gap(levels[:gap], levels[gap:], titles, lines_on=lines_on, lifts_on=lifts_on, title_on=title_on, layout_known=layout_known)
     # a basement or ground floor whose outer wall did not close is known to be below the rest: the floors above are stacked without it
     traced = [(p.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE" for p in levels]
     # and a roof terrace or attic whose outer wall did not close is known to be above them
@@ -386,9 +413,12 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
             return {}
         outlines.append(unary_union(parts))
     at = [(0.0, 0.0)]
-    by_lines = by_lifts = False
+    by_lines = by_lifts = by_titles = False
     for k, (lower, upper) in enumerate(zip(outlines, outlines[1:])):
         step = place_on(lower, upper, scale)
+        if step is None and title_on is not None:
+            step = place_by_titles(lower, upper, scale, title_on(int(levels[k]["page_index"])), title_on(int(levels[k + 1]["page_index"])), layout_known=layout_known)
+            by_titles = by_titles or step is not None
         if step is None and lines_on is not None:
             step = place_by_shared_lines(lower, upper, scale, lines_on, (int(levels[k]["page_index"]), int(levels[k + 1]["page_index"])),
                                          over_the_ground=order[k] >= 0.0)
@@ -403,7 +433,7 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     # the same point of the building on every sheet, in metres
     out = _stacked(levels, [(-x * scale / 1000.0, -y * scale / 1000.0) for x, y in at])
     for s in out.values():
-        s["stacked_by"] = "outer_walls_and_lifts" if by_lifts else "outer_walls_and_shared_lines" if by_lines else "outer_walls"
+        s["stacked_by"] = "outer_walls_and_lifts" if by_lifts else "outer_walls_and_titles" if by_titles else "outer_walls_and_shared_lines" if by_lines else "outer_walls"
     if order[0] >= 0.5 or len(under_gap):         # the first floor is the lowest one read, but it stands on another: no slab under it
         out[int(levels[0]["page_index"])]["storey_below"] = True
     if any(traced[:first]):

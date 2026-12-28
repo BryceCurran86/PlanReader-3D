@@ -379,7 +379,9 @@ def storeys_of_the_set(reports,page_titles,payload):
         for group in groups:
             here=[r for r in plans if int(r['page_index']) in group]
             storeys.update(stacked_storeys(here))
-        for group in groups:
+        # a second look once one building of the set has shown that its plans stand apart as their titles do
+        for group,layout_known in [*((g,False) for g in groups),*((g,True) for g in groups)]:
+            if layout_known and not any(s.get('stacked_by')=='outer_walls_and_titles' for s in storeys.values()): break
             here=[r for r in plans if int(r['page_index']) in group]
             unproven=[i for i in group if storeys.get(i,{}).get('stacking_unproven')]
             if not unproven: continue
@@ -401,9 +403,10 @@ def storeys_of_the_set(reports,page_titles,payload):
                     for i in (lower,upper):
                         if i not in seen: seen[i]=sheet_lines(title_doc[i])
                     return seen[lower],seen[upper],seen['frame']
-                from pb_residential_storey_footprints import lifts_named
+                from pb_residential_storey_footprints import lifts_named, title_place
                 def _lifts_on(i): return lifts_named(title_doc[i])
-                by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on)
+                by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on,
+                                                     title_on=lambda i:title_place(title_doc[i]),layout_known=layout_known)
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)

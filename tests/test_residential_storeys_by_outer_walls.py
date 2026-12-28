@@ -128,3 +128,19 @@ def test_level_numbers_in_words_and_a_floor_that_was_not_read_between():
     assert got[0]["storey_above"] and got[0]["outline_above"] is not None
     assert got[1]["storey_above"] and got[1]["outline_above"] is None           # the floor over it was not read, so its roof is held
     assert got[2]["storey_below"] and not got[2]["storey_above"]
+
+
+def test_two_plans_on_one_sheet_stand_apart_as_their_titles_do():
+    from shapely.geometry import Polygon, box
+
+    from pb_residential_storey_footprints import _HOME_RE, place_by_titles, sheet_storey_title
+
+    lower = box(100, 100, 400, 400)
+    upper = Polygon([(900, 100), (1150, 100), (1150, 340), (900, 340)])
+    assert place_by_titles(lower, upper, 35.28, (120.0, 500.0), (920.0, 500.0)) == (-800.0, 0.0)
+    assert place_by_titles(lower, upper, 35.28, (120.0, 500.0), (920.0, 520.0)) is None                       # not on one line
+    away = Polygon([(930, 130), (1150, 130), (1150, 340), (930, 340)])
+    assert place_by_titles(lower, away, 35.28, (120.0, 500.0), (920.0, 500.0)) is None                        # no wall stands over a wall
+    assert place_by_titles(lower, away, 35.28, (120.0, 500.0), (920.0, 500.0), layout_known=True) == (-800.0, 0.0)
+    assert sheet_storey_title(["First Floor Plan (Units 1-4)"]) == "First Floor Plan"
+    assert [m.group() for m in _HOME_RE.finditer("Ground Floor Plan (Units 1-4)")] == ["Units 1-4"] and not _HOME_RE.search("Ground Floor Units")
