@@ -658,7 +658,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                                   ("valley", "Valley gutters", drawn.get("valley_lm"), ("Roofing",)),
                                   ("fascia", "Fascia", roof.get("fascia_lm"), ("Roofing", "Painting")), ("gutter", "Gutters", roof.get("gutter_lm"), ("Roofing",))):
         add(key, "Roof", item, value, "lm", who, status=ESTIMATE if key == "ridge" and drawn.get("ridge_and_hip_lm") is None else roof_status)
-    add("soffit", "Roof", "Eaves lining", roof.get("eaves_soffit_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status)
+    # a house with a roof edge and no eaves width given keeps its eaves line, held, so the lining is not forgotten
+    no_width = not drawn and _num(roof.get("fascia_lm")) and not _num(roof.get("eaves_soffit_area_m2")) and roof.get("eave_overhang_basis") == "eave_overhang_not_documented_on_sheets"
+    add("soffit", "Roof", "Eaves lining", None if no_width else roof.get("eaves_soffit_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status, always=bool(no_width),
+        note=f"No eaves width is given on the plans. Multiply the width by the {_num(roof.get('fascia_lm')):.1f} m of roof edge, or leave it out if the house has no eaves" if no_width else "")
     add("soffit_outdoor", "Roof", "Patio, porch and carport lining", drawn.get("covered_lining_m2"), "m²", ("Cladding", "Painting"), status=roof_status,
         note="Under the roof outside the walls, not part of the eaves lining")
     add("soffit_bead", "Roof", "Eaves beading", roof.get("external_soffit_beading_lm"), "lm", ("Carpentry", "Painting"), status=roof_status)
@@ -890,7 +893,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
     if any(r["key"] == "outer_run" and r["status"] == REVIEW for r in t.rows):
         for r in t.rows:                                   # with the outside wall not settled, the openings are the ones found so far
-            if (r["key"] in ("openings", "lintels", "glass") or r["of"] in ("openings", "glass")) and r["quantity"] is not None and r["status"] == MEASURED:
+            if (r["key"] in ("openings", "lintels", "glass", "architrave") or r["of"] in ("openings", "glass")) and r["quantity"] is not None and r["status"] == MEASURED:
                 r["status"] = REVIEW
                 if r["key"] == "openings":
                     r["note"] = f"The doors and windows found so far. The outside wall is not settled on this plan, so some may be missing. {r['note']}".strip()
