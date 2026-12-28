@@ -235,27 +235,52 @@ def dash_chains(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list
         n = math.dist(p, q)
         return ((p[0] - q[0]) / n, (p[1] - q[1]) / n)
 
+    import numpy as np
+
+    styles: dict[tuple[Any, ...], int] = {}
+    ends = np.array([(a[0], a[1], b[0], b[1]) for _, a, b, _ in dashes])
+    style_of = np.array([styles.setdefault(d[3], len(styles)) for d in dashes])
+    run = ends[:, 2:] - ends[:, :2]
+    run = run / np.hypot(run[:, 0], run[:, 1])[:, None]
+    around: dict[tuple[int, int], Any] = {}
+
+    def near(gx: int, gy: int):
+        """The dash ends in a cell and the eight round it, in the order they are looked at."""
+        found = around.get((gx, gy))
+        if found is None:
+            row = np.array([m for dx in (-1, 0, 1) for dy in (-1, 0, 1) for m in grid.get((gx + dx, gy + dy), ())], dtype=int).reshape(-1, 2)
+            j, f = row[:, 0], row[:, 1]
+            found = around[(gx, gy)] = (row, np.where(f[:, None] == 0, ends[j, :2], ends[j, 2:]), np.where(f[:, None] == 0, -run[j], run[j]), style_of[j])
+        return found
+
+    chosen: dict[tuple[int, int], tuple[int, int] | None] = {}
+
     def best(k: int, e: int) -> tuple[int, int] | None:
+        if (k, e) in chosen:
+            return chosen[(k, e)]
         p = end_pt(k, e)
         out = outward(k, e)
-        gx, gy = int(p[0] // cell), int(p[1] // cell)
+        row, at, inward, style = near(int(p[0] // cell), int(p[1] // cell))
+        # most are ruled out together, a hair generously; what is left is settled one by one
+        off = at - np.array(p)
+        gaps = np.hypot(off[:, 0], off[:, 1])
+        keep = (style == style_of[k]) & (gaps <= max(max_gap, _JOIN_TOL_PT) + 1e-6) & (-(inward @ np.array(out)) >= cos_turn - 1e-6)
         choice, choice_d = None, None
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for j, f in grid.get((gx + dx, gy + dy), ()):
-                    if j == k or dashes[j][3] != dashes[k][3]:
-                        continue
-                    q = end_pt(j, f)
-                    gap = math.dist(p, q)
-                    if gap > (_JOIN_TOL_PT if k in chords or j in chords else max_gap):
-                        continue
-                    other_in = outward(j, f)
-                    if -(out[0] * other_in[0] + out[1] * other_in[1]) < cos_turn:
-                        continue
-                    if gap > 1e-6 and (out[0] * (q[0] - p[0]) + out[1] * (q[1] - p[1])) / gap < cos_turn:
-                        continue
-                    if choice_d is None or gap < choice_d:
-                        choice, choice_d = (j, f), gap
+        for j, f in row[keep].tolist():
+            if j == k:
+                continue
+            q = end_pt(j, f)
+            gap = math.dist(p, q)
+            if gap > (_JOIN_TOL_PT if k in chords or j in chords else max_gap):
+                continue
+            other_in = outward(j, f)
+            if -(out[0] * other_in[0] + out[1] * other_in[1]) < cos_turn:
+                continue
+            if gap > 1e-6 and (out[0] * (q[0] - p[0]) + out[1] * (q[1] - p[1])) / gap < cos_turn:
+                continue
+            if choice_d is None or gap < choice_d:
+                choice, choice_d = (j, f), gap
+        chosen[(k, e)] = choice
         return choice
 
     link: dict[tuple[int, int], tuple[int, int]] = {}
