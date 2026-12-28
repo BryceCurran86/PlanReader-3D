@@ -54,6 +54,7 @@ import type { BuildAction, BuildHit, BuildSizes, BuildState, WallVisual } from "
 import { aimBuild, beginDraftGesture, createBuildOverlay, displayCeilingDraft,
   displayWallDraft, draftGesturePreview, magneticDraftWalls, directDraftGesture } from "./buildScene";
 import type { DraftGesture, DraftPickKind } from "./buildScene";
+import type {NudgeDirection} from "./NudgeCard";
 import {turnHead,TURN_SPEED,LOOK_SPEED} from "./desktopHead";
 import {createAxisMarkers} from "./axisMarkers";
 import type {PlanMarker} from "./axisMarkers";
@@ -203,6 +204,8 @@ type Props = {
   slabDraw?: SlabKind|null;
   onSlabDraw?: (kind:SlabKind|null) => void;
   onSlabDrawn?: (kind:SlabKind,points:[number,number][]) => boolean;
+  /** Desktop and headset run the same edits. */
+  easyEdits?: {nudge:(way:NudgeDirection,mm:number)=>void;stretch:(end:"start"|"end",longer:boolean,mm:number)=>void;group:()=>void;squareUp:()=>void;remove:()=>void;gesture:(patch:Partial<EditorGestureSettings>)=>void;roof:(roof:ShellSettings["roof"])=>void;ends:readonly {end:"start"|"end";name:string}[]|null;canNudge:boolean;grouped:boolean};
   onObjectSelected?: (object:{kind:"slab"|"item";id:string}|{kind:"opening";wallId:string;id:string}|null) => void;
   coPresence?: CoPresenceConfig | null;
   coPresenceDraft?: unknown;
@@ -373,7 +376,7 @@ function labelSprite(value: string): THREE.Sprite {
 }
 
 const NO_ISSUES:readonly {at:readonly [number,number,number];level:string}[]=[];
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, desktopNavMode = "navigate", headView = true, facing, marker = null, issues = NO_ISSUES, slabDraw = null, onSlabDraw, onSlabDrawn, onObjectSelected, coPresence = null, coPresenceDraft = null, coPresenceDraftRevision = 0, onCoPresencePeers, onCoPresenceSharedDraft, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, lockHighVr = false, desktopNavMode = "navigate", headView = true, facing, marker = null, issues = NO_ISSUES, slabDraw = null, onSlabDraw, onSlabDrawn, onObjectSelected, easyEdits, coPresence = null, coPresenceDraft = null, coPresenceDraftRevision = 0, onCoPresencePeers, onCoPresenceSharedDraft, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, windClass="N2", liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -381,8 +384,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   interaction.current = { visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const starterReset = useRef({ canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject });
   starterReset.current = { canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject };
-  const easy = useRef({headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected});
-  easy.current = {headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected};
+  const easy = useRef({headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected,easyEdits});
+  easy.current = {headView,facing,marker,issues,slabDraw,onSlabDraw,onSlabDrawn,onObjectSelected,easyEdits};
   const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
   gestures.current = { settings: gestureSettings, onChange: onGestureSettings };
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -716,7 +719,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let snapGrid: 0.05 | 0.1 | 0.25 = 0.05;
     let objectGrid=0.01;
     let snapAxis: WallAxis = "auto";
-    let nudgeStep: 0.05 | 0.1 | 0.25 = 0.05;
+    let nudgeStep = 0.1;
     let panelPinned = true;
     let helpOpen = false;
     let toolsOpen=false,wallProfilesOpen=false,dimensions=false,radial=false,layersOpen=false;
@@ -903,7 +906,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           workspace,recentItems,simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,canDrawFloorPolygon:!!buildLevel&&!!construction.current.shell&&!resize.current.projection&&!resize.current.enabled&&floorChoices.length>0,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
            selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation:joined(), angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
-          nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
+          nudgeM: nudgeStep, wholeSide:gestures.current.settings.wholeSide===true,canNudge:easy.current.easyEdits?.canNudge,grouped:easy.current.easyEdits?.grouped,nudgeEnds:easy.current.easyEdits?.ends?[easy.current.easyEdits.ends[0].name,easy.current.easyEdits.ends[1].name]:null,hasRoof:!!construction.current.shell?.roofM2,pinned: panelPinned, help: helpOpen, deleteArmed,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
@@ -921,7 +924,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(choice.area==="workspace"){
         workspace=choice.page;simpleHome=choice.page!=="advanced";radial=false;compactMenu=false;
         finishContext=null;finishGroup=null;itemBrowser=EMPTY_ITEM_BROWSER;
-        if(choice.page!=="advanced"){objectSelection=null;objectGripMode="all";updateDraftSelection(null);}
+        if(choice.page!=="advanced"&&choice.page!=="nudge"){objectSelection=null;objectGripMode="all";updateDraftSelection(null);}
         return;
       }
       if(choice.area==="workspace-recent"){
@@ -930,6 +933,22 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(choice.area==="items"&&choice.action.kind==="choose"){
         const id=choice.action.itemId;recentItems=[id,...recentItems.filter(i=>i!==id)].slice(0,8);
         try{localStorage.setItem("planreader-vr-recent-items-v1",JSON.stringify(recentItems));}catch{}
+      }
+      if(choice.area==="easy"){
+        const e=easy.current.easyEdits;if(!e)return;const mm=Math.round(nudgeStep*1000);
+        if(choice.action==="step"){nudgeStep=choice.mm/1000;return;}
+        if(choice.action==="nudge"){e.nudge(choice.way,mm);return;}
+        if(choice.action==="stretch"){const end=e.ends?.[choice.end];if(end)e.stretch(end.end,choice.longer,mm);return;}
+        if(choice.action==="whole"){e.gesture({wholeSide:!gestures.current.settings.wholeSide});return;}
+        if(choice.action==="joined"){e.gesture({joined:!joined()});return;}
+        if(choice.action==="group"){e.group();return;}
+        if(choice.action==="square-up"){e.squareUp();return;}
+        if(choice.action==="delete"){if(!deleteArmed){deleteArmed=true;reportTool("Press Delete again to remove it.");return;}deleteArmed=false;e.remove();closeTools();return;}
+        if(choice.action==="roof"){e.roof(choice.roof);return;}
+        if(choice.action==="slab"){slabShape=choice.shape;slabPlacement="driveway";objectSelection=null;updateDraftSelection(null);closeTools();reportTool("Aim at the ground and press trigger to place it.");return;}
+        if(choice.action==="draw-slab"){slabPlacement=null;slabPoints=[];slabDrawing="driveway";easy.current.slabDraw="driveway";easy.current.onSlabDraw?.("driveway");closeTools();reportTool("Trigger at each corner. Trigger the first corner again to finish.");return;}
+        if(choice.action==="roof-space"){climbIntoRoof();closeTools();return;}
+        return;
       }
       if(choice.area==="floor-polygon"){
         if(choice.action==="start"){
@@ -1160,7 +1179,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
         const wall=selectedDraftWall();
         if (choice.action === "start") {
-          if (wall && choice.field && (!choice.field.startsWith("opening-") ||
+          if(choice.field==="nudge")numberPad={field:"nudge",digits:""};
+          else if (wall && choice.field && (!choice.field.startsWith("opening-") ||
             wall.openings[openingIndex%wall.openings.length])) {
             numberPad={field:choice.field,digits:""};
           }
@@ -1176,6 +1196,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
                (digit==="-"&&negative&&!text)) numberPad={...numberPad,digits:text+digit};
           } else if (choice.action === "apply") {
             const number=Number(numberPad.digits), field=numberPad.field;
+            if(field==="nudge"){if(number>=1&&number<=20000){nudgeStep=number/1000;numberPad=null;}else reportTool("Enter 1 to 20000 mm.");return;}
             if (wall && /^-?[0-9]+$/.test(numberPad.digits) && Number.isSafeInteger(number)) {
               if(field==="angle"){
                 if(number<0||number>360){reportTool("Enter an angle from 0 to 360 degrees.");return;}
@@ -1294,7 +1315,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const dragGain=nextDragGain(gestures.current.settings.dragGain);
           changeGestureSettings({dragGain});reportTool("Drag sensitivity · "+dragGain+"×");return;
         }
-        if (choice.action === "nudge-size") nudgeStep = nextStep(nudgeStep);
+        if (choice.action === "nudge-size") nudgeStep = nudgeStep===.01?.05:nudgeStep===.05?.1:nudgeStep===.1?.25:nudgeStep===.25?.5:.01;
         if (choice.action === "axis") {
           const axes: WallAxis[] = ["auto","free","horizontal","vertical"];
           snapAxis = axes[(axes.indexOf(snapAxis)+1)%axes.length];
@@ -2973,7 +2994,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&gestures.current.settings.magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
       if(gateMode){menuConsumed[index]=true;handleFenceGateAim();return;}
-      if(slabPlacement)return;
+      if(slabPlacement||slabDrawing)return;
       const stacked=stackedGesture();
       if(stacked&&"previous" in stacked){menuConsumed[index]=true;interaction.current.onStackedEdit?.(stacked.levelId,stacked.previous.proposalId);reportTool("Storey object selected. Aim at an edit diamond to move it.");return;}
       xrResize[index] = startResize(index);
@@ -3046,8 +3067,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       reportTool("");
       const { buildState } = build.current;
       if(floorPolygon&&!toolsOpen){pickFloorCorner();return;}
-      if(!xrGestures[index]&&!toolsOpen&&!gateMode&&!slabPlacement&&selectStackedDraft())return;
+      if(!xrGestures[index]&&!toolsOpen&&!gateMode&&!slabPlacement&&!slabDrawing&&selectStackedDraft())return;
       if(gateMode&&!toolsOpen){handleFenceGateAim();return;}
+      if(slabDrawing){addSlabCorner();return;}
       if(slabPlacement){placeSlabAtAim();return;}
       const resizing = xrResize[index];
       if (resizing) {
@@ -3123,6 +3145,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         );
       }
     };
+    /** Stand up through the ceiling under the highest part of the roof. The ground control brings you back. */
+    function climbIntoRoof(){
+      const space=renderer.xr.getReferenceSpace();if(!renderer.xr.isPresenting||!space||typeof XRRigidTransform==="undefined"||!currentShell)return;
+      const top=roofPeak(),peak=[...(currentShell.surfaces.filter(s=>s.kind==="roof").flatMap(s=>s.vertices)),...(currentShell.roofUnion?.meshes.flatMap(m=>m.vertices)??[])].filter(v=>v[1]>top-.02);if(!peak.length){reportTool("Add a roof first.");return;}
+      try{
+        if(elevatedReturn)toggleElevatedView();const head=renderer.xr.getCamera().getWorldPosition(new THREE.Vector3()),x=peak.reduce((n,v)=>n+v[0],0)/peak.length,z=peak.reduce((n,v)=>n+v[2],0)/peak.length,y=Math.max(currentShell.heightM+.35,Math.min(currentShell.heightM+1.5,top-.35));
+        flightOrigin??=navOffset;moveNavOffset(navigationOffset(head,{x:x-head.x,y:y-head.y,z:z-head.z},0));reportTool("You are in the roof. Look around, then return to the ground.");
+      }catch{reportTool("The headset declined the move.");}
+    }
     function toggleElevatedView(){
       const space=renderer.xr.getReferenceSpace();
       if(!renderer.xr.isPresenting||!space||typeof XRRigidTransform==="undefined")return;
@@ -3555,7 +3586,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
         lastWalkNow = now;
         controls.mouseButtons.LEFT=headMode()?-1 as unknown as THREE.MOUSE:visualSettings.current.cameraRequest.mode==="plan"?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
-        announceObject();
         if(easy.current.facing){camera.getWorldDirection(headFacing);if(visualSettings.current.cameraRequest.mode==="plan")easy.current.facing.current=[0,-1];else easy.current.facing.current=[headFacing.x,headFacing.z];}
         if((!walking && performance.now()<desktopInputUntil)||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
@@ -3567,6 +3597,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       stationaryNavigation(now);
       updateSlabGuide();
       const axisBox=gardenBounds??resize.current.box;axisMarkers.update(axisBox,visualSettings.current.inspection.showGrid&&(renderer.xr.isPresenting?!!elevatedReturn:visualSettings.current.cameraRequest.mode!=="walk"));axisMarkers.issues(easy.current.issues,easy.current.issues.length>0);
+      announceObject();if(renderer.xr.isPresenting&&easy.current.facing){renderer.xr.getCamera().getWorldDirection(headFacing);if(Math.hypot(headFacing.x,headFacing.z)>.05)easy.current.facing.current=elevatedReturn?[0,-1]:[headFacing.x,headFacing.z];}
       const eye=camera.getWorldPosition(SCRATCH_VEC3_B);inRoofSpace=!!currentShell&&currentShell.roofM2>0&&eye.y>currentShell.heightM+.02&&!!gardenBounds&&eye.x>gardenBounds.minX&&eye.x<gardenBounds.maxX&&eye.z>gardenBounds.minZ&&eye.z<gardenBounds.maxZ&&eye.y<roofPeak();
 axisMarkers.mark(easy.current.marker,axisBox);
       // Multi-user VR co-presence: animate remote Builder/Client avatars smoothly and sync poses over LAN/HTTPS.

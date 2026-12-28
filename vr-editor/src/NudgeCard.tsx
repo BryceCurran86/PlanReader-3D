@@ -7,6 +7,11 @@ import {wallAssembly} from "./wallProfiles";
 export type NudgeDirection="left"|"right"|"forward"|"back"|"up"|"down";
 export type NudgeTarget={kind:"wall";wall:PlacedWall}|{kind:"ceiling";ceiling:CeilingDraft}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;opening:WallAdditionOpening}|{kind:"item";id:string};
 const mm=(n:number)=>Math.round(n*1000).toLocaleString("en-AU");
+/** The two ends, named by where they sit on the plan. */
+export function wallEnds(wall:PlacedWall){
+ const across=Math.abs(wall.end[0]-wall.start[0])>=Math.abs(wall.end[1]-wall.start[1]);
+ return (["start","end"] as const).slice().sort((a,b)=>across?wall[a][0]-wall[b][0]:wall[a][1]-wall[b][1]).map((end,i)=>({end,name:across?["Left end","Right end"][i]:["Top end","Bottom end"][i]}));
+}
 type Props={target:NudgeTarget|null;stepMm:number;onStep:(mm:number)=>void;onNudge:(way:NudgeDirection)=>void;onStretch:(end:"start"|"end",longer:boolean)=>void;
  whole:boolean;joined:boolean;onWhole:(v:boolean)=>void;onJoined:(v:boolean)=>void;onGroup:()=>void;onSquare:()=>void;onDelete:()=>void;onMark:(m:PlanMarker|null)=>void;grouped:number};
 export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,onWhole,onJoined,onGroup,onSquare,onDelete,onMark,grouped}:Props){
@@ -15,8 +20,7 @@ export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,o
   target.kind==="ceiling"?`Ceiling · ${mm(target.ceiling.heightM)} high`:target.kind==="slab"?`Slab · ${mm(target.slab.widthM)} × ${mm(target.slab.depthM)} · ${target.slab.thicknessMm} thick`:
   target.kind==="opening"?`${target.opening.openingKind==="window"?"Window":target.opening.openingKind==="door"?"Door":"Opening"} · ${mm(target.opening.widthM)} × ${mm(target.opening.heightM)}`:"Fitting";
  // call the ends by where they sit on the plan, not by the order they were drawn
- const across=wall?Math.abs(wall.end[0]-wall.start[0])>=Math.abs(wall.end[1]-wall.start[1]):true;
- const ends=wall?(["start","end"] as const).slice().sort((a,b)=>across?wall[a][0]-wall[b][0]:wall[a][1]-wall[b][1]).map((end,i)=>({end,name:across?["Left end","Right end"][i]:["Top end","Bottom end"][i]})):[];
+ const ends=wall?wallEnds(wall):[];
  const pad=(way:NudgeDirection,sign:string,name:string)=><button type="button" className={"nudge-"+way} disabled={!target} aria-label={"Nudge "+name} title={`Nudge ${name} ${stepMm} mm`} onClick={()=>onNudge(way)}>{sign}</button>;
  return <section className="nudge-card" aria-label="Move what you picked" data-group="walls">
   <strong>{title}</strong>

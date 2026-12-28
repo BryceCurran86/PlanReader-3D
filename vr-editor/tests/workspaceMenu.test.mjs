@@ -9,9 +9,9 @@ const wall={proposalId:"w",scopeKey:"s",levelId:"ground",start:[0,0],end:[4,0],h
 const q={selectedWall:null,gridM:.05,axis:"auto",nudgeM:.05,pinned:false,help:false,deleteArmed:false,simpleHome:true};
 const build={...EMPTY_BUILD,walls:[wall]};
 const menu=(workspace,extra={},state=build)=>buildMenuLayout(state,"ground",EMPTY_ITEM_BROWSER,undefined,false,0,"","finished",false,{available:true,enabled:false,changed:false},{mode:"inspect",canUndo:true,canRedo:false,levels:["ground"],level:"ground"},{...q,workspace,...extra});
-test("six main categories plus six footer actions; all new pages have bounded nonoverlapping hit regions",()=>{
- const home=menu("home");assert.deepEqual(home.buttons.slice(0,6).map(b=>b.label),["Build","Edit","Finishes","Furnish","View","Review"]);assert.equal(home.buttons.length,12);
- for(const page of ["home","build","edit","finishes","furnish","view","review","settings","precision","comfort"]){
+test("the same toolboxes as the desktop plus six footer actions; all new pages have bounded nonoverlapping hit regions",()=>{
+ const home=menu("home");assert.deepEqual(home.buttons.slice(0,12).map(b=>b.label),["Walls","Doors & windows","Rooms","Slabs","Roof","Items","Framing","View","Site","Check","Finishes","Nudge"]);assert.equal(home.buttons.length,18);
+ for(const page of ["home","walls","openings","rooms","slabs","roof","items","framing","site","nudge","build","edit","finishes","furnish","view","review","settings","precision","comfort"]){
   const l=menu(page);for(const [i,b] of l.buttons.entries()){
    assert.ok(b.x>=0&&b.y>=0&&b.x+b.w<=l.width&&b.y+b.h<=l.height);
    assert.equal(menuButtonAt(l,b.x+b.w/2,b.y+b.h/2),b.disabled?-1:i,b.label);

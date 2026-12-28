@@ -71,7 +71,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
   }
   if(anyOpeningsClash(wall.openings))throw Error("Overlapping draft openings");
   return {scopeKey:key,proposalId:wall.proposalId,levelId:wall.levelId,
-    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),...(wall.floorDropM?{floorDropM:wall.floorDropM}:{}),
+    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),...(wall.floorDropM?{floorDropM:wall.floorDropM}:{}),...(typeof wall.groupId==="string"&&wall.groupId.length<200?{groupId:wall.groupId}:{}),...(typeof wall.splitFrom==="string"&&wall.splitFrom.length<200?{splitFrom:wall.splitFrom}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,...(x.widthUnverified!==undefined?{widthUnverified:x.widthUnverified}:{}),...(x.heightUnverified!==undefined?{heightUnverified:x.heightUnverified}:{}),...(x.sillUnverified!==undefined?{sillUnverified:x.sillUnverified}:{}),

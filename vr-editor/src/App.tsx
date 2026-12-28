@@ -60,7 +60,7 @@ import {FindOption,KeyCard,ToolboxBar} from "./Toolbox";
 import type {ToolboxId} from "./desktopKeys";
 import {TOOLBOXES} from "./desktopKeys";
 import {ClashPanel,useClashes} from "./ClashPanel";
-import {NudgeCard} from "./NudgeCard";
+import {NudgeCard,wallEnds} from "./NudgeCard";
 import type {NudgeDirection,NudgeTarget} from "./NudgeCard";
 import type {PlanMarker} from "./axisMarkers";
 import {squareResult} from "./buildPlacement";
@@ -1215,9 +1215,9 @@ export function App() {
     onBuildAction({ kind: "square-edit", square: size ? make(done / size) : full });
     if (best.stopped) setToolMessage(`Moved ${Math.round(done * 1000)} mm, then stopped: ${best.stopped.toLowerCase()}`);
   }
-  function nudgePicked(way: NudgeDirection) {
+  function nudgePicked(way: NudgeDirection, mm = nudgeMm) {
     if (!manifest || !picked) { setToolMessage("Click something first, then nudge it."); return; }
-    const step = nudgeMm / 1000;
+    const step = mm / 1000;
     if (!(step > 0)) { setToolMessage("Type how far to nudge, in millimetres."); return; }
     if (way === "up" || way === "down") {
       const by = way === "up" ? step : -step, at = (n: number) => Math.round((n + by) * 1000) / 1000;
@@ -1250,9 +1250,9 @@ export function App() {
       onBuildAction({ kind: "exact-local-opening", proposalId: w.proposalId, openingId: picked.opening.openingId, field: "offset", valueMm: Math.round((picked.opening.offsetM + along) * 1000) });
     } else onItemAction({ kind: "edit-fixture-group", ids: [picked.id], edit: { kind: "move", dx: d[0], dz: d[1] } });
   }
-  function stretchPicked(end: "start" | "end", longer: boolean) {
+  function stretchPicked(end: "start" | "end", longer: boolean, mm = nudgeMm) {
     if (picked?.kind !== "wall") return;
-    const id = picked.wall.proposalId, by = (longer ? 1 : -1) * nudgeMm / 1000, whole = gestureSettings.wholeSide;
+    const id = picked.wall.proposalId, by = (longer ? 1 : -1) * mm / 1000, whole = gestureSettings.wholeSide;
     if (gestureSettings.joined === false) {
       const w = picked.wall, len = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]), u = [(w.end[0] - w.start[0]) / len * by, (w.end[1] - w.start[1]) / len * by];
       const next = end === "end" ? { ...w, end: millimetrePoint([w.end[0] + u[0], w.end[1] + u[1]])! } : { ...w, start: millimetrePoint([w.start[0] - u[0], w.start[1] - u[1]])! };
@@ -2617,7 +2617,7 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} canAddStorey={!!storeySupport&&!projection&&!resizeEnabled} onAddStorey={addDesignLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} headView={headView} facing={facing} marker={marker} issues={clashes} slabDraw={slabDraw} onSlabDraw={setSlabDraw} onSlabDrawn={drawnSlab} onObjectSelected={setPickedObject} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} lockHighVr={lockHighVr} desktopNavMode={desktopNavMode} headView={headView} facing={facing} marker={marker} issues={clashes} slabDraw={slabDraw} onSlabDraw={setSlabDraw} onSlabDrawn={drawnSlab} onObjectSelected={setPickedObject} easyEdits={{ nudge: nudgePicked, stretch: stretchPicked, group: groupSelectedSide, squareUp: () => onBuildAction({ kind: "square-up" }), remove: deletePicked, gesture: changeGesture, roof: roof => { if (roof !== "off" && shellSettings.roofOptions?.sections?.some(s => s.levelId === buildLevel)) { setToolMessage("This house already has the roof read from its plan."); return; } editShellSettings({ ...shellSettings, roof }); }, ends: pickedWall ? wallEnds(pickedWall) : null, canNudge: !!picked, grouped: !!pickedWall?.groupId }} coPresence={coPresenceJoined && manifest ? { room: sanitizeRoomCode(coPresenceRoomInput || manifest.scope.workspaceId || "HOUSE1"), peerId: coPresencePeerId, name: coPresenceNameInput.trim() || (coPresenceRoleInput === "builder" ? "Builder" : "Client"), role: coPresenceRoleInput, workspace: manifest.scope.workspaceId || "" } : null} coPresenceDraft={coPresenceRoleInput === "builder" ? { walls: buildState.walls, ceilings: buildState.ceilings } : null} coPresenceDraftRevision={coPresenceDraftRev} onCoPresencePeers={setCoPresencePeers} onCoPresenceSharedDraft={(sharedDraft) => {
                   if (coPresenceRoleInput === "builder" || !sharedDraft || typeof sharedDraft !== "object") return;
                   const d = sharedDraft as { walls?: BuildState["walls"]; ceilings?: BuildState["ceilings"] };
                   if (Array.isArray(d.walls) && Array.isArray(d.ceilings)) {
