@@ -1230,6 +1230,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const wall=selectedDraftWall();
         const opening=wall?.openings[openingIndex%(wall.openings.length||1)];
         if (wall && opening) {
+          if(choice.action==="flip-hinge"||choice.action==="flip-side"){build.current.onBuildAction({kind:"flip-door",proposalId:wall.proposalId,openingId:opening.openingId,flip:choice.action==="flip-hinge"?"hinge":"side"});return;}
           if(choice.action==="mechanism"){
             if(opening.openingKind==="door")build.current.onBuildAction({kind:"set-door-mechanism",proposalId:wall.proposalId,openingId:opening.openingId,mechanism:nextDoorMechanism(opening.doorMechanism)});
             return;

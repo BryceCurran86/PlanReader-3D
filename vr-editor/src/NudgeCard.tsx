@@ -13,8 +13,8 @@ export function wallEnds(wall:PlacedWall){
  return (["start","end"] as const).slice().sort((a,b)=>across?wall[a][0]-wall[b][0]:wall[a][1]-wall[b][1]).map((end,i)=>({end,name:across?["Left end","Right end"][i]:["Top end","Bottom end"][i]}));
 }
 type Props={target:NudgeTarget|null;stepMm:number;onStep:(mm:number)=>void;onNudge:(way:NudgeDirection)=>void;onStretch:(end:"start"|"end",longer:boolean)=>void;
- whole:boolean;joined:boolean;onWhole:(v:boolean)=>void;onJoined:(v:boolean)=>void;onGroup:()=>void;onSquare:()=>void;onDelete:()=>void;onMark:(m:PlanMarker|null)=>void;grouped:number};
-export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,onWhole,onJoined,onGroup,onSquare,onDelete,onMark,grouped}:Props){
+ whole:boolean;joined:boolean;onWhole:(v:boolean)=>void;onJoined:(v:boolean)=>void;onGroup:()=>void;onSquare:()=>void;onDelete:()=>void;onFlip:(flip:"hinge"|"side")=>void;onMark:(m:PlanMarker|null)=>void;grouped:number};
+export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,onWhole,onJoined,onGroup,onSquare,onDelete,onFlip,onMark,grouped}:Props){
  const wall=target?.kind==="wall"?target.wall:null;
  const title=!target?"Nothing picked":target.kind==="wall"?`Wall · ${mm(planLength(target.wall.start,target.wall.end))} long · ${mm(target.wall.heightM)} high · ${wallAssembly(target.wall.assembly).thicknessMm} thick`:
   target.kind==="ceiling"?`Ceiling · ${mm(target.ceiling.heightM)} high`:target.kind==="slab"?`Slab · ${mm(target.slab.widthM)} × ${mm(target.slab.depthM)} · ${target.slab.thicknessMm} thick`:
@@ -22,6 +22,7 @@ export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,o
  // call the ends by where they sit on the plan, not by the order they were drawn
  const ends=wall?wallEnds(wall):[];
  const pad=(way:NudgeDirection,sign:string,name:string)=><button type="button" className={"nudge-"+way} disabled={!target} aria-label={"Nudge "+name} title={`Nudge ${name} ${stepMm} mm`} onClick={()=>onNudge(way)}>{sign}</button>;
+ const door=target?.kind==="opening"&&target.opening.openingKind==="door"&&(target.opening.doorMechanism??"swing")==="swing";
  return <section className="nudge-card" aria-label="Move what you picked" data-group="walls">
   <strong>{title}</strong>
   {!target&&<p>Click a wall, slab, door, window, ceiling or fitting. Then move it here, or with Ctrl and the arrow keys.</p>}
@@ -39,6 +40,10 @@ export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,o
   {(!target||wall)&&<div className="nudge-row">
    <label><input type="checkbox" checked={whole} onChange={e=>onWhole(e.currentTarget.checked)}/> Move the whole side</label>
    <label><input type="checkbox" checked={joined} onChange={e=>onJoined(e.currentTarget.checked)}/> Keep walls joined</label>
+  </div>}
+  {door&&<div className="nudge-row">
+   <button type="button" title="Key H" onClick={()=>onFlip("hinge")}>Hinge on the other side</button>
+   <button type="button" title="Key K" onClick={()=>onFlip("side")}>Open the other way</button>
   </div>}
   <div className="nudge-row">
    {(!target||wall)&&<button type="button" disabled={!wall} onClick={onGroup}>{wall?.groupId?`Ungroup ${grouped} walls`:"Group whole side"}</button>}

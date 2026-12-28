@@ -93,7 +93,7 @@ export type MenuAction =
   | { area: "number"; action: "start" | "digit" | "erase" | "clear" | "apply" | "cancel";
       field?: NumericDraftField; digit?: string }
   | { area: "wall-angle"; action:"step"|"pivot"|"connected"|"panel"; degrees?:number }
-  | { area: "opening"; action: "drag" | "shift" | "width" | "height" | "mechanism" | "toggle";
+  | { area: "opening"; action: "drag" | "shift" | "width" | "height" | "mechanism" | "toggle" | "flip-hinge" | "flip-side";
       deltaMm: number }
   | { area: "draft"; action: "move" | "stretch" | "nudge" | "rotate" | "duplicate" | "delete";
       direction?: "left" | "right" | "forward" | "back" };
@@ -659,14 +659,14 @@ export function buildMenuLayout(
         {label:"Exact width",action:field("opening-width")},
         {label:"Exact height",action:field("opening-height")},
         {label:"Exact sill",action:field("opening-sill")},
-        ...(opening.openingKind==="door"?[{label:"Type: "+(opening.doorMechanism??"swing"),action:adjust("mechanism",0)},{label:"Open / close",action:adjust("toggle",0)}]:[]),
+        ...(opening.openingKind==="door"?[{label:"Type: "+(opening.doorMechanism??"swing"),action:adjust("mechanism",0)},{label:"Open / close",action:adjust("toggle",0)},...((opening.doorMechanism??"swing")==="swing"?[{label:"Hinge other side",action:adjust("flip-hinge",0)},{label:"Open other way",action:adjust("flip-side",0)}]:[])]:[]),
         {label:"Back to wall",action:questAction("openings")},
       ];
       for(const [i,entry] of controls.entries()) add(entry.label,
         20+(i%3)*315,115+Math.floor(i/3)*79,300,66,entry.action);
       return {buttons,title:opening.openingKind.toUpperCase()+" · "+
         Math.round(opening.widthM*1000)+"×"+Math.round(opening.heightM*1000)+" mm",
-        width:WIDTH,height:510,sections:[{label:"OPENING "+((quest.openingIndex??0)%list.length+1)+"/"+list.length,y:98}],
+        width:WIDTH,height:Math.max(510,130+Math.ceil(controls.length/3)*79),sections:[{label:"OPENING "+((quest.openingIndex??0)%list.length+1)+"/"+list.length,y:98}],
         note:opening.widthUnverified||opening.heightUnverified||opening.sillUnverified||opening.doorSwingUnverified||opening.doorMotionUnverified?
           `${[opening.widthUnverified?"Width unverified":"",opening.heightUnverified?"Height unverified":"",opening.sillUnverified?"Sill unverified":"",opening.doorSwingUnverified?"Door swing unverified; motion disabled":"",opening.doorMotionUnverified?"Door track unverified; motion disabled":""].filter(Boolean).join(" · ")}. Verify against the source before use.`:
           "Draft wall opening only. Changes preserve host and reject overlap."};

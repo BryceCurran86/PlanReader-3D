@@ -84,6 +84,8 @@ export type BuildAction =
   | {kind:"group-door-resize";doors:{proposalId:string;openingId:string}[];field:"widthM"|"heightM";deltaMm:number}
   | {kind:"group-door-finish";doors:{proposalId:string;openingId:string}[];frameColor?:number;finish?:DoorHardwareFinish}
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
+  /** Hinge on the other jamb, or open to the other side of the wall. */
+  | { kind: "flip-door"; proposalId:string; openingId:string; flip:"hinge"|"side" }
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
       field: OpeningField; valueMm: number }
@@ -749,6 +751,15 @@ export function updateBuild(
     if(!wall||!opening||opening.openingKind!=="door"||!["chrome","matte-black","brushed-brass","brushed-nickel"].includes(action.finish)||opening.doorHardware===action.finish)return state;
     const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,doorHardware:action.finish}:o)};
     return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
+  }
+  if(action.kind==="flip-door"){
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId),opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||opening?.openingKind!=="door"||(opening.doorMechanism??"swing")!=="swing")return state;
+    // the builder has now said which way it goes, so it is no longer a guess
+    const {doorSwingUnverified:_s,doorMotionUnverified:_m,...plain}=opening,hinge=opening.doorHingeEnd??"start",side=opening.doorSwingSide??"right";
+    const flipped={...plain,doorMechanism:"swing" as const,doorHingeEnd:action.flip==="hinge"?hinge==="start"?"end" as const:"start" as const:hinge,doorSwingSide:action.flip==="side"?side==="right"?"left" as const:"right" as const:side};
+    const next={...wall,openings:wall.openings.map(o=>o===opening?flipped:o)};
+    return validEditedWall(next)?checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings}):state;
   }
   if(action.kind==="set-door-mechanism"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);

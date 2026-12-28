@@ -598,6 +598,8 @@ export function App() {
       else if (key === "g") groupSelectedSide();
       else if (key === "u") onBuildAction({ kind: "square-up" });
       else if (key === "n") { openToolbox("walls"); onBuildAction({ kind: "tool", tool: "wall" }); }
+      else if (key === "h") flipPickedDoor("hinge");
+      else if (key === "k") flipPickedDoor("side");
       else if (e.key === "Delete") deletePicked();
     };
     window.addEventListener("keydown", onShortcut);
@@ -1268,6 +1270,12 @@ export function App() {
     const ids = wallSide(buildState.walls, pickedWall.proposalId);
     onBuildAction({ kind: "group-walls", proposalIds: ids, groupId: newPlacementId("group") });
     setToolMessage(ids.length > 1 ? `${ids.length} walls grouped. They now move together.` : "This side is a single wall already.");
+  }
+  function flipPickedDoor(flip: "hinge" | "side") {
+    if (picked?.kind !== "opening" || picked.opening.openingKind !== "door") { setToolMessage("Click a door first, then flip it."); return; }
+    if ((picked.opening.doorMechanism ?? "swing") !== "swing") { setToolMessage("This door slides, so it has no hinge to flip."); return; }
+    onBuildAction({ kind: "flip-door", proposalId: picked.wall.proposalId, openingId: picked.opening.openingId, flip });
+    setToolMessage(flip === "hinge" ? "The door is now hinged on the other side." : "The door now opens the other way.");
   }
   function deletePicked() {
     if (!picked) return;
@@ -2664,7 +2672,7 @@ export function App() {
         <h2 className="inspector-title">{TOOLBOXES.find(t => t.id === toolbox)?.label ?? "Plan and files"}{toolbox !== "file" && <button type="button" onClick={() => openToolbox("file")}>Plan and files</button>}</h2>
         {manifest && ["walls", "openings", "rooms", "slabs", "view"].includes(toolbox) && <NudgeCard target={picked} stepMm={nudgeMm} onStep={setNudgeMm} onNudge={nudgePicked} onStretch={stretchPicked}
           whole={!!gestureSettings.wholeSide} joined={gestureSettings.joined !== false} onWhole={wholeSide => changeGesture({ wholeSide })} onJoined={joined => changeGesture({ joined })} onGroup={groupSelectedSide}
-          onSquare={() => onBuildAction({ kind: "square-up" })} onDelete={deletePicked} onMark={setMarker} grouped={pickedWall?.groupId ? buildState.walls.filter(w => w.groupId === pickedWall.groupId).length : 0} />}
+          onSquare={() => onBuildAction({ kind: "square-up" })} onDelete={deletePicked} onFlip={flipPickedDoor} onMark={setMarker} grouped={pickedWall?.groupId ? buildState.walls.filter(w => w.groupId === pickedWall.groupId).length : 0} />}
 
         <section id="panel-plan" {...inBox("file")} aria-label="Plan and revisions">
           <div className="section-block">

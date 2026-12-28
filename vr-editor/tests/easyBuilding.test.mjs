@@ -54,3 +54,10 @@ test("groups, splits and odd slabs come back after saving",()=>{
  const slabs=addIndependentSlab([],"a",levelId,"house",20,20,"l-shape"),back=restoreVrReview(scene,JSON.parse(saveVrReview(scene,b,null,undefined,slabs)));
  assert.equal(back.build.walls[0].groupId,"g1");assert.equal(back.build.walls[1].splitFrom,"old");assert.deepEqual(back.slabs,slabs);
 });
+test("a door flips its hinge and its swing, each twice back to the start; a slider does not",()=>{
+ const wall=w("h",[0,0],[6,0],[{...o("d","door",2,.87),doorMechanism:"swing",doorHingeEnd:"start",doorSwingSide:"right",doorSwingUnverified:true},{...o("s","door",4,.9),doorMechanism:"sliding"}]);
+ let s={...EMPTY_BUILD,walls:[wall]};const flip=(openingId,flip)=>{s=updateBuild(s,{kind:"flip-door",proposalId:"h",openingId,flip},"s","g",STARTING_SIZES);return s.walls[0].openings[0];};
+ let d=flip("d","hinge");assert.deepEqual([d.doorHingeEnd,d.doorSwingSide,d.doorSwingUnverified,d.widthM],["end","right",undefined,.87]);
+ d=flip("d","side");assert.deepEqual([d.doorHingeEnd,d.doorSwingSide],["end","left"]);flip("d","side");d=flip("d","hinge");assert.deepEqual([d.doorHingeEnd,d.doorSwingSide],["start","right"]);
+ const before=s;flip("s","hinge");assert.equal(s,before);
+});

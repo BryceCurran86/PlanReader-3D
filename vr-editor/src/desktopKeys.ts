@@ -15,7 +15,7 @@ export type ToolboxId=typeof TOOLBOXES[number]["id"]|"file";
 export const KEY_GUIDE:readonly {title:string;keys:readonly [string,string][]}[]=[
  {title:"Look and walk",keys:[["← →","Turn your head left or right on the spot"],["↑ ↓","Look up or down"],["W A S D","Walk forward, left, back, right"],["Q / E","Go down / up"],["Shift","Hold to go faster"],["Alt","Hold to go slower"]]},
  {title:"Views",keys:[["F","First person: stand in the house at eye level"],["B","Bird's-eye 3D"],["T","Top view"],["P","2D floor plan"],["O","Turn on the spot, or swing round the house"],["X","Framing view on or off"]]},
- {title:"Move what you picked",keys:[["Ctrl + arrows","Nudge by the step you typed"],["Ctrl + PgUp / PgDn","Raise or lower by the step"],["M","Mouse drags walls, or looks around"],["L","Move one piece, or the whole side"],["J","Keep walls joined, on or off"],["G","Group or ungroup the whole side"],["U","Square up the walls"],["Delete","Delete it"]]},
+ {title:"Move what you picked",keys:[["Ctrl + arrows","Nudge by the step you typed"],["Ctrl + PgUp / PgDn","Raise or lower by the step"],["M","Mouse drags walls, or looks around"],["L","Move one piece, or the whole side"],["J","Keep walls joined, on or off"],["G","Group or ungroup the whole side"],["U","Square up the walls"],["H","Door: hinge on the other side"],["K","Door: open the other way"],["Delete","Delete it"]]},
  {title:"Draw",keys:[["N","New wall"],["Enter","Finish the slab you are drawing"],["Backspace","Take back the last corner"],["Shift","Hold for an angled side"],["Esc","Stop or let go"]]},
  {title:"Everything else",keys:[["1 to 0","Open a toolbox"],["/","Find any option by name"],["Ctrl + Z / Y","Undo / redo"],["Ctrl + S","Save"],["?","Show or hide this list"]]},
 ];
