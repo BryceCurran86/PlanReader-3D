@@ -829,7 +829,8 @@ def build_opening_completeness_audit(
             wall_height_mm=wall_height_mm,
         )
         # Prevent spatial double counting of identical opening boxes.
-        if m.bounds_pdf_pts is not None:
+        # A window the elevation draws over or under another shares its place on the plan and is not the same window.
+        if m.bounds_pdf_pts is not None and not row.get("stacked_with"):
             geom = box(*m.bounds_pdf_pts)
             dup_of = None
             for prev_id, prev_geom in seen_boxes:
