@@ -577,15 +577,19 @@ def _sized_trays(words, shapes, plan: "_Plan", mm: float) -> list[tuple[float, f
     """Trays drawn plain: a rectangle in a wet room with a drain midway along it and its own two sizes printed in it."""
     marks = [s for s in shapes if 40.0 <= s["short"] and s["long"] <= 220.0 and s["short"] >= 0.75 * s["long"]]
     said: list[tuple[float, float, float]] = []
+    pairs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []        # "900x1900" is one tray's size; "1200 HIGH" beside it is no side of it
     for w in words or ():
         x, y, text = (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0, str(w[4]).replace(",", "").strip(" .()")
         if re.fullmatch(r"\d{3,4}(?:\s*[xX×]\s*\d{3,4})?", text) and WET_RE.search(plan.room_at(x, y)):
-            said += [(x, y, float(n)) for n in re.findall(r"\d{3,4}", text) if 700 <= int(n) <= 2400]
+            sizes = [(x, y, float(n)) for n in re.findall(r"\d{3,4}", text) if 700 <= int(n) <= 2400]
+            if len(sizes) == 2:
+                pairs.append((sizes[0], sizes[1]))
+            else:
+                said += sizes
     ups, flats, tol, out = plan.any_lines[True], plan.any_lines[False], 45.0 / mm, []
-    for i, (xa, ya, a) in enumerate(said):
-        for xb, yb, b in said[i + 1:]:
-            if math.dist((xa, ya), (xb, yb)) * mm > 1800.0 or min(a, b) > 1300.0:
-                continue
+    pairs += [(one, other) for i, one in enumerate(said) for other in said[i + 1:]]
+    for (xa, ya, a), (xb, yb, b) in pairs:
+        if math.dist((xa, ya), (xb, yb)) * mm <= 1800.0 and min(a, b) <= 1300.0:
             for wide, high in {(a, b), (b, a)}:
                 for left in ups:
                     x0 = left[0]

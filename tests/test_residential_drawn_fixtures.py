@@ -104,6 +104,13 @@ def test_a_plain_tray_is_known_by_its_printed_size_and_its_drain():
     assert "shower" not in _kinds([tray, drain, *other], rooms, (3000, 2400))       # nor is a tray guessed where no size is printed
 
 
+def test_a_height_noted_beside_a_tray_is_no_side_of_it():
+    tray, shelf, drain, other = rect(0, 100, 1500, 1000), rect(0, 0, 1500, 1200), ring(750, 550, 45), [ring(2700, 2100, 30), ring(2700, 1900, 30)]
+    note = (pt(600), pt(200), pt(800), pt(300), "1200", 0, 0, 0)
+    found = read([tray, shelf, drain, *other], [room("ENS", 0, 0, 3000, 2400)], (3000, 2400), [*SAID, note])
+    assert [[round(v * MM, -2) for v in f["bounds_pt"]] for f in found if f["kind"] == "shower"] == [[0, 100, 1500, 1000]]
+
+
 def test_a_washing_machine_space_is_no_tub():
     rooms = [room("LAUNDRY", 0, 0, 3000, 2400)]
     ink = [rect(0, 0, 2000, 600), rounded(900, 100, 1300, 500), ring(2700, 2100, 30), ring(2700, 1900, 30)]
