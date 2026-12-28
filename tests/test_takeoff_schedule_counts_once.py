@@ -147,3 +147,15 @@ def test_a_deck_area_printed_on_the_upper_floors_own_sheet_stays_there():
         t["roof_and_exterior"] = {"roof_and_drainage": {"outdoor_covered_zones_m2": {}, "outdoor_areas_on_this_sheet_m2": {"DECK": 47.01}}}
     s = build(upper, unread_rooms=["DECK"])
     assert row(s, "outdoor_floor")["quantity"] == 47.01
+
+
+def test_eaves_with_no_width_stay_on_the_list_and_are_held():
+    def roof(basis, plan=None):
+        def change(t):
+            t["roof_and_exterior"] = {"roof_and_drainage": {"status": "PROVISIONAL_ENVELOPE_ESTIMATE", "fascia_lm": 60.8, "eave_overhang_basis": basis, "roof_plan_reading": plan}}
+        return build(change)
+    held = row(roof("eave_overhang_not_documented_on_sheets"), "soffit")
+    assert held["quantity"] is None and held["status"] == "Needs review" and "60.8 m" in held["note"]
+    # a roof plan that shows no eaves, or a floor with no roof edge, asks nothing
+    for s in (roof("eave_overhang_not_documented_on_sheets", {"eave_widths_mm": []}), roof("eave_overhang_not_documented_on_sheets", {"x": 1}), build()):
+        assert not [r for r in s["rows"] if r["key"] == "soffit" and r["quantity"] is None]
