@@ -635,6 +635,19 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         listed=[t for t in taken if t.get('schedule') and ((t.get('complete_trades') or {}).get('electrical_and_plumbing') or {}).get('electrical')]
         wired=[t['complete_trades']['electrical_and_plumbing']['electrical'] for t in listed]
         points_listed_on_each_plan([t['schedule'] for t in listed],[w.get('source_pages') or () if w.get('total_fixture_count') else () for w in wired])
+    first=next((s for r in read if not r.get('already_drawn_on')
+                for s in [((r.get('residential_review') or {}).get('unified_nine_trade_takeoff') or {}).get('schedule')] if s),None)
+    if first:
+        from pb_residential_demolition import add_demolition, demolition_of_the_set
+        def _read_image(image):
+            nonlocal shared_ocr
+            if shared_ocr is None:
+                from pb_parallel_ocr_reads import shared_reader
+                shared_ocr=shared_reader()
+            return shared_ocr(image)
+        try:
+            with fitz.open(source) as doc: add_demolition(first,demolition_of_the_set(doc,_read_image))
+        except (ValueError,RuntimeError,OSError,ImportError): pass  # an extra; the floor plans are read either way
     try:
         from pb_residential_complete_trades import aggregate_multistorey_building_takeoff
         out_report['multistorey_rollup']=aggregate_multistorey_building_takeoff(out_report)

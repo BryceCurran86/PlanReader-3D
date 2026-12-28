@@ -18,9 +18,9 @@ from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA_VERSION = "pb_residential_takeoff_schedule.v1"
 SECTIONS = ("Floors", "Ceilings", "Internal walls", "External walls", "Doors and windows", "Skirting, architraves and cornice",
-            "Wet areas", "Cabinetry", "Framing", "Stairs", "Roof", "Slab", "Insulation", "Electrical and plumbing")
+            "Wet areas", "Cabinetry", "Framing", "Stairs", "Roof", "Slab", "Insulation", "Electrical and plumbing", "Demolition")
 ALL_TRADES = ("Painting", "Plastering", "Flooring", "Tiling", "Waterproofing", "Carpentry", "Cabinetry", "Glazing", "Cladding",
-              "Roofing", "Concreting", "Insulation", "Electrical", "Plumbing")
+              "Roofing", "Concreting", "Insulation", "Electrical", "Plumbing", "Demolition")
 MEASURED, ESTIMATE, REVIEW = "Measured", "Estimate", "Needs review"
 CONFIRMED = "Confirmed by you"
 _TOLERANCE = 0.02
