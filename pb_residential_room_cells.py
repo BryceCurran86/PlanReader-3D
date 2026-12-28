@@ -1173,6 +1173,21 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
         return one.area >= room.area + 0.9 * piece.area and not any(
             g.intersection(room).area >= 0.5 * room.area and g.intersection(piece).area >= 0.3 * piece.area for g in getattr(core, "geoms", [core]))
 
+    passages = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or ()
+                if (o.get("opening_category") or o.get("category")) == "open_passage" and o.get("axis") != "angled" and len(o.get("bounds_pdf_pts") or ()) == 4]
+
+    def through_an_open_passage(piece):
+        """The one room this floor opens into where a passage with no door in it is drawn: the far end of a robe behind its shelves."""
+        reached = {(k, i) for i, p in enumerate(passages) if p.distance(piece) <= gap / 3.0 for k, room in enumerate(shapes)
+                   if not room.is_empty and p.distance(room) <= gap / 3.0}
+        if len({k for k, _i in reached}) != 1:
+            return None, Polygon()
+        k = next(iter(reached))[0]
+        one = unary_union([shapes[k], piece, *(passages[i].buffer(gap / 3.0, join_style=2) for _k, i in reached)])
+        one = one.difference(unary_union([s for j, s in enumerate(shapes) if j != k])).buffer(0)
+        one = max(getattr(one, "geoms", [one]), key=lambda g: g.area)
+        return (k, Polygon(one.exterior, one.interiors)) if is_sound(one) else (None, Polygon())
+
     def is_sound(one) -> bool:
         """The outline as it is written down does not cross itself."""
         return Polygon([(round(x, 3), round(y, 3)) for x, y in one.exterior.coords]).is_valid
@@ -1204,6 +1219,8 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
             # floor with a room name of its own printed in it is that room, not more of the one beside it
             own = [] if piece.area * m2 < MIN_ROOM_M2 else [n for n in dict.fromkeys(t for t, x, y in names if piece.contains(Point(x, y))
                    and not OUTDOOR_SPACE_RE.search(t)) if best is None or n not in (out[best].get("labels") or ())]
+            if best is None and not own and piece.area * m2 > MAX_CUPBOARD_M2:
+                best, joined = through_an_open_passage(piece)
             if best is not None and not own:
                 if str(out[best].get("region_id") or "") in keep:
                     continue
