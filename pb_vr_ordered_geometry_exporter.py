@@ -30,12 +30,11 @@ from typing import Any, Mapping, Optional, Sequence
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
+from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
 VR_ORDERED_EXPORTER_SCHEMA_VERSION = "1.0.0"
 
-_OUTDOOR_UNENCLOSED_RE = re.compile(
-    r"\b(?:PATIO|PORCH|ALFRESCO|VERANDAH|VERANDA|BALCONY|DECK|COURTYARD|TERRACE|CARPORT|DRIVEWAY)\b",
-    re.IGNORECASE,
-)
+_OUTDOOR_UNENCLOSED_RE = re.compile(OUTDOOR_SPACE_RE.pattern + r"|\bDRIVEWAY\b", re.IGNORECASE)      # the take-off's own list
 
 
 _BATHROOM_KINDS = ("shower", "toilet", "bath")

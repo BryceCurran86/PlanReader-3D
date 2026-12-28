@@ -1222,6 +1222,40 @@ HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
 THINNEST_WALL_MM = 40.0
 
 
+def outdoors_kept_outside(regions: Sequence[Mapping[str, Any]], outer_wall, *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """A deck read on through its door into the house gives that piece back to the room it cuts into.
+
+    Only a piece the room closes round on its own is moved; anything else stays as it was read."""
+    from shapely.geometry import Polygon
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE, outline_shape
+
+    out, house = [dict(r) for r in regions], outline_shape(outer_wall)
+    if house is None or house.is_empty or not mm_per_pt:
+        return out
+    m2 = (mm_per_pt / 1000.0) ** 2
+    shape = {i: Polygon(r["polygon_pdf_pts"]).buffer(0) for i, r in enumerate(out) if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3}
+    outdoor = {i for i in shape if OUTDOOR_SPACE_RE.search(str(out[i].get("display_name") or ""))}
+    for i in outdoor:
+        inside = shape[i].intersection(house)
+        if inside.is_empty or inside.area > 0.4 * shape[i].area:
+            continue
+        for k in shape.keys() - outdoor:
+            closed = shape[k].buffer(600.0 / mm_per_pt, join_style=2).buffer(-600.0 / mm_per_pt, join_style=2)
+            for part in getattr(inside.intersection(closed), "geoms", [inside.intersection(closed)]):
+                if part.geom_type != "Polygon" or part.area * m2 < 0.3 or part.buffer(-150.0 / mm_per_pt).is_empty:
+                    continue
+                room = shape[k].union(part).buffer(0.5, join_style=2).buffer(-0.5, join_style=2)
+                rest = shape[i].difference(house)
+                if room.geom_type != "Polygon" or rest.geom_type != "Polygon" or rest.is_empty:
+                    continue
+                for n, new in ((k, room), (i, rest)):
+                    out[n].update(polygon_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in list(new.exterior.coords)[:-1]],
+                                  area_m2=round(float(out[n]["area_m2"]) + (new.area - shape[n].area) * m2, 3))
+                    shape[n] = new
+    return out
+
+
 def without_wall_slits(regions, *, mm_per_pt: float) -> list[dict[str, Any]]:
     """Two lines side by side inside a room are thinner than any wall: the floor runs across, and no skirting runs round them."""
     from shapely.geometry import Polygon
