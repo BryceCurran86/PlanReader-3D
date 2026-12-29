@@ -2313,6 +2313,16 @@ def detect_drawn_plan_openings(
                  if tag in given and tag not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
                 mm_per_pt=mm_per_pt, weight=0.7 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far], widths=given,
             ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        if angled_walls:
+            from pb_residential_glass_at_posts import glass_from_wall_to_post
+            read_so_far = [*(doors.get("openings") or ()), *others]
+            carried = {str(o.get("label") or "").upper() for o in read_so_far}
+            unserved = [(t, (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in [*words, *tag_words]
+                        if (t := str(w[4]).strip().upper()) not in carried]
+            others += [g for g in glass_from_wall_to_post(
+                [q[:5] for q in _axis_segments(drawings, set())], unserved,
+                mm_per_pt=mm_per_pt, weight=0.97 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far])
+                if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)
         name_by_printed_sizes([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
         at_tags = sizes_at_door_tags([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
