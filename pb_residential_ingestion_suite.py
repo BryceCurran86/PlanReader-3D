@@ -744,7 +744,7 @@ _OUTLINED_ROOM_RE = re.compile(
     r"PANTRY|P['\u2019\u00b4]?TRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|PAVILION|STUDIO|FLEX(?:IBLE)?\s+ROOM|(?<!\S\s)FLEXIBLE(?=\s*$)|"
     r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?|"
-    r"LANDING|LUNCH\s*ROOM|MEETING(?:\s*ROOM)?|MULTI[\s-]?FUNCTION(?:\s*ROOM)?|CARE\s?TAKER|BULKY\s+WASTE|DOG\s+WASH)\b",
+    r"LUNCH\s*ROOM|MEETING(?:\s*ROOM)?|MULTI[\s-]?FUNCTION(?:\s*ROOM)?|CARE\s?TAKER|BULKY\s+WASTE|DOG\s+WASH)\b",
     re.IGNORECASE,
 )
 _ROOM_ABBREVIATIONS = {"POR": "PORCH", "ALF": "ALFRESCO", "VER": "VERANDAH"}
@@ -2479,7 +2479,9 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_room_cells import named_by_what_is_printed_inside, outdoors_kept_outside, without_wall_slits
         from pb_residential_rooms_with_their_area import rooms_with_their_area_printed
         regions = rooms_with_their_area_printed(regions, [*(native_words or ()), *(w[:5] for w in ocr_words or ())], mm_per_pt=mm_per_pt)
-        regions = named_by_what_is_printed_inside(regions, names_printed)
+        # a landing names a space already found: by itself the word is as often the top of the steps outside
+        landings = [("LANDING", (w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0) for w in [*(native_words or ()), *(ocr_words or ())] if str(w[4]).strip().upper() == "LANDING"]
+        regions = named_by_what_is_printed_inside(regions, [*names_printed, *landings])
         regions = outdoors_kept_outside(regions, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
         regions = without_boxes_of_notes(regions, names_printed, native_words)

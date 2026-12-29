@@ -5,8 +5,8 @@ from pb_residential_room_cells import named_by_what_is_printed_inside, spelled_o
 
 def test_short_names_are_rooms_and_spelled_out():
     assert spelled_out("P'WDR") == "POWDER" and spelled_out("P'DR") == "POWDER" and spelled_out("SCUL") == "SCULLERY"
-    assert all(_OUTLINED_ROOM_RE.search(t) for t in ("P'WDR", "SCUL", "LANDING", "MEETING", "MULTI-FUNCTION ROOM", "CARE TAKER", "DOG WASH"))
-    assert not _OUTLINED_ROOM_RE.search("SCULPTURE")
+    assert all(_OUTLINED_ROOM_RE.search(t) for t in ("P'WDR", "SCUL", "MEETING", "MULTI-FUNCTION ROOM", "CARE TAKER", "DOG WASH"))
+    assert not any(_OUTLINED_ROOM_RE.search(t) for t in ("SCULPTURE", "LANDING"))          # a landing can be the steps outside
 
 
 def test_a_nameless_space_takes_the_name_printed_in_it():

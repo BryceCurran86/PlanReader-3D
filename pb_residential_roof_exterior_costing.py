@@ -571,6 +571,14 @@ def extract_and_measure_roof_exterior_envelope(
             widths = Counter(int(v) for v in ocr_eave_widths_mm).most_common()
             if len(widths) == 1 or widths[0][1] > widths[1][1]:
                 eave_overhang_mm, eave_basis = widths[0][0], "printed_dimension_labelled_eave"
+        if eave_overhang_mm is None and mm_per_pt and footprint is not None and not outer_wall_unread and not (storey or {}).get("storey_above") and 0 <= floor_plan_page_index < len(doc):
+            from pb_residential_eaves_on_the_floor_plan import eave_width_drawn
+
+            for outline in (footprint, footprint_without_decks):
+                if eave_overhang_mm is None and outline is not None:
+                    eave_overhang_mm = eave_width_drawn(doc[floor_plan_page_index], outline, mm_per_pt=float(mm_per_pt))
+            if eave_overhang_mm is not None:
+                eave_basis = "broken_roof_line_on_the_floor_plan"
         # Prefer roof plan for downpipe count, fallback to floor plan then other sheets
         dp_priority = list(roof_pages) + [floor_plan_page_index] + [
             i for i in all_pages if i not in roof_pages and i != floor_plan_page_index

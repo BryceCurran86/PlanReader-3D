@@ -742,6 +742,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     said = "Measured on the roof plan" + (f", which prints {drawn['printed_roof_area_m2']:g} m²" if drawn.get("printed_roof_area_m2") else "") if drawn else ""
     if not said and roof.get("eave_overhang_basis") == "eave_overhang_not_documented_on_sheets":
         said = "No eaves width is given on the plans, so the roof is measured to the outside wall only: add the eaves if it has them"
+    elif not said and roof.get("eave_overhang_basis") == "broken_roof_line_on_the_floor_plan":
+        said = f"Eaves {roof.get('eave_overhang_mm')} mm wide, measured to the broken roof line on the floor plan"
     main, patio = _num(roof.get("sloped_main_roof_sheeting_area_m2")), _num(roof.get("secondary_patio_roof_sheeting_area_m2"))
     if main is not None:
         if patio:
