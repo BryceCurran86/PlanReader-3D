@@ -1,6 +1,8 @@
 """Closed source-raster inside-face review, never physical or metric authority."""
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import picture_info
+
 
 def source_neutral_line_barrier(rgb, *, pixels_per_pt):
     """Original neutral ink barrier; never extends or closes unpainted runs."""
@@ -346,7 +348,7 @@ def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boun
         if viewport is None:
             return (), "raster_perimeter_viewport_invalid_or_ambiguous"
     tiles = []
-    for info in page.get_image_info(xrefs=True):
+    for info in picture_info(page):
         xref = info.get("xref")
         if xref not in source_raster_xrefs or type(xref) is not int or xref <= 0:
             continue

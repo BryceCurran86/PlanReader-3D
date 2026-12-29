@@ -150,6 +150,24 @@ def once_per_page(page, kind, compute):
     return value
 
 
+_ORIGINAL_GET_IMAGE_INFO = fitz.Page.get_image_info
+
+
+def picture_info(page):
+    """``page.get_image_info(xrefs=True)`` once per page in a source run.
+
+    Finding each picture's number means decoding and hashing every picture on the sheet, which is slow on a shaded
+    elevation. The numbers belong to one copy of the file, so the page's own list of them is part of the key.
+    """
+    if not isinstance(page, fitz.Page) or fitz.Page.get_image_info is not _ORIGINAL_GET_IMAGE_INFO:
+        return page.get_image_info(xrefs=True)
+    listed = tuple(page.get_images(full=True))
+    if not listed:
+        return page.get_image_info(xrefs=True)       # nothing to hash
+    kind = ("picture-info", page.rotation, tuple(page.rect), listed)
+    return once_per_page(page, kind, lambda: page.get_image_info(xrefs=True))
+
+
 def page_text(page, option="text"):
     """``page.get_text(option)`` for "text", "words" or "blocks", read once per page in a source run.
 

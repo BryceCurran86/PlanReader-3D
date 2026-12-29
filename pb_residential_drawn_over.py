@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Sequence
 
+from pb_shared_native_vector_inventory import picture_info
+
 WHITE = 0.98
 EDGE_PT = 0.35                  # a line along the edge of a patch is half under it, and the patch draws its own edge again
 LEAST_LEFT_PT = 0.2
@@ -142,7 +144,7 @@ def white_pictures(page: Any, *, mm_per_pt: float) -> list[tuple[int, Any]]:
 
     out, plain = [], {}
     painted = [(k, what[1]) for k, what in enumerate(page.get_bboxlog()) if "image" in what[0]]
-    for info in page.get_image_info(xrefs=True):
+    for info in picture_info(page):
         x0, y0, x1, y1 = info["bbox"]
         long, deep = max(x1 - x0, y1 - y0) * mm_per_pt, min(x1 - x0, y1 - y0) * mm_per_pt
         xref = int(info.get("xref") or 0)

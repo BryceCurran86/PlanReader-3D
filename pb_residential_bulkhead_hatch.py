@@ -119,7 +119,12 @@ def _hatch_beside(strokes: Sequence[dict[str, Any]], x0: float, y0: float, y1: f
     beside = [s for s in strokes if x0 - 12 * height <= s["box"][0] and s["box"][2] <= x0
               and s["box"][3] >= y0 - 2 * height and s["box"][1] <= y1 + 3 * height]
     swatch: list[dict[str, Any]] = []
+    tried: set[tuple[Any, ...]] = set()
     for s in beside:
+        look = (s["angle"], s["pen"], tuple(s["color"]))
+        if look in tried:                 # drawn just like one already tried: it gathers the same strokes
+            continue
+        tried.add(look)
         same = [t for t in beside if _same_hatch(t, s["angle"], s["pen"], s["color"])]
         swatch = max(swatch, same, key=len)
     if len(swatch) < MIN_STROKES:

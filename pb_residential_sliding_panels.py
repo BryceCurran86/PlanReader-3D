@@ -333,8 +333,9 @@ def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[s
         if not names or wide < 1200.0:
             continue
         full = []
-        for level in sorted({round(s[1], 1) for s in lines if s[0] == axis and abs(s[1] - off) * mm <= TAG_REACH_MM}):
-            drawn = [(s[2], s[3]) for s in lines if s[0] == axis and abs(s[1] - level) <= 0.12]
+        about = [s for s in lines if s[0] == axis and abs(s[1] - off) <= TAG_REACH_MM / mm + 1.0]      # a level is within 0.05 of its line
+        for level in sorted({round(s[1], 1) for s in about if abs(s[1] - off) * mm <= TAG_REACH_MM}):
+            drawn = [(s[2], s[3]) for s in about if abs(s[1] - level) <= 0.12]
             for lo, hi in {*drawn, *map(tuple, _join(drawn, 0.5))}:          # alone, or joined: a wall line can carry on from it
                 if PRINTED_SIZE_SHARE[0] * wide <= (hi - lo) * mm <= PRINTED_SIZE_SHARE[1] * wide and lo <= along <= hi:
                     full.append((level, lo, hi))
@@ -348,7 +349,8 @@ def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[s
         band = max(bands, key=len)
         b0, b1, lo, hi = band[0][0], max(g[0] for g in band), min(g[1] for g in band), max(g[2] for g in band)
         glass: list[list[float]] = []
-        for s in sorted(lines, key=lambda s: s[2]):
+        in_band = [s for s in lines if s[0] == axis and b0 - 0.3 <= s[1] <= b1 + 0.3]
+        for s in sorted(in_band, key=lambda s: s[2]):
             long = (s[3] - s[2]) * mm
             if s[0] == axis and b0 - 0.3 <= s[1] <= b1 + 0.3 and MIN_GLASS_SHARE * wide <= long < 0.8 * wide and lo - 0.5 <= s[2] and s[3] <= hi + 0.5:
                 if not glass or s[2] >= glass[-1][1] - LAP_MM[1] / mm:

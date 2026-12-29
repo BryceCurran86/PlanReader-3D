@@ -11,6 +11,7 @@ def review_ring_dimension_conflicts(page, report):
     """Nominate dimension ink on a rejected ring without changing wall evidence."""
     import math
     import fitz
+    import shapely
     from shapely.geometry import LineString, Point
     from shapely.ops import nearest_points
     from shapely.strtree import STRtree
@@ -80,8 +81,9 @@ def review_ring_dimension_conflicts(page, report):
 
     ring_zone = ring.buffer(0.02)
     axes = []
-    for identifier, line in lines:
-        if line.intersection(ring_zone).length < 1.0:
+    along_ring = shapely.length(shapely.intersection([line for _, line in lines], ring_zone))
+    for (identifier, line), shared in zip(lines, along_ring):
+        if shared < 1.0:
             continue
         x0, y0, x1, y1 = segments[identifier]
         dx, dy = x1-x0, y1-y0

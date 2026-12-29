@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from pb_shared_native_vector_inventory import picture_info
+
 MOSTLY_PICTURE = 0.8
 FEW_DRAWINGS = 60
 FEW_WORDS = 25
@@ -57,7 +59,7 @@ def _tiles_alone(page: Any) -> Any:
 
     out = fitz.open()
     new = out.new_page(width=page.rect.width, height=page.rect.height)
-    for info in page.get_image_info(xrefs=True):
+    for info in picture_info(page):
         if info.get("xref"):
             new.insert_image(fitz.Rect(info["bbox"]), stream=page.parent.extract_image(info["xref"])["image"], keep_proportion=False)
     return out

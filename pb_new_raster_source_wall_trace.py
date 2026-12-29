@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import math
 from typing import Any
 
+from pb_shared_native_vector_inventory import picture_info
+
 
 @dataclass(frozen=True)
 class RasterSourceSegmentTrace:
@@ -73,7 +75,7 @@ def trace_source_raster_wall_lines(
     scale_y=height/max(rect.height,.01)
     stitched=Image.new("RGB",(width,height),(255,255,255))
     source=page.parent
-    source_info=page.get_image_info(xrefs=True)
+    source_info=picture_info(page)
     inserted=0
     used_tile_xrefs=set()
     for info in source_info:

@@ -9,6 +9,7 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
+import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize, unary_union
 from shapely.strtree import STRtree
@@ -177,7 +178,7 @@ def _closed_shapes(strokes, mm: float, pen_mm: float = 7.0) -> list[Polygon]:
 
     pen = pen_mm / mm
     lines = [LineString([a, b]) for a, b, dashed in strokes if not dashed and math.dist(a, b) * mm <= 2300.0]
-    ink = unary_union([g.buffer(pen, quad_segs=1, cap_style=3) for g in lines])
+    ink = unary_union(shapely.buffer(lines, pen, quad_segs=1, cap_style="square"))
     out: list[Polygon] = []
     for g in getattr(ink, "geoms", [ink]):
         for ring in g.interiors:

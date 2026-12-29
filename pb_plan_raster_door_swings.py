@@ -26,6 +26,7 @@ import numpy as np
 
 from pb_opening_tag_normalization import normalize_opening_tag
 from pb_plan_door_swing_geometry import page_is_floor_plan
+from pb_shared_native_vector_inventory import picture_info
 
 _DARK_MEAN_MAX = 50.0
 _MIN_COUNT = 2
@@ -157,7 +158,7 @@ def extract_interior_plan_door_swings(
         if not page_is_floor_plan(text):
             continue
         try:
-            infos = page.get_image_info(xrefs=True)
+            infos = picture_info(page)
         except Exception:
             infos = []
         for info in infos:
@@ -311,7 +312,7 @@ def extract_exterior_plan_door_swings(
         if not page_is_floor_plan(text):
             continue
         try:
-            infos = page.get_image_info(xrefs=True)
+            infos = picture_info(page)
         except Exception:
             infos = []
         for info in infos:

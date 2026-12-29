@@ -498,9 +498,40 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                         shared_ocr.begin(height_sheet_images(doc[i]))
         except (ValueError,RuntimeError,OSError,AttributeError,TypeError,KeyError):
             pass  # reading ahead only saves time; every read still happens where it is needed
+    waking=None
+    def _wake_the_reader(page_index):
+        """Load the text reader and begin this plan's lettering while the strict tracer has its turn: it hands most plans on.
+
+        The sheet is drawn here, on this thread; only the reader itself runs beside the tracing. Same pixels, same reading.
+        """
+        nonlocal waking
+        if shared_ocr is not None or waking is not None: return
+        try:
+            from pb_parallel_ocr_reads import parallel_reader
+            from pb_residential_ingestion_suite import plan_sheet_images
+            with fitz.open(source) as doc: images=[part[2] for part in plan_sheet_images(doc[page_index])]
+        except (ValueError,RuntimeError,OSError,ImportError):
+            return
+        def wake():
+            reader=parallel_reader()             # None on a small host: it loads its one reader only when that is needed
+            if reader is not None: reader.begin(images)
+            return reader
+        from concurrent.futures import ThreadPoolExecutor
+        worker=ThreadPoolExecutor(max_workers=1)
+        waking=worker.submit(wake)
+        worker.shutdown(wait=False)
+    def _reader_awake():
+        """The reader begun beside the tracing, once it is ready; None when there is none."""
+        nonlocal waking,shared_ocr
+        if waking is not None:
+            begun,waking=waking,None
+            try: shared_ocr=begun.result()
+            except Exception: pass  # asked for again where it is needed
+        return shared_ocr
     def _outlined_review(page_index,stages):
         nonlocal shared_ocr
         from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
+        _reader_awake()
         if shared_ocr is None:
             try:
                 from pb_parallel_ocr_reads import shared_reader
@@ -573,6 +604,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 result,dimension_stage=_outlined_review(d.page_index,stages)
             else:
                 dimension_review=None
+                if route=='native_vector': _wake_the_reader(d.page_index)
                 try:
                     exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
                     stages.require_identity(exterior)
@@ -670,7 +702,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             reports[slot]=dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
                                quantity_authorized=False,commercial_publishable=False,
                                pipeline_receipt=stages.receipt(accepted=False,reason=reason))
-    if hasattr(shared_ocr,'forget_ahead'): shared_ocr.forget_ahead()
+    if hasattr(_reader_awake(),'forget_ahead'): shared_ocr.forget_ahead()
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     selected=[r['page_index'] for r in reports]
     out_report=dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,
