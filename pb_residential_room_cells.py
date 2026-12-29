@@ -11,7 +11,6 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
-from pb_residential_stair_wells import stair_shape
 from pb_page_lettering import page_lettering
 from pb_residential_stair_wells import FEWEST_TREADS_TO_A_STOREY, stair_shape
 
