@@ -2486,6 +2486,9 @@ def trace_outlined_vector_floor_plan(
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
         regions = without_boxes_of_notes(regions, names_printed, native_words)
         regions = corrected_rooms(regions, page_index, mm_per_pt)
+        if drawn_openings.get("abstained_arcs"):
+            from pb_residential_swings_not_doors import shower_screens
+            drawn_openings = dict(drawn_openings, abstained_arcs=shower_screens(drawn_openings["abstained_arcs"], regions, drw, mm_per_pt))
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 

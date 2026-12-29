@@ -1894,7 +1894,8 @@ def _what_they_are(abstained, arcs, drawings, mm_per_pt) -> list[dict[str, Any]]
     left = {k: a for k, a in left.items() if a is not None}
     why = told_apart(list(left.values()), drawings, mm_per_pt) if left and mm_per_pt else {}
     named = {k: why[i] for i, k in enumerate(left) if i in why}
-    return [dict(x, reason=named[k]) if k in named else x for k, x in enumerate(abstained)]
+    return [dict(x, reason=named[k]) if k in named else dict(x, swing_ends_pdf_pts=[[round(v, 3) for v in e] for e in (left[k].start, left[k].end)]) if k in left else x
+            for k, x in enumerate(abstained)]
 
 
 def still_unnamed(panels, openings, mm_per_pt) -> list[dict[str, Any]]:
@@ -2048,13 +2049,17 @@ def detect_drawn_plan_openings(
     loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
     # last, for the swings no wall has placed: a figure can be printed beside the open leaf as well as in the doorway
     if loose and mm_per_pt and mm_per_pt > 0:
-        from pb_residential_door_frames import doorways_with_their_width_printed, less_the_doorways
+        from pb_residential_door_frames import doorways_of_leaves_that_meet, doorways_with_their_width_printed, less_the_doorways
 
         thick = sorted(float(o["wall_thickness_mm"]) for o in doors.get("openings") or () if o.get("wall_thickness_mm"))
         printed = doorways_with_their_width_printed(
             drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], [*words, *(tag_words or ())],
             mm_per_pt=mm_per_pt, wall_mm=thick[len(thick) // 2] if thick else 110.0, solid_walls=solid_walls or (),
             taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
+        met = doorways_of_leaves_that_meet(
+            [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], mm_per_pt=mm_per_pt,
+            wall_mm=thick[len(thick) // 2] if thick else 110.0, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
+        printed = met + [p for p in printed if not any(_overlap(p["bounds_pdf_pts"], q["bounds_pdf_pts"]) for q in met)]
         if printed:
             kept = less_the_doorways(gap_rows, printed, mm_per_pt) + printed
             hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept, words=words,

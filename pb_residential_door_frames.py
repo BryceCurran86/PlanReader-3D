@@ -168,6 +168,46 @@ def doorways_with_their_width_printed(drawings: Sequence[Mapping[str, Any]], arc
     return out
 
 
+LEAST_OF_A_PAIR_MM, LEAVES_MEET_MM = 550.0, 45.0      # narrower pairs are cupboards
+
+
+def doorways_of_leaves_that_meet(arcs: Sequence[Any], *, mm_per_pt: float, wall_mm: float, taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
+    """A gap for each pair of leaves of one width, opening the same way, that shut against each other: French doors hung between posts.
+
+    Where the two swings touch, on the line between their hinges, is where the doors shut, so the doorway runs from hinge to hinge
+    whatever is drawn beside it.
+    """
+    if not mm_per_pt or mm_per_pt <= 0:
+        return []
+    mm, pairs = mm_per_pt, []
+    for i, a in enumerate(arcs):
+        for j in range(i + 1, len(arcs)):
+            b = arcs[j]
+            if min(a.radius_pt, b.radius_pt) * mm < LEAST_OF_A_PAIR_MM or abs(a.radius_pt - b.radius_pt) * mm > WIDTH_AGREES_MM:
+                continue
+            axis = 0 if abs(a.centre[0] - b.centre[0]) >= abs(a.centre[1] - b.centre[1]) else 1
+            if abs(a.centre[1 - axis] - b.centre[1 - axis]) * mm > LEAVES_MEET_MM or abs(math.dist(a.centre, b.centre) - a.radius_pt - b.radius_pt) * mm > LEAVES_MEET_MM:
+                continue
+            (sa, oa), (sb, ob) = (sorted((q.start, q.end), key=lambda e, q=q: abs(e[1 - axis] - q.centre[1 - axis])) for q in (a, b))
+            level = (a.centre[1 - axis] + b.centre[1 - axis]) / 2.0
+            if math.dist(sa, sb) * mm > 2 * LEAVES_MEET_MM or abs(sa[1 - axis] - level) * mm > LEAVES_MEET_MM or (oa[1 - axis] - level) * (ob[1 - axis] - level) <= 0:
+                continue
+            side = -math.copysign(1.0, oa[1 - axis] - level)      # the wall is behind the leaves as they open
+            lo, hi = sorted((a.centre[axis], b.centre[axis]))
+            m, n = sorted((level, level + side * wall_mm / mm))
+            pairs.append((i, j, axis, (lo, m, hi, n) if axis == 0 else (m, lo, n, hi)))
+    out = []
+    for i, j, axis, box in pairs:
+        if any((i in p[:2] or j in p[:2]) and p[:2] != (i, j) for p in pairs):
+            continue                                              # one leaf shuts against two others: neither is sure
+        if any(min(box[2], t[2]) - max(box[0], t[0]) > 0.5 and min(box[3], t[3]) - max(box[1], t[1]) > 0.5 for t in taken):
+            continue
+        out.append({"axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                    "gap_width_mm": round((box[axis + 2] - box[axis]) * mm, 1), "wall_thickness_mm": round(wall_mm, 1), "glazing_line_count": 0,
+                    "inner_line_intervals_pdf_pts": [], "gap_kind": "between_drawn_jambs"})
+    return out
+
+
 def rest_of_the_gap(gap: Mapping[str, Any], frame: Mapping[str, Any], mm_per_pt: float) -> list[dict[str, Any]]:
     """What a wider gap has left beside the framed door in it: the glass next to an entry door."""
     k = 0 if gap["axis"] == "horizontal" else 1
@@ -196,4 +236,4 @@ def less_the_doorways(gaps, doorways, mm_per_pt: float) -> list[dict[str, Any]]:
     return kept
 
 
-__all__ = ["less_the_doorways", "doorways_in_their_frames", "doorways_with_their_width_printed", "rest_of_the_gap"]
+__all__ = ["doorways_of_leaves_that_meet", "less_the_doorways", "doorways_in_their_frames", "doorways_with_their_width_printed", "rest_of_the_gap"]
