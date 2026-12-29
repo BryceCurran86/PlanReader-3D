@@ -2005,21 +2005,6 @@ def detect_drawn_plan_openings(
                                       region_of_interest=region_of_interest, id_prefix="door")
             if resolved(hung) > resolved(doors):
                 gap_rows, doors = kept + framed, hung
-    loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
-    if loose and mm_per_pt and mm_per_pt > 0:
-        from pb_residential_door_frames import doorways_with_their_width_printed, less_the_doorways
-
-        thick = sorted(float(o["wall_thickness_mm"]) for o in doors.get("openings") or () if o.get("wall_thickness_mm"))
-        printed = doorways_with_their_width_printed(
-            drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], [*words, *(tag_words or ())],
-            mm_per_pt=mm_per_pt, wall_mm=thick[len(thick) // 2] if thick else 110.0, solid_walls=solid_walls or (),
-            taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
-        if printed:
-            kept = less_the_doorways(gap_rows, printed, mm_per_pt) + printed
-            hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept, words=words,
-                                      region_of_interest=region_of_interest, id_prefix="door")
-            if resolved(hung) > resolved(doors):
-                gap_rows, doors = kept, hung
     if solid_walls and mm_per_pt and mm_per_pt > 0:
         loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
         extra = [g for g in gaps_between_solid_walls(
@@ -2060,6 +2045,22 @@ def detect_drawn_plan_openings(
             gap_rows = [g for g in gap_rows if not any(_overlap(g["bounds_pdf_pts"], e) for e in (*leaves_read, *(e["bounds_pdf_pts"] for e in swung)))] + swung
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
+    loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
+    # last, for the swings no wall has placed: a figure can be printed beside the open leaf as well as in the doorway
+    if loose and mm_per_pt and mm_per_pt > 0:
+        from pb_residential_door_frames import doorways_with_their_width_printed, less_the_doorways
+
+        thick = sorted(float(o["wall_thickness_mm"]) for o in doors.get("openings") or () if o.get("wall_thickness_mm"))
+        printed = doorways_with_their_width_printed(
+            drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], [*words, *(tag_words or ())],
+            mm_per_pt=mm_per_pt, wall_mm=thick[len(thick) // 2] if thick else 110.0, solid_walls=solid_walls or (),
+            taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
+        if printed:
+            kept = less_the_doorways(gap_rows, printed, mm_per_pt) + printed
+            hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept, words=words,
+                                      region_of_interest=region_of_interest, id_prefix="door")
+            if resolved(hung) > resolved(doors):
+                gap_rows, doors = kept, hung
     if mm_per_pt and mm_per_pt > 0:
         framed = [g for g in frames_between_heavy_walls(
             drawings, mm_per_pt=mm_per_pt, wall_stroke_pt=weight, exclude_paths=arc_paths | leaf_paths,
