@@ -28,7 +28,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pb_once_per_drawing import once_per_drawing
@@ -235,27 +235,52 @@ def dash_chains(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list
         n = math.dist(p, q)
         return ((p[0] - q[0]) / n, (p[1] - q[1]) / n)
 
+    import numpy as np
+
+    styles: dict[tuple[Any, ...], int] = {}
+    ends = np.array([(a[0], a[1], b[0], b[1]) for _, a, b, _ in dashes])
+    style_of = np.array([styles.setdefault(d[3], len(styles)) for d in dashes])
+    run = ends[:, 2:] - ends[:, :2]
+    run = run / np.hypot(run[:, 0], run[:, 1])[:, None]
+    around: dict[tuple[int, int], Any] = {}
+
+    def near(gx: int, gy: int):
+        """The dash ends in a cell and the eight round it, in the order they are looked at."""
+        found = around.get((gx, gy))
+        if found is None:
+            row = np.array([m for dx in (-1, 0, 1) for dy in (-1, 0, 1) for m in grid.get((gx + dx, gy + dy), ())], dtype=int).reshape(-1, 2)
+            j, f = row[:, 0], row[:, 1]
+            found = around[(gx, gy)] = (row, np.where(f[:, None] == 0, ends[j, :2], ends[j, 2:]), np.where(f[:, None] == 0, -run[j], run[j]), style_of[j])
+        return found
+
+    chosen: dict[tuple[int, int], tuple[int, int] | None] = {}
+
     def best(k: int, e: int) -> tuple[int, int] | None:
+        if (k, e) in chosen:
+            return chosen[(k, e)]
         p = end_pt(k, e)
         out = outward(k, e)
-        gx, gy = int(p[0] // cell), int(p[1] // cell)
+        row, at, inward, style = near(int(p[0] // cell), int(p[1] // cell))
+        # most are ruled out together, a hair generously; what is left is settled one by one
+        off = at - np.array(p)
+        gaps = np.hypot(off[:, 0], off[:, 1])
+        keep = (style == style_of[k]) & (gaps <= max(max_gap, _JOIN_TOL_PT) + 1e-6) & (-(inward @ np.array(out)) >= cos_turn - 1e-6)
         choice, choice_d = None, None
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for j, f in grid.get((gx + dx, gy + dy), ()):
-                    if j == k or dashes[j][3] != dashes[k][3]:
-                        continue
-                    q = end_pt(j, f)
-                    gap = math.dist(p, q)
-                    if gap > (_JOIN_TOL_PT if k in chords or j in chords else max_gap):
-                        continue
-                    other_in = outward(j, f)
-                    if -(out[0] * other_in[0] + out[1] * other_in[1]) < cos_turn:
-                        continue
-                    if gap > 1e-6 and (out[0] * (q[0] - p[0]) + out[1] * (q[1] - p[1])) / gap < cos_turn:
-                        continue
-                    if choice_d is None or gap < choice_d:
-                        choice, choice_d = (j, f), gap
+        for j, f in row[keep].tolist():
+            if j == k:
+                continue
+            q = end_pt(j, f)
+            gap = math.dist(p, q)
+            if gap > (_JOIN_TOL_PT if k in chords or j in chords else max_gap):
+                continue
+            other_in = outward(j, f)
+            if -(out[0] * other_in[0] + out[1] * other_in[1]) < cos_turn:
+                continue
+            if gap > 1e-6 and (out[0] * (q[0] - p[0]) + out[1] * (q[1] - p[1])) / gap < cos_turn:
+                continue
+            if choice_d is None or gap < choice_d:
+                choice, choice_d = (j, f), gap
+        chosen[(k, e)] = choice
         return choice
 
     link: dict[tuple[int, int], tuple[int, int]] = {}
@@ -330,7 +355,22 @@ def _sweep_deg(cx: float, cy: float, pts: Sequence[tuple[float, float]]) -> floa
 @once_per_drawing
 def find_swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[SwingArc]:
     """Door swings drawn as dark quarter circles; on a sheet that draws none dark, those drawn in pale grey."""
-    return _swing_arcs(drawings, mm_per_pt) or _swing_arcs(drawings, mm_per_pt, PALE_SWING_LIGHTEST)
+    return (_without_curved_walls(_swing_arcs(drawings, mm_per_pt), mm_per_pt)
+            or _without_curved_walls(_swing_arcs(drawings, mm_per_pt, PALE_SWING_LIGHTEST), mm_per_pt))
+
+
+CURVED_WALL_MM = (70.0, 270.0)
+
+
+def _without_curved_walls(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[SwingArc]:
+    """Two curves round one centre, a wall's thickness apart and turning through the same corner, are the faces of a curved wall."""
+    def faces(a, b):
+        if not CURVED_WALL_MM[0] <= abs(a.radius_pt - b.radius_pt) * mm_per_pt <= CURVED_WALL_MM[1] or math.dist(a.centre, b.centre) * mm_per_pt > 10.0:
+            return False
+        way = lambda arc, end: ((end[0] - arc.centre[0]) / arc.radius_pt, (end[1] - arc.centre[1]) / arc.radius_pt)
+        sa, ea, sb, eb = way(a, a.start), way(a, a.end), way(b, b.start), way(b, b.end)
+        return min(max(math.dist(sa, sb), math.dist(ea, eb)), max(math.dist(sa, eb), math.dist(ea, sb))) <= 0.05
+    return [a for a in arcs if not any(b is not a and faces(a, b) for b in arcs)]
 
 
 def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightest: float = 0.45) -> list[SwingArc]:
@@ -560,6 +600,23 @@ def _bind_printed_width(centre, radius_pt, leaves: int, measured_leaf_mm: float,
     return float(best[2]), best[3]
 
 
+DRAWN_AGAIN_MM = 12.0
+
+
+def each_drawn_once(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[SwingArc]:
+    """A swing drawn again on top of itself is one door, not two that claim the same gap."""
+    near, out = DRAWN_AGAIN_MM / mm_per_pt, []
+    for a in arcs:
+        for i, b in enumerate(out):
+            if (math.dist(a.centre, b.centre) <= near and abs(a.radius_pt - b.radius_pt) <= near
+                    and min(max(math.dist(a.start, s), math.dist(a.end, e)) for s, e in ((b.start, b.end), (b.end, b.start))) <= 2 * near):
+                out[i] = replace(b, member_paths=tuple(dict.fromkeys((*b.paths, *a.paths))))
+                break
+        else:
+            out.append(a)
+    return out
+
+
 def detect_swing_doors(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -574,7 +631,7 @@ def detect_swing_doors(
             "quantity_authorized": False, "commercial_publishable": False}
     if not mm_per_pt or mm_per_pt <= 0:
         return dict(base, status="ABSTAINED", reason="scale_unauthenticated", arc_count=0, openings=[], abstained_arcs=[])
-    arcs = find_swing_arcs(drawings, mm_per_pt)
+    arcs = each_drawn_once(find_swing_arcs(drawings, mm_per_pt), mm_per_pt)
     if region_of_interest is not None:
         x0, y0, x1, y1 = region_of_interest
         arcs = [a for a in arcs if x0 <= a.centre[0] <= x1 and y0 <= a.centre[1] <= y1]
@@ -612,7 +669,7 @@ def detect_swing_doors(
             eb = min((b.start, b.end), key=lambda e: math.dist(e, mid))
             if math.dist(ea, mid) > tol or math.dist(eb, mid) > tol:
                 continue
-            m = matching(a.centre, b.centre)
+            m = matching(a.centre, b.centre) or beside(a.centre, b.centre, "between_drawn_jambs")
             if len(m) == 1:
                 used_arcs.update({i, j})
                 groups.append(("double_swing", [(a, ea), (b, eb)], m[0]))

@@ -379,7 +379,9 @@ def storeys_of_the_set(reports,page_titles,payload):
         for group in groups:
             here=[r for r in plans if int(r['page_index']) in group]
             storeys.update(stacked_storeys(here))
-        for group in groups:
+        # a second look once one building of the set has shown that its plans stand apart as their titles do
+        for group,layout_known in [*((g,False) for g in groups),*((g,True) for g in groups)]:
+            if layout_known and not any(s.get('stacked_by')=='outer_walls_and_titles' for s in storeys.values()): break
             here=[r for r in plans if int(r['page_index']) in group]
             unproven=[i for i in group if storeys.get(i,{}).get('stacking_unproven')]
             if not unproven: continue
@@ -401,9 +403,11 @@ def storeys_of_the_set(reports,page_titles,payload):
                     for i in (lower,upper):
                         if i not in seen: seen[i]=sheet_lines(title_doc[i])
                     return seen[lower],seen[upper],seen['frame']
-                from pb_residential_storey_footprints import lifts_named
+                from pb_residential_storey_footprints import level_lines, lifts_named, title_place
                 def _lifts_on(i): return lifts_named(title_doc[i])
-                by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on)
+                by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on,
+                                                     title_on=lambda i:title_place(title_doc[i]),layout_known=layout_known,
+                                                     level_lines_on=lambda i:level_lines(title_doc[i]))
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)
@@ -425,6 +429,14 @@ def storeys_of_the_set(reports,page_titles,payload):
             for r in reports:
                 if r.get('status')=='CANDIDATE' and draws_several_storeys(r,storey_doc[r['page_index']].get_text()):
                     storeys.setdefault(int(r['page_index']),{})['may_count_twice']=True
+            from pb_residential_floor_rise import level_of_the_floor, rises_on_elevations, rises_to_the_next_floor
+            from pb_residential_numbered_storey_heights import storeys_and_sizes
+            spans={int(r['page_index']):storey_span(sheet_storey_title((storey_doc[r['page_index']].get_text() or '').splitlines()) or page_titles.get(int(r['page_index']))) for r in plans}
+            if len(plans)>1 or any(spans.values()):
+                here={int(r['page_index']):(spans[int(r['page_index'])],level_of_the_floor(storey_doc[r['page_index']].get_text('words'),r['regions'])) for r in plans}
+                drawn=[storeys_and_sizes(storey_doc[i])[0] for i in range(len(storey_doc)) if i not in here]
+                for i,rise in {**rises_on_elevations([s for s in drawn if s],spans),**rises_to_the_next_floor(here)}.items():
+                    storeys.setdefault(i,{})['rise_to_next_floor_mm']=rise
     except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
         raise RuntimeError('ordered_geometry_storey_reconciliation_failed') from exc
     return storeys
@@ -486,9 +498,40 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                         shared_ocr.begin(height_sheet_images(doc[i]))
         except (ValueError,RuntimeError,OSError,AttributeError,TypeError,KeyError):
             pass  # reading ahead only saves time; every read still happens where it is needed
+    waking=None
+    def _wake_the_reader(page_index):
+        """Load the text reader and begin this plan's lettering while the strict tracer has its turn: it hands most plans on.
+
+        The sheet is drawn here, on this thread; only the reader itself runs beside the tracing. Same pixels, same reading.
+        """
+        nonlocal waking
+        if shared_ocr is not None or waking is not None: return
+        try:
+            from pb_parallel_ocr_reads import parallel_reader
+            from pb_residential_ingestion_suite import plan_sheet_images
+            with fitz.open(source) as doc: images=[part[2] for part in plan_sheet_images(doc[page_index])]
+        except (ValueError,RuntimeError,OSError,ImportError):
+            return
+        def wake():
+            reader=parallel_reader()             # None on a small host: it loads its one reader only when that is needed
+            if reader is not None: reader.begin(images)
+            return reader
+        from concurrent.futures import ThreadPoolExecutor
+        worker=ThreadPoolExecutor(max_workers=1)
+        waking=worker.submit(wake)
+        worker.shutdown(wait=False)
+    def _reader_awake():
+        """The reader begun beside the tracing, once it is ready; None when there is none."""
+        nonlocal waking,shared_ocr
+        if waking is not None:
+            begun,waking=waking,None
+            try: shared_ocr=begun.result()
+            except Exception: pass  # asked for again where it is needed
+        return shared_ocr
     def _outlined_review(page_index,stages):
         nonlocal shared_ocr
         from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
+        _reader_awake()
         if shared_ocr is None:
             try:
                 from pb_parallel_ocr_reads import shared_reader
@@ -561,6 +604,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 result,dimension_stage=_outlined_review(d.page_index,stages)
             else:
                 dimension_review=None
+                if route=='native_vector': _wake_the_reader(d.page_index)
                 try:
                     exterior,_=source_native_trace_preview(source,d.page_index,exterior_only=True,include_preview_png=False)
                     stages.require_identity(exterior)
@@ -658,7 +702,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             reports[slot]=dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
                                quantity_authorized=False,commercial_publishable=False,
                                pipeline_receipt=stages.receipt(accepted=False,reason=reason))
-    if hasattr(shared_ocr,'forget_ahead'): shared_ocr.forget_ahead()
+    if hasattr(_reader_awake(),'forget_ahead'): shared_ocr.forget_ahead()
     if sha256(source.read_bytes()).hexdigest()!=digest: raise ValueError('source_changed_during_pipeline')
     selected=[r['page_index'] for r in reports]
     out_report=dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,
@@ -767,11 +811,14 @@ def render_colour_coded_trace_overlay(page, result):
                 sh.commit()
 
         # 2. Openings: Doors (green), Windows (orange), Open passages (yellow)
+        # The picture says what the take-off counted, so a passage it settled on is not coloured as a window.
+        taken = (result.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}
+        counted_as = {str(o.get("opening_id")): o.get("opening_category") for o in taken.get("openings") or ()}
         for op in result.get("openings") or ():
             b = op.get("bounds_pdf_pts")
             if not (isinstance(b, (list, tuple)) and len(b) == 4):
                 continue
-            cat = classify_opening_category(op)
+            cat = counted_as.get(str(op.get("opening_id"))) or classify_opening_category(op)
             if cat == "window":
                 col = WINDOW_ORANGE
             elif cat == "open_passage":

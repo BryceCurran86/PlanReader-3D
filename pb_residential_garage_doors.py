@@ -7,7 +7,10 @@ from typing import Any, Sequence
 MIN_WIDE_MM, MAX_WIDE_MM = 1900.0, 6500.0
 WALL_MM = (70.0, 400.0)
 NAME_REACH_MM = 1800.0               # the note is usually printed inside the garage, over the open door
+NOTE_REACH_MM = 2700.0               # and a note, not a tag, may stand as far in as the raised door comes
 _ONE_WORD = re.compile(r"^SECTIONAL$|^ROLLER$|^ROLLERDOOR$|^RD\s*-?\s*\d{1,2}$|^GD\s*-?\s*\d{1,2}$")
+# drawn lettering is read a line at a time
+_WHOLE_NOTE = re.compile(r"^(?:SECTIONAL|ROLLER|PANEL\s?LIFT|TILT|GARAGE)(?:\s(?:OVERHEAD|O/?H|GARAGE|PANEL\s?LIFT|PANEL|LIFT|ROLLER))*\sDOORS?$")
 _TWO_WORDS = {"PANEL": "LIFT", "PANELIFT": "DOOR", "TILT": "DOOR", "GARAGE": "DOOR"}
 
 
@@ -30,7 +33,7 @@ def garage_door_names(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, 
     rows = [(str(w[4]).strip().strip(".,()").upper(), *(float(v) for v in tuple(w)[:4])) for w in words or ()]
     out = []
     for text, x0, y0, x1, y1 in rows:
-        ok = bool(_ONE_WORD.match(text))
+        ok = bool(_ONE_WORD.match(text) or _WHOLE_NOTE.match(text))
         if not ok and text in _TWO_WORDS:
             size = min(x1 - x0, y1 - y0)
             ok = any(t.startswith(_TWO_WORDS[text]) and max(a0 - x1, x0 - a1, 0) <= 1.2 * size and max(b0 - y1, y0 - b1, 0) <= 1.2 * size
@@ -43,6 +46,10 @@ def garage_door_names(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, 
 def _least_width(name: str) -> float:
     """A roller door can be as narrow as a doorway; the other kinds are for cars."""
     return 800.0 if name.startswith(("R", "GD")) else MIN_WIDE_MM
+
+
+def _reach(name: str) -> float:
+    return NAME_REACH_MM if re.search(r"\d", name) else NOTE_REACH_MM
 
 
 def _distance(box, x: float, y: float, axis: int) -> float | None:
@@ -63,7 +70,7 @@ def name_garage_doors(openings, names, *, mm_per_pt: float) -> list[tuple[str, f
             if not _least_width(name[0]) <= wide <= MAX_WIDE_MM or str(o.get("label") or "").upper().startswith("W"):
                 continue
             d = _distance(o["bounds_pdf_pts"], name[1], name[2], 0 if o.get("axis") == "horizontal" else 1)
-            if d is not None and d * mm_per_pt <= NAME_REACH_MM and (best is None or d < best[0]):
+            if d is not None and d * mm_per_pt <= _reach(name[0]) and (best is None or d < best[0]):
                 best = (d, o)
         if best is None:
             left.append(name)
@@ -85,7 +92,7 @@ def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=(), print
         most, frame = (exact + 40.0, 60.0 * pt) if exact else (MAX_WIDE_MM, 0.4)
         for axis in (0, 1):
             at, off = (x, y) if axis == 0 else (y, x)
-            reach = NAME_REACH_MM * pt + WALL_MM[1] * pt
+            reach = _reach(name) * pt + WALL_MM[1] * pt
             ends = [(k, lo, hi) for ax, k, lo, hi in segs if ax != axis and WALL_MM[0] <= (hi - lo) * mm_per_pt <= WALL_MM[1] + 100.0
                     and abs((lo + hi) / 2 - off) <= reach and abs(k - at) <= MAX_WIDE_MM * pt]
             runs = [(k, lo, hi) for ax, k, lo, hi in segs if ax == axis and abs(k - off) <= reach]
@@ -106,7 +113,7 @@ def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=(), print
                     if not door or not all(beyond) or through and (max(through) - min(through)) * mm_per_pt >= WALL_MM[0] - 5.0:
                         continue
                     d = max(b0 - off, off - b1, 0.0)
-                    if d * mm_per_pt <= NAME_REACH_MM:
+                    if d * mm_per_pt <= _reach(name):
                         fits.append((round(d * mm_per_pt / 100.0), q - p, -(b1 - b0), axis, p, b0, q, b1, len(door)))
         if not fits:
             continue

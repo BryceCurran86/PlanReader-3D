@@ -200,6 +200,7 @@ def _without_attachments(cells, rooms_all, room_names, mm_per_pt: float):
     Worked inwards from the edge. A space goes when it is wider than any wall, no traced room lies in it and no room name is
     printed in it. The wall behind it is then the edge, and stays because it is as thin as a wall.
     """
+    import shapely
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
 
@@ -207,20 +208,36 @@ def _without_attachments(cells, rooms_all, room_names, mm_per_pt: float):
     half = WALL_CELL_MM / 2.0 / mm_per_pt
     room = MAX_ROOM_M2 * (1000.0 / mm_per_pt) ** 2     # names are printed in size strings and area tables too, outside the house
 
+    known: dict[int, bool] = {}
+
+    def is_wide(c) -> bool:
+        x0, y0, x1, y1 = c.bounds
+        return min(x1 - x0, y1 - y0) >= 2.0 * half and not c.buffer(-half, join_style=2).is_empty
+
     def wide(c) -> bool:
-        return not c.buffer(-half, join_style=2).is_empty
+        if id(c) not in known:
+            known[id(c)] = is_wide(c)
+        return known[id(c)]
 
     def is_attachment(c) -> bool:
         # the space itself, or what its outer edge goes round: a pad drawn round a tank is as wide as the pad, not its rim
-        return any(wide(s) and s.intersection(rooms_all).area < 0.2 * s.area and not (s.area <= room and any(s.contains(n) for n in names))
-                   for s in ((c, Polygon(c.exterior)) if c.interiors else (c,)))
+        return any(broad(s) and s.intersection(rooms_all).area < 0.2 * s.area and not (s.area <= room and any(s.contains(n) for n in names))
+                   for s, broad in (((c, wide), (Polygon(c.exterior), is_wide)) if c.interiors else ((c, wide),)))
 
-    loose = [c for c in cells if is_attachment(c)]
-    kept = [c for c in cells if not is_attachment(c)]
+    cells = list(cells)
+    # a sheet can close thousands of cells: the plainly narrow ones are told apart together
+    x0, y0, x1, y1 = shapely.bounds(cells).reshape(-1, 4).T
+    known.update((id(c), False) for c, broad in zip(cells, (x1 - x0 >= 2.0 * half) & (y1 - y0 >= 2.0 * half)) if not broad)
+    apart = [is_attachment(c) for c in cells]
+    loose = [c for c, out in zip(cells, apart) if out]
+    kept = [c for c, out in zip(cells, apart) if not out]
+    fixed = unary_union(kept) if loose else None      # joined once: only the loose ones change from round to round
     while loose:
-        edge = unary_union([*kept, *loose])
+        edge = unary_union([fixed, *loose])
         rim = unary_union([g.exterior for g in getattr(edge, "geoms", [edge])]).buffer(0.2)
-        inner = [c for c in loose if c.exterior.intersection(rim).length <= 1.0]
+        shapely.prepare(rim)                     # most lie well inside and never meet the edge
+        inner = [c for c, meets in zip(loose, shapely.intersects(rim, shapely.get_exterior_ring(loose)))
+                 if not meets or c.exterior.intersection(rim).length <= 1.0]
         if len(inner) == len(loose):
             break
         loose = inner
@@ -229,8 +246,9 @@ def _without_attachments(cells, rooms_all, room_names, mm_per_pt: float):
     if not spaces:
         return kept + loose
     reach = unary_union(spaces).buffer(BUMP_DEPTH_MM / mm_per_pt, join_style=2)
-    walls = [c.intersection(reach) for c in kept + loose if not wide(c)]
-    return spaces + [w for w in walls if w.area > 0]
+    narrow = [c for c in kept + loose if not wide(c)]
+    walls = shapely.intersection(narrow, reach)
+    return spaces + [w for w, area in zip(walls, shapely.area(walls)) if area > 0]
 
 
 NEAR_THE_HOUSE_MM = 4000.0

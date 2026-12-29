@@ -198,3 +198,57 @@ def test_a_framed_note_and_a_space_only_a_dimension_line_names_are_no_rooms():
     beyond, bath = box("gap-closed-region-1", 280, 280, 380, 400), box("gap-closed-region-2", 280, 480, 380, 560)
     names = [("ROBE", 314.0, 303.0), ("BATH", 314.0, 503.0)]
     assert [r["region_id"] for r in without_boxes_of_notes([note, kitchen, beyond, bath], names, words)] == ["outlined-region-1", "gap-closed-region-2"]
+
+
+def test_a_white_picture_over_a_wall_is_a_patch_and_what_is_drawn_after_it_stays():
+    import fitz
+
+    from pb_residential_drawn_over import white_pictures
+
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=400)
+    page.draw_line((50, 100), (350, 100), width=0.8)
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 100, 14), 0)
+    pix.clear_with(255)
+    page.insert_image(fitz.Rect(100, 99, 125, 102.5), pixmap=pix)
+    page.draw_line((100, 101), (125, 101), width=0.2)
+    pix.clear_with(120)
+    page.insert_image(fitz.Rect(200, 99, 225, 102.5), pixmap=pix)
+    page = fitz.open(stream=doc.tobytes(), filetype="pdf")[0]
+    (at, shape), = white_pictures(page, mm_per_pt=35.28)
+    assert [round(v) for v in shape.bounds] == [100, 99, 125, 102]
+    before, after = [d["seqno"] for d in page.get_drawings()]
+    assert before < at < after
+
+
+def test_a_patch_with_the_doors_own_width_on_it_is_still_an_opening():
+    from types import SimpleNamespace
+
+    import fitz
+
+    from pb_residential_drawn_over import whole_plan_as_seen
+
+    line = lambda *p: {"items": [("l", fitz.Point(p[0], p[1]), fitz.Point(p[2], p[3]))], "color": (0, 0, 0), "fill": None, "rect": fitz.Rect(min(p[0], p[2]), min(p[1], p[3]), max(p[0], p[2]) + 0.1, max(p[1], p[3]) + 0.1)}
+    drawings = [line(0, 100, 400, 100), line(0, 103, 400, 103)]
+    drawings += [{"items": [("re", fitz.Rect(x, 99.6, x + 27, 103.4), 1)], "color": None, "fill": (1, 1, 1), "rect": fitz.Rect(x, 99.6, x + 27, 103.4)} for x in (50, 150, 250)]
+    swings = [SimpleNamespace(centre=(x + 1.0, 103.0), radius_pt=24.6) for x in (50, 150, 250)]
+    named = lambda text: [(x + 8, 100, x + 18, 103, text) for x in (50, 150, 250)]
+    assert whole_plan_as_seen(drawings, swings, named("870"), mm_per_pt=35.28) is not None
+    assert whole_plan_as_seen(drawings, swings, named("HALL"), mm_per_pt=35.28) is None
+    assert whole_plan_as_seen(drawings, swings, named("2400"), mm_per_pt=35.28) is None
+
+
+def test_a_patch_with_a_door_width_and_no_opening_read_is_that_door():
+    import fitz
+
+    from pb_residential_drawn_over import doors_named_on_their_patch
+
+    line = lambda *p: {"items": [("l", fitz.Point(p[0], p[1]), fitz.Point(p[2], p[3]))], "color": (0, 0, 0), "fill": None}
+    patch = lambda x: {"items": [("re", fitz.Rect(x, 99.6, x + 27, 103.4), 1)], "color": None, "fill": (1, 1, 1)}
+    leaf = {"items": [("re", fitz.Rect(28, 101, 52, 102), 1)], "color": (0, 0, 0), "fill": None}
+    drawings = [line(0, 100, 400, 100), line(0, 103, 400, 103), patch(50), patch(150), patch(250), leaf]
+    words = [(58, 100, 68, 103, "870"), (158, 100, 168, 103, "870"), (258, 100, 268, 103, "NOTE")]
+    slider, door = doors_named_on_their_patch(drawings, words, [], mm_per_pt=35.28)
+    assert (slider["opening_category"], slider["printed_width_mm"]) == ("cavity_slider", 870.0) and door["opening_category"] == "door"
+    assert [round(o["bounds_pdf_pts"][0]) for o in doors_named_on_their_patch(drawings, words, [[151, 100, 176, 103]], mm_per_pt=35.28)] == [50]
+    assert doors_named_on_their_patch(drawings[2:], words, [], mm_per_pt=35.28) == []                 # no wall under it

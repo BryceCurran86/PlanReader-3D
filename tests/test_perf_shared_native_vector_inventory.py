@@ -84,3 +84,64 @@ def test_source_run_reuses_exact_reopened_vectors_words_and_render(monkeypatch):
     with inventory.shared_native_inventory_scope(), fitz.open(stream=data, filetype="pdf") as doc:
         assert inventory.shared_native_words(doc[0]) == expected_words
         assert calls["get_text"] == 3
+
+
+def test_a_source_run_looks_up_a_sheets_pictures_once_and_again_when_one_is_added(monkeypatch):
+    import pb_shared_native_vector_inventory as inventory
+
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 8, 8), False)
+    pix.set_rect(pix.irect, (10, 90, 200))
+    with fitz.open() as doc:
+        page = doc.new_page(width=200, height=150)
+        page.insert_image(fitz.Rect(20, 20, 80, 80), pixmap=pix)
+        data = doc.tobytes()
+    original, calls = fitz.Page.get_image_info, []
+
+    def counted(page, *args, **kwargs):
+        calls.append(kwargs)
+        return original(page, *args, **kwargs)
+
+    monkeypatch.setattr(fitz.Page, "get_image_info", counted)
+    monkeypatch.setattr(inventory, "_ORIGINAL_GET_IMAGE_INFO", counted)
+
+    @inventory.shared_native_inventory_scope()
+    def run():
+        with fitz.open(stream=data, filetype="pdf") as one:
+            first = inventory.picture_info(one[0])
+        with fitz.open(stream=data, filetype="pdf") as two:
+            page = two[0]
+            assert inventory.picture_info(page) == first and len(calls) == 1
+            assert first[0]["xref"] > 0
+            page.insert_image(fitz.Rect(100, 20, 160, 80), pixmap=pix)
+            assert len(inventory.picture_info(page)) == 2
+
+    run()
+
+
+def test_a_plan_reads_the_same_with_and_without_readers_begun_early(monkeypatch, tmp_path):
+    import json
+
+    import pb_parallel_ocr_reads as reads
+    from pb_geometry_fixed_wall_pipeline import run_ordered_geometry
+    from tests.test_residential_apartment_block_end_to_end import flats
+
+    path = tmp_path / "plan.pdf"
+    with fitz.open() as doc:
+        flats(doc, "GROUND FLOOR PLAN", 0)
+        doc.save(path)
+    begun = []
+
+    def read(early):
+        class Early:
+            begin = lambda self, images: begun.append(len(images))
+            forget_ahead = lambda self: None
+            __call__ = lambda self, image: None
+
+        monkeypatch.setattr(reads, "parallel_reader", lambda: Early() if early else None)
+        monkeypatch.setattr(reads, "shared_reader", lambda: lambda image: None)
+        return json.dumps(run_ordered_geometry(path), sort_keys=True, default=str)
+
+    small = read(False)
+    assert not begun
+    assert '"CANDIDATE"' in small and "BED 1" in small
+    assert read(True) == small and begun[0] == 4

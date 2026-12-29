@@ -38,6 +38,8 @@ import fitz
 import numpy as np
 from PIL import Image
 
+from pb_shared_native_vector_inventory import picture_info
+
 try:
     import pytesseract
 except ImportError:  # pragma: no cover - exercised only where the optional
@@ -427,7 +429,7 @@ def _nms(marks: Sequence[PlanInstanceMark], dist: float = 12.0) -> List[PlanInst
 def extract_marks_from_page(page: fitz.Page, page_num: int) -> List[PlanInstanceMark]:
     hits: List[PlanInstanceMark] = []
     try:
-        infos = page.get_image_info(xrefs=True)
+        infos = picture_info(page)
     except Exception:
         infos = []
     # Preserve OCR from qualifying embedded image regions even when a PDF printer

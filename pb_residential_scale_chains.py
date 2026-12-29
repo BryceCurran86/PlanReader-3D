@@ -456,6 +456,26 @@ def areas_confirm_scale(regions: Iterable[Mapping[str, Any]], printed: Iterable[
     return len(right) >= MIN_ROOMS_TO_SET_SCALE and 2 * len(right) >= len(pairs)
 
 
+PAPER_PT = {"A0": (2383.94, 3370.39), "A1": (1683.78, 2383.94), "A2": (1190.55, 1683.78), "A3": (841.89, 1190.55), "A4": (595.28, 841.89)}
+_SCALE_AT_PAPER_RE = re.compile(r"\b1\s*:\s*(\d{2,3})\b\W{0,4}(?:@|\bAT\b|\bON\b)\W{0,3}(A[0-4])\b", re.IGNORECASE)
+_PAPER_NAMED_RE = re.compile(r"\b(?:PAPER|SHEET|PAGE)\s+SIZE\W{0,4}(?:ISO\s+)?(A[0-4])\b", re.IGNORECASE)
+
+
+def paper_confirms_scale(text: str, page_size: tuple[float, float], mm_per_pt: float) -> bool:
+    """Whether the sheet names the paper its scale is for and is that paper: "1:100 @ A3", or "Scale: 1:100" with "Paper size: A3".
+
+    A plan saved on other paper than it was drawn for is what puts a printed scale out."""
+    plain = " ".join(str(text or "").split())
+    ratio = float(mm_per_pt) * 72.0 / 25.4
+    paper = {p.upper() for n, p in _SCALE_AT_PAPER_RE.findall(plain) if abs(int(n) / ratio - 1.0) <= 0.005}
+    if not paper:
+        sizes = {p.upper() for p in _PAPER_NAMED_RE.findall(plain)}
+        scales = {int(n) for n in re.findall(r"\b1\s*:\s*(\d{2,3})\b", plain)}
+        paper = sizes if len(sizes) == 1 and len(scales) == 1 and abs(scales.pop() / ratio - 1.0) <= 0.005 else set()
+    sides = tuple(sorted(float(v) for v in page_size))
+    return len(paper) == 1 and all(abs(a / b - 1.0) <= 0.005 for a, b in zip(sides, PAPER_PT[paper.pop()]))
+
+
 def doors_confirm_scale(openings: Iterable[Mapping[str, Any]]) -> bool:
     """Whether the doors drawn on the plan are the width doors are made.
 

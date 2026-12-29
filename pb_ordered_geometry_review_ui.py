@@ -882,7 +882,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 if live_cost and live_cost.get("lines"):
                                     st.download_button(
                                         "Download Branded Client Quote (PDF)",
-                                        data=generate_client_quote_pdf(live_cost, project_meta=_p_meta, company_profile=saved_rb, signoff=signoff),
+                                        data=generate_client_quote_pdf(live_cost, project_meta=_p_meta, company_profile=saved_rb,
+                                                                       signoff=signoff,
+                                                                       unresolved=int((nine_trade.get("schedule") or {}).get("rows_needing_review") or 0)),
                                         file_name=f"planreader_page_{page['page_index']+1}_client_quote.pdf",
                                         mime="application/pdf",
                                         key=f"ordered_quote_pdf_{workspace_id}_{document_id}_{page['page_index']}",
@@ -914,7 +916,10 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     )
                                     st.download_button(
                                         "Download Visual Audit Evidence Pack (PDF)",
-                                        data=generate_visual_audit_evidence_pdf(page, project_meta=_p_meta),
+                                        data=generate_visual_audit_evidence_pdf(
+                                            page, project_meta=_p_meta,
+                                            overlay_png_bytes=ordered_review_overlay(st.session_state, source, report, page["page_index"], colour_coded=True),
+                                        ),
                                         file_name=f"planreader_page_{page['page_index']+1}_visual_audit.pdf",
                                         mime="application/pdf",
                                         key=f"ordered_audit_pdf_{workspace_id}_{document_id}_{page['page_index']}",

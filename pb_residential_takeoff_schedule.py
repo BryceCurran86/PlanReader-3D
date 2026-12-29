@@ -225,7 +225,7 @@ MOST_LEFT_OUT, MOST_LEFT_OUT_SHARE = 2, 0.125
 
 def openings_seen_but_not_placed(audit: Mapping[str, Any] | None, placed: int) -> int:
     """Door swings and sliding panels the plan draws that no wall opening was found for, when they are too many to call the count complete; else 0."""
-    swings = [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") != "wall_gap_claimed_twice"]
+    swings = [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") not in ("wall_gap_claimed_twice", "cupboard_door", "no_leaf_drawn", "pivot_screen")]
     left = len(swings) + len((audit or {}).get("sliding_panels_without_a_name") or ())
     return left if left > MOST_LEFT_OUT or (left and left / (left + placed) > MOST_LEFT_OUT_SHARE) else 0
 

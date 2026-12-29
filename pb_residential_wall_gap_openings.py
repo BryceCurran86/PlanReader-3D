@@ -538,6 +538,24 @@ def _wall_readings(drawings) -> list[tuple[float, set[int] | None]]:
     return [(w - 1e-6, None) for w in weights] + [(w - 1e-6, on_layers) for w in layer_weights]
 
 
+def _in_solid_fill(drawings, axis: int, p: float, q: float, m: float, n: float) -> bool:
+    """Whether a dark filled shape covers the middle of the place: that is wall, however its edges look."""
+    from shapely.geometry import Point, Polygon
+
+    spots = [((p + (q - p) * k), (m + n) / 2) for k in (0.25, 0.5, 0.75)]
+    spots = [s if axis == 0 else s[::-1] for s in spots]
+    for d in drawings:
+        fill, r = d.get("fill"), d.get("rect")
+        if fill is None or max(fill) > 0.75 or r is None or not any(r[0] <= x <= r[2] and r[1] <= y <= r[3] for x, y in spots):
+            continue
+        ring = [tuple(i[1]) for i in d.get("items") or () if i[0] == "l"]
+        if any(i[0] in ("re", "qu") for i in d.get("items") or ()):
+            return True
+        if len(ring) >= 3 and any(Polygon(ring).buffer(0).contains(Point(s)) for s in spots):
+            return True
+    return False
+
+
 def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
     """Doorways whose two jambs are drawn, for swings that close across no gap because a line runs over the threshold.
 
@@ -550,7 +568,7 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
     segs = [(ax, level, lo, hi, w) for w, ax, level, lo, hi, _i in _axis_segments(drawings, set())]     # a jamb can share a path with the leaf or run on from the arc
     out: list[dict[str, Any]] = []
     for arc in arcs:
-        fits = []
+        fits, corners = [], []
         for end in (arc.start, arc.end):
             dx, dy = end[0] - arc.centre[0], end[1] - arc.centre[1]
             axis = 0 if abs(dx) >= abs(dy) else 1
@@ -586,6 +604,13 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
                     def faces(at):
                         return sorted({round(level, 1) for level, a, b, _w in lines if a <= at <= b})
 
+                    def turns_away(at, way):
+                        """Both faces of a wall standing across, one behind the other, from this jamb on."""
+                        found = sorted({round(k, 1) for (k, _w), spans in caps_around.items() if -0.5 <= (k - at) * way and (k - at) * way * mm_per_pt <= MAX_WALL_MM
+                                        and any(b - a >= 600.0 * pt and a <= off + wide and b >= off - wide for a, b in _merge(spans, 0.2))})
+                        return any(MIN_WALL_MM - 5.0 <= (n - m) * mm_per_pt <= MAX_WALL_MM for i, m in enumerate(found) for n in found[i + 1:])
+
+                    in_a_corner = False
                     sides = [faces(p - 40.0 * pt), faces(q + 40.0 * pt)]     # a stub beside a cross wall can be 50 mm
                     pairs = [[(m, n) for m in f for n in f if MIN_WALL_MM - 5.0 <= (n - m) * mm_per_pt <= MAX_WALL_MM
                               and m - slack <= off <= n + slack and m >= max(p0, q0) - 1.0 and n <= min(p1, q1) + 1.0] for f in sides]
@@ -602,6 +627,9 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
                         far = (q + 250.0 * pt) if bare == 0 else (p - 250.0 * pt)
                         runs = {round(level, 1) for level, a, b, w in lines if a <= far <= b and cross and w >= 0.8 * max(cross)}
                         pairs[bare] = [x for x in pairs[1 - bare] if x[0] in runs and x[1] in runs] if cross else []
+                        if cross and not pairs[bare] and turns_away(p, -1.0) and turns_away(q, 1.0):
+                            pairs[bare] = list(pairs[1 - bare])            # a door in the corner of two walls: each turns away at its jamb
+                            in_a_corner = bool(pairs[bare])
                     shared = [x for x in pairs[0] if any(abs(x[0] - y[0]) <= 0.5 and abs(x[1] - y[1]) <= 0.5 for y in pairs[1])]
                     if not shared:
                         continue
@@ -613,10 +641,15 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
                     if through and (max(through) - min(through)) * mm_per_pt >= MIN_WALL_MM - 5.0:
                         continue      # both faces run on: that is wall
                     key = abs(p - lo) + abs(q - hi)
-                    if best is None or key < best[0]:
+                    if in_a_corner:
+                        if (q - p) * mm_per_pt - arc.radius_pt * mm_per_pt <= 150.0 and not _in_solid_fill(drawings, axis, p, q, m, n):
+                            corners.append((key, axis, p, q, m, n))
+                    elif best is None or key < best[0]:
                         best = (key, axis, p, q, m, n)
             if best:
                 fits.append(best)
+        if not fits and corners and len({(c[1], round(c[2]), round(c[3])) for c in corners}) == 1:
+            fits = [min(corners)]                      # taken only where nothing plainer fits the swing
         if len(fits) != 1:
             continue
         _k, axis, p, q, m, n = fits[0]
@@ -1805,6 +1838,65 @@ def _under_white_patches(drawings, read_so_far, *, mm_per_pt: float, words, tag_
     return out
 
 
+HINGE_AT_THE_JAMB_MM, OFF_THE_GAP_MM, LEAF_IN_GAP_MM = 130.0, 80.0, (-60.0, 200.0)
+
+
+def hang_the_swings_left_over(openings, abstained, arcs, mm_per_pt: float) -> list[dict[str, Any]]:
+    """A gap in a wall read as an open passage, with a swing hung at its jamb that fits it, is that door. Returns the swings still left over.
+
+    ``openings`` are changed in place. A swing at a door already read is that door's too, and is not left over."""
+    if not mm_per_pt or not abstained:
+        return list(abstained)
+    left = [(x, next((a for a in arcs if math.dist(a.centre, x["centre_pdf_pts"]) < 0.01), None)) for x in abstained]
+    gone: set[int] = set()
+    for o in openings:
+        if o.get("opening_category") not in ("open_passage", "door") or not o.get("bounds_pdf_pts"):
+            continue
+        b = [float(v) for v in o["bounds_pdf_pts"]]
+        ax = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        wide = (b[ax + 2] - b[ax]) * mm_per_pt
+        here = []
+        for k, (_x, a) in enumerate(left):
+            if a is None or k in gone:
+                continue
+            c = a.centre
+            end = min((0, 1), key=lambda e: abs(c[ax] - b[ax + 2 * e]))
+            if abs(c[ax] - b[ax + 2 * end]) * mm_per_pt <= HINGE_AT_THE_JAMB_MM and max(b[1 - ax] - c[1 - ax], c[1 - ax] - b[3 - ax]) * mm_per_pt <= OFF_THE_GAP_MM:
+                here.append((k, end, a))
+        fits = lambda leaves: LEAF_IN_GAP_MM[0] <= wide - leaves * mm_per_pt <= LEAF_IN_GAP_MM[1]
+        single = [h for h in here if fits(h[2].radius_pt)]
+        pair = len(here) == 2 and here[0][1] != here[1][1] and abs(here[0][2].radius_pt - here[1][2].radius_pt) <= 0.1 * here[0][2].radius_pt and fits(2 * here[0][2].radius_pt)
+        hung = here if pair else single if len(single) == 1 else []
+        if not hung:
+            continue
+        gone.update(h[0] for h in hung)
+        if o["opening_category"] == "door":
+            continue
+        shut = []
+        for _k, end, a in hung:
+            ends = sorted((a.start, a.end), key=lambda e, a=a, end=end: -(e[ax] - a.centre[ax]) * (1 if end == 0 else -1))
+            shut.append((a, ends[0], ends[1]))
+        o.update(kind="double_swing" if pair else "swing", opening_category="door", detector="drawn_swing_arc",
+                 hinge_pdf_pts=[[round(v, 3) for v in a.centre] for a, _s, _o in shut],
+                 closed_line_pdf_pts=[[round(v, 3) for v in shut[0][0].centre], [round(v, 3) for v in (shut[1][0].centre if pair else shut[0][1])]],
+                 open_leaf_end_pdf_pts=[[round(v, 3) for v in open_] for _a, _s, open_ in shut],
+                 measured_leaf_width_mm=round(sum(a.radius_pt for a, _s, _o in shut) / len(shut) * mm_per_pt, 1), printed_width_mm=o.get("printed_width_mm"), printed_label=o.get("printed_label"),
+                 width_reconciliation_status="drawn_leaf_only_no_printed_width", arc_path_indices=sorted({i for a, _s, _o in shut for i in a.paths}))
+    return [x for k, (x, _a) in enumerate(left) if k not in gone]
+
+
+def _what_they_are(abstained, arcs, drawings, mm_per_pt) -> list[dict[str, Any]]:
+    """The swings no opening was found for, with a cupboard's door or a curve that is no door told from a doorway that was missed."""
+    from pb_residential_swings_not_doors import told_apart
+
+    left = {k: next((a for a in arcs if math.dist(a.centre, x["centre_pdf_pts"]) < 0.01), None) for k, x in enumerate(abstained)
+            if x.get("reason") == "no_unique_wall_gap_for_closed_leaf"}
+    left = {k: a for k, a in left.items() if a is not None}
+    why = told_apart(list(left.values()), drawings, mm_per_pt) if left and mm_per_pt else {}
+    named = {k: why[i] for i, k in enumerate(left) if i in why}
+    return [dict(x, reason=named[k]) if k in named else x for k, x in enumerate(abstained)]
+
+
 def detect_drawn_plan_openings(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -1836,10 +1928,10 @@ def detect_drawn_plan_openings(
         leaf_box_paths,
         _straight_segments,
         detect_swing_doors,
-        find_swing_arcs,
+        each_drawn_once, find_swing_arcs,
     )
 
-    arcs = find_swing_arcs(drawings, mm_per_pt) if mm_per_pt and mm_per_pt > 0 else []
+    arcs = each_drawn_once(find_swing_arcs(drawings, mm_per_pt), mm_per_pt) if mm_per_pt and mm_per_pt > 0 else []
     arc_paths = {i for a in arcs for i in a.paths}
     segs = [s for s in _straight_segments(drawings) if s[0] not in arc_paths]
     hinge_tol = max(0.6, 25.0 / mm_per_pt) if mm_per_pt else 0.6
@@ -1889,6 +1981,23 @@ def detect_drawn_plan_openings(
             gap_rows = gap_rows + extra
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
+    loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") in ("no_unique_wall_gap_for_closed_leaf", "wall_gap_wider_than_leaf_without_drawn_sidelight")]
+    if loose:
+        from pb_residential_door_frames import doorways_in_their_frames, rest_of_the_gap
+
+        framed = doorways_in_their_frames(
+            drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)],
+            mm_per_pt=mm_per_pt, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
+        if framed:
+            kept = []
+            for g in gap_rows:
+                inside = [f for f in framed if _overlap(g["bounds_pdf_pts"], f["bounds_pdf_pts"])]
+                same = [f for f in inside if f["axis"] == g["axis"]]
+                kept += [g] if not inside else rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 else []
+            hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept + framed, words=words,
+                                      region_of_interest=region_of_interest, id_prefix="door")
+            if resolved(hung) > resolved(doors):
+                gap_rows, doors = kept + framed, hung
     if solid_walls and mm_per_pt and mm_per_pt > 0:
         loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
         extra = [g for g in gaps_between_solid_walls(
@@ -2206,6 +2315,7 @@ def detect_drawn_plan_openings(
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
+    abstained = hang_the_swings_left_over(openings, abstained, arcs, mm_per_pt)
     for o in openings if storey else ():
         for key in ("label", "named_by"):
             if re.fullmatch(r"[WD]-?\d{1,3}[A-Z]?", str(o.get(key) or "")):
@@ -2228,7 +2338,7 @@ def detect_drawn_plan_openings(
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
                               "swings_closed": closed, "swings_closed_at_default": first_closed},
-        "abstained_arcs": abstained,
+        "abstained_arcs": _what_they_are(abstained, arcs, drawings, mm_per_pt),
         "not_covered": ["cavity_sliders_without_gap"],
         "one_record_per_gap": True,
         "review_only": True, "quantity_authorized": False, "commercial_publishable": False,

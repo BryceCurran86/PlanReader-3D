@@ -49,3 +49,27 @@ def test_reports_name_the_original_sheet():
                              "floor_plan_page_index": 2, "page_indices": [1, 2], "source_page": 3}, holds)
     assert got == {"pages": [{"page_index": 0, "note": "Level 2 (PDF page 1)", "openings": 2}],
                    "floor_plan_page_index": 0, "page_indices": [1, 0], "source_page": 1}
+
+
+def test_a_key_of_abbreviations_beside_two_titled_plans_is_not_a_third_plan():
+    from pb_sheet_drawing_isolation import _PLAN_TITLE_RE, floor_plan_areas
+
+    plans = [((100.0, 100.0, 400.0, 400.0), 3000), ((600.0, 100.0, 900.0, 400.0), 2500)]
+    titles = [("floor_plan", "Ground Floor Plan (Units 1-4)", (100.0, 430.0, 250.0, 445.0)), ("floor_plan", "First Floor Plan (Units 1-4)", (600.0, 430.0, 750.0, 445.0))]
+    rooms = [(150.0, 150.0), (250.0, 250.0), (650.0, 150.0), (750.0, 250.0), (1450.0, 120.0), (1450.0, 160.0)]
+    key = ((1400.0, 100.0, 1500.0, 700.0), 300)
+    assert len(floor_plan_areas([*plans, key], titles, rooms, 1600.0) or ()) == 2
+    assert floor_plan_areas([*plans, (key[0], 2000)], titles, rooms, 1600.0) is None
+    assert all(_PLAN_TITLE_RE.match(t) for t in ("Ground Floor Plan (Units 1-4)", "Roof Plan (Units 8-9)", "LEVEL ONE PLAN", "Lower Ground Floor Plan"))
+    assert not any(_PLAN_TITLE_RE.match(t) for t in ("Ground Floor Slab Plan", "Existing Floor Plan", "Ground Floor Plan, Lower Ground Floor Plan"))
+
+
+def test_a_roof_plan_beside_two_floor_plans_is_cleared_with_them():
+    from pb_sheet_drawing_isolation import floor_plan_areas
+
+    plans = [((100.0, 100.0, 400.0, 400.0), 3000), ((600.0, 100.0, 900.0, 400.0), 2500), ((1100.0, 100.0, 1400.0, 400.0), 600)]
+    titles = [("floor_plan", "Ground Floor Plan", (100.0, 430.0, 250.0, 445.0)), ("floor_plan", "First Floor Plan", (600.0, 430.0, 750.0, 445.0)), ("roof_plan", "Roof Plan", (1100.0, 430.0, 1200.0, 445.0))]
+    rooms = [(150.0, 150.0), (250.0, 250.0), (650.0, 150.0), (750.0, 250.0)]
+    areas = floor_plan_areas(plans, titles, rooms, 1600.0)
+    assert [a["title"] for a in areas] == ["Ground Floor Plan", "First Floor Plan"]
+    assert all(a["other_drawings_pdf_pts"] == [[1100.0, 100.0, 1400.0, 400.0]] for a in areas)

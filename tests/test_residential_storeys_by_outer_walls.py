@@ -115,3 +115,62 @@ def test_a_roof_that_cannot_be_measured_is_listed_for_review_but_a_basement_list
     held = rows("storey_above_not_traced")["roof"]
     assert held["quantity"] is None and held["status"] == "Needs review" and "was not traced" in held["note"]
     assert "roof" not in rows("under_ground")
+
+
+def test_level_numbers_in_words_and_a_floor_that_was_not_read_between():
+    from pb_residential_storey_footprints import storey_span, storeys_by_their_outer_walls
+
+    assert storey_span("LEVEL ONE PLAN") == (1.0, 1.0) and storey_span("Level Five Plan") == (5.0, 5.0)
+    ring = [[100, 100], [500, 100], [500, 300], [400, 300], [400, 400], [100, 400]]
+    page = lambda i: {"page_index": i, "status": "CANDIDATE", "mm_per_pt": 35.28, "regions": [{"role": "named_region", "display_name": "BED", "polygon_pdf_pts": ring}],
+                      "exterior_wall_envelope": {"status": "CANDIDATE", "outer_ring_pdf_pts": ring}}
+    got = storeys_by_their_outer_walls([page(i) for i in range(3)], {0: "LEVEL ONE PLAN", 1: "LEVEL TWO PLAN", 2: "LEVEL FIVE PLAN"})
+    assert got[0]["storey_above"] and got[0]["outline_above"] is not None
+    assert got[1]["storey_above"] and got[1]["outline_above"] is None           # the floor over it was not read, so its roof is held
+    assert got[2]["storey_below"] and not got[2]["storey_above"]
+
+
+def test_two_plans_on_one_sheet_stand_apart_as_their_titles_do():
+    from shapely.geometry import Polygon, box
+
+    from pb_residential_storey_footprints import _HOME_RE, place_by_titles, sheet_storey_title
+
+    lower = box(100, 100, 400, 400)
+    upper = Polygon([(900, 100), (1150, 100), (1150, 340), (900, 340)])
+    assert place_by_titles(lower, upper, 35.28, (120.0, 500.0), (920.0, 500.0)) == (-800.0, 0.0)
+    assert place_by_titles(lower, upper, 35.28, (120.0, 500.0), (920.0, 520.0)) is None                       # not on one line
+    away = Polygon([(930, 130), (1150, 130), (1150, 340), (930, 340)])
+    assert place_by_titles(lower, away, 35.28, (120.0, 500.0), (920.0, 500.0)) is None                        # no wall stands over a wall
+    assert place_by_titles(lower, away, 35.28, (120.0, 500.0), (920.0, 500.0), layout_known=True) == (-800.0, 0.0)
+    assert sheet_storey_title(["First Floor Plan (Units 1-4)"]) == "First Floor Plan"
+    assert [m.group() for m in _HOME_RE.finditer("Ground Floor Plan (Units 1-4)")] == ["Units 1-4"] and not _HOME_RE.search("Ground Floor Units")
+
+
+def test_a_stair_drawn_on_both_floors_shows_how_they_stand():
+    import numpy as np
+    from shapely.geometry import box
+
+    from pb_residential_storey_footprints import place_by_stair_treads
+
+    treads = lambda x, y, n: np.array([(x, y + 7.0 * k, x + 28.0, y + 7.0 * k) for k in range(n)])
+    lower, upper, well = box(100, 100, 300, 400), box(420, 150, 600, 330), box(500, 200, 530, 300)
+    odd = np.array([(470.0, 100.0, 505.0, 100.0)])
+    got = place_by_stair_treads(lower, upper, 35.28, treads(181, 180, 14), np.concatenate([treads(501, 201, 14), odd]), [well])
+    assert got is not None and abs(got[0] + 320.0) < 1.0 and abs(got[1] + 21.0) < 1.0
+    assert place_by_stair_treads(lower, upper, 35.28, treads(181, 180, 5), treads(501, 201, 14), [well]) is None      # cut short below: it may slide along
+    assert place_by_stair_treads(lower, upper, 35.28, np.empty((0, 4)), treads(501, 201, 14), [well]) is None
+
+
+def test_the_storey_above_drawn_on_the_ground_plan_picks_the_place_the_treads_leave_open():
+    import numpy as np
+    from shapely.geometry import box
+
+    from pb_residential_storey_footprints import place_by_stair_treads
+
+    treads = lambda x, y, n: np.array([(x, y + 7.0 * k, x + 28.0, y + 7.0 * k) for k in range(n)])
+    lower, upper, well = box(100, 100, 300, 400), box(420, 150, 600, 330), box(500, 200, 530, 300)
+    above = np.array([(100.0, 129.0, 280.0, 129.0), (100.0, 309.0, 280.0, 309.0), (100.0, 129.0, 100.0, 309.0), (280.0, 129.0, 280.0, 309.0)])
+    some = treads(181, 180, 6)
+    assert place_by_stair_treads(lower, upper, 35.28, some, treads(501, 201, 14), [well]) is None
+    got = place_by_stair_treads(lower, upper, 35.28, np.concatenate([some, above]), treads(501, 201, 14), [well])
+    assert got is not None and abs(got[0] + 320.0) < 1.0 and abs(got[1] + 21.0) < 1.0

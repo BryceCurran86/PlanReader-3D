@@ -165,14 +165,16 @@ def doors_and_glass_between_walls(lines, walls, mm_per_pt: float) -> list[Any]:
     """Two lines close together that both run from one solid wall to another: the door, roller door or glass that closes the opening.
 
     One line alone may be a tile joint, a step or a slab's edge, so it closes nothing, unless a door leaf as long as it stands open at its end."""
+    import shapely
     from shapely.geometry import LineString, Point
     from shapely.ops import unary_union
     from shapely.strtree import STRtree
 
     pt = 1.0 / mm_per_pt
-    near = walls.buffer(DOOR_ENDS_MM * pt, join_style=2)
+    near, thick = walls.buffer(DOOR_ENDS_MM * pt, join_style=2), walls.buffer(1.0)
+    shapely.prepare(near)
     spans = [ln for ln in lines if DOOR_SPAN_MM[0] <= ln.length * mm_per_pt <= DOOR_SPAN_MM[1]
-             and near.covers(Point(ln.coords[0])) and near.covers(Point(ln.coords[-1])) and ln.intersection(walls.buffer(1.0)).length <= 0.25 * ln.length]
+             and near.covers(Point(ln.coords[0])) and near.covers(Point(ln.coords[-1])) and ln.intersection(thick).length <= 0.25 * ln.length]
     if not spans:
         return []
     tree, out = STRtree(spans), []

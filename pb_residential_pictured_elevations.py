@@ -151,3 +151,41 @@ def pictured_frames(page: Any, mm_per_pt: float, words: Sequence[Sequence[Any]] 
             continue
         out.append((x0, y0, x1, y1))
     return sorted(out)
+
+
+OUTLINE_PIXEL_MM = 5.0                    # the lines of a window frame stand 40 mm apart
+OUTLINE_DARK = 110                       # thin lines go grey when a sheet is made into a picture
+OUTLINE_LEAST_MM = 250.0
+OUTLINE_CORNER_MM = 45.0                 # how far a side may stop short of a corner
+
+
+def pictured_outlines(page: Any, mm_per_pt: float) -> list[Box]:
+    """Every window-sized box closed by four dark lines, whatever is behind the lines: glass with a shadow across it is not one even tone.
+
+    Boards and brick courses close boxes too, so these prove nothing alone. They are for a caller that knows the size and place to look for.
+    """
+    import cv2
+    import fitz
+
+    from pb_residential_opening_heights import drawn_frames
+
+    dpi = min(600.0, 72.0 * mm_per_pt / OUTLINE_PIXEL_MM)
+    size = page.rect.width * page.rect.height * (dpi / 72.0) ** 2
+    if size > MOST_PIXELS:
+        dpi *= (MOST_PIXELS / size) ** 0.5
+    pix = page.get_pixmap(dpi=int(dpi), colorspace=fitz.csGRAY, alpha=False)
+    grey = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, :pix.width]
+    z = pix.width / page.rect.width
+    least = max(5, int(OUTLINE_LEAST_MM * z / mm_per_pt))
+    dark = (grey < OUTLINE_DARK).astype(np.uint8)
+    items = []
+    for across in (True, False):
+        kernel = np.ones((1, least) if across else (least, 1), np.uint8)
+        count, _labels, stats, _c = cv2.connectedComponentsWithStats(cv2.morphologyEx(dark, cv2.MORPH_OPEN, kernel), connectivity=8)
+        for n in range(1, count):
+            x, y, w, h, _area = (int(v) for v in stats[n])
+            if (h if across else w) > 0.12 * least + 4:
+                continue                                          # a filled patch, not a line
+            a, b = ((x, y + h / 2.0), (x + w, y + h / 2.0)) if across else ((x + w / 2.0, y), (x + w / 2.0, y + h))
+            items.append(("l", fitz.Point(a[0] / z, a[1] / z), fitz.Point(b[0] / z, b[1] / z)))
+    return drawn_frames([{"type": "s", "items": items}], mm_per_pt, in_pieces=False, tol=OUTLINE_CORNER_MM / mm_per_pt)

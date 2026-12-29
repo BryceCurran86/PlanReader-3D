@@ -53,6 +53,7 @@ from pb_source_observation_authority import ObservationSelector
 from pb_source_visibility_authority import RASTER_OPENING_PRIMITIVE_RENDER_DPI, SourceVisibilityAuthority
 from pb_raster_opening_source_primitives import RASTER_WALL_BAND_END, RASTER_WALL_BAND_FACE
 from pb_raster_source_wall_frame_projection import source_edge_axis_projection
+from pb_shared_native_vector_inventory import picture_info
 
 OPENING_HOST_FRAME_SCHEMA_VERSION = "1.3.0"
 OPENING_HOST_FRAME_RESOLVED = "opening_host_frame_resolved"
@@ -1042,7 +1043,7 @@ class OpeningHostFrameProducer:
             modality=classify_source_page_modality(page)
             if modality.route != "tiled_raster_underlay" or page.rotation != 0:
                 return ()
-            tiles=[box(*row["bbox"]) for row in page.get_image_info(xrefs=True)
+            tiles=[box(*row["bbox"]) for row in picture_info(page)
                    if row.get("xref") in modality.raster_unique_xrefs]
             if not tiles:
                 return ()
