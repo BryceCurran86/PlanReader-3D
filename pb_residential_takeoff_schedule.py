@@ -243,10 +243,28 @@ _ITS_AREA_RE = re.compile(r"(?:A|AREA)?\s*[:=]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|
 MOST_LEFT_OUT, MOST_LEFT_OUT_SHARE = 2, 0.125
 
 
+def _swings_not_placed(audit: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+    return [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") not in ("wall_gap_claimed_twice", "cupboard_door", "no_leaf_drawn", "pivot_screen", "shower_screen")]
+
+
+def rooms_with_a_door_not_placed(audit: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[str]:
+    """The room, or "" for none, at each door swing or sliding panel the plan draws that no wall opening was found for."""
+    from shapely.geometry import Point, Polygon
+
+    rooms = [(Polygon(r["polygon_pdf_pts"]).buffer(0), str(r.get("display_name") or "")) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    found = []
+    for swing in _swings_not_placed(audit):
+        ends = [swing.get("centre_pdf_pts"), *(swing.get("swing_ends_pdf_pts") or ())]
+        ends = [e for e in ends if e and len(e) == 2]
+        at = Point(sum(e[0] for e in ends) / len(ends), sum(e[1] for e in ends) / len(ends)) if ends else None
+        away, name = min(((p.distance(at) * mm_per_pt, n) for p, n in rooms), default=(1e9, "")) if at else (1e9, "")
+        found.append(name if away <= 500.0 and not re.search(r"no name on plan|unlabelled", name, re.IGNORECASE) else "")
+    return found + [""] * len((audit or {}).get("sliding_panels_without_a_name") or ())
+
+
 def openings_seen_but_not_placed(audit: Mapping[str, Any] | None, placed: int) -> int:
     """Door swings and sliding panels the plan draws that no wall opening was found for, when they are too many to call the count complete; else 0."""
-    swings = [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") not in ("wall_gap_claimed_twice", "cupboard_door", "no_leaf_drawn", "pivot_screen", "shower_screen")]
-    left = len(swings) + len((audit or {}).get("sliding_panels_without_a_name") or ())
+    left = len(_swings_not_placed(audit)) + len((audit or {}).get("sliding_panels_without_a_name") or ())
     return left if left > MOST_LEFT_OUT or (left and left / (left + placed) > MOST_LEFT_OUT_SHARE) else 0
 
 
@@ -513,7 +531,7 @@ def _stairs_drawn(t: "_Rows", found: Mapping[str, Any] | None) -> None:
 def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapping[str, Any]] = (),
                            outer_wall: Mapping[str, Any] | None = None, stairs: Sequence[Mapping[str, Any]] = (),
                            unread_rooms: Sequence[str] = (), entered_wall_height_mm: float | None = None,
-                           printed_floor_area_m2: float | None = None, partly_read: Mapping[str, Any] | None = None, openings_left_out: int = 0, scale_unconfirmed: bool = False,
+                           printed_floor_area_m2: float | None = None, partly_read: Mapping[str, Any] | None = None, openings_left_out: int = 0, doors_not_placed: Sequence[str] = (), windows_short: tuple[int, int] = (0, 0), scale_unconfirmed: bool = False,
                            openings: Sequence[Mapping[str, Any]] = (), storeys_may_overlap: bool = False,
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
                            niches: int = 0, printed_outdoors: Mapping[str, Any] | None = None, stands_on_the_ground: bool = False,
@@ -1041,6 +1059,21 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 if r["kind"] == "total":
                     r["note"] = (f"The plan draws {openings_left_out} more doors or sliding panels than could be placed in a wall, so "
                                  f"{'this count is short' if r['key'] == 'openings' else 'check this at the doors'}. {r['note']}").strip()
+    listed, short = windows_short
+    if short:
+        for r in t.rows:
+            if r["key"] in ("openings", "openings.window") and r["quantity"] is not None:
+                r["status"] = ESTIMATE if r["status"] == MEASURED else r["status"]
+                if r["key"] == "openings":
+                    r["note"] = f"The window schedule on this plan lists {listed} and {listed - short} {'was' if listed - short == 1 else 'were'} read, so {short} {'is' if short == 1 else 'are'} missing. {r['note']}".strip()
+    if doors_not_placed and not openings_left_out:                                 # too few to hold the walls beside them, but the count is known to be short
+        many, where = len(doors_not_placed), ", ".join(dict.fromkeys(n for n in doors_not_placed if n))
+        for r in t.rows:
+            if r["key"] in ("openings", "openings.door") and r["quantity"] is not None and r["status"] != REVIEW:
+                r["status"] = ESTIMATE
+                if r["key"] == "openings":
+                    r["note"] = (f"The plan draws {'one more door or sliding panel' if many == 1 else f'{many} more doors or sliding panels'} that could not be placed in a wall"
+                                 f"{f' (near {where})' if where else ''}, so add {'it' if many == 1 else 'them'} if needed. {r['note']}").strip()
     if any(r["key"] == "outer_run" and r["status"] == REVIEW for r in t.rows):
         for r in t.rows:                                   # with the outside wall not settled, the openings are the ones found so far
             if (r["key"] in ("openings", "lintels", "glass", "architrave") or r["of"] in ("openings", "glass")) and r["quantity"] is not None and r["status"] == MEASURED:

@@ -245,7 +245,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             result["regions"]=corrected_rooms(result.get("regions",()),page_index,scale)
     # what the door and window schedules say of each tag besides its size
     from pb_residential_opening_schedule import listed_tags, say_on_openings, schedule_for
-    from pb_residential_opening_takeoff import LOWEST_DOOR_MM, doors_by_their_schedule, note_frames_side_by_side, schedule_against_plan
+    from pb_residential_opening_takeoff import LOWEST_DOOR_MM, doors_by_their_schedule, note_frames_side_by_side, schedule_against_plan, windows_listed_and_not_read
     plan_sheets=tuple(int(s["page_index"]) for s in (registration or {}).get("sheets") or () if s.get("classification")=="floor_plan")
     opening_schedule=schedule_for(source,page_index,plan_sheets)
     if opening_schedule: result["openings"]=doors_by_their_schedule(result.get("openings") or (),opening_schedule)
@@ -838,7 +838,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     from pb_residential_takeoff_schedule import (
         build_takeoff_schedule,
         floor_only_partly_read,
-        openings_seen_but_not_placed,
+        openings_seen_but_not_placed, rooms_with_a_door_not_placed,
         levels_on_one_plan,
         niches_on_the_plan,
         printed_floor_area,
@@ -855,6 +855,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     nine_trade_takeoff["schedule"]=build_takeoff_schedule(nine_trade_takeoff,regions=consolidated_regions,outer_wall=outer_wall,stairs=result.get("stair_wells") or (),unread_rooms=result.get("room_names_without_a_room") or (),entered_wall_height_mm=typed_height,
         printed_floor_area_m2=printed_floor_area(" ".join(str(w[4]) for w in words)),
         openings_left_out=openings_seen_but_not_placed(result.get("drawn_opening_audit"), len(result.get("openings") or ())),
+        windows_short=windows_listed_and_not_read(nine_trade_takeoff.get("openings") or (), " ".join(str(w[4]) for w in words)),
+        doors_not_placed=rooms_with_a_door_not_placed(result.get("drawn_opening_audit"), result.get("regions") or (), scale),
         partly_read=floor_only_partly_read(words, consolidated_regions, (outer_wall or {}).get("footprint_area_m2") if (outer_wall or {}).get("status") == "CANDIDATE" else None),
         scale_unconfirmed="scale_confirmed_by" in result and not result["scale_confirmed_by"],
         openings=result.get("openings") or (),

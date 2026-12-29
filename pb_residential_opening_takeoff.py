@@ -133,6 +133,18 @@ def hardware(openings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {**n, **{f"{k}_lm": round(v, 3) for k, v in lm.items()}, "outside_glass_with_no_height": no_height}
 
 
+_LISTED_TOTAL_RE = re.compile(r"\bGRAND TOTAL\s*:?\s*(\d{1,3})\b", re.IGNORECASE)
+
+
+def windows_listed_and_not_read(openings: Sequence[Mapping[str, Any]], text: str) -> tuple[int, int]:
+    """(listed, short): the total under the one window schedule printed on this plan's own sheet, and how many fewer windows and glass doors were read."""
+    text = " ".join(str(text or "").split())
+    totals = _LISTED_TOTAL_RE.findall(text)
+    if len(totals) != 1 or len(re.findall(r"\bWINDOW SCHEDULE\b", text, re.IGNORECASE)) != 1 or re.search(r"\bDOOR (?:AND WINDOW )?SCHEDULE\b", text, re.IGNORECASE):
+        return 0, 0
+    return int(totals[0]), max(0, int(totals[0]) - sum(1 for o in openings if is_glazed(o)))
+
+
 def schedule_against_plan(openings: Sequence[Mapping[str, Any]], listed: Sequence[str], printed_on_plans: Sequence[str]) -> dict[str, list[str]]:
     """Tags the schedule lists that no plan prints, and tags on this plan's openings that the schedule leaves out."""
     on_list, printed = {tag_key(t) for t in listed} - {""}, {tag_key(t) for t in printed_on_plans} - {""}
@@ -221,4 +233,4 @@ def note_the_schedule_check(rows: Sequence[dict[str, Any]], found: Mapping[str, 
         row["note"] = ". ".join([p for p in (row["note"],) if p] + said)
 
 
-__all__ = ["add_opening_rows", "doors_by_their_schedule", "frames_joined", "glass_of", "hardware", "is_glazed", "note_frames_side_by_side", "note_the_schedule_check", "schedule_against_plan"]
+__all__ = ["add_opening_rows", "doors_by_their_schedule", "frames_joined", "glass_of", "hardware", "is_glazed", "note_frames_side_by_side", "note_the_schedule_check", "schedule_against_plan", "windows_listed_and_not_read"]

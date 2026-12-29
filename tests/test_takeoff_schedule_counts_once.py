@@ -247,3 +247,28 @@ def test_a_living_room_read_with_its_balcony_is_not_final():
 
     assert held("LIVING", "BALCONY") == ["floor", "ceiling"]
     assert held("BALCONY") == [] and held("LIVING", "DINING") == [] and held("PORCH", "DECK") == []
+
+
+def test_a_count_known_to_be_short_by_a_door_or_two_is_an_estimate_that_says_where():
+    from pb_residential_takeoff_schedule import rooms_with_a_door_not_placed
+
+    regions = [{"display_name": "WIL", "polygon_pdf_pts": [[0, 0], [40, 0], [40, 40], [0, 40]]}]
+    audit = {"abstained_arcs": [{"centre_pdf_pts": [2.0, 2.0], "reason": "no_unique_wall_gap_for_closed_leaf"},
+                                {"centre_pdf_pts": [900.0, 900.0], "reason": "no_unique_wall_gap_for_closed_leaf"}, {"centre_pdf_pts": [5.0, 5.0], "reason": "pivot_screen"}]}
+    missing = rooms_with_a_door_not_placed(audit, regions, 35.0)
+    assert missing == ["WIL", ""]
+    row = {r["key"]: r for r in build_takeoff_schedule(copy.deepcopy(TAKEOFF), regions=REGIONS, outer_wall=OUTER, doors_not_placed=missing)["rows"]}
+    assert row["openings"]["status"] == "Estimate" and "2 more doors" in row["openings"]["note"] and "(near WIL)" in row["openings"]["note"]
+    before = {r["key"]: r for r in build_takeoff_schedule(copy.deepcopy(TAKEOFF), regions=REGIONS, outer_wall=OUTER)["rows"]}
+    assert before["openings"]["status"] == "Measured" and row["inner_wall"]["status"] == before["inner_wall"]["status"]
+
+
+def test_windows_the_sheets_own_schedule_lists_and_the_plan_reading_missed_are_said():
+    from pb_residential_opening_takeoff import windows_listed_and_not_read
+
+    read = [{"opening_category": "window"}] * 8 + [{"opening_category": "stacker"}, {"opening_category": "door"}]
+    assert windows_listed_and_not_read(read, "Window Schedule UNIT 2 -U2-01 AW Grand total: 10") == (10, 1)
+    assert windows_listed_and_not_read(read, "Window Schedule Door Schedule Grand total: 14") == (0, 0)          # doors may be in that total
+    assert windows_listed_and_not_read(read, "Grand total: 14") == (0, 0)
+    row = {r["key"]: r for r in build_takeoff_schedule(copy.deepcopy(TAKEOFF), regions=REGIONS, outer_wall=OUTER, windows_short=(10, 1))["rows"]}
+    assert row["openings"]["status"] == "Estimate" and "lists 10 and 9 were read, so 1 is missing" in row["openings"]["note"]
