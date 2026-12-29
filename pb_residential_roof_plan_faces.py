@@ -359,6 +359,13 @@ def _cells_joined_along_sheeting(cells: Sequence[Polygon], pitches: Sequence[tup
     return [c for c, _, _ in parts.values()]
 
 
+def _touching(s: np.ndarray, lines: np.ndarray, ways: np.ndarray) -> Iterator[tuple[Any, Any]]:
+    """The lines, each with its direction, that have an end within reach of an end of ``s``."""
+    apart = np.abs(lines.reshape(-1, 2, 1, 2) - s.reshape(1, 1, 2, 2)).max(axis=3)
+    for i in np.flatnonzero((apart < 0.7).any(axis=(1, 2))):
+        yield lines[i], ways[i]
+
+
 def _slopes(segments: np.ndarray, outline: Any, strokes: np.ndarray, pitches: Sequence[tuple[Point, float]], printed: Sequence[float], k: float, sheet: float) -> Optional[dict[str, Any]]:
     """The closed shapes holding the printed pitches. ``k`` is metres to a point."""
     lines, picture = outline(segments), outline is _picture_outline
@@ -373,11 +380,13 @@ def _slopes(segments: np.ndarray, outline: Any, strokes: np.ndarray, pitches: Se
     tips = np.array([q for line in solid for q in line.coords] or [(-9.0, -9.0)])
     while len(short) and 0 < len(skew) <= 400:                              # a hip or valley drawn in two lengths, or a short one between two others
         ends = np.vstack([skew.reshape(-1, 2), tips])
-        met = [[bool((np.hypot(*(ends - q).T) < 0.6).any()) for q in (s[:2], s[2:])] for s in short]
+        ends = ends[np.argsort(ends[:, 0], kind="stable")]
+        first, last = (np.searchsorted(ends[:, 0], short[:, ::2] + d) for d in (-0.7, 0.7))       # only the ends level with it can touch it
+        met = [[bool((np.hypot(*(ends[i:j] - q).T) < 0.6).any()) for i, j, q in zip(f, l, (s[:2], s[2:]))] for s, f, l in zip(short, first, last)]
         ways = np.arctan2(skew[:, 3] - skew[:, 1], skew[:, 2] - skew[:, 0]) % math.pi
-        runs_on = [any(min(math.dist(s[i:i + 2], t[j:j + 2]) for i in (0, 2) for j in (0, 2)) < 0.6 and abs((math.atan2(s[3] - s[1], s[2] - s[0]) - w + 0.02) % math.pi) < 0.04
-                       for t, w in zip(skew, ways)) for s in short]
-        take = np.array([all(m) or on for m, on in zip(met, runs_on)])
+        runs_on = [all(m) or any(min(math.dist(s[i:i + 2], t[j:j + 2]) for i in (0, 2) for j in (0, 2)) < 0.6 and abs((math.atan2(s[3] - s[1], s[2] - s[0]) - w + 0.02) % math.pi) < 0.04
+                       for t, w in _touching(s, skew, ways)) for s, m in zip(short, met)]
+        take = np.array(runs_on)
         if not take.any():
             break
         short, skew = short[~take], np.vstack([skew, short[take]])
