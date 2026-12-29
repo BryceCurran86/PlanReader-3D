@@ -507,14 +507,14 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         nonlocal waking
         if shared_ocr is not None or waking is not None: return
         try:
-            from pb_parallel_ocr_reads import ParallelReader,shared_reader
+            from pb_parallel_ocr_reads import parallel_reader
             from pb_residential_ingestion_suite import plan_sheet_images
             with fitz.open(source) as doc: images=[part[2] for part in plan_sheet_images(doc[page_index])]
         except (ValueError,RuntimeError,OSError,ImportError):
             return
         def wake():
-            reader=shared_reader()
-            if isinstance(reader,ParallelReader): reader.begin(images)
+            reader=parallel_reader()             # None on a small host: it loads its one reader only when that is needed
+            if reader is not None: reader.begin(images)
             return reader
         from concurrent.futures import ThreadPoolExecutor
         worker=ThreadPoolExecutor(max_workers=1)
