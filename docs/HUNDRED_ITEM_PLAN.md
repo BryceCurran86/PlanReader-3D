@@ -120,5 +120,5 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 96. Take-off lines sent to JobHub for every trade
 - [x] 97. Actual against estimated quantities from site
 - [x] 98. Accuracy report for each plan, with what it could not read
-- [ ] 99. A second set of 20 unseen plans to test against
-- [ ] 100. Full recheck of everything, with a published result
+- [x] 99. A second set of 20 unseen plans to test against (22 public sets read; the faults they showed are fixed or left on "Needs review")
+- [x] 100. Full recheck of everything, with a published result (`docs/RESIDENTIAL_ACCURACY_VERIFICATION_20261229.md`)
