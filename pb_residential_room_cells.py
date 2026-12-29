@@ -957,6 +957,10 @@ def outdoors_named_by_an_arrow(regions, drawings, words) -> list[dict[str, Any]]
     return out
 
 
+_BATHROOM_NAME_RE = re.compile(r"(?:ENS|ENSUITE|BATH ?ROOM|BATH)\.?(?: ?\d)?")
+_WET_NAME_RE = re.compile(r"\b(?:ENS|BATH|WC|W\.C|TOILET|POWDER|PDR|LDRY|LAUND|WET|AMENIT|SHOWER)")
+
+
 def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, outer_wall=None, faded=(), past_the_wall: bool = True) -> list[str]:
     """Room names printed on the plan in no space that was read. A name printed faded is the building as it stands, not the work.
 
@@ -987,6 +991,11 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
         if not any(s.distance(Point(x, y)) * mm_per_pt <= (NAME_SLIP_MM if text in (r.get("labels") or ()) else 0.0) for r, s in named) and plan.contains(Point(x, y)) and not re.search(r"\d{3}", text) and {
                 w for w in re.findall(r"[A-Z']{2,}", pattern.sub(" ", text.upper()))} <= BESIDE_A_ROOM_NAME:
             left.append(text)
+        elif _BATHROOM_NAME_RE.fullmatch(text.strip().upper()):
+            # a bathroom always has walls of its own: its name inside the bedroom means the two ran together
+            around = [r for r, s in named if s.contains(Point(x, y))]
+            if around and not any(_WET_NAME_RE.search(" ".join([str(r.get("display_name") or ""), *map(str, r.get("labels") or ())]).upper()) for r in around):
+                left.append(text)
     if outline is not None and past_the_wall:
         left += _names_just_past_the_wall(names, outline, named, pattern, mm_per_pt=mm_per_pt, faded=faded)
     return sorted(set(left))

@@ -373,6 +373,17 @@ def niches_on_the_plan(words: Sequence[Sequence[Any]]) -> int:
     return sum(1 for line in lines.values() if _NICHE_RE.fullmatch(" ".join(line)))
 
 
+LARGEST_BEDROOM_M2 = 40.0
+_BEDROOM_RE = re.compile(r"\bBED|\bMASTER\b")
+_LIVED_IN_RE = re.compile(r"LIV|KIT|DIN|HALL|ENTRY|FAMILY|LOUNGE|STUD|RUMPUS")
+
+
+def _too_big_for_a_bedroom(region: Mapping[str, Any]) -> bool:
+    """A space with a bedroom's name and more floor than any bedroom has is several rooms run together."""
+    name = str(region.get("display_name") or "").upper()
+    return bool(_BEDROOM_RE.search(name)) and not _LIVED_IN_RE.search(name) and (_num(region.get("area_m2")) or 0.0) > LARGEST_BEDROOM_M2
+
+
 def _outline_is_broken(region: Mapping[str, Any]) -> bool:
     """The outline crosses itself so that the measuring steps see only part of the room, or none of it."""
     from shapely import make_valid
@@ -515,7 +526,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     t, checks = _Rows(), []
     add = t.add
     # a room whose outline crosses itself cannot be measured: it is said to be missing, never left out in silence
-    unread_rooms = [*unread_rooms, *(str(r.get("display_name")) for r in regions if r.get("role") == "named_region" and _outline_is_broken(r))]
+    unread_rooms = [*unread_rooms, *(str(r.get("display_name")) for r in regions if r.get("role") == "named_region" and (_outline_is_broken(r) or _too_big_for_a_bedroom(r)))]
 
     # Floors. A cupboard measured inside its room is not listed again.
     floors = [r for r in m.get("floor_measurements") or () if not r.get("included_in_parent_figured_region_id")]
