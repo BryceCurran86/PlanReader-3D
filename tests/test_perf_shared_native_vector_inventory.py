@@ -118,18 +118,30 @@ def test_a_source_run_looks_up_a_sheets_pictures_once_and_again_when_one_is_adde
     run()
 
 
-def test_a_host_with_no_room_for_side_by_side_readers_still_reads_the_plan(monkeypatch, tmp_path):
+def test_a_plan_reads_the_same_with_and_without_readers_begun_early(monkeypatch, tmp_path):
+    import json
+
     import pb_parallel_ocr_reads as reads
     from pb_geometry_fixed_wall_pipeline import run_ordered_geometry
+    from tests.test_residential_apartment_block_end_to_end import flats
 
-    monkeypatch.setattr(reads, "_POOL", None)
-    monkeypatch.setattr(reads, "reader_count", lambda: 1)
     path = tmp_path / "plan.pdf"
     with fitz.open() as doc:
-        page = doc.new_page(width=842, height=595)
-        page.draw_rect(fitz.Rect(200, 150, 500, 400), width=2)
-        page.insert_text((300, 250), "BEDROOM")
-        page.insert_text((300, 500), "FLOOR PLAN 1:100")
+        flats(doc, "GROUND FLOOR PLAN", 0)
         doc.save(path)
-    report = run_ordered_geometry(path)
-    assert [p["page_index"] for p in report["pages"]] == [0]
+    begun = []
+
+    def read(early):
+        class Early:
+            begin = lambda self, images: begun.append(len(images))
+            forget_ahead = lambda self: None
+            __call__ = lambda self, image: None
+
+        monkeypatch.setattr(reads, "parallel_reader", lambda: Early() if early else None)
+        monkeypatch.setattr(reads, "shared_reader", lambda: lambda image: None)
+        return json.dumps(run_ordered_geometry(path), sort_keys=True, default=str)
+
+    small = read(False)
+    assert not begun
+    assert '"CANDIDATE"' in small and "BED 1" in small
+    assert read(True) == small and begun[0] == 4
