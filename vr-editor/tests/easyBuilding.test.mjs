@@ -5,6 +5,7 @@ import {slabPick} from "../src/slabDrawing.ts";
 import {axisTicks} from "../src/axisMarkers.ts";
 import {TOOLBOXES,KEY_GUIDE} from "../src/desktopKeys.ts";
 import {buildingClashes,timberList} from "../src/buildingClashes.ts";
+import {wallTimbers} from "../src/buildScene.ts";
 import {roofOverWalls} from "../src/roofClosingWalls.ts";
 import {EMPTY_BUILD,STARTING_SIZES,updateBuild} from "../src/buildPlacement.ts";
 import {starterManifest,starterBuild} from "../src/starterHouse.ts";
@@ -60,4 +61,8 @@ test("a door flips its hinge and its swing, each twice back to the start; a slid
  let d=flip("d","hinge");assert.deepEqual([d.doorHingeEnd,d.doorSwingSide,d.doorSwingUnverified,d.widthM],["end","right",undefined,.87]);
  d=flip("d","side");assert.deepEqual([d.doorHingeEnd,d.doorSwingSide],["end","left"]);flip("d","side");d=flip("d","hinge");assert.deepEqual([d.doorHingeEnd,d.doorSwingSide],["start","right"]);
  const before=s;flip("s","hinge");assert.equal(s,before);
+});
+test("two windows one over the other share their side studs",()=>{
+ const one=wallTimbers(w("h",[0,0],[5,0],[o("a","window",1.5,2.1,.6,1.5)])),two=wallTimbers(w("h",[0,0],[5,0],[o("a","window",1.5,2.1,.6,1.5),o("b","window",1.5,2.1,.6,.6)]));
+ const count=(m,role)=>m.filter(x=>x.role===role).length;assert.equal(count(two,"king"),count(one,"king"));assert.equal(count(two,"trimmer"),count(one,"trimmer"));assert.equal(count(two,"lintel"),2);assert.equal(count(two,"sill"),2);
 });

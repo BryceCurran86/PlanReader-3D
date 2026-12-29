@@ -70,13 +70,18 @@ function rakedFrameMembers(members:FrameMember[],wall:WallVisual):FrameMember[]{
 }
 const isFullHeight=(m:FrameMember)=>m.role==="stud"||m.role==="king"||m.role==="end-backing";
 
+/** Two windows one over the other share their side studs: the same stick is not cut twice. */
+function onceEach(members:FrameMember[]):FrameMember[]{
+  const inside=(a:FrameMember,b:FrameMember)=>a.role===b.role&&a.x0>=b.x0-1e-6&&a.x1<=b.x1+1e-6&&a.y0>=b.y0-1e-6&&a.y1<=b.y1+1e-6;
+  return members.filter((m,i)=>!members.some((o,j)=>j!==i&&inside(m,o)&&(!inside(o,m)||j<i)));
+}
 /** The timbers of one framed wall, measured along it and up from the floor. Empty for masonry. */
 export function wallTimbers(wall:WallVisual):FrameMember[]{
   const length=planLength(wall.start,wall.end);
   if(!Number.isFinite(length)||length<.05||length>200||!(wall.heightM>=.1)||wall.heightM>20||profileDetails(wall.assembly).core==="masonry")return [];
   const holes=openingsApart((wall.openings??[]).filter(o=>openingFits(wall,o))).map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
   const end=wall.endHeightM??wall.heightM;
-  try{const members=nominalFrameLayout(length,Math.max(wall.heightM,end),holes);return Math.abs(end-wall.heightM)>1e-4?rakedFrameMembers(members,wall):members;}catch{return [];}
+  try{const members=onceEach(nominalFrameLayout(length,Math.max(wall.heightM,end),holes));return Math.abs(end-wall.heightM)>1e-4?rakedFrameMembers(members,wall):members;}catch{return [];}
 }
 /** Exact draft-wall timber members from openings (plates/studs/jambs/lintels/noggings).
  * Visual layout only — not engineered sizing, wind design or priced takeoff. */
