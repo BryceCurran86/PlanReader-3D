@@ -538,6 +538,24 @@ def _wall_readings(drawings) -> list[tuple[float, set[int] | None]]:
     return [(w - 1e-6, None) for w in weights] + [(w - 1e-6, on_layers) for w in layer_weights]
 
 
+def _in_solid_fill(drawings, axis: int, p: float, q: float, m: float, n: float) -> bool:
+    """Whether a dark filled shape covers the middle of the place: that is wall, however its edges look."""
+    from shapely.geometry import Point, Polygon
+
+    spots = [((p + (q - p) * k), (m + n) / 2) for k in (0.25, 0.5, 0.75)]
+    spots = [s if axis == 0 else s[::-1] for s in spots]
+    for d in drawings:
+        fill, r = d.get("fill"), d.get("rect")
+        if fill is None or max(fill) > 0.75 or r is None or not any(r[0] <= x <= r[2] and r[1] <= y <= r[3] for x, y in spots):
+            continue
+        ring = [tuple(i[1]) for i in d.get("items") or () if i[0] == "l"]
+        if any(i[0] in ("re", "qu") for i in d.get("items") or ()):
+            return True
+        if len(ring) >= 3 and any(Polygon(ring).buffer(0).contains(Point(s)) for s in spots):
+            return True
+    return False
+
+
 def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
     """Doorways whose two jambs are drawn, for swings that close across no gap because a line runs over the threshold.
 
@@ -550,7 +568,7 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
     segs = [(ax, level, lo, hi, w) for w, ax, level, lo, hi, _i in _axis_segments(drawings, set())]     # a jamb can share a path with the leaf or run on from the arc
     out: list[dict[str, Any]] = []
     for arc in arcs:
-        fits = []
+        fits, corners = [], []
         for end in (arc.start, arc.end):
             dx, dy = end[0] - arc.centre[0], end[1] - arc.centre[1]
             axis = 0 if abs(dx) >= abs(dy) else 1
@@ -586,6 +604,13 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
                     def faces(at):
                         return sorted({round(level, 1) for level, a, b, _w in lines if a <= at <= b})
 
+                    def turns_away(at, way):
+                        """Both faces of a wall standing across, one behind the other, from this jamb on."""
+                        found = sorted({round(k, 1) for (k, _w), spans in caps_around.items() if -0.5 <= (k - at) * way and (k - at) * way * mm_per_pt <= MAX_WALL_MM
+                                        and any(b - a >= 600.0 * pt and a <= off + wide and b >= off - wide for a, b in _merge(spans, 0.2))})
+                        return any(MIN_WALL_MM - 5.0 <= (n - m) * mm_per_pt <= MAX_WALL_MM for i, m in enumerate(found) for n in found[i + 1:])
+
+                    in_a_corner = False
                     sides = [faces(p - 40.0 * pt), faces(q + 40.0 * pt)]     # a stub beside a cross wall can be 50 mm
                     pairs = [[(m, n) for m in f for n in f if MIN_WALL_MM - 5.0 <= (n - m) * mm_per_pt <= MAX_WALL_MM
                               and m - slack <= off <= n + slack and m >= max(p0, q0) - 1.0 and n <= min(p1, q1) + 1.0] for f in sides]
@@ -602,6 +627,9 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
                         far = (q + 250.0 * pt) if bare == 0 else (p - 250.0 * pt)
                         runs = {round(level, 1) for level, a, b, w in lines if a <= far <= b and cross and w >= 0.8 * max(cross)}
                         pairs[bare] = [x for x in pairs[1 - bare] if x[0] in runs and x[1] in runs] if cross else []
+                        if cross and not pairs[bare] and turns_away(p, -1.0) and turns_away(q, 1.0):
+                            pairs[bare] = list(pairs[1 - bare])            # a door in the corner of two walls: each turns away at its jamb
+                            in_a_corner = bool(pairs[bare])
                     shared = [x for x in pairs[0] if any(abs(x[0] - y[0]) <= 0.5 and abs(x[1] - y[1]) <= 0.5 for y in pairs[1])]
                     if not shared:
                         continue
@@ -613,10 +641,15 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
                     if through and (max(through) - min(through)) * mm_per_pt >= MIN_WALL_MM - 5.0:
                         continue      # both faces run on: that is wall
                     key = abs(p - lo) + abs(q - hi)
-                    if best is None or key < best[0]:
+                    if in_a_corner:
+                        if (q - p) * mm_per_pt - arc.radius_pt * mm_per_pt <= 150.0 and not _in_solid_fill(drawings, axis, p, q, m, n):
+                            corners.append((key, axis, p, q, m, n))
+                    elif best is None or key < best[0]:
                         best = (key, axis, p, q, m, n)
             if best:
                 fits.append(best)
+        if not fits and corners and len({(c[1], round(c[2]), round(c[3])) for c in corners}) == 1:
+            fits = [min(corners)]                      # taken only where nothing plainer fits the swing
         if len(fits) != 1:
             continue
         _k, axis, p, q, m, n = fits[0]

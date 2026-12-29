@@ -69,3 +69,21 @@ def test_a_garage_door_note_read_as_one_line_names_the_wide_doorway_under_it():
     door, = garage_doors_between_jambs(segs, names, mm_per_pt=mm)
     assert door["opening_category"] == "garage_door" and abs(door["gap_width_mm"] - 4569) < 2
     assert garage_doors_between_jambs(segs, [("GD1", 200.0, 43.0)], mm_per_pt=mm) == []          # a tag stands at its door
+
+
+def test_a_door_in_the_corner_where_both_walls_turn_away():
+    from pb_residential_wall_gap_openings import doorways_under_swings
+
+    pt = lambda x, y: SimpleNamespace(x=x, y=y)
+
+    class P(tuple):
+        x = property(lambda s: s[0])
+        y = property(lambda s: s[1])
+
+    ln = lambda *p: {"type": "s", "color": (0, 0, 0), "fill": None, "width": 0.72, "dashes": "[] 0", "items": [("l", P(p[:2]), P(p[2:]))]}
+    left = [ln(82.5, 0, 82.5, 96), ln(87.8, 0, 87.8, 96), ln(87.8, 96.3, 87.8, 101.5)]
+    right = [ln(118, 101.5, 118, 200), ln(123.2, 96.3, 123.2, 200), ln(116.1, 96.3, 123.2, 96.3), ln(116.1, 101.5, 118, 101.5), ln(116.1, 96.3, 116.1, 101.5)]
+    arc = SimpleNamespace(centre=(115.0, 100.3), radius_pt=26.1, start=(88.9, 100.3), end=(115.0, 126.4), paths=(99,))
+    door, = doorways_under_swings([*left, *right], [arc], mm_per_pt=35.28)
+    assert abs(door["gap_width_mm"] - 998) < 3 and door["axis"] == "horizontal"
+    assert doorways_under_swings([*left, *right[2:]], [arc], mm_per_pt=35.28) == []             # one side is a bench end, not a wall
