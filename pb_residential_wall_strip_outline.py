@@ -110,11 +110,12 @@ def wall_strips(lines, mm_per_pt: float) -> list[tuple[Any, tuple[float, float],
 
 def _drawn_gaps(strips, body, light, mm_per_pt: float) -> list[Any]:
     """Each stretch from a wall's end, along its own line, to the next wall, that some line crosses from end to end."""
-    from shapely import STRtree
+    from shapely import STRtree, prepare
     from shapely.geometry import Point, Polygon, box
     from shapely.ops import unary_union
 
     pt, out = 1.0 / mm_per_pt, []
+    prepare(body)
     tree = STRtree(light)
     for shape, (ux, uy), thick, n in strips:
         c, h = shape.centroid, thick / 2.0
@@ -178,6 +179,7 @@ LEAST_WALL_ROUND_A_COURT_MM = 60.0
 
 
 def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: float, region_of_interest=None) -> dict[str, Any]:
+    from shapely import STRtree
     from shapely.geometry import LineString, Point, Polygon, box
     from shapely.ops import unary_union
 
@@ -243,20 +245,26 @@ def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: flo
 
     # the heaviest lines first, without and then with the glass drawn between walls; lighter lines take in steps and paving
     heaviest = sorted((w for w, run in weights.items() if run >= LEAST_WALL_RUN_M and w > min(weights)), reverse=True)[:3]
+    of_weight: dict[float, Any] = {}
+    gaps_of: dict[float, list[Any]] = {}
     for weight, glass in ((w, g) for w in heaviest for g in (False, True)):
         heavy = [ln for ln in lines if ln[0] >= weight - 0.06] + solid
         if len(heavy) > MOST_LINES:
             break
-        strips = wall_strips(heavy, mm_per_pt)
+        strips = of_weight[weight] if weight in of_weight else wall_strips(heavy, mm_per_pt)
+        of_weight[weight] = strips
         if sum(x[3] for x in strips) * s < LEAST_WALL_RUN_M:
             continue
         body = unary_union([x[0] for x in strips] + [b for _o, b in boxes])
         solid_and_boxes = body.buffer(30.0 * pt, join_style=2)
+        if weight not in gaps_of:
+            gaps_of[weight] = _drawn_gaps(strips, solid_and_boxes, light, mm_per_pt)
+        gaps = list(gaps_of[weight])
         if glass:           # a wall goes on past a door read in it, and glass may run from the corner of one wall to another
-            gaps = _drawn_gaps([*strips, *(d for _o, b in boxes if (d := _as_wall(b, mm_per_pt)))], solid_and_boxes, light, mm_per_pt)
+            gaps += _drawn_gaps([d for _o, b in boxes if (d := _as_wall(b, mm_per_pt))], solid_and_boxes, light, mm_per_pt)
             gaps += doors_and_glass_between_walls(light, body, mm_per_pt)
-        else:
-            gaps = _drawn_gaps(strips, solid_and_boxes, light, mm_per_pt)
+        # only the outer edge is asked for, and what is drawn within a ring of walls never moves it
+        body = unary_union([Polygon(x.exterior) for x in getattr(body, "geoms", [body]) if x.geom_type == "Polygon"])
         parts = outline([body, *gaps])
 
         def held(ps, points):
@@ -268,14 +276,27 @@ def _read_strips(envelope, drawings, openings, regions, words, *, mm_per_pt: flo
             return held(ps, [p for p in outdoors if not any(c.buffer(0.1).contains(p) for c in walled)])
 
         # a step or a roof edge drawn across a porch reads like a sill: it goes if the rooms stay enclosed without it
+        margin = 4.0 * (TOUCH_MM + BLADE_MM) * pt
+
+        def edges(ps):
+            """The edges of the outlines that hold an outdoor name: a gap away from all of them has no say in it, whether it stands within or without."""
+            return unary_union([g.exterior for g in ps if any(g.contains(p) for p in outdoors)]).buffer(margin)
+
+        near, now, every_gap = edges(parts), held_outdoors(parts), list(gaps)
+        tree = STRtree(every_gap)
+        by_the_edge = {id(g) for g in every_gap if g.intersects(near)} if now else set()
         for gap in sorted(gaps, key=lambda g: -g.area):
-            now = held_outdoors(parts)
             if not now:
                 break
-            fewer = [g for g in gaps if g is not gap and not (g.intersection(gap).area > 0.6 * min(g.area, gap.area))]
+            alike = {id(g) for k in tree.query(gap, predicate="intersects") if (g := every_gap[int(k)]) is gap or g.intersection(gap).area > 0.6 * min(g.area, gap.area)}
+            if not alike & by_the_edge:
+                continue
+            fewer = [g for g in gaps if id(g) not in alike]
             tried = outline([body, *fewer])
             if held_outdoors(tried) < now and held(tried, indoors) == held(parts, indoors):
                 gaps, parts = fewer, tried
+                near, now = edges(parts), held_outdoors(parts)
+                by_the_edge = {id(g) for g in every_gap if g.intersects(near)}
         parts = [g for g in parts if any(g.contains(p) for p in indoors)]
         if not parts:
             fault = "the_walls_do_not_close"

@@ -2273,6 +2273,22 @@ def trace_outlined_vector_floor_plan(
         regions = roofs_seen_below(regions, native_words if not drawn_lettering else [w[:5] for w in ocr_words], mm_per_pt=mm_per_pt)
         sheet_stroke_pt = (drawn_openings.get("wall_line_reading") or {}).get("stroke_pt")
 
+        read_by_strips: dict[tuple, dict[str, Any]] = {}
+
+        def _wall_strips(envelope, rooms):
+            """The outline from walls drawn as pairs of heavy lines, worked out once for the same rooms and openings."""
+            if envelope.get("status") == "CANDIDATE":
+                return dict(envelope)
+            from pb_residential_wall_strip_outline import envelope_of_wall_strips
+            found = drawn_openings.get("openings") or ()
+            key = (tuple((r.get("region_id"), str(r.get("display_name")), str(r.get("polygon_pdf_pts"))) for r in rooms), tuple(str(o.get("bounds_pdf_pts")) + str(o.get("opening_category")) for o in found))
+            if key not in read_by_strips:
+                read_by_strips[key] = envelope_of_wall_strips(
+                    {"schema_version": envelope.get("schema_version"), "review_only": True, "quantity_authorized": False, "commercial_publishable": False, "status": "ABSTAINED"},
+                    drw, found, rooms, native_words, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
+            got = read_by_strips[key]
+            return dict(got) if got.get("status") == "CANDIDATE" else dict(envelope, **{k: got[k] for k in ("wall_strip_reading",) if k in got})
+
         def _outer_wall_of(rooms):
             first = _outer_wall_by_steps(rooms)
             left_out = named_rooms_just_outside(first, names_printed, mm_per_pt=mm_per_pt) if first.get("status") == "CANDIDATE" else []
@@ -2286,10 +2302,8 @@ def trace_outlined_vector_floor_plan(
             left_out = [n for n in left_out if n not in on_sizes]
             if left_out and rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt):
                 # a room named nowhere else stands outside: walls drawn as pairs of heavy lines may close round it too
-                from pb_residential_wall_strip_outline import envelope_of_wall_strips
-                other = envelope_of_wall_strips({"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False,
-                                                 "commercial_publishable": False, "status": "ABSTAINED", "reason": "named_rooms_just_outside_the_first_outline"},
-                                                drw, drawn_openings.get("openings") or (), rooms, native_words, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
+                other = _wall_strips({"schema_version": first.get("schema_version"), "review_only": True, "quantity_authorized": False,
+                                      "commercial_publishable": False, "status": "ABSTAINED", "reason": "named_rooms_just_outside_the_first_outline"}, rooms)
                 if other.get("status") == "CANDIDATE" and takes_the_named_rooms_in(other, left_out, first):
                     return outline_without_decks(other, rooms, mm_per_pt=mm_per_pt)
             if len(rooms_only_outside(left_out, names_printed, rooms, first, mm_per_pt=mm_per_pt)) >= ROOMS_THAT_SHOW_A_WING:
@@ -2343,9 +2357,7 @@ def trace_outlined_vector_floor_plan(
                 from pb_residential_shaded_floor_outline import envelope_of_tinted_floors
                 traced = envelope_of_tinted_floors(traced, drw, native_words, mm_per_pt=mm_per_pt)
             if traced.get("status") != "CANDIDATE":
-                from pb_residential_wall_strip_outline import envelope_of_wall_strips
-                traced = envelope_of_wall_strips(traced, drw, drawn_openings.get("openings") or (), rooms, native_words, mm_per_pt=mm_per_pt,
-                                                 region_of_interest=(bx0, by0, bx1, by1))
+                traced = _wall_strips(traced, rooms)
             if traced.get("status") == "CANDIDATE" and holds_only_a_corner_of_the_home(traced, names_printed, mm_per_pt=mm_per_pt):
                 traced = {k: v for k, v in dict(traced, status="ABSTAINED", reason="holds_only_a_corner_of_the_home").items()
                           if k not in ("outer_ring_pdf_pts", "other_outer_rings_pdf_pts", "perimeter_m", "footprint_area_m2", "bbox_m")}

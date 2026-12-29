@@ -21,6 +21,7 @@ FRAME_SHARE = 0.6          # ink this wide and this high is the sheet's border
 MIN_PLAN_ROOMS = 2
 MOST_WORDS_IN_A_ROOM_NAME = 5
 KEY_INK_SHARE = 0.2
+LEAST_DRAWING_INK = 40              # less is a corner of the title block
 EDGE_PT = 3.0              # half a heavy line's thickness stands outside its own box; this much paper was proved blank
 
 Box = tuple[float, float, float, float]
@@ -128,12 +129,15 @@ def floor_plan_areas(blocks: Sequence[tuple[Box, int]], titles: Sequence[tuple[s
     reach = 2 * TITLE_REACH_SHARE * sheet
     titled = [n for b, n in blocks if rooms_in(b) >= MIN_PLAN_ROOMS and min(_gap(b, t[2]) for t in named) <= reach]
     owner: dict[int, list[Box]] = {}
+    beside: list[Box] = []                     # a roof plan or a detail with its own title on the same sheet
     for box, n in blocks:
         near = sorted((_gap(box, t[2]), k) for k, t in enumerate(titles))
         gap, k = near[0]
         is_plan = rooms_in(box) >= MIN_PLAN_ROOMS
         if titles[k][0] != "floor_plan" or gap > (2 * TITLE_REACH_SHARE if is_plan else TITLE_REACH_SHARE if n >= 3 else GUTTER_SHARE) * sheet:
             # a key of abbreviations names rooms too, but holds a scrap of a plan's ink and stands by no floor plan's title
+            if titles[k][0] in OTHER_DRAWINGS and gap <= reach and n >= LEAST_DRAWING_INK and rooms_in(box) == 0:
+                beside.append(box)
             if is_plan and not (len(titled) >= 2 and n < KEY_INK_SHARE * min(titled)):
                 return None
             continue
@@ -148,6 +152,9 @@ def floor_plan_areas(blocks: Sequence[tuple[Box, int]], titles: Sequence[tuple[s
     boxes = [a["area_pdf_pts"] for a in areas]
     if len(areas) < 2 or any(_gap(a, b) <= 0 for i, a in enumerate(boxes) for b in boxes[i + 1:]):
         return None
+    clear = [[round(v, 2) for v in b] for b in beside if all(_gap(b, tuple(a)) > 0 for a in boxes)]
+    if clear:
+        areas = [dict(a, other_drawings_pdf_pts=clear) for a in areas]
     return sorted(areas, key=lambda a: (_storey_rank(a["title"]), a["area_pdf_pts"][1], a["area_pdf_pts"][0]))
 
 
@@ -190,7 +197,8 @@ def find_floor_plans(page: Any) -> list[dict[str, Any]] | None:
     boxes, _titles, rooms, sheet = _sheet_ink(page)
     areas = floor_plan_areas(ink_blocks(boxes, GUTTER_SHARE * sheet), titles, rooms, sheet)
     if areas and all(blank_all_round(page, a["area_pdf_pts"], GUTTER_SHARE * sheet / 2) for a in areas):
-        return areas
+        clear = [b for b in areas[0].get("other_drawings_pdf_pts") or () if blank_all_round(page, b, GUTTER_SHARE * sheet / 4)]
+        return [dict({k: v for k, v in a.items() if k != "other_drawings_pdf_pts"}, **({"other_drawings_pdf_pts": clear} if clear else {})) for a in areas]
     return None
 
 
@@ -209,9 +217,9 @@ def one_plan_per_page(payload: bytes, plans: Mapping[int, Sequence[Mapping[str, 
                 holds[len(doc) - 1] = (number, k)
         for at, (number, keep) in holds.items():
             page = doc[at]
-            for k, area in enumerate(plans[number]):
-                if k != keep:
-                    page.add_redact_annot(fitz.Rect(area["area_pdf_pts"]) + (-EDGE_PT, -EDGE_PT, EDGE_PT, EDGE_PT), fill=False, cross_out=False)
+            away = [area["area_pdf_pts"] for k, area in enumerate(plans[number]) if k != keep]
+            for area in [*away, *(plans[number][keep].get("other_drawings_pdf_pts") or ())]:
+                page.add_redact_annot(fitz.Rect(area) + (-EDGE_PT, -EDGE_PT, EDGE_PT, EDGE_PT), fill=False, cross_out=False)
             page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
         return doc.tobytes(no_new_id=True), holds
 
