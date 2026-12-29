@@ -725,7 +725,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         from pb_residential_outside_works import outside_works_said
         sheet_roles = [(int(s["page_index"]), str(s.get("sheet_role") or s.get("role") or "").lower()) for s in (registration or {}).get("sheets") or () if isinstance(s.get("page_index"), int)]
         with fitz.open(source) as _set:
-            complete_trades["outside_works"] = outside_works_said(_set, [i for i, r in sheet_roles if "site" in r], [i for i, r in sheet_roles if "elevation" in r and "internal" not in r])
+            complete_trades["outside_works"] = outside_works_said(_set, [i for i, r in sheet_roles if "site" in r] + [i for i, r in sheet_roles if "landscape" in r], [i for i, r in sheet_roles if "elevation" in r and "internal" not in r])
     except Exception:
         logging.getLogger(__name__).exception("the outside works for sheet %s were not read", page_index + 1)
     try:

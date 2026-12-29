@@ -462,6 +462,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
             st.info("Run the review once. Changing pages will reuse the same document result.")
             return
         _names=printed_sheet_names(source)
+        # the reading also takes titles off scans, which the quick look does not
+        _names.update({s["page_index"]: s["page_title"] for s in (report.get("drawing_set_registration") or {}).get("sheets") or () if s.get("page_title")})
         st.dataframe([{"PDF page": row["page_index"]+1, "Sheet": _names.get(row["page_index"]) or "No name printed",
                        "Kind of sheet": sheet_type(_names.get(row["page_index"])) or _words(row["classification"]),
                        "Used for": "Measured as a floor plan" if row.get("selected") else "Notes, heights and sizes"}

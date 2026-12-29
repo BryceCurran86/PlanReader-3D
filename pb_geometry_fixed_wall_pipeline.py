@@ -721,6 +721,8 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         from pb_residential_electrical_counts import listed_once_for_the_building
         from pb_residential_takeoff_schedule import points_listed_on_each_plan
         listed_once_for_the_building(read)
+        from pb_residential_outside_works import site_work_listed_once
+        site_work_listed_once([r for r in read if not r.get("already_drawn_on")])
         taken=[(r.get('residential_review') or {}).get('unified_nine_trade_takeoff') or {} for r in read]
         listed=[t for t in taken if t.get('schedule') and ((t.get('complete_trades') or {}).get('electrical_and_plumbing') or {}).get('electrical')]
         wired=[t['complete_trades']['electrical_and_plumbing']['electrical'] for t in listed]

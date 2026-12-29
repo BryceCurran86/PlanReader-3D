@@ -68,7 +68,11 @@ Whole read of one plan set on the owner's laptop, with one small job running bes
 ## Known limits
 
 - Large apartment sets still have unnamed rooms and outside walls that do not close. Their lines stay on "Needs review".
-- Scanned plans, footing volumes, retaining wall lengths and fence lengths are only partly read.
+- Scanned plans are only partly read.
+- Retaining walls and fences are measured where the sheet shows which lines they are: a printed length, a layer named for them, or (walls only) the legend's own pattern. Otherwise the places named are counted and the length is left to be measured.
+- Every page is registered under the title printed on it, read from the place that set prints its titles, or from a picture of the title block where the lettering is a scan or drawn as lines. A page with no title that can be read says "No name printed"; none is guessed.
+- Downpipes are counted one for each label, so two pipes sharing one label count once. The line is an estimate, not a measurement.
+- Footing volumes are not given. In the 81 plan sets searched, no house plan prints a footing or edge beam size that can be used; they refer to the engineer's details.
 - An electrical plan with no legend is not counted, because guessing the symbols gives false counts.
 
 ## Repeating this
