@@ -57,3 +57,18 @@ def test_plate_and_joinery_lines_are_not_swapped(tmp_path):
 def test_printed_notes(tmp_path, note, ceiling, plate):
     got = read(tmp_path / "n.pdf", [lambda p: p.insert_text((50, 50), note, fontsize=8)])
     assert (got.ceiling_height_mm, got.plate_height_mm) == (ceiling, plate)
+
+
+def test_a_plan_linked_to_its_elevations_takes_its_own_storeys_height_not_the_one_printed_most(tmp_path):
+    path = tmp_path / "e.pdf"
+    with fitz.open() as doc:
+        for title in ("GROUND FLOOR PLAN 1:100", "FIRST FLOOR PLAN 1:100"):
+            doc.new_page(width=800, height=500).insert_text((50, 50), title, fontsize=10)
+        elevation = doc.new_page(width=800, height=500)
+        for x in (100, 300, 500):
+            span(elevation, x, 200, 2430, "FFL 62.713", "FCL")
+        for x in (100, 300):
+            span(elevation, x, 320, 3150, "FFL 59.313", "FCL")
+        doc.save(path)
+    got = [extract_floor_and_ceiling_heights(path, evidence_page_indices=[2], floor_plan_page_index=i).ceiling_height_mm for i in (0, 1)]
+    assert got == [3150.0, 2430.0]

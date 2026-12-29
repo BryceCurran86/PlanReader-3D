@@ -1028,6 +1028,16 @@ def extract_floor_and_ceiling_heights(
         basis = "nominal_datum_difference_TP_minus_floor"
         notes.append("ceiling_height_derived_from_TP_minus_floor_nominal_not_universal")
 
+    if floor_plan_page_index is not None and basis in ("datum_difference_FCL_minus_floor", "vertical_datum_span_FFL_to_FCL"):
+        # the height printed most often may be another storey's: where the same sheets give each storey its own, this plan takes its own
+        with fitz.open(pdf_path) as doc:
+            storeys = [s for idx in sorted(used_pages) for s in (read_labelled_height_spans(doc[idx]) or read_named_level_heights(doc[idx]))]
+            if len({s["value_mm"] for s in storeys if s["kind"] == "ceiling"}) > 1:
+                value, kind, note = height_for_storey(storeys, page_text(doc[floor_plan_page_index], "text") or "")
+                if value is not None and kind == "ceiling" and value != ceil_h:
+                    ceil_h, basis = value, "size_drawn_between_floor_and_ceiling_levels"
+                    notes.append(note)
+
     spans: list[dict[str, Any]] = []
     if ceil_h is None and plate_h is None:
         # The sheets linked to the plan gave nothing: read the sizes drawn between level labels, then a ceiling plan's notes.
