@@ -86,3 +86,10 @@ def test_an_egg_shaped_pan_drawn_as_one_closed_line_is_a_pan():
     got = drawn_toilets([line(closed(5.4, 3.7))], ROOMS[1:], mm_per_pt=MM)
     assert (got["count"], got["drawn"], got["settled"]) == (1, 1, True)
     assert drawn_toilets([line(closed(5.4, 5.4))], ROOMS[1:], mm_per_pt=MM)["drawn"] == 0, "alike at both ends, it is a basin"
+
+
+def test_a_toilet_in_the_open_corner_of_a_laundry_counts_but_the_grain_of_a_bench_and_a_car_do_not():
+    here = [*ROOMS, room("L'DRY", 200, 0, 260, 80)]
+    assert "L'DRY" in drawn_toilets([pan(230, 40)], here, mm_per_pt=MM)["rooms"]
+    assert "L'DRY" not in drawn_toilets([pan(215, 20), pan(215, 45), pan(245, 60)], here, mm_per_pt=MM)["rooms"]
+    assert "GARAGE / LAUNDRY" not in drawn_toilets([pan(230, 40)], [*ROOMS, room("GARAGE / LAUNDRY", 200, 0, 260, 80)], mm_per_pt=MM)["rooms"]

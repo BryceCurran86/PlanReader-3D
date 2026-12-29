@@ -19,6 +19,7 @@ SAME_ENDS = 0.025                    # how far the middle of its area lies from 
 LINES_OF_A_FIXTURE = 6
 WET_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER|BATH|BATHROOM|ENS|ENSUITE|SHR|SHW|SHOWER|WET ROOM)\b", re.IGNORECASE)
 OWN_ROOM_RE = re.compile(r"\b(?:W\.?C\.?|TOILET|PDR|PWD|POWDER)\b(?!.*\bHALL\b)", re.IGNORECASE)
+LAUNDRY_RE = re.compile(r"^(?!.*\bGARAGE\b).*(?:\bL['’`]?DRY\b|\bLAUND)", re.IGNORECASE)          # a toilet may stand in the open corner of one
 UNNAMED_RE = re.compile(r"no name on plan", re.IGNORECASE)
 LABEL_RE = re.compile(r"(?:W\.?C\.?|TOILET)", re.IGNORECASE)
 
@@ -145,7 +146,8 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
 
     rooms = [(str(r.get("display_name") or ""), Polygon(r["polygon_pdf_pts"]).buffer(60.0 / mm_per_pt)) for r in regions or ()
              if len(r.get("polygon_pdf_pts") or ()) >= 3]
-    wet = [p for n, p in rooms if WET_ROOM_RE.search(n) or UNNAMED_RE.search(n)]
+    may_hold_one = lambda n: WET_ROOM_RE.search(n) or UNNAMED_RE.search(n) or LAUNDRY_RE.search(n)
+    wet = [p for n, p in rooms if may_hold_one(n)]
     # a tag's own bubble has the tag in it; the only word printed in a pan is what it is
     printed = [w for w in words or () if re.search(r"\w", str(w[4])) and min(w[2] - w[0], w[3] - w[1]) * mm_per_pt < 450.0 and not OWN_ROOM_RE.search(str(w[4]))]
     if not wet:
@@ -158,10 +160,13 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
     for chain in _chains(_segments(near, mm_per_pt)):
         for x, y in [*_rounded_ends(chain, mm_per_pt), *_rounded_ends(chain, mm_per_pt, WAVER_DEG)]:
             room = min(((p.area, n) for n, p in rooms if p.contains(Point(x, y))), default=None)
-            if room is None or not (WET_ROOM_RE.search(room[1]) or UNNAMED_RE.search(room[1])) or any(
+            if room is None or not may_hold_one(room[1]) or any(
                     float(w[0]) - tag <= x <= float(w[2]) + tag and float(w[1]) - tag / 2 <= y <= float(w[3]) + tag / 2 for w in printed) or any(math.dist((x, y), f["at"]) * mm_per_pt <= SAME_PAN_MM for f in found):
                 continue
             found.append({"at": (x, y), "room": room[1]})
+    for n, p in rooms:          # a laundry has one toilet if any: several such shapes are the grain of a bench top
+        if LAUNDRY_RE.search(n) and not WET_ROOM_RE.search(n) and len(inside := [f for f in found if f["room"] == n and p.contains(Point(*f["at"]))]) > 1:
+            found = [f for f in found if f not in inside]
     if page is not None:
         from pb_residential_pictured_toilets import pictured_pans
 
