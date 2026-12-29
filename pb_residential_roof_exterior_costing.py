@@ -1160,6 +1160,9 @@ def compute_live_trade_costing(
         if k not in ("tiles", "epoxy", "concrete")
     )
 
+    windows = (ledger_by_trade.get("3_windows") or {}).get("primary_quantity")
+    if high := len(nine_trade_takeoff.get("high_windows") or ()):          # listed on their own line, but windows to buy and fit all the same
+        windows = (windows or 0.0) + high
     raw_quantities: list[tuple[str, Optional[float]]] = [
         ("slab_concrete_area", slab_info.get("total_slab_area_m2")),
         ("suspended_slab_area", slab_info.get("upper_slab_to_price_m2")),
@@ -1169,7 +1172,7 @@ def compute_live_trade_costing(
         ("internal_walls_garage", wm.get("internal_garage_net_m2")),
         ("external_facade_cladding", wm.get("external_wall_net_area_m2")),
         ("doors_supply_hang", (ledger_by_trade.get("2_doors") or {}).get("primary_quantity")),
-        ("windows_supply_finish", (ledger_by_trade.get("3_windows") or {}).get("primary_quantity")),
+        ("windows_supply_finish", windows),
         ("ceilings_lined", meas.get("total_ceiling_area_m2")),
         ("ceiling_junction_square_set", cj.get("square_set_lm")),
         ("ceiling_junction_shadowline", cj.get("shadowline_lm")),

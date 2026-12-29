@@ -250,3 +250,13 @@ def test_a_roof_with_no_eaves_width_given_says_so():
 
     assert "No eaves width" in note("eave_overhang_not_documented_on_sheets")
     assert "No eaves width" not in note("elevation_overhang_dimension_consensus")
+
+
+def test_high_windows_listed_on_their_own_line_are_priced_with_the_rest():
+    from pb_residential_roof_exterior_costing import compute_live_trade_costing
+
+    def priced(**more):
+        got = compute_live_trade_costing({"trade_ledger": [{"trade": "3_windows", "primary_quantity": 16.0}], **more})
+        return next(line["quantity"] for line in got["lines"] if line["rate_key"] == "windows_supply_finish")
+
+    assert priced() == 16.0 and priced(high_windows=[{"width_mm": 1800, "height_mm": 400}] * 2) == 18.0
