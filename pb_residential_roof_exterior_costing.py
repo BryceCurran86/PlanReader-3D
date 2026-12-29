@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import fitz
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
+from pb_residential_sheet_keys import in_a_key
 from pb_shared_native_vector_inventory import page_text
 
 ROOF_EXTERIOR_COSTING_SCHEMA_VERSION = "1.0.0"
@@ -246,6 +247,10 @@ def _detect_eave_overhang_mm(doc: fitz.Document, elevation_and_section_pages: Se
     return None, "eave_overhang_not_documented_on_sheets"
 
 
+_DP_RE = re.compile(r"D\.?P\.?[,;]?", re.IGNORECASE)
+_DEPOSITED_PLAN_RE = re.compile(r"\bD\.?P\.?\s*(?:NO\.?\s*)?:?\s*\d{3,}|\b(?:LOT|SECTION|VIDE|BY)\b|\bNO\b", re.IGNORECASE)          # the land title's number, not a pipe
+
+
 def _count_downpipes(doc: fitz.Document, preferred_pages: Sequence[int]) -> tuple[int, Optional[int]]:
     """Count distinct drawn DP symbols on the roof plan (preferred) or floor plan, excluding legend rows."""
     for idx in preferred_pages:
@@ -253,6 +258,7 @@ def _count_downpipes(doc: fitz.Document, preferred_pages: Sequence[int]) -> tupl
             continue
         pg = doc[idx]
         lines: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+        key_line = in_a_key(pg)
         for w in page_text(pg, "words"):
             if len(w) >= 8:
                 lines.setdefault((w[5], w[6]), []).append(w)
@@ -261,9 +267,9 @@ def _count_downpipes(doc: fitz.Document, preferred_pages: Sequence[int]) -> tupl
             line_txt = " ".join(str(w[4]) for w in sorted(ws, key=lambda x: x[7]))
             if re.search(r"\bDOWNPIPE\b|\bLEGEND\b", line_txt, re.IGNORECASE):
                 continue
-            for w in ws:
-                if str(w[4]).strip().upper() == "DP":
-                    count += 1
+            marks = [w for w in ws if _DP_RE.fullmatch(str(w[4]).strip())]
+            if marks and not _DEPOSITED_PLAN_RE.search(line_txt) and (len(marks) > 1 or len(line_txt) <= 30):          # a long line that says it once is a note
+                count += sum(not key_line(w[:4]) for w in marks)
         if count > 0:
             return count, idx
     return 0, None

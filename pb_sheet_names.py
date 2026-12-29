@@ -72,7 +72,7 @@ def _lines(page: Any) -> list[tuple[str, float, float, float, float, float]]:
 
     W, H = float(page.rect.width) or 1.0, float(page.rect.height) or 1.0
     out = []
-    for block in page.get_text("dict").get("blocks") or ():
+    for block in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES).get("blocks") or ():
         for line in block.get("lines") or ():
             text = re.sub(r"\s+", " ", " ".join(str(s.get("text") or "") for s in line.get("spans") or ())).strip()
             if not text:
@@ -105,6 +105,15 @@ def _with_the_next_line(lines, at) -> str:
 
 def sheet_names(pages: Sequence[Any]) -> dict[int, str]:
     """The printed name of each sheet, by its place in ``pages``. A sheet that prints none is left out."""
+    from pb_residential_page_titles import register_page_titles
+
+    return {r["page_index"]: r["title"] for r in register_page_titles(pages) if r["title"]}
+
+
+def names_in_the_strip(pages: Sequence[Any], alone: set[int] | None = None) -> dict[int, str]:
+    """What stands in one place on most sheets, or alone in a sheet's title strip. One of the readings ``sheet_names`` is settled from.
+
+    ``alone`` is given the sheets read the second way, which nothing on another sheet backs up."""
     read = [_lines(p) for p in pages]
     sizes = [(round(float(p.rect.width)), round(float(p.rect.height))) for p in pages]
     out: dict[int, str] = {}
@@ -139,7 +148,9 @@ def sheet_names(pages: Sequence[Any]) -> dict[int, str]:
             top = Counter(q[0].upper() for q in strip if q[5] >= 0.97 * tallest)
             if len(top) == 1:
                 out[i] = _with_the_next_line(lines, next(q for q in strip if q[5] >= 0.97 * tallest))
+                if alone is not None:
+                    alone.add(i)
     return out
 
 
-__all__ = ["SHEET_TYPES", "sheet_names", "sheet_type"]
+__all__ = ["SHEET_TYPES", "names_in_the_strip", "sheet_names", "sheet_type"]

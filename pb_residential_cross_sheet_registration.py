@@ -20,6 +20,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import fitz
 
 from pb_new_source_modality_router import classify_source_page_modality
+from pb_residential_page_titles import register_page_titles
 from pb_source_floor_plan_page_scope import (
     FLOOR_PLAN,
     classify_source_floor_plan_pages,
@@ -65,6 +66,9 @@ class RegisteredSheetEntry:
     section_refs: tuple[str, ...] = ()
     opening_codes: tuple[str, ...] = ()
     is_internal_elevation: bool = False
+    page_title: Optional[str] = None
+    page_kinds: tuple[str, ...] = ()
+    title_basis: str = "no_title_found"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,6 +89,9 @@ class RegisteredSheetEntry:
             "section_refs": list(self.section_refs),
             "opening_codes": list(self.opening_codes),
             "is_internal_elevation": self.is_internal_elevation,
+            "page_title": self.page_title,
+            "page_kinds": list(self.page_kinds),
+            "title_basis": self.title_basis,
         }
 
 
@@ -191,6 +198,7 @@ def register_residential_drawing_set(
             if hasattr(scope, "build_source_set_admission_packet")
             else {}
         )
+        named = {t["page_index"]: t for t in register_page_titles(doc, {d.page_index: getattr(d, "title", None) for d in scope.decisions}, pictures=True)}
         entries: list[RegisteredSheetEntry] = []
         for decision in scope.decisions:
             page = doc[decision.page_index]
@@ -198,6 +206,10 @@ def register_residential_drawing_set(
             modality = classify_source_page_modality(page, vector_path_count=len(shared_native_drawings(page)), residential_format_review=True)
             title = getattr(decision, "title", None)
             sheet_role = getattr(decision, "sheet_role", "unproven")
+            own = named.get(decision.page_index) or {}
+            # Its own title says what a page is where nothing else did. Which pages are measured as floor plans is settled elsewhere and is not changed here.
+            if sheet_role in ("unproven", "other_drawing") and decision.classification != FLOOR_PLAN:
+                sheet_role = next((k for k in (own.get("kinds") or ())[:1] if k != "floor_plan"), sheet_role)
             sig = _extract_page_signals(page, title)
             entries.append(
                 RegisteredSheetEntry(
@@ -215,7 +227,10 @@ def register_residential_drawing_set(
                     elevation_views=sig["elevation_views"],
                     section_refs=sig["section_refs"],
                     opening_codes=sig["opening_codes"],
-                    is_internal_elevation=sig["is_internal_elevation"],
+                    is_internal_elevation=sig["is_internal_elevation"] or sheet_role == "internal_elevation",
+                    page_title=own.get("title"),
+                    page_kinds=tuple(own.get("kinds") or ()),
+                    title_basis=str(own.get("basis") or "no_title_found"),
                 )
             )
 

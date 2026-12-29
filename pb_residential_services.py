@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from typing import Any, Mapping, Optional, Sequence
 
+import fitz
 from shapely.geometry import Point, Polygon
 
 from pb_shared_native_vector_inventory import page_text
@@ -27,11 +28,12 @@ _LETTERED = (
     ("fire_panel", "Fire indicator panels", "Electrical", r"F\.?I\.?P\.?|FIRE\s+INDICATOR\s+PANEL|FDCIE", "plan"),
     ("sprinkler_valve", "Sprinkler valve sets", "Plumbing", r"SPRINKLER\s+(?:VALVES?|BOOSTER|ROOM|PUMP)[A-Z ]*", "plan"),
 )
+SITE_LINES = frozenset(f"service.{key}" for key, _item, _trade, _rx, place in _LETTERED if place == "site")          # counted on the site plan, so once for the building
 
 
 def _short_lines(page: Any) -> list[tuple[str, tuple[float, float]]]:
     out = []
-    for b in page.get_text("dict").get("blocks", ()):
+    for b in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES).get("blocks", ()):
         for ln in b.get("lines", ()):
             t = " ".join(" ".join(s["text"] for s in ln["spans"]).split()).strip(" .:-")
             if t and len(t) <= 42 and not _NOTE_RE.search(t):
@@ -49,7 +51,12 @@ def lettered_services(doc: Any, page_index: int, regions: Sequence[Mapping[str, 
     else:
         here = []
     site = next((i for i in site_pages if 0 <= i < len(doc)), None)
-    there = [t for t, _at in _short_lines(doc[site])] if site is not None else []
+    there = []
+    if site is not None:
+        from pb_residential_sheet_keys import in_a_key
+
+        key_line = in_a_key(doc[site])
+        there = [t for t, (x, y) in _short_lines(doc[site]) if not key_line((x, y - 0.1, x + 0.1, y))]
     for key, _item, _trade, rx, place in _LETTERED:
         whole = re.compile(rf"(?:{rx})", re.IGNORECASE)
         hits = [t for t in (there if place == "site" else here) if whole.fullmatch(t)]

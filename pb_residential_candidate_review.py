@@ -74,6 +74,12 @@ REVIEW_EVIDENCE_STAGES = (
 )
 
 
+def _what_sheets_say(registration):
+    """Each sheet with its role and the first thing its own title calls it."""
+    return [(int(s["page_index"]), f"{s.get('sheet_role') or s.get('role') or ''} {next(iter(s.get('page_kinds') or ()), '')}".lower())
+            for s in (registration or {}).get("sheets") or () if isinstance(s.get("page_index"), int)]
+
+
 def register_candidate_evidence(source, digest, scope):
     registration=register_residential_drawing_set(
         source,expected_source_sha256=digest,source_scope=scope,
@@ -720,7 +726,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         logging.getLogger(__name__).exception("the structural notes for sheet %s were not read", page_index + 1)
     try:
         from pb_residential_services import services_said
-        site_pages = [int(s["page_index"]) for s in (registration or {}).get("sheets") or () if "site" in str(s.get("sheet_role") or s.get("role") or "").lower() and isinstance(s.get("page_index"), int)]
+        site_pages = [i for i, said in _what_sheets_say(registration) if "site" in said]
         with fitz.open(source) as _set:
             complete_trades["services"] = services_said(_set, page_index, included, elec_plumb["electrical"], fitted, mm_per_pt=result.get("mm_per_pt") or scale, site_pages=site_pages,
                                                          words=_set[page_index].get_text("words") or result.get("ocr_words") or ())
@@ -728,9 +734,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         logging.getLogger(__name__).exception("the services on sheet %s were not read", page_index + 1)
     try:
         from pb_residential_outside_works import outside_works_said
-        sheet_roles = [(int(s["page_index"]), str(s.get("sheet_role") or s.get("role") or "").lower()) for s in (registration or {}).get("sheets") or () if isinstance(s.get("page_index"), int)]
+        sheet_roles = _what_sheets_say(registration)
         with fitz.open(source) as _set:
-            complete_trades["outside_works"] = outside_works_said(_set, [i for i, r in sheet_roles if "site" in r], [i for i, r in sheet_roles if "elevation" in r and "internal" not in r])
+            complete_trades["outside_works"] = outside_works_said(_set, [i for i, r in sheet_roles if "site" in r] + [i for i, r in sheet_roles if "landscape" in r], [i for i, r in sheet_roles if "elevation" in r and "internal" not in r])
     except Exception:
         logging.getLogger(__name__).exception("the outside works for sheet %s were not read", page_index + 1)
     try:

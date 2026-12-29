@@ -2,7 +2,7 @@
 import fitz
 import pytest
 
-from pb_residential_outside_works import finishes_by_room, ground_areas, lettered_on_site, materials_by_elevation, rated_parts, scaffold, site_boundary, walls_by_side
+from pb_residential_outside_works import finishes_by_room, ground_areas, lettered_on_site, materials_by_elevation, rated_parts, scaffold, site_boundary, site_work_listed_once, walls_by_side
 
 
 def _page(texts, shapes=()):
@@ -54,3 +54,20 @@ def test_sheets_ratings_and_materials():
     doc = _page([(100, 300, "NORTH ELEVATION"), (500, 300, "SOUTH ELEVATION"), (110, 200, "FACE BRICKWORK"), (510, 200, "RENDERED BRICKWORK"), (20, 500, "PARTY WALL FRL 60/60/60")])
     assert [(e["elevation"], e["materials"]) for e in materials_by_elevation(doc, [0])] == [("North elevation", ["Face brickwork"]), ("South elevation", ["Rendered brickwork"])]
     assert rated_parts(doc) == [{"says": "PARTY WALL FRL 60/60/60", "pages": [1]}]
+
+
+def test_a_legend_is_not_a_place_on_the_site():
+    page = _page([(600, 40, "SITE LEGEND"), (640, 60, "TIMBER RETAINING WALL"), (640, 80, "SINGLE GATE"), (200, 300, "TIMBER RETAINING WALL"), (300, 200, "SIDE GATE")])[0]
+    assert lettered_on_site(page) == {"gates": 1, "retaining:TIMBER RETAINING WALL": 1}
+
+
+def test_the_site_is_listed_with_one_floor_plan_only():
+    def report():
+        rows = [{"key": k, "item": k, "quantity": q} for k, q in (("floor", 90.0), ("site.gates", 2), ("service.rainwater_tank", 1))]
+        return {"residential_review": {"unified_nine_trade_takeoff": {"schedule": {"rows": rows, "checks": [{"check": "No quantity is listed twice", "total": 3, "sum_of_parts": 3}]},
+                                                                     "canonical_provisional_rows": [{"element": r["item"]} for r in rows]}}}
+    ground, upper = report(), report()
+    site_work_listed_once([ground, upper])
+    of = [r["residential_review"]["unified_nine_trade_takeoff"] for r in (ground, upper)]
+    assert [[r["key"] for r in t["schedule"]["rows"]] for t in of] == [["floor", "site.gates", "service.rainwater_tank"], ["floor"]]
+    assert of[1]["canonical_provisional_rows"] == [{"element": "floor"}] and of[1]["schedule"]["checks"][0]["total"] == 1

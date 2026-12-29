@@ -69,6 +69,12 @@ def test_a_missed_tag_is_read_beside_its_window(page):
     assert tags_read_close_up(page, [_window(300)], [], _reader({"SD5": 51}), mm_per_pt=35.0) == []     # the sheet does not tag its windows
 
 
+def test_a_window_placed_off_the_sheet_does_not_stop_the_reading(page):
+    tagged = [_window(60 * i, f"W{i}") for i in range(3)]
+    away = {**_window(300), "bounds_pdf_pts": [-5000.0, -5000.0, -4980.0, -4990.0]}
+    assert tags_read_close_up(page, [*tagged, away], [], _reader({"SD5": 51}), mm_per_pt=35.0) == []
+
+
 def test_a_door_numbered_with_the_windows_is_not_a_missed_window():
     from pb_residential_wall_gap_openings import printed_tag_shortfall
 

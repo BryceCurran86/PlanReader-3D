@@ -7,14 +7,18 @@ import re
 from collections import Counter
 from typing import Any, Mapping, Optional, Sequence
 
+import fitz
 from shapely.geometry import Point, Polygon
 
+from pb_residential_sheet_keys import in_a_key
+from pb_residential_site_lengths import lengths_on_site
 from pb_shared_native_vector_inventory import page_text, shared_native_drawings
 
 SHEET_M2 = 2.4 * 1.2
 _WHAT = {"driveway": r"DRIVE(?:WAY)?", "path": r"(?:FOOT)?PATHS?", "paving": r"PAVING|PAVED\s+AREA|PAVERS", "crossover": r"CROSS\s?OVER", "lawn": r"LAWN|TURF|GRASS(?:ED\s+AREA)?"}
 _BEFORE = r"(?:(?:CONC(?:RETE)?|PROPOSED|NEW|COLOURED|EXPOSED|AGGREGATE|FRONT|REAR|SEEDED|SELECTED)\W+)*"
 _AREA_RE = re.compile(r"(\d{1,4}(?:\.\d{1,2})?)\s*(?:M\s?2|M²|SQ\.?\s?M)\b", re.IGNORECASE)
+
 _SCALE_RE = re.compile(r"\b1\s*:\s*(100|125|150|200|250|300|400|500)\b")
 _BEARING_RE = re.compile(r"(\d{1,3})\s*°\s*(?:(\d{1,2})\s*['’′])?\s*(?:(\d{1,2}(?:\.\d+)?)\s*(?:[\"”″]|''))?")
 _LENGTH_RE = re.compile(r"(?<![\d.])(\d{1,3}\.\d{1,3})\s*M?(?![\d.])", re.IGNORECASE)
@@ -25,7 +29,7 @@ _RATED_RE = re.compile(r"\bFRL\s*:?\s*(?:\d{2,3}|-)\s*/\s*(?:\d{2,3}|-)\s*/\s*(?
 
 def _lines(page: Any) -> list[tuple[str, tuple[float, float, float, float], float]]:
     out = []
-    for b in page.get_text("dict").get("blocks", ()):
+    for b in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES).get("blocks", ()):
         for ln in b.get("lines", ()):
             t = " ".join(" ".join(s["text"] for s in ln["spans"]).split())
             if t:
@@ -119,12 +123,13 @@ def site_boundary(page: Any) -> Optional[dict[str, Any]]:
 
 
 def lettered_on_site(page: Any) -> dict[str, int]:
-    names = [t.strip(" .:") for t, _b, _a in _lines(page) if len(t) <= 44]
+    key = in_a_key(page)          # what a legend lists is not a place on the site
+    names = [t.strip(" .:") for t, b, _a in _lines(page) if len(t) <= 44 and not key(b)]
     out = {"gates": sum(bool(_GATE_RE.match(t)) for t in names)}
     for t in names:
         if _RETAINING_RE.match(t):
-            key = " ".join(t.upper().split())
-            out[f"retaining:{key}"] = out.get(f"retaining:{key}", 0) + 1
+            name = " ".join(t.upper().split())
+            out[f"retaining:{name}"] = out.get(f"retaining:{name}", 0) + 1
     return {k: n for k, n in out.items() if n}
 
 
@@ -220,8 +225,27 @@ def materials_by_elevation(doc: Any, pages: Sequence[int]) -> list[dict[str, Any
     return out
 
 
+_SURER = {"printed": 0, "layer": 1, "legend": 2}
+
+
+def built_lengths(doc: Any, site_pages: Sequence[int]) -> dict[str, dict[str, Any]]:
+    """Metres of retaining wall and of fence, each from the one sheet that says it most plainly. Sheets may draw the same wall again, so none are added up."""
+    out: dict[str, dict[str, Any]] = {}
+    for i in site_pages:
+        if not 0 <= i < len(doc):
+            continue
+        lines = _lines(doc[i])
+        scales = set(_SCALE_RE.findall(" ".join(t for t, _b, _a in lines)))
+        if len(scales) != 1:                     # which scale the wall is drawn at is not known
+            continue
+        for kind, got in lengths_on_site(doc[i], lines, int(scales.pop()) * 25.4 / 72.0).items():
+            if got["length_lm"] and (kind not in out or _SURER[got["basis"]] < _SURER[out[kind]["basis"]]):
+                out[kind] = {**got, "page": i + 1}
+    return out
+
+
 def outside_works_said(doc: Any, site_pages: Sequence[int], elevation_pages: Sequence[int] = ()) -> dict[str, Any]:
-    out: dict[str, Any] = {"site_page": None, "areas": {}, "boundary": None, "lettered": {}, "rated": rated_parts(doc), "elevations": materials_by_elevation(doc, elevation_pages)}
+    out: dict[str, Any] = {"site_page": None, "areas": {}, "boundary": None, "lettered": {}, "rated": rated_parts(doc), "elevations": materials_by_elevation(doc, elevation_pages), "lengths": built_lengths(doc, site_pages)}
     for i in site_pages:
         if not 0 <= i < len(doc):
             continue
@@ -249,7 +273,13 @@ def add_outside_rows(add: Any, rows: Sequence[Mapping[str, Any]], takeoff: Mappi
                 add("site.gates", "Outside works", "Gates", n, "No.", ("Fencing",), status=estimate, note=f"One for each gate named on PDF page {page}")
             else:
                 add("site." + re.sub(r"\W+", "_", key.lower()), "Outside works", key.split(":", 1)[1].capitalize() + ", places named", n, "No.", ("Landscaping",), status=estimate,
-                    note=f"On PDF page {page}. Measure its length there: the app does not read it")
+                    note=f"On PDF page {page}. " + ("The length of all of them is on its own line" if "retaining" in (said.get("lengths") or {}) else "Measure its length there: the app could not tell which lines are the wall"))
+    for kind, got in ((said.get("lengths") or {}) if once else {}).items():
+        how = {"printed": f"The {got['runs']} {'length' if got['runs'] == 1 else 'lengths'} printed for it", "layer": "Traced along the lines the drawing file itself names as this",
+               "legend": "Traced where it is drawn the way the legend shows it"}[got["basis"]]
+        left = f". Another {got['existing_lm']:g} m is there already and is left out" if got["existing_lm"] else ""
+        add(f"site.{kind}_length", "Outside works", {"retaining": "Retaining walls, length", "fence": "Fences, length"}[kind], got["length_lm"], "lm", ({"retaining": "Landscaping", "fence": "Fencing"}[kind],),
+            status=measured if got["basis"] == "printed" else estimate, note=f"{how} on PDF page {got['page']}{left}")
     whole, height = by.get("outer_wall"), (trades.get("structure") or {}).get("wall_height_mm")
     mm = (takeoff.get("measurements") or {}).get("mm_per_pt")
     if whole and whole["quantity"] and whole["status"] != review and height and mm and (outer_wall or {}).get("status") == "CANDIDATE":
@@ -272,4 +302,26 @@ def add_outside_rows(add: Any, rows: Sequence[Mapping[str, Any]], takeoff: Mappi
         add("paint.doors", "Paint by surface", "Doors, both faces", faces, "m²", ("Painting",), status=estimate, note="The opening size of each solid hinged and cavity door, twice. Robe doors are left out")
 
 
-__all__ = ["ground_areas", "site_boundary", "lettered_on_site", "walls_by_side", "scaffold", "finishes_by_room", "rated_parts", "outside_works_said", "add_outside_rows"]
+
+def site_work_listed_once(reports: Sequence[Mapping[str, Any]]) -> None:
+    """The site belongs to the building, not to a storey: its lines stay with the first floor plan listed and come off the rest."""
+    from pb_residential_services import SITE_LINES
+
+    kept: set[str] = set()
+    for report in reports:
+        takeoff = (report.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}
+        schedule = takeoff.get("schedule") or {}
+        mine = [r for r in schedule.get("rows") or () if r["key"].startswith("site.") or r["key"] in SITE_LINES]
+        again = {r["key"]: r["item"] for r in mine if r["key"] in kept}
+        kept |= {r["key"] for r in mine}
+        if not again:
+            continue
+        schedule["rows"] = [r for r in schedule["rows"] if r["key"] not in again]
+        for check in schedule.get("checks") or ():
+            if check["check"] == "No quantity is listed twice":
+                check["total"], check["sum_of_parts"] = check["total"] - len(again), check["sum_of_parts"] - len(again)
+        if isinstance(takeoff.get("canonical_provisional_rows"), list):
+            takeoff["canonical_provisional_rows"] = [r for r in takeoff["canonical_provisional_rows"] if r.get("element") not in again.values()]
+
+
+__all__ = ["site_work_listed_once", "ground_areas", "site_boundary", "lettered_on_site", "walls_by_side", "scaffold", "finishes_by_room", "rated_parts", "outside_works_said", "add_outside_rows"]

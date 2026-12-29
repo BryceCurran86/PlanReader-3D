@@ -31,6 +31,8 @@ def tags_read_close_up(page: Any, openings: Sequence[Mapping[str, Any]], words: 
         view = fitz.Rect(*o["bounds_pdf_pts"]) + (-reach, -reach, reach, reach)
         for dpi in dpis:
             seen = page.get_pixmap(dpi=dpi, clip=view, alpha=False)
+            if not seen.width or not seen.height:               # the place is off the sheet, and there is nothing to read
+                break
             read = engine(np.frombuffer(seen.samples, dtype=np.uint8).reshape(seen.height, seen.width, seen.n))
             boxes = getattr(read, "boxes", None)
             got = False
