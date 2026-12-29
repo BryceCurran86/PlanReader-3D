@@ -207,6 +207,9 @@ def register_residential_drawing_set(
             title = getattr(decision, "title", None)
             sheet_role = getattr(decision, "sheet_role", "unproven")
             own = named.get(decision.page_index) or {}
+            # Its own title says what a page is where nothing else did. Which pages are measured as floor plans is settled elsewhere and is not changed here.
+            if sheet_role in ("unproven", "other_drawing") and decision.classification != FLOOR_PLAN:
+                sheet_role = next((k for k in (own.get("kinds") or ())[:1] if k != "floor_plan"), sheet_role)
             sig = _extract_page_signals(page, title)
             entries.append(
                 RegisteredSheetEntry(
