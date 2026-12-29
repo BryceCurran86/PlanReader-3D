@@ -139,6 +139,7 @@ def overlapping_spaces(regions: Sequence[Mapping[str, Any]], counted_ids: Sequen
 
 UNREAD_WALL_MM = 450.0
 MIN_UNREAD_M2 = 0.8
+LARGEST_LIFT_SHAFT_M2 = 12.0
 MOSTLY_A_LIFT = 0.3                                    # the car's crossed box, less the clear space and walls round it
 
 
@@ -150,7 +151,7 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
     outline = outline_shape(outer_wall)
     if outline is None or not mm_per_pt:
         return []
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
 
     from pb_residential_stair_wells import stair_shape
@@ -160,8 +161,15 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
                         + [stair_shape(s).buffer(half, join_style=2) for s in stairs or ()])
     left = outline.difference(rooms).buffer(-half, join_style=2).buffer(half, join_style=2)
     lifts = [Polygon(r).buffer(0) for r in (outer_wall or {}).get("lift_shafts_pdf_pts") or ()]
-    return [{"area_m2": round(g.area * m2, 2), "bounds_pdf_pts": [round(v, 1) for v in g.bounds],
-             **({"lift_shaft": True} if sum(s.intersection(g).area for s in lifts) >= MOSTLY_A_LIFT * g.area else {})}
+    said = [(kind, Point(x, y)) for kind, x, y in (outer_wall or {}).get("no_floor_names_pdf_pts") or ()]
+
+    def no_floor(g):
+        if sum(s.intersection(g).area for s in lifts) >= MOSTLY_A_LIFT * g.area or (
+                g.area * m2 <= LARGEST_LIFT_SHAFT_M2 and any(k == "lift_shaft" and g.contains(p) for k, p in said)):
+            return {"no_floor": "lift_shaft"}
+        return {"no_floor": "void"} if any(k == "void" and g.contains(p) for k, p in said) else {}
+
+    return [{"area_m2": round(g.area * m2, 2), "bounds_pdf_pts": [round(v, 1) for v in g.bounds], **no_floor(g)}
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
 
 
@@ -885,8 +893,11 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 r["status"] = REVIEW
                 r["note"] = f"Only part of the stair could be read, so the opening it comes up through may still be counted here. {r['note']}".strip()
     gaps = unread_floor(outer_wall, [r for r in regions or () if r.get("role") != "unclassified_enclosed_region"], m.get("mm_per_pt"), stairs)     # no name, so in no total
-    lifts, gaps = [g for g in gaps if g.get("lift_shaft")], [g for g in gaps if not g.get("lift_shaft")]
-    add("lift_space", "Floors", f"Lift shaft{'s' if len(lifts) > 1 else ''}", sum(g["area_m2"] for g in lifts), "m²", (), note="No floor in it, so left out of the floor total")
+    for kind, what in (("lift_shaft", "Lift shaft"), ("void", "Open void")):
+        some = [g for g in gaps if g.get("no_floor") == kind]
+        add("lift_space" if kind == "lift_shaft" else "void_space", "Floors", what + ("s" if len(some) > 1 else ""), sum(g["area_m2"] for g in some), "m²", (),
+            note="No floor in it, so left out of the floor total")
+    gaps = [g for g in gaps if not g.get("no_floor")]
     add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (),
         note="Left out of the floor total" if all(s.get("floor_is_open") or not s.get("directions") for s in stairs or ()) else "The floor under a stair going up is counted with its room")
     if (outer_wall or {}).get("status") == "CANDIDATE" and regions:

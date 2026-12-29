@@ -5,6 +5,7 @@ import fitz
 
 from pb_residential_room_cells import rooms_by_their_door
 from pb_residential_stair_wells import find_stair_wells, floor_without_the_stairs
+from pb_residential_shaded_floor_outline import no_floor_names
 from pb_residential_takeoff_schedule import unread_floor
 
 MM = 10.0
@@ -46,6 +47,9 @@ def test_the_rest_of_the_space_a_stair_stands_in_is_its_landings():
 def test_a_lift_shaft_is_not_floor_nobody_read():
     rooms = [{"polygon_pdf_pts": [[0, 0], [1000, 0], [1000, 700], [0, 700]]}, {"polygon_pdf_pts": [[300, 700], [1000, 700], [1000, 1000], [300, 1000]]}]
     (piece,) = unread_floor(OUTER, rooms, MM)
-    assert "lift_shaft" not in piece
+    assert "no_floor" not in piece
     (piece,) = unread_floor({**OUTER, "lift_shafts_pdf_pts": [[[50, 750], [250, 750], [250, 950], [50, 950]]]}, rooms, MM)
-    assert piece["lift_shaft"] and piece["area_m2"] == 9.0
+    assert piece["no_floor"] == "lift_shaft" and piece["area_m2"] == 9.0
+    for word, kind in (("void", "void"), ("LIFT-02", "lift_shaft"), ("LIFTS", None)):
+        (piece,) = unread_floor({**OUTER, "no_floor_names_pdf_pts": no_floor_names([(140, 840, 160, 850, word)])}, rooms, MM)
+        assert piece.get("no_floor") == kind
