@@ -64,8 +64,8 @@ def lettering_is_drawn(words: Sequence[Sequence[Any]], box: Sequence[float]) -> 
 
 _SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"),
               (re.compile(r"\bTOI\b\.?"), "TOILET"), (re.compile(r"\bLOUNG\b"), "LOUNGE"), (re.compile(r"^FLEXIBLE$"), "FLEXIBLE ROOM"),
-              (re.compile(r"\bP['\u2019\u00b4]?DR\b['\u2019\u00b4]?|\bPWDR?\b"), "POWDER"), (re.compile(r"\bP['\u2019\u00b4]?TRY\b"), "PANTRY"),
-              (re.compile(r"\bWET\s+RM\b\.?"), "WET ROOM"), (re.compile(r"\bW\.\s?C\b\.?"), "WC"))
+              (re.compile(r"\bP['\u2019\u00b4]?W?DR\b['\u2019\u00b4]?|\bPWDR?\b"), "POWDER"), (re.compile(r"\bP['\u2019\u00b4]?TRY\b"), "PANTRY"),
+              (re.compile(r"\bWET\s+RM\b\.?"), "WET ROOM"), (re.compile(r"\bSCUL\b\.?"), "SCULLERY"), (re.compile(r"\bW\.\s?C\b\.?"), "WC"))
 
 
 def spelled_out(name: str) -> str:
@@ -1389,7 +1389,10 @@ def named_by_what_is_printed_inside(regions: Sequence[Mapping[str, Any]], names:
         labels = [str(n) for n in r.get("labels") or ()]
         here = list(dict.fromkeys(n for n, x, y in names if shapes[i] is not None and shapes[i].contains(Point(x, y))))
         elsewhere = {n for n, x, y in names for k, s in enumerate(shapes) if k != i and s is not None and s.contains(Point(x, y))}
-        if r.get("role") == "named_region" and labels and here and not set(labels) & set(here) and set(labels) <= elsewhere:
+        nameless = r.get("role") == "named_region" and str(r.get("display_name")).endswith("(no name on plan)") and not str(r.get("display_name")).startswith("STAIR")
+        if nameless and here and not set(here) & elsewhere:                      # "L'DRY" printed in what looked like a cupboard
+            r = {**r, "labels": here, "display_name": " / ".join(here)}
+        elif r.get("role") == "named_region" and labels and here and not set(labels) & set(here) and set(labels) <= elsewhere:
             r = {**r, "labels": here, "display_name": " / ".join(here)}
         out.append(dict(r))
     return out
