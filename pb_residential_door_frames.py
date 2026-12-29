@@ -179,7 +179,8 @@ def rest_of_the_gap(gap: Mapping[str, Any], frame: Mapping[str, Any], mm_per_pt:
         box = list(g)
         box[k], box[k + 2] = round(lo, 3), round(hi, 3)
         inner = [(max(a, lo), min(b, hi)) for a, b in gap.get("inner_line_intervals_pdf_pts") or () if min(b, hi) > max(a, lo)]
-        out.append(dict(gap, bounds_pdf_pts=box, gap_width_mm=round((hi - lo) * mm_per_pt, 1), inner_line_intervals_pdf_pts=inner))
+        # nobody walks past a door in its own opening: what is beside it is glass
+        out.append(dict(gap, bounds_pdf_pts=box, gap_width_mm=round((hi - lo) * mm_per_pt, 1), inner_line_intervals_pdf_pts=inner, gap_kind="glazed"))
     return out
 
 

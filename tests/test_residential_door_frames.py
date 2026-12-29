@@ -53,7 +53,7 @@ def test_an_opening_already_placed_there_is_kept():
 
 
 def test_the_glass_beside_an_entry_door_stays_an_opening_of_its_own():
-    wide = {"axis": "horizontal", "bounds_pdf_pts": [100, 100, 260, 110], "gap_width_mm": 1600.0, "gap_kind": "glazed", "inner_line_intervals_pdf_pts": [(180, 260)]}
+    wide = {"axis": "horizontal", "bounds_pdf_pts": [100, 100, 260, 110], "gap_width_mm": 1600.0, "gap_kind": "open", "inner_line_intervals_pdf_pts": [(180, 260)]}
     frame = {"axis": "horizontal", "bounds_pdf_pts": [100, 100, 182, 110]}
     (rest,) = rest_of_the_gap(wide, frame, MM)
     assert rest["gap_width_mm"] == pytest.approx(762, abs=1) and rest["gap_kind"] == "glazed" and rest["bounds_pdf_pts"][2] == 260
