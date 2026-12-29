@@ -534,6 +534,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     wall_m_nt=(nine_trade_takeoff.get("measurements") or {}).get("wall_measurements") or {}
     # cornice follows the lined walls: zones inside an open-plan room and outdoor spaces have none of their own
     bare=[str(row["region_id"]) for row in wall_m_nt.get("spaces_without_internal_lining") or ()]
+    bare_footprint=storey_footprint(outer_wall, result.get("regions") or (), scale, with_decks=False)
     roof_exterior=extract_and_measure_roof_exterior_envelope(
         source,
         regions=included,
@@ -550,6 +551,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
         ocr_eave_widths_mm=ocr_eave_widths_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else (),
         footprint=storey_footprint(outer_wall, result.get("regions") or (), scale),
+        footprint_without_decks=bare_footprint,
         storey=storey,
         outer_wall_unread=wall_m_nt.get("exterior_perimeter_basis") == "outer_wall_line_not_traced",
     )
@@ -614,9 +616,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         if "GARAGE" in str(c.get("display_name") or "").upper()
     )
     on_ground=not (storey or {}).get("storey_below")
+    slab_under = rd.get("building_envelope_plan_m2")
+    if slab_under and bare_footprint is not None:
+        slab_under = float(slab_under) - storey_footprint(outer_wall, result.get("regions") or (), scale).difference(bare_footprint).area * (float(scale) / 1000.0) ** 2
     slab_sw = extract_and_measure_slab_and_siteworks(
         source,
-        building_envelope_plan_m2=rd.get("building_envelope_plan_m2") if on_ground else None,
+        building_envelope_plan_m2=slab_under if on_ground else None,
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m") if on_ground else None,
         outdoor_covered_zones_m2=rd.get("outdoor_covered_zones_m2"),
         garage=None if on_ground else garage_to_the_outside(storey_footprint(outer_wall,result.get("regions") or (),scale),result.get("regions") or (),scale),

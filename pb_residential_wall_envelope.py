@@ -114,6 +114,7 @@ def _opening_closures(openings, reach_pt: float = _EXTEND_PT):
 SPIKE_MM = 260.0
 WALL_CELL_MM = 420.0
 BUMP_DEPTH_MM = 450.0
+FRAME_STEP_MM = 120.0
 BUMP_WIDTH_MM = 5000.0
 MIN_WALL_MM = 70.0
 PARTY_WALL_GAP_MM = 150.0
@@ -683,6 +684,42 @@ def _closed_along_the_walls(walls, gap: float, outdoors=None, glass=None):
     return unary_union([walls, *bridges])
 
 
+def _level_at_openings(poly, boxes, mm_per_pt: float):
+    """The outer line carried straight past each window: its sill or frame stands a little proud of the wall, or its glass a little back in it.
+
+    One step, a run as long as the openings beside it, and one step back to the same line. Nothing deeper than FRAME_STEP_MM is touched."""
+    from shapely.geometry import Polygon
+
+    deep, near = FRAME_STEP_MM / mm_per_pt, 60.0 / mm_per_pt
+    pts = list(poly.simplify(0.05).exterior.coords)[:-1]
+    changed = True
+    while changed and len(pts) > 4:
+        changed = False
+        n = len(pts)
+        for i in range(n):
+            a, b, c, d = (pts[(i + k) % n] for k in range(4))
+            axis = 0 if abs(b[1] - c[1]) <= 0.05 else 1 if abs(b[0] - c[0]) <= 0.05 else None         # the way the wall runs
+            if axis is None or abs(a[axis] - b[axis]) > 0.05 or abs(c[axis] - d[axis]) > 0.05 or abs(a[1 - axis] - d[1 - axis]) > 0.6:
+                continue
+            step = abs(a[1 - axis] - b[1 - axis])
+            lo, hi = sorted((b[axis], c[axis]))
+            if not 0.05 < step <= deep:
+                continue
+            at = lo                                            # one opening, or a window and door side by side, fill the run from end to end
+            for o in sorted((o for o in boxes if o[1 - axis] - near <= b[1 - axis] <= o[3 - axis] + near and o[axis + 2] - o[axis] > o[3 - axis] - o[1 - axis]),
+                            key=lambda o: o[axis]):
+                if o[axis] >= lo - near and o[axis + 2] <= hi + near and abs(o[axis] - at) <= near:
+                    at = o[axis + 2]
+            if abs(at - hi) > near:
+                continue
+            keep = [p for p in pts if p is not b and p is not c]
+            less = Polygon(keep).buffer(0).simplify(0.05)
+            if less.geom_type == "Polygon" and not less.is_empty:
+                pts, changed = list(less.exterior.coords)[:-1], True
+                break
+    return Polygon(pts)
+
+
 def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_pt: float, drawings=()) -> dict[str, Any]:
     """The outer wall where walls are drawn as filled shapes: the filled walls and the openings in them, when they close by themselves.
 
@@ -721,6 +758,8 @@ def envelope_of_solid_walls(envelope, solid_walls, openings, regions, *, mm_per_
             break
     if share < ROOMS_IN_SOLID_WALLS:
         return dict(envelope, solid_wall_reading="filled_walls_do_not_close_round_every_room", solid_wall_room_coverage=round(share, 3))
+    glazed = [o["bounds_pdf_pts"] for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4 and o.get("axis") != "angled"]
+    parts = [_level_at_openings(g, glazed, mm_per_pt) for g in parts]
     x0, y0, x1, y1 = parts[0].bounds
     rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
     return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},

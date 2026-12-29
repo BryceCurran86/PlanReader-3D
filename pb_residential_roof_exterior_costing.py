@@ -499,6 +499,7 @@ def extract_and_measure_roof_exterior_envelope(
     region_ids_without_cornice: Iterable[str] = (),
     ocr_eave_widths_mm: Sequence[int] = (),
     footprint: Any = None,
+    footprint_without_decks: Any = None,
     storey: Mapping[str, Any] | None = None,
     outer_wall_unread: bool = False,
 ) -> dict[str, Any]:
@@ -557,6 +558,9 @@ def extract_and_measure_roof_exterior_envelope(
             from pb_residential_roof_plan_faces import roof_over_house
 
             drawn_roof = roof_over_house(doc, under_roof, mm_per_pt=float(mm_per_pt), pages=all_pages, skip_page=floor_plan_page_index, read_picture=read_picture)
+            bare = footprint_without_decks
+            if not drawn_roof and getattr(bare, "geom_type", "") == "Polygon" and under_roof.difference(bare).area > 0.01 * bare.area:      # a deck the roof does not cover
+                drawn_roof = roof_over_house(doc, bare, mm_per_pt=float(mm_per_pt), pages=all_pages, skip_page=floor_plan_page_index, read_picture=read_picture)
             if top_storey and drawn_roof and not roof_is_only_over(under_roof, drawn_roof, float(mm_per_pt)):
                 drawn_roof = None
         if not elev_sec_pages:
