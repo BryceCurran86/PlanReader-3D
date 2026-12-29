@@ -11,6 +11,8 @@ from typing import Any
 from shapely.geometry import box
 from shapely.ops import unary_union
 
+from pb_shared_native_vector_inventory import picture_info
+
 
 @dataclass(frozen=True)
 class SourcePageModality:
@@ -45,7 +47,7 @@ def classify_source_page_modality(
     page_area=original_rect.get_area()
     if not math.isfinite(page_area) or page_area<=0:
         raise ValueError("page_raster_modality_invalid_dimensions")
-    info=page.get_image_info(xrefs=True)
+    info=picture_info(page)
     polygons=[]
     xrefs=set()
     for entry in info:
