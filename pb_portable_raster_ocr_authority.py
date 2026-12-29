@@ -601,8 +601,10 @@ class RapidOCRBackend(RasterOCRBackend):
                     self._lines_cache.popitem(last=False)
         return out
 
-    def preread_lines(self, images, dpi: int = 150) -> int:
+    def preread_lines(self, images, dpi=150) -> int:
         """Read several images side by side into the in-memory line cache; returns how many were added.
+
+        ``dpi`` is one number for all of them, or one for each.
 
         ``extract_lines`` still owns every answer: it finds these readings under
         its own engine, configuration, pixel and DPI key. Nothing is pre-read
@@ -623,18 +625,18 @@ class RapidOCRBackend(RasterOCRBackend):
         if pool is None:
             return 0
         wanted: dict[tuple[Any, ...], Any] = {}
-        for image in images:
+        for image, dots in zip(images, dpi if isinstance(dpi, (list, tuple)) else [dpi] * len(images)):
             array = np.asarray(image if image.mode == "RGB" else image.convert("RGB"))
-            key = (id(engine), None, *self._pixel_context(engine, array, dpi, True))
+            key = (id(engine), None, *self._pixel_context(engine, array, dots, True))
             with self._lines_cache_lock:
                 if key not in self._lines_cache:
-                    wanted[key] = array
+                    wanted[key] = (array, dots)
         added = 0
-        for key, array, result in zip(wanted, wanted.values(), pool.read_all(list(wanted.values()))):
+        for (key, (array, dots)), result in zip(wanted.items(), pool.read_all([array for array, _dots in wanted.values()])):
             if result is None:
                 continue  # extract_lines will read it and report its own error
             with self._lines_cache_lock:
-                self._lines_cache[key] = self._infer_lines(lambda _array, _r=result: _r, array, dpi, True)
+                self._lines_cache[key] = self._infer_lines(lambda _array, _r=result: _r, array, dots, True)
                 while len(self._lines_cache) > self._LINES_CACHE_MAX_ENTRIES:
                     self._lines_cache.popitem(last=False)
             added += 1

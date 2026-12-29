@@ -84,3 +84,14 @@ def test_a_car_wide_way_into_a_garage_is_its_door(room, width, kind):
     row = {"opening_id": "o", "opening_category": "open_passage", "measured_opening_width_mm": width, "bounds_pdf_pts": [-6, 100 - half, 0, 100 + half]}
     out = bind_opening_wall_hosts([row], regions, mm_per_pt=35.28)
     assert out[0]["wall_location"] == "external" and out[0]["opening_category"] == kind
+
+
+def test_only_lines_with_an_end_beside_the_short_one_are_looked_at():
+    import numpy as np
+
+    from pb_residential_roof_plan_faces import _touching
+
+    lines = np.array([[0.0, 0.0, 10.0, 10.0], [50.0, 50.0, 90.0, 90.0], [30.0, 30.0, 12.3, 12.4]])
+    near = list(_touching(np.array([10.2, 10.3, 12.0, 12.0]), lines, np.array([1.0, 2.0, 3.0])))
+    assert [w for _t, w in near] == [1.0, 3.0]
+    assert list(_touching(np.array([200.0, 0.0, 210.0, 9.0]), lines, np.array([1.0, 2.0, 3.0]))) == []

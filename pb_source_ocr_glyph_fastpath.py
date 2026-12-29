@@ -76,7 +76,7 @@ def get_source_words_with_glyph_fastpath(
     # preview geometry. Keep the entire observed line; do not invent token boxes.
     from pb_source_vector_outlined_text_ocr_shadow import normalize_outlined_token
 
-    def read_lines(render_dpi):
+    def rendered(render_dpi):
         img = shared_native_ocr_image(page, render_dpi)
         if img is None:
             pix = page.get_pixmap(dpi=render_dpi)
@@ -88,7 +88,22 @@ def get_source_words_with_glyph_fastpath(
                     img = Image.open(io.BytesIO(pix.tobytes("png")))
             finally:
                 del pix
-        with img:
+        return img
+
+    def read_side_by_side(scales):
+        """Both renders at once where the host can; ``read_lines`` finds each under its own pixels and still judges it."""
+        images = []
+        try:
+            images += [rendered(scale) for scale in scales]
+            backend.preread_lines(images, dpi=list(scales))
+        except Exception:  # noqa: BLE001 - speed only: each render is read in turn below
+            pass
+        finally:
+            for img in images:
+                img.close()
+
+    def read_lines(render_dpi):
+        with rendered(render_dpi) as img:
             lines = backend.extract_lines(img, dpi=render_dpi)
         valid = []
         for line in lines:
@@ -112,10 +127,13 @@ def get_source_words_with_glyph_fastpath(
         return intersection / min((a[2]-a[0])*(a[3]-a[1]), (b[2]-b[0])*(b[3]-b[1])) >= .65
 
     try:
+        closer = max(dpi + 72, int(dpi * 1.5))
+        if hasattr(backend, "preread_lines"):
+            read_side_by_side((dpi, closer))
         first = read_lines(dpi)
         if not first:
             return tuple(native_words)
-        second = read_lines(max(dpi + 72, int(dpi * 1.5)))
+        second = read_lines(closer)
     except (AttributeError, RuntimeError, OSError, ValueError, TypeError, ImportError):
         return tuple(native_words)
     ocr_words = []
