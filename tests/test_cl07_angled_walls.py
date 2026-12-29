@@ -44,3 +44,16 @@ def test_turned_wall_gives_the_same_window(deg):
 def test_square_walls_and_single_slanting_lines_start_nothing():
     assert wall_directions(house(0.0), mm_per_pt=MM, weight=0.7) == []
     assert wall_directions([house(30.0)[0]], mm_per_pt=MM, weight=0.7) == []       # a roof or section line has no second face
+
+
+def test_a_doors_hinge_and_swing_are_given_where_they_are_on_the_page():
+    from pb_residential_angled_walls import angled_wall_openings
+
+    def read(drawings, **_):          # a door found in the turned page: its box, and the leaf it shuts and opens on
+        return {"openings": [{"axis": "horizontal", "opening_category": "door", "bounds_pdf_pts": [500.0, 20.0, 524.0, 27.0], "hinge_pdf_pts": [[500.0, 20.0]],
+                              "closed_line_pdf_pts": [[500.0, 20.0], [524.0, 20.0]], "open_leaf_end_pdf_pts": [[500.0, -4.0]]}]}
+
+    door = angled_wall_openings(house(30.0), read=read, mm_per_pt=MM, weight=0.7, words=[], tag_words=[])[0]
+    corners = [tuple(c) for c in door["corners_pdf_pts"]]
+    assert min(math.dist(door["hinge_pdf_pts"][0], c) for c in corners) < 0.01 and min(math.dist(door["closed_line_pdf_pts"][1], c) for c in corners) < 0.01
+    assert math.dist(door["hinge_pdf_pts"][0], door["open_leaf_end_pdf_pts"][0]) == pytest.approx(24.0, abs=0.01)

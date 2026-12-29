@@ -173,6 +173,9 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
 
 
+ANOTHER_PART_MM = 6000.0
+
+
 def house_outside_the_wall(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]],
                            mm_per_pt: float | None) -> list[str]:
     """Why the traced outer wall holds only part of the building: named rooms, or swinging doors, that stand outside it."""
@@ -181,7 +184,7 @@ def house_outside_the_wall(outer_wall: Mapping[str, Any] | None, regions: Sequen
     outline = outline_shape(outer_wall)
     if outline is None or not mm_per_pt or (outer_wall or {}).get("status") != "CANDIDATE":
         return []
-    from shapely.geometry import LineString, Polygon
+    from shapely.geometry import LineString, Polygon, box
 
     found = []
     for r in regions or ():
@@ -193,7 +196,13 @@ def house_outside_the_wall(outer_wall: Mapping[str, Any] | None, regions: Sequen
             found.append(name)
     doors = sum(LineString(o["closed_line_pdf_pts"]).interpolate(0.5, normalized=True).distance(outline) * float(mm_per_pt) > 500.0
                 for o in openings or () if o.get("detector") == "drawn_swing_arc" and o.get("closed_line_pdf_pts"))
-    return found + ([f"{doors} door{'s' if doors > 1 else ''}"] if doors else [])
+    # other openings can be marked on a dimension line a few metres off the wall, so only one a building's width away tells of another part
+    rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    for o in openings or ():
+        if o.get("detector") != "drawn_swing_arc" and len(o.get("bounds_pdf_pts") or ()) == 4:
+            here = box(*o["bounds_pdf_pts"])
+            doors += (here.distance(outline) * float(mm_per_pt) > ANOTHER_PART_MM and not any(s.distance(here) * float(mm_per_pt) < 500.0 for s in rooms))
+    return found + ([f"{doors} opening{'s' if doors > 1 else ''}"] if doors else [])
 
 
 def walls_above_the_low_side(ceilings: Sequence[Mapping[str, Any]], regions: Sequence[Mapping[str, Any]],
@@ -941,7 +950,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     if beyond := house_outside_the_wall(outer_wall, regions, openings, m.get("mm_per_pt")):
         for r in t.rows:
             # a named room out there is in the totals that add the rooms up; only what the outer wall gives is short
-            if r["section"] in ("Floors", "Ceilings", "Internal walls", "Skirting, architraves and cornice", "Wet areas") and not beyond[-1].endswith(("door", "doors")):
+            if r["section"] in ("Floors", "Ceilings", "Internal walls", "Skirting, architraves and cornice", "Wet areas") and not beyond[-1].endswith(("opening", "openings")):
                 continue
             if r["kind"] == "total" and r["unit"] != "No." and r["quantity"] is not None:
                 r["status"] = REVIEW

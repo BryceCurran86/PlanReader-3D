@@ -337,6 +337,7 @@ def angled_wall_openings(
             box = [min(p[0] for p in corners), min(p[1] for p in corners), max(p[0] for p in corners), max(p[1] for p in corners)]
             if any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
                 continue
-            out.append({**o, "bounds_pdf_pts": [round(v, 3) for v in box], "corners_pdf_pts": [[round(v, 3) for v in p] for p in corners],
+            swing = {k: [[round(v, 3) for v in back(*p)] for p in o[k]] for k in ("hinge_pdf_pts", "closed_line_pdf_pts", "open_leaf_end_pdf_pts") if o.get(k)}
+            out.append({**o, **swing, "bounds_pdf_pts": [round(v, 3) for v in box], "corners_pdf_pts": [[round(v, 3) for v in p] for p in corners],
                         "wall_angle_deg": round(deg if o.get("axis") == "horizontal" else deg + 90.0, 2), "axis": "angled"})
     return out
