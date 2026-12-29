@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 from pb_residential_stair_wells import stair_shape
 from pb_page_lettering import page_lettering
+from pb_residential_stair_wells import FEWEST_TREADS_TO_A_STOREY, stair_shape
 
 _NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)|^\d+\s*B(?:ED)?\s*\+|^GARAGE\s+DOORS?$", re.IGNORECASE)      # "2B+TV/BED" is a kind of flat
 MIN_ROOM_WIDTH_MM = 800.0
@@ -65,8 +66,8 @@ def lettering_is_drawn(words: Sequence[Sequence[Any]], box: Sequence[float]) -> 
 
 _SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"),
               (re.compile(r"\bTOI\b\.?"), "TOILET"), (re.compile(r"\bLOUNG\b"), "LOUNGE"), (re.compile(r"^FLEXIBLE$"), "FLEXIBLE ROOM"),
-              (re.compile(r"\bP['\u2019\u00b4]?DR\b['\u2019\u00b4]?|\bPWDR?\b"), "POWDER"), (re.compile(r"\bP['\u2019\u00b4]?TRY\b"), "PANTRY"),
-              (re.compile(r"\bWET\s+RM\b\.?"), "WET ROOM"), (re.compile(r"\bW\.\s?C\b\.?"), "WC"))
+              (re.compile(r"\bP['\u2019\u00b4]?W?DR\b['\u2019\u00b4]?|\bPWDR?\b"), "POWDER"), (re.compile(r"\bP['\u2019\u00b4]?TRY\b"), "PANTRY"),
+              (re.compile(r"\bWET\s+RM\b\.?"), "WET ROOM"), (re.compile(r"\bSCUL\b\.?"), "SCULLERY"), (re.compile(r"\bW\.\s?C\b\.?"), "WC"))
 
 
 def spelled_out(name: str) -> str:
@@ -958,6 +959,10 @@ def outdoors_named_by_an_arrow(regions, drawings, words) -> list[dict[str, Any]]
     return out
 
 
+_BATHROOM_NAME_RE = re.compile(r"(?:ENS|ENSUITE|BATH ?ROOM|BATH)\.?(?: ?\d)?")
+_WET_NAME_RE = re.compile(r"\b(?:ENS|BATH|WC|W\.C|TOILET|POWDER|PDR|LDRY|LAUND|WET|AMENIT|SHOWER)")
+
+
 def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, outer_wall=None, faded=(), past_the_wall: bool = True) -> list[str]:
     """Room names printed on the plan in no space that was read. A name printed faded is the building as it stands, not the work.
 
@@ -988,6 +993,11 @@ def room_names_without_a_room(regions, names, pattern, *, mm_per_pt: float, oute
         if not any(s.distance(Point(x, y)) * mm_per_pt <= (NAME_SLIP_MM if text in (r.get("labels") or ()) else 0.0) for r, s in named) and plan.contains(Point(x, y)) and not re.search(r"\d{3}", text) and {
                 w for w in re.findall(r"[A-Z']{2,}", pattern.sub(" ", text.upper()))} <= BESIDE_A_ROOM_NAME:
             left.append(text)
+        elif _BATHROOM_NAME_RE.fullmatch(text.strip().upper()):
+            # a bathroom always has walls of its own: its name inside the bedroom means the two ran together
+            around = [r for r, s in named if s.contains(Point(x, y))]
+            if around and not any(_WET_NAME_RE.search(" ".join([str(r.get("display_name") or ""), *map(str, r.get("labels") or ())]).upper()) for r in around):
+                left.append(text)
     if outline is not None and past_the_wall:
         left += _names_just_past_the_wall(names, outline, named, pattern, mm_per_pt=mm_per_pt, faded=faded)
     return sorted(set(left))
@@ -1390,7 +1400,10 @@ def named_by_what_is_printed_inside(regions: Sequence[Mapping[str, Any]], names:
         labels = [str(n) for n in r.get("labels") or ()]
         here = list(dict.fromkeys(n for n, x, y in names if shapes[i] is not None and shapes[i].contains(Point(x, y))))
         elsewhere = {n for n, x, y in names for k, s in enumerate(shapes) if k != i and s is not None and s.contains(Point(x, y))}
-        if r.get("role") == "named_region" and labels and here and not set(labels) & set(here) and set(labels) <= elsewhere:
+        nameless = r.get("role") == "named_region" and str(r.get("display_name")).endswith("(no name on plan)") and not str(r.get("display_name")).startswith("STAIR")
+        if nameless and here and not set(here) & elsewhere:                      # "L'DRY" printed in what looked like a cupboard
+            r = {**r, "labels": here, "display_name": " / ".join(here)}
+        elif r.get("role") == "named_region" and labels and here and not set(labels) & set(here) and set(labels) <= elsewhere:
             r = {**r, "labels": here, "display_name": " / ".join(here)}
         out.append(dict(r))
     return out
@@ -1581,9 +1594,15 @@ def rooms_by_their_door(regions, openings, words, *, mm_per_pt: float, outer_wal
     doors = [box(*o["bounds_pdf_pts"]) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4
              and (o.get("opening_category") in ("door", "hinged_door", "cavity_slider") or o.get("evidence_basis") == "white_leaf_shut_in_the_wall")]
     flights = [stair_shape(s) for s in stairs or () if len(s.get("bbox_pdf_pts") or ()) == 4]
+    climbs = [stair_shape(s) for s in stairs or () if not s.get("directions") and sum(s.get("tread_lines") or ()) >= FEWEST_TREADS_TO_A_STOREY]
     out = []
     for r in regions:
         row = dict(r)
+        if row.get("role") == "unclassified_enclosed_region" and len(row.get("polygon_pdf_pts") or ()) >= 3 and not row.get("roof_below"):
+            space = Polygon(row["polygon_pdf_pts"]).buffer(0)      # a whole stair stands in it: the rest of the space is its landings
+            m2, stair = (mm_per_pt / 1000.0) ** 2, max((c.intersection(space).area for c in climbs), default=0.0)
+            if space.intersection(outer).area >= 0.95 * space.area and stair > 0.2 * space.area and (space.area - stair) * m2 >= MIN_UNNAMED_ROOM_M2:
+                row.update(labels=["STAIR"], display_name="STAIR (no name on plan)", role="named_region", name_basis="a_whole_stair_is_drawn_in_it")
         if row.get("role") == "unclassified_enclosed_region" and len(row.get("polygon_pdf_pts") or ()) >= 3 and not row.get("roof_below"):
             shape = Polygon(row["polygon_pdf_pts"]).buffer(0)
             if (shape.area * (mm_per_pt / 1000.0) ** 2 >= MIN_UNNAMED_ROOM_M2 and shape.intersection(outer).area >= 0.95 * shape.area

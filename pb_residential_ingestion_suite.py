@@ -738,12 +738,13 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE?|"
-    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|P['\u2019\u00b4]?DR|PWDR?|WET\s+R(?:OO)?M|SCULLERY|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
+    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|P['\u2019\u00b4]?W?DR|PWDR?|WET\s+R(?:OO)?M|SCUL(?:LERY)?|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
     r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
     r"PANTRY|P['\u2019\u00b4]?TRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
     r"THEATRE|ENTRY|FOYER|HALL|STAIR|VOID|SITTING|RETREAT|MUD\s*ROOM|GUEST|PORTICO|COURT|WORKSHOP|LOBBY|CORRIDOR|PASSAGE|NURSERY|CELLAR|GYM|PAVILION|STUDIO|FLEX(?:IBLE)?\s+ROOM|(?<!\S\s)FLEXIBLE(?=\s*$)|"
-    r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?)\b",
+    r"(?:COMMS|SWITCH|PUMP|BIKE|BICYCLE|PLANT|METER|WASTE|BIN|GARBAGE)\s+ROOM|CAR\s?PARK(?:ING)?|"
+    r"LUNCH\s*ROOM|MEETING(?:\s*ROOM)?|MULTI[\s-]?FUNCTION(?:\s*ROOM)?|CARE\s?TAKER|BULKY\s+WASTE|DOG\s+WASH)\b",
     re.IGNORECASE,
 )
 _ROOM_ABBREVIATIONS = {"POR": "PORCH", "ALF": "ALFRESCO", "VER": "VERANDAH"}
@@ -2467,14 +2468,27 @@ def trace_outlined_vector_floor_plan(
         regions = rooms_between_painted_walls(exterior_wall_envelope, regions, painted_walls, drawn_openings.get("openings") or (),
                                               native_words or ocr_words, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), names=names_printed,
                                               columns=round_columns(drw, mm_per_pt=mm_per_pt), names_elsewhere=flat_names)
+        if exterior_wall_envelope.get("status") == "CANDIDATE":
+            from pb_residential_shaded_floor_outline import crossed_boxes, no_floor_names
+            if said := no_floor_names([*(native_words or ()), *(w[:5] for w in ocr_words or ())]):
+                exterior_wall_envelope = {**exterior_wall_envelope, "no_floor_names_pdf_pts": said}
+            if shafts := crossed_boxes(drw, mm_per_pt=mm_per_pt):
+                exterior_wall_envelope = {**exterior_wall_envelope, "lift_shafts_pdf_pts": [[[round(x, 2), round(y, 2)] for x, y in s.exterior.coords] for s in shafts]}
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
         from pb_residential_room_cells import named_by_what_is_printed_inside, outdoors_kept_outside, without_wall_slits
-        regions = named_by_what_is_printed_inside(regions, names_printed)
+        from pb_residential_rooms_with_their_area import rooms_with_their_area_printed
+        regions = rooms_with_their_area_printed(regions, [*(native_words or ()), *(w[:5] for w in ocr_words or ())], mm_per_pt=mm_per_pt)
+        # a landing names a space already found: by itself the word is as often the top of the steps outside
+        landings = [("LANDING", (w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0) for w in [*(native_words or ()), *(ocr_words or ())] if str(w[4]).strip().upper() == "LANDING"]
+        regions = named_by_what_is_printed_inside(regions, [*names_printed, *landings])
         regions = outdoors_kept_outside(regions, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
         regions = without_boxes_of_notes(regions, names_printed, native_words)
         regions = corrected_rooms(regions, page_index, mm_per_pt)
+        if drawn_openings.get("abstained_arcs"):
+            from pb_residential_swings_not_doors import shower_screens
+            drawn_openings = dict(drawn_openings, abstained_arcs=shower_screens(drawn_openings["abstained_arcs"], regions, drw, mm_per_pt))
         labelled_net_m2 = sum(r["area_m2"] for r in regions if r["role"] == "named_region" and not r["region_id"].startswith("outlined-figured-"))
         unlabelled_roof_or_void_m2 = sum(r["area_m2"] for r in regions if r["role"] != "named_region")
 

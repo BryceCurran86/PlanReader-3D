@@ -220,6 +220,7 @@ def _grey_walls(fills, mm_per_pt: float) -> tuple[tuple | None, list]:
 
 
 LIFT_SIDE_MM = (1400.0, 3600.0)
+NO_FLOOR_WORDS = {"VOID": "void", "LIFT": "lift_shaft"}
 
 
 def crossed_boxes(drawings, *, mm_per_pt: float) -> list[Any]:
@@ -248,6 +249,12 @@ def crossed_boxes(drawings, *, mm_per_pt: float) -> list[Any]:
                 if not any(box.intersection(g).area > 0.5 * box.area for g in out):
                     out.append(box)
     return out
+
+
+def no_floor_names(words) -> list[list[Any]]:
+    """Where the plan says there is no floor: [["void" or "lift_shaft", x, y]]."""
+    said = ((re.sub(r"[^A-Z]", "", str(w[4]).upper()), w) for w in words or ())
+    return [[NO_FLOOR_WORDS[t], round((float(w[0]) + float(w[2])) / 2, 1), round((float(w[1]) + float(w[3])) / 2, 1)] for t, w in said if t in NO_FLOOR_WORDS]
 
 
 def solid_grey_walls(drawings, *, mm_per_pt: float) -> list[Any]:

@@ -29,6 +29,10 @@ _ROBE_RE = re.compile(r"^(W[./]?)?ROBES?$|^B\.?I\.?R\.?(/S|S)?$|^RSD$|^LINEN$")
 _STACKER_RE = re.compile(r"^STACK(ER|ING)?S?$|^SSD$")
 _SLIDING_RE = re.compile(r"^SLD$|^SLIDER$|^SLIDING$")
 _DOOR_TAG_RE = re.compile(r"^D\s*-?\s*\d{1,3}[A-Z]?$")
+_BAY_RE = re.compile(r"^([A-Z]{0,2}\d{0,2}[.\-]?)(\d{2,3})$")
+BAY_WIDE_MM = (2200.0, 3300.0)
+TREAD_MM = (200.0, 360.0)             # from one tread's line to the next
+FEWEST_TREADS = 4
 _WINDOW_TAG_RE = re.compile(r"^W\s*-?\s*\d{1,3}[A-Z]?$|^SGW$|^SW\d*$")
 
 
@@ -116,6 +120,31 @@ def _meet(a, b) -> bool:
     return min(a[2], b[2]) - max(a[0], b[0]) > 0.1 and min(a[3], b[3]) - max(a[1], b[1]) > 0.1
 
 
+def _beside_a_flight(segs, axis: int, p: float, q: float, b0: float, b1: float, mm: float) -> bool:
+    """Whether the treads of a stair run up to these lines: they are the handrail between two flights."""
+    for face, out in ((b0, -1.0), (b1, 1.0)):
+        at = sorted({round(k, 1) for ax, k, c0, c1 in segs if ax != axis and p - 0.5 <= k <= q + 0.5 and (c1 - c0) * mm >= 600.0
+                     and abs((c1 if out < 0 else c0) - face) * mm <= 150.0})
+        run = 1
+        for a, b in zip(at, at[1:]):
+            run = run + 1 if TREAD_MM[0] <= (b - a) * mm <= TREAD_MM[1] else 1
+            if run >= FEWEST_TREADS:
+                return True
+    return False
+
+
+def _between_parking_bays(words, axis: int, p: float, q: float, off: float, mm: float) -> bool:
+    """Whether two bays numbered one after the other lie each side of the line."""
+    sides: dict[bool, list] = {True: [], False: []}
+    for w in words or ():
+        m = _BAY_RE.match(str(w[4]).strip().upper())
+        c = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+        if m and p <= c[axis] <= q and abs(c[1 - axis] - off) * mm <= BAY_WIDE_MM[1]:
+            sides[c[1 - axis] < off].append((m.group(1), int(m.group(2)), c))
+    return any(a[0] == b[0] and abs(a[1] - b[1]) == 1 and abs(a[2][axis] - b[2][axis]) * mm <= 300.0
+               and BAY_WIDE_MM[0] <= abs(a[2][1 - axis] - b[2][1 - axis]) * mm <= BAY_WIDE_MM[1] for a in sides[True] for b in sides[False])
+
+
 def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]] = ()) -> dict[str, list[dict[str, Any]]]:
     """``named`` rows ready to be openings, and ``unnamed`` ones with what was drawn but nothing printed to say what it is."""
     named: list[dict[str, Any]] = []
@@ -156,7 +185,7 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
                 side = max(b0 - off, off - b1, 0.0) * mm
                 past = max(p - along, along - q, 0.0) * mm
                 if side <= reach and past <= (0.0 if inside else reach / 3.0):
-                    hits.append((side + past, text))
+                    hits.append((side + past, text, off, past))
             return min(hits) if hits else None
 
         robe = printed(_ROBE_RE, ROBE_REACH_MM, inside=True)
@@ -174,9 +203,20 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
             named.append(dict(row, opening_category="robe_slider", named_by=robe[1]))
         elif window and (tag is None or window[0] < tag[0]):
             continue                                        # a sliding window; the window readers own it
+        elif window and window[3] == tag[3] == 0.0 and abs(window[2] - tag[2]) * mm <= 100.0:
+            continue                                        # a door and a window named side by side along it: a length of wall, not one slider
         elif stacker or tag or sliding:
             named.append(dict(row, opening_category="stacker" if len(chain) >= 3 or stacker else "sliding_door",
                               named_by=(stacker or tag or sliding)[1]))
+        elif size := next(((w, h, n) for w, h, n, a, along, off in slashed_sizes(words) if a == axis and p <= along <= q
+                           and max(b0 - off, off - b1, 0.0) * mm <= TAG_REACH_MM and abs(w - (q - p) * mm) <= 0.03 * w), None):
+            wide, high, name = size
+            slides = _SLASHED_CODE_RE.match(name).group(1)
+            named.append(dict(row, label=f"{name} {int(high / 100):02d}/{int(wide / 100):02d}", tag_bound=True, named_by=name,
+                              height_mm=high, width_mm=wide, printed_width_mm=wide, evidence_basis="panels_as_wide_as_the_size_printed_beside_them",
+                              opening_category="window" if not slides else "stacker" if len(chain) >= 3 else "sliding_door"))
+        elif _beside_a_flight(segs, axis, p, q, b0, b1, mm) or _between_parking_bays(words, axis, p, q, (b0 + b1) / 2, mm):
+            continue
         else:
             unnamed.append(row)
     return {"named": named, "unnamed": unnamed}
@@ -290,13 +330,31 @@ def leaves_between_solid_walls(segs, walls, *, mm_per_pt: float, words: Sequence
 
 _SIZE_CODE_RE = re.compile(r"^(\d{2})(\d{2})$")
 _SLIDER_CODE_RE = re.compile(r"^(SGD|SSD|ASSD|ASD|STK|STACKER)$")
+_SLASHED_SIZE_RE = re.compile(r"^(\d{2})/(\d{2})$")                 # "AW 20/18": 2,000 high, 1,800 wide
+_SLASHED_CODE_RE = re.compile(r"^(?:(SGD|SSD|ASSD|ASD|SD|STK|STACKER)|AW|SW|FW|DH|LV|CW)$")
 PRINTED_SIZE_SHARE = (0.93, 1.03)     # the frame as drawn against the printed width
 MIN_FRAME_LINES = 3
 MIN_GLASS_SHARE = 0.25
 
 
+def slashed_sizes(words):
+    """(wide mm, high mm, name, axis, along, off) of each size printed "AW 20/18", the name and the size in one line."""
+    for w in words or ():
+        m = _SLASHED_SIZE_RE.match(str(w[4]).strip())
+        if not m:
+            continue
+        axis = 1 if float(w[3]) - float(w[1]) > float(w[2]) - float(w[0]) else 0
+        tall = float(w[2 + 1 - axis]) - float(w[1 - axis])
+        at = ((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2)
+        names = [str(v[4]).strip().upper() for v in words if _SLASHED_CODE_RE.match(str(v[4]).strip().upper())
+                 and abs((float(v[1 - axis]) + float(v[3 - axis])) / 2 - at[1 - axis]) <= 0.5 * tall
+                 and abs((float(v[axis]) + float(v[2 + axis])) / 2 - at[axis]) <= 6.0 * tall]
+        if names:
+            yield int(m.group(2)) * 100.0, int(m.group(1)) * 100.0, names[0], axis, at[axis], at[1 - axis]
+
+
 def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[str, Any]]:
-    """Sliding doors proved by their printed size: "2430 SGD" beside a drawn frame 3000 mm long with glass panels in it.
+    """Sliding doors, and windows, proved by their printed size: "2430 SGD" or "SD 24/30" beside a drawn frame 3000 mm long with glass in it.
 
     A door that meets another at a corner has no wall at that end, so a gap between two jambs is never found for it. The size printed
     beside it says how long its frame is, and only a frame of that length, holding at least two panels, is taken.
@@ -318,7 +376,9 @@ def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[s
                 lines.append((1, (x0 + x1) / 2, min(y0, y1), max(y0, y1)))
     out = []
     for code in words or ():
-        size = _SIZE_CODE_RE.match(str(code[4]).strip())
+        text = str(code[4]).strip()
+        slashed = _SLASHED_SIZE_RE.match(text)
+        size, code_re = (slashed, _SLASHED_CODE_RE) if slashed else (_SIZE_CODE_RE.match(text), _SLIDER_CODE_RE)
         if not size:
             continue
         cx, cy = (float(code[0]) + float(code[2])) / 2, (float(code[1]) + float(code[3])) / 2
@@ -326,11 +386,13 @@ def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[s
         axis = 1 if upright else 0                                      # the size is written along the door
         tall = min(float(code[2]) - float(code[0]), float(code[3]) - float(code[1]))
         along, off = ((cy, cx) if axis else (cx, cy))
-        names = [w for w in words if _SLIDER_CODE_RE.match(str(w[4]).strip().upper())
+        names = [w for w in words if code_re.match(str(w[4]).strip().upper())
                  and abs((float(w[1 - axis]) + float(w[3 - axis])) / 2 - off) <= 0.5 * tall
                  and abs((float(w[axis]) + float(w[2 + axis])) / 2 - along) <= 6.0 * tall]
         wide = int(size.group(2)) * 100.0
-        if not names or wide < 1200.0:
+        name = str(names[0][4]).strip().upper() if names else ""
+        window = bool(slashed and names and not _SLASHED_CODE_RE.match(name).group(1))
+        if not names or wide < (400.0 if window else 1200.0):
             continue
         full = []
         about = [s for s in lines if s[0] == axis and abs(s[1] - off) <= TAG_REACH_MM / mm + 1.0]      # a level is within 0.05 of its line
@@ -355,7 +417,7 @@ def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[s
             if s[0] == axis and b0 - 0.3 <= s[1] <= b1 + 0.3 and MIN_GLASS_SHARE * wide <= long < 0.8 * wide and lo - 0.5 <= s[2] and s[3] <= hi + 0.5:
                 if not glass or s[2] >= glass[-1][1] - LAP_MM[1] / mm:
                     glass.append([s[2], s[3]])
-        if len(glass) < 2 or sum(b - a for a, b in glass) * mm < 0.75 * wide:
+        if not window and (len(glass) < 2 or sum(b - a for a, b in glass) * mm < 0.75 * wide):
             continue
         box = (lo, b0, hi, b1) if axis == 0 else (b0, lo, b1, hi)
         side = "horizontal" if axis == 0 else "vertical"
@@ -365,8 +427,8 @@ def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[s
             "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
             "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((b1 - b0) * mm, 1), "glazing_line_count": 0,
             "inner_line_intervals_pdf_pts": [], "gap_kind": "printed_size_frame", "panel_count": len(glass),
-            "label": f"{size.group(0)} {str(names[0][4]).strip().upper()}", "tag_bound": True,
-            "opening_category": "stacker" if len(glass) >= 3 else "sliding_door", "named_by": size.group(0),
+            "label": f"{size.group(0)} {name}", "tag_bound": True,
+            "opening_category": "window" if window else "stacker" if len(glass) >= 3 else "sliding_door", "named_by": size.group(0),
             "height_mm": int(size.group(1)) * 100.0, "width_mm": wide, "printed_width_mm": wide,
             "evidence_basis": "drawn_frame_as_long_as_its_printed_size",
         })

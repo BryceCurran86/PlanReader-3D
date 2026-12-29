@@ -147,6 +147,11 @@ def floors_between_storeys(texts: Sequence[str]) -> dict[str, Any]:
     return out
 
 
+def only_a_deck(name: str) -> bool:
+    """A deck is boards on joists, not slab, unless the same space is something else too, or is said to be concrete."""
+    return bool(re.fullmatch(r"\s*(?:(?:EX|EXISTING|NEW|TIMBER|REAR|FRONT|COVERED|OPEN)\.?\s+)*DECK(?:ING)?(?:\s+AREA)?\s*\d{0,2}\s*", str(name), re.IGNORECASE))
+
+
 def extract_and_measure_slab_and_siteworks(
     pdf_path: str | Path,
     *,
@@ -194,7 +199,7 @@ def extract_and_measure_slab_and_siteworks(
                     siteworks[name] += 1
 
     env_m2 = float(building_envelope_plan_m2 or 0.0)
-    outdoor_m2 = sum(float(v) for v in (outdoor_covered_zones_m2 or {}).values()) if poured_with_main else 0.0
+    outdoor_m2 = sum(float(v) for name, v in (outdoor_covered_zones_m2 or {}).items() if not only_a_deck(name)) if poured_with_main else 0.0
     # ``garage`` is given for a storey over a lower one: where the plans stand the house on stumps, only a garage slab they name is on the ground
     own_garage = garage if garage and on_stumps and garage_slab and env_m2 <= 0 else None
     if own_garage:

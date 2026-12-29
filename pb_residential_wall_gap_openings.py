@@ -1894,7 +1894,19 @@ def _what_they_are(abstained, arcs, drawings, mm_per_pt) -> list[dict[str, Any]]
     left = {k: a for k, a in left.items() if a is not None}
     why = told_apart(list(left.values()), drawings, mm_per_pt) if left and mm_per_pt else {}
     named = {k: why[i] for i, k in enumerate(left) if i in why}
-    return [dict(x, reason=named[k]) if k in named else x for k, x in enumerate(abstained)]
+    return [dict(x, reason=named[k]) if k in named else dict(x, swing_ends_pdf_pts=[[round(v, 3) for v in e] for e in (left[k].start, left[k].end)]) if k in left else x
+            for k, x in enumerate(abstained)]
+
+
+def still_unnamed(panels, openings, mm_per_pt) -> list[dict[str, Any]]:
+    """The panels no reader has placed as an opening: one that lies along them for most of their length has."""
+    near = 100.0 / mm_per_pt if mm_per_pt else 0.0
+
+    def placed(b, o) -> bool:
+        k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        return min(b[k + 2], o[k + 2]) - max(b[k], o[k]) >= 0.6 * (b[k + 2] - b[k]) and min(b[3 - k], o[3 - k]) - max(b[1 - k], o[1 - k]) >= -near
+
+    return [r for r in panels if not any(placed(r["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in openings)]
 
 
 def detect_drawn_plan_openings(
@@ -1983,17 +1995,13 @@ def detect_drawn_plan_openings(
                                        region_of_interest=region_of_interest, id_prefix="door")
     loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") in ("no_unique_wall_gap_for_closed_leaf", "wall_gap_wider_than_leaf_without_drawn_sidelight")]
     if loose:
-        from pb_residential_door_frames import doorways_in_their_frames, rest_of_the_gap
+        from pb_residential_door_frames import doorways_in_their_frames, less_the_doorways
 
         framed = doorways_in_their_frames(
             drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)],
             mm_per_pt=mm_per_pt, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
         if framed:
-            kept = []
-            for g in gap_rows:
-                inside = [f for f in framed if _overlap(g["bounds_pdf_pts"], f["bounds_pdf_pts"])]
-                same = [f for f in inside if f["axis"] == g["axis"]]
-                kept += [g] if not inside else rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 else []
+            kept = less_the_doorways(gap_rows, framed, mm_per_pt)
             hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept + framed, words=words,
                                       region_of_interest=region_of_interest, id_prefix="door")
             if resolved(hung) > resolved(doors):
@@ -2038,6 +2046,26 @@ def detect_drawn_plan_openings(
             gap_rows = [g for g in gap_rows if not any(_overlap(g["bounds_pdf_pts"], e) for e in (*leaves_read, *(e["bounds_pdf_pts"] for e in swung)))] + swung
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
+    loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
+    # last, for the swings no wall has placed: a figure can be printed beside the open leaf as well as in the doorway
+    if loose and mm_per_pt and mm_per_pt > 0:
+        from pb_residential_door_frames import doorways_of_leaves_that_meet, doorways_with_their_width_printed, less_the_doorways
+
+        thick = sorted(float(o["wall_thickness_mm"]) for o in doors.get("openings") or () if o.get("wall_thickness_mm"))
+        printed = doorways_with_their_width_printed(
+            drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], [*words, *(tag_words or ())],
+            mm_per_pt=mm_per_pt, wall_mm=thick[len(thick) // 2] if thick else 110.0, solid_walls=solid_walls or (),
+            taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()], wall_stroke_pt=weight)
+        met = doorways_of_leaves_that_meet(
+            [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], mm_per_pt=mm_per_pt,
+            wall_mm=thick[len(thick) // 2] if thick else 110.0, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
+        printed = met + [p for p in printed if not any(_overlap(p["bounds_pdf_pts"], q["bounds_pdf_pts"]) for q in met)]
+        if printed:
+            kept = less_the_doorways(gap_rows, printed, mm_per_pt) + printed
+            hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept, words=words,
+                                      region_of_interest=region_of_interest, id_prefix="door")
+            if resolved(hung) > resolved(doors):
+                gap_rows, doors = kept, hung
     if mm_per_pt and mm_per_pt > 0:
         framed = [g for g in frames_between_heavy_walls(
             drawings, mm_per_pt=mm_per_pt, wall_stroke_pt=weight, exclude_paths=arc_paths | leaf_paths,
@@ -2175,7 +2203,7 @@ def detect_drawn_plan_openings(
     for s in [*sliders_of_printed_size(drawings, [*words, *tag_words], mm_per_pt=mm_per_pt),
               *openings_of_printed_width(drawings, [*words, *tag_words], mm_per_pt=mm_per_pt)]:
         box = s["bounds_pdf_pts"]
-        if not _centre_inside(box, region_of_interest, MAX_WALL_MM / mm_per_pt) or any(_boxes_meet(box, b) for b in swung):
+        if not _centre_inside(box, region_of_interest, MAX_WALL_MM / mm_per_pt) or any(_overlap(box, b) for b in swung):
             continue
         lies = lambda b: b[2] - b[0] >= b[3] - b[1]
         same = [o for o in others if _boxes_meet(box, o["bounds_pdf_pts"]) and lies(box) == lies(o["bounds_pdf_pts"])]   # not one round the corner
@@ -2291,6 +2319,16 @@ def detect_drawn_plan_openings(
                  if tag in given and tag not in carried and not _tag_already_served(w, beside, TAG_BESIDE_WALL_MM / mm_per_pt)],
                 mm_per_pt=mm_per_pt, weight=0.7 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far], widths=given,
             ) if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+        if angled_walls:
+            from pb_residential_glass_at_posts import glass_from_wall_to_post
+            read_so_far = [*(doors.get("openings") or ()), *others]
+            carried = {str(o.get("label") or "").upper() for o in read_so_far}
+            unserved = [(t, (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in [*words, *tag_words]
+                        if (t := str(w[4]).strip().upper()) not in carried]
+            others += [g for g in glass_from_wall_to_post(
+                [q[:5] for q in _axis_segments(drawings, set())], unserved,
+                mm_per_pt=mm_per_pt, weight=0.97 * weight, taken=[o["bounds_pdf_pts"] for o in read_so_far])
+                if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         others = one_record_per_doorway(doors.get("openings") or (), others, mm_per_pt=mm_per_pt)
         name_by_printed_sizes([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
         at_tags = sizes_at_door_tags([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
@@ -2333,7 +2371,7 @@ def detect_drawn_plan_openings(
         "openings": openings,
         "counts_by_category": dict(sorted(Counter(o["opening_category"] for o in openings).items())),
         "printed_tags_exceed_openings": printed_tag_shortfall(tag_words if any(_WINDOW_TAG_RE.fullmatch(str(w[4]).strip().upper()) for w in tag_words) else words, openings, around, storey or ""),
-        "sliding_panels_without_a_name": unnamed_panels,
+        "sliding_panels_without_a_name": still_unnamed(unnamed_panels, [*(doors.get("openings") or ()), *others], mm_per_pt),
         "windows_left_out_for_want_of_a_type": untyped,
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,

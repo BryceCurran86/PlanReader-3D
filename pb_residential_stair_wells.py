@@ -2,7 +2,8 @@
 
 A flight is a run of evenly spaced, equally wide tread lines at a stair going; an UP or DN beside it is required, so
 tiles, decking and hatching are not stairs. Where the sheet prints neither, the one walking line drawn up the middle of the
-treads stands in for it: a tile grid has many lines that way and decking has none. The well reaches the walls the drawing shows round the flights, never a
+treads stands in for it: a tile grid has many lines that way and decking has none. So do two like flights side by side
+with a rail between them, up and back again. The well reaches the walls the drawing shows round the flights, never a
 guessed size. ``DN`` means the floor is open over the stair; ``UP`` alone means the floor runs under it.
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ UNMARKED_GOING_MM = 292.0
 WALKING_LINE_SHARE = 0.6
 SAME_GOING_MM = 8.0
 FLIGHTS_ROUND_A_WELL = 3
+FEWEST_TREADS_EACH_WAY = 6
+RAIL_GAP_MM = (20.0, 250.0)
 FEWEST_TREADS_TO_A_STOREY = 10
 _DIRECTION = re.compile(r"^(UP|DN|DOWN)\b\.?", re.IGNORECASE)
 
@@ -42,6 +45,13 @@ def _tread_lines(drawings: Any, mm: float) -> dict[str, list[tuple[float, float,
         if drawing.get("color") is None:
             continue
         for item in drawing.get("items") or ():
+            if item[0] == "re":                            # each tread drawn as a box of its own: its two long edges are the lines
+                r = item[1]
+                if GOING_MM[0] <= (r.y1 - r.y0) * mm <= GOING_MM[1] and WIDTH_MM[0] <= (r.x1 - r.x0) * mm <= WIDTH_MM[1]:
+                    out["h"] |= {(round(y, 1), round(r.x0, 1), round(r.x1, 1)) for y in (r.y0, r.y1)}
+                elif GOING_MM[0] <= (r.x1 - r.x0) * mm <= GOING_MM[1] and WIDTH_MM[0] <= (r.y1 - r.y0) * mm <= WIDTH_MM[1]:
+                    out["v"] |= {(round(x, 1), round(r.y0, 1), round(r.y1, 1)) for x in (r.x0, r.x1)}
+                continue
             if item[0] != "l":
                 continue
             a, b = item[1], item[2]
@@ -142,6 +152,23 @@ def _turning_flights(flights: Sequence[tuple[str, Sequence[tuple[float, float, f
                     group.append(n)
         if len(group) >= fewest and sum(len(flights[k][1]) for k in group) >= FEWEST_TREADS_TO_A_STOREY:
             out.append([flights[k] for k in group])
+    return out
+
+
+def _up_and_back(group: Sequence[Sequence[tuple[float, float, float]]], mm: float) -> list[Any]:
+    """The flights that lie side by side with a rail between them, alike in going, width and length: a stair up and back again.
+
+    Tiles and boards run on without a gap, and at 300 mm; so a pair needs the gap and a going closer than that."""
+    going = lambda r: (r[-1][0] - r[0][0]) / (len(r) - 1) * mm
+    wide = lambda r: (_extent(r)[2] - _extent(r)[0]) * mm
+    out: list[Any] = []
+    for i, a in enumerate(group):
+        for b in group[i + 1:]:
+            p, q = _extent(a), _extent(b)
+            gap, along = (max(p[0], q[0]) - min(p[2], q[2])) * mm, min(p[3], q[3]) - max(p[1], q[1])
+            if (min(len(a), len(b)) >= FEWEST_TREADS_EACH_WAY and max(going(a), going(b)) <= UNMARKED_GOING_MM and abs(going(a) - going(b)) <= SAME_GOING_MM
+                    and abs(wide(a) - wide(b)) <= EDGE_TOL_MM and RAIL_GAP_MM[0] <= gap <= RAIL_GAP_MM[1] and along >= 0.6 * min(p[3] - p[1], q[3] - q[1])):
+                out += [r for r in (a, b) if not any(r is o for o in out)]
     return out
 
 
@@ -290,7 +317,7 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
             found = sorted({d for d, x, y in marks if b[0] - near <= x <= b[2] + near and b[1] - near <= y <= b[3] + near})
             if not found:
                 # no mark: only the flights with a walking line of their own, never the tiles next door
-                group = [g for g in group if _has_one_walking_line(g, axis, drawings, mm_per_pt)]
+                group = _up_and_back(group, mm_per_pt) or [g for g in group if _has_one_walking_line(g, axis, drawings, mm_per_pt)]
                 if not group or max(map(len, group)) < MIN_TREADS:
                     continue
                 parts, b = _page_box(group, axis)
