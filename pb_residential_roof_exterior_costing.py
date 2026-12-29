@@ -205,6 +205,16 @@ def _eave_sizes_drawn(page: fitz.Page, text: str) -> list[int]:
     return out
 
 
+def _eave_size_on_the_line(doc: Any, pages: Sequence[int], line_mm: float) -> Optional[int]:
+    """The size the roof line on the floor plan agrees with, where a sheet that gives an eave prints that size too."""
+    for i in pages:
+        if 0 <= i < len(doc) and _eave_sizes_drawn(doc[i], page_text(doc[i], "text") or ""):
+            for w in page_text(doc[i], "words"):
+                if str(w[4]).isdigit() and int(w[4]) in _VALID_EAVE_MM and abs(int(w[4]) - line_mm) <= 10:
+                    return int(w[4])
+    return None
+
+
 def _detect_eave_overhang_mm(doc: fitz.Document, elevation_and_section_pages: Sequence[int]) -> tuple[Optional[int], str]:
     """Detect printed eave overhang width (mm) from exterior elevations/sections without guessing."""
     explicit_hits: Counter[int] = Counter()
@@ -571,14 +581,17 @@ def extract_and_measure_roof_exterior_envelope(
             widths = Counter(int(v) for v in ocr_eave_widths_mm).most_common()
             if len(widths) == 1 or widths[0][1] > widths[1][1]:
                 eave_overhang_mm, eave_basis = widths[0][0], "printed_dimension_labelled_eave"
-        if eave_overhang_mm is None and mm_per_pt and footprint is not None and not outer_wall_unread and not (storey or {}).get("storey_above") and 0 <= floor_plan_page_index < len(doc):
+        # a section often gives two sizes, to the fascia and to the outside of the gutter: the roof line on the floor plan says which is the eave
+        two_sizes = eave_basis == "elevation_overhang_dimension_consensus"
+        if (eave_overhang_mm is None or two_sizes) and mm_per_pt and footprint is not None and not outer_wall_unread and not (storey or {}).get("storey_above") and 0 <= floor_plan_page_index < len(doc):
             from pb_residential_eaves_on_the_floor_plan import eave_width_drawn
 
-            for outline in (footprint, footprint_without_decks):
-                if eave_overhang_mm is None and outline is not None:
-                    eave_overhang_mm = eave_width_drawn(doc[floor_plan_page_index], outline, mm_per_pt=float(mm_per_pt))
-            if eave_overhang_mm is not None:
-                eave_basis = "broken_roof_line_on_the_floor_plan"
+            line = next((w for o in (footprint, footprint_without_decks) if o is not None
+                         and (w := eave_width_drawn(doc[floor_plan_page_index], o, mm_per_pt=float(mm_per_pt)))), None)
+            if line is not None and eave_overhang_mm is None:
+                eave_overhang_mm, eave_basis = line, "broken_roof_line_on_the_floor_plan"
+            elif line is not None and abs(line - eave_overhang_mm) > 10:
+                eave_overhang_mm = _eave_size_on_the_line(doc, elev_sec_pages, line) or eave_overhang_mm
         # Prefer roof plan for downpipe count, fallback to floor plan then other sheets
         dp_priority = list(roof_pages) + [floor_plan_page_index] + [
             i for i in all_pages if i not in roof_pages and i != floor_plan_page_index

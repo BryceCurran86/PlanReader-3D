@@ -30,3 +30,16 @@ def test_a_turned_sheet_reads_the_same():
     page = page_with(HOUSE.buffer(600 / MM, join_style=2))
     page.set_rotation(90)
     assert eave_width_drawn(page, HOUSE, mm_per_pt=MM) == 600
+
+
+def test_of_two_sizes_on_a_section_the_one_the_roof_line_agrees_with():
+    from pb_residential_roof_exterior_costing import _eave_size_on_the_line
+
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=400)
+    page.insert_text((60, 40), "SOUTH ELEVATION", fontsize=9)
+    page.insert_text((300, 100), "600 EAVE", fontsize=9)               # to the outside of the gutter
+    page.insert_text((300, 160), "450", fontsize=9)                    # to the fascia
+    assert _eave_size_on_the_line(doc, [0], 450) == 450
+    assert _eave_size_on_the_line(doc, [0], 900) is None
+    assert _eave_size_on_the_line(doc, [5], 450) is None
