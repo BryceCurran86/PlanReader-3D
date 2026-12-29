@@ -25,6 +25,7 @@ Box = tuple[float, float, float, float]
 Token = tuple[str, Box]
 
 OWN_TAG_OVER_MM = 130.0       # an opening carrying the tag itself may be drawn with its frame or corner joint, as it was when it was placed
+ONLY_TAG_UNDER = 0.15         # the one window with a tag, on a plan whose other tags agree with the schedule, may be drawn this much short
 OWN_TAG_UNDER = 0.03          # a wide stack of glass doors is drawn a little short of the size it is ordered at
 WIDTH_AGREES_MM = 45.0        # drawn frame against plan opening, at plan scale
 PLACE_AGREES_MM = 60.0        # position along the wall
@@ -1044,13 +1045,32 @@ def _spaced_sizes(words: Sequence[Sequence[Any]], between: Sequence[str] = ("x",
     return found
 
 
+def _codes_typed_with_a_space(words: Sequence[Sequence[Any]]) -> list[Sequence[Any]]:
+    """The words with "09-18 AW" put back together as the one code it is."""
+    words = list(words or ())
+    kinds = [w for w in words if re.fullmatch(r"AW|SD|FG|SW|FW|DH|LW", str(w[4]).strip().upper())]
+    out = []
+    for w in words:
+        if kinds and re.fullmatch(r"\d{2}-\d{2}", str(w[4]).strip()):
+            x0, y0, x1, y1 = (float(v) for v in w[:4])
+            if x1 - x0 >= y1 - y0:
+                after = [k for k in kinds if -1.0 <= float(k[0]) - x1 <= 0.8 * (y1 - y0) and abs(float(k[1]) - y0) <= 0.3 * (y1 - y0)]
+            else:                                                 # typed up the sheet
+                after = [k for k in kinds if -2.0 <= y0 - float(k[3]) <= 0.8 * (x1 - x0) and abs(float(k[0]) - x0) <= 0.3 * (x1 - x0)]
+            if len(after) == 1:
+                k = after[0]
+                w = (min(x0, float(k[0])), min(y0, float(k[1])), max(x1, float(k[2])), max(y1, float(k[3])), str(w[4]).strip() + str(k[4]).strip())
+        out.append(w)
+    return out
+
+
 def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
     """The height in a size or a size code printed beside an opening ("1,800-900", "AF0918"), where one of its figures is the opening's own width.
 
     A bench or a shower has a size printed in it too. So the sheet must size at least three openings this way, all in the same order.
     """
     pairs = []
-    for w in words or ():
+    for w in _codes_typed_with_a_space(words):
         both = _SIZE_PAIR_RE.match(str(w[4]).strip().upper())
         if both:
             pairs.append(([_number(v) for v in both.groups()], w, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM))
@@ -1121,6 +1141,9 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
     for r in rows:
         sizes.setdefault(r["tag"], set()).add((r["width_mm"], r["height_mm"]))
     rows = [r for r in rows if not r["tag"] or len(sizes[r["tag"]]) == 1]   # two sheets that disagree on a tag settle nothing
+    listed = {r["tag"]: r["width_mm"] for r in rows if r["tag"]}
+    agreeing = sum(1 for o in openings if (t := _tag_key(o.get("label"))) in listed and isinstance(o.get("gap_width_mm") or o.get("geometric_width_mm"), (int, float))
+                   and abs((o.get("gap_width_mm") or o.get("geometric_width_mm")) - listed[t]) <= WIDTH_AGREES_MM)
     for op in openings:
         # a table lists the size the plan prints (often the leaf); the drawn gap is used where nothing is printed
         wide = op.get("printed_width_mm") or op.get("takeoff_width_mm") or op.get("geometric_width_mm") or op.get("width_mm")
@@ -1143,7 +1166,9 @@ def heights_from_table(openings: Sequence[Mapping[str, Any]], rows: Sequence[Map
         elif tag:
             fits = [r for r in fits if r["tag"] == tag] or [        # a tag whose width disagrees names something else
                 r for r in rows if r["tag"] == tag and _tag_key(op.get("label")) == tag and r["height_mm"] is not None
-                and -OWN_TAG_UNDER * r["width_mm"] <= wide - r["width_mm"] <= OWN_TAG_OVER_MM]
+                and -OWN_TAG_UNDER * r["width_mm"] <= wide - r["width_mm"] <= OWN_TAG_OVER_MM] or [
+                r for r in rows if window and agreeing >= 5 and r["tag"] == tag == _tag_key(op.get("label")) and r["height_mm"] is not None
+                and sum(1 for t, _w in printed_tags if t == tag) <= 1 and 0.0 <= r["width_mm"] - wide <= ONLY_TAG_UNDER * r["width_mm"]]
         if not fits or (torn and not tag) or len({r["height_mm"] for r in fits}) != 1:
             continue
         row = {"height_mm": fits[0]["height_mm"], "height_source": "schedule_tag" if tag else "schedule_every_entry_of_this_width",
