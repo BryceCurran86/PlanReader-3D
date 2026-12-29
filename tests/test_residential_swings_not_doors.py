@@ -22,6 +22,14 @@ def test_robe_doors_along_their_own_front_are_cupboard_doors():
     assert set(told_apart(doors, robe + leaves, MM).values()) == {"cupboard_door"} and len(told_apart(doors, robe + leaves, MM)) == 4
 
 
+def test_a_dashed_leaf_that_is_half_gaps_and_a_curve_that_starts_short_still_belong_to_their_cupboard():
+    dashes = [line(0, y, 0, y + 6) for y in range(0, 45, 15)]
+    tilted = [swing(0, 0, 45, (0.999, 0.05), (0.05, 0.999))]
+    robe = [line(0, 0, 45, 0), line(0, -45, 45, -45), line(0, 0, 0, -45), line(45, 0, 45, -45)]
+    assert told_apart(tilted, robe + dashes, MM) == {0: "cupboard_door"}
+    assert "cupboard_door" not in told_apart([swing(0, 0, 90)], [line(0, 0, 90, 0), line(0, -45, 90, -45), line(0, 0, 0, -45), *(line(0, y, 0, y + 12) for y in range(0, 90, 30))], MM).values()
+
+
 def test_a_door_in_a_wall_and_one_with_its_sill_drawn_are_left_alone():
     wall = [line(-100, 0, 0, 0), line(-100, -9, 0, -9), line(0, 0, 0, -9), line(82, 0, 200, 0), line(82, -9, 200, -9), line(82, 0, 82, -9)]
     leaf = [line(0, 0, 0, 82)]

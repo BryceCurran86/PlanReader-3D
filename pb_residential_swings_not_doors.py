@@ -15,6 +15,8 @@ CARCASS_INK = 0.55
 SQUARE = 0.05                    # rise over run, for lines taken as level with the leaf
 SIDE_OFF_THE_HINGE_MM = 70.0
 SCREEN_GLASS_MM = 15.0           # each way's swing can be drawn from its own side of the glass
+SMALL_LEAF_MM = 700.0
+DASHED_LEAF = 0.3                # a dashed leaf is a good part gaps; the cupboard behind it is what proves it
 LEAF_MM = 60.0                   # a leaf is drawn on the hinge, or its own thickness off it
 
 
@@ -59,14 +61,21 @@ def _covered(along, keep, length: float) -> float:
     return done / length
 
 
-def _leaf_drawn(lines, hinge, way, leaf_mm: float, mm: float) -> bool:
+def _squared(way):
+    """The way itself, or level or upright when it is within a dash or so of it: a dashed curve can start or stop short."""
+    if max(abs(way[0]), abs(way[1])) < 0.975:
+        return way
+    return (math.copysign(1.0, way[0]), 0.0) if abs(way[0]) > abs(way[1]) else (0.0, math.copysign(1.0, way[1]))
+
+
+def _leaf_drawn(lines, hinge, way, leaf_mm: float, mm: float, share: float = 0.5) -> bool:
     import numpy as np
 
     along, across = _on_axis(lines, hinge, way, mm, 1.2 * leaf_mm)
     if not len(along):
         return False
     level = np.abs(across[:, 1] - across[:, 0]) <= np.maximum(SQUARE * (along[:, 1] - along[:, 0]), 5.0)
-    return _covered(along, level & (np.abs(across.mean(axis=1)) <= LEAF_MM), leaf_mm) >= 0.5
+    return _covered(along, level & (np.abs(across.mean(axis=1)) <= LEAF_MM), leaf_mm) >= share
 
 
 def _cupboard(lines, hinge, way, leaf_mm: float, open_side: float, mm: float) -> bool:
@@ -100,11 +109,12 @@ def told_apart(arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], mm_pe
     for k, a in enumerate(arcs):
         leaf = a.radius_pt * mm_per_pt
         ways = [((e[0] - a.centre[0]) / a.radius_pt, (e[1] - a.centre[1]) / a.radius_pt) for e in (a.start, a.end)]
-        if not any(_leaf_drawn(every, a.centre, w, leaf, mm_per_pt) for w in ways):
+        square, small = [_squared(w) for w in ways], leaf <= SMALL_LEAF_MM
+        if not any(_leaf_drawn(every, a.centre, w, leaf, mm_per_pt) for w in (*ways, *(square if small else ()))):
             out[k] = "no_leaf_drawn"
         elif leaf <= CUPBOARD_LEAF_MM and any(                    # a doorway is open where its leaf shuts: the one line there is the leaf itself
-                _leaf_drawn(every, a.centre, o, leaf, mm_per_pt) and _cupboard(solid, a.centre, way, leaf, -(o[0]) * way[1] + o[1] * way[0], mm_per_pt)
-                for way, o in (ways, ways[::-1])):
+                _leaf_drawn(every, a.centre, o, leaf, mm_per_pt, DASHED_LEAF if small else 0.5) and _cupboard(solid, a.centre, way, leaf, -(o[0]) * way[1] + o[1] * way[0], mm_per_pt)
+                for pair in (ways, square)[:2 if small else 1] for way, o in (pair, pair[::-1])):
             out[k] = "cupboard_door"
     # a leaf drawn swinging both ways off one pivot is a glass screen's; a doorway's leaf is hung to swing one way
     for k, a in enumerate(arcs):
