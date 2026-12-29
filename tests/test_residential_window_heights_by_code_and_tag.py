@@ -31,3 +31,19 @@ def test_a_window_drawn_a_little_short_takes_the_entry_under_its_own_tag():
     assert _scheduled(6, 215) == 515.0
     assert _scheduled(6, 700) is None          # too far off to be that window
     assert _scheduled(2, 215) is None          # the rest of the plan does not bear the schedule out
+
+
+def test_sizes_printed_in_metres_give_the_heights_and_a_rooms_size_does_not():
+    from pb_residential_opening_heights import heights_printed_beside
+
+    def label(tag, high, wide, x, kind="AW"):
+        return [(x, 20, x + 14, 26, tag), (x - 10, 28, x - 1, 34, high), (x + 1, 28, x + 4, 34, "x"), (x + 6, 28, x + 15, 34, wide), *([(x + 17, 28, x + 27, 34, kind)] if kind else [])]
+
+    def window(k, tag, wide, x):
+        return {"opening_id": k, "opening_category": "window", "label": tag, "geometric_width_mm": wide, "bounds_pdf_pts": [x - 25, 40, x + 25, 43]}
+
+    openings = [window("a", "W1", 1822.0, 100), window("b", "W2", 1523.0, 300), window("c", "W3", 1225.0, 500), window("d", "W4", 2647.0, 700), window("e", "W5", 2425.0, 900)]
+    words = [*label("W1", "1.5", "1.8", 100), *label("W2", "0.9", "1.5", 300), *label("W3", "1.8", "1.2", 500), *label("W4", "1.8", "3.0", 700), *label("W5", "0.5", "1.8", 900)]
+    got = {k: v["height_mm"] for k, v in heights_printed_beside(openings, words, page_index=0).items()}
+    assert got == {"a": 1500.0, "b": 900.0, "c": 1800.0, "d": 1800.0}          # W4 is drawn a little short of its size; W5 is another size altogether
+    assert heights_printed_beside(openings, [w for w in words if w[4] != "AW"], page_index=0) == {}

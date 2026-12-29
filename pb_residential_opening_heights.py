@@ -25,6 +25,7 @@ Box = tuple[float, float, float, float]
 Token = tuple[str, Box]
 
 OWN_TAG_OVER_MM = 130.0       # an opening carrying the tag itself may be drawn with its frame or corner joint, as it was when it was placed
+METRES_AGREE_MM = 50.0           # printed to the nearest tenth
 ONLY_TAG_UNDER = 0.15         # the one window with a tag, on a plan whose other tags agree with the schedule, may be drawn this much short
 OWN_TAG_UNDER = 0.03          # a wide stack of glass doors is drawn a little short of the size it is ordered at
 WIDTH_AGREES_MM = 45.0        # drawn frame against plan opening, at plan scale
@@ -1064,6 +1065,51 @@ def _codes_typed_with_a_space(words: Sequence[Sequence[Any]]) -> list[Sequence[A
     return out
 
 
+_METRES_RE = re.compile(r"\d\.\d{1,2}")
+_KIND_WORD_RE = re.compile(r"AW|ASW|SW|FW|FG|DH|LW|CW|FD|SD|SLD|BF")
+
+
+def _sizes_in_metres(words: Sequence[Sequence[Any]]) -> list[tuple[list[float], tuple[float, float, float, float]]]:
+    """A size printed in metres with the kind of window or door after it ("1.8 x 1.8 AW"). A room's size has no such word."""
+    rows = [(tuple(float(v) for v in w[:4]), str(w[4]).strip().upper()) for w in words or ()]
+    figures = [(b, float(t) * 1000.0) for b, t in rows if _METRES_RE.fullmatch(t)]
+    kinds = [b for b, t in rows if _KIND_WORD_RE.fullmatch(t)]
+    found = []
+    for x, text in rows if figures and kinds else ():
+        if text not in ("X", "\u00d7"):
+            continue
+        for along, way in ((0, 1), (1, 1), (1, -1)):              # across the sheet, down it or up it
+            k = 1 - along
+
+            def beside(b, there, tall) -> bool:
+                gap = there[along] - b[along + 2] if way > 0 else b[along] - there[along + 2]
+                return -1.0 <= gap <= tall and abs(b[k] + b[k + 2] - there[k] - there[k + 2]) <= 0.8 * tall
+
+            for one, first in figures:
+                tall = one[k + 2] - one[k]
+                if tall >= one[along + 2] - one[along] or not beside(one, x, tall):
+                    continue
+                for two, second in figures:
+                    if beside(x, two, tall) and any(beside(two, b, tall) for b in kinds):
+                        found.append(([first, second], (min(one[0], two[0]), min(one[1], two[1]), max(one[2], two[2]), max(one[3], two[3]))))
+    return found
+
+
+def _under_its_own_tag(op: Mapping[str, Any], sizes, words: Sequence[Sequence[Any]], across: int) -> Optional[float]:
+    """The height in the one size printed against the opening's own tag, for one drawn a little short of the width that size gives."""
+    tag, wide = _tag_key(op.get("label")), op.get("geometric_width_mm") or op.get("gap_width_mm")
+    at = [w for w in words or () if tag and _tag_key(w[4]) == tag]
+    if len({(round(float(w[0])), round(float(w[1]))) for w in at}) != 1 or not isinstance(wide, (int, float)):
+        return None
+    t = [float(v) for v in at[0][:4]]
+    tall = min(t[2] - t[0], t[3] - t[1])
+    near = {tuple(s) for s, b in sizes if max(b[0] - t[2], t[0] - b[2], 0.0) <= tall and max(b[1] - t[3], t[1] - b[3], 0.0) <= tall}
+    if len(near) != 1:
+        return None
+    size = near.pop()
+    return size[1 - across] if 0.0 <= size[across] - wide <= ONLY_TAG_UNDER * size[across] else None
+
+
 def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
     """The height in a size or a size code printed beside an opening ("1,800-900", "AF0918"), where one of its figures is the opening's own width.
 
@@ -1081,6 +1127,8 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
             pairs.append(([float(v) * 100.0 for v in code.groups()], w, BARE_CODE_BESIDE_PT, CODE_WIDTH_AGREES_MM))
     pairs += [(sizes, box, STACKED_SIZE_BESIDE_PT, WIDTH_AGREES_MM) for sizes, box in _stacked_sizes(words)]
     pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _spaced_sizes(words)]
+    metres = _sizes_in_metres(words)
+    pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, METRES_AGREE_MM) for sizes, box in metres]
     ways: list[dict[str, dict[str, Any]]] = []
     for across in (0, 1):                                          # width first, or height first
         found: dict[str, dict[str, Any]] = {}
@@ -1099,6 +1147,10 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
             if near and all(high == min(near)[1] or away > 1.5 * min(near)[0] + 5.0 for away, high, _give in near):
                 found[str(op.get("opening_id"))] = {"height_mm": min(near)[1], "height_source": SIZE_CODE if min(near)[2] == CODE_WIDTH_AGREES_MM else "size_printed_beside_the_opening",
                                                         "height_page_index": page_index}
+        if len(found) >= 3:
+            for op in openings if metres else ():
+                if str(op.get("opening_id")) not in found and op.get("opening_category") == "window" and (high := _under_its_own_tag(op, metres, words, across)):
+                    found[str(op.get("opening_id"))] = {"height_mm": high, "height_source": "size_printed_beside_the_opening", "height_page_index": page_index}
         ways.append(found)
     best, other = sorted(ways, key=len, reverse=True)
     return best if len(best) >= 3 and len(best) > len(other) else {}
