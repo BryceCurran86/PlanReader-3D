@@ -27,6 +27,7 @@ import pb_drawing_reading_v1226 as reading
 import pb_memory_stability_v1220 as memory
 import pb_page_registration_v1225 as registration
 import pb_page_title_authority as title_authority
+from pb_page_lettering import page_lettering
 
 VERSION = "1.2.28"
 SETTING_PREFIX = "page_read_v1228_"
@@ -76,7 +77,7 @@ def _regular_file(value: Any) -> Optional[Path]:
 def _native_text_payloads(pdf_page: Any) -> Tuple[Dict[str, Any], List[Any]]:
     """Read PyMuPDF native text payloads once for all v1.2.28 consumers."""
     try:
-        text_payload = pdf_page.get_text("dict") or {}
+        text_payload = page_lettering(pdf_page)
     except Exception:
         text_payload = {}
     try:
@@ -93,7 +94,7 @@ def _span_lines(
     """Return native PDF lines with font/bbox metadata in visual block order."""
     if payload is None:
         try:
-            payload = pdf_page.get_text("dict") or {}
+            payload = page_lettering(pdf_page)
         except Exception:
             payload = {}
     lines: List[Dict[str, Any]] = []

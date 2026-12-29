@@ -67,6 +67,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field, replace
 from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from pb_page_lettering import page_lettering
 
 AUTHORITY = "page_title_authority/1"
 
@@ -239,7 +240,7 @@ def _make_cell(group: Sequence[_Item], source: str) -> Cell:
 def page_spans(pdf_page: Any) -> List[Dict[str, Any]]:
     """Horizontal text spans of a PyMuPDF page, in the page's visual orientation."""
     try:
-        payload = pdf_page.get_text("dict") or {}
+        payload = page_lettering(pdf_page)
     except Exception:
         return []
     return spans_from_text_dict(payload, pdf_page)

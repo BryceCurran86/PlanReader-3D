@@ -13,6 +13,7 @@ from typing import Any, Mapping, Optional, Sequence
 from shapely.affinity import affine_transform
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
+from pb_page_lettering import page_lettering
 
 # Two drawn outlines of one wall on two sheets differ by less than this; a thinner strip is not a piece of roof.
 OUTLINE_TOLERANCE_MM = 300.0
@@ -69,7 +70,7 @@ _VERSION_RE = re.compile(r"\b(?:ALT|ALTERNAT(?:E|IVE)|OPTION)\b(?=.*\bPLAN\b)", 
 def sheet_title_lines(page: Any) -> list[tuple[float, str]]:
     """Every line of lettering on a sheet with the size it is printed at, largest first."""
     found = [(round(max(float(s["size"]) for s in line["spans"]), 1), " ".join("".join(s["text"] for s in line["spans"]).split()))
-             for block in page.get_text("dict").get("blocks") or () for line in block.get("lines") or () if line.get("spans")]
+             for block in page_lettering(page).get("blocks") or () for line in block.get("lines") or () if line.get("spans")]
     return sorted((f for f in found if f[1]), key=lambda f: -f[0])
 
 
@@ -311,7 +312,7 @@ LIFTS_AGREE_MM = 150.0
 def lifts_named(page: Any) -> list[tuple[float, float]]:
     """Where a sheet names a lift: the word on a line of its own, as "LIFT CONTROL" is a note."""
     return [((line["bbox"][0] + line["bbox"][2]) / 2.0, (line["bbox"][1] + line["bbox"][3]) / 2.0)
-            for block in page.get_text("dict").get("blocks") or () for line in block.get("lines") or ()
+            for block in page_lettering(page).get("blocks") or () for line in block.get("lines") or ()
             if re.fullmatch(r"\W*(?:PASSENGER\s+)?LIFT(?:\s*(?:NO\.?\s*)?\d)?\W*", " ".join("".join(s["text"] for s in line["spans"]).split()), re.IGNORECASE)]
 
 

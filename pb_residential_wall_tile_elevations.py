@@ -16,6 +16,7 @@ from typing import Any, Iterable, Mapping
 import fitz
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
+from pb_page_lettering import page_lettering
 
 _SCALE = re.compile(r"(?:^|\s)1\s*:\s*(\d{2,3})\s*$")
 _TILE_HEIGHT = re.compile(r"^\s*(\d{1,2},\d{3}|\d{3,4})\s*(?:MM)?\s*(?:HIGH\s+)?TILES?\s*$", re.I)
@@ -27,7 +28,7 @@ _FLOOR_FINISH_MM = 25.0
 
 def _lines(page: fitz.Page) -> list[tuple[str, list[float]]]:
     out = []
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = "".join(s["text"] for s in line["spans"]).strip()
             if text:

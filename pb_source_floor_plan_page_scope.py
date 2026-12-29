@@ -41,6 +41,7 @@ from pb_drawing_evidence_binding import DrawingViewClassifier, DrawingViewType
 from pb_page_registration_v1225 import weighted_page_type
 from pb_viewport_segmentation import ViewportSegmentationStatus, segment_page_viewports
 from pb_shared_native_vector_inventory import once_per_page, page_text
+from pb_page_lettering import page_lettering
 
 
 SOURCE_FLOOR_PLAN_PAGE_SCOPE_SCHEMA_VERSION = "1.1.0"
@@ -957,7 +958,7 @@ def drawn_floor_plan_title(page: Any) -> Optional[str]:
     import unicodedata
 
     lines = []
-    for block in (page_text(page, "dict") or {}).get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             spans = [span for span in line.get("spans", ()) if str(span.get("text", "")).strip()]
             if spans:
@@ -1035,7 +1036,7 @@ def _drawing_names_by_page(doc: Any, pages: Sequence[int]) -> dict[int, list[tup
     out: dict[int, list[tuple[str, tuple[int, int]]]] = {}
     for index in pages:
         found = []
-        for block in doc[index].get_text("dict").get("blocks") or ():
+        for block in page_lettering(doc[index]).get("blocks") or ():
             for line in block.get("lines") or ():
                 text = " ".join("".join(span.get("text") or "" for span in line.get("spans") or ()).split())
                 if 3 < len(text) <= 60 and _A_DRAWINGS_NAME_RE.search(text):

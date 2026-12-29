@@ -20,6 +20,7 @@ from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 from pb_residential_sheet_keys import in_a_key
 from pb_shared_native_vector_inventory import page_text
+from pb_page_lettering import page_lettering
 
 ROOF_EXTERIOR_COSTING_SCHEMA_VERSION = "1.0.0"
 
@@ -94,7 +95,7 @@ _ROOM_TITLE_RE = re.compile(
 def _rooms_printed_with_a_cornice(page: fitz.Page) -> set[str]:
     """Rooms whose own ceiling note names a cornice, e.g. GARAGE / PLASTERBOARD / COVED CORNICE."""
     lines = []
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
             if text:

@@ -7,6 +7,7 @@ from collections import Counter
 from typing import Any, Mapping, Optional, Sequence
 
 from pb_shared_native_vector_inventory import page_text
+from pb_page_lettering import page_lettering
 
 NOGGING_CENTRES_MM = 1350.0            # AS 1684.2: studs are held at no more than this
 BRICKS_PER_M2, BLOCKS_PER_M2 = 48.5, 12.5
@@ -22,7 +23,7 @@ _TRENCH_RE = re.compile(r"\b(\d)[- ]L(\d{1,2})\s?TM\b", re.IGNORECASE)
 
 
 def _lines(page: Any) -> list[tuple[str, tuple[float, float, float, float]]]:
-    return [(" ".join(" ".join(s["text"] for s in ln["spans"]).split()), tuple(ln["bbox"])) for b in page.get_text("dict").get("blocks", ()) for ln in b.get("lines", ()) if ln["spans"]]
+    return [(" ".join(" ".join(s["text"] for s in ln["spans"]).split()), tuple(ln["bbox"])) for b in page_lettering(page).get("blocks", ()) for ln in b.get("lines", ()) if ln["spans"]]
 
 
 def member_schedule(doc: Any) -> list[dict[str, Any]]:

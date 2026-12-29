@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import fitz
+from pb_page_lettering import page_lettering
 
 _STOREY_RE = re.compile(r"(?:(GROUND)(?: (?:FLOOR|LEVEL))?|(?:LEVEL|FLOOR|L) ?(\d{1,2})|(?:BASEMENT|B)(?: LEVEL)? ?(\d{1,2}))$", re.IGNORECASE)
 _LEVEL_RE = re.compile(r"(?:RL\.? ?)?\+?(\d{1,3}\.\d{2,3}|\d{5,6})(?: ?RL\.?)?$", re.IGNORECASE)
@@ -41,7 +42,7 @@ def storeys_and_sizes(page: Any) -> tuple[dict[int, float], dict[int, set[int]]]
     """({storey: level in mm}, {storey: ceiling heights sized on it}) as one section or elevation prints them."""
     matrix = page.rotation_matrix
     lines = []
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
             if text and len(text) <= 24:

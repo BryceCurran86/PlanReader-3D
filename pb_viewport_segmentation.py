@@ -58,6 +58,7 @@ from pb_native_page_frame import NativePageFrameUnresolved, native_page_frame
 from pb_page_source_digest import has_optional_content, page_source_digest
 from pb_source_run_workers import MISSING, active_workers, ready_value
 import pb_page_title_authority as _title_authority
+from pb_page_lettering import page_lettering
 
 
 _PAGE_PARSE_CACHE_ATTR = "_pb_viewport_segmentation_page_parse_cache"
@@ -103,12 +104,12 @@ def _page_drawings(page: Any) -> tuple:
 
 def _page_text(page: Any, mode: str):
     if isinstance(page, fitz.Page) and has_optional_content(page):
-        return list(shared_native_words(page)) if mode == "words" else page.get_text(mode)
+        return list(shared_native_words(page)) if mode == "words" else page_lettering(page) if mode == "dict" else page.get_text(mode)
     cache = _page_parse_cache(page)
     key = f"text:{mode}"
     if isinstance(cache, dict) and key in cache:
         return cache[key]
-    value = list(shared_native_words(page)) if mode == "words" else page.get_text(mode)
+    value = list(shared_native_words(page)) if mode == "words" else page_lettering(page) if mode == "dict" else page.get_text(mode)
     if isinstance(cache, dict):
         cache[key] = value
     return value

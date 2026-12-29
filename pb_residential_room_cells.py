@@ -12,6 +12,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from pb_residential_stair_wells import stair_shape
+from pb_page_lettering import page_lettering
 
 _NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)|^\d+\s*B(?:ED)?\s*\+|^GARAGE\s+DOORS?$", re.IGNORECASE)      # "2B+TV/BED" is a kind of flat
 MIN_ROOM_WIDTH_MM = 800.0
@@ -913,7 +914,7 @@ FADED_TEXT_MIN_GREY = 0.55
 def faded_text_boxes(page) -> list[tuple[float, float, float, float]]:
     """Where the sheet prints words in light grey: the building as it stands, drawn faded behind the work."""
     out = []
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             for span in line.get("spans", ()):
                 c = int(span.get("color") or 0)

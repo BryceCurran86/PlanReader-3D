@@ -12,6 +12,7 @@ from hashlib import sha256
 from typing import Any, Iterable, Mapping, Sequence
 
 import fitz
+from pb_page_lettering import page_lettering
 
 OTHER_DRAWINGS = frozenset({"roof_plan", "detail", "section", "elevation", "site_plan", "reflected_ceiling_plan", "floor_finish_plan"})
 NOT_DRAWINGS = frozenset({"legend", "schedule"})      # tables beside the plan are read with it
@@ -173,7 +174,7 @@ _PLAN_TITLE_RE = re.compile(r"^(?:PROPOSED\s+)?(?:(LOWER\s+GROUND|UPPER\s+GROUND
 def _storey_titles(page: Any) -> list[tuple[str, str, Box]]:
     """Lines that are wholly a storey plan's title, "First Floor Plan (Units 1-4)", at the largest size such lines are printed in."""
     found = []
-    for block in page.get_text("dict").get("blocks") or ():
+    for block in page_lettering(page).get("blocks") or ():
         for line in block.get("lines") or ():
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
             if len(text) <= 60 and (m := _PLAN_TITLE_RE.match(text)):

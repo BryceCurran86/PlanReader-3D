@@ -28,6 +28,7 @@ from pb_migration_contracts import EvidenceResolutionStatus
 from pb_parallel_ocr_reads import ParallelReader
 from pb_residential_opening_rules import measure_opening_with_jamb_rule
 from pb_shared_native_vector_inventory import page_text
+from pb_page_lettering import page_lettering
 
 RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION = "1.0.0"
 
@@ -327,12 +328,12 @@ def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
     levels: dict[str, list[tuple[float, float, str, Optional[float]]]] = {"floor": [], "ceiling": [], "plate": []}
     sizes: list[tuple[float, float, int]] = []
     lines = []
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
             lines.append((text, fitz.Rect(line["bbox"]) * matrix))
     values = [(r, float(t.lstrip("+")) * 1000.0) for t, r in lines if _LEVEL_ONLY_RE.fullmatch(t)]
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
             if not 2 <= len(text) <= 48:
@@ -384,7 +385,7 @@ def read_labelled_height_spans(page: Any) -> list[dict[str, Any]]:
     """
     matrix = page.rotation_matrix
     floors, tops, sizes = [], [], []
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
             if not text or len(text) > 22:
@@ -439,7 +440,7 @@ def read_heights_drawn_to_scale(page: Any) -> list[dict[str, Any]]:
     """
     matrix = page.rotation_matrix
     floors, tops, sizes = [], [], []
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join("".join(s["text"] for s in line["spans"]).split())
             if not 2 <= len(text) <= 48:

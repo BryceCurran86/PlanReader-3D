@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 from typing import Any
+from pb_page_lettering import page_lettering
 
 _TYPE_RE = re.compile(r"^(?:TYP|TYPE)\.?\s+([A-Z0-9][A-Z0-9_-]{0,7})$", re.IGNORECASE)
 _CODE_RE = re.compile(r"^([A-Z0-9][A-Z0-9_-]{0,7})\+*$", re.IGNORECASE)
@@ -29,7 +30,7 @@ def _plain(code: str) -> str:
 def _spans(page) -> list[tuple[str, float, float, float]]:
     """(text, size, x, y) of each printed piece, the pieces of one line that touch joined: "TYP" and "S_01" may be two."""
     out: list[list[Any]] = []
-    rows = sorted(((s["origin"][1], s["bbox"], float(s["size"]), " ".join(s["text"].split())) for b in page.get_text("dict")["blocks"]
+    rows = sorted(((s["origin"][1], s["bbox"], float(s["size"]), " ".join(s["text"].split())) for b in page_lettering(page)["blocks"]
                    for ln in b.get("lines", ()) for s in ln["spans"] if s["text"].strip()), key=lambda r: (round(r[0]), r[1][0]))
     for base, box, size, text in rows:
         last = out[-1] if out else None

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from typing import Any, Mapping, Sequence
+from pb_page_lettering import page_lettering
 
 _TITLE_RE = re.compile(r"\b(?:ROOM|SPACE)S?\s+(?:SCHEDULE|LEGEND|KEY|LIST|FINISH(?:ES)?\s+SCHEDULE)\b", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"(?:(?!SD|GD|FD|D|W)[A-Z]{1,2}[-.]?)?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?")
@@ -96,7 +97,7 @@ def numbers_on_the_plan(page: Any, schedule: Mapping[str, str], box: Sequence[fl
     """(room name, x, y) where the plan prints each number of the schedule on its own. The numbers of one kind of lettering are read together:
     grid bubbles, which run in a line, and sizes are of another kind."""
     kinds: dict[tuple[Any, ...], dict[str, list[tuple[float, float]]]] = {}
-    for block in page.get_text("dict").get("blocks") or ():
+    for block in page_lettering(page).get("blocks") or ():
         for line in block.get("lines") or ():
             spans = [s for s in line.get("spans") or () if str(s.get("text") or "").strip()]
             if len(spans) != 1:

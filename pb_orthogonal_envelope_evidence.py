@@ -20,6 +20,7 @@ import re
 from typing import Iterable, Optional, Tuple
 
 import fitz
+from pb_page_lettering import page_lettering
 
 
 _DIMENSION_LINE_RE = re.compile(
@@ -86,7 +87,7 @@ def extract_oriented_dimension_observations(
     """
     observations: list[OrientedDimensionObservation] = []
     try:
-        payload = page.get_text("dict") or {}
+        payload = page_lettering(page)
     except Exception:
         return observations
 

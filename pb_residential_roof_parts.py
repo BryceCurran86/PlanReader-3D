@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import Any, Mapping, Optional, Sequence
 
 from shapely.geometry import Point
+from pb_page_lettering import page_lettering
 
 BATTEN_MM = {"sheet": 900, "tile": 330}         # the usual centres; a printed spacing is used before these
 STEP_M = 0.25
@@ -126,7 +127,7 @@ _NOTE_RE = re.compile(r"\b(?:NOTE|REFER|SHALL|SPECIFICATION|TO\s+BE|LEGEND|DETAI
 def labels_on_the_roof(page: Any, area: Optional[Sequence[float]] = None) -> dict[str, int]:
     """Skylights, vents, rainheads and flues lettered on the roof drawing itself, one for each label; a sentence of notes is not one."""
     out: dict[str, int] = {}
-    for block in page.get_text("dict").get("blocks", ()):
+    for block in page_lettering(page).get("blocks", ()):
         for line in block.get("lines", ()):
             text = " ".join(s["text"] for s in line["spans"]).strip()
             x, y = (line["bbox"][0] + line["bbox"][2]) / 2.0, (line["bbox"][1] + line["bbox"][3]) / 2.0
