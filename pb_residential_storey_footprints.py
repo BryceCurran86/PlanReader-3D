@@ -365,6 +365,43 @@ def level_lines(page: Any) -> Any:
     return lines[np.minimum(lines[:, 2] - lines[:, 0], lines[:, 3] - lines[:, 1]) < 0.1]
 
 
+OUTLINE_DRAWN, OUTLINE_CLEAR, TREADS_WITH_IT = 0.75, 1.3, 4
+
+
+def _drawn_below(outline, lines, dx: float, dy: float, mm_per_pt: float) -> float:
+    """The share of an outline, moved by (dx, dy), that some line of the sheet lies along, broken lines included."""
+    import numpy as np
+
+    near, whole, met = 60.0 / mm_per_pt, 0.0, 0.0
+    for g in getattr(outline, "geoms", [outline]):
+        c = [(x + dx, y + dy) for x, y in g.simplify(1.0).exterior.coords]
+        for p, q in zip(c, c[1:]):
+            ax = 0 if abs(p[0] - q[0]) >= abs(p[1] - q[1]) else 1
+            lo, hi = sorted((p[ax], q[ax]))
+            on = (np.abs(lines[:, 1 - ax] - p[1 - ax]) < near) & (lines[:, ax + 2] > lo) & (lines[:, ax] < hi) & (lines[:, ax + 2] - lines[:, ax] > 0.5)
+            whole += hi - lo
+            end = lo
+            for a, b in sorted((float(a), float(b)) for a, b in lines[on][:, [ax, ax + 2]]):
+                if min(b, hi) > end:
+                    met += min(b, hi) - max(a, end)
+                    end = min(b, hi)
+    return met / whole if whole else 0.0
+
+
+def _by_the_outline_above(ranked, upper, lower_lines, cell: float, mm_per_pt: float) -> Optional[tuple[float, float]]:
+    """A ground floor plan often shows the storey over it as a broken line: of the places where a few treads agree, the one it is drawn at."""
+    places: list[tuple[float, float, float]] = []
+    for n, _v, o in ranked:
+        if n < TREADS_WITH_IT or len(places) >= 60:
+            break
+        places.append((_drawn_below(upper, lower_lines, o[0] * cell, o[1] * cell, mm_per_pt), o[0] * cell, o[1] * cell))
+    if not places:
+        return None
+    share, dx, dy = max(places)
+    rest = max((s for s, x, y in places if max(abs(x - dx), abs(y - dy)) * mm_per_pt > 120.0), default=0.0)
+    return (dx, dy) if share >= OUTLINE_DRAWN and share >= OUTLINE_CLEAR * rest else None
+
+
 def place_by_stair_treads(lower, upper, mm_per_pt: float, lower_lines, upper_lines, upper_wells: Sequence[Any]) -> Optional[tuple[float, float]]:
     """A stair is drawn on the floor it leaves and the floor it reaches: slide the upper plan until its treads lie on treads of the lower one.
 
@@ -392,6 +429,10 @@ def place_by_stair_treads(lower, upper, mm_per_pt: float, lower_lines, upper_lin
             votes.setdefault((round(dx / cell), round(dy / cell)), set()).add(k)
     near = lambda o: len(set().union(*(votes.get((o[0] + i, o[1] + j), ()) for i in (-1, 0, 1) for j in (-1, 0, 1))))
     ranked = sorted(((near(o), len(v), o) for o, v in votes.items() if len(v) >= 2), reverse=True)
+    by_outline = _by_the_outline_above(ranked, upper, lower_lines, cell, mm_per_pt)
+    if by_outline is not None:
+        moved = translate(upper, *by_outline)
+        return by_outline if moved.intersection(lower).area >= OVERLAP_BY_SHARED_LINES * min(moved.area, lower.area) else None
     if not ranked or ranked[0][0] < FEWEST_TREADS:
         return None
     top = ranked[0]

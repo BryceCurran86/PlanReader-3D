@@ -159,3 +159,18 @@ def test_a_stair_drawn_on_both_floors_shows_how_they_stand():
     assert got is not None and abs(got[0] + 320.0) < 1.0 and abs(got[1] + 21.0) < 1.0
     assert place_by_stair_treads(lower, upper, 35.28, treads(181, 180, 5), treads(501, 201, 14), [well]) is None      # cut short below: it may slide along
     assert place_by_stair_treads(lower, upper, 35.28, np.empty((0, 4)), treads(501, 201, 14), [well]) is None
+
+
+def test_the_storey_above_drawn_on_the_ground_plan_picks_the_place_the_treads_leave_open():
+    import numpy as np
+    from shapely.geometry import box
+
+    from pb_residential_storey_footprints import place_by_stair_treads
+
+    treads = lambda x, y, n: np.array([(x, y + 7.0 * k, x + 28.0, y + 7.0 * k) for k in range(n)])
+    lower, upper, well = box(100, 100, 300, 400), box(420, 150, 600, 330), box(500, 200, 530, 300)
+    above = np.array([(100.0, 129.0, 280.0, 129.0), (100.0, 309.0, 280.0, 309.0), (100.0, 129.0, 100.0, 309.0), (280.0, 129.0, 280.0, 309.0)])
+    some = treads(181, 180, 6)
+    assert place_by_stair_treads(lower, upper, 35.28, some, treads(501, 201, 14), [well]) is None
+    got = place_by_stair_treads(lower, upper, 35.28, np.concatenate([some, above]), treads(501, 201, 14), [well])
+    assert got is not None and abs(got[0] + 320.0) < 1.0 and abs(got[1] + 21.0) < 1.0
