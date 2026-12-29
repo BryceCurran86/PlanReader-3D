@@ -48,15 +48,18 @@ def test_ground_floor_stair_keeps_its_floor_and_names_the_space_under_it():
 
 
 @pytest.mark.parametrize("drawings,words", [
-    (U_STAIR, [word("ENTRY")]),                                   # no direction mark
-    (U_STAIR, [word("DN", 900, 900)]),                            # the mark belongs to something else
-    (U_STAIR, [word("UP TO 2400")]),                              # a note, not a stair mark
     (flight(554.2, 583.2, 357.0, 6, going=2.5), [word("DN")]),    # decking boards
     (flight(554.2, 583.2, 357.0, 6, going=17.0), [word("DN")]),   # joists at 600
     (flight(554.2, 583.2, 357.0, 3), [word("DN")]),               # two steps are not a stair opening
 ])
 def test_other_line_patterns_are_not_stairs(drawings, words):
     assert find_stair_wells(drawings, words, WALLS, MM) == []
+
+
+@pytest.mark.parametrize("words", [[word("ENTRY")], [word("DN", 900, 900)], [word("UP TO 2400")]])
+def test_two_flights_up_and_back_are_a_stair_that_says_no_direction(words):
+    (well,) = find_stair_wells(U_STAIR, words, WALLS, MM)         # no mark, another thing's mark, and a note
+    assert well["directions"] == [] and not well["floor_is_open"] and well["tread_lines"] == [8, 6]
 
 
 def level(page, regions, wells=()):

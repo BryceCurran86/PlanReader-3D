@@ -11,7 +11,7 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
-from pb_residential_stair_wells import stair_shape
+from pb_residential_stair_wells import FEWEST_TREADS_TO_A_STOREY, stair_shape
 
 _NOT_A_ROOM_RE = re.compile(r"^(?:TO|FROM|REFER|SEE)\b|^\d+\s*BED(?:ROOM)?\s+(?:UNIT|APARTMENT|DWELLING|HOUSE|HOME|TYPE)|^\d+\s*B(?:ED)?\s*\+|^GARAGE\s+DOORS?$", re.IGNORECASE)      # "2B+TV/BED" is a kind of flat
 MIN_ROOM_WIDTH_MM = 800.0
@@ -1580,9 +1580,15 @@ def rooms_by_their_door(regions, openings, words, *, mm_per_pt: float, outer_wal
     doors = [box(*o["bounds_pdf_pts"]) for o in openings or () if len(o.get("bounds_pdf_pts") or ()) == 4
              and (o.get("opening_category") in ("door", "hinged_door", "cavity_slider") or o.get("evidence_basis") == "white_leaf_shut_in_the_wall")]
     flights = [stair_shape(s) for s in stairs or () if len(s.get("bbox_pdf_pts") or ()) == 4]
+    climbs = [stair_shape(s) for s in stairs or () if not s.get("directions") and sum(s.get("tread_lines") or ()) >= FEWEST_TREADS_TO_A_STOREY]
     out = []
     for r in regions:
         row = dict(r)
+        if row.get("role") == "unclassified_enclosed_region" and len(row.get("polygon_pdf_pts") or ()) >= 3 and not row.get("roof_below"):
+            space = Polygon(row["polygon_pdf_pts"]).buffer(0)      # a whole stair stands in it: the rest of the space is its landings
+            m2, stair = (mm_per_pt / 1000.0) ** 2, max((c.intersection(space).area for c in climbs), default=0.0)
+            if space.intersection(outer).area >= 0.95 * space.area and stair > 0.2 * space.area and (space.area - stair) * m2 >= MIN_UNNAMED_ROOM_M2:
+                row.update(labels=["STAIR"], display_name="STAIR (no name on plan)", role="named_region", name_basis="a_whole_stair_is_drawn_in_it")
         if row.get("role") == "unclassified_enclosed_region" and len(row.get("polygon_pdf_pts") or ()) >= 3 and not row.get("roof_below"):
             shape = Polygon(row["polygon_pdf_pts"]).buffer(0)
             if (shape.area * (mm_per_pt / 1000.0) ** 2 >= MIN_UNNAMED_ROOM_M2 and shape.intersection(outer).area >= 0.95 * shape.area

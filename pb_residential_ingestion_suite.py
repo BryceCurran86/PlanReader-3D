@@ -2467,6 +2467,10 @@ def trace_outlined_vector_floor_plan(
         regions = rooms_between_painted_walls(exterior_wall_envelope, regions, painted_walls, drawn_openings.get("openings") or (),
                                               native_words or ocr_words, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), names=names_printed,
                                               columns=round_columns(drw, mm_per_pt=mm_per_pt), names_elsewhere=flat_names)
+        if exterior_wall_envelope.get("status") == "CANDIDATE":
+            from pb_residential_shaded_floor_outline import crossed_boxes
+            if shafts := crossed_boxes(drw, mm_per_pt=mm_per_pt):
+                exterior_wall_envelope = {**exterior_wall_envelope, "lift_shafts_pdf_pts": [[[round(x, 2), round(y, 2)] for x, y in s.exterior.coords] for s in shafts]}
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
         from pb_residential_room_cells import named_by_what_is_printed_inside, outdoors_kept_outside, without_wall_slits
