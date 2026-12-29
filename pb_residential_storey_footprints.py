@@ -117,14 +117,14 @@ def _polygon(points) -> Optional[Polygon]:
 
 
 def storey_footprint(envelope: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float, *, with_decks: bool = True):
-    """The storey's outline in PDF points, or None when its outer wall line was not traced. A deck outside the walls is boards, not slab."""
+    """The storey's outline in PDF points, or None when its outer wall line was not traced. A house's deck outside the walls is boards, not slab."""
     if not mm_per_pt or not envelope or envelope.get("status") != "CANDIDATE":
         return None
     outer = _polygon(envelope.get("outer_ring_pdf_pts"))
     if outer is None:
         return None
     names = [(r, str(r.get("display_name") or "")) for r in regions]
-    if not with_decks:
+    if not with_decks and sum(bool(re.search(r"\bKITCHEN\b", name, re.IGNORECASE)) for _, name in names) <= 3:      # in a block of flats a deck is a balcony on the slab
         from pb_residential_complete_trades import only_a_deck
         names = [(r, name) for r, name in names if not only_a_deck(name)]
     spaces = [p for r, name in names if r.get("role") == "named_region" and not _OPEN_TO_SKY_RE.search(name)

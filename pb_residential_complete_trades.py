@@ -148,9 +148,8 @@ def floors_between_storeys(texts: Sequence[str]) -> dict[str, Any]:
 
 
 def only_a_deck(name: str) -> bool:
-    """A deck is boards on joists, not slab, unless the same space is a porch or patio too, or is said to be concrete."""
-    return bool(re.search(r"\bDECK(?:ING)?\b", str(name), re.IGNORECASE)) and not re.search(
-        r"\b(?:ALFRESCO|PORCH|PATIO|VERANDAH?|PORTICO|CARPORT|TERRACE|CONCRETE|CONC|SLAB)\b", str(name), re.IGNORECASE)
+    """A deck is boards on joists, not slab, unless the same space is something else too, or is said to be concrete."""
+    return bool(re.fullmatch(r"\s*(?:(?:EX|EXISTING|NEW|TIMBER|REAR|FRONT|COVERED|OPEN)\.?\s+)*DECK(?:ING)?(?:\s+AREA)?\s*\d{0,2}\s*", str(name), re.IGNORECASE))
 
 
 def extract_and_measure_slab_and_siteworks(

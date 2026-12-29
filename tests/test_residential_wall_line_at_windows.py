@@ -25,7 +25,7 @@ def test_a_deeper_step_or_one_with_no_window_stays():
 
 def testonly_a_deck_is_left_out_of_the_slab():
     assert only_a_deck("DECK") and only_a_deck("TIMBER DECK")
-    assert not any(map(only_a_deck, ("DECK / PORCH", "ALFRESCO", "CONCRETE DECK", "PATIO")))
+    assert not any(map(only_a_deck, ("DECK / PORCH", "MAIN ENTRY / DECK", "ALFRESCO", "CONCRETE DECK", "PATIO")))
 
 
 def test_two_windows_side_by_side_share_one_step():
@@ -42,3 +42,5 @@ def test_a_deck_outside_the_walls_is_in_the_roof_outline_but_not_the_slab():
         spaces = [{**outside, "display_name": name}]
         whole, bare = (storey_footprint(walls, spaces, MM, with_decks=w).area for w in (True, False))
         assert round(whole) == 66000 and round(whole - bare) == less
+    flats = [{**outside, "display_name": "DECK"}, *({"role": "named_region", "display_name": "KITCHEN / LIVING", "polygon_pdf_pts": [[9, 9], [20, 9], [20, 20]]},) * 4]
+    assert storey_footprint(walls, flats, MM, with_decks=False).area == storey_footprint(walls, flats, MM).area
