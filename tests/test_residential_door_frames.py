@@ -1,0 +1,68 @@
+"""Doors known by the frame block at the hinge and its twin at the latch."""
+import fitz
+import pytest
+
+from pb_residential_door_frames import doorways_in_their_frames, rest_of_the_gap
+from pb_residential_swing_door_arcs import SwingArc
+from pb_residential_swings_not_doors import told_apart
+
+MM = 10.0                       # millimetres to a point
+
+
+def block(x0, y0, x1, y1):
+    return {"type": "s", "color": (0, 0, 0), "fill": None, "width": 0.7, "dashes": "[] 0", "rect": fitz.Rect(x0, y0, x1, y1), "items": [("re", fitz.Rect(x0, y0, x1, y1), 1)]}
+
+
+def swing(x, y, r, way=1, up=-1):
+    return SwingArc(centre=(x, y), radius_pt=r, start=(x + way * r, y), end=(x, y + up * r), sweep_deg=90.0, path_index=0)
+
+
+HINGE, LATCH = block(96, 100, 100, 110), block(182, 100, 186, 110)
+
+
+def test_a_swing_from_one_block_to_its_twin_is_a_doorway_of_that_width():
+    (gap,) = doorways_in_their_frames([HINGE, LATCH], [swing(100, 100, 82)], mm_per_pt=MM)
+    assert gap["bounds_pdf_pts"] == [100, 100, 182, 110] and gap["gap_width_mm"] == 820.0 and gap["wall_thickness_mm"] == 100.0
+
+
+@pytest.mark.parametrize("latch", [block(182, 104, 186, 114), block(182, 100, 186, 120), block(178, 100, 182, 110), block(190, 100, 194, 110), None])
+def test_no_door_without_a_matching_block_at_the_latch(latch):
+    assert doorways_in_their_frames([HINGE, *([latch] if latch else [])], [swing(100, 100, 82)], mm_per_pt=MM) == []
+
+
+def test_two_leaves_that_meet_between_twin_blocks_are_one_doorway():
+    far = block(264, 100, 268, 110)
+    (gap,) = doorways_in_their_frames([HINGE, far], [swing(100, 100, 82), swing(264, 100, 82, way=-1)], mm_per_pt=MM)
+    assert gap["gap_width_mm"] == 1640.0
+
+
+def test_a_door_painted_out_with_solid_wall_is_no_doorway():
+    wall = {"type": "f", "color": None, "fill": (0.25, 0.25, 0.25), "width": None, "rect": fitz.Rect(0, 100, 300, 110), "items": [("re", fitz.Rect(0, 100, 300, 110), 1)]}
+    assert doorways_in_their_frames([HINGE, LATCH, wall], [swing(100, 100, 82)], mm_per_pt=MM) == []
+
+
+def test_an_opening_already_placed_there_is_kept():
+    assert doorways_in_their_frames([HINGE, LATCH], [swing(100, 100, 82)], mm_per_pt=MM, taken=[(95, 100, 190, 110)]) == []
+
+
+def test_the_glass_beside_an_entry_door_stays_an_opening_of_its_own():
+    wide = {"axis": "horizontal", "bounds_pdf_pts": [100, 100, 260, 110], "gap_width_mm": 1600.0, "gap_kind": "glazed", "inner_line_intervals_pdf_pts": [(180, 260)]}
+    frame = {"axis": "horizontal", "bounds_pdf_pts": [100, 100, 182, 110]}
+    (rest,) = rest_of_the_gap(wide, frame, MM)
+    assert rest["gap_width_mm"] == pytest.approx(762, abs=1) and rest["gap_kind"] == "glazed" and rest["bounds_pdf_pts"][2] == 260
+    assert rest_of_the_gap(dict(wide, bounds_pdf_pts=[100, 100, 190, 110]), frame, MM) == []
+
+
+def test_a_glass_screen_swinging_both_ways_from_each_side_of_its_glass_is_no_doorway():
+    leaf = {"color": (0, 0, 0), "fill": None, "dashes": "[] 0", "items": [("l", (100, 100), (160, 100))]}
+    both = [swing(100, 100, 60), swing(100, 101, 60, up=1)]
+    assert set(told_apart(both, [leaf], MM).values()) == {"pivot_screen"} and len(told_apart(both, [leaf], MM)) == 2
+
+
+def test_a_swing_drawn_three_times_in_one_place_is_one_door():
+    from pb_residential_swing_door_arcs import each_drawn_once
+
+    again = [swing(100, 100, 82), swing(100.2, 100, 82), swing(100, 100.2, 82)]
+    other = swing(300, 100, 82)
+    assert [a.centre for a in each_drawn_once([*again, other], MM)] == [(100, 100), (300, 100)]
+    assert len(each_drawn_once([swing(100, 100, 82), swing(100, 100, 82, way=-1)], MM)) == 2      # one hinge, two ways

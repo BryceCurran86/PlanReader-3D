@@ -28,7 +28,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pb_once_per_drawing import once_per_drawing
@@ -600,6 +600,23 @@ def _bind_printed_width(centre, radius_pt, leaves: int, measured_leaf_mm: float,
     return float(best[2]), best[3]
 
 
+DRAWN_AGAIN_MM = 12.0
+
+
+def each_drawn_once(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[SwingArc]:
+    """A swing drawn again on top of itself is one door, not two that claim the same gap."""
+    near, out = DRAWN_AGAIN_MM / mm_per_pt, []
+    for a in arcs:
+        for i, b in enumerate(out):
+            if (math.dist(a.centre, b.centre) <= near and abs(a.radius_pt - b.radius_pt) <= near
+                    and min(max(math.dist(a.start, s), math.dist(a.end, e)) for s, e in ((b.start, b.end), (b.end, b.start))) <= 2 * near):
+                out[i] = replace(b, member_paths=tuple(dict.fromkeys((*b.paths, *a.paths))))
+                break
+        else:
+            out.append(a)
+    return out
+
+
 def detect_swing_doors(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -614,7 +631,7 @@ def detect_swing_doors(
             "quantity_authorized": False, "commercial_publishable": False}
     if not mm_per_pt or mm_per_pt <= 0:
         return dict(base, status="ABSTAINED", reason="scale_unauthenticated", arc_count=0, openings=[], abstained_arcs=[])
-    arcs = find_swing_arcs(drawings, mm_per_pt)
+    arcs = each_drawn_once(find_swing_arcs(drawings, mm_per_pt), mm_per_pt)
     if region_of_interest is not None:
         x0, y0, x1, y1 = region_of_interest
         arcs = [a for a in arcs if x0 <= a.centre[0] <= x1 and y0 <= a.centre[1] <= y1]
@@ -652,7 +669,7 @@ def detect_swing_doors(
             eb = min((b.start, b.end), key=lambda e: math.dist(e, mid))
             if math.dist(ea, mid) > tol or math.dist(eb, mid) > tol:
                 continue
-            m = matching(a.centre, b.centre)
+            m = matching(a.centre, b.centre) or beside(a.centre, b.centre, "between_drawn_jambs")
             if len(m) == 1:
                 used_arcs.update({i, j})
                 groups.append(("double_swing", [(a, ea), (b, eb)], m[0]))

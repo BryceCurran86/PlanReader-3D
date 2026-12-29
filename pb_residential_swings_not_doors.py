@@ -14,6 +14,7 @@ WALL_MM = (70.0, 270.0)
 CARCASS_INK = 0.55
 SQUARE = 0.05                    # rise over run, for lines taken as level with the leaf
 SIDE_OFF_THE_HINGE_MM = 70.0
+SCREEN_GLASS_MM = 15.0           # each way's swing can be drawn from its own side of the glass
 LEAF_MM = 60.0                   # a leaf is drawn on the hinge, or its own thickness off it
 
 
@@ -107,7 +108,7 @@ def told_apart(arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], mm_pe
             out[k] = "cupboard_door"
     # a leaf drawn swinging both ways off one pivot is a glass screen's; a doorway's leaf is hung to swing one way
     for k, a in enumerate(arcs):
-        if k not in out and any(b is not a and math.dist(a.centre, b.centre) * mm_per_pt <= 5.0 and abs(a.radius_pt - b.radius_pt) <= 0.03 * a.radius_pt
+        if k not in out and any(b is not a and math.dist(a.centre, b.centre) * mm_per_pt <= SCREEN_GLASS_MM and abs(a.radius_pt - b.radius_pt) <= 0.03 * a.radius_pt
                                 and math.dist(a.mid, b.mid) > 0.5 * a.radius_pt for b in arcs):
             out[k] = "pivot_screen"
     # the rest of a row of doors along one front: the same leaf, a leaf or two along

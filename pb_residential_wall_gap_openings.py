@@ -1928,10 +1928,10 @@ def detect_drawn_plan_openings(
         leaf_box_paths,
         _straight_segments,
         detect_swing_doors,
-        find_swing_arcs,
+        each_drawn_once, find_swing_arcs,
     )
 
-    arcs = find_swing_arcs(drawings, mm_per_pt) if mm_per_pt and mm_per_pt > 0 else []
+    arcs = each_drawn_once(find_swing_arcs(drawings, mm_per_pt), mm_per_pt) if mm_per_pt and mm_per_pt > 0 else []
     arc_paths = {i for a in arcs for i in a.paths}
     segs = [s for s in _straight_segments(drawings) if s[0] not in arc_paths]
     hinge_tol = max(0.6, 25.0 / mm_per_pt) if mm_per_pt else 0.6
@@ -1981,6 +1981,23 @@ def detect_drawn_plan_openings(
             gap_rows = gap_rows + extra
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,
                                        region_of_interest=region_of_interest, id_prefix="door")
+    loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") in ("no_unique_wall_gap_for_closed_leaf", "wall_gap_wider_than_leaf_without_drawn_sidelight")]
+    if loose:
+        from pb_residential_door_frames import doorways_in_their_frames, rest_of_the_gap
+
+        framed = doorways_in_their_frames(
+            drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)],
+            mm_per_pt=mm_per_pt, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
+        if framed:
+            kept = []
+            for g in gap_rows:
+                inside = [f for f in framed if _overlap(g["bounds_pdf_pts"], f["bounds_pdf_pts"])]
+                same = [f for f in inside if f["axis"] == g["axis"]]
+                kept += [g] if not inside else rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 else []
+            hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept + framed, words=words,
+                                      region_of_interest=region_of_interest, id_prefix="door")
+            if resolved(hung) > resolved(doors):
+                gap_rows, doors = kept + framed, hung
     if solid_walls and mm_per_pt and mm_per_pt > 0:
         loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
         extra = [g for g in gaps_between_solid_walls(
