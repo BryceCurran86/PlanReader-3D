@@ -185,7 +185,7 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
                 side = max(b0 - off, off - b1, 0.0) * mm
                 past = max(p - along, along - q, 0.0) * mm
                 if side <= reach and past <= (0.0 if inside else reach / 3.0):
-                    hits.append((side + past, text))
+                    hits.append((side + past, text, off, past))
             return min(hits) if hits else None
 
         robe = printed(_ROBE_RE, ROBE_REACH_MM, inside=True)
@@ -203,6 +203,8 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
             named.append(dict(row, opening_category="robe_slider", named_by=robe[1]))
         elif window and (tag is None or window[0] < tag[0]):
             continue                                        # a sliding window; the window readers own it
+        elif window and window[3] == tag[3] == 0.0 and abs(window[2] - tag[2]) * mm <= 100.0:
+            continue                                        # a door and a window named side by side along it: a length of wall, not one slider
         elif stacker or tag or sliding:
             named.append(dict(row, opening_category="stacker" if len(chain) >= 3 or stacker else "sliding_door",
                               named_by=(stacker or tag or sliding)[1]))

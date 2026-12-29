@@ -2055,7 +2055,7 @@ def detect_drawn_plan_openings(
         printed = doorways_with_their_width_printed(
             drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], [*words, *(tag_words or ())],
             mm_per_pt=mm_per_pt, wall_mm=thick[len(thick) // 2] if thick else 110.0, solid_walls=solid_walls or (),
-            taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
+            taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()], wall_stroke_pt=weight)
         met = doorways_of_leaves_that_meet(
             [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)], mm_per_pt=mm_per_pt,
             wall_mm=thick[len(thick) // 2] if thick else 110.0, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])

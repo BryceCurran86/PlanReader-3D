@@ -116,8 +116,11 @@ def doorways_in_their_frames(drawings: Sequence[Mapping[str, Any]], arcs: Sequen
 
 
 def doorways_with_their_width_printed(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[Any], words: Sequence[Sequence[Any]], *, mm_per_pt: float,
-                                      wall_mm: float, solid_walls: Sequence[Any] = (), taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
+                                      wall_mm: float, solid_walls: Sequence[Any] = (), taken: Sequence[Sequence[float]] = (),
+                                      wall_stroke_pt: float = 0.0) -> list[dict[str, Any]]:
     """A gap for each swing that has its own leaf's width printed across the doorway, "870", with a painted wall in line with it.
+
+    A wall drawn as two heavy lines carried straight through the doorway serves as well: the width is printed between them.
 
     The width may stand along the open leaf too, so the doorway is the side a wall carries on from, past the latch or behind the hinge,
     and only one side may.
@@ -135,6 +138,25 @@ def doorways_with_their_width_printed(drawings: Sequence[Mapping[str, Any]], arc
     from pb_residential_wall_gap_openings import walls_as_painted
 
     mm, painted = mm_per_pt, [*(solid_walls or ()), *walls_as_painted(drawings, mm_per_pt=mm_per_pt)]
+    faces: dict[int, list] = {0: [], 1: []}
+    if wall_stroke_pt > 0:
+        from pb_residential_wall_gap_openings import _axis_segments
+
+        for s in _axis_segments(drawings, set()):
+            if s[0] >= 0.97 * wall_stroke_pt:
+                faces[s[1]].append((s[2], s[3], s[4]))
+
+    def carried_through(axis: int, lo: float, hi: float, level: float, across: float):
+        """The wall's two faces when both run the whole doorway and one of them on past an end of it, with the figure at ``across`` between or on them.
+
+        The other face stops at the room's own corner when the door is hung beside one."""
+        run = 200.0 / mm
+        there = {round(v, 2): (a, b) for v, a, b in faces[axis] if a <= lo + 0.5 and b >= hi - 0.5}
+        on = {v for v, (a, b) in there.items() if a <= lo - run or b >= hi + run}
+        fits = [(m, n) for m in there for n in there if (m in on or n in on) and 60.0 <= (n - m) * mm <= 160.0 and min(abs(level - m), abs(level - n)) * mm <= 40.0
+                and m - 100.0 / mm <= across <= n + 100.0 / mm]
+        return min(fits, key=lambda f: f[1] - f[0]) if fits else None        # the frame it hangs in, not the bricks past the cavity as well
+
     out = []
     for arc in arcs:
         fits = []
@@ -147,7 +169,11 @@ def doorways_with_their_width_printed(drawings: Sequence[Mapping[str, Any]], arc
             for wide, x, y in widths:
                 along, across = ((x, y) if axis == 0 else (y, x))
                 share = (along - arc.centre[axis]) * way / arc.radius_pt
-                if abs(wide - arc.radius_pt * mm) > WIDTH_AGREES_MM or not 0.25 <= share <= 0.75 or abs(across - level) * mm > wall_mm + 60.0:
+                if abs(wide - arc.radius_pt * mm) > WIDTH_AGREES_MM or not 0.25 <= share <= 0.75:
+                    continue
+                if abs(across - level) * mm > wall_mm + 60.0:
+                    if through := carried_through(axis, *sorted((arc.centre[axis], end[axis])), level, across):       # over the bricks of a cavity wall
+                        fits.append((axis, way, end[axis], *through))
                     continue
                 for side in ((1.0, -1.0) if across >= level else (-1.0, 1.0)):
                     ends = [end[axis] + way * k / mm for k in PAST_THE_LATCH_MM] + [arc.centre[axis] - way * k / mm for k in BEHIND_THE_HINGE_MM]
@@ -155,6 +181,9 @@ def doorways_with_their_width_printed(drawings: Sequence[Mapping[str, Any]], arc
                     if any(w.contains(Point(*(q if axis == 0 else q[::-1]))) for q in spots for w in painted):
                         fits.append((axis, way, end[axis], *sorted((level, level + side * wall_mm / mm))))
                         break
+                else:
+                    if through := carried_through(axis, *sorted((arc.centre[axis], end[axis])), level, across):
+                        fits.append((axis, way, end[axis], *through))
         if len({f[:2] for f in fits}) != 1:
             continue
         axis, way, stop, m, n = fits[0]

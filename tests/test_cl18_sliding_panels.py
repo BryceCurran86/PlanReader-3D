@@ -47,6 +47,11 @@ def test_a_window_tag_leaves_them_to_the_window_readers():
     assert names(TWO, word("W07", 120, 110)) == ([], 0)
 
 
+def test_a_door_and_a_window_named_side_by_side_are_not_one_slider():
+    assert names(TWO, word("D03", 108, 110), word("W06", 130, 110)) == ([], 0)
+    assert names(TWO, word("D03", 108, 110), word("W06", 130, 118)) == ([("sliding_door", 1470.0, 2)], 0)      # the window's name belongs to the next wall
+
+
 def test_one_panel_or_panels_that_do_not_pass_or_reach_the_jambs_are_nothing():
     robe = word("ROBE", 120, 92)
     assert names([*panel(100, 121, 100.4, 101.3), *jamb(100), *jamb(121)], robe) == ([], 0)
