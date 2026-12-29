@@ -11,6 +11,9 @@ BLOCK_ALONG_MM = (18.0, 95.0)
 BLOCK_ACROSS_MM = (60.0, 330.0)
 MEETS_MM = 15.0                  # the swing starts and ends on the blocks' own corners
 SAME_SIZE_MM = 12.0
+WIDTH_AGREES_MM = 45.0           # the leaf as drawn against the width printed in its doorway
+PAST_THE_LATCH_MM = (40.0, 80.0, 160.0, 260.0)
+BEHIND_THE_HINGE_MM = (220.0, 330.0)     # further than any wall is thick: the wall runs on, it is not only crossed
 LEAST_BESIDE_MM = 300.0          # less than this left of a wider gap is packing, not glass
 
 
@@ -50,12 +53,31 @@ def _twins(a, b, axis: int, mm: float) -> bool:
     return all(abs(a[k] - b[k]) * mm <= SAME_SIZE_MM for k in (1 - axis, 3 - axis)) and abs((a[axis + 2] - a[axis]) - (b[axis + 2] - b[axis])) * mm <= SAME_SIZE_MM
 
 
+def _shown_as_wall(drawings: Sequence[Mapping[str, Any]], axis: int, lo: float, hi: float, m: float, n: float) -> bool:
+    """Whether the uppermost fill at the middle of the place is a dark one: a wall drawn through and then whited out is a doorway."""
+    from shapely.geometry import Point, Polygon
+
+    for share in (0.25, 0.5, 0.75):
+        spot = (lo + (hi - lo) * share, (m + n) / 2)
+        x, y = spot if axis == 0 else spot[::-1]
+        top = None
+        for d in drawings:
+            fill, r = d.get("fill"), d.get("rect")
+            if fill is None or r is None or not (r[0] <= x <= r[2] and r[1] <= y <= r[3]):
+                continue
+            items = d.get("items") or ()
+            ring = [tuple(q) for i in items if i[0] == "l" for q in (i[1], i[2])]
+            if any(i[0] in ("re", "qu") for i in items) or len(ring) >= 3 and Polygon(ring).buffer(0).covers(Point(x, y)):
+                top = max(fill)
+        if top is not None and top <= 0.75:
+            return True
+    return False
+
+
 def doorways_in_their_frames(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[Any], *, mm_per_pt: float, taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
     """A gap for each swing that starts on one frame block and ends on its twin, or for two that meet between twins."""
     if not arcs or not mm_per_pt or mm_per_pt <= 0:
         return []
-    from pb_residential_wall_gap_openings import _in_solid_fill
-
     mm, blocks = mm_per_pt, _blocks(drawings, mm_per_pt)
     found: list[tuple[int, Any, Any]] = []
 
@@ -85,7 +107,60 @@ def doorways_in_their_frames(drawings: Sequence[Mapping[str, Any]], arcs: Sequen
         box = (lo, m, hi, n) if axis == 0 else (m, lo, n, hi)
         if any(min(box[2], t[2]) - max(box[0], t[0]) > 0.5 and min(box[3], t[3]) - max(box[1], t[1]) > 0.5 for t in taken):
             continue
-        if _in_solid_fill(drawings, axis, lo, hi, m, n):      # a wall painted over a door that was taken out
+        if _shown_as_wall(drawings, axis, lo, hi, m, n):      # a wall painted over a door that was taken out
+            continue
+        out.append({"axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                    "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((n - m) * mm, 1), "glazing_line_count": 0,
+                    "inner_line_intervals_pdf_pts": [], "gap_kind": "between_drawn_jambs"})
+    return out
+
+
+def doorways_with_their_width_printed(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[Any], words: Sequence[Sequence[Any]], *, mm_per_pt: float,
+                                      wall_mm: float, solid_walls: Sequence[Any] = (), taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
+    """A gap for each swing that has its own leaf's width printed across the doorway, "870", with a painted wall in line with it.
+
+    The width may stand along the open leaf too, so the doorway is the side a wall carries on from, past the latch or behind the hinge,
+    and only one side may.
+    """
+    import re
+
+    if not arcs or not mm_per_pt or mm_per_pt <= 0:
+        return []
+    widths = [(float(t), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or ()
+              if re.fullmatch(r"\d{3,4}", t := str(w[4]).strip()) and 400.0 <= float(t) <= 1300.0]
+    if not widths:
+        return []
+    from shapely.geometry import Point
+
+    from pb_residential_wall_gap_openings import walls_as_painted
+
+    mm, painted = mm_per_pt, [*(solid_walls or ()), *walls_as_painted(drawings, mm_per_pt=mm_per_pt)]
+    out = []
+    for arc in arcs:
+        fits = []
+        for end in (arc.start, arc.end):
+            axis = 0 if abs(end[0] - arc.centre[0]) >= abs(end[1] - arc.centre[1]) else 1
+            way = math.copysign(1.0, end[axis] - arc.centre[axis])
+            if abs(end[1 - axis] - arc.centre[1 - axis]) * mm > 60.0:
+                continue
+            level = arc.centre[1 - axis]
+            for wide, x, y in widths:
+                along, across = ((x, y) if axis == 0 else (y, x))
+                share = (along - arc.centre[axis]) * way / arc.radius_pt
+                if abs(wide - arc.radius_pt * mm) > WIDTH_AGREES_MM or not 0.25 <= share <= 0.75 or abs(across - level) * mm > wall_mm + 60.0:
+                    continue
+                for side in ((1.0, -1.0) if across >= level else (-1.0, 1.0)):
+                    ends = [end[axis] + way * k / mm for k in PAST_THE_LATCH_MM] + [arc.centre[axis] - way * k / mm for k in BEHIND_THE_HINGE_MM]
+                    spots = [[k, level + side * off / mm] for k in ends for off in (40.0, wall_mm / 2)]
+                    if any(w.contains(Point(*(q if axis == 0 else q[::-1]))) for q in spots for w in painted):
+                        fits.append((axis, way, end[axis], *sorted((level, level + side * wall_mm / mm))))
+                        break
+        if len({f[:2] for f in fits}) != 1:
+            continue
+        axis, way, stop, m, n = fits[0]
+        lo, hi = sorted((arc.centre[axis], stop))
+        box = (lo, m, hi, n) if axis == 0 else (m, lo, n, hi)
+        if any(min(box[2], t[2]) - max(box[0], t[0]) > 0.5 and min(box[3], t[3]) - max(box[1], t[1]) > 0.5 for t in taken):         # a wall filled through it is masked there
             continue
         out.append({"axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
                     "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((n - m) * mm, 1), "glazing_line_count": 0,
@@ -108,4 +183,16 @@ def rest_of_the_gap(gap: Mapping[str, Any], frame: Mapping[str, Any], mm_per_pt:
     return out
 
 
-__all__ = ["doorways_in_their_frames", "rest_of_the_gap"]
+def less_the_doorways(gaps, doorways, mm_per_pt: float) -> list[dict[str, Any]]:
+    """The gaps with the doorways found in them taken out, keeping what a wider one has left beside its door."""
+    from pb_residential_wall_gap_openings import _overlap
+
+    kept = []
+    for g in gaps:
+        inside = [f for f in doorways if _overlap(g["bounds_pdf_pts"], f["bounds_pdf_pts"])]
+        same = [f for f in inside if f["axis"] == g["axis"]]
+        kept += [g] if not inside else rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 else []
+    return kept
+
+
+__all__ = ["less_the_doorways", "doorways_in_their_frames", "doorways_with_their_width_printed", "rest_of_the_gap"]

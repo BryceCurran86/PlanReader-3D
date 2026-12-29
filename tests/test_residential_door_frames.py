@@ -41,6 +41,13 @@ def test_a_door_painted_out_with_solid_wall_is_no_doorway():
     assert doorways_in_their_frames([HINGE, LATCH, wall], [swing(100, 100, 82)], mm_per_pt=MM) == []
 
 
+def test_a_wall_drawn_through_and_whited_out_at_the_door_is_a_doorway():
+    fill = lambda c, *b: {"type": "f", "color": None, "fill": (c,) * 3, "width": None, "rect": fitz.Rect(*b), "items": [("re", fitz.Rect(*b), 1)]}
+    wall, white = fill(0.5, 0, 100, 300, 110), fill(1.0, 100, 100, 182, 110)
+    read = lambda *d: doorways_in_their_frames([HINGE, LATCH, *d], [swing(100, 100, 82)], mm_per_pt=MM)
+    assert len(read(wall, white)) == 1 and read(white, wall) == []
+
+
 def test_an_opening_already_placed_there_is_kept():
     assert doorways_in_their_frames([HINGE, LATCH], [swing(100, 100, 82)], mm_per_pt=MM, taken=[(95, 100, 190, 110)]) == []
 
@@ -66,3 +73,16 @@ def test_a_swing_drawn_three_times_in_one_place_is_one_door():
     other = swing(300, 100, 82)
     assert [a.centre for a in each_drawn_once([*again, other], MM)] == [(100, 100), (300, 100)]
     assert len(each_drawn_once([swing(100, 100, 82), swing(100, 100, 82, way=-1)], MM)) == 2      # one hinge, two ways
+
+
+def test_a_swing_with_its_own_width_printed_in_the_doorway_is_that_door():
+    from shapely.geometry import box
+
+    from pb_residential_door_frames import doorways_with_their_width_printed as read
+
+    walls = [box(0, 100, 99, 110), box(184, 100, 300, 110)]
+    word = lambda t, x, y: (x - 5, y - 3, x + 5, y + 3, t)
+    (gap,) = read([], [swing(100, 100, 82)], [word("820", 141, 106)], mm_per_pt=MM, wall_mm=100.0, solid_walls=walls)
+    assert gap["bounds_pdf_pts"] == [100, 100, 182, 110] and gap["gap_width_mm"] == 820.0
+    for words, w in (([word("870", 141, 106)], walls), ([word("820", 141, 140)], walls), ([word("820", 97, 60)], walls), ([word("820", 141, 106)], [box(90, 0, 100, 300)])):
+        assert read([], [swing(100, 100, 82)], words, mm_per_pt=MM, wall_mm=100.0, solid_walls=w) == []
