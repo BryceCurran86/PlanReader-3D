@@ -355,7 +355,22 @@ def _sweep_deg(cx: float, cy: float, pts: Sequence[tuple[float, float]]) -> floa
 @once_per_drawing
 def find_swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[SwingArc]:
     """Door swings drawn as dark quarter circles; on a sheet that draws none dark, those drawn in pale grey."""
-    return _swing_arcs(drawings, mm_per_pt) or _swing_arcs(drawings, mm_per_pt, PALE_SWING_LIGHTEST)
+    return (_without_curved_walls(_swing_arcs(drawings, mm_per_pt), mm_per_pt)
+            or _without_curved_walls(_swing_arcs(drawings, mm_per_pt, PALE_SWING_LIGHTEST), mm_per_pt))
+
+
+CURVED_WALL_MM = (70.0, 270.0)
+
+
+def _without_curved_walls(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[SwingArc]:
+    """Two curves round one centre, a wall's thickness apart and turning through the same corner, are the faces of a curved wall."""
+    def faces(a, b):
+        if not CURVED_WALL_MM[0] <= abs(a.radius_pt - b.radius_pt) * mm_per_pt <= CURVED_WALL_MM[1] or math.dist(a.centre, b.centre) * mm_per_pt > 10.0:
+            return False
+        way = lambda arc, end: ((end[0] - arc.centre[0]) / arc.radius_pt, (end[1] - arc.centre[1]) / arc.radius_pt)
+        sa, ea, sb, eb = way(a, a.start), way(a, a.end), way(b, b.start), way(b, b.end)
+        return min(max(math.dist(sa, sb), math.dist(ea, eb)), max(math.dist(sa, eb), math.dist(ea, sb))) <= 0.05
+    return [a for a in arcs if not any(b is not a and faces(a, b) for b in arcs)]
 
 
 def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightest: float = 0.45) -> list[SwingArc]:
