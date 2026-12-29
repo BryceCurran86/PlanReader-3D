@@ -136,8 +136,12 @@ def _site(st: Any, priced: Mapping[str, Any], job: str, key: str) -> None:
 
 def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[str, Any], job: str, key: str) -> None:
     """One 3D model of all the storeys, for each building whose storeys are known to stand one over another."""
+    from pb_company_plan import vr_not_included
     from pb_vr_ordered_geometry_exporter import buildings_to_stack
 
+    if no_vr := vr_not_included(st):
+        st.info(no_vr)
+        return
     for n, pages in enumerate(buildings_to_stack(report), 1):
         words = ", ".join(str(p["page_index"] + 1) for p in pages)
         if not st.button(f"Open the whole building in 3D (PDF pages {words})", key=f"whole_3d_{key}_{n}"):

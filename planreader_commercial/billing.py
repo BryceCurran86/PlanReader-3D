@@ -12,41 +12,74 @@ from typing import Any
 
 CURRENT_LEGAL_TERMS_VERSION = "2026-12-AU-v1"
 
+# The same four plans as JobHub's jobhub/plans.py. Prices are a month, before GST. 0 is no limit.
 PLAN_TIERS: dict[str, dict[str, Any]] = {
-    "starter": {
-        "code": "starter",
-        "name": "Starter Estimator",
-        "monthly_aud": 149.00,
-        "max_seats": 2,
-        "monthly_plan_analyses": 15,
-        "vr_editor_enabled": True,
-        "accounting_exports_enabled": False,
+    "trade": {
+        "code": "trade",
+        "name": "Trade",
+        "monthly_aud": 299.00,
+        "max_seats": 1,
+        "max_employees": 8,
+        "monthly_plan_analyses": 5,
+        "one_trade_only": True,
+        "vr_editor_enabled": False,
+        "accounting_exports_enabled": True,
         "client_portal_enabled": True,
         "api_access_enabled": False,
     },
-    "builder_pro": {
-        "code": "builder_pro",
-        "name": "Builder Pro",
-        "monthly_aud": 399.00,
-        "max_seats": 10,
-        "monthly_plan_analyses": 100,
+    "pro": {
+        "code": "pro",
+        "name": "Pro",
+        "monthly_aud": 599.00,
+        "max_seats": 4,
+        "max_employees": 20,
+        "monthly_plan_analyses": 15,
+        "one_trade_only": False,
         "vr_editor_enabled": True,
         "accounting_exports_enabled": True,
         "client_portal_enabled": True,
         "api_access_enabled": False,
     },
-    "enterprise": {
-        "code": "enterprise",
-        "name": "Enterprise Builder",
+    "business": {
+        "code": "business",
+        "name": "Business",
         "monthly_aud": 999.00,
-        "max_seats": 100,
-        "monthly_plan_analyses": 1000,
+        "max_seats": 20,
+        "max_employees": 100,
+        "monthly_plan_analyses": 50,
+        "one_trade_only": False,
+        "vr_editor_enabled": True,
+        "accounting_exports_enabled": True,
+        "client_portal_enabled": True,
+        "api_access_enabled": True,
+    },
+    "unlimited": {
+        "code": "unlimited",
+        "name": "Unlimited",
+        "monthly_aud": 1499.00,
+        "max_seats": 0,
+        "max_employees": 0,
+        "monthly_plan_analyses": 0,
+        "one_trade_only": False,
         "vr_editor_enabled": True,
         "accounting_exports_enabled": True,
         "client_portal_enabled": True,
         "api_access_enabled": True,
     },
 }
+TRIAL_PLANS_PER_MONTH = 3
+_OLD_CODES = {"starter": "trade", "builder_pro": "pro", "enterprise": "business"}
+
+
+def plan_tier(code: str) -> dict[str, Any] | None:
+    """The plan with this code. The three plans sold before these four are read as the nearest of them."""
+    tier = PLAN_TIERS.get(_OLD_CODES.get(code, code))
+    return dict(tier) if tier else None
+
+
+def next_plan(code: str) -> dict[str, Any] | None:
+    order = list(PLAN_TIERS)
+    return PLAN_TIERS[order[order.index(code) + 1]] if code in order[:-1] else None
 
 
 def verify_stripe_webhook_signature(
@@ -147,8 +180,10 @@ class CommercialBillingStore:
         stripe_customer_id: str = "",
         stripe_subscription_id: str = "",
     ) -> dict[str, Any]:
-        if plan_code not in PLAN_TIERS:
+        tier = plan_tier(plan_code)
+        if tier is None:
             raise ValueError(f"Unknown plan_code '{plan_code}'")
+        plan_code = tier["code"]
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(
@@ -170,14 +205,12 @@ class CommercialBillingStore:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM subscriptions WHERE company_id = ?", (company_id,)).fetchone()
         if not row:
-            tier = dict(PLAN_TIERS["starter"])
-            return {"company_id": company_id, "status": "trialing", **tier}
-        tier = dict(PLAN_TIERS.get(row["plan_code"], PLAN_TIERS["starter"]))
+            return {"company_id": company_id, "status": "trialing", **PLAN_TIERS["pro"], "monthly_plan_analyses": TRIAL_PLANS_PER_MONTH}
+        tier = plan_tier(row["plan_code"]) or dict(PLAN_TIERS["trade"])
         active = row["status"] in ("active", "trialing")
         if not active:
             tier["vr_editor_enabled"] = False
             tier["accounting_exports_enabled"] = False
-            tier["monthly_plan_analyses"] = 0
         return {
             "company_id": company_id,
             "status": row["status"],
@@ -209,13 +242,15 @@ class CommercialBillingStore:
         obj = (event.get("data") or {}).get("object") or {}
         metadata = obj.get("metadata") or {}
         company_id = str(metadata.get("company_id") or "")
-        plan_code = str(metadata.get("plan_code") or "builder_pro")
+        paid = plan_tier(str(metadata.get("plan_code") or ""))
+        # a renewal need not name the plan: the company stays on the one it has
+        plan_code = paid["code"] if paid else self.get_entitlements(company_id)["code"]
 
         entitlements = None
         if event_type in ("checkout.session.completed", "invoice.paid") and company_id:
             entitlements = self.set_subscription(
                 company_id=company_id,
-                plan_code=plan_code if plan_code in PLAN_TIERS else "builder_pro",
+                plan_code=plan_code,
                 status="active",
                 stripe_customer_id=str(obj.get("customer") or ""),
                 stripe_subscription_id=str(obj.get("subscription") or obj.get("id") or ""),
@@ -223,7 +258,7 @@ class CommercialBillingStore:
         elif event_type == "customer.subscription.deleted" and company_id:
             entitlements = self.set_subscription(
                 company_id=company_id,
-                plan_code=plan_code if plan_code in PLAN_TIERS else "starter",
+                plan_code=plan_code,
                 status="canceled",
                 stripe_customer_id=str(obj.get("customer") or ""),
                 stripe_subscription_id=str(obj.get("id") or ""),
@@ -273,12 +308,12 @@ class CommercialBillingStore:
         usage = self.get_usage(company_id, billing_month=billing_month)
         used = usage.get("plan_analyses", 0)
         limit = int(ent["monthly_plan_analyses"])
-        remaining = max(0, limit - used)
+        open_account = ent["status"] in ("active", "trialing")
         return {
-            "allowed": ent["status"] in ("active", "trialing") and used < limit,
+            "allowed": open_account and (not limit or used < limit),
             "plan_code": ent["code"],
             "used": used,
             "limit": limit,
-            "remaining": remaining,
-            "upgrade_required": used >= limit,
+            "remaining": (max(0, limit - used) if limit else None) if open_account else 0,
+            "upgrade_required": not open_account or bool(limit and used >= limit),
         }
