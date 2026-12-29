@@ -1532,6 +1532,8 @@ def trace_outlined_vector_floor_plan(
 
         from pb_residential_room_cells import names_inside_a_note
         in_notes = names_inside_a_note(page_text(page, "words") or (), _OUTLINED_ROOM_RE)
+        # drawn lettering is read a line at a time, and its notes run over several lines just the same
+        in_notes += names_inside_a_note([(*(float(v) for v in tk["bbox"]), str(tk["text"]), k, 0, 0) for k, tk in enumerate(all_tokens)], _OUTLINED_ROOM_RE)
         room_anchors = [a for a in room_anchors if a["source"] != "direct_ocr" or not any(abs(a["cx"] - x) < 4.0 and abs(a["cy"] - y) < 4.0 for x, y in in_notes)]
 
         numbered_rooms: list[Any] = []
@@ -2216,7 +2218,8 @@ def trace_outlined_vector_floor_plan(
         native_words = page_text(page, "words") or ()
         names_printed = printed_room_names(native_words, _OUTLINED_ROOM_RE)
         if drawn_lettering:
-            names_printed += printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
+            names_printed += [n for n in printed_room_names([w[:5] for w in ocr_words], _OUTLINED_ROOM_RE)
+                              if not any(abs(n[1] - x) < 4.0 and abs(n[2] - y) < 4.0 for x, y in in_notes)]
         names_printed += [n for n in numbered_rooms if n[0] not in {p[0] for p in names_printed}]
         numbers_read: list[Any] = []
         if use_key_legend and len({ra["name"] for ra in room_anchors if ra["source"] == "key_legend"}) >= 3:
@@ -2442,7 +2445,12 @@ def trace_outlined_vector_floor_plan(
         # CL22: behind beds, benches and shelves, and inside cupboards, there is floor that no room reached.
         from pb_residential_room_cells import floor_given_to_its_rooms, room_names_without_a_room, rooms_by_their_door, without_boxes_of_notes, without_dimension_line_rooms, without_rooms_figured_twice, without_rooms_inside_rooms
         regions = without_dimension_line_rooms(regions, on_dimension_lines, names_printed, exterior_wall_envelope, names_beside_a_size(names_printed, native_words))
-        regions = without_boxes_of_notes(without_rooms_figured_twice(regions, names_printed, native_words), names_printed, native_words)
+        sound = without_boxes_of_notes(without_rooms_figured_twice(regions, names_printed, native_words), names_printed, native_words)
+        if len(sound) < len(regions) and exterior_wall_envelope.get("status") != "CANDIDATE":
+            # a room that was none stood outside the wall and kept it from being believed
+            again = _outer_wall_of(sound)
+            exterior_wall_envelope = again if again.get("status") == "CANDIDATE" else exterior_wall_envelope
+        regions = sound
         figured_room_matches = {k: v for k, v in figured_room_matches.items() if not k.startswith("outlined-figured-") or any(r["region_id"] == k for r in regions)}
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
         regions = floor_given_to_its_rooms(

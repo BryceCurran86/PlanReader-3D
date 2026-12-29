@@ -56,3 +56,16 @@ def test_a_leaf_swinging_both_ways_off_one_pivot_is_a_screen():
     for s in (a, b):
         s.mid = (42.4, 42.4 if s.end[1] > 0 else -42.4)
     assert set(told_apart([a, b], [line(0, 0, 60, 0)], MM).values()) == {"pivot_screen"}
+
+
+def test_a_garage_door_note_read_as_one_line_names_the_wide_doorway_under_it():
+    from pb_residential_garage_doors import garage_door_names, garage_doors_between_jambs
+
+    names = garage_door_names([(150, 40, 250, 46, "SECTIONAL O/H DOOR"), (10, 10, 60, 16, "SECTIONAL VIEW")])
+    assert [n[0] for n in names] == ["SECTIONAL O/H DOOR"]
+    mm = 35.28
+    # (axis, level, from, to): two wall ends 4,570 mm apart, the sill between them and wall on both sides
+    segs = [(1, 100, 100, 107), (1, 229.5, 100, 107), (0, 107, 100, 229.5), (0, 100, 60, 100), (0, 100, 229.5, 270), (0, 107, 60, 100), (0, 107, 229.5, 270)]
+    door, = garage_doors_between_jambs(segs, names, mm_per_pt=mm)
+    assert door["opening_category"] == "garage_door" and abs(door["gap_width_mm"] - 4569) < 2
+    assert garage_doors_between_jambs(segs, [("GD1", 200.0, 43.0)], mm_per_pt=mm) == []          # a tag stands at its door
