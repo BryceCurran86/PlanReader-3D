@@ -135,3 +135,14 @@ def test_benches_meet_in_their_corner_and_run_round_a_leg():
     leg = next(f for f in found if f["kind"] == "kitchen_island")
     assert [round(v * MM, -2) for v in back["bounds_pt"]] == [0, 0, 2900, 600]
     assert [round(v * MM, -2) for v in leg["bounds_pt"]] == [2200, 600, 2900, 2400]
+
+
+def test_a_cooktop_read_slightly_through_the_wall_behind_it_ends_at_that_wall():
+    # Double-faced wall at y=0 (thickness 100mm -> faces at y=-100 and y=0); bench along y=0..600;
+    # cooktop box accidentally extends 60mm into the wall (y=-60..540) because of a line on the other side.
+    wall = [line((-500, -100), (2500, -100)), line((-500, 0), (2500, 0))]
+    bench = [line((0, 600), (2000, 600)), line((0, 0), (0, 600)), line((2000, 0), (2000, 600))]
+    cooktop = [rect(700, -60, 1300, 540), *[ring(x, y, 80) for x in (850, 1150) for y in (90, 390)]]
+    found = read([*wall, *bench, *cooktop], [room("KITCHEN", 0, 0, 2000, 3000)], (2000, 3000))
+    hob = next(f for f in found if f["kind"] == "cooktop")
+    assert round(hob["bounds_pt"][1] * MM, -1) == 0

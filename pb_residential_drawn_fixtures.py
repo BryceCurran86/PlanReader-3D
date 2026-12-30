@@ -368,6 +368,21 @@ class _Plan:
             found.append(((1, -q["long"] + 2.0 * abs(q["short"] - 900.0)), {"b": q["b"], "back": None, "upright": upright, "long": q["long"], "deep": q["short"], "room": ""}))
         return min(found, key=lambda f: f[0])[1] if found else None
 
+    def this_side_of_the_wall(self, b):
+        """A fitting read a little through the wall behind it, with a line of the next room, ends at that wall."""
+        mm, b = self.mm, list(b)
+        slack = 45.0 / mm
+        for upright in (False, True):
+            k = 1 if upright else 0
+            lo, hi, mid = b[k], b[k + 2], (b[k] + b[k + 2]) / 2.0
+            for end, sign in ((1 - k, -1), (3 - k, 1)):
+                reach = 0.3 * (b[3 - k] - b[1 - k])
+                for r in self.lines[upright]:
+                    if (0.0 < (b[end] - r[0]) * sign <= reach and r[1] <= lo - slack and r[2] >= hi + slack and (r[2] - r[1]) * mm >= 900.0
+                            and self.wall_behind(*((r[0], mid) if upright else (mid, r[0])), (sign, 0) if upright else (0, sign)) == 2):
+                        b[end] = r[0]
+        return tuple(b)
+
     def carried_round_corners(self, benches: list[dict[str, Any]]) -> None:
         """Kitchen benches run on into the corner they share, and round it into a leg that stands out in the room."""
         mm = self.mm
@@ -870,6 +885,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     benches: list[dict[str, Any]] = []
     plan.taken = [*taken, *(box(*t["b"]) for t in toilets)]
     for what, b in fittings:
+        b = plan.this_side_of_the_wall(b) if what == "cooktop" else b
         x, y = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
         room, bench = plan.room_at(x, y), plan.bench_round(b) if what != "top" else None
         if what == "top":
