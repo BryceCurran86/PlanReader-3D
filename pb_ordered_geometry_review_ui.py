@@ -846,7 +846,10 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     mime="application/json",
                                     key=f"ordered_vr_design_{workspace_id}_{document_id}_{page['page_index']}",
                                 )
-                                if hasattr(st, "button") and st.button(
+                                from pb_company_plan import vr_not_included
+                                if no_vr := vr_not_included(st):
+                                    st.info(no_vr)
+                                elif hasattr(st, "button") and st.button(
                                     "Publish & Launch in Live 3D / Quest 3 VR",
                                     key=f"ordered_vr_publish_{workspace_id}_{document_id}_{page['page_index']}",
                                 ):

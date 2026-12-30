@@ -56,21 +56,21 @@ def _topbar(active: str) -> str:
 def render_pricing_html() -> str:
     """Render the PlanReader 3D Australian Residential Builder Pricing & ROI page (/pricing)."""
     cards = []
-    for code in ("starter", "builder_pro", "enterprise"):
-        t = PLAN_TIERS[code]
-        highlight = "border:2px solid #0f766e;box-shadow:0 10px 28px rgba(15,118,110,.14)" if code == "builder_pro" else ""
-        badge = "<span class='badge'>MOST POPULAR</span>" if code == "builder_pro" else ""
+    for code, t in PLAN_TIERS.items():
+        highlight = "border:2px solid #0f766e;box-shadow:0 10px 28px rgba(15,118,110,.14)" if code == "pro" else ""
         cards.append(
             f"<div class='card' style='{highlight}'>"
-            f"<div style='display:flex;justify-content:space-between;align-items:center'><h3 style='margin:0'>{html.escape(t['name'])}</h3>{badge}</div>"
-            f"<p class='price'>${t['monthly_aud']:.0f}<span> /mo AUD ex GST</span></p>"
+            f"<div style='display:flex;justify-content:space-between;align-items:center'><h3 style='margin:0'>{html.escape(t['name'])}</h3></div>"
+            f"<p class='price'>${t['monthly_aud']:,.0f}<span> /mo AUD + GST</span></p>"
             f"<ul>"
-            f"<li>Up to <strong>{t['max_seats']}</strong> team seats</li>"
-            f"<li><strong>{t['monthly_plan_analyses']}</strong> residential plans / month</li>"
+            f"<li>All of JobHub and PlanReader{' for one trade, chosen when you sign up' if t['one_trade_only'] else ', any trade or builder'}</li>"
+            f"<li><strong>{t['max_seats'] or 'Unlimited'}</strong> admin team {'seat' if t['max_seats'] == 1 else 'seats'}</li>"
+            f"<li><strong>{t['max_employees'] or 'Unlimited'}</strong> employees</li>"
+            f"<li><strong>{t['monthly_plan_analyses'] or 'Unlimited'}</strong> plans / month</li>"
             f"<li>3D &amp; Meta Quest 3 VR Studio: <strong>{'Included' if t['vr_editor_enabled'] else '—'}</strong></li>"
             f"<li>Client E-Sign Quote Portal: <strong>{'Included' if t['client_portal_enabled'] else '—'}</strong></li>"
             f"<li>Xero / MYOB / Buildxact / Simpro: <strong>{'Included' if t['accounting_exports_enabled'] else 'Upgrade'}</strong></li>"
-            f"<li>Enterprise API Keys: <strong>{'Included' if t['api_access_enabled'] else '—'}</strong></li>"
+            f"<li>API Keys: <strong>{'Included' if t['api_access_enabled'] else '—'}</strong></li>"
             f"</ul>"
             f"<button class='btn btn-full' onclick=\"startCheckout('{code}')\">Start {html.escape(t['name'])}</button>"
             f"</div>"

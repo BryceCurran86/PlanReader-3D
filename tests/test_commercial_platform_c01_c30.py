@@ -120,12 +120,12 @@ def test_c11_c15_subscriptions_stripe_webhook_metering_and_legal_gate(tmp_path: 
     payload = json.dumps({
         "id": "evt_test_001",
         "type": "checkout.session.completed",
-        "data": {"object": {"customer": "cus_123", "subscription": "sub_123", "metadata": {"company_id": co["company_id"], "plan_code": "builder_pro"}}},
+        "data": {"object": {"customer": "cus_123", "subscription": "sub_123", "metadata": {"company_id": co["company_id"], "plan_code": "pro"}}},
     }).encode("utf-8")
     sig = build_stripe_signature_header(payload, secret)
     res1 = billing.process_stripe_webhook(payload_bytes=payload, signature_header=sig, webhook_secret=secret)
     assert res1["duplicate"] is False
-    assert res1["entitlements"]["code"] == "builder_pro"
+    assert res1["entitlements"]["code"] == "pro"
     assert res1["entitlements"]["accounting_exports_enabled"] is True
 
     # Duplicate event ignored idempotently
@@ -141,7 +141,7 @@ def test_c11_c15_subscriptions_stripe_webhook_metering_and_legal_gate(tmp_path: 
     quota = billing.check_plan_analysis_quota(co["company_id"])
     assert quota["allowed"] is True
     assert quota["used"] == 1
-    assert quota["limit"] == 100
+    assert quota["limit"] == 15
 
 
 def test_c16_c20_quotes_portal_esign_variations_rfqs_and_accounting_exports() -> None:
