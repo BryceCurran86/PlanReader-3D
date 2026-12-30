@@ -193,6 +193,86 @@ def _page_box(group: Sequence[Any], axis: str) -> tuple[list[Box], Box]:
     return parts, (min(p[0] for p in parts), min(p[1] for p in parts), max(p[2] for p in parts), max(p[3] for p in parts))
 
 
+def _fill_poly(drawing: Mapping[str, Any]) -> Any:
+    """Exact polygon for an opaque rectangular or straight-edged fill (never a bounding box around a curve)."""
+    items = drawing.get("items") or ()
+    if not items:
+        r = drawing.get("rect")
+        return box(float(r[0]), float(r[1]), float(r[2]), float(r[3])) if r is not None else None
+    if len(items) == 1 and items[0][0] == "re":
+        q = items[0][1]
+        return box(float(q.x0), float(q.y0), float(q.x1), float(q.y1))
+    if len(items) == 1 and items[0][0] == "qu":
+        q = items[0][1]
+        return Polygon([(q.ul.x, q.ul.y), (q.ur.x, q.ur.y), (q.lr.x, q.lr.y), (q.ll.x, q.ll.y)]).buffer(0)
+    if all(it[0] == "l" for it in items):
+        pts = [(float(items[0][1].x), float(items[0][1].y))]
+        pts.extend((float(it[2].x), float(it[2].y)) for it in items)
+        if len(pts) >= 4:
+            poly = Polygon(pts).buffer(0)
+            return poly if not poly.is_empty else None
+    return None
+
+
+def _visible_treads(run: Sequence[tuple[float, float, float]], axis: str, drawings: Any) -> int:
+    """Count tread lines in ``run`` that are not completely painted over by a later opaque fill."""
+    _, b = _page_box([run], axis)
+    fills: list[tuple[int, Box, Any]] = []
+    latest_stroke: list[int] = [-1] * len(run)
+    for idx, drawing in enumerate(drawings):
+        fill = drawing.get("fill")
+        op = drawing.get("fill_opacity")
+        if fill is not None and (op is None or float(op) >= 0.9):
+            dr = drawing.get("rect")
+            if dr is None or not (float(dr[2]) < b[0] or float(dr[0]) > b[2] or float(dr[3]) < b[1] or float(dr[1]) > b[3]):
+                poly = _fill_poly(drawing)
+                if poly is not None:
+                    fr = poly.bounds
+                    if fr[2] - fr[0] > 1.0 and fr[3] - fr[1] > 1.0 and not (fr[2] < b[0] or fr[0] > b[2] or fr[3] < b[1] or fr[1] > b[3]):
+                        fills.append((idx, fr, poly))
+        if drawing.get("color") is None:
+            continue
+        dr = drawing.get("rect")
+        if dr is not None and (float(dr[2]) < b[0] - 1.0 or float(dr[0]) > b[2] + 1.0 or float(dr[3]) < b[1] - 1.0 or float(dr[1]) > b[3] + 1.0):
+            continue
+        for item in drawing.get("items") or ():
+            if item[0] == "l":
+                a, c = item[1], item[2]
+                if axis == "h" and abs(c.y - a.y) <= 0.3:
+                    lvl, lo, hi = 0.5 * (a.y + c.y), min(a.x, c.x), max(a.x, c.x)
+                elif axis == "v" and abs(c.x - a.x) <= 0.3:
+                    lvl, lo, hi = 0.5 * (a.x + c.x), min(a.y, c.y), max(a.y, c.y)
+                else:
+                    continue
+                for ti, t in enumerate(run):
+                    if abs(lvl - t[0]) <= 0.3 and lo <= t[2] + 0.5 and hi >= t[1] - 0.5 and max(lo, t[1]) < min(hi, t[2]):
+                        latest_stroke[ti] = idx
+            elif item[0] == "re":
+                q = item[1]
+                levels = (q.y0, q.y1) if axis == "h" else (q.x0, q.x1)
+                lo, hi = (q.x0, q.x1) if axis == "h" else (q.y0, q.y1)
+                for lvl in levels:
+                    for ti, t in enumerate(run):
+                        if abs(lvl - t[0]) <= 0.3 and lo <= t[2] + 0.5 and hi >= t[1] - 0.5:
+                            latest_stroke[ti] = idx
+    if not fills:
+        return len(run)
+    visible = 0
+    for ti, t in enumerate(run):
+        s_idx = latest_stroke[ti]
+        if s_idx < 0:
+            visible += 1
+            continue
+        mid = 0.5 * (t[1] + t[2])
+        mx, my = (mid, t[0]) if axis == "h" else (t[0], mid)
+        from shapely.geometry import Point
+
+        pt = Point(mx, my)
+        if not any(fi > s_idx and fr[0] <= mx <= fr[2] and fr[1] <= my <= fr[3] and poly.contains(pt) for fi, fr, poly in fills):
+            visible += 1
+    return visible
+
+
 def _has_one_walking_line(run: Sequence[tuple[float, float, float]], axis: str, drawings: Any, mm: float) -> bool:
     """One line, and only one, crosses the treads along the flight; 300 mm treads could be tiles, so they need a printed mark."""
     if (run[-1][0] - run[0][0]) / (len(run) - 1) * mm > UNMARKED_GOING_MM:
@@ -316,8 +396,9 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
             parts, b = _page_box(group, axis)
             found = sorted({d for d, x, y in marks if b[0] - near <= x <= b[2] + near and b[1] - near <= y <= b[3] + near})
             if not found:
-                # no mark: only the flights with a walking line of their own, never the tiles next door
+                # no mark: only the flights with a walking line of their own, never the tiles next door or hidden underlays painted over by a room fill
                 group = _up_and_back(group, mm_per_pt) or [g for g in group if _has_one_walking_line(g, axis, drawings, mm_per_pt)]
+                group = [g for g in group if _visible_treads(g, axis, drawings) >= MIN_TREADS]
                 if not group or max(map(len, group)) < MIN_TREADS:
                     continue
                 parts, b = _page_box(group, axis)

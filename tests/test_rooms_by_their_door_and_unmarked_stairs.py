@@ -38,6 +38,13 @@ def test_one_walking_line_is_a_stair_and_a_tile_grid_is_not():
     assert find_stair_wells(treads(going=30.0, cross=(150,)), (), (), MM) == []
 
 
+def test_treads_painted_over_by_a_later_opaque_fill_are_not_a_stair():
+    cover = {"fill": (1.0, 1.0, 1.0), "fill_opacity": 1.0, "rect": (90, 90, 210, 300), "items": []}
+    assert find_stair_wells(treads(cross=(150,)) + [cover], (), (), MM) == []
+    # A page background drawn BEFORE the treads does not hide them.
+    assert len(find_stair_wells([cover] + treads(cross=(150,)), (), (), MM)) == 1
+
+
 def test_the_stair_comes_off_the_floor_but_not_off_the_walls():
     wells = find_stair_wells(treads(cross=(150,)), (), (), MM)
     (room,) = floor_without_the_stairs([SPACE], wells, MM)
