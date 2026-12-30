@@ -8,6 +8,7 @@ import html
 import io
 import json
 import math
+from pb_company_plan import company_jobs, count_plan, signed_in_plan
 from pb_model_geometry_db import optional_geometry
 import mimetypes
 import os
@@ -5557,7 +5558,7 @@ def sidebar_workspace_selector(bridge: JobHubBridge | None) -> int | None:
     st.sidebar.markdown("### Job workspace")
     if bridge:
         try:
-            jobs = fetch_jobhub_jobs(bridge)
+            jobs = company_jobs(bridge, st.session_state.get("company_id"), fetch_jobhub_jobs(bridge))
         except Exception as exc:
             jobs = []
             st.sidebar.error(f"JobHub connection error: {exc}")
@@ -5857,7 +5858,10 @@ def project_documents_page(workspace: dict[str, Any], bridge: JobHubBridge | Non
                 except Exception as exc:
                     records = None
                     st.warning(f"JobHub is unreachable right now ({exc}). No linked documents were changed; it will retry automatically.")
-                if records:
+                refused = count_plan(bridge, st.session_state.get("company_plan"), int(workspace["id"]), [str(r.get("file_name") or "") for r in records or []])
+                if refused:
+                    st.error(refused)
+                elif records:
                     messages=[]
                     success=0
                     for record in records:
@@ -5883,7 +5887,11 @@ def project_documents_page(workspace: dict[str, Any], bridge: JobHubBridge | Non
         total_bytes=sum((int(getattr(u,"size",0) or 0)) for u in uploads or [])
         if uploads and total_bytes>200*1024*1024:
             st.warning(f"Selected files total {total_bytes/1024/1024:.0f} MB. Uploads this large can exhaust this service's memory; split them into smaller batches.")
-        if uploads and st.button("Save uploaded documents", type="primary"):
+        saving=bool(uploads and st.button("Save uploaded documents", type="primary"))
+        refused=count_plan(bridge,st.session_state.get("company_plan"),int(workspace["id"]),[u.name for u in uploads]) if saving else ""
+        if refused:
+            st.error(refused)
+        elif saving:
             added=0
             if bridge and mirror and workspace.get("jobhub_job_id"):
                 ensure_planreader_document_table(bridge)
@@ -8429,6 +8437,13 @@ def _main_rerun() -> None:
     user=st.session_state.get("planreader_user")
     if not user:
         login_screen(bridge)
+    plan=signed_in_plan(st,bridge,user)
+    if plan and plan["closed"]:
+        st.error(plan["closed"])
+        if st.button("Sign out"):
+            st.session_state.pop("planreader_user",None)
+            st.rerun()
+        st.stop()
     workspace_id=sidebar_workspace_selector(bridge)
     ai_provider=st.sidebar.selectbox("AI provider",AI_PROVIDERS,index=AI_PROVIDERS.index(resolve_ai_provider()) if resolve_ai_provider() in AI_PROVIDERS else 0,help="OpenAI is pay-per-use. Google Gemini has a generous free tier and needs a GEMINI_API_KEY from AI Studio.")
     session_api_key=st.sidebar.text_input("AI API key (session only)",type="password",help="Leave blank when OPENAI_API_KEY or GEMINI_API_KEY is configured in Render or Windows.")

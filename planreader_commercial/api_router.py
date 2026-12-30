@@ -12,7 +12,7 @@ from typing import Any
 
 from .audit import CommercialAuditLog
 from .auth import CommercialAuthStore
-from .billing import CommercialBillingStore, PLAN_TIERS
+from .billing import CommercialBillingStore, plan_tier
 from .email_service import TransactionalEmailService
 from .pg_store import probe_database_health
 from .preflight import run_preflight_checks
@@ -65,10 +65,10 @@ class CommercialApiRouter:
         self._api_keys: dict[str, dict[str, str]] = {}
 
     def issue_enterprise_api_key(self, *, company_id: str, label: str = "default") -> dict[str, Any]:
-        """Issue a scoped API key for Enterprise tier customers (C40)."""
+        """Issue a scoped API key on the plans that include one (C40)."""
         ent = self.billing.get_entitlements(company_id)
         if not ent.get("api_access_enabled"):
-            raise PermissionError("API keys require an active Enterprise subscription.")
+            raise PermissionError("API keys need the Business or Unlimited plan.")
         key = f"pr_live_{secrets.token_urlsafe(24)}"
         self._api_keys[key] = {"company_id": company_id, "label": label}
         return {"api_key": key, "company_id": company_id, "label": label}
@@ -235,10 +235,11 @@ class CommercialApiRouter:
             body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
 
             if path == "/api/commercial/billing/checkout":
-                plan_code = str(body.get("plan_code") or "builder_pro")
-                if plan_code not in PLAN_TIERS:
+                plan_code = str(body.get("plan_code") or "pro")
+                tier = plan_tier(plan_code)
+                if tier is None:
                     raise ValueError(f"Unknown plan_code '{plan_code}'")
-                tier = PLAN_TIERS[plan_code]
+                plan_code = tier["code"]
                 sess_id = f"cs_planreader_{secrets.token_hex(8)}"
                 return 200, "application/json; charset=utf-8", json.dumps({
                     "session_id": sess_id,

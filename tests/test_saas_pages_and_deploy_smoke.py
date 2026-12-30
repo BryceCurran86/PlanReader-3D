@@ -32,13 +32,13 @@ def test_pricing_dashboard_checkout_and_deploy_smoke_script(tmp_path: Path) -> N
         # Checkout API
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/commercial/billing/checkout",
-            data=json.dumps({"plan_code": "builder_pro", "company_id": "co_test"}).encode("utf-8"),
+            data=json.dumps({"plan_code": "pro", "company_id": "co_test"}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         co = json.loads(urllib.request.urlopen(req, timeout=5).read())
-        assert co["plan_code"] == "builder_pro"
-        assert co["monthly_aud"] == 399.0
+        assert co["plan_code"] == "pro"
+        assert co["monthly_aud"] == 599.0
 
         # End-to-end production deploy smoke verifier
         report = verify_deploy(f"http://127.0.0.1:{port}")

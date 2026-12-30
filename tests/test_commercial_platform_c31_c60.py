@@ -110,9 +110,9 @@ def test_c36_c40_c55_commercial_rest_api_portal_esign_security_and_api_keys(tmp_
         company_id = reg["company"]["company_id"]
 
         # C40: Enterprise API key enforcement
-        with pytest.raises(PermissionError, match="Enterprise"):
+        with pytest.raises(PermissionError, match="Business or Unlimited"):
             router.issue_enterprise_api_key(company_id=company_id)
-        router.billing.set_subscription(company_id=company_id, plan_code="enterprise", status="active")
+        router.billing.set_subscription(company_id=company_id, plan_code="business", status="active")
         api_key = router.issue_enterprise_api_key(company_id=company_id, label="ERP Sync")
         assert router.verify_api_key(api_key["api_key"])["company_id"] == company_id
 
