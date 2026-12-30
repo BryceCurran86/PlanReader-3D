@@ -150,8 +150,9 @@ def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[st
             from pb_vr_local_suite_server import make_qr_badge_svg, publish_workspace_to_local_vr
 
             manifest, design = building_in_3d(report, pages, job)
+            company_id = st.session_state.get("company_id") if hasattr(st, "session_state") else None
             made = publish_workspace_to_local_vr(f"ws-{job}-building-{n}", manifest=manifest, design_draft=design, base_live_costing=whole_cost({**priced, "pages": [
-                p for p in priced["pages"] if p.get("page_index") in {q["page_index"] for q in pages}]}))
+                p for p in priced["pages"] if p.get("page_index") in {q["page_index"] for q in pages}]}), organization_id=company_id)
         except (ValueError, OSError, KeyError) as exc:
             st.error(f"The building could not be put together: {exc}")
             continue

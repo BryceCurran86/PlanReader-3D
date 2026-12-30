@@ -852,11 +852,13 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     key=f"ordered_vr_publish_{workspace_id}_{document_id}_{page['page_index']}",
                                 ):
                                     from pb_vr_local_suite_server import make_qr_badge_svg, publish_workspace_to_local_vr
+                                    _company_id = st.session_state.get("company_id") if hasattr(st, "session_state") else None
                                     _pub = publish_workspace_to_local_vr(
                                         f"ws-{workspace_id}",
                                         manifest=_vr_manifest,
                                         design_draft=_vr_design,
                                         base_live_costing=live_cost,
+                                        organization_id=_company_id,
                                     )
                                     st.success(
                                         f"Published to live VR server! Desktop: {_pub['desktop_url']} | "

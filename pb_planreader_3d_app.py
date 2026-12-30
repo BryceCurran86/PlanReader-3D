@@ -8,7 +8,7 @@ import html
 import io
 import json
 import math
-from pb_company_plan import company_jobs, count_plan, signed_in_plan
+from pb_company_plan import company_jobs, company_workspaces, count_plan, normalize_company_id, signed_in_plan, workspace_allowed
 from pb_model_geometry_db import optional_geometry
 import mimetypes
 import os
@@ -648,6 +648,7 @@ def init_local_db() -> None:
     _ensure_measurement_columns(conn)
     _ensure_takeoff_columns(conn)
     _ensure_pages_columns(conn)
+    _ensure_workspaces_columns(conn)
     _ensure_database_indexes(conn)
     conn.commit()
     conn.close()
@@ -734,6 +735,28 @@ def _ensure_takeoff_columns(conn: sqlite3.Connection) -> None:
     for name, ddl in wanted.items():
         if name not in existing:
             conn.execute(f"ALTER TABLE takeoff_rows ADD COLUMN {name} {ddl}")
+
+
+def _ensure_workspaces_columns(conn: sqlite3.Connection) -> None:
+    """Stamp each workspace with its owning JobHub company so companies stay separated."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(workspaces)").fetchall()}
+    if "organization_id" not in existing:
+        conn.execute("ALTER TABLE workspaces ADD COLUMN organization_id INTEGER")
+    # Replace the old global jobhub_job_id unique index with a per-company one.
+    conn.execute("DROP INDEX IF EXISTS idx_workspace_jobhub")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_org_jobhub "
+        "ON workspaces(COALESCE(organization_id, -1), jobhub_job_id) "
+        "WHERE jobhub_job_id IS NOT NULL"
+    )
+
+
+def _session_company_id() -> int | None:
+    try:
+        val = st.session_state.get("company_id") if hasattr(st, "session_state") else None
+        return int(val) if val is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _ensure_pages_columns(conn: sqlite3.Connection) -> None:
@@ -1208,8 +1231,17 @@ def copy_jobhub_document_to_workspace(record: dict[str, Any], workspace_id: int)
 # -----------------------------------------------------------------------------
 
 
-def open_jobhub_workspace(job: dict[str, Any]) -> int:
-    existing = lquery("SELECT id FROM workspaces WHERE jobhub_job_id=?", (int(job["id"]),))
+def open_jobhub_workspace(job: dict[str, Any], organization_id: int | None = None) -> int:
+    org = _session_company_id() if organization_id is None else int(organization_id)
+    job_org = job.get("organization_id")
+    if org is not None and job_org is not None and int(job_org) != org:
+        raise PermissionError("This job belongs to another company.")
+    if org is None and job_org is not None:
+        org = int(job_org)
+    existing = lquery(
+        "SELECT id FROM workspaces WHERE jobhub_job_id=? AND COALESCE(organization_id, -1)=?",
+        (int(job["id"]), org if org is not None else -1),
+    )
     if existing:
         workspace_id = int(existing[0]["id"])
         lexecute(
@@ -1227,11 +1259,12 @@ def open_jobhub_workspace(job: dict[str, Any]) -> int:
         return workspace_id
     workspace_id = lexecute(
         """
-        INSERT INTO workspaces(jobhub_job_id,job_no,job_name,builder_client,site_address,drawing_issue,estimator,status,executive_summary,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO workspaces(jobhub_job_id,organization_id,job_no,job_name,builder_client,site_address,drawing_issue,estimator,status,executive_summary,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         (
             int(job["id"]),
+            org,
             job.get("job_no", ""),
             job.get("job_name", ""),
             job.get("builder_client", ""),
@@ -1248,13 +1281,14 @@ def open_jobhub_workspace(job: dict[str, Any]) -> int:
     return workspace_id
 
 
-def create_standalone_workspace(job_no: str, job_name: str, builder: str, address: str) -> int:
+def create_standalone_workspace(job_no: str, job_name: str, builder: str, address: str, organization_id: int | None = None) -> int:
+    org = _session_company_id() if organization_id is None else int(organization_id)
     workspace_id = lexecute(
         """
-        INSERT INTO workspaces(jobhub_job_id,job_no,job_name,builder_client,site_address,drawing_issue,estimator,status,executive_summary,created_at,updated_at)
-        VALUES(NULL,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO workspaces(jobhub_job_id,organization_id,job_no,job_name,builder_client,site_address,drawing_issue,estimator,status,executive_summary,created_at,updated_at)
+        VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)
         """,
-        (job_no, job_name, builder, address, "", "", "Draft", "", now_stamp(), now_stamp()),
+        (org, job_no, job_name, builder, address, "", "", "Draft", "", now_stamp(), now_stamp()),
     )
     workspace_path(workspace_id)
     return workspace_id
@@ -4804,7 +4838,7 @@ def next_jobhub_job_no(bridge: JobHubBridge | None) -> str:
     return f"{prefix}{int(digits) + 1:05d}"
 
 
-def create_linked_jobhub_job(bridge: JobHubBridge | None, job_no: str, job_name: str = "", site_address: str = "", status: str = "Active") -> int | None:
+def create_linked_jobhub_job(bridge: JobHubBridge | None, job_no: str, job_name: str = "", site_address: str = "", status: str = "Active", organization_id: int | None = None) -> int | None:
     """Insert a shared JobHub job row if that job number does not exist yet.
 
     Returns the JobHub ``jobs.id`` for the job, or None when the bridge is
@@ -4825,22 +4859,41 @@ def create_linked_jobhub_job(bridge: JobHubBridge | None, job_no: str, job_name:
             ensure_shared_jobhub_schema(bridge)
         except Exception:
             return None
+    org = _session_company_id() if organization_id is None else int(organization_id)
+    has_org = False
     try:
-        existing = bridge.query("SELECT id FROM jobs WHERE job_no=?", (job_no,))
+        has_org = "organization_id" in set(bridge.columns("jobs"))
+    except Exception:
+        has_org = False
+    try:
+        if has_org and org is not None:
+            existing = bridge.query("SELECT id FROM jobs WHERE job_no=? AND organization_id=?", (job_no, org))
+        else:
+            existing = bridge.query("SELECT id FROM jobs WHERE job_no=?", (job_no,))
         if existing:
             return int(existing[0]["id"])
     except Exception:
         return None
     try:
-        bridge.execute(
-            "INSERT INTO jobs(job_no,job_name,site_address,status,notes,start_date,end_date) VALUES(?,?,?,?,?,?,?)",
-            (job_no, str(job_name or ""), str(site_address or ""), str(status or "Active"),
-             "Created by PlanReader sync.", datetime.now().date().isoformat(), ""),
-        )
+        if has_org and org is not None:
+            bridge.execute(
+                "INSERT INTO jobs(organization_id,job_no,job_name,site_address,status,notes,start_date,end_date) VALUES(?,?,?,?,?,?,?,?)",
+                (org, job_no, str(job_name or ""), str(site_address or ""), str(status or "Active"),
+                 "Created by PlanReader sync.", datetime.now().date().isoformat(), ""),
+            )
+        else:
+            bridge.execute(
+                "INSERT INTO jobs(job_no,job_name,site_address,status,notes,start_date,end_date) VALUES(?,?,?,?,?,?,?)",
+                (job_no, str(job_name or ""), str(site_address or ""), str(status or "Active"),
+                 "Created by PlanReader sync.", datetime.now().date().isoformat(), ""),
+            )
     except Exception:
         return None
     try:
-        existing = bridge.query("SELECT id FROM jobs WHERE job_no=?", (job_no,))
+        if has_org and org is not None:
+            existing = bridge.query("SELECT id FROM jobs WHERE job_no=? AND organization_id=?", (job_no, org))
+        else:
+            existing = bridge.query("SELECT id FROM jobs WHERE job_no=?", (job_no,))
         if existing:
             return int(existing[0]["id"])
     except Exception:
@@ -5504,7 +5557,12 @@ def current_workspace() -> dict[str, Any] | None:
     if not workspace_id:
         return None
     rows = lquery("SELECT * FROM workspaces WHERE id=?", (int(workspace_id),))
-    return rows[0] if rows else None
+    if not rows:
+        return None
+    row = rows[0]
+    if not workspace_allowed(st.session_state.get("company_id"), row):
+        return None
+    return row
 
 
 def login_screen(bridge: JobHubBridge | None) -> None:
@@ -5552,13 +5610,14 @@ def sidebar_workspace_selector(bridge: JobHubBridge | None) -> int | None:
     st.sidebar.markdown("## PlanReader 3D")
     st.sidebar.caption(f"Standalone app · v{APP_VERSION}")
     if st.sidebar.button("Sign out"):
-        for key in ["planreader_user", "workspace_id"]:
+        for key in ["planreader_user", "workspace_id", "company_id", "company_plan", "company_plan_seen"]:
             st.session_state.pop(key, None)
         st.rerun()
     st.sidebar.markdown("### Job workspace")
+    company_id = _session_company_id()
     if bridge:
         try:
-            jobs = company_jobs(bridge, st.session_state.get("company_id"), fetch_jobhub_jobs(bridge))
+            jobs = company_jobs(bridge, company_id, fetch_jobhub_jobs(bridge))
         except Exception as exc:
             jobs = []
             st.sidebar.error(f"JobHub connection error: {exc}")
@@ -5567,11 +5626,11 @@ def sidebar_workspace_selector(bridge: JobHubBridge | None) -> int | None:
             picked = st.sidebar.selectbox("Open a JobHub job", labels)
             selected_job = jobs[labels.index(picked)]
             if st.sidebar.button("Open linked job", type="primary", use_container_width=True):
-                st.session_state["workspace_id"] = open_jobhub_workspace(selected_job)
+                st.session_state["workspace_id"] = open_jobhub_workspace(selected_job, organization_id=company_id)
                 st.rerun()
         else:
             st.sidebar.caption("No JobHub jobs were found.")
-    workspaces = lquery("SELECT * FROM workspaces ORDER BY updated_at DESC,id DESC")
+    workspaces = company_workspaces(company_id, lquery("SELECT * FROM workspaces ORDER BY updated_at DESC,id DESC"))
     if workspaces:
         labels = [f"#{w['id']} · {w.get('job_no','')} — {w.get('job_name','')}" for w in workspaces]
         current_id = st.session_state.get("workspace_id")
@@ -5583,8 +5642,9 @@ def sidebar_workspace_selector(bridge: JobHubBridge | None) -> int | None:
         picked_local = st.sidebar.selectbox("Saved PlanReader workspaces", labels, index=current_index)
         selected_ws = workspaces[labels.index(picked_local)]
         if st.sidebar.button("Open saved workspace", use_container_width=True):
-            st.session_state["workspace_id"] = int(selected_ws["id"])
-            st.rerun()
+            if workspace_allowed(company_id, selected_ws):
+                st.session_state["workspace_id"] = int(selected_ws["id"])
+                st.rerun()
     with st.sidebar.expander("Create standalone workspace"):
         default_job_no = next_jobhub_job_no(bridge)
         with st.form("create_workspace"):
@@ -5598,9 +5658,9 @@ def sidebar_workspace_selector(bridge: JobHubBridge | None) -> int | None:
             if not job_name.strip():
                 st.error("Project name is required.")
             else:
-                workspace_id = create_standalone_workspace(job_no.strip(), job_name.strip(), builder.strip(), address.strip())
+                workspace_id = create_standalone_workspace(job_no.strip(), job_name.strip(), builder.strip(), address.strip(), organization_id=company_id)
                 if bridge and link_to_jobhub:
-                    jobhub_id = create_linked_jobhub_job(bridge, job_no.strip(), job_name.strip(), address.strip())
+                    jobhub_id = create_linked_jobhub_job(bridge, job_no.strip(), job_name.strip(), address.strip(), organization_id=company_id)
                     if jobhub_id:
                         lexecute("UPDATE workspaces SET jobhub_job_id=? WHERE id=?", (int(jobhub_id), workspace_id))
                         st.sidebar.success(f"Linked to JobHub job #{jobhub_id}.")
