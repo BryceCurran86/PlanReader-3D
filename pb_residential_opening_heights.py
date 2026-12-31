@@ -1333,6 +1333,7 @@ class OpeningHeightReader:
         self._homes: dict[int, set[str]] = {}                       # the home each plan or schedule sheet is titled for
         self._schedules: Optional[list[tuple[int, dict[str, dict[str, Any]], list[tuple[float, float]]]]] = None
         self._types: list[tuple[int, dict[str, dict[str, Any]]]] = []
+        self._by_type: Optional[dict[tuple[int, str], dict[str, Any]]] = None
 
     def _tokens(self, doc, index: int, *, only_if_read: bool = False) -> list[Token]:
         """Words on a sheet. ``only_if_read`` takes outlined text only when the plate heights already needed that sheet read."""
@@ -1499,6 +1500,17 @@ class OpeningHeightReader:
                         self._types.append((i, drawn_types(rows, tokens)))
         return self._schedules
 
+    def by_type(self) -> dict[tuple[int, str], dict[str, Any]]:
+        """Heights off a schedule of types, storey by storey, for a set whose plans print no mark beside the glass."""
+        if self._by_type is None:
+            import fitz
+
+            from pb_residential_type_schedule import heights_from_type_schedules
+
+            with fitz.open(self.source) as doc:
+                self._by_type = heights_from_type_schedules(doc, self.sheets, self.reports) if self.reports else {}
+        return self._by_type
+
     def types_drawn(self, page_index: int) -> dict[str, dict[str, Any]]:
         """{tag: how it opens, schedule_page} for one plan, off the schedules that draw each window and door."""
         self.schedules()
@@ -1554,6 +1566,9 @@ class OpeningHeightReader:
         for oid, row in codes.items():
             if not str(tabled.get(oid, {}).get("height_source") or "").endswith("_tag"):
                 tabled[oid] = row
+        for (page, oid), row in self.by_type().items():
+            if page == page_index:
+                tabled.setdefault(oid, row)
         outer_bare = {str(o.get("opening_id")) for o in outer} & bare - set(tabled)
         if not outer_bare:
             return self._named(openings, words, {oid: row for oid, row in tabled.items() if oid in bare})
