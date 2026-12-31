@@ -96,8 +96,14 @@ def vr_not_included(st: Any) -> str:
     return "" if not plan or plan["vr"] else f"The 3D and VR editor is not part of the {plan['tier']['name']} plan." + _move_up(plan)
 
 
+def _no_company(why: str) -> dict[str, Any]:
+    """Shut out, not let in as a local sign-in: that would list the jobs that belong to no company."""
+    return {"company": None, "tier": None, "plans_a_month": 0, "vr": True, "closed": why}
+
+
 def signed_in_plan(st: Any, bridge: Any, user: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The signed-in company's plan, looked up once a minute. While JobHub cannot be reached the last answer stands."""
+    """The signed-in company's plan, looked up once a minute. While JobHub cannot be reached the last answer stands;
+    somebody JobHub knows is never treated as a local sign-in just because their company could not be read."""
     kept, who = st.session_state.get("company_plan_seen"), (user or {}).get("username")
     if kept and kept[0] == who and time.monotonic() - kept[1] < 60:
         return st.session_state.get("company_plan")
@@ -107,7 +113,11 @@ def signed_in_plan(st: Any, bridge: Any, user: dict[str, Any] | None) -> dict[st
     try:
         company = company_of(bridge, user)
         plan = company_plan(bridge, company)
+        if company is None and (user or {}).get("id") and bridge and "organization_id" in bridge.columns("app_users"):
+            plan = _no_company("Your JobHub sign-in is not linked to a company. Ask your JobHub admin to fix it.")
     except Exception:
+        if (user or {}).get("id") and st.session_state.get("company_id") is None:
+            return _no_company("JobHub cannot be reached, so your company's jobs cannot be opened yet. Try again in a minute.")
         return st.session_state.get("company_plan")
     if st.session_state.get("company_id") != company:
         st.session_state.pop("workspace_id", None)

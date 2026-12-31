@@ -91,7 +91,7 @@ def test_the_last_answer_stands_while_jobhub_cannot_be_reached(jobhub, monkeypat
     st.session_state["company_plan_seen"] = ("Owner", -1000.0)
     monkeypatch.setattr(cp, "company_of", lambda *_: 1 / 0)
     assert cp.signed_in_plan(st, jobhub, USER)["tier"]["code"] == "trade"
-    assert cp.signed_in_plan(st, jobhub, {"id": 6, "username": "someone else"}) is None
+    assert cp.signed_in_plan(st, jobhub, {"id": 6, "username": "someone else"})["closed"].startswith("JobHub cannot be reached")
 
 
 def test_a_renewal_that_does_not_name_the_plan_keeps_it(tmp_path):
