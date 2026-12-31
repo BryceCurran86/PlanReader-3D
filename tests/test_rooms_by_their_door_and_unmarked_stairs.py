@@ -45,6 +45,16 @@ def test_treads_painted_over_by_a_later_opaque_fill_are_not_a_stair():
     assert len(find_stair_wells([cover] + treads(cross=(150,)), (), (), MM)) == 1
 
 
+def test_the_short_piece_of_a_flight_past_its_break_line_still_counts():
+    beside = [line(215, 100 + k * 25, 315, 100 + k * 25) for k in range(3)] + [line(265, 100, 265, 150)]      # three treads, a rail's gap from the first flight
+    page = {"fill": (1.0, 1.0, 1.0), "fill_opacity": 1.0, "rect": (0, 0, 900, 900), "items": []}
+    (well,) = find_stair_wells([page] + treads(cross=(150,)) + beside, (), (), MM)
+    assert sorted(well["tread_lines"]) == [3, 8]
+    cover = {"fill": (1.0, 1.0, 1.0), "fill_opacity": 1.0, "rect": (210, 0, 320, 900), "items": []}
+    (well,) = find_stair_wells([page] + treads(cross=(150,)) + beside + [cover], (), (), MM)
+    assert well["tread_lines"] == [8], "painted over, it is not there"
+
+
 def test_the_stair_comes_off_the_floor_but_not_off_the_walls():
     wells = find_stair_wells(treads(cross=(150,)), (), (), MM)
     (room,) = floor_without_the_stairs([SPACE], wells, MM)
