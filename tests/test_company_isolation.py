@@ -240,3 +240,21 @@ def test_published_3d_houses_are_isolated_across_companies_and_links(tmp_path: P
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_voice_signals_pass_between_two_people_in_a_room_and_need_a_valid_sign_in(tmp_path: Path) -> None:
+    handler = vr_srv.create_vr_handler(extra_roots=(tmp_path,))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        room = f"http://127.0.0.1:{srv.server_address[1]}/api/vr-studio/session/signal-test"
+        offer = {"to": "b", "from": "a", "kind": "offer", "data": {"sdp": "x"}}
+        bad = {"Authorization": "Bearer not-a-real-token"}
+        assert _req(f"{room}/signal", method="POST", body=offer, headers=bad)[0] == 403
+        assert _req(f"{room}/signals?peerId=b", headers=bad)[0] == 403
+        assert _req(f"{room}/signal", method="POST", body=offer)[0] == 200
+        assert _req(f"{room}/signals?peerId=b")[1]["signals"] == [offer]
+        assert _req(f"{room}/signals?peerId=b")[1]["signals"] == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
