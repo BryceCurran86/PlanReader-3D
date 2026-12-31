@@ -25,3 +25,20 @@ def test_downpipes_are_counted_by_every_way_of_writing_the_label_and_not_from_th
 def test_a_tank_in_the_key_is_not_a_tank_on_the_site():
     assert lettered_services(_doc(KEY), 0, [], [0]) == {}
     assert lettered_services(_doc(KEY + [(500, 420, "RWT")]), 0, [], [0])["rainwater_tank"]["count"] == 1
+
+
+def test_a_two_storey_house_has_the_downpipes_of_the_floor_plan_that_shows_most(tmp_path):
+    from pb_residential_roof_exterior_costing import extract_and_measure_roof_exterior_envelope
+
+    with fitz.open() as house:
+        for marks in ([(100, 100), (200, 100)], [(100, 100), (200, 100), (100, 200), (200, 200)]):
+            page = house.new_page()
+            for at in marks:
+                page.insert_text(at, "DP")
+        regions = [{"region_id": "r1", "display_name": "LIVING", "role": "named_region", "polygon_pdf_pts": [(0, 0), (100, 0), (100, 80), (0, 80)]}]
+        house.save(tmp_path / "house.pdf")
+        read = lambda page, storey: extract_and_measure_roof_exterior_envelope(tmp_path / "house.pdf", regions=regions, mm_per_pt=100.0, wall_height_mm=2700.0,
+                                                                              floor_plan_page_index=page, storey=storey)["roof_and_drainage"]["downpipe_count"]
+        assert read(0, {"level": 0, "storey_above": True, "floor_plans_above": [1]}) == 4
+        assert read(1, {"level": 1, "storey_below": True}) == 0, "booked once"
+        assert read(0, None) == 2

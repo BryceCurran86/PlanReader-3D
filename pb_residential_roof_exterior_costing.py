@@ -604,6 +604,12 @@ def extract_and_measure_roof_exterior_envelope(
             i for i in all_pages if i not in roof_pages and i != floor_plan_page_index
         ]
         downpipe_count, downpipe_source_page = _count_downpipes(doc, dp_priority)
+        # with no roof plan to count them on, each floor plan shows the pipes at its own eaves: the building has those of the plan that shows most
+        if downpipe_source_page not in roof_pages:
+            for above in (storey or {}).get("floor_plans_above") or ():
+                more, page_above = _count_downpipes(doc, [above])
+                if more > downpipe_count:
+                    downpipe_count, downpipe_source_page = more, page_above
 
         for idx in all_pages:
             raw_txt = page_text(doc[idx], "text") or ""

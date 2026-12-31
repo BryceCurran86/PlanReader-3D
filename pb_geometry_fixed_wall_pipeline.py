@@ -416,6 +416,8 @@ def storeys_of_the_set(reports,page_titles,payload):
         for group in groups:
             standing=[storeys[i] for i in group if 'level' in storeys.get(i,{})]
             for s in standing: s['storeys_in_building']=len(standing)
+            lowest=min(standing,key=lambda s:s['level'],default=None)
+            if lowest is not None: lowest['floor_plans_above']=[i for i in group if storeys.get(i,{}).get('level',0)>lowest['level']]
             if len(groups)>1:
                 for i in group:
                     if i in storeys: storeys[i]['building']=group[0]
