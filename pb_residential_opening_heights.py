@@ -335,7 +335,7 @@ def heights_storey_by_storey(storeys: Sequence[Mapping[str, Any]], sheets: Seque
             if side:
                 a, z = _along(tuple(b), side)
                 sides.setdefault(side, []).append({"key": (int(st["page_index"]), str(op.get("opening_id"))), "a": a, "z": z})
-        walls += [{"page": int(st["page_index"]), "home": st.get("home"), "mm": mm, "ops": ops} for ops in sides.values() if len(ops) >= 2]
+        walls += [{"page": int(st["page_index"]), "home": st.get("home"), "mm": mm, "ops": ops, "side": side} for side, ops in sides.items() if len(ops) >= 2]
     used: set[tuple[int, Box]] = set()
     out: dict[tuple[int, str], dict[str, Any]] = {}
 
@@ -355,7 +355,7 @@ def heights_storey_by_storey(storeys: Sequence[Mapping[str, Any]], sheets: Seque
                 keys = {k for k, _g in hit}
                 if len(keys) >= 3 or (not trimmed and len(keys) == 2 == len(ops) and sheet.get("named", True)):
                     found[(s, frozenset(hit))] = (len(keys), s, frozenset(hit), move)
-        return sorted(found.values(), key=lambda t: (-t[0], -len(t[2]), t[1], t[3]))
+        return sorted(((*v, trimmed) for v in found.values()), key=lambda t: (-t[0], -len(t[2]), t[1], t[3]))
 
     waiting = list(walls)
     while waiting:
@@ -364,16 +364,16 @@ def heights_storey_by_storey(storeys: Sequence[Mapping[str, Any]], sheets: Seque
             got = fits(wall) or fits(wall, trimmed=True)
             if not got:
                 continue
-            n, s, hit, move = got[0]
+            n, s, hit, move, trimmed = got[0]
             mine = {g for _k, g in hit}
             other = [t for t in got[1:] if t[0] >= n and (t[1] != s or not {g for _k, g in t[2]} & mine)]
             if not other:
-                claims.append((wall, n, s, hit, move))
+                claims.append((wall, n, s, hit, trimmed))
         claims = [c for c in claims if not any(d is not c and d[2] == c[2] and d[1] >= c[1]
                                                and {g for _k, g in d[3]} & {g for _k, g in c[3]} for d in claims)]
         if not claims:
             break
-        for wall, n, s, hit, move in claims:
+        for wall, n, s, hit, trimmed in claims:
             waiting.remove(wall)
             sheet, mm = sheets[s], wall["mm"]
             tokens = sheet.get("tokens") or ()
@@ -381,11 +381,32 @@ def heights_storey_by_storey(storeys: Sequence[Mapping[str, Any]], sheets: Seque
             for key in {k for k, _g in hit}:
                 g = max((g for k, g in hit if k == key), key=lambda g: (g[3] - g[1], g[2] - g[0]))
                 height, code = (g[3] - g[1]) * mm, _size_code_height(g, tokens)
+                if trimmed:                                       # the frame is drawn as much short in height as it is in width
+                    height += next(o["z"] - o["a"] - g[2] + g[0] for o in wall["ops"] if o["key"] == key) * mm
                 if code is None or abs(code - height) <= CODE_AGREES_MM:
                     out[key] = {"height_mm": round(height, 1), "height_source": "elevation_frame", "height_page_index": sheet["page_index"],
-                                "height_frame_pdf_pts": [round(v, 1) for v in g], "size_code_height_mm": code, "openings_matched_on_wall": n}
+                                "height_frame_pdf_pts": [round(v, 1) for v in g], "size_code_height_mm": code, "openings_matched_on_wall": n, "wall_side": wall["side"]}
             used |= {(s, g) for _k, g in hit}
     return out
+
+
+def add_walls_read_alone(read: dict[tuple[int, str], dict[str, Any]], alone: Mapping[tuple[int, str], dict[str, Any]]) -> None:
+    """Fill in walls no other match could place, from the match made one wall at a time.
+
+    That second match allows for trim drawn round every window of a wall. A wall it reads differently from an opening already
+    read, or on a frame already another opening's, is left out whole.
+    """
+    taken = {(r["height_page_index"], tuple(r["height_frame_pdf_pts"])): key for key, r in read.items()}
+    walls: dict[Any, list[tuple[int, str]]] = {}
+    for key, row in alone.items():
+        walls.setdefault((key[0], row["wall_side"]), []).append(key)
+    for keys in walls.values():
+        rows = {key: {k: v for k, v in alone[key].items() if k != "wall_side"} for key in keys}
+        if any(key in read and abs(read[key]["height_mm"] - row["height_mm"]) > CODE_AGREES_MM
+               or taken.get((row["height_page_index"], tuple(row["height_frame_pdf_pts"])), key) != key for key, row in rows.items()):
+            continue
+        for key, row in rows.items():
+            read.setdefault(key, row)
 
 
 WALL_LINE_MM = 250.0             # openings this near one line stand in one wall
@@ -1405,7 +1426,10 @@ class OpeningHeightReader:
                     for st in plans:
                         st["home"] = homes[st["page_index"]]
                     self._drawn = (plans, [dict(s, pictured=is_pictured(doc[s["page_index"]]) and not read_from_a_scan(s["page_index"]), k=s["frames_scale"]) for s in sheets])
-                    self._elevations = (heights_from_elevations if stacked else heights_storey_by_storey)(plans, sheets)
+                    alone = heights_storey_by_storey(plans, sheets)
+                    self._elevations = heights_from_elevations(plans, sheets) if stacked else {}
+                    if not stacked:
+                        add_walls_read_alone(self._elevations, alone)
                     # a home drawn more than once repeats its tags, so every plan counts towards a tag being one opening's
                     words = {int(r["page_index"]): [(str(w[4]), tuple(float(v) for v in w[:4])) for w in shared_native_words(doc[int(r["page_index"])])]
                              for r in self.reports}
@@ -1417,6 +1441,8 @@ class OpeningHeightReader:
                               "home": homes[int(r["page_index"])]} for r in self.reports]
                     for key, row in heights_along_a_wall_line(every, sheets, self._elevations).items():
                         self._elevations.setdefault(key, row)
+                    if stacked:
+                        add_walls_read_alone(self._elevations, alone)
         return self._elevations
 
     def stacked(self, page_index: int, heights: Mapping[str, float]) -> dict[str, list[dict[str, Any]]]:

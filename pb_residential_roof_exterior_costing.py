@@ -1068,6 +1068,7 @@ def apply_costing_review_holds(live_costing: Mapping[str, Any], nine_trade_takeo
         "external_facade_cladding": "outer_wall",
         "insulation_wall_batts": "outer_wall",
         "ceilings_lined": "ceiling",
+        "outdoor_ceiling_lining": "ceiling_outdoor",
         "insulation_ceiling_batts": "ceiling",
         "ceiling_junction_square_set": "cornice",
         "ceiling_junction_shadowline": "cornice",
@@ -1157,7 +1158,7 @@ def compute_live_trade_costing(
     wet_tile_wall_m2 = wt_split.get("internal_wall_tiling_m2") if wt_split.get("zero_overlap_verified") else None
 
     floor_by_fin = meas.get("floor_totals_by_finish_m2") or {}
-    floor_tiles_m2 = float(floor_by_fin.get("tiles") or 0.0)
+    floor_tiles_m2 = float(floor_by_fin.get("tiles") or 0.0) + float((meas.get("outdoor_floor_totals_by_finish_m2") or {}).get("tiles") or 0.0)
     floor_epoxy_m2 = float(floor_by_fin.get("epoxy") or 0.0)
     floor_concrete_m2 = float(floor_by_fin.get("concrete") or 0.0)
     floor_std_m2 = sum(
@@ -1198,7 +1199,7 @@ def compute_live_trade_costing(
         ("roof_ridge_and_hip_capping", rcap.get("total_ridge_and_hip_lm")),
         ("gable_end_wall_cladding", rcap.get("gable_wall_area_m2")),
         ("eaves_soffit_lining", rd.get("eaves_soffit_area_m2")),
-        ("outdoor_ceiling_lining", (rd.get("roof_plan_reading") or {}).get("covered_lining_m2")),
+        ("outdoor_ceiling_lining", (rd.get("roof_plan_reading") or {}).get("covered_lining_m2") or meas.get("outdoor_ceiling_area_m2")),      # the roof plan's own figure covers the same porches
         ("external_soffit_beading", rd.get("external_soffit_beading_lm")),
         ("fascia", rd.get("fascia_lm")),
         ("gutters", rd.get("gutter_lm")),

@@ -705,13 +705,22 @@ def compute_independent_residential_measurements(
             })
 
     # Summarise flooring totals by finish material (zero double counting of enclosed robes/cupboards)
+    # A deck, porch or balcony is measured, but it is not floor of the house and its ceiling is not a room's: each has its own total.
+    from pb_residential_wall_envelope import _all_outdoors
+    outdoor_ids = {r["region_id"] for r in floor_rows if _all_outdoors(str(r.get("display_name") or ""))}
+    for row in (*floor_rows, *ceiling_rows):
+        if row["region_id"] in outdoor_ids:
+            row["outdoors"] = True
+    indoor_ceilings = [r for r in ceiling_rows if not r.get("outdoors")]
     floor_totals_by_finish: dict[str, float] = {}
+    outdoor_floor_by_finish: dict[str, float] = {}
     for row in floor_rows:
         if row.get("included_in_parent_figured_region_id") or row.get("open_to_sky") or row.get("void_to_below"):
             continue
         fin = row["flooring_finish"]
         for kind, share in (row.get("finish_shares") or {fin: 1.0}).items():
-            floor_totals_by_finish[kind] = round(floor_totals_by_finish.get(kind, 0.0) + share * row["finished_installation_area_m2"], 4)
+            into = outdoor_floor_by_finish if row.get("outdoors") else floor_totals_by_finish
+            into[kind] = round(into.get(kind, 0.0) + share * row["finished_installation_area_m2"], 4)
 
     # Exact exterior building envelope & wall-frame geometry (zero heuristics):
     # Buffer room polygons slightly to bridge internal partition thickness (~110 mm),
@@ -802,11 +811,13 @@ def compute_independent_residential_measurements(
         "wall_height_mm": wall_height_mm,
         "floor_measurements": floor_rows,
         "floor_totals_by_finish_m2": floor_totals_by_finish,
+        "outdoor_floor_totals_by_finish_m2": outdoor_floor_by_finish,
         "doorway_finish_transitions": doorway_transitions,
         "ceiling_measurements": ceiling_rows,
-        "total_ceiling_area_m2": (round(sum(r["measured_ceiling_area_m2"] for r in ceiling_rows), 4)
-                                  if all(r["measured_ceiling_area_m2"] is not None for r in ceiling_rows) else None),
-        "known_ceiling_projection_subtotal_m2": round(sum(r["measured_ceiling_area_m2"] or 0 for r in ceiling_rows),4),
+        "total_ceiling_area_m2": (round(sum(r["measured_ceiling_area_m2"] for r in indoor_ceilings), 4)
+                                  if all(r["measured_ceiling_area_m2"] is not None for r in indoor_ceilings) else None),
+        "known_ceiling_projection_subtotal_m2": round(sum(r["measured_ceiling_area_m2"] or 0 for r in indoor_ceilings),4),
+        "outdoor_ceiling_area_m2": round(sum(r["measured_ceiling_area_m2"] or 0 for r in ceiling_rows if r.get("outdoors")), 4),
         "unresolved_ceiling_count": sum(r["measured_ceiling_area_m2"] is None for r in ceiling_rows),
         "quantity_authorized": False,
         "commercial_publishable": False,

@@ -43,11 +43,15 @@ def _source(key: str, take: Mapping[str, Any]) -> Optional[tuple[str, dict[str, 
     def some(kinds: Optional[set[str]], value: Any = lambda o: None) -> dict[str, Optional[float]]:
         return {str(o["opening_id"]): value(o) for o in openings if kinds is None or o.get("opening_category") in kinds}
 
+    if head in ("outdoor_floor_read", "ceiling_outdoor"):
+        what, field = ("floor", "finished_installation_area_m2") if head == "outdoor_floor_read" else ("ceiling", "measured_ceiling_area_m2")
+        rows = [r for r in m.get(f"{what}_measurements") or () if r.get("outdoors") and (not part or r.get("flooring_finish") == part)]
+        return what.capitalize() + "s", rooms(rows, field)
     if head == "floor":
-        rows = [r for r in m.get("floor_measurements") or () if not part or str(r.get("flooring_finish") or "unspecified") == part]
+        rows = [r for r in m.get("floor_measurements") or () if not r.get("outdoors") if not part or str(r.get("flooring_finish") or "unspecified") == part]
         return "Floors", rooms(rows, "finished_installation_area_m2")
     if head == "ceiling":
-        rows = [r for r in m.get("ceiling_measurements") or () if not part or r.get("ceiling_profile") == part]
+        rows = [r for r in m.get("ceiling_measurements") or () if not r.get("outdoors") if not part or r.get("ceiling_profile") == part]
         return "Ceilings", rooms(rows, "measured_ceiling_area_m2")
     if head in ("skirting", "tile_skirting"):
         field = "net_skirting_lm" if head == "skirting" else "wet_area_tile_skirting_lm"
