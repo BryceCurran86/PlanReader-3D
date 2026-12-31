@@ -284,7 +284,7 @@ export function evaluateAuBuildingCompliance(input: AuComplianceInput): AuCompli
           const reason = lowLevel ? `sill ${Math.round(o.sillHeightM * 1000)} mm < 500 mm` : wetWindow ? "wet area" : `area ${area.toFixed(2)} m² > 2.0 m²`;
           safetyGlazingRequired.push(`${o.openingId} (${reason})`);
         }
-      } else if (o.openingKind === "door" && isExteriorBoundaryWall(w) && ["sliding", "stacker", "wide-stacker"].includes(o.doorMechanism ?? "")) {
+      } else if (o.openingKind === "door" && isExteriorBoundaryWall(w) && ["sliding", "two-panel", "stacker", "wide-stacker"].includes(o.doorMechanism ?? "")) {
         safetyGlazingRequired.push(`${o.openingId} (glazed sliding/stacker door)`);
       }
     }

@@ -636,6 +636,60 @@ def _extract_electrical_symbols(
     return extracted
 
 
+OPEN_GAP_M, GAP_LINE_OFF_M, GAP_INK_SHARE = (0.7, 3.0), 0.18, 0.25
+
+
+def open_gaps(drawings: Any, wall_segments: Any, mm_per_pt: float) -> list[list[float]]:
+    """The gaps between two walls in one line where the plan draws nothing along the line: a way through, not a wall that was missed."""
+    m = mm_per_pt / 1000.0
+    off = GAP_LINE_OFF_M / m
+    walls: tuple[list[tuple[float, float, float]], ...] = ([], [])        # by axis: from, to, level
+    for w in wall_segments or ():
+        a, b = w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end")
+        if not a or not b:
+            continue
+        for axis in (0, 1):
+            if abs(a[1 - axis] - b[1 - axis]) <= 0.02 * abs(a[axis] - b[axis]):
+                walls[axis].append((min(a[axis], b[axis]), max(a[axis], b[axis]), (a[1 - axis] + b[1 - axis]) / 2.0))
+    gaps = []
+    for axis in (0, 1):
+        for _lo, end, level in walls[axis]:
+            after = [w for w in walls[axis] if abs(w[2] - level) <= off and w[1] > end + 0.05 / m]
+            if not after or min(after)[0] <= end:
+                continue
+            begin, _hi, other = min(after)
+            if OPEN_GAP_M[0] <= (begin - end) * m <= OPEN_GAP_M[1]:
+                gaps.append((axis, end, begin, (level + other) / 2.0))
+    if not gaps:
+        return []
+    lines: tuple[list[tuple[float, float, float]], ...] = ([], [])
+    for d in drawings or ():
+        for item in d.get("items") or ():
+            if item[0] == "l":
+                sides = [(item[1], item[2])]
+            elif item[0] == "re":
+                q = item[1]
+                sides = [((q[0], q[1]), (q[2], q[1])), ((q[0], q[3]), (q[2], q[3])), ((q[0], q[1]), (q[0], q[3])), ((q[2], q[1]), (q[2], q[3]))]
+            elif item[0] == "qu":
+                q = item[1]
+                sides = [(q[0], q[1]), (q[1], q[3]), (q[3], q[2]), (q[2], q[0])]
+            else:
+                continue
+            for a, b in sides:
+                for axis in (0, 1):
+                    if abs(a[axis] - b[axis]) > 0.5 and abs(a[1 - axis] - b[1 - axis]) <= 0.05 * abs(a[axis] - b[axis]):
+                        lines[axis].append((min(a[axis], b[axis]), max(a[axis], b[axis]), (a[1 - axis] + b[1 - axis]) / 2.0))
+    out = []
+    for axis, lo, hi, level in gaps:
+        inked, at = 0.0, lo
+        for a, b, _y in sorted(q for q in lines[axis] if abs(q[2] - level) <= off and q[1] > lo and q[0] < hi):
+            inked += max(0.0, min(b, hi) - max(a, at))
+            at = max(at, min(b, hi))
+        if inked <= GAP_INK_SHARE * (hi - lo):
+            out.append([round(v, 2) for v in ((lo, level, hi, level) if axis == 0 else (level, lo, level, hi))])
+    return out
+
+
 def filled_walls(drawings: Any, room_polys: list[Polygon], mm_per_pt: float) -> list[list[list[float]]]:
     """Walls a plan fills in one tone, however light: taken when that tone draws many wall-thick strips and most stand along the rooms' edges."""
     tones: dict[float, list[Polygon]] = {}
@@ -741,6 +795,7 @@ def extract_source_fixtures_and_electrical(
             drawn = fixtures_drawn_on(page, resolved_regions, pt_to_m * 1000.0, structural_wall_segments_pdf_pts, ocr_words)
 
         walls_filled_in = filled_walls(shared_native_drawings(page), room_polys, pt_to_m * 1000.0)
+        gaps_left_open = open_gaps(shared_native_drawings(page), structural_wall_segments_pdf_pts, pt_to_m * 1000.0)
         segs = [] if drawn else _extract_dark_segments(page, house_bbox)
         merged = unary_union(segs) if segs else None
         dark_polys = list(polygonize(merged)) if merged is not None else []
@@ -981,6 +1036,7 @@ def extract_source_fixtures_and_electrical(
         return {
             "floor_fixtures": floor_fixtures,
             "filled_walls_pdf_pts": walls_filled_in,
+            "open_gaps_pdf_pts": gaps_left_open,
             "ceiling_fixtures": ceiling_fixtures,
             "counts": dict(counts),
         }

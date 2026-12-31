@@ -56,7 +56,7 @@ def test_short_garage_door_keeps_its_non_swing_mechanism():
 @pytest.mark.parametrize("category,mechanism,width", [
     ("cavity_slider", "cavity", 0.8),
     ("sliding_door", "sliding", 0.8),
-    ("robe_slider", "sliding", 1.6),
+    ("robe_slider", "sliding", 1.1),
 ])
 def test_ordered_non_swing_door_preserves_type_when_no_track_fits(category, mechanism, width):
     from pb_vr_ordered_geometry_exporter import _project_openings_onto_draft_walls
@@ -71,6 +71,48 @@ def test_ordered_non_swing_door_preserves_type_when_no_track_fits(category, mech
     assert w["openings"][0]["doorMechanism"] == mechanism
     assert w["openings"][0]["doorMotionUnverified"] is True
     assert "doorSwingUnverified" not in w["openings"][0]
+
+
+@pytest.mark.parametrize("category,width", [("robe_slider", 1.6), ("sliding_door", 2.1)])
+def test_a_wide_slider_is_two_leaves_that_need_no_wall_beside_them(category, width):
+    from pb_vr_ordered_geometry_exporter import _project_openings_onto_draft_walls
+
+    w = {"start": [0, 0], "end": [width + 0.4, 0], "openings": [], "assembly": {"sourceRole": "interior"}}
+    opening = {"opening_id": "door", "opening_category": category,
+               "bounds_pdf_pts": [2, -1, 2 + width * 10, 1], "width_mm": width * 1000}
+    _project_openings_onto_draft_walls(
+        [w], [opening], scale_m=0.1, ox=0, oy=0, wall_h_m=2.7, default_door_h_m=2.04,
+    )
+    assert w["openings"][0]["doorMechanism"] == "two-panel"
+    assert "doorMotionUnverified" not in w["openings"][0]
+
+
+def _pocket_case(off_line):
+    room = {"heightM": 2.55, "levelId": "level-1", "assembly": {"sourceRole": "internal", "thicknessMm": 116}}
+    door = {"openingId": "cavity", "openingKind": "door", "offsetM": 0.02, "widthM": 0.83, "heightM": 2.04, "sillHeightM": 0.0,
+            "doorMechanism": "cavity", "doorMotionUnverified": True}
+    return [{**room, "start": [5.31, 5.31], "end": [4.43, 5.31], "openings": [door]},
+            {**room, "start": [5.31, round(5.31 + off_line, 3)], "end": [6.37, round(5.31 + off_line, 3)], "openings": []}]
+
+
+def test_a_cavity_door_shares_one_wall_with_its_pocket():
+    from pb_vr_ordered_geometry_exporter import _cavity_doors_on_one_wall_with_their_pockets
+
+    walls = _pocket_case(0.05)
+    assert _cavity_doors_on_one_wall_with_their_pockets(walls) == 1
+    (wall,) = walls
+    assert (wall["start"], wall["end"]) == ([4.43, 5.36], [6.37, 5.36])
+    (door,) = wall["openings"]
+    assert "doorMotionUnverified" not in door
+    assert door["offsetM"] == pytest.approx(5.31 - 0.02 - 0.83 - 4.43)      # the door has not moved
+
+
+def test_a_wall_well_off_the_line_of_a_cavity_door_is_not_its_pocket():
+    from pb_vr_ordered_geometry_exporter import _cavity_doors_on_one_wall_with_their_pockets
+
+    walls = _pocket_case(0.3)
+    assert _cavity_doors_on_one_wall_with_their_pockets(walls) == 0
+    assert len(walls) == 2 and walls[0]["openings"][0]["doorMotionUnverified"] is True
 
 
 def test_ordered_vr_marks_estimated_opening_dimensions():

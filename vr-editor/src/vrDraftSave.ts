@@ -31,6 +31,7 @@ import {validSiteBounds,validFence,importSiteBoundary} from "./siteFence.ts";
 import type {FenceSettings,SiteBounds} from "./siteFence.ts";
 import {validAutoFence,readAutoFence} from "./siteFenceFallback.ts";
 import type {AutoFenceSettings} from "./siteFenceFallback.ts";
+import {isPairSavedAsOneLeaf} from "./localDoorMotion.ts";
 
 const record=(v:unknown):v is Record<string,unknown> =>
   typeof v==="object" && v!==null && !Array.isArray(v);
@@ -73,7 +74,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
   return {scopeKey:key,proposalId:wall.proposalId,levelId:wall.levelId,
     start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),...(wall.floorDropM?{floorDropM:wall.floorDropM}:{}),...(typeof wall.groupId==="string"&&wall.groupId.length<200?{groupId:wall.groupId}:{}),...(typeof wall.splitFrom==="string"&&wall.splitFrom.length<200?{splitFrom:wall.splitFrom}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
-    openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
+    openings:wall.openings.map(x=>isPairSavedAsOneLeaf(x)?{...x,doorMechanism:"two-panel" as const,doorMotionUnverified:undefined}:x).map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,...(x.widthUnverified!==undefined?{widthUnverified:x.widthUnverified}:{}),...(x.heightUnverified!==undefined?{heightUnverified:x.heightUnverified}:{}),...(x.sillUnverified!==undefined?{sillUnverified:x.sillUnverified}:{}),
       ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHingeEnd!==undefined?{doorHingeEnd:x.doorHingeEnd}:{}),...(x.doorSwingSide!==undefined?{doorSwingSide:x.doorSwingSide}:{}),...(x.doorSwingUnverified!==undefined?{doorSwingUnverified:x.doorSwingUnverified}:{}),...(x.doorMotionUnverified!==undefined?{doorMotionUnverified:x.doorMotionUnverified}:{}),...(x.doorLeafWidthM!==undefined?{doorLeafWidthM:x.doorLeafWidthM}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.coverings!==undefined?{coverings:{...x.coverings}}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
 }
