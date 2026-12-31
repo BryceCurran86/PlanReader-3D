@@ -17,7 +17,7 @@ export interface WallAdditionSketch {
   endHeightM?:number;
 }
 export type DoorHardwareFinish="chrome"|"matte-black"|"brushed-brass"|"brushed-nickel";
-export type DoorMechanism="swing"|"sliding"|"garage"|"cavity"|"barn"|"stacker"|"wide-stacker";
+export type DoorMechanism="swing"|"sliding"|"two-panel"|"garage"|"cavity"|"barn"|"stacker"|"wide-stacker";
 export type OpeningCovering="painted-timber"|"clear-timber"|"powder-coated-aluminium"|"brushed-metal";
 export type OpeningFinishPart="frame"|"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right";
 export interface WallAdditionOpening {

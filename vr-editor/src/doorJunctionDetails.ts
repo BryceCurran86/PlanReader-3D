@@ -1,4 +1,5 @@
 import {hardwareMaterial} from "./hardwareMaterial.ts";
+import {slidingLeafCount} from "./localDoorMotion.ts";
 import * as THREE from "three";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {openingFits,planLength} from "./buildPlacement.ts";
@@ -13,7 +14,7 @@ export function doorJunctionDetails(wall:WallVisual,opening:WallAdditionOpening)
  const length=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/length,dz=(wall.end[1]-wall.start[1])/length;
  const w=opening.widthM,h=opening.heightM,assembly=wallAssembly(wall.assembly),depth=assembly.thicknessMm/1000;
  const ext=profileDetails(assembly).role==="external",swing=(opening.doorMechanism??"swing")==="swing";
- const stacker=opening.doorMechanism==="stacker"||opening.doorMechanism==="wide-stacker";
+ const count=slidingLeafCount(opening.doorMechanism);
  const frame:THREE.BufferGeometry[]=[],metal:THREE.BufferGeometry[]=[];
  function add(parts:THREE.BufferGeometry[],geometry:THREE.BufferGeometry,x:number,y:number,z:number){
   const g=geometry.index?geometry.toNonIndexed():geometry;
@@ -37,8 +38,7 @@ export function doorJunctionDetails(wall:WallVisual,opening:WallAdditionOpening)
   // Strike plate recessed near the latch, not an additional opening.
   strip(metal,w-.036,Math.min(1.02,h*.6),.012,.004,.065,.025);
  }
- if(stacker){
-  const count=opening.doorMechanism==="wide-stacker"?4:3;
+ if(count){
   // Fixed parallel tracks stay on the jamb while the individual leaves move.
   for(let i=0;i<count;i++){
    const z=(i-(count-1)/2)*.045;
