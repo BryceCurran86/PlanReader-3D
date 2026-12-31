@@ -560,6 +560,7 @@ def build_unified_nine_trade_takeoff(
     figured_room_matches: Optional[Mapping[str, Mapping[str, Any]]] = None,
     exterior_wall_envelope: Mapping[str, Any] | None = None,
     source_sha256: str = "residential-source",
+    floor_to_floor_mm: Optional[float] = None,
 ) -> dict[str, Any]:
     """Assemble the complete 9-trade building takeoff ledger from locked ordered geometry."""
     from pb_residential_materials_measurements import DEFAULT_PLASTERBOARD_ALLOWANCE_MM, read_dimension_face_basis
@@ -595,6 +596,7 @@ def build_unified_nine_trade_takeoff(
         figured_room_matches=figured_room_matches,
         exterior_wall_envelope=exterior_wall_envelope,
         source_sha256=source_sha256,
+        floor_to_floor_mm=floor_to_floor_mm,
     )
 
     doors = [o for o in bound_openings if classify_opening_category(o) not in ("window", "open_passage")]

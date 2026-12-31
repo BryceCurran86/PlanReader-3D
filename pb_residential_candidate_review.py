@@ -515,6 +515,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         figured_room_matches=figured_and_tiling.get("figured_room_matches"),
         exterior_wall_envelope=outer_wall,
         source_sha256=digest,
+        floor_to_floor_mm=(storey or {}).get("rise_to_next_floor_mm"),
     )
     # AG09 + AG15: distinguish main-house vs secondary/granny-flat wings & independent ceiling planes
     dwelling_wings = classify_dwelling_wings_and_ceiling_planes(

@@ -381,6 +381,7 @@ def compute_independent_residential_measurements(
     figured_room_matches: Optional[Mapping[str, Mapping[str, Any]]] = None,
     exterior_wall_envelope: Mapping[str, Any] | None = None,
     source_sha256: str = "residential-source",
+    floor_to_floor_mm: Optional[float] = None,
 ) -> dict[str, Any]:
     """AG18, AG19, AG21, AG22, AG23: compute independent floor, ceiling and gross/net wall quantities.
 
@@ -752,8 +753,10 @@ def compute_independent_residential_measurements(
         int_wall_run_m = max(0.0, (sum_room_perims_m - ext_perim_m) / 2.0) if ext_perim_basis != "outer_wall_line_not_traced" else 0.0
         total_wall_frame_run_m = ext_perim_m + int_wall_run_m
 
-        if wall_h_m is not None and ext_perim_m > 0:
-            ext_gross_val = ext_perim_m * wall_h_m
+        # no ceiling height on the plans: an outside wall still runs from this floor's level to the next one's
+        outside_h_m = wall_h_m if wall_h_m is not None else floor_to_floor_mm / 1000.0 if floor_to_floor_mm else None
+        if outside_h_m is not None and ext_perim_m > 0:
+            ext_gross_val = ext_perim_m * outside_h_m
             ext_ded_val = 0.0
             ext_wah_val = 0.0
             seen_ext_ops: set[str] = set()
@@ -824,6 +827,7 @@ def compute_independent_residential_measurements(
             "external_wall_opening_deduction_m2": ext_deduct_m2,
             "external_wall_preserved_above_head_m2": ext_above_head_m2,
             "external_wall_net_area_m2": ext_net_m2,
+            **({"external_wall_floor_to_floor_mm": float(floor_to_floor_mm)} if ext_net_m2 is not None and wall_h_m is None and floor_to_floor_mm else {}),
             "external_deducted_opening_ids": ext_opening_ids,
             **round_the_rooms,
             "duplicate_deductions_prevented": True,

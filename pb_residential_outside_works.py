@@ -281,6 +281,7 @@ def add_outside_rows(add: Any, rows: Sequence[Mapping[str, Any]], takeoff: Mappi
         add(f"site.{kind}_length", "Outside works", {"retaining": "Retaining walls, length", "fence": "Fences, length"}[kind], got["length_lm"], "lm", ({"retaining": "Landscaping", "fence": "Fencing"}[kind],),
             status=measured if got["basis"] == "printed" else estimate, note=f"{how} on PDF page {got['page']}{left}")
     whole, height = by.get("outer_wall"), (trades.get("structure") or {}).get("wall_height_mm")
+    height = height or ((takeoff.get("measurements") or {}).get("wall_measurements") or {}).get("external_wall_floor_to_floor_mm")
     mm = (takeoff.get("measurements") or {}).get("mm_per_pt")
     if whole and whole["quantity"] and whole["status"] != review and height and mm and (outer_wall or {}).get("status") == "CANDIDATE":
         sides = walls_by_side(outer_wall.get("outer_ring_pdf_pts") or (), openings, float(mm), float(height))
