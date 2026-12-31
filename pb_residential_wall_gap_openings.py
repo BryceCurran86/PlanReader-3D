@@ -2199,7 +2199,7 @@ def detect_drawn_plan_openings(
             untyped = [o for o in others if o["opening_category"] == "window" and not o.get("tag_bound")
                        and not any(_tag_already_served(w, [o["bounds_pdf_pts"]], reach) for w in types)]
             others = [o for o in others if o not in untyped]
-    from pb_residential_sliding_panels import mouths_of_recesses, name_sliders_by_their_size, openings_of_printed_width, sliders_of_printed_size
+    from pb_residential_sliding_panels import mouths_of_recesses, name_sliders_by_their_size, openings_of_printed_width, sliders_of_printed_size, window_of_printed_size_between_jambs
 
     swung = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
     printed_sliders = []
@@ -2217,6 +2217,15 @@ def detect_drawn_plan_openings(
             same[0].update({k: s[k] for k in ("opening_category", "panel_count", "named_by", "evidence_basis", "label", "tag_bound",
                                               "height_mm", "width_mm", "printed_width_mm")})
     others += printed_sliders
+    for g in window_of_printed_size_between_jambs(drawings, [*words, *tag_words], mm_per_pt=mm_per_pt,
+                                                  taken=[*swung, *(o["bounds_pdf_pts"] for o in others if o.get("tag_bound"))]):
+        if not _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt):
+            continue
+        same = [o for o in others if _boxes_meet(g["bounds_pdf_pts"], o["bounds_pdf_pts"])]
+        if not same:
+            others.append(g)
+        elif len(same) == 1 and same[0]["opening_category"] == "window" and abs(float(same[0].get("gap_width_mm") or 0.0) - g["width_mm"]) <= 60.0:      # read already, without its tag
+            same[0].update({k: g[k] for k in ("label", "tag_bound", "named_by", "height_mm", "width_mm", "printed_width_mm", "evidence_basis")})
     if mm_per_pt and mm_per_pt > 0:
         name_sliders_by_their_size(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
     mouths = set(mouths_of_recesses(others, mm_per_pt=mm_per_pt))

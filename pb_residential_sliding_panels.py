@@ -334,6 +334,7 @@ _SLASHED_SIZE_RE = re.compile(r"^(\d{2})/(\d{2})$")                 # "AW 20/18"
 _SLASHED_CODE_RE = re.compile(r"^(?:(SGD|SSD|ASSD|ASD|SD|STK|STACKER)|AW|SW|FW|DH|LV|CW)$")
 PRINTED_SIZE_SHARE = (0.93, 1.03)     # the frame as drawn against the printed width
 MIN_FRAME_LINES = 3
+JAMB_DEEP_MM = (40.0, 350.0)
 MIN_GLASS_SHARE = 0.25
 
 
@@ -351,6 +352,62 @@ def slashed_sizes(words):
                  and abs((float(v[axis]) + float(v[2 + axis])) / 2 - at[axis]) <= 6.0 * tall]
         if names:
             yield int(m.group(2)) * 100.0, int(m.group(1)) * 100.0, names[0], axis, at[axis], at[1 - axis]
+
+
+def window_of_printed_size_between_jambs(drawings, words, *, mm_per_pt: float, taken=()) -> list[dict[str, Any]]:
+    """Windows known by "AW 10/06" beside a wall and a frame of that very width drawn between two lines across the wall.
+
+    A small window is often drawn in lighter ink than the wall, and brickwork runs up to it with no wall line to break,
+    so there is no gap to find. The printed width says which pair of lines across the wall is its own.
+    """
+    if not mm_per_pt or mm_per_pt <= 0:
+        return []
+    mm, lines = mm_per_pt, []
+    named = [s for s in slashed_sizes(words) if not _SLASHED_CODE_RE.match(s[2]).group(1) and s[0] >= 400.0]
+    if not named:
+        return []
+    for d in drawings:
+        if d.get("color") is None or min(float(c) for c in d["color"]) > 0.85:
+            continue
+        for item in d.get("items") or ():
+            if item[0] == "l":
+                (x0, y0), (x1, y1) = ((float(p[0]), float(p[1])) for p in item[1:3])
+                if abs(y1 - y0) <= 0.2:
+                    lines.append((0, (y0 + y1) / 2, min(x0, x1), max(x0, x1)))
+                elif abs(x1 - x0) <= 0.2:
+                    lines.append((1, (x0 + x1) / 2, min(y0, y1), max(y0, y1)))
+    out: list[dict[str, Any]] = []
+    for wide, high, name, axis, along, off in named:
+        near = [s for s in lines if s[0] == axis and abs(s[1] - off) * mm <= TAG_REACH_MM and s[2] <= along + 300.0 / mm and s[3] >= along - 300.0 / mm]
+        cross = [s for s in lines if s[0] != axis and abs(s[1] - along) * mm <= wide and s[2] - off <= TAG_REACH_MM / mm and off - s[3] <= TAG_REACH_MM / mm]
+        fits = []
+        for a in cross:
+            for b in cross:
+                if not (a[1] < along < b[1] and abs((b[1] - a[1]) * mm - wide) <= 15.0):
+                    continue
+                m, n = max(a[2], b[2]), min(a[3], b[3])
+                if not JAMB_DEEP_MM[0] <= (n - m) * mm <= JAMB_DEEP_MM[1]:
+                    continue
+                # panes and sills start and stop at its own two ends
+                own = {round(s[1], 1) for s in near if m - 40.0 / mm <= s[1] <= n + 40.0 / mm and 0.85 * wide <= (s[3] - s[2]) * mm <= wide + 15.0
+                       and s[2] >= a[1] - 0.3 and s[3] <= b[1] + 0.3}
+                if len(own) >= MIN_FRAME_LINES:
+                    fits.append((len(own), a[1], b[1], min(m, *own), max(n, *own)))
+        if not fits:
+            continue
+        _count, lo, hi, m, n = max(fits)
+        box = (lo, m, hi, n) if axis == 0 else (m, lo, n, hi)
+        if any(_meet(box, b) for b in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+            continue
+        label = f"{round(high / 100):02d}/{round(wide / 100):02d}"
+        out.append({
+            "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+            "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((n - m) * mm, 1), "glazing_line_count": _count,
+            "inner_line_intervals_pdf_pts": [], "gap_kind": "printed_size_frame", "panel_count": 0, "label": f"{label} {name}", "tag_bound": True,
+            "opening_category": "window", "named_by": label, "height_mm": high, "width_mm": wide, "printed_width_mm": wide,
+            "evidence_basis": "drawn_frame_as_long_as_its_printed_size",
+        })
+    return out
 
 
 def sliders_of_printed_size(drawings, words, *, mm_per_pt: float) -> list[dict[str, Any]]:
