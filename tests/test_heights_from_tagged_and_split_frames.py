@@ -142,3 +142,45 @@ def test_a_wall_that_disagrees_or_takes_anothers_frame_is_left_out_whole():
         read = dict(was)
         add_walls_read_alone(read, alone)
         assert read == was
+
+
+def _glazed(st):
+    for o in st["openings"]:
+        o["opening_category"] = "window"
+    return st
+
+
+def test_a_wall_drawn_part_with_trim_and_part_without_gives_window_heights_on_a_line_drawing_only():
+    ops = [(50, 1500), (200, 1500), (420, 1500)]
+    frames = [_rect(x + 30 + less / 2 / MM, 400, w - less, 1130) for (x, w), less in zip(ops, (0, 60, 90))]
+    sheet = {"page_index": 9, "frames": frames, "tokens": ()}
+    got = heights_storey_by_storey([_glazed(_storey(0, ops))], [sheet])
+    assert [round(got[(0, f"o{i}")]["height_mm"]) for i in range(3)] == [1130, 1190, 1220]
+    assert heights_storey_by_storey([_glazed(_storey(0, ops))], [dict(sheet, shaded=True)]) == {}
+    assert heights_storey_by_storey([_storey(0, ops)], [sheet]) == {}                       # doors keep to the plain match
+
+
+def test_a_low_pane_under_a_window_is_part_of_its_height():
+    from pb_residential_opening_heights import drawn_panes
+    ops = [(50, 900), (200, 1500), (420, 2100)]
+    frames = [_rect(x + 30, 400, w, 1000) for x, w in ops]
+    x0, _y0, x1, y1 = frames[0]
+    # its bottom is only the slab line, drawn right along the wall
+    lines = _lines(((x0, y1 + 1), (x1, y1 + 1)), ((x0, y1 + 1), (x0, y1 + 10)), ((x1, y1 + 1), (x1, y1 + 10)), ((0, y1 + 10), (900, y1 + 10)))
+    panes = drawn_panes(lines, MM)
+    assert len(panes) == 1
+    sheet = {"page_index": 9, "frames": frames, "tokens": (), "panes": panes}
+    got = heights_storey_by_storey([_glazed(_storey(0, ops))], [sheet])
+    assert abs(got[(0, "o0")]["height_mm"] - (1000 + 10 * MM)) < 5 and round(got[(0, "o1")]["height_mm"]) == 1000
+    # a strip of trim, a panel touching the frame, a panel taller than the window, and a door are left as they are
+    for pane, st in (((x0, y1 + 1, x1, y1 + 7), _glazed(_storey(0, ops))), ((x0, y1, x1, y1 + 10), _glazed(_storey(0, ops))), ((x0, y1 + 1, x1, y1 + 50), _glazed(_storey(0, ops))), (panes[0], _storey(0, ops))):
+        got = heights_storey_by_storey([st], [dict(sheet, panes=[pane])])
+        assert round(got[(0, "o0")]["height_mm"]) == 1000
+
+
+def test_one_elevation_put_on_two_sheets_is_read_but_two_different_ones_are_not():
+    ops = [(50, 900), (200, 1500), (420, 2100)]
+    sheet = lambda page, h: {"page_index": page, "frames": [_rect(x + 30, 400, w, h) for x, w in ops], "tokens": ()}
+    same = heights_storey_by_storey([_storey(0, ops)], [sheet(8, 1800), sheet(9, 1800)])
+    assert [round(r["height_mm"]) for r in same.values()] == [1800] * 3
+    assert heights_storey_by_storey([_storey(0, ops)], [sheet(8, 1800), sheet(9, 1200)]) == {}
