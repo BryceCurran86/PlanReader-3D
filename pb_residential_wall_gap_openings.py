@@ -2001,7 +2001,7 @@ def detect_drawn_plan_openings(
             drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)],
             mm_per_pt=mm_per_pt, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
         if framed:
-            kept = less_the_doorways(gap_rows, framed, mm_per_pt)
+            kept = less_the_doorways(gap_rows, framed, mm_per_pt, drawings)
             hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept + framed, words=words,
                                       region_of_interest=region_of_interest, id_prefix="door")
             if resolved(hung) > resolved(doors):
@@ -2064,7 +2064,7 @@ def detect_drawn_plan_openings(
             wall_mm=thick[len(thick) // 2] if thick else 110.0, taken=[o["bounds_pdf_pts"] for o in doors.get("openings") or ()])
         printed = met + [p for p in printed if not any(_overlap(p["bounds_pdf_pts"], q["bounds_pdf_pts"]) for q in met)]
         if printed:
-            kept = less_the_doorways(gap_rows, printed, mm_per_pt) + printed
+            kept = less_the_doorways(gap_rows, printed, mm_per_pt, drawings) + printed
             hung = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=kept, words=words,
                                       region_of_interest=region_of_interest, id_prefix="door")
             if resolved(hung) > resolved(doors):

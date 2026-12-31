@@ -316,7 +316,27 @@ def in_front_of_a_doorway(gap: Sequence[float], doorways: Sequence[Sequence[floa
     return False
 
 
-def less_the_doorways(gaps, doorways, mm_per_pt: float) -> list[dict[str, Any]]:
+PANE_SHARE = 0.75
+
+
+def _pane_drawn_in(gap: Mapping[str, Any], drawings: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a line of glass runs from end to end of a gap, inside the wall and no further: tile and ceiling lines run on past it."""
+    k = 0 if gap["axis"] == "horizontal" else 1
+    b = gap["bounds_pdf_pts"]
+    long, inset = b[k + 2] - b[k], 0.15 * (b[3 - k] - b[1 - k])
+    for d in drawings:
+        for it in d.get("items") or ():
+            if it[0] != "l":
+                continue
+            p, q = it[1], it[2]
+            lo, hi = sorted((p[k], q[k]))
+            if (abs(p[1 - k] - q[1 - k]) < 0.2 and b[1 - k] + inset <= p[1 - k] <= b[3 - k] - inset
+                    and hi - lo >= PANE_SHARE * long and lo >= b[k] - 0.1 * long and hi <= b[k + 2] + 0.1 * long):
+                return True
+    return False
+
+
+def less_the_doorways(gaps, doorways, mm_per_pt: float, drawings: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """The gaps with the doorways found in them taken out, keeping what a wider one has left beside its door."""
     from pb_residential_wall_gap_openings import _overlap
 
@@ -326,7 +346,9 @@ def less_the_doorways(gaps, doorways, mm_per_pt: float) -> list[dict[str, Any]]:
             continue
         inside = [f for f in doorways if _overlap(g["bounds_pdf_pts"], f["bounds_pdf_pts"])]
         same = [f for f in inside if f["axis"] == g["axis"]]
-        rest = rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 and g["gap_kind"] != "beside_cross_wall" else []      # that kind only says where a swing may hang
+        rest = rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 else []
+        if g["gap_kind"] == "beside_cross_wall":            # that kind only says where a swing may hang: the glass beside it has to be drawn
+            rest = [r for r in rest if _pane_drawn_in(r, drawings)]
         # what is left beside the door may be a window read already
         kept += [g] if not inside else [r for r in rest if not any(o is not g and _overlap(r["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in gaps)]
     return kept

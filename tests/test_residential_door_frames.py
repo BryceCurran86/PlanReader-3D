@@ -144,3 +144,15 @@ def test_a_window_read_already_is_not_read_again_as_the_glass_beside_a_door():
     window, wide, door = gap(190, 260, "glazed"), gap(100, 260, "open"), gap(100, 182, "between_drawn_jambs")
     assert less_the_doorways([window, wide], [door], MM) == [window]
     assert len(less_the_doorways([wide], [door], MM)) == 1
+
+
+def test_glass_drawn_beside_a_door_at_a_cross_wall_stays_a_window():
+    from pb_residential_door_frames import less_the_doorways
+
+    row = lambda x0, x1, kind: {"axis": "horizontal", "bounds_pdf_pts": [x0, 100.0, x1, 105.0], "gap_width_mm": (x1 - x0) * 35.0, "gap_kind": kind, "inner_line_intervals_pdf_pts": []}
+    line = lambda x0, x1: {"items": [("l", (x0, 102.5), (x1, 102.5))]}
+    helper, door = row(100.0, 145.0, "beside_cross_wall"), row(120.0, 144.0, "framed")
+    beside = less_the_doorways([helper], [door], 35.0, [line(101.0, 118.0)])
+    assert [round(v) for v in beside[0]["bounds_pdf_pts"]] == [100, 100, 119, 105]
+    assert less_the_doorways([helper], [door], 35.0) == [], "nothing drawn in it: only where the swing could hang"
+    assert less_the_doorways([helper], [door], 35.0, [line(60.0, 200.0)]) == [], "a line of the tiles runs on past it"
