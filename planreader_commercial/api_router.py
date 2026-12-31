@@ -10,6 +10,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from pb_company_plan import normalize_company_id, vr_owner_allowed
+
 from .audit import CommercialAuditLog
 from .auth import CommercialAuthStore
 from .billing import CommercialBillingStore, plan_tier
@@ -79,7 +81,7 @@ class CommercialApiRouter:
             raise PermissionError("Invalid or revoked API key.")
         return meta
 
-    def handle_get(self, path: str, *, client_ip: str = "127.0.0.1") -> tuple[int, str, bytes] | None:
+    def handle_get(self, path: str, *, client_ip: str = "127.0.0.1", company_id: Any = None) -> tuple[int, str, bytes] | None:
         if path == "/api/commercial/status" or path == "/api/commercial/health":
             pf = run_preflight_checks(data_dir=self.data_dir)
             db_health = probe_database_health(sqlite_fallback_path=self.data_dir / "commercial_platform.db")
@@ -103,11 +105,12 @@ class CommercialApiRouter:
         if path == "/dashboard":
             pf = run_preflight_checks(data_dir=self.data_dir)
             db_health = probe_database_health(sqlite_fallback_path=self.data_dir / "commercial_platform.db")
+            caller_company = normalize_company_id(company_id)
             ws_dir = self.data_dir / "vr_workspaces"
             workspaces = sorted(
                 p.name.lower()
                 for p in ws_dir.iterdir()
-                if ws_dir.is_dir() and p.is_dir() and (p / "review_scene.json").is_file()
+                if ws_dir.is_dir() and p.is_dir() and (p / "review_scene.json").is_file() and vr_owner_allowed(p, caller_company)
             ) if ws_dir.is_dir() else []
             jobhub_by_ws: dict[str, dict[str, Any]] = {}
             jh_file = self.data_dir / "jobhub_handoffs" / "jobs.jsonl"
@@ -118,6 +121,8 @@ class CommercialApiRouter:
                         continue
                     try:
                         rec = json.loads(line)
+                        if normalize_company_id(rec.get("organization_id")) != caller_company:
+                            continue
                         if rec.get("workspace"):
                             jobhub_by_ws[str(rec["workspace"])] = rec
                     except Exception:

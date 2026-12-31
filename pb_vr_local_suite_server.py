@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.cookies
 import http.server
 import json
 import mimetypes
@@ -23,6 +24,16 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from pb_company_plan import (
+    clean_vr_slug,
+    make_vr_access_token,
+    normalize_company_id,
+    read_vr_owner,
+    verify_vr_access_token,
+    vr_owner_allowed,
+    vr_workspace_slug,
+    write_vr_owner,
+)
 REPO_ROOT = Path(__file__).resolve().parent
 DIST_DIR = REPO_ROOT / "vr-editor" / "dist"
 VR_WORKSPACES_ROOT = REPO_ROOT / "planreader_data" / "vr_workspaces"
@@ -165,10 +176,22 @@ def publish_workspace_to_local_vr(
     design_draft: Mapping[str, Any],
     base_live_costing: Optional[Mapping[str, Any]] = None,
     workspaces_root: Path | str = VR_WORKSPACES_ROOT,
+    organization_id: int | str | None = None,
 ) -> dict[str, Any]:
     """Write review_scene.json, editable_design_copy.json, and base_costing.json into the live VR workspace folder (T72)."""
-    slug = "".join(ch for ch in str(workspace_slug).lower().strip() if ch.isalnum() or ch in ("-", "_")) or "workspace"
-    ws_dir = Path(workspaces_root) / slug
+    org = normalize_company_id(organization_id)
+    raw_clean = clean_vr_slug(workspace_slug)
+    ws_root = Path(workspaces_root)
+    if raw_clean:
+        raw_dir = ws_root / raw_clean
+        raw_owner = read_vr_owner(raw_dir) if raw_dir.is_dir() else None
+        if raw_owner is not None and raw_owner != org:
+            raise PermissionError("This 3D house belongs to another company.")
+    slug = vr_workspace_slug(workspace_slug, org)
+    ws_dir = ws_root / slug
+    existing_owner = read_vr_owner(ws_dir)
+    if existing_owner is not None and existing_owner != org:
+        raise PermissionError("This 3D house belongs to another company.")
     ws_dir.mkdir(parents=True, exist_ok=True)
     if not (design_draft.get("geometry") or {}).get("walls") and (ws_dir / "editable_design_copy.json").exists():
         try:
@@ -180,6 +203,8 @@ def publish_workspace_to_local_vr(
     m_copy = json.loads(json.dumps(manifest))
     d_copy = json.loads(json.dumps(design_draft))
     m_copy.setdefault("scope", {})["workspaceId"] = slug
+    if org is not None:
+        m_copy["scope"]["organizationId"] = int(org) if org.isdigit() else org
     d_copy.setdefault("source", {})["workspaceId"] = slug
     sc = m_copy["scope"]
     new_key = json.dumps(
@@ -194,20 +219,23 @@ def publish_workspace_to_local_vr(
 
     from planreader_performance.parallel_and_serializer import quantize_vr_payload
 
+    write_vr_owner(ws_dir, org)
     (ws_dir / "review_scene.json").write_text(quantize_vr_payload(m_copy, decimals=3, strip_nulls=False), encoding="utf-8")
     (ws_dir / "editable_design_copy.json").write_text(quantize_vr_payload(d_copy, decimals=3, strip_nulls=False), encoding="utf-8")
     (ws_dir / PUBLISHED_DESIGN).unlink(missing_ok=True)
     if base_live_costing is not None:
         (ws_dir / "base_costing.json").write_text(quantize_vr_payload(dict(base_live_costing), decimals=3, strip_nulls=False), encoding="utf-8")
 
+    access = f"&access={make_vr_access_token(slug, org, data_dir=ws_root.parent)}" if org is not None else ""
     lan_ip = detect_lan_ip()
     return {
         "workspace_slug": slug,
         "workspace_dir": str(ws_dir),
-        "desktop_url": f"http://127.0.0.1:8765/?workspace={slug}",
-        "desktop_client_url": f"http://127.0.0.1:8765/?workspace={slug}&mode=client",
-        "quest3_url": f"https://{lan_ip}:8443/?workspace={slug}",
-        "quest3_client_url": f"https://{lan_ip}:8443/?workspace={slug}&mode=client",
+        "organization_id": org,
+        "desktop_url": f"http://127.0.0.1:8765/?workspace={slug}{access}",
+        "desktop_client_url": f"http://127.0.0.1:8765/?workspace={slug}&mode=client{access}",
+        "quest3_url": f"https://{lan_ip}:8443/?workspace={slug}{access}",
+        "quest3_client_url": f"https://{lan_ip}:8443/?workspace={slug}&mode=client{access}",
     }
 
 
@@ -292,7 +320,75 @@ def create_vr_handler(
     class PlanReaderVRHandler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             self._custom_cache_control: str | None = None
+            self._pending_cookies: list[str] = []
             super().__init__(*args, directory=str(DIST_DIR), **kwargs)
+
+        def _caller_company(self) -> tuple[bool, str | None]:
+            authz = self.headers.get("Authorization", "") if hasattr(self, "headers") and self.headers else ""
+            if not authz.strip():
+                return True, None
+            token = authz.replace("Bearer ", "", 1).strip() if authz.lower().startswith("bearer ") else ""
+            if not token:
+                return False, None
+            try:
+                claims = router.auth.verify_session_token(token)
+                return True, normalize_company_id(claims.get("cid"))
+            except Exception:
+                pass
+            try:
+                meta = router.verify_api_key(token)
+                return True, normalize_company_id(meta.get("company_id"))
+            except Exception:
+                return False, None
+
+        def _query_params(self) -> dict[str, list[str]]:
+            return urllib.parse.parse_qs(urllib.parse.urlsplit(getattr(self, "path", "") or "").query)
+
+        def _access_token(self, slug: str) -> str:
+            qp = self._query_params()
+            if qp.get("access"):
+                return str(qp["access"][0]).strip()
+            raw_cookie = self.headers.get("Cookie", "") if hasattr(self, "headers") and self.headers else ""
+            if raw_cookie:
+                jar = http.cookies.SimpleCookie()
+                try:
+                    jar.load(raw_cookie)
+                except http.cookies.CookieError:
+                    return ""
+                morsel = jar.get(f"pr_ws_{clean_vr_slug(slug)}")
+                if morsel:
+                    return morsel.value
+            return ""
+
+        def _verify_ws_token(self, slug: str, owner: str, token: str, wdir: Path) -> bool:
+            if not token:
+                return False
+            if verify_vr_access_token(slug, owner, token, secret=router.auth._secret):
+                return True
+            if verify_vr_access_token(slug, owner, token, data_dir=wdir.parent.parent):
+                return True
+            return verify_vr_access_token(slug, owner, token, data_dir=VR_WORKSPACES_ROOT.parent)
+
+        def _authorize_workspace(self, ws: str, wdir: Optional[Path]) -> tuple[bool, str | None]:
+            ok, caller = self._caller_company()
+            if not ok:
+                return False, None
+            if wdir is None:
+                return True, caller
+            owner = read_vr_owner(wdir)
+            if owner == "__unreadable_owner__":
+                return False, None
+            if owner is None:
+                return (caller is None), caller
+            if caller is not None and caller == owner:
+                return True, owner
+            token = self._access_token(wdir.name)
+            if self._verify_ws_token(wdir.name, owner, token, wdir):
+                return True, owner
+            return False, None
+
+        def _room_key(self, room: str, company: str | None) -> str:
+            return f"co-{clean_vr_slug(company)}-{room}" if company else room
 
         def end_headers(self) -> None:
             cc = self._custom_cache_control
@@ -303,6 +399,9 @@ def create_vr_handler(
                 else:
                     cc = "no-store"
             self.send_header("Cache-Control", cc)
+            for cookie_val in self._pending_cookies:
+                self.send_header("Set-Cookie", cookie_val)
+            self._pending_cookies.clear()
             for hk, hv in SECURITY_HEADERS.items():
                 self.send_header(hk, hv)
             origin = self.headers.get("Origin", "") if hasattr(self, "headers") and self.headers else ""
@@ -350,27 +449,43 @@ def create_vr_handler(
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send_bytes(status, "application/json; charset=utf-8", raw, cache_control="no-store")
 
-        def _list_workspaces(self) -> list[str]:
+        def _list_workspaces(self, company: str | None = None) -> list[str]:
             now = time.time()
-            if now - ws_cache["ts"] < 3.0 and ws_cache["workspaces"]:
-                return list(ws_cache["workspaces"])
+            cache_key = company or "__local__"
+            cached = ws_cache.get(cache_key)
+            if cached and now - cached["ts"] < 3.0:
+                return list(cached["workspaces"])
             found: set[str] = set()
             for root in (VR_WORKSPACES_ROOT, *extra_roots):
                 if root.is_dir():
                     for child in root.iterdir():
-                        if child.is_dir() and (
-                            (child / "review_scene.json").is_file()
-                            or (child / "vr_scene" / "review_scene.json").is_file()
-                        ):
+                        if not child.is_dir():
+                            continue
+                        wdir = child if (child / "review_scene.json").is_file() else (child / "vr_scene" if (child / "vr_scene" / "review_scene.json").is_file() else None)
+                        if wdir is not None and vr_owner_allowed(wdir, company):
                             found.add(child.name.lower())
             result = sorted(found)
-            ws_cache["ts"] = now
-            ws_cache["workspaces"] = result
+            ws_cache[cache_key] = {"ts": now, "workspaces": result}
             return result
 
         def do_GET(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
-            comm = router.handle_get(path, client_ip=self.client_address[0] if self.client_address else "127.0.0.1")
+            auth_ok, caller_company = self._caller_company()
+            if path in ("/", "/index.html"):
+                qp = self._query_params()
+                ws_param = str(qp["workspace"][0]).strip() if qp.get("workspace") else ""
+                tok_param = str(qp["access"][0]).strip() if qp.get("access") else ""
+                if ws_param and tok_param:
+                    wdir = _discover_workspace_dir(ws_param, extra_roots)
+                    owner = read_vr_owner(wdir) if wdir else None
+                    if wdir and owner and owner != "__unreadable_owner__" and self._verify_ws_token(wdir.name, owner, tok_param, wdir):
+                        cname = f"pr_ws_{clean_vr_slug(wdir.name)}"
+                        self._pending_cookies.append(f"{cname}={tok_param}; Path=/; HttpOnly; SameSite=Lax")
+            comm = router.handle_get(
+                path,
+                client_ip=self.client_address[0] if self.client_address else "127.0.0.1",
+                company_id=caller_company if auth_ok else "__denied__",
+            )
             if comm is not None:
                 status, ctype, raw = comm
                 self.send_response(status)
@@ -380,7 +495,7 @@ def create_vr_handler(
                 self.wfile.write(raw)
                 return
             if path == "/api/health":
-                workspaces = self._list_workspaces()
+                workspaces = self._list_workspaces(caller_company if auth_ok else None)
                 self._send_json(
                     200,
                     {
@@ -393,12 +508,19 @@ def create_vr_handler(
                 )
                 return
             if path.startswith("/api/vr-studio/session/") and path.endswith("/state"):
+                if not auth_ok:
+                    self._send_json(403, {"error": "Invalid company authorization."})
+                    return
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/state", 1)[0].strip("/")
-                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.get_state(room))
+                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.get_state(self._room_key(room, caller_company)))
                 return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/manifest"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/manifest", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 if not wdir or not (wdir / "review_scene.json").is_file():
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
@@ -407,6 +529,10 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/draft"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/draft", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 if not wdir or not (wdir / "editable_design_copy.json").is_file():
                     self._send_json(404, {"error": f"draft for workspace '{ws}' not found"})
                     return
@@ -415,6 +541,10 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/revisions"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/revisions", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 if not wdir:
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
@@ -454,6 +584,10 @@ def create_vr_handler(
                 ws = ws.strip("/")
                 rev_clean = "".join(ch for ch in rev_id.strip("/") if ch.isalnum() or ch in ("-", "_"))
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 target = (wdir / "saved_revisions" / f"{rev_clean}.json") if (wdir and rev_clean) else None
                 if not target or not target.is_file():
                     self._send_json(404, {"error": f"revision '{rev_clean}' not found"})
@@ -461,6 +595,9 @@ def create_vr_handler(
                 self._send_json(200, json.loads(target.read_text(encoding="utf-8")))
                 return
             if path == "/api/editor/jobhub/jobs":
+                if not auth_ok:
+                    self._send_json(403, {"error": "Invalid company authorization."})
+                    return
                 jh_file = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs" / "jobs.jsonl"
                 jobs: list[dict[str, Any]] = []
                 if jh_file.is_file():
@@ -469,14 +606,19 @@ def create_vr_handler(
                         if not line:
                             continue
                         try:
-                            jobs.append(json.loads(line))
+                            rec = json.loads(line)
+                            if normalize_company_id(rec.get("organization_id")) == caller_company:
+                                jobs.append(rec)
                         except Exception:
                             continue
                     jobs.reverse()
                 self._send_json(200, {"count": len(jobs), "jobs": jobs[:50]})
                 return
             if path == "/api/workspaces":
-                self._send_json(200, {"workspaces": self._list_workspaces()})
+                if not auth_ok:
+                    self._send_json(403, {"error": "Invalid company authorization."})
+                    return
+                self._send_json(200, {"workspaces": self._list_workspaces(caller_company)})
                 return
             # Serve gzip + ETag for hashed JS/CSS/HTML static assets
             rel = path.lstrip("/") or "index.html"
@@ -522,19 +664,33 @@ def create_vr_handler(
                 self.end_headers()
                 self.wfile.write(raw)
                 return
+            auth_ok, caller_company = self._caller_company()
             if path.startswith("/api/vr-studio/session/") and path.endswith("/presence"):
+                if not auth_ok:
+                    self._send_json(403, {"error": "Invalid company authorization."})
+                    return
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/presence", 1)[0].strip("/")
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.update_presence(room, body))
+                    ws_name = str(body.get("workspace") or "").strip()
+                    if ws_name:
+                        wdir = _discover_workspace_dir(ws_name, extra_roots)
+                        allowed, _ = self._authorize_workspace(ws_name, wdir)
+                        if not allowed:
+                            self._send_json(403, {"error": "This 3D house belongs to another company."})
+                            return
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.update_presence(self._room_key(room, caller_company), body))
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
             if path.startswith("/api/vr-studio/session/") and path.endswith("/leave"):
+                if not auth_ok:
+                    self._send_json(403, {"error": "Invalid company authorization."})
+                    return
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/leave", 1)[0].strip("/")
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.leave(room, str(body.get("peerId") or "")))
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.leave(self._room_key(room, caller_company), str(body.get("peerId") or "")))
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -552,6 +708,10 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/publish-jobhub"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/publish-jobhub", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, ws_owner = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 if not wdir:
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
@@ -574,6 +734,7 @@ def create_vr_handler(
                     job_record = {
                         "job_id": job_id,
                         "workspace": ws,
+                        "organization_id": int(ws_owner) if (ws_owner and ws_owner.isdigit()) else ws_owner,
                         "status": "ready_for_schedule",
                         "published_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         "approval_id": approval_id,
@@ -597,6 +758,10 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/signoff"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/signoff", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 if not wdir:
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
@@ -625,6 +790,10 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/save"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/save", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 if not wdir:
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
@@ -645,6 +814,10 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/variation"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/variation", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 if not wdir:
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
@@ -670,6 +843,10 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/recalculate"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/recalculate", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
+                allowed, _ = self._authorize_workspace(ws, wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                     base_file = (wdir / "base_costing.json") if wdir else None
