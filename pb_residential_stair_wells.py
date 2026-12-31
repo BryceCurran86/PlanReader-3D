@@ -398,7 +398,7 @@ def find_stair_wells(drawings: Any, words: Sequence[Sequence[Any]], walls: Seque
             if not found:
                 # no mark: only the flights with a walking line of their own, never the tiles next door or hidden underlays painted over by a room fill
                 group = _up_and_back(group, mm_per_pt) or [g for g in group if _has_one_walking_line(g, axis, drawings, mm_per_pt)]
-                group = [g for g in group if _visible_treads(g, axis, drawings) >= MIN_TREADS]
+                group = [g for g in group if _visible_treads(g, axis, drawings) >= min(MIN_TREADS, len(g))]      # the short piece past a break line counts
                 if not group or max(map(len, group)) < MIN_TREADS:
                     continue
                 parts, b = _page_box(group, axis)
