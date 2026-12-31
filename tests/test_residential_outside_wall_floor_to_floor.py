@@ -31,3 +31,13 @@ def test_a_printed_ceiling_height_wins():
 def test_neither_leaves_the_wall_held():
     row = outer_row(measured(wall_height_mm=None))
     assert row["quantity"] is None and row["status"] == "Needs review"
+
+
+def test_a_basement_wall_has_no_cladding_or_scaffold():
+    m = measured(wall_height_mm=None, floor_to_floor_mm=3300.0)
+    rows = {under: {r["key"]: r for r in build_takeoff_schedule({"measurements": m, "openings": []}, regions=[ROOM], outer_wall=OUTER, stands_on_a_storey=True, under_ground=under)["rows"]}
+            for under in (False, True)}
+    assert "scaffold" in rows[False] and "Cladding" in rows[False]["outer_wall"]["trades"]
+    assert "scaffold" not in rows[True] and "Cladding" not in rows[True]["outer_wall"]["trades"]
+    assert "Below ground: choose" in rows[True]["outer_wall"]["note"] and "Finish:" not in rows[True]["outer_wall"]["note"]
+    assert rows[True]["outer_wall"]["quantity"] == rows[False]["outer_wall"]["quantity"]

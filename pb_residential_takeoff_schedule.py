@@ -539,7 +539,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                            tags_not_read: Sequence[Mapping[str, Any]] = (), bulkheads: Mapping[str, Any] | None = None,
                            niches: int = 0, printed_outdoors: Mapping[str, Any] | None = None, stands_on_the_ground: bool = False,
                            floor_above_past_m2: float = 0.0, stands_on_a_storey: bool = False, storeys_in_building: int = 0,
-                           basement_past_the_floor_above_m2: float = 0.0) -> dict[str, Any]:
+                           basement_past_the_floor_above_m2: float = 0.0, under_ground: bool = False) -> dict[str, Any]:
     """Every quantity of one storey, in order, with each surface counted once and every sum checked."""
     from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS, opening_height_kind
 
@@ -685,6 +685,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             note=f"{to_check}. {_num(w.get('review_outside_wall_opening_deduction_m2')) or 0.0:,.2f} m² of doors and windows taken out" if check_net is not None else (f"No ceiling height is printed, so this runs from this floor's level to the next one's, {rise:,.0f} mm. " if rise and net is not None else "") + (f"{gross:,.2f} m² before openings, less {cut:,.2f} m² of doors and windows. " if gross is not None and cut is not None else "") + "Finish: "
                  f"{_words(outside.get('primary_cladding_system')) or 'not printed'}" if net is not None else
                  "Held until the outside wall length and the wall height are both known")
+        if under_ground and net is not None and not _num(cut):          # no door or window in it: earth on the other side
+            row = next(r for r in t.rows if r["key"] == "outer_wall")
+            row["trades"], row["note"] = ["Concreting", "Waterproofing"], re.sub(r"\. Finish: .*$", "", row["note"]) + ". Below ground: choose how it is built and waterproofed, with no cladding or paint outside"
         if net is not None:
             checks.append(_check("External walls less openings give the net area", net, [gross, -(_num(cut) or 0.0)], "m²"))
 
@@ -940,7 +943,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
 
     from pb_residential_outside_works import add_outside_rows
     from pb_residential_services import add_service_rows
-    add_outside_rows(add, t.rows, takeoff, trades, openings=openings, outer_wall=outer_wall or {}, estimate=ESTIMATE, measured=MEASURED, review=REVIEW, stands_on_a_storey=stands_on_a_storey)
+    add_outside_rows(add, t.rows, takeoff, trades, openings=openings, outer_wall=outer_wall or {}, estimate=ESTIMATE, measured=MEASURED, review=REVIEW, stands_on_a_storey=stands_on_a_storey, under_ground=under_ground)
     add_service_rows(add, t.rows, trades, estimate=ESTIMATE, review=REVIEW)
 
     shared = overlapping_spaces(regions, [str(r.get("region_id")) for r in [*floors, *courts, *voids]], m.get("mm_per_pt"))

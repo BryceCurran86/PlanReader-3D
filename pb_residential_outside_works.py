@@ -256,7 +256,7 @@ def outside_works_said(doc: Any, site_pages: Sequence[int], elevation_pages: Seq
 
 
 def add_outside_rows(add: Any, rows: Sequence[Mapping[str, Any]], takeoff: Mapping[str, Any], trades: Mapping[str, Any], *, openings: Sequence[Mapping[str, Any]],
-                     outer_wall: Mapping[str, Any], estimate: str, measured: str, review: str, stands_on_a_storey: bool, once: bool = True) -> None:
+                     outer_wall: Mapping[str, Any], estimate: str, measured: str, review: str, stands_on_a_storey: bool, once: bool = True, under_ground: bool = False) -> None:
     said = trades.get("outside_works") or {}
     page = said.get("site_page")
     by = {r["key"]: r for r in rows}
@@ -291,7 +291,7 @@ def add_outside_rows(add: Any, rows: Sequence[Mapping[str, Any]], takeoff: Mappi
                 add("outer_wall." + s["side"].split()[0].lower(), "External walls", f"{s['side']} of the plan", s["area_m2"] * whole["quantity"] / got, "m²", (), kind="part", of="outer_wall",
                     status=whole["status"], note=f"{s['run_lm']:g} m of wall")
     run = by.get("outer_run")
-    if run and run["quantity"] and run["status"] != review and height:
+    if run and run["quantity"] and run["status"] != review and height and not under_ground:      # nobody scaffolds a wall with earth behind it
         if s := scaffold(run["quantity"], 4, height, 2700.0 if stands_on_a_storey else 0.0):
             add("scaffold", "Outside works", "Scaffold, face area", s["area_m2"], "m²", ("Scaffolding",), status=estimate,
                 note=f"{s['run_lm']:g} m round, 1 m off the wall and to 1 m above the eaves" + (", with 2.7 m allowed for the storey below" if stands_on_a_storey else ""))
