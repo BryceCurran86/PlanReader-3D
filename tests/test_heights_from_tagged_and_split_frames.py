@@ -184,3 +184,16 @@ def test_one_elevation_put_on_two_sheets_is_read_but_two_different_ones_are_not(
     same = heights_storey_by_storey([_storey(0, ops)], [sheet(8, 1800), sheet(9, 1800)])
     assert [round(r["height_mm"]) for r in same.values()] == [1800] * 3
     assert heights_storey_by_storey([_storey(0, ops)], [sheet(8, 1800), sheet(9, 1200)]) == {}
+
+
+def test_a_size_printed_with_a_spaced_dash_gives_the_height():
+    from pb_residential_opening_heights import heights_printed_beside
+
+    words, openings = [], []
+    for i, (high, wide) in enumerate([("1,800", 900), ("600", 2100), ("2,100", 600)]):
+        x = 100.0 + 200.0 * i
+        printed = f"{wide:,}"
+        words += [(x, 50.0, x + 14.0, 56.0, high), (x + 15.5, 50.0, x + 17.0, 56.0, "-"), (x + 18.5, 50.0, x + 32.0, 56.0, printed)]
+        openings.append({"opening_id": f"w{i}", "opening_category": "window", "width_mm": wide, "bounds_pdf_pts": [x, 64.0, x + wide / 35.3, 67.0]})
+    got = heights_printed_beside(openings, words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"w0": 1800.0, "w1": 600.0, "w2": 2100.0}

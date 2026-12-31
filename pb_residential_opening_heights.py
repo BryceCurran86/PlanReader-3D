@@ -1218,7 +1218,7 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
         elif (code := _BARE_CODE_RE.match(str(w[4]).strip())):
             pairs.append(([float(v) * 100.0 for v in code.groups()], w, BARE_CODE_BESIDE_PT, CODE_WIDTH_AGREES_MM))
     pairs += [(sizes, box, STACKED_SIZE_BESIDE_PT, WIDTH_AGREES_MM) for sizes, box in _stacked_sizes(words)]
-    pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _spaced_sizes(words)]
+    pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _spaced_sizes(words, ("x", "X", "\u00d7", "-", "\u2013"))]
     metres = _sizes_in_metres(words)
     pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, METRES_AGREE_MM) for sizes, box in metres]
     ways: list[dict[str, dict[str, Any]]] = []
@@ -1636,7 +1636,7 @@ class OpeningHeightReader:
         for sheet, rows, unread in drawn:
             for (_page, oid), row in heights_from_schedule(outer, rows, page_index=page_index, schedule_page_index=sheet,
                                                               words=words, unread=unread).items():
-                if row["height_source"] == "schedule_tag" or oid not in found:
+                if row["height_source"] == "schedule_tag" or oid not in found or abs(found[oid]["height_mm"] - row["height_mm"]) <= CODE_AGREES_MM:
                     found[oid] = row                               # a printed size beats one measured off an elevation
         return self._named(openings, words, {oid: row for oid, row in {**{k: v for k, v in found.items() if k in outer_bare}, **tabled}.items() if oid in bare})
 
