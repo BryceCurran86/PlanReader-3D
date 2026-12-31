@@ -101,3 +101,4 @@ def test_a_laundry_tub_in_its_cabinet_is_not_a_toilet():
     assert "LDRY" not in drawn_toilets([pan(230, 40), cabinet], here, mm_per_pt=MM)["rooms"]
     wall = line([(200, 49), (260, 49)])
     assert "LDRY" in drawn_toilets([pan(230, 40), wall], here, mm_per_pt=MM)["rooms"], "a wall behind it is no cabinet"
+    assert "LDRY" not in drawn_toilets([line([(227, 33), *arc(227, 37, 4, 270, 450, 12), (227, 41)])], here, mm_per_pt=MM)["rooms"], "the D of L'DRY"

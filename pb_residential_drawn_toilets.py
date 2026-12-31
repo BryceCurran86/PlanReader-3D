@@ -136,6 +136,7 @@ def _rounded_ends(chain, mm_per_pt: float, waver: float = 0.5) -> list[tuple[flo
 
 
 BOXED_WITHIN_MM, FAR_SIDE_MM, SIDE_DRAWN = 130.0, 450.0, 0.6
+PAN_IN_A_LAUNDRY_MM = 320.0          # the D of "L'DRY" lettered in lines has a rounded end too, but is smaller
 
 
 def _in_a_box(chain, lines, mm_per_pt: float) -> bool:
@@ -196,7 +197,8 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
             if room is None or not may_hold_one(room[1]) or any(
                     float(w[0]) - tag <= x <= float(w[2]) + tag and float(w[1]) - tag / 2 <= y <= float(w[3]) + tag / 2 for w in printed) or any(math.dist((x, y), f["at"]) * mm_per_pt <= SAME_PAN_MM for f in found):
                 continue
-            if LAUNDRY_RE.search(room[1]) and not WET_ROOM_RE.search(room[1]) and _in_a_box(chain, straight, mm_per_pt):
+            if LAUNDRY_RE.search(room[1]) and not WET_ROOM_RE.search(room[1]) and (
+                    max(max(p[k] for p in chain) - min(p[k] for p in chain) for k in (0, 1)) * mm_per_pt < PAN_IN_A_LAUNDRY_MM or _in_a_box(chain, straight, mm_per_pt)):
                 continue
             found.append({"at": (x, y), "room": room[1]})
     for n, p in rooms:          # a laundry has one toilet if any: several such shapes are the grain of a bench top
