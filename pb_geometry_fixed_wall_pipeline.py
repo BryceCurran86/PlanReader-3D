@@ -403,11 +403,11 @@ def storeys_of_the_set(reports,page_titles,payload):
                     for i in (lower,upper):
                         if i not in seen: seen[i]=sheet_lines(title_doc[i])
                     return seen[lower],seen[upper],seen['frame']
-                from pb_residential_storey_footprints import level_lines, lifts_named, title_place
+                from pb_residential_storey_footprints import level_lines, lifts_named, numbered_treads, title_place
                 def _lifts_on(i): return lifts_named(title_doc[i])
                 by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on,
                                                      title_on=lambda i:title_place(title_doc[i]),layout_known=layout_known,
-                                                     level_lines_on=lambda i:level_lines(title_doc[i]))
+                                                     level_lines_on=lambda i:level_lines(title_doc[i]),numbers_on=lambda i:numbered_treads(title_doc[i]))
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)
