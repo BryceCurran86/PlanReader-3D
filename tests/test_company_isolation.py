@@ -258,3 +258,52 @@ def test_voice_signals_pass_between_two_people_in_a_room_and_need_a_valid_sign_i
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_a_jobhub_user_whose_company_is_unknown_is_stopped_not_treated_as_local(tmp_path: Path, monkeypatch) -> None:
+    bridge = JobHubBridge("sqlite", str(tmp_path / "jobhub.db"))
+    bridge.execute("CREATE TABLE app_users(id INTEGER, username TEXT, organization_id INTEGER)")
+    bridge.execute("INSERT INTO app_users VALUES(1,'alice',NULL)")
+    alice = {"id": 1, "username": "alice"}
+    assert "not linked to a company" in cp.signed_in_plan(SimpleNamespace(session_state={}), bridge, alice)["closed"]
+    assert cp.signed_in_plan(SimpleNamespace(session_state={}), bridge, {"username": "local"}) is None
+    monkeypatch.setattr(cp, "company_of", lambda *_: 1 / 0)
+    assert "cannot be reached" in cp.signed_in_plan(SimpleNamespace(session_state={}), bridge, alice)["closed"]
+
+
+def test_a_shared_room_never_hands_a_house_to_someone_without_its_link(tmp_path: Path) -> None:
+    """The editor sends no sign-in with its room calls, only the cookies set when the link was opened."""
+    root = tmp_path / "data" / "vr_workspaces"
+    root.mkdir(parents=True)
+    pages = {}
+    for company in (1, 2):
+        manifest, draft = _sample_manifest_and_draft("ws-1")
+        pages[company] = vr_srv.publish_workspace_to_local_vr("ws-1", manifest=manifest, design_draft=draft, workspaces_root=root, organization_id=company)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), vr_srv.create_vr_handler(extra_roots=(root,)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        room = f"{base}/api/vr-studio/session/SITE"
+
+        def opened(link: str) -> dict[str, str]:
+            try:
+                headers = urllib.request.urlopen(f"{base}/?{link.split('?', 1)[1]}", timeout=5).headers
+            except urllib.error.HTTPError as exc:
+                headers = exc.headers
+            return {"Cookie": "; ".join(c.split(";", 1)[0] for c in headers.get_all("Set-Cookie"))}
+
+        one, two = opened(pages[1]["desktop_url"]), opened(pages[2]["desktop_url"])
+        slug = pages[1]["workspace_slug"]
+        join = {"peerId": "b", "role": "builder", "workspace": slug, "draft": {"house": "one"}, "draftRevision": 1}
+        assert _req(f"{room}/presence", method="POST", body=join, headers=one)[0] == 200
+        assert _req(f"{room}/presence", method="POST", body={"peerId": "c", "workspace": slug}, headers=one)[1]["sharedDraft"] == {"house": "one"}
+        for stranger in ({}, two):
+            assert not _req(f"{room}/presence", method="POST", body={"peerId": "x"}, headers=stranger)[1].get("sharedDraft")
+        assert _req(f"{room}/presence", method="POST", body={"peerId": "x"}, headers={"Cookie": f"pr_house={slug}"})[0] == 403
+        said = {"to": "c", "from": "b", "kind": "offer", "data": {}}
+        assert _req(f"{room}/signal", method="POST", body=said, headers=one)[0] == 200
+        assert _req(f"{room}/signals?peerId=c")[1]["signals"] == [] == _req(f"{room}/signals?peerId=c", headers=two)[1]["signals"]
+        assert _req(f"{room}/signals?peerId=c", headers=one)[1]["signals"] == [said]
+    finally:
+        srv.shutdown()
+        srv.server_close()
