@@ -66,7 +66,7 @@ def test_a_frame_inside_its_trim_all_along_the_wall():
     ops = [(50, 1500), (200, 1500), (420, 1500)]
     frames = [_rect(x + 30 + 36 / MM, 400, w - 72, 1130) for x, w in ops]
     got = heights_storey_by_storey([_storey(0, ops)], [{"page_index": 9, "frames": frames, "tokens": ()}])
-    assert len(got) == 3
+    assert [round(r["height_mm"]) for r in got.values()] == [1202] * 3          # as much trim over and under as at the sides
 
 
 def test_a_tag_on_the_plan_and_the_elevation():
@@ -121,3 +121,79 @@ def test_a_tagged_sliding_door_may_run_hard_against_a_cross_wall():
     got = read(frame + beyond + cross)
     assert len(got) == 1 and got[0]["opening_category"] == "sliding_door" and abs(got[0]["gap_width_mm"] - 97 * MM) < 60
     assert read(frame + beyond) == []          # nothing to stop it at that end: no wall, no door
+
+
+def _read(**heights):
+    return {(0, k): {"height_mm": h, "height_page_index": 9, "height_frame_pdf_pts": list(f), "wall_side": side} for k, (h, f, side) in heights.items()}
+
+
+def test_a_wall_read_on_its_own_fills_only_what_the_whole_building_match_left():
+    from pb_residential_opening_heights import add_walls_read_alone
+    read = {(0, "a"): {"height_mm": 1200.0, "height_page_index": 9, "height_frame_pdf_pts": [0, 0, 10, 10]}}
+    add_walls_read_alone(read, _read(a=(1210.0, (0, 0, 10, 10), "top"), b=(1500.0, (20, 0, 30, 10), "top")))
+    assert read[(0, "a")]["height_mm"] == 1200.0 and read[(0, "b")] == {"height_mm": 1500.0, "height_page_index": 9, "height_frame_pdf_pts": [20, 0, 30, 10]}
+
+
+def test_a_wall_that_disagrees_or_takes_anothers_frame_is_left_out_whole():
+    from pb_residential_opening_heights import add_walls_read_alone
+    was = {(0, "a"): {"height_mm": 1200.0, "height_page_index": 9, "height_frame_pdf_pts": [0, 0, 10, 10]}}
+    for alone in (_read(a=(2100.0, (5, 0, 15, 10), "top"), b=(1500.0, (20, 0, 30, 10), "top")),
+                  _read(b=(1500.0, (0, 0, 10, 10), "left"), c=(1500.0, (20, 0, 30, 10), "left"))):
+        read = dict(was)
+        add_walls_read_alone(read, alone)
+        assert read == was
+
+
+def _glazed(st):
+    for o in st["openings"]:
+        o["opening_category"] = "window"
+    return st
+
+
+def test_a_wall_drawn_part_with_trim_and_part_without_gives_window_heights_on_a_line_drawing_only():
+    ops = [(50, 1500), (200, 1500), (420, 1500)]
+    frames = [_rect(x + 30 + less / 2 / MM, 400, w - less, 1130) for (x, w), less in zip(ops, (0, 60, 90))]
+    sheet = {"page_index": 9, "frames": frames, "tokens": ()}
+    got = heights_storey_by_storey([_glazed(_storey(0, ops))], [sheet])
+    assert [round(got[(0, f"o{i}")]["height_mm"]) for i in range(3)] == [1130, 1190, 1220]
+    assert heights_storey_by_storey([_glazed(_storey(0, ops))], [dict(sheet, shaded=True)]) == {}
+    assert heights_storey_by_storey([_storey(0, ops)], [sheet]) == {}                       # doors keep to the plain match
+
+
+def test_a_low_pane_under_a_window_is_part_of_its_height():
+    from pb_residential_opening_heights import drawn_panes
+    ops = [(50, 900), (200, 1500), (420, 2100)]
+    frames = [_rect(x + 30, 400, w, 1000) for x, w in ops]
+    x0, _y0, x1, y1 = frames[0]
+    # its bottom is only the slab line, drawn right along the wall
+    lines = _lines(((x0, y1 + 1), (x1, y1 + 1)), ((x0, y1 + 1), (x0, y1 + 10)), ((x1, y1 + 1), (x1, y1 + 10)), ((0, y1 + 10), (900, y1 + 10)))
+    panes = drawn_panes(lines, MM)
+    assert len(panes) == 1
+    sheet = {"page_index": 9, "frames": frames, "tokens": (), "panes": panes}
+    got = heights_storey_by_storey([_glazed(_storey(0, ops))], [sheet])
+    assert abs(got[(0, "o0")]["height_mm"] - (1000 + 10 * MM)) < 5 and round(got[(0, "o1")]["height_mm"]) == 1000
+    # a strip of trim, a panel touching the frame, a panel taller than the window, and a door are left as they are
+    for pane, st in (((x0, y1 + 1, x1, y1 + 7), _glazed(_storey(0, ops))), ((x0, y1, x1, y1 + 10), _glazed(_storey(0, ops))), ((x0, y1 + 1, x1, y1 + 50), _glazed(_storey(0, ops))), (panes[0], _storey(0, ops))):
+        got = heights_storey_by_storey([st], [dict(sheet, panes=[pane])])
+        assert round(got[(0, "o0")]["height_mm"]) == 1000
+
+
+def test_one_elevation_put_on_two_sheets_is_read_but_two_different_ones_are_not():
+    ops = [(50, 900), (200, 1500), (420, 2100)]
+    sheet = lambda page, h: {"page_index": page, "frames": [_rect(x + 30, 400, w, h) for x, w in ops], "tokens": ()}
+    same = heights_storey_by_storey([_storey(0, ops)], [sheet(8, 1800), sheet(9, 1800)])
+    assert [round(r["height_mm"]) for r in same.values()] == [1800] * 3
+    assert heights_storey_by_storey([_storey(0, ops)], [sheet(8, 1800), sheet(9, 1200)]) == {}
+
+
+def test_a_size_printed_with_a_spaced_dash_gives_the_height():
+    from pb_residential_opening_heights import heights_printed_beside
+
+    words, openings = [], []
+    for i, (high, wide) in enumerate([("1,800", 900), ("600", 2100), ("2,100", 600)]):
+        x = 100.0 + 200.0 * i
+        printed = f"{wide:,}"
+        words += [(x, 50.0, x + 14.0, 56.0, high), (x + 15.5, 50.0, x + 17.0, 56.0, "-"), (x + 18.5, 50.0, x + 32.0, 56.0, printed)]
+        openings.append({"opening_id": f"w{i}", "opening_category": "window", "width_mm": wide, "bounds_pdf_pts": [x, 64.0, x + wide / 35.3, 67.0]})
+    got = heights_printed_beside(openings, words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"w0": 1800.0, "w1": 600.0, "w2": 2100.0}

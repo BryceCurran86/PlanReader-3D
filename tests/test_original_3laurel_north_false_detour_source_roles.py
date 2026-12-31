@@ -49,6 +49,7 @@ def test_original_north_dim_extension_lines_are_not_physical_exterior_walls():
 def test_original_p3_entire_exterior_has_only_source_proven_outside_roles():
     """End-to-end original: two dwellings, no invented join or customer area."""
     from pb_new_exterior_wall_preflight import attempt_source_native_outer_wall_first
+    from pb_source_named_post_path_scope import mark_source_named_post_paths
     from tests.original_source_3laurel import ORIGINAL_SHA256, require_original_3laurel
     import hashlib
 
@@ -60,8 +61,11 @@ def test_original_p3_entire_exterior_has_only_source_proven_outside_roles():
         paths = tuple(page.get_drawings())
         words = tuple(page.get_text("words"))
     # The app's preview admits mitred corner paint; without it #4623's removal of false windows leaves p3 open.
+    # As the live trace runs it (#5312): the post the sheet names is marked as a post before the wall roles are read.
+    marked, posts = mark_source_named_post_paths(paths, paths, words)
+    assert posts == 1
     attempt = attempt_source_native_outer_wall_first(
-        paths, source_words=words, window_source_drawings=paths,
+        paths, source_words=words, window_source_drawings=marked,
         source_page_index=2, admit_wall_joint_paint=True,
     )
     walk = attempt.source_outside_face_walk

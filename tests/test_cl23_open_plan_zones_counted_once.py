@@ -78,3 +78,30 @@ def test_room_is_placed_at_its_plan_label_not_at_a_strip_or_table_label():
     named_number = {"name": "PORCH", "cx": 400, "cy": 300}
     assert labels([named_number, plan], "PORCH", [(401, 301)], house) == [plan]
     assert labels([strip, table], "PORCH", [], house) == [] and labels([plan], "PORCH", [], None) == []
+
+
+def test_a_deck_has_its_own_floor_and_ceiling_totals_and_no_insulation_or_flooring_price():
+    from pb_residential_roof_exterior_costing import compute_live_trade_costing
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+
+    house, both = measure([BED]), measure([BED, ALFRESCO])
+    for total in ("total_ceiling_area_m2", "known_ceiling_projection_subtotal_m2", "floor_totals_by_finish_m2"):
+        assert both[total] == house[total]
+    assert sum(both["outdoor_floor_totals_by_finish_m2"].values()) > 0 and both["outdoor_ceiling_area_m2"] == pytest.approx(12.0)
+    schedule = build_takeoff_schedule({"measurements": both}, regions=[BED, ALFRESCO])
+    rows = {r["key"]: r for r in schedule["rows"]}
+    assert "ALFRESCO" not in rows["floor"]["note"] and "ALFRESCO" in rows["outdoor_floor_read"]["note"]
+    assert rows["floor"]["quantity"] == pytest.approx(sum(house["floor_totals_by_finish_m2"].values()), abs=0.001)
+    assert rows["ceiling_outdoor"]["status"] == "Needs review" and rows["ceiling_outdoor"]["quantity"] == pytest.approx(12.0)
+    assert not [c for c in schedule["checks"] if not c["passed"] and "add up" in c["check"]]
+    priced = {ln["rate_key"]: ln["quantity"] for ln in compute_live_trade_costing({"measurements": both, "schedule": schedule})["lines"]}
+    assert priced["ceilings_lined"] == pytest.approx(15.0) and priced["outdoor_ceiling_lining"] == pytest.approx(12.0)
+    assert priced["flooring_standard"] == pytest.approx(sum(house["floor_totals_by_finish_m2"].values()), abs=0.001)
+    shown = compute_live_trade_costing({"measurements": both, "schedule": schedule}, roof_exterior={"roof_and_drainage": {"roof_plan_reading": {"covered_lining_m2": 11.5}}})
+    assert [ln["quantity"] for ln in shown["lines"] if ln["rate_key"] == "outdoor_ceiling_lining"] == [11.5]       # the same porch, once
+
+
+def test_a_plan_with_only_a_deck_read_says_nothing_about_missing_rooms():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+    rows = {r["key"]: r for r in build_takeoff_schedule({"measurements": measure([ALFRESCO])}, regions=[ALFRESCO])["rows"]}
+    assert "outdoor_floor_read" in rows and "floor" not in rows

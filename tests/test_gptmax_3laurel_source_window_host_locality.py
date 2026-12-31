@@ -27,9 +27,12 @@ def test_original_3laurel_window_preflight_retains_exact_labelled_candidate_set(
         page = document[2]
         drawings = tuple(page.get_drawings())
         words = tuple(page.get_text("words"))
+    # As the live trace runs it (#5312): the post the sheet names is marked as a post before the wall roles are read.
+    from pb_source_named_post_path_scope import mark_source_named_post_paths
+    marked, _posts = mark_source_named_post_paths(drawings, drawings, words)
     result = attempt_source_native_outer_wall_first(
         drawings, source_words=words,
-        window_source_drawings=drawings, source_page_index=2,
+        window_source_drawings=marked, source_page_index=2,
         # As the live trace runs it (#4793): the mitred corner pieces of the
         # wall paint close the outline, not the number-labelled pairs below.
         admit_wall_joint_paint=True,

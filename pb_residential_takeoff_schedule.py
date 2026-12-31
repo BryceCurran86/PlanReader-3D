@@ -560,6 +560,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     courts = [r for r in floors if r.get("open_to_sky")]
     voids = [r for r in floors if r.get("void_to_below")]
     floors = [r for r in floors if not r.get("open_to_sky") and not r.get("void_to_below")]
+    outside_floors = [r for r in floors if r.get("outdoors")]
+    floors = [r for r in floors if not r.get("outdoors")]
     by_finish = {k: v for k, v in (m.get("floor_totals_by_finish_m2") or {}).items() if v}
     if floors:
         total = sum(_num(r.get("finished_installation_area_m2")) or 0.0 for r in floors)
@@ -584,10 +586,19 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                 else f"{', '.join(parted[:3])} has two finishes, parted at the line drawn between its walls. Check where the change falls" if parted else "")
         _existing_and_new(t, "floor", "Floors", "Floor", [(r.get("display_name"), _num(r.get("finished_installation_area_m2"))) for r in floors])
         checks += [_check("Floor finishes add up to the floor total", total, list(by_finish.values()), "m²")]
-    elif regions and not (courts or voids):
+    elif regions and not (courts or voids or outside_floors):
         for key, section, item, who in (("floor", "Floors", "Total floor area", ()), ("ceiling", "Ceilings", "Total ceiling area", ("Plastering", "Painting"))):
             if key == "floor" or not m.get("ceiling_measurements"):
                 add(key, section, item, None, "m²", who, always=True, note="Spaces were found on this plan, but none could be named or measured as a room")
+    if outside_floors:
+        tiled = _num((m.get("outdoor_floor_totals_by_finish_m2") or {}).get("tiles")) or 0.0
+        sizes = [(str(r.get("display_name")), _num(r.get("finished_installation_area_m2"))) for r in outside_floors]
+        unsized = [n for n, a in sizes if a is None]
+        add("outdoor_floor_read", "Floors", "Outdoor floor: decks, porches and balconies", sum(a or 0.0 for _n, a in sizes), "m²", (), status=REVIEW if unsized else MEASURED,
+            note=(f"No area could be measured in: {', '.join(unsized[:6])}. " if unsized else "") + ", ".join(f"{n} {a:,.1f}" for n, a in sizes[:6] if a)
+                 + ". Not in the floor total" + ("" if tiled else ". Not in the price: choose the decking, paving or tiles"))
+        add("outdoor_floor_read.tiles", "Floors", "Tiled outdoor floor", tiled, "m²", ("Tiling",), kind="part", of="outdoor_floor_read")
+
     add("open_court", "Floors", "Courtyard ground, open to the sky", sum(_num(r.get("raw_polygon_area_m2")) or 0.0 for r in courts), "m²", (),
         note="Left out of the floor and ceiling totals")
 
@@ -595,7 +606,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         note="Left out of the floor total")
 
     # Ceilings, measured on their own and never copied from the floor.
-    ceilings = list(m.get("ceiling_measurements") or ())
+    ceilings = [r for r in m.get("ceiling_measurements") or () if not r.get("outdoors")]
+    add("ceiling_outdoor", "Ceilings", "Outdoor ceiling: porches, balconies and covered decks", m.get("outdoor_ceiling_area_m2"), "m²", ("Cladding", "Painting"), status=REVIEW,
+        note="Not in the ceiling total. Keep it only where there is a roof or a floor above with a lining, and check it is not in the patio lining as well")
     if ceilings:
         unread = [str(r.get("display_name")) for r in ceilings if _num(r.get("measured_ceiling_area_m2")) is None]
         known = sum(_num(r.get("measured_ceiling_area_m2")) or 0.0 for r in ceilings)
