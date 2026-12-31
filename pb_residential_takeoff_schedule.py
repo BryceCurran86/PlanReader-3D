@@ -329,6 +329,9 @@ def _hold(row: dict[str, Any], why: str, share: float | None = None) -> None:
     row["note"] = f"{why}{f' (no more than {max(share * 100, 0.1):.1f}% of it)' if small else ''}. {row['note']}".strip()
 
 
+_ROOFED_RE = re.compile(r"\b(?:PORCH|PORTICO|ALFRESCO|VERANDAH?|CARPORT|LOGGIA)\b", re.IGNORECASE)      # by their name, under a roof
+
+
 def _share_still_in_the_walls(key: str, openings: Sequence[Mapping[str, Any]], tags_not_read: Sequence[Mapping[str, Any]], wall_m2: float | None) -> float | None:
     """The most a wall area can be out by for the doors and windows that are not taken out of it."""
     if not wall_m2:
@@ -607,8 +610,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
 
     # Ceilings, measured on their own and never copied from the floor.
     ceilings = [r for r in m.get("ceiling_measurements") or () if not r.get("outdoors")]
-    add("ceiling_outdoor", "Ceilings", "Outdoor ceiling: porches, balconies and covered decks", m.get("outdoor_ceiling_area_m2"), "m²", ("Cladding", "Painting"), status=REVIEW,
-        note="Not in the ceiling total. Keep it only where there is a roof or a floor above with a lining, and check it is not in the patio lining as well")
+    open_above = [str(r.get("display_name")) for r in m.get("ceiling_measurements") or () if r.get("outdoors") and not _ROOFED_RE.search(str(r.get("display_name") or ""))]
+    add("ceiling_outdoor", "Ceilings", "Outdoor ceiling: porches, balconies and covered decks", m.get("outdoor_ceiling_area_m2"), "m²", ("Cladding", "Painting"),
+        status=REVIEW if open_above else ESTIMATE, note="Not in the ceiling total." + (
+            f" Keep it only where there is a roof or a floor above: {', '.join(open_above[:6])}" if open_above else " A porch, alfresco or verandah is taken as lined under its roof"))
     if ceilings:
         unread = [str(r.get("display_name")) for r in ceilings if _num(r.get("measured_ceiling_area_m2")) is None]
         known = sum(_num(r.get("measured_ceiling_area_m2")) or 0.0 for r in ceilings)
@@ -823,6 +828,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     no_width = not drawn and _num(roof.get("fascia_lm")) and not _num(roof.get("eaves_soffit_area_m2")) and roof.get("eave_overhang_basis") == "eave_overhang_not_documented_on_sheets"
     add("soffit", "Roof", "Eaves lining", None if no_width else roof.get("eaves_soffit_area_m2"), "m²", ("Cladding", "Painting"), status=roof_status, always=bool(no_width),
         note=f"No eaves width is given on the plans. Multiply the width by the {_num(roof.get('fascia_lm')):.1f} m of roof edge, or leave it out if the house has no eaves" if no_width else "")
+    if drawn.get("covered_lining_m2"):                       # the roof plan's own figure covers the same porches: said once
+        t.rows[:] = [r for r in t.rows if r["key"] != "ceiling_outdoor"]
     add("soffit_outdoor", "Roof", "Patio, porch and carport lining", drawn.get("covered_lining_m2"), "m²", ("Cladding", "Painting"), status=roof_status,
         note="Under the roof outside the walls, not part of the eaves lining")
     add("soffit_bead", "Roof", "Eaves beading", roof.get("external_soffit_beading_lm"), "lm", ("Carpentry", "Painting"), status=roof_status)

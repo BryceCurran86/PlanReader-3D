@@ -92,7 +92,11 @@ def test_a_deck_has_its_own_floor_and_ceiling_totals_and_no_insulation_or_floori
     rows = {r["key"]: r for r in schedule["rows"]}
     assert "ALFRESCO" not in rows["floor"]["note"] and "ALFRESCO" in rows["outdoor_floor_read"]["note"]
     assert rows["floor"]["quantity"] == pytest.approx(sum(house["floor_totals_by_finish_m2"].values()), abs=0.001)
-    assert rows["ceiling_outdoor"]["status"] == "Needs review" and rows["ceiling_outdoor"]["quantity"] == pytest.approx(12.0)
+    assert rows["ceiling_outdoor"]["status"] == "Estimate", "an alfresco has a roof"
+    deck = dict(ALFRESCO, display_name="DECK")
+    held = next(r for r in build_takeoff_schedule({"measurements": measure([BED, deck])}, regions=[BED, deck])["rows"] if r["key"] == "ceiling_outdoor")
+    assert held["status"] == "Needs review" and "DECK" in held["note"], "a deck may be open to the sky"
+    assert rows["ceiling_outdoor"]["quantity"] == pytest.approx(12.0)
     assert not [c for c in schedule["checks"] if not c["passed"] and "add up" in c["check"]]
     priced = {ln["rate_key"]: ln["quantity"] for ln in compute_live_trade_costing({"measurements": both, "schedule": schedule})["lines"]}
     assert priced["ceilings_lined"] == pytest.approx(15.0) and priced["outdoor_ceiling_lining"] == pytest.approx(12.0)
