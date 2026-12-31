@@ -1429,6 +1429,17 @@ def _not_yet_walled(around_rooms: Sequence[tuple[tuple[float, float], tuple[floa
     return out
 
 
+def _without_open_gaps(missed: Sequence[tuple[tuple[float, float], tuple[float, float]]], gaps_pdf_pts: Sequence[Sequence[float]],
+                       openings: Sequence[Mapping[str, Any]], *, scale_m: float, ox: float, oy: float) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Leave out a room edge that only spans a gap the plan leaves open between two walls, unless a door or a window stands in it."""
+    def placed(b: Sequence[float]) -> list[float]:
+        return [float(v) * scale_m - (ox, oy)[k % 2] for k, v in enumerate(b)]
+
+    holes = [box(*placed(o["bounds_pdf_pts"])).buffer(0.15) for o in openings if len(o.get("bounds_pdf_pts") or ()) == 4]
+    gaps = [LineString([g[:2], g[2:]]).buffer(0.25, cap_style=3) for g in map(placed, gaps_pdf_pts)]
+    return [w for w in missed if any(h.intersects(LineString(w)) for h in holes) or not any(g.contains(LineString(w)) for g in gaps)]
+
+
 def _slots_in_floors(room_entries: Sequence[Mapping[str, Any]], ox: float, oy: float) -> list[Any]:
     """The slots a wall's thickness wide that the floors were traced round."""
     from shapely.affinity import translate
@@ -1469,7 +1480,7 @@ def _without_fittings_and_leaves(internals: Sequence[tuple[tuple[float, float], 
     from shapely.affinity import translate
 
     rooms = [(str(e.get("display_name") or ""), translate(e["poly_m"], -ox, -oy).buffer(0.06, join_style=2)) for e in room_entries]
-    edges = []
+    edges, islands = [], []
     for fx in fixtures:
         b = fx.get("bounds_pt") or ()
         if fx.get("source") == "drawn" and not fx.get("host_kind") and len(b) == 4:
@@ -1477,6 +1488,8 @@ def _without_fittings_and_leaves(internals: Sequence[tuple[tuple[float, float], 
             out = [0.12] * 4                                             # left, top, right, bottom; nothing behind it, where its wall stands
             out[{0: 1, 1: 0, 2: 3, 3: 2}[int(fx.get("turn") or 0) % 4]] = -0.02
             edges.append(box(x0 - out[0], y0 - out[1], x1 + out[2], y1 + out[3]))
+            if fx.get("kind") == "kitchen_island":
+                islands.append(box(x0, y0, x1, y1).buffer(0.2, join_style=2))
     doors = [box(b[0] * scale_m - ox, b[1] * scale_m - oy, b[2] * scale_m - ox, b[3] * scale_m - oy) for b in
              ([float(v) for v in o["bounds_pdf_pts"]] for o in openings if o.get("kind") != "window" and len(o.get("bounds_pdf_pts") or ()) == 4)]
 
@@ -1508,6 +1521,10 @@ def _without_fittings_and_leaves(internals: Sequence[tuple[tuple[float, float], 
         sides = [LineString([(q[0] + d * nx, q[1] + d * ny) for q in (a, b)]) for d in (0.2, -0.2)]
         same = next((name for name, room in rooms if all(room.intersection(side).length > 0.8 * long for side in sides)), None)
         if same is not None:
+            # an island stands free: a line along it that reaches no wall is its own edge or overhang, or the dimension beside it
+            if any(shape.contains(body) for shape in islands) and not any(LineString(w).distance(body) < 0.3 for w in internals if w != (a, b) and not any(
+                    shape.contains(LineString(w)) for shape in islands)):
+                continue
             if any(shape.intersection(body).length > 0.85 * long for shape in edges) or open_leaf(a, b):
                 continue
             shelf = [LineString(w) for w in internals if w != (a, b) and abs((w[1][0] - w[0][0]) * nx + (w[1][1] - w[0][1]) * ny) < 0.05 * math.dist(*w)
@@ -1665,6 +1682,9 @@ def _drawn_swing(
     return ("start" if (hx - sx) * ux + (hy - sy) * uy < mid else "end"), ("left" if across > 0 else "right")
 
 
+TWO_PANEL_LEAST_M = 1.2                                             # as localDoorMotion.ts
+
+
 def _mark_doors_without_a_track(draft_walls: Sequence[Mapping[str, Any]]) -> None:
     """Sliding/cavity doors need a clear adjacent track on their host wall (matching localDoorMotion.ts); the editor refuses the
     whole building over one that claims a track it does not have, so this runs again once the walls have their final lengths."""
@@ -1691,6 +1711,52 @@ def _mark_doors_without_a_track(draft_walls: Sequence[Mapping[str, Any]]) -> Non
                 row.pop("doorMotionUnverified", None)
             else:
                 row["doorMotionUnverified"] = True
+
+
+POCKET_WALL_OFF_LINE_M = 0.10
+
+
+def _cavity_doors_on_one_wall_with_their_pockets(walls: list[dict[str, Any]]) -> int:
+    """A cavity door slides into the wall beside it. Where that wall was read as a second one, a little off the door's line, the two are one wall."""
+    joined = 0
+    for wall in list(walls):
+        if not any(o.get("doorMechanism") == "cavity" and o.get("doorMotionUnverified") for o in wall["openings"]):
+            continue
+        for axis in (0, 1):
+            across = 1 - axis
+            if abs(wall["start"][across] - wall["end"][across]) > 0.01:
+                continue
+            level = wall["start"][across]
+            lo, hi = sorted((wall["start"][axis], wall["end"][axis]))
+            beside = [w for w in walls if w is not wall and w.get("assembly") == wall.get("assembly") and w["heightM"] == wall["heightM"]
+                      and w["levelId"] == wall["levelId"] and abs(w["start"][across] - w["end"][across]) <= 0.01
+                      and abs(w["start"][across] - level) <= POCKET_WALL_OFF_LINE_M
+                      and min(abs(min(w["start"][axis], w["end"][axis]) - hi), abs(max(w["start"][axis], w["end"][axis]) - lo)) <= 0.06]
+            if len(beside) != 1:
+                continue
+            other = beside[0]
+            keep = max((wall, other), key=lambda w: abs(w["end"][axis] - w["start"][axis]))
+            low = min(lo, other["start"][axis], other["end"][axis])
+            high = max(hi, other["start"][axis], other["end"][axis])
+            openings = []
+            for w in (wall, other):
+                way = 1.0 if w["end"][axis] > w["start"][axis] else -1.0
+                for o in w["openings"]:
+                    if way < 0 and (o.get("doorHingeEnd") or o.get("doorSwingSide")):
+                        o["doorHingeEnd"] = "start" if o.get("doorHingeEnd") == "end" else "end"
+                        o["doorSwingSide"] = "right" if o.get("doorSwingSide") == "left" else "left"
+                    at = w["start"][axis] + way * o["offsetM"]
+                    o["offsetM"] = round((at if way > 0 else at - o["widthM"]) - low, 4)
+                    openings.append(o)
+            line = keep["start"][across]
+            wall["start"], wall["end"] = ([low, line], [high, line]) if axis == 0 else ([line, low], [line, high])
+            wall["openings"] = openings
+            walls[:] = [w for w in walls if w is not other]
+            joined += 1
+            break
+    if joined:
+        _mark_doors_without_a_track(walls)
+    return joined
 
 
 def _project_openings_onto_draft_walls(
@@ -1866,7 +1932,8 @@ def _project_openings_onto_draft_walls(
             elif cat == "cavity_slider":
                 entry["doorMechanism"] = "cavity"
             elif cat in ("sliding_door", "robe_slider"):
-                entry["doorMechanism"] = "sliding"
+                # leaves sliding past each other in the opening; one leaf that wide would need its own width of clear wall beside it
+                entry["doorMechanism"] = "two-panel" if w_eff >= TWO_PANEL_LEAST_M else "sliding"
             else:
                 entry["doorMechanism"] = "swing"
                 sw = str(op.get("swing_direction") or "").lower()
@@ -2341,7 +2408,9 @@ def build_vr_editable_design_from_ordered_geometry(
         # the walls around the rooms only when they account for them; otherwise whole rooms would lose their walls and doors.
         around_rooms = sum(math.dist(a, b) for a, b in internal_segs)
         if sum(math.dist(a, b) for a, b in drawn_segs) >= DIRECT_WALL_MIN_SHARE * around_rooms:
-            internal_segs, using_direct_cad_walls = [*drawn_segs, *_not_yet_walled(internal_segs, drawn_segs)], True
+            missed = _without_open_gaps(_not_yet_walled(internal_segs, drawn_segs), source_fx.get("open_gaps_pdf_pts") or (),
+                                        [o for o in page_result.get("openings") or () if isinstance(o, Mapping)], scale_m=scale_m, ox=ox, oy=oy)
+            internal_segs, using_direct_cad_walls = [*drawn_segs, *missed], True
     if not using_direct_cad_walls:
         # too few drawn bars to go by alone, but one that starts at a wall and stands on none yet is a wall inside an open room
         bars = _extract_internal_walls_from_direct_cad_segments(
@@ -2423,6 +2492,7 @@ def build_vr_editable_design_from_ordered_geometry(
         wall_h_m=wall_h_m,
         default_door_h_m=default_door_h_m,
     )
+    _cavity_doors_on_one_wall_with_their_pockets(draft_walls)
 
     # Recover source-boundary tails only after hosting all existing openings.
     # Existing wall identities and the opening assignments are never reselected.

@@ -299,7 +299,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
 
         const material=getPooledMaterial(`opening-hw:${opening.doorHardware??"chrome"}`,()=>hardwareMaterial(opening.doorHardware));
         const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
-        const sliding=["cavity","sliding","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");
+        const sliding=["cavity","sliding","two-panel","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");
         const isExtEntry=profile.role==="external"&&!sliding;
         const extSign=assembly.exteriorSide==="left"?1:-1;
         const hingeAtEnd=opening.doorHingeEnd==="end";

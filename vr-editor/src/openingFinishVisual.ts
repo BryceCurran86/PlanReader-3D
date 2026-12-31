@@ -98,7 +98,7 @@ export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
 /** Exterior sliders are glazed joinery; internal sliders are neutral painted
  * leaves unless a finish is explicitly selected. Presentation only. */
 export function isGlazedSlider(wall:WallVisual,o:WallAdditionOpening){
- return isExteriorBoundaryWall(wall)&&["sliding","stacker","wide-stacker"].includes(o.doorMechanism??"");
+ return isExteriorBoundaryWall(wall)&&["sliding","two-panel","stacker","wide-stacker"].includes(o.doorMechanism??"");
 }
 export function nominalDoorSlab(wall:WallVisual,o:WallAdditionOpening):THREE.Mesh|null{
  if(o.openingKind!=="door"||!openingFits(wall,o)||o.widthM<.25||o.heightM<.25)return null;

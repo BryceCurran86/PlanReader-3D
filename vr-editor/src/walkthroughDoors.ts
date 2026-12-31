@@ -1,4 +1,4 @@
-import {localDoorMotion,swingLeafSpan} from "./localDoorMotion.ts";
+import {localDoorMotion,slidingLeafCount,swingLeafSpan} from "./localDoorMotion.ts";
 import type {WallVisual} from "./buildPlacement.ts";
 import {openingFits,planLength} from "./buildPlacement.ts";
 import {wallAssembly} from "./wallProfiles.ts";
@@ -24,7 +24,7 @@ export function localNavigationWalls(wall:WallVisual,openDoors:ReadonlySet<strin
   if(o.openingKind!=="passage"&&!(door&&(open||!showDoors)))continue;
   if(o.offsetM>end)walls.push({start:at(end),end:at(o.offsetM),halfThickness});
   end=o.offsetM+o.widthM;
-  if(open&&showDoors&&(motion?.kind==="stacker"||motion?.kind==="wide-stacker"))walls.push({start:at(end-o.widthM/(motion.kind==="stacker"?3:4)),end:at(end),halfThickness});
+  if(open&&showDoors&&motion&&slidingLeafCount(motion.kind))walls.push({start:at(end-o.widthM/slidingLeafCount(motion.kind)),end:at(end),halfThickness});
   if(open&&showDoors&&motion?.kind==="swing"){const leaf=swingLeafSpan(o);walls.push(doorSwingSegment(wall,leaf.offset,leaf.width,motion.angle,o.doorHingeEnd));}
  }
  if(end<length)walls.push({start:at(end),end:wall.end,halfThickness});
