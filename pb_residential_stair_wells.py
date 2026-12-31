@@ -33,6 +33,7 @@ FLIGHTS_ROUND_A_WELL = 3
 FEWEST_TREADS_EACH_WAY = 6
 RAIL_GAP_MM = (20.0, 250.0)
 FEWEST_TREADS_TO_A_STOREY = 10
+PIECES_TOUCH_PT = 0.15
 _DIRECTION = re.compile(r"^(UP|DN|DOWN)\b\.?", re.IGNORECASE)
 
 Box = tuple[float, float, float, float]
@@ -41,6 +42,7 @@ Box = tuple[float, float, float, float]
 def _tread_lines(drawings: Any, mm: float) -> dict[str, list[tuple[float, float, float]]]:
     """Axis lines of stair width: ``{"h": [(level, lo, hi)], "v": ...}``, one per level and extent."""
     out: dict[str, set[tuple[float, float, float]]] = {"h": set(), "v": set()}
+    pieces: dict[tuple[str, float], set[tuple[float, float]]] = {}
     for drawing in drawings:
         if drawing.get("color") is None:
             continue
@@ -56,10 +58,22 @@ def _tread_lines(drawings: Any, mm: float) -> dict[str, list[tuple[float, float,
                 continue
             a, b = item[1], item[2]
             dx, dy = abs(b.x - a.x), abs(b.y - a.y)
+            if min(dx, dy) <= 0.3 < max(dx, dy) and max(dx, dy) * mm < WIDTH_MM[0]:
+                axis, at, lo, hi = ("h", 0.5 * (a.y + b.y), min(a.x, b.x), max(a.x, b.x)) if dy <= 0.3 else ("v", 0.5 * (a.x + b.x), min(a.y, b.y), max(a.y, b.y))
+                pieces.setdefault((axis, round(at, 1)), set()).add((lo, hi))
             if dy <= 0.3 and WIDTH_MM[0] <= dx * mm <= WIDTH_MM[1]:
                 out["h"].add((round(0.5 * (a.y + b.y), 1), round(min(a.x, b.x), 1), round(max(a.x, b.x), 1)))
             elif dx <= 0.3 and WIDTH_MM[0] <= dy * mm <= WIDTH_MM[1]:
                 out["v"].add((round(0.5 * (a.x + b.x), 1), round(min(a.y, b.y), 1), round(max(a.y, b.y), 1)))
+    for (axis, at), parts in pieces.items():               # a tread the break line cuts is drawn in pieces, end to end
+        lo = hi = None
+        for p, q in [*sorted(parts), (float("inf"), float("inf"))]:
+            if hi is not None and p <= hi + PIECES_TOUCH_PT:
+                hi = max(hi, q)
+                continue
+            if hi is not None and WIDTH_MM[0] <= (hi - lo) * mm <= WIDTH_MM[1]:
+                out[axis].add((at, round(lo, 1), round(hi, 1)))
+            lo, hi = p, q
     return {axis: sorted(lines) for axis, lines in out.items()}
 
 

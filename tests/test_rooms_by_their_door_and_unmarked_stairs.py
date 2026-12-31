@@ -55,6 +55,16 @@ def test_the_short_piece_of_a_flight_past_its_break_line_still_counts():
     assert well["tread_lines"] == [8], "painted over, it is not there"
 
 
+def test_a_tread_drawn_in_pieces_end_to_end_is_one_tread():
+    whole = treads(cross=(150,))
+    cut = [d for d in whole if d["items"][0][1].y != 175 or d["items"][0][2].y != 175]
+    assert len(cut) == len(whole) - 1
+    joined = cut + [line(100, 175, 140, 175), line(140, 175, 155, 175), line(155, 175, 200, 175)]
+    assert [w["tread_lines"] for w in find_stair_wells(joined, (), (), MM)] == [[8]]
+    gapped = cut + [line(100, 175, 140, 175), line(160, 175, 200, 175)]
+    assert [w["tread_lines"] for w in find_stair_wells(gapped, (), (), MM)] != [[8]], "pieces with a gap between them are not one line"
+
+
 def test_the_stair_comes_off_the_floor_but_not_off_the_walls():
     wells = find_stair_wells(treads(cross=(150,)), (), (), MM)
     (room,) = floor_without_the_stairs([SPACE], wells, MM)
