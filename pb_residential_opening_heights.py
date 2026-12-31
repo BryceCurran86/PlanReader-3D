@@ -1202,6 +1202,20 @@ def _under_its_own_tag(op: Mapping[str, Any], sizes, words: Sequence[Sequence[An
     return size[1 - across] if 0.0 <= size[across] - wide <= ONLY_TAG_UNDER * size[across] else None
 
 
+_DOTTED_SIZE_RE = re.compile(r"(\d,\d{3}|\d{3})\.(\d,\d{3}|\d{3})\.(?:[A-Z.]*)$")      # "1,200.910.XO.DG": a level has no second full stop
+
+
+def _dotted_over_two_lines(words: Sequence[Sequence[Any]]) -> list[tuple[list[float], tuple[float, float, float, float]]]:
+    """"2,340" with ".870." on the line under it is one dotted size."""
+    out = []
+    for one, two in zip(words, words[1:]):
+        first, second = str(one[4]).strip(), str(two[4]).strip()
+        if len(one) > 5 and one[5] == two[5] and re.fullmatch(r"\d,\d{3}|\d{3}", first) and second.startswith(".") and (both := _DOTTED_SIZE_RE.match((first + second).upper())):
+            box = (min(one[0], two[0]), min(one[1], two[1]), max(one[2], two[2]), max(one[3], two[3]))
+            out.append(([_number(v) for v in both.groups()], tuple(float(v) for v in box)))
+    return out
+
+
 def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, page_index: int) -> dict[str, dict[str, Any]]:
     """The height in a size or a size code printed beside an opening ("1,800-900", "AF0918"), where one of its figures is the opening's own width.
 
@@ -1209,7 +1223,7 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
     """
     pairs = []
     for w in _codes_typed_with_a_space(words):
-        both = _SIZE_PAIR_RE.match(str(w[4]).strip().upper())
+        both = _SIZE_PAIR_RE.match(str(w[4]).strip().upper()) or _DOTTED_SIZE_RE.match(str(w[4]).strip().upper())
         if both:
             pairs.append(([_number(v) for v in both.groups()], w, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM))
         elif (code := _CODE_BESIDE_RE.match(str(w[4]).strip().upper())):
@@ -1219,6 +1233,7 @@ def heights_printed_beside(openings: Sequence[Mapping[str, Any]], words: Sequenc
             pairs.append(([float(v) * 100.0 for v in code.groups()], w, BARE_CODE_BESIDE_PT, CODE_WIDTH_AGREES_MM))
     pairs += [(sizes, box, STACKED_SIZE_BESIDE_PT, WIDTH_AGREES_MM) for sizes, box in _stacked_sizes(words)]
     pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _spaced_sizes(words, ("x", "X", "\u00d7", "-", "\u2013"))]
+    pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, WIDTH_AGREES_MM) for sizes, box in _dotted_over_two_lines(words)]
     metres = _sizes_in_metres(words)
     pairs += [(sizes, box, SIZE_BESIDE_OPENING_PT, METRES_AGREE_MM) for sizes, box in metres]
     ways: list[dict[str, dict[str, Any]]] = []

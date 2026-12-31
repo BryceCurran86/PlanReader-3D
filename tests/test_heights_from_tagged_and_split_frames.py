@@ -197,3 +197,20 @@ def test_a_size_printed_with_a_spaced_dash_gives_the_height():
         openings.append({"opening_id": f"w{i}", "opening_category": "window", "width_mm": wide, "bounds_pdf_pts": [x, 64.0, x + wide / 35.3, 67.0]})
     got = heights_printed_beside(openings, words, page_index=0)
     assert {k: v["height_mm"] for k, v in got.items()} == {"w0": 1800.0, "w1": 600.0, "w2": 2100.0}
+
+
+def test_a_dotted_size_gives_the_height_also_when_it_runs_onto_a_second_line():
+    from pb_residential_opening_heights import heights_printed_beside
+
+    words, openings = [], []
+    for i, (printed, wide) in enumerate([("1,200.910.XO.DG", 910), ("600.1,200.XO", 1200), ("1,800.910.", 910)]):
+        x = 100.0 + 200.0 * i
+        words.append((x, 50.0, x + 40.0, 56.0, printed, i, 0, 0))
+        openings.append({"opening_id": f"w{i}", "opening_category": "window", "width_mm": wide, "bounds_pdf_pts": [x, 64.0, x + wide / 35.3, 67.0]})
+    # a cavity slider sized over two lines, with a front door's size a little further off
+    words += [(700.0, 52.0, 715.0, 57.0, "2,340", 8, 0, 0), (700.0, 58.0, 715.0, 63.0, ".870.", 8, 1, 0), (700.0, 88.0, 740.0, 94.0, "2,040.870.", 9, 0, 0)]
+    openings.append({"opening_id": "d", "opening_category": "cavity_slider", "width_mm": 870.0, "bounds_pdf_pts": [700.0, 64.0, 724.6, 67.0]})
+    got = heights_printed_beside(openings, words, page_index=0)
+    assert {k: v["height_mm"] for k, v in got.items()} == {"w0": 1200.0, "w1": 600.0, "w2": 1800.0, "d": 2340.0}
+    # a level is not a size
+    assert not heights_printed_beside(openings, [(*w[:4], "36.510", *w[5:]) for w in words], page_index=0)
