@@ -93,3 +93,11 @@ def test_a_toilet_in_the_open_corner_of_a_laundry_counts_but_the_grain_of_a_benc
     assert "L'DRY" in drawn_toilets([pan(230, 40)], here, mm_per_pt=MM)["rooms"]
     assert "L'DRY" not in drawn_toilets([pan(215, 20), pan(215, 45), pan(245, 60)], here, mm_per_pt=MM)["rooms"]
     assert "GARAGE / LAUNDRY" not in drawn_toilets([pan(230, 40)], [*ROOMS, room("GARAGE / LAUNDRY", 200, 0, 260, 80)], mm_per_pt=MM)["rooms"]
+
+
+def test_a_laundry_tub_in_its_cabinet_is_not_a_toilet():
+    here = [*ROOMS, room("LDRY", 200, 0, 260, 80)]
+    cabinet = line([(223, 33), (237, 33), (237, 51), (223, 51), (223, 33)])
+    assert "LDRY" not in drawn_toilets([pan(230, 40), cabinet], here, mm_per_pt=MM)["rooms"]
+    wall = line([(200, 49), (260, 49)])
+    assert "LDRY" in drawn_toilets([pan(230, 40), wall], here, mm_per_pt=MM)["rooms"], "a wall behind it is no cabinet"

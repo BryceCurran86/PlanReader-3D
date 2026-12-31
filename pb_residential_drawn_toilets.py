@@ -135,6 +135,38 @@ def _rounded_ends(chain, mm_per_pt: float, waver: float = 0.5) -> list[tuple[flo
     return out
 
 
+BOXED_WITHIN_MM, FAR_SIDE_MM, SIDE_DRAWN = 130.0, 450.0, 0.6
+
+
+def _in_a_box(chain, lines, mm_per_pt: float) -> bool:
+    """Whether a line runs close along three sides of a shape and the fourth is not far: a tub's bowl sits in its cabinet, a pan stands free on
+    the floor. The rounded end that was followed is one end of the bowl, so the far side of the cabinet is a bowl's length away."""
+    lo, hi = [min(p[k] for p in chain) for k in (0, 1)], [max(p[k] for p in chain) for k in (0, 1)]
+    slack = 2.0 / mm_per_pt
+
+    def drawn(across: int, edge: float, outward: int, reach: float) -> bool:
+        along = 1 - across
+        return any(abs(a[across] - b[across]) * mm_per_pt < 5.0 and -slack <= (a[across] - edge) * outward <= reach / mm_per_pt
+                   and min(max(a[along], b[along]), hi[along]) - max(min(a[along], b[along]), lo[along]) >= SIDE_DRAWN * (hi[along] - lo[along]) for a, b in lines)
+
+    sides = [(k, edge, way) for k in (0, 1) for edge, way in ((lo[k], -1), (hi[k], 1))]
+    return sum(drawn(*s, BOXED_WITHIN_MM) for s in sides) >= 3 and all(drawn(*s, FAR_SIDE_MM) for s in sides)
+
+
+def _straight_lines(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    out = []
+    for d in drawings:
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                out.append(((float(it[1][0]), float(it[1][1])), (float(it[2][0]), float(it[2][1]))))
+            elif it[0] in ("re", "qu"):
+                r = it[1]
+                c = [(float(r[0]), float(r[1])), (float(r[2]), float(r[1])), (float(r[2]), float(r[3])), (float(r[0]), float(r[3]))] if it[0] == "re" else [
+                    (float(q[0]), float(q[1])) for q in (r[0], r[1], r[3], r[2])]
+                out += list(zip(c, c[1:] + c[:1]))
+    return out
+
+
 def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapping[str, Any]], *, mm_per_pt: float,
                   words: Sequence[Sequence[Any]] = (), page: Any = None) -> dict[str, Any]:
     """The toilets of the rooms: each pan drawn, and where none was read, one to a room that is a toilet or prints WC at its fixture.
@@ -157,11 +189,14 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
     near = [d for d in drawings if (r := d.get("rect")) is not None and r[0] <= x1 and r[2] >= x0 and r[1] <= y1 and r[3] >= y0]
     tag = 150.0 / mm_per_pt
     found: list[dict[str, Any]] = []
+    straight = _straight_lines(near) if any(LAUNDRY_RE.search(n) for n, _ in rooms) else []
     for chain in _chains(_segments(near, mm_per_pt)):
         for x, y in [*_rounded_ends(chain, mm_per_pt), *_rounded_ends(chain, mm_per_pt, WAVER_DEG)]:
             room = min(((p.area, n) for n, p in rooms if p.contains(Point(x, y))), default=None)
             if room is None or not may_hold_one(room[1]) or any(
                     float(w[0]) - tag <= x <= float(w[2]) + tag and float(w[1]) - tag / 2 <= y <= float(w[3]) + tag / 2 for w in printed) or any(math.dist((x, y), f["at"]) * mm_per_pt <= SAME_PAN_MM for f in found):
+                continue
+            if LAUNDRY_RE.search(room[1]) and not WET_ROOM_RE.search(room[1]) and _in_a_box(chain, straight, mm_per_pt):
                 continue
             found.append({"at": (x, y), "room": room[1]})
     for n, p in rooms:          # a laundry has one toilet if any: several such shapes are the grain of a bench top
