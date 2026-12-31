@@ -2007,12 +2007,15 @@ def detect_drawn_plan_openings(
             if resolved(hung) > resolved(doors):
                 gap_rows, doors = kept + framed, hung
     if solid_walls and mm_per_pt and mm_per_pt > 0:
+        from pb_residential_door_frames import in_front_of_a_doorway
+
+        hung_already = [o["bounds_pdf_pts"] for o in doors.get("openings") or ()]
         loose = [a for a in doors.get("abstained_arcs") or () if a.get("reason") == "no_unique_wall_gap_for_closed_leaf"]
         extra = [g for g in gaps_between_solid_walls(
             solid_walls, drawings, [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in loose)],
             mm_per_pt=mm_per_pt, exclude_paths=arc_paths | leaf_paths,
             taken=[g["bounds_pdf_pts"] for g in gap_rows if g["gap_kind"] not in ("open", *SWING_ONLY_GAPS)])
-            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+            if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt) and not in_front_of_a_doorway(g["bounds_pdf_pts"], hung_already, mm_per_pt)]
         if extra:
             gap_rows = [g for g in gap_rows if not any(_overlap(g["bounds_pdf_pts"], e["bounds_pdf_pts"]) for e in extra)] + extra
             doors = detect_swing_doors(drawings, mm_per_pt=mm_per_pt, wall_gaps=gap_rows, words=words,

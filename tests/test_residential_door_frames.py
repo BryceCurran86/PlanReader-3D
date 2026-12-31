@@ -2,7 +2,7 @@
 import fitz
 import pytest
 
-from pb_residential_door_frames import doorways_in_their_frames, rest_of_the_gap
+from pb_residential_door_frames import doorways_in_their_frames, in_front_of_a_doorway, less_the_doorways, rest_of_the_gap
 from pb_residential_swing_door_arcs import SwingArc
 from pb_residential_swings_not_doors import told_apart
 
@@ -101,3 +101,46 @@ def test_a_width_printed_over_a_wall_whose_two_lines_run_through_the_doorway_pla
     assert [g["bounds_pdf_pts"] for g in read([through, corner], figure)] == [[100.0, 41.0, 187.0, 50.0]]
     assert not read([through], figure) and not read([(95, 41, 195, 41), corner], figure)
     assert not read([through, corner], [(135.0, 40.0, 150.0, 50.0, "720")]) and not read([through, corner], [])
+
+
+def lines(*points, together=False):
+    ls = [("l", fitz.Point(*a), fitz.Point(*b)) for a, b in zip(points, points[1:])]
+    row = lambda items: {"type": "s", "color": (0, 0, 0), "fill": None, "width": 0.3, "dashes": "[] 0", "items": items,
+                         "rect": fitz.Rect(min(q[0] for i in items for q in i[1:]), min(q[1] for i in items for q in i[1:]),
+                                           max(q[0] for i in items for q in i[1:]), max(q[1] for i in items for q in i[1:]))}
+    return [row(ls)] if together else [row([i]) for i in ls]
+
+
+def test_frame_blocks_drawn_as_four_separate_lines_are_blocks():
+    four = lambda x0, x1: lines((x0, 100), (x1, 100), (x1, 110), (x0, 110), (x0, 100))
+    (gap,) = doorways_in_their_frames([*four(96, 100), *four(182, 186)], [swing(100, 100, 82)], mm_per_pt=MM)
+    assert gap["gap_width_mm"] == 820.0
+    assert doorways_in_their_frames([*four(96, 100), *four(182, 186)[:3]], [swing(100, 100, 82)], mm_per_pt=MM) == []
+
+
+def test_a_leaf_shuts_into_the_rebate_of_its_frame():
+    step = lambda x, way: lines((x, 100), (x - way * 4, 100), (x - way * 4, 110), (x - way * 2, 110), (x - way * 2, 104), (x, 104), (x, 100), together=True)
+    (gap,) = doorways_in_their_frames([*step(102, 1), *step(180, -1)], [swing(100, 100, 82)], mm_per_pt=MM)
+    assert gap["gap_width_mm"] == 780.0
+    assert doorways_in_their_frames([block(98, 100, 102, 110), block(180, 100, 184, 110)], [swing(100, 100, 82)], mm_per_pt=MM) == []
+
+
+def test_a_frame_drawn_over_a_wall_run_through_is_a_doorway_until_the_wall_is_painted_over_it():
+    wall = {"type": "f", "color": None, "fill": (0.5,) * 3, "width": None, "rect": fitz.Rect(0, 100, 300, 110), "items": [("re", fitz.Rect(0, 100, 300, 110), 1)]}
+    read = lambda *d: doorways_in_their_frames(list(d), [swing(100, 100, 82)], mm_per_pt=MM)
+    assert len(read(wall, HINGE, LATCH)) == 1 and read(HINGE, LATCH, wall) == []
+
+
+def test_tile_lines_along_the_face_of_a_wall_are_no_opening_in_front_of_its_door():
+    door = [100, 100, 182, 110]
+    assert in_front_of_a_doorway([60, 90, 200, 100], [door], MM)
+    assert not in_front_of_a_doorway([190, 90, 300, 100], [door], MM)      # beside it
+    assert not in_front_of_a_doorway([60, 60, 200, 70], [door], MM)        # another wall
+    assert not in_front_of_a_doorway([90, 40, 100, 200], [door], MM)       # runs the other way
+
+
+def test_a_window_read_already_is_not_read_again_as_the_glass_beside_a_door():
+    gap = lambda x0, x1, kind: {"axis": "horizontal", "bounds_pdf_pts": [x0, 100, x1, 110], "gap_width_mm": (x1 - x0) * MM, "gap_kind": kind, "inner_line_intervals_pdf_pts": []}
+    window, wide, door = gap(190, 260, "glazed"), gap(100, 260, "open"), gap(100, 182, "between_drawn_jambs")
+    assert less_the_doorways([window, wide], [door], MM) == [window]
+    assert len(less_the_doorways([wide], [door], MM)) == 1

@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 BLOCK_ALONG_MM = (18.0, 95.0)
 BLOCK_ACROSS_MM = (60.0, 330.0)
 MEETS_MM = 15.0                  # the swing starts and ends on the blocks' own corners
+REBATE_MM = 25.0                 # a leaf shuts into the rebate of a frame drawn with one, a little past its face
 SAME_SIZE_MM = 12.0
 WIDTH_AGREES_MM = 45.0           # the leaf as drawn against the width printed in its doorway
 PAST_THE_LATCH_MM = (40.0, 80.0, 160.0, 260.0)
@@ -19,11 +20,17 @@ LEAST_BESIDE_MM = 300.0          # less than this left of a wider gap is packing
 
 def _blocks(drawings: Sequence[Mapping[str, Any]], mm: float) -> list[tuple[float, float, float, float]]:
     out = []
+    loose: tuple[list, list] = ([], [])                      # lines drawn one by one: (level, from, to), across the page and down it
     for d in drawings:
         ink = d.get("color")
         if ink is None or min(ink) > 0.45:
             continue
         items = d.get("items") or ()
+        if len(items) == 1 and items[0][0] == "l":
+            (ax, ay), (bx, by) = items[0][1], items[0][2]
+            if max(abs(ax - bx), abs(ay - by)) * mm <= BLOCK_ACROSS_MM[1] and min(abs(ax - bx), abs(ay - by)) <= 0.05:
+                k = 0 if abs(ax - bx) >= abs(ay - by) else 1
+                loose[k].append((float(ay), *sorted((float(ax), float(bx)))) if k == 0 else (float(ax), *sorted((float(ay), float(by)))))
         if not (len(items) == 1 and items[0][0] in ("re", "qu") or len(items) == 4 and all(i[0] == "l" for i in items)):
             continue
         x0, y0, x1, y1 = d["rect"]
@@ -35,13 +42,52 @@ def _blocks(drawings: Sequence[Mapping[str, Any]], mm: float) -> list[tuple[floa
             if len(set(ends)) != 4 or any(ends.count(e) != 2 for e in set(ends)):
                 continue
         out.append((float(x0), float(y0), float(x1), float(y1)))
+    return out + _of_four_lines(*loose, mm)
+
+
+def _rebated(drawings: Sequence[Mapping[str, Any]], mm: float) -> list[tuple[float, float, float, float]]:
+    """Frame blocks drawn with the step the leaf shuts against: one closed outline of five to eight square lines."""
+    out = []
+    for d in drawings:
+        ink, items = d.get("color"), d.get("items") or ()
+        if ink is None or min(ink) > 0.45 or not 5 <= len(items) <= 8 or any(i[0] != "l" for i in items):
+            continue
+        x0, y0, x1, y1 = d["rect"]
+        thin, long = sorted(((x1 - x0) * mm, (y1 - y0) * mm))
+        if not (BLOCK_ALONG_MM[0] <= thin <= BLOCK_ALONG_MM[1] and BLOCK_ACROSS_MM[0] <= long <= BLOCK_ACROSS_MM[1]):
+            continue
+        if any(min(abs(i[1][0] - i[2][0]), abs(i[1][1] - i[2][1])) > 0.05 for i in items):
+            continue
+        ends = [(round(q[0], 1), round(q[1], 1)) for i in items for q in (i[1], i[2])]
+        if sum(ends.count(e) == 1 for e in set(ends)) in (0, 2):      # closed, or left open where it started
+            out.append((float(x0), float(y0), float(x1), float(y1)))
     return out
 
 
-def _at(blocks, point, axis: int, way: float, mm: float):
+def _of_four_lines(across: list, down: list, mm: float) -> list[tuple[float, float, float, float]]:
+    """Blocks drawn as four lines, each on its own: every side runs from corner to corner, no further."""
+    key = lambda level, lo, hi: (round(level, 1), round(lo, 1), round(hi, 1))
+    sides, ends = {key(*s) for s in down}, {}
+    for level, lo, hi in across:
+        ends.setdefault((round(lo, 1), round(hi, 1)), {})[round(level, 1)] = (level, lo, hi)
+    out = []
+    for levels in ends.values():
+        rows = sorted(levels.values())
+        for i, (m, lo, hi) in enumerate(rows):
+            for n, _lo, _hi in rows[i + 1:]:
+                if (n - m) * mm > BLOCK_ACROSS_MM[1]:
+                    break
+                thin, long = sorted(((hi - lo) * mm, (n - m) * mm))
+                if (BLOCK_ALONG_MM[0] <= thin <= BLOCK_ALONG_MM[1] and BLOCK_ACROSS_MM[0] <= long <= BLOCK_ACROSS_MM[1]
+                        and key(lo, m, n) in sides and key(hi, m, n) in sides):
+                    out.append((lo, m, hi, n))
+    return out
+
+
+def _at(blocks, point, axis: int, way: float, mm: float, rebated: frozenset = frozenset()):
     """The blocks whose face stands at ``point`` with the block behind it, looking along ``axis`` towards ``way``."""
-    near = MEETS_MM / mm
     for b in blocks:
+        near = (REBATE_MM if b in rebated else MEETS_MM) / mm
         along, across = (b[axis], b[axis + 2]), (b[1 - axis], b[3 - axis])
         face = along[0] if way > 0 else along[1]
         if (abs(face - point[axis]) <= near and across[0] - near <= point[1 - axis] <= across[1] + near
@@ -53,17 +99,22 @@ def _twins(a, b, axis: int, mm: float) -> bool:
     return all(abs(a[k] - b[k]) * mm <= SAME_SIZE_MM for k in (1 - axis, 3 - axis)) and abs((a[axis + 2] - a[axis]) - (b[axis + 2] - b[axis])) * mm <= SAME_SIZE_MM
 
 
-def _shown_as_wall(drawings: Sequence[Mapping[str, Any]], axis: int, lo: float, hi: float, m: float, n: float) -> bool:
-    """Whether the uppermost fill at the middle of the place is a dark one: a wall drawn through and then whited out is a doorway."""
+def _shown_as_wall(drawings: Sequence[Mapping[str, Any]], axis: int, lo: float, hi: float, m: float, n: float, frame: Sequence[Sequence[float]] = ()) -> bool:
+    """Whether the uppermost fill at the middle of the place is a dark one: a wall drawn through and then whited out is a doorway.
+
+    So is a wall drawn through first with the door's ``frame`` drawn on top of it; only a wall painted over the frame took the door out."""
     from shapely.geometry import Point, Polygon
 
+    drawn = [k for k, d in enumerate(drawings) if d.get("color") is not None and (r := d.get("rect")) is not None
+             and any(b[0] - 0.1 <= r[0] and r[2] <= b[2] + 0.1 and b[1] - 0.1 <= r[1] and r[3] <= b[3] + 0.1 for b in frame)]
+    since = max(drawn, default=-1)
     for share in (0.25, 0.5, 0.75):
         spot = (lo + (hi - lo) * share, (m + n) / 2)
         x, y = spot if axis == 0 else spot[::-1]
         top = None
-        for d in drawings:
+        for k, d in enumerate(drawings):
             fill, r = d.get("fill"), d.get("rect")
-            if fill is None or r is None or not (r[0] <= x <= r[2] and r[1] <= y <= r[3]):
+            if k < since or fill is None or r is None or not (r[0] <= x <= r[2] and r[1] <= y <= r[3]):
                 continue
             items = d.get("items") or ()
             ring = [tuple(q) for i in items if i[0] == "l" for q in (i[1], i[2])]
@@ -78,7 +129,8 @@ def doorways_in_their_frames(drawings: Sequence[Mapping[str, Any]], arcs: Sequen
     """A gap for each swing that starts on one frame block and ends on its twin, or for two that meet between twins."""
     if not arcs or not mm_per_pt or mm_per_pt <= 0:
         return []
-    mm, blocks = mm_per_pt, _blocks(drawings, mm_per_pt)
+    mm, blocks, rebated = mm_per_pt, _blocks(drawings, mm_per_pt), frozenset(_rebated(drawings, mm_per_pt))
+    blocks += sorted(rebated)
     found: list[tuple[int, Any, Any]] = []
 
     def add(axis, a, b):
@@ -91,9 +143,9 @@ def doorways_in_their_frames(drawings: Sequence[Mapping[str, Any]], arcs: Sequen
         for end in (arc.start, arc.end):
             axis = 0 if abs(end[0] - arc.centre[0]) >= abs(end[1] - arc.centre[1]) else 1
             way = math.copysign(1.0, end[axis] - arc.centre[axis])
-            behind = list(_at(blocks, arc.centre, axis, -way, mm))
+            behind = list(_at(blocks, arc.centre, axis, -way, mm, rebated))
             hung += [(arc, axis, way, end, b) for b in behind]
-            fits += [(axis, a, b) for a in behind for b in _at(blocks, end, axis, way, mm) if _twins(a, b, axis, mm)]
+            fits += [(axis, a, b) for a in behind for b in _at(blocks, end, axis, way, mm, rebated) if _twins(a, b, axis, mm)]
         if len({f[0] for f in fits}) == 1:                   # a swing that fits both ways says nothing
             add(*fits[0])
     for i, (a, axis, way, end, block) in enumerate(hung):
@@ -107,7 +159,7 @@ def doorways_in_their_frames(drawings: Sequence[Mapping[str, Any]], arcs: Sequen
         box = (lo, m, hi, n) if axis == 0 else (m, lo, n, hi)
         if any(min(box[2], t[2]) - max(box[0], t[0]) > 0.5 and min(box[3], t[3]) - max(box[1], t[1]) > 0.5 for t in taken):
             continue
-        if _shown_as_wall(drawings, axis, lo, hi, m, n):      # a wall painted over a door that was taken out
+        if _shown_as_wall(drawings, axis, lo, hi, m, n, (a, b)):      # a wall painted over a door that was taken out
             continue
         out.append({"axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
                     "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((n - m) * mm, 1), "glazing_line_count": 0,
@@ -253,16 +305,31 @@ def rest_of_the_gap(gap: Mapping[str, Any], frame: Mapping[str, Any], mm_per_pt:
     return out
 
 
+def in_front_of_a_doorway(gap: Sequence[float], doorways: Sequence[Sequence[float]], mm_per_pt: float) -> bool:
+    """Lines along the wall's face, right across a doorway in it: the edge of tiles or a mat, for no opening stands in front of a door."""
+    lies = lambda b: 0 if b[2] - b[0] >= b[3] - b[1] else 1
+    for d in doorways:
+        k = lies(d)
+        if (lies(gap) == k and min(gap[k + 2], d[k + 2]) - max(gap[k], d[k]) >= 0.8 * (d[k + 2] - d[k])
+                and min(abs(gap[1 - k] - d[3 - k]), abs(gap[3 - k] - d[1 - k])) * mm_per_pt <= MEETS_MM):
+            return True
+    return False
+
+
 def less_the_doorways(gaps, doorways, mm_per_pt: float) -> list[dict[str, Any]]:
     """The gaps with the doorways found in them taken out, keeping what a wider one has left beside its door."""
     from pb_residential_wall_gap_openings import _overlap
 
     kept = []
     for g in gaps:
+        if in_front_of_a_doorway(g["bounds_pdf_pts"], [f["bounds_pdf_pts"] for f in doorways], mm_per_pt):
+            continue
         inside = [f for f in doorways if _overlap(g["bounds_pdf_pts"], f["bounds_pdf_pts"])]
         same = [f for f in inside if f["axis"] == g["axis"]]
-        kept += [g] if not inside else rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 else []
+        rest = rest_of_the_gap(g, same[0], mm_per_pt) if len(same) == 1 and g["gap_kind"] != "beside_cross_wall" else []      # that kind only says where a swing may hang
+        # what is left beside the door may be a window read already
+        kept += [g] if not inside else [r for r in rest if not any(o is not g and _overlap(r["bounds_pdf_pts"], o["bounds_pdf_pts"]) for o in gaps)]
     return kept
 
 
-__all__ = ["doorways_of_leaves_that_meet", "less_the_doorways", "doorways_in_their_frames", "doorways_with_their_width_printed", "rest_of_the_gap"]
+__all__ = ["doorways_of_leaves_that_meet", "in_front_of_a_doorway", "less_the_doorways", "doorways_in_their_frames", "doorways_with_their_width_printed", "rest_of_the_gap"]
