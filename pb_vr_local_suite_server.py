@@ -440,6 +440,24 @@ def create_vr_handler(
                 return True, owner
             return False, None
 
+        def _open_house(self) -> str:
+            """The house this browser last opened, from the cookie set on landing."""
+            jar = http.cookies.SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie", "") if hasattr(self, "headers") and self.headers else "")
+            except http.cookies.CookieError:
+                return ""
+            return clean_vr_slug(jar["pr_house"].value) if "pr_house" in jar else ""
+
+        def _room_company(self, house: str = "") -> tuple[bool, str | None]:
+            """Whose rooms this caller is in: the company of the house it can open. The editor sends no sign-in with its calls,
+            so without this every company would share the rooms of the unsigned local mode."""
+            ok, caller = self._caller_company()
+            house = house or self._open_house()
+            if not ok or caller is not None or not house:
+                return ok, caller
+            return self._authorize_workspace(house, _discover_workspace_dir(house, extra_roots))
+
         def _room_key(self, room: str, company: str | None) -> str:
             return f"co-{clean_vr_slug(company)}-{room}" if company else room
 
@@ -534,6 +552,8 @@ def create_vr_handler(
                     if wdir and owner and owner != "__unreadable_owner__" and self._verify_ws_token(wdir.name, owner, tok_param, wdir):
                         cname = f"pr_ws_{clean_vr_slug(wdir.name)}"
                         self._pending_cookies.append(f"{cname}={tok_param}; Path=/; HttpOnly; SameSite=Lax")
+                if clean_vr_slug(ws_param):
+                    self._pending_cookies.append(f"pr_house={clean_vr_slug(ws_param)}; Path=/; HttpOnly; SameSite=Lax")
             comm = router.handle_get(
                 path,
                 client_ip=self.client_address[0] if self.client_address else "127.0.0.1",
@@ -567,20 +587,22 @@ def create_vr_handler(
                 self._send_bytes(200, "image/svg+xml; charset=utf-8", svg_bytes, cache_control="no-store")
                 return
             if path.startswith("/api/vr-studio/session/") and path.endswith("/signals"):
-                if not auth_ok:
+                room_ok, room_company = self._room_company()
+                if not room_ok:
                     self._send_json(403, {"error": "Invalid company authorization."})
                     return
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/signals", 1)[0].strip("/")
                 qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 peer_id = (qs.get("peerId") or [""])[0]
-                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.drain_signals(self._room_key(room, caller_company), peer_id))
+                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.drain_signals(self._room_key(room, room_company), peer_id))
                 return
             if path.startswith("/api/vr-studio/session/") and path.endswith("/state"):
-                if not auth_ok:
+                room_ok, room_company = self._room_company()
+                if not room_ok:
                     self._send_json(403, {"error": "Invalid company authorization."})
                     return
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/state", 1)[0].strip("/")
-                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.get_state(self._room_key(room, caller_company)))
+                self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.get_state(self._room_key(room, room_company)))
                 return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/manifest"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/manifest", 1)[0].strip("/")
@@ -734,13 +756,14 @@ def create_vr_handler(
                 return
             auth_ok, caller_company = self._caller_company()
             if path.startswith("/api/vr-studio/session/") and path.endswith("/signal"):
-                if not auth_ok:
+                room_ok, room_company = self._room_company()
+                if not room_ok:
                     self._send_json(403, {"error": "Invalid company authorization."})
                     return
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/signal", 1)[0].strip("/")
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.push_signal(self._room_key(room, caller_company), body))
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.push_signal(self._room_key(room, room_company), body))
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -753,23 +776,27 @@ def create_vr_handler(
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                     ws_name = str(body.get("workspace") or "").strip()
                     if ws_name:
-                        wdir = _discover_workspace_dir(ws_name, extra_roots)
-                        allowed, _ = self._authorize_workspace(ws_name, wdir)
+                        allowed, _ = self._authorize_workspace(ws_name, _discover_workspace_dir(ws_name, extra_roots))
                         if not allowed:
                             self._send_json(403, {"error": "This 3D house belongs to another company."})
                             return
-                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.update_presence(self._room_key(room, caller_company), body))
+                    room_ok, room_company = self._room_company(ws_name)
+                    if not room_ok:
+                        self._send_json(403, {"error": "This 3D house belongs to another company."})
+                        return
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.update_presence(self._room_key(room, room_company), body))
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
             if path.startswith("/api/vr-studio/session/") and path.endswith("/leave"):
-                if not auth_ok:
+                room_ok, room_company = self._room_company()
+                if not room_ok:
                     self._send_json(403, {"error": "Invalid company authorization."})
                     return
                 room = path.split("/api/vr-studio/session/", 1)[1].rsplit("/leave", 1)[0].strip("/")
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.leave(self._room_key(room, caller_company), str(body.get("peerId") or "")))
+                    self._send_json(200, _GLOBAL_CO_PRESENCE_HUB.leave(self._room_key(room, room_company), str(body.get("peerId") or "")))
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
