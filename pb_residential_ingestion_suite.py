@@ -1280,6 +1280,11 @@ A_BUILDING_SHARE = 0.25
 ROOMS_OF_A_STOREY = 4
 
 
+def _foot_of_a_turned_sheet(rotation: int, x0: float, x1: float, width: float) -> bool:
+    """Whether a shape is at the foot of a sheet stored on its side, where the title block is: the high x of one turned 90, the low x of one turned 270."""
+    return x0 > width * 0.84 if int(rotation) % 360 == 90 else x1 < width * 0.16
+
+
 def _walls_joined_on(walls, others, mm_per_pt: float) -> list[Any]:
     """The walls drawn where a title block usually sits that join on to the building's own, one after another.
 
@@ -1576,7 +1581,7 @@ def trace_outlined_vector_floor_plan(
             if (x1 - x0) > drw_w * 0.65 or (y1 - y0) > drw_h * 0.65:
                 continue
             turned = int(getattr(page, "rotation", 0) or 0) in (90, 270)
-            title_strip = x0 > drw_w * 0.84 if turned else y0 > drw_h * 0.78 or x0 > drw_w * 0.86
+            title_strip = _foot_of_a_turned_sheet(page.rotation, x0, x1, drw_w) if turned else y0 > drw_h * 0.78 or x0 > drw_w * 0.86
             if max(x1 - x0, y1 - y0) * mm_per_pt < 120.0:
                 continue
             # Reject wide cabinetry/robe/vanity/bench/island rectangles (> 340 mm thick)

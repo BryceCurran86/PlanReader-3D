@@ -2401,6 +2401,13 @@ def detect_drawn_plan_openings(
             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt):
                 # what kind of door it is follows from the room it opens into
                 others.append({**g, "opening_category": "open_passage", "evidence_basis": "wall_ends_as_far_apart_as_the_width_printed_at_the_tag"})
+        from pb_residential_sized_openings import garage_doors_drawn_open, openings_by_their_size_code, without_what_is_read
+
+        drawn_segs, said = _axis_segments(drawings, arc_paths), [*words, *tag_words]
+        for reader in (openings_by_their_size_code, garage_doors_drawn_open):
+            read_so_far = [*(doors.get("openings") or ()), *others]
+            others += [g for g in without_what_is_read(reader(drawn_segs, said, mm_per_pt=mm_per_pt), read_so_far)
+                       if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         if angled_walls:
             passages_with_a_door_width(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
             others = [o for o in others if o["opening_category"] != "open_passage" or o.get("label") or (o.get("gap_width_mm") or 1e9) >= LEAST_PASSAGE_MM]
