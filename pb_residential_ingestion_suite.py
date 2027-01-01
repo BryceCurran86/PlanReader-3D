@@ -2404,6 +2404,11 @@ def trace_outlined_vector_floor_plan(
         named_there = openings_named_on_dimension_lines(figures, drw, exterior_wall_envelope, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
         if named_there:
             drawn_openings = dict(drawn_openings, openings=corrected_openings([*(drawn_openings.get("openings") or ()), *named_there], page_index, mm_per_pt, _drawn_lines))
+        from pb_residential_garage_left_out import with_the_garage_left_out
+        exterior_wall_envelope, garages = with_the_garage_left_out(exterior_wall_envelope, regions, names_printed, drw, mm_per_pt=mm_per_pt)
+        if garages:
+            regions = [*regions, *garages]
+            labelled_net_m2 += sum(r["area_m2"] for r in garages)
         exterior_wall_envelope = corrected_outer_wall(exterior_wall_envelope, page_index, mm_per_pt)
         regions = rooms_within_the_drawn_wall(regions, page_index, exterior_wall_envelope, mm_per_pt, OUTDOOR_SPACE_RE.search)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
