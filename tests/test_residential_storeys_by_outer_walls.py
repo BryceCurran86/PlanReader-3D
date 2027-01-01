@@ -174,3 +174,21 @@ def test_the_storey_above_drawn_on_the_ground_plan_picks_the_place_the_treads_le
     assert place_by_stair_treads(lower, upper, 35.28, some, treads(501, 201, 14), [well]) is None
     got = place_by_stair_treads(lower, upper, 35.28, np.concatenate([some, above]), treads(501, 201, 14), [well])
     assert got is not None and abs(got[0] + 320.0) < 1.0 and abs(got[1] + 21.0) < 1.0
+
+
+def test_level_one_is_the_ground_where_no_sheet_speaks_of_a_floor_under_it():
+    from pb_residential_storey_footprints import names_a_floor_under_level_one
+
+    pages, titles = [level(1, GROUND), level(2, UPPER)], {1: "Floor Plan Level 1", 2: "Floor Plan Level 2"}
+    below = lambda says: storeys_by_their_outer_walls(pages, titles, level_one_is_the_ground=lambda: not names_a_floor_under_level_one(says))[1]["storey_below"]
+    assert below(["Storage FFL above natural ground level"]) is False
+    assert below(["GROUND FLOOR PLAN"]) and below(["Basement carpark"])
+    assert storeys_by_their_outer_walls(pages, titles)[1]["storey_below"]
+
+
+def test_a_title_printed_on_two_lines_names_its_storey():
+    from pb_residential_storey_footprints import sheet_storey_title, storey_span
+
+    assert storey_span(sheet_storey_title(["A02-01", "FLOOR PLAN", "GROUND FLOOR", "1:100"])) == (0, 0)
+    assert storey_span(sheet_storey_title(["FLOOR PLAN", "BASE.ENT FLOOR"])) == (-1, -1)
+    assert sheet_storey_title(["FLOOR PLAN", "1:100", "FIRST FLOOR AREA 90 m2"]) is None
