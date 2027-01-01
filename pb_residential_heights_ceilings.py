@@ -275,11 +275,18 @@ TALL_CEILING_MM = 3000.0
 STANDARD_DOOR_SOURCE = "standard_door_height_for_the_ceiling"
 STANDARD_GARAGE_DOOR_HEIGHT_MM = 2400.0
 STANDARD_GARAGE_DOOR_SOURCE = "standard_garage_door_height"
+STANDARD_WINDOW_HEIGHT_MM = 1500.0       # the usual size nearest to windows whose height was read: their glass comes out 7% over
+STANDARD_WINDOW_SOURCE = "standard_window_height"
 
 
 def opening_height_is_assumed(opening: Mapping[str, Any]) -> bool:
     evidence = opening.get("height_evidence") or {}
-    return evidence.get("height_source") in (STANDARD_DOOR_SOURCE, STANDARD_GARAGE_DOOR_SOURCE)
+    return evidence.get("height_source") in (STANDARD_DOOR_SOURCE, STANDARD_GARAGE_DOOR_SOURCE, STANDARD_WINDOW_SOURCE)
+
+
+def window_height_is_assumed(opening: Mapping[str, Any]) -> bool:
+    """A window the plans give no height, taken at the standard one. Windows differ far more than doors, so what rests on it is an estimate."""
+    return (opening.get("height_evidence") or {}).get("height_source") == STANDARD_WINDOW_SOURCE
 
 
 def standard_door_height_mm(ceiling_mm: Any) -> Optional[float]:

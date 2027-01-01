@@ -10,6 +10,8 @@ from typing import Any
 
 import fitz
 
+from pb_residential_heights_ceilings import window_height_is_assumed
+
 KINDS = ("Floors", "Ceilings", "Walls inside rooms", "Outside wall", "Doors and windows", "Take-off lines")
 _COLOURS = {"Floors": (0.05, 0.55, 0.40), "Ceilings": (0.45, 0.25, 0.80), "Walls inside rooms": (0.10, 0.35, 0.90),
             "Outside wall": (0.85, 0.15, 0.15), "Doors and windows": (0.95, 0.50, 0.05), "Take-off lines": (0.85, 0.10, 0.55)}
@@ -89,6 +91,8 @@ def audit_items(page: Mapping[str, Any]) -> list[dict[str, Any]]:
         wide, high = o.get("takeoff_width_mm"), o.get("opening_height_mm")
         size = f"{wide:,.0f} wide" if isinstance(wide, (int, float)) else "Width not read"
         size += f" x {high:,.0f} high" if isinstance(high, (int, float)) else ", height not read"
+        if window_height_is_assumed(o):
+            size += " (standard height, not on the plans)"
         what = str(o.get("opening_category") or "opening").replace("_", " ").capitalize()
         add("Doors and windows", o.get("opening_id"), f"{what} {o['label']}" if o.get("label") else what, size,
             [[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]], filled=True, note=" / ".join(str(n) for n in o.get("adjacent_room_names") or ()))

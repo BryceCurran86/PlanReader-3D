@@ -4,6 +4,8 @@ from __future__ import annotations
 import gzip
 import http.server
 import json
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -15,7 +17,6 @@ from planreader_performance import (
     ContentAddressedDiskCache,
     StageProfiler,
     WallSpatialIndex,
-    audit_cold_start_imports,
     map_pages_bounded,
     quantize_vr_payload,
 )
@@ -171,6 +172,8 @@ def test_pv13_pv18_parallel_quantizer_profiler_memory_guard_and_cold_start() -> 
     assert mem.get("k0") is None
     assert mem.get("k4") == {"v": 4}
 
-    # PV18: Cold-start heavy ML audit
-    audit = audit_cold_start_imports()
-    assert audit["cold_start_clean"] is True
+    # PV18: Cold-start heavy ML audit, in a process of its own: here an earlier test may have loaded the text reader
+    code = "import json, planreader_performance; print(json.dumps(planreader_performance.audit_cold_start_imports()))"
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.splitlines()[-1]) == {"cold_start_clean": True, "eagerly_loaded": []}

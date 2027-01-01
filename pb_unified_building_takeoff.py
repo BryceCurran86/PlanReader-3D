@@ -579,6 +579,9 @@ def build_unified_nine_trade_takeoff(
         ).to_dict()
         for op in openings
     ]
+    for measured, op in zip(bound_openings, openings):
+        if op.get("height_evidence"):
+            measured["height_evidence"] = op["height_evidence"]          # read, typed in or standard: the take-off has to say which
     base_meas = compute_independent_residential_measurements(
         regions,
         bound_openings,
@@ -989,6 +992,9 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     no_height = [o for o in no_height if str(o.get("opening_id")) not in heights]
     if no_height:
         items.append({"category": "openings_without_a_height", "detail": (f"{len(no_height)} openings have" if len(no_height) != 1 else "1 opening has") + " no height on the drawings read, so that area is still inside the wall quantities; enter the height"})
+    standard = sum((o.get("height_evidence") or {}).get("height_source") == "standard_window_height" for o in (evidence.get("unified_nine_trade_takeoff") or {}).get("openings") or ())
+    if standard:
+        items.append({"category": "windows_at_the_standard_height", "detail": f"{standard} window{'s' if standard != 1 else ''} with no height to read, taken at the standard 1,500 mm; check, or enter the height"})
     if evidence.get("storeys_not_stacked"):
         items.append({"category": "storeys_not_stacked", "detail": "several floor plans with no stair drawn on every one; roof and slab are measured on each plan separately and may be counted more than once"})
     nt = evidence.get("unified_nine_trade_takeoff") or {}

@@ -295,6 +295,19 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             exterior_wall_envelope=outer_wall,
         )
     openings=_audit_openings(result.get("openings",()))
+    # a home's windows are in its outside walls: what is still called a window between two rooms is something else
+    from pb_residential_wall_envelope import outline_shape
+    from pb_residential_windows_inside import windows_between_rooms_settled
+    still_windows={str(o.get("opening_id")) for o in openings["openings"] if o.get("opening_category")=="window" and not o.get("schedule_tag")}
+    settled,not_windows=windows_between_rooms_settled(
+        [o for o in result.get("openings") or () if str(o.get("opening_id")) in still_windows],consolidated_regions,words,
+        mm_per_pt=scale or result.get("mm_per_pt"),outline=outline_shape(outer_wall))
+    named={str(o.get("opening_id")):o for o in settled if o.get("opening_category")!="window"}
+    if named or not_windows:
+        gone={str(o["opening_id"]) for o in not_windows}
+        result["openings"]=[named.get(str(o.get("opening_id")),o) for o in result.get("openings") or () if str(o.get("opening_id")) not in gone]
+        if not_windows: result["drawn_opening_audit"]=dict(result.get("drawn_opening_audit") or {},gaps_between_rooms_not_windows=not_windows)
+        openings=_audit_openings(result["openings"])
     from pb_residential_opening_heights import is_a_framed_leaf
     standing_open={str(o.get("opening_id")) for o in openings["openings"] if is_a_framed_leaf(o)}
     if standing_open:
@@ -328,6 +341,10 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     # a garage door the plans give no height is 2,400 mm
     read_heights={**{str(o.get("opening_id")):{"height_mm":STANDARD_GARAGE_DOOR_HEIGHT_MM,"height_source":STANDARD_GARAGE_DOOR_SOURCE}
                      for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="garage_door"},**read_heights}
+    # the owner's rule: a window the plans give no height is 1,500 mm, and what rests on it is an estimate
+    from pb_residential_heights_ceilings import STANDARD_WINDOW_HEIGHT_MM, STANDARD_WINDOW_SOURCE, window_height_is_assumed
+    read_heights={**{str(o.get("opening_id")):{"height_mm":STANDARD_WINDOW_HEIGHT_MM,"height_source":STANDARD_WINDOW_SOURCE}
+                     for o in openings["openings"] if not o.get("opening_height_mm") and opening_height_kind(o.get("opening_category"))=="window"},**read_heights}
     if read_heights:
         openings=_audit_openings([
             dict(o,**{k:read_heights[str(o.get("opening_id"))][k] for k in ("height_mm","sill_height_mm","head_height_mm","opening_category")
@@ -338,7 +355,9 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
                 row["height_evidence"]=read_heights[str(row["opening_id"])]
     # CL14/CL19: a plan is cut at one height, so of two windows one over the other it shows one. The elevation shows both.
     if hasattr(opening_heights,"stacked"):
-        rows={str(o.get("opening_id")):o for o in openings["openings"]}
+        # a standard height proves nothing about which window on the elevation is this one
+        rows={str(o.get("opening_id")):{k:v for k,v in o.items() if k not in ("opening_height_mm","sill_height_mm","head_height_mm")} if window_height_is_assumed(o) else o
+              for o in openings["openings"]}
         over=opening_heights.stacked(page_index,{k:o.get("opening_height_mm") for k,o in rows.items()})
         if over:
             from pb_residential_stacked_windows import further_windows
