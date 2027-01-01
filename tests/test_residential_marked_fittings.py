@@ -275,6 +275,8 @@ def test_glass_standing_out_from_the_wall_before_a_mixer_is_a_shower():
 
     assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass), [box(2000 / MM, 200 / MM, 2400 / MM, 700 / MM)], MM)      # a toilet stands there
     assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass, "BED"), [], MM)
+    assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass, "WC"), [], MM)
+    assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass), [], MM, [(0, 0, 900 / MM, 900 / MM)])       # the room has its shower
     beyond = [((3500 / MM, 0), (3500 / MM, 1800 / MM), 0)]                                             # a line past the room's own wall
     assert not _screened_showers([*beyond, *_mixer(3000, 800)], _wet_plan(beyond), [], MM)
 

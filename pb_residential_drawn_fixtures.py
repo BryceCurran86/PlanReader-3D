@@ -684,6 +684,9 @@ def _sized_trays(words, shapes, plan: "_Plan", mm: float) -> list[tuple[float, f
     pairs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []        # "900x1900" is one tray's size; "1200 HIGH" beside it is no side of it
     for w in words or ():
         x, y, text = (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0, str(w[4]).replace(",", "").strip(" .()")
+        metres = re.fullmatch(r"([0-2]\.\d{1,2})\s*[xX×]\s*([0-2]\.\d{1,2})m?", text)
+        if metres:
+            text = "x".join(str(round(float(v) * 1000.0)) for v in metres.groups())
         if re.fullmatch(r"\d{3,4}(?:\s*[xX×]\s*\d{3,4})?", text) and WET_RE.search(plan.room_at(x, y)):
             sizes = [(x, y, float(n)) for n in re.findall(r"\d{3,4}", text) if 700 <= int(n) <= 2400]
             if len(sizes) == 2:
@@ -787,19 +790,22 @@ def _ringed_trays(shapes, plan: "_Plan", mm: float) -> list[tuple[float, float, 
     return _apart_by_size(fits)
 
 
-def _screened_showers(strokes, plan: "_Plan", taken: Sequence[Polygon], mm: float) -> list[tuple[float, float, float, float]]:
+SHOWERED_RE = re.compile(r"\b(?:BATH|BATHROOM|ENS|ENSUITE|SHR|SHW|SHOWER|WET ROOM)\b", re.IGNORECASE)
+
+
+def _screened_showers(strokes, plan: "_Plan", taken: Sequence[Polygon], mm: float, trays: Sequence[Any] = ()) -> list[tuple[float, float, float, float]]:
     """A shower with no tray: the end of a wet room behind a pane of glass that stands out from the wall, with a mixer or a rose in it."""
     small = [((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0) for a, b, d in strokes if d != 2 and math.dist(a, b) * mm <= 160.0]
     out = []
     for name, room in plan.rooms:
         x0, y0, x1, y1 = room.bounds
-        if not WET_RE.search(name) or room.area * (mm / 1000.0) ** 2 > 14.0:
+        if not SHOWERED_RE.search(name) or any(room.contains(box(*b).centroid) for b in trays) or room.area * (mm / 1000.0) ** 2 > 14.0:
             continue
         for up in (True, False):
             lo, hi = (x0, x1) if up else (y0, y1)
             if (hi - lo) * mm < 1700.0:
                 continue
-            for at, a, b in (r[:3] for r in plan.any_lines[up]):
+            for at, a, b in (r[:3] for r in plan.lines[up]):
                 end = min((lo, hi), key=lambda e: abs(e - at))
                 if not lo < at < hi or not 740.0 <= abs(end - at) * mm <= 1300.0:
                     continue
@@ -815,6 +821,8 @@ def _screened_showers(strokes, plan: "_Plan", taken: Sequence[Polygon], mm: floa
                 strip = (min(at, end), near, max(at, end), far) if up else (near, min(at, end), far, max(at, end))
                 body = box(*strip).buffer(-40.0 / mm)
                 pane = LineString([(at, max(a, near)), (at, min(b, far))] if up else [(max(a, near), at), (min(b, far), at)]).buffer(60.0 / mm, cap_style=2)
+                if plan.walls.intersection(pane).area > 0.35 * pane.area or room.buffer(-80.0 / mm).intersection(pane).area < 0.55 * pane.area:
+                    continue
                 if any(t.intersection(body).area > 0.02 * body.area or t.intersects(pane) for t in taken):          # a bath's edge or a cistern's back is no glass
                     continue
                 inside = [q for q in small if strip[0] < q[0] < strip[2] and strip[1] < q[1] < strip[3]]
@@ -1266,7 +1274,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     trays += apart(_cut_corner_trays(shapes, plan, mm), trays)
     trays += apart(_ringed_trays(shapes, plan, mm), trays)
     trays += apart(_named_trays(words, plan, mm), trays)                                   # its name alone, only where no tray was drawn
-    trays += apart(_screened_showers(strokes, plan, [*taken, *(box(*t["b"]) for t in toilets), *(box(*s["b"]) for s in bowls)], mm), trays)
+    trays += apart(_screened_showers(strokes, plan, [*taken, *(box(*t["b"]) for t in toilets), *(box(*s["b"]) for s in bowls)], mm, trays), trays)
     for b in trays:
         room = plan.room_at((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         if not WET_RE.search(room) or any(t.intersects(box(*b).buffer(-80.0 / mm)) for t in taken):
