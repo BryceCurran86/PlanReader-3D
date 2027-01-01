@@ -304,7 +304,7 @@ def apply(app: Any) -> None:
     app._pb_elevation_registration_v135_applied = True
     base_model_page = app.model_3d_page
 
-    def _model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         with app.st.expander("Registered building geometry · plan ↔ elevations", expanded=True):
             registration_panel(app, workspace)
         return base_model_page(workspace, session_api_key, ai_provider)

@@ -179,7 +179,7 @@ def apply(app: Any) -> None:
     def _v1217_subscription_takeoff_page(
         workspace,
         session_api_key="",
-        ai_provider="OpenAI",
+        ai_provider="Google Gemini",
     ):
         app.hero(workspace)
         workspace_id = int(workspace["id"])
