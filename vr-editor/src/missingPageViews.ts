@@ -17,7 +17,7 @@ export type ViewLine={a:PlanPoint;b:PlanPoint;kind:LineKind};
 export type ViewText={at:PlanPoint;text:string;small?:boolean};
 /** Across the page and up the page; y grows upwards. */
 export type View={lines:ViewLine[];fills:PlanPoint[][];texts:ViewText[];bounds:[number,number,number,number]};
-export type HouseLevel={id:string;y:number;walls:PlacedWall[];ceilings:CeilingDraft[];shell:DraftShell|null;roof:V[][];edges:{a:V;b:V;kind:string}[];/** Edges with no fascia, as where a low roof meets a wall. */ends:{a:V;b:V}[];floor:{a:V;b:V}[]};
+export type HouseLevel={id:string;y:number;walls:PlacedWall[];ceilings:CeilingDraft[];shell:DraftShell|null;roof:V[][];edges:{a:V;b:V;kind:string}[];/** Edges with no fascia, as where a low roof meets a wall. */ends:{a:V;b:V}[];floor:{a:V;b:V}[];/** The roof here is the plain low one the 3D view adds for looks: nothing about it was read or may be measured. */madeUp?:boolean};
 export type House={levels:HouseLevel[];slabs:readonly IndependentSlab[];slabM:number;settings:ShellSettings};
 
 const E=1e-6;
@@ -79,7 +79,7 @@ export function houseOf(sourceLevels:readonly string[],build:Pick<BuildState,"wa
  if(settings.roof!=="off")for(const level of levels)if(level.shell&&!level.roof.length){
   const over=(build.designStoreys??[]).filter(s=>s.above===level.id).flatMap(s=>floorTop(levels.find(l=>l.id===s.id)?.shell));
   if(!over.length)continue;
-  level.roof=threes(lowerRoofDeck(floorTop(level.shell),over,level.shell.heightM),level.y);level.edges=meshEdges(level.roof).map(e=>({...e,kind:"edge"}));
+  level.madeUp=true;level.roof=threes(lowerRoofDeck(floorTop(level.shell),over,level.shell.heightM),level.y);level.edges=meshEdges(level.roof).map(e=>({...e,kind:"edge"}));
  }
  return {levels,slabs,slabM:settings.slabEnabled===false?0:settings.slabMm/1000,settings};
 }

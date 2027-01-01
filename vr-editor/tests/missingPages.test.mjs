@@ -127,3 +127,14 @@ test("a roof on its walls has no gaps and triangles of one sheet have no edges b
  const square=[[[0,0,0],[2,0,0],[2,0,2]],[[0,0,0],[2,0,2],[0,0,2]]];
  assert.ok(Math.abs(sheetEdges(square).reduce((n,e)=>n+Math.hypot(e.b[0]-e.a[0],e.b[2]-e.a[2]),0)-8)<1e-6);
 });
+
+test("the low roof the 3D view adds over a lower storey is never measured on the roof plan",()=>{
+ const h=house({note:null}),up=p=>[p[0]*.5,p[1]];
+ h.build.walls.push(...walls().slice(0,4).map(w=>({...w,proposalId:"up-"+w.proposalId,levelId:"design-storey-2",openings:[],start:up(w.start),end:up(w.end)})));
+ h.build.designStoreys=[{id:"design-storey-2",name:"Storey 2",above:levelId,rise:2.7,floorDepthM:.3,scopeKey}];
+ h.shell={...h.shell,roof:"gable",roofOptions:undefined};
+ const model=houseOf([levelId],h.build,h.shell,[]),low=model.levels.find(l=>l.id===levelId);
+ assert.equal(model.levels.length,2);assert.equal(low.madeUp,true);assert.ok(low.roof.length>0);
+ const pages=makePages(["roof"],h,new Set(accountsFor("roof",h).confirm.map(c=>c.id)),"x");
+ assert.equal(pages.length,1);assert.match(pages[0].title,/over storey 2/);assert.match(pages[0].svg,/not shown or measured here/);
+});

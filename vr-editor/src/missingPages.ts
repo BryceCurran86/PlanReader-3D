@@ -237,7 +237,7 @@ function elevationSheets(house:House):Sheet[]{
  const views=SIDES.map(side=>({side,view:elevation(house,side)})),half:Box[]=[0,1].map(i=>({x:fullPage.x+24,y:fullPage.y+i*(fullPage.h/2+4),w:fullPage.w-24,h:fullPage.h/2-14}));
  const scale=Math.max(...views.map(v=>scaleFor(v.view.bounds[2]-v.view.bounds[0],v.view.bounds[3]-v.view.bounds[1],half[0])));
  const top=(v:View)=>Math.max(...v.lines.map(l=>Math.max(l.a[1],l.b[1])));
- return [0,2].map(i=>({title:`Elevations ${i/2+1} of 2`,notes:["Each view is named by the side of the floor plan it is seen from.","Cladding, gutters and downpipes are not named. Heights are above the lowest floor."],
+ return [0,2].map(i=>({title:`Elevations ${i/2+1} of 2`,notes:["Each view is named by the side of the floor plan it is seen from.","Cladding, gutters and downpipes are not named. Heights are above the lowest floor.",...(house.levels.some(l=>l.madeUp&&l.roof.length)?["The low flat roof over a storey that sticks out was not read from the plans."]:[])],
   body:views.slice(i,i+2).map((v,j)=>viewOn(v.view,half[j],scale,`Elevation ${i+j+1}, ${SIDE_NAMES[v.side]}`,[...house.levels.map((l,n)=>({y:l.y,text:n?`Floor ${n+1}  +${Math.round(l.y*1000)}`:"Floor  0"})),...house.levels.slice(-1).map(l=>({y:l.y+Math.min(...outsideOf(l.walls).map(w=>Math.min(w.heightM,w.endHeightM??w.heightM))),text:"Lowest wall top  +"+Math.round((l.y+Math.min(...outsideOf(l.walls).map(w=>Math.min(w.heightM,w.endHeightM??w.heightM))))*1000)})),{y:top(v.view),text:"Highest point  +"+Math.round(top(v.view)*1000)}])).join("")}));
 }
 function sectionSheets(house:House):Sheet[]{
@@ -246,7 +246,8 @@ function sectionSheets(house:House):Sheet[]{
  return [{title:"Sections",body:views.map((v,i)=>viewOn(v,half[i],scale,`Section ${i?"B":"A"}`)).join(""),notes:["Heights are from the floor to the ceiling lining, in millimetres.","Framing, footings and insulation are not shown: they come from the engineer and the specification."]}];
 }
 function roofSheets(house:House):Sheet[]{
- return house.levels.filter(l=>l.roof.length).map(level=>{
+ const lower=house.levels.some(l=>l.madeUp&&l.roof.length)?["The low roof over a storey that sticks out was not read from the plans, so it is not shown or measured here."]:[];
+ return house.levels.filter(l=>l.roof.length&&!l.madeUp).map(level=>{
   const flat:Flat={lines:[...wallFaces(outsideOf(level.walls),.13,"1.5 1"),...level.edges.filter(e=>e.kind!=="gable").map(e=>({a:[e.a[0],e.a[2]] as PlanPoint,b:[e.b[0],e.b[2]] as PlanPoint,w:e.kind==="fascia"||e.kind==="bargeboard"?.35:.25}))],texts:[]};
   // one arrow on each flat face of the roof, pointing down it
   const faces=new Map<string,{area:number;x:number;z:number;down:PlanPoint;pitch:number}>();
@@ -263,8 +264,8 @@ function roofSheets(house:House):Sheet[]{
    flat.texts.push({at:[p[0],p[1]-.25],text:f.pitch<=.5?"Flat":`${Math.round(f.pitch*10)/10}° fall`,size:2.6,bold:true,clear:true});
   }
   const size=overall(level.edges.flatMap(e=>[[e.a[0],e.a[2]],[e.b[0],e.b[2]]] as PlanPoint[]),.9);flat.lines.push(...size.lines);flat.texts.push(...size.texts);
-  const title=house.levels.filter(l=>l.roof.length).length>1?`Roof plan, over storey ${house.levels.indexOf(level)+1}`:"Roof plan",area=level.shell?.roofM2??0;
-  return {title,body:flatOn(flat,fullPage,title),notes:["Broken lines are the outside walls below. Arrows point down the fall.",...(area?[`Roof area on the slope: ${area.toFixed(1)} m².`]:[]),"Sheeting, battens, trusses and drainage are not shown."]};
+  const title=house.levels.filter(l=>l.roof.length&&!l.madeUp).length>1||house.levels.length>1?`Roof plan, over storey ${house.levels.indexOf(level)+1}`:"Roof plan",area=level.shell?.roofM2??0;
+  return {title,body:flatOn(flat,fullPage,title),notes:["Broken lines are the outside walls below. Arrows point down the fall.",...(area?[`Roof area on the slope: ${area.toFixed(1)} m².`]:[]),"Sheeting, battens, trusses and drainage are not shown.",...lower]};
  });
 }
 function slabSheets(input:MissingPagesInput,house:House):Sheet[]{
