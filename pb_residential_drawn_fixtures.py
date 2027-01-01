@@ -872,7 +872,7 @@ MARKED = {
     "dryer": ("cabinets-clothes-dryer-600-mm-white", (480.0, 760.0, 500.0, 800.0), (600.0, 600.0, 0.85)),
     "dishwasher": ("cabinets-dishwasher-600-mm-stainless-steel", (430.0, 700.0, 500.0, 800.0), (600.0, 590.0, 0.86)),
 }
-MARKS = {"REF": "fridge", "FRIDGE": "fridge", "FR": "fridge", "F/F": "fridge", "REFRIGERATOR": "fridge", "F": "fridge", "REFRIG": "fridge",
+MARKS = {"REF": "fridge", "FS": "fridge", "FRIDGE": "fridge", "FR": "fridge", "F/F": "fridge", "REFRIGERATOR": "fridge", "F": "fridge", "REFRIG": "fridge",
          "PANTRY": "pantry_cabinet", "PTY": "pantry_cabinet", "P'TRY": "pantry_cabinet", "PA": "pantry_cabinet", "P": "pantry_cabinet", "W/O": "oven_tower", "WO": "oven_tower",
          "WM": "washing_machine", "W/M": "washing_machine", "W.M": "washing_machine", "DRY": "dryer", "DRYER": "dryer", "DR": "dryer",
          "DW": "dishwasher", "D/W": "dishwasher", "D.W": "dishwasher", "DISHWASHER": "dishwasher"}

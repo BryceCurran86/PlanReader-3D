@@ -325,3 +325,11 @@ def test_an_island_under_a_bulkhead_line_with_a_wide_overhang():
     kinds, got = s.read(room)
     island = next(f for f in got if f["kind"] == "kitchen_island")
     assert kinds["kitchen_sink"] == 1 and abs(island["width_m"] - 3.0) < 0.06 and abs(island["depth_m"] - 1.07) < 0.06
+
+
+def test_a_fridge_space_marked_fs_holds_a_fridge():
+    s = Sheet()
+    room = kitchen(s)
+    s.line(5100, 500, 5100, 1100), s.line(6000, 500, 6000, 1100), s.word("fs", 5550, 800)
+    kinds, _got = s.read(room)
+    assert kinds["fridge"] == kinds["kitchen_bench"] == 1
