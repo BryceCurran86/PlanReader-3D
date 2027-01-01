@@ -1,8 +1,8 @@
 """Shared ordinary native drawing extraction for read-only source consumers.
 
 Only real PDF page objects are eligible. Cache lifetime follows the
-page, never a process-global document key. Optional-content documents bypass
-these caches because layer visibility can change without a PDF edit.
+page, never a process-global document key. In a document with layers the key
+also holds which layers show, as that can change without a PDF edit.
 Independent verification and extended clip enumeration remain separate.
 Consumers must not mutate rows.
 """
@@ -14,8 +14,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import os
 import pickle
+import zlib
 
-from pb_page_source_digest import has_optional_content, page_source_digest
+from pb_page_source_digest import has_optional_content, layered_source_digest, layers_showing, page_source_digest
 
 _ATTR = "_pb_shared_ordinary_vector_inventory"
 _MAX_PATHS = 20000
@@ -32,6 +33,8 @@ _MAX_RUN_ENTRIES = 64
 _RUN_TEXT = ContextVar("source_run_native_text", default=None)
 _MAX_TEXT_ENTRIES = 600
 _MAX_TEXT_ITEMS = 60000
+_RUN_LETTERING = ContextVar("source_run_native_lettering", default=None)
+_MAX_LETTERING_BYTES = 48 * 1024 * 1024
 
 
 @contextmanager
@@ -52,9 +55,11 @@ def shared_native_inventory_scope():
     bytes_token = _RUN_BYTES.set(_ROOMY_RUN_BYTES if roomy else _MAX_RUN_BYTES)
     token = _RUN_INVENTORY.set(OrderedDict())
     text_token = _RUN_TEXT.set({})
+    lettering_token = _RUN_LETTERING.set({})
     try:
         yield
     finally:
+        _RUN_LETTERING.reset(lettering_token)
         _RUN_TEXT.reset(text_token)
         _RUN_INVENTORY.reset(token)
         _RUN_BYTES.reset(bytes_token)
@@ -63,9 +68,7 @@ def shared_native_inventory_scope():
 def _run_key(page, kind, *options):
     if _RUN_INVENTORY.get() is None or not isinstance(page, fitz.Page):
         return None
-    if has_optional_content(page):
-        return None
-    digest = page_source_digest(page)
+    digest = _layered_identity(page) if has_optional_content(page) else page_source_digest(page)
     return None if digest is None else (digest, kind, *options)
 
 
@@ -123,6 +126,41 @@ def _unedited_file_page(page):
         return None
 
 
+def _layered_identity(page):
+    """What tells a page of a file with layers from every other, its layers as they show now included; None when unknown."""
+    showing = layers_showing(page)
+    if showing is None:
+        return None
+    on_disk = _unedited_file_page(page)
+    return (on_disk, showing) if on_disk is not None else layered_source_digest(page)
+
+
+def _identity(page, *, file_first: bool):
+    if has_optional_content(page):
+        return _layered_identity(page)
+    if file_first:
+        return _unedited_file_page(page) or page_source_digest(page)
+    return page_source_digest(page) or _unedited_file_page(page)
+
+
+def lettering_once(page, read):
+    """``read()``, a page's detailed lettering, once per page in a source run. Every caller gets a copy of its own."""
+    store = _RUN_LETTERING.get()
+    if store is None or not isinstance(page, fitz.Page) or fitz.Page.get_text is not _ORIGINAL_GET_TEXT:
+        return read()
+    identity = _identity(page, file_first=True)
+    if identity is None:
+        return read()
+    payload = store.get(identity)
+    if payload is not None:
+        return pickle.loads(zlib.decompress(payload))
+    value = read()
+    payload = zlib.compress(pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL), 1)
+    if sum(map(len, store.values())) + len(payload) <= _MAX_LETTERING_BYTES:
+        store[identity] = payload
+    return value
+
+
 def once_per_page(page, kind, compute):
     """``compute()`` once per page and ``kind`` in a source run; every caller gets its own independent copy.
 
@@ -131,9 +169,9 @@ def once_per_page(page, kind, compute):
     """
     store = _RUN_TEXT.get()
     if (store is None or not isinstance(page, fitz.Page) or fitz.Page.get_text is not _ORIGINAL_GET_TEXT
-            or fitz.Page.get_drawings is not _ORIGINAL_GET_DRAWINGS or has_optional_content(page)):
+            or fitz.Page.get_drawings is not _ORIGINAL_GET_DRAWINGS):
         return compute()
-    identity = page_source_digest(page) or _unedited_file_page(page)
+    identity = _identity(page, file_first=False)
     if identity is None:
         return compute()
     payload = store.get((identity, kind))
@@ -177,9 +215,9 @@ def page_text(page, option="text"):
     """
     store = _RUN_TEXT.get()
     if (store is None or option not in ("text", "words", "blocks") or not isinstance(page, fitz.Page)
-            or fitz.Page.get_text is not _ORIGINAL_GET_TEXT or has_optional_content(page)):
+            or fitz.Page.get_text is not _ORIGINAL_GET_TEXT):
         return page.get_text(option)
-    identity = _unedited_file_page(page) or page_source_digest(page)
+    identity = _identity(page, file_first=True)
     if identity is None:
         return page.get_text(option)
     found = store.get((identity, option))
@@ -201,7 +239,7 @@ def shared_native_ocr_image(page, dpi):
     if (not isinstance(page, fitz.Page) or fitz.Page.get_pixmap is not _ORIGINAL_GET_PIXMAP
             or type(dpi) is not int or dpi <= 0):
         return None
-    if _RUN_INVENTORY.get() is None:
+    if _RUN_INVENTORY.get() is None or has_optional_content(page):
         return None
     # Avoid retaining a huge raster while a dense CAD geometry pass is live.
     if (float(page.rect.width) * dpi / 72 + 2) * (float(page.rect.height) * dpi / 72 + 2) * 3 > _MAX_RUN_BYTES // 2:
@@ -226,10 +264,12 @@ def shared_native_drawings(page):
         doc is not None
         and not doc.is_closed
         and fitz.Page.get_drawings is _ORIGINAL_GET_DRAWINGS
-        and not has_optional_content(page)
     )
-    clean = eligible and not doc.is_dirty and page.rotation == 0
-    if clean:
+    layered = eligible and has_optional_content(page)
+    clean = eligible and not layered and not doc.is_dirty and page.rotation == 0
+    if layered:
+        identity = _layered_identity(page)
+    elif clean:
         identity = (page.number, page.xref, page.rotation, tuple(page.rect))
     else:
         # PyMuPDF 1.28 temporarily rewrites /Rotate during drawing decode, so

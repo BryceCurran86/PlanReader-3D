@@ -29,10 +29,33 @@ def has_optional_content(page: Any) -> bool:
         return True
 
 
+def layers_showing(page: Any) -> Optional[bytes]:
+    """Digest of every layer the document has and whether it shows now; None when that cannot be read.
+
+    A layer is switched either in the reader, which its own list of switches shows, or by editing the file's settings.
+    """
+    try:
+        doc = page.parent
+        return hashlib.sha256(repr((doc.get_ocgs(), doc.get_layer(), doc.get_layers(), doc.layer_ui_configs())).encode("utf-8", "surrogatepass")).digest()
+    except Exception:  # noqa: BLE001 - whatever the reader cannot tell leaves the page unidentified
+        return None
+
+
 def page_source_digest(page: Any) -> Optional[bytes]:
     """Digest of page source, or None when completeness or live visibility is unknown."""
     if not isinstance(page, fitz.Page) or has_optional_content(page):
         return None
+    return _source_digest(page)
+
+
+def layered_source_digest(page: Any) -> Optional[bytes]:
+    """Digest of the source of a page in a file with layers, its layers as they show now included."""
+    showing = layers_showing(page) if isinstance(page, fitz.Page) else None
+    source = None if showing is None else _source_digest(page)
+    return None if source is None else hashlib.sha256(source + showing).digest()
+
+
+def _source_digest(page: Any) -> Optional[bytes]:
     document = getattr(page, "parent", None)
     try:
         if document is None or document.is_closed or not document.is_pdf or page.xref <= 0:
@@ -72,4 +95,4 @@ def page_source_digest(page: Any) -> Optional[bytes]:
         return None
 
 
-__all__ = ["page_source_digest"]
+__all__ = ["has_optional_content", "layered_source_digest", "layers_showing", "page_source_digest"]
