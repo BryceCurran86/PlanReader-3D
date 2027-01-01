@@ -72,12 +72,16 @@ FRAME = [(0.5, 0, 10.0, 0.0, 100.0, 0), (0.5, 0, 12.0, 0.0, 100.0, 1), (0.5, 1, 
 
 
 def test_a_door_hung_in_a_glass_frame_has_its_doorway():
-    from pb_residential_openings_in_plain_pen import doorways_in_a_glass_frame as read
+    from pb_residential_openings_in_plain_pen import doorways_in_a_glass_frame
+
+    read = lambda segs, arcs, glass=((66.0, 10.0, 90.0, 12.0),), **k: doorways_in_a_glass_frame(segs, arcs, glass=glass, **k)
 
     assert [(o["bounds_pdf_pts"], o["gap_width_mm"]) for o in read(FRAME, [_Arc], mm_per_pt=MM)] == [([40.0, 10.0, 64.0, 12.0], 1200.0)]
     for missing in (0, 1, 2, 3):
         assert read([s for s in FRAME if s[5] != missing], [_Arc], mm_per_pt=MM) == []
     assert read(FRAME, [_Arc], mm_per_pt=MM, taken=[(50.0, 10.0, 60.0, 12.0)]) == []
+    for elsewhere in ((), ((80.0, 10.0, 95.0, 12.0),), ((66.0, 30.0, 90.0, 32.0),)):                 # a solid wall, or glass somewhere else
+        assert read(FRAME, [_Arc], mm_per_pt=MM, glass=elsewhere) == []
 
 
 def test_a_name_hidden_at_sheet_size_is_read_close_up():
@@ -96,3 +100,33 @@ def test_a_name_hidden_at_sheet_size_is_read_close_up():
     assert [n for n, _x, _y in got] == ["ENSUITE"] and cell.contains(box(got[0][1], got[0][2], got[0][1] + 0.1, got[0][2] + 0.1))
     assert read(said("Ensuite", 0.6)) == [] and read(said("SEE NOTE 4")) == [] and read(None) == []
     assert read(said("Ensuite"), names=(("BED 1", 240.0, 90.0), ("WC", 80.0, 90.0))) == []
+
+
+def test_a_code_printed_as_one_word_makes_the_gap_a_cavity_door():
+    from pb_residential_wall_gap_openings import cavity_doors_by_their_code
+
+    def read(text, wide=17.4, **more):
+        o = {"opening_category": "window", "label": None, "bounds_pdf_pts": [10.0, 10.0, 10.0 + wide, 12.0], **more}
+        cavity_doors_by_their_code([o], [_word(text, 18, 8)], mm_per_pt=MM)
+        return o["opening_category"], o.get("printed_width_mm")
+
+    assert read("CSD870") == read("870CSD") == ("cavity_slider", 870.0)
+    assert read("CSD870", wide=36.0) == ("window", None) and read("870") == ("window", None) and read("CSD870", label="W4") == ("window", None)
+
+
+def _landing_case(**room):
+    stair = {"bbox_pdf_pts": [100.0, 100.0, 154.0, 134.0], "width_mm": 2700, "depth_mm": 1700, "area_m2": 4.59, "tread_lines": [7, 7], "directions": []}
+    ring = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    half = lambda x0, x1: {"role": "unclassified_enclosed_region", "region_id": str(x0), "polygon_pdf_pts": ring(x0, 76.0, x1, 98.0), "area_m2": 1.3, **room}
+    return [half(101.0, 126.0), half(128.0, 153.0)], [stair]
+
+
+def test_floor_where_the_flights_turn_goes_with_the_stair():
+    from pb_residential_stair_wells import landings_kept_with_their_stair
+
+    rooms, stairs = landings_kept_with_their_stair(*_landing_case(), MM)
+    assert rooms == [] and stairs[0]["landings_pdf_pts"] == [[100.0, 76.0, 154.0, 100.0]] and stairs[0]["landing_m2"] == 3.24
+    rooms, stairs = landings_kept_with_their_stair(*_landing_case(role="named_region"), MM)
+    assert len(rooms) == 2 and "landings_pdf_pts" not in stairs[0]                          # a hall at the foot of it keeps its floor
+    one = _landing_case()
+    assert len(landings_kept_with_their_stair(one[0][:1], one[1], MM)[0]) == 1              # half the width of it is no landing

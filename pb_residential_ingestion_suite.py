@@ -2224,7 +2224,7 @@ def trace_outlined_vector_floor_plan(
                 ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(missed)]
                 drawn_openings = _openings_in(drw)
             from pb_residential_tags_close_up import sizes_read_close_up
-            sized = sizes_read_close_up(page, drawn_openings.get("openings") or (), ocr_engine, mm_per_pt=mm_per_pt)
+            sized = sizes_read_close_up(page, drawn_openings.get("openings") or (), ocr_engine, mm_per_pt=mm_per_pt, panels=drawn_openings.get("sliding_panels_without_a_name") or ())
             if sized:
                 ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(sized)]
                 drawn_openings = _openings_in(drw)
@@ -2496,10 +2496,12 @@ def trace_outlined_vector_floor_plan(
         regions = sound
         figured_room_matches = {k: v for k, v in figured_room_matches.items() if not k.startswith("outlined-figured-") or any(r["region_id"] == k for r in regions)}
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
-        regions = floor_given_to_its_rooms(
-            exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
-            wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
-            stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
+        def _floor_shared_out(rooms):
+            return floor_given_to_its_rooms(
+                exterior_wall_envelope, rooms, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
+                wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
+                stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
+        regions = _floor_shared_out(regions)
         from pb_residential_flat_types import names_from_flat_types
         from pb_residential_room_cells import PAINTED_FLOOR_BASIS, rooms_between_painted_walls
         from pb_residential_shaded_floor_outline import BASIS as TINTED_FLOOR_BASIS, solid_grey_walls
@@ -2518,6 +2520,10 @@ def trace_outlined_vector_floor_plan(
                 exterior_wall_envelope = {**exterior_wall_envelope, "lift_shafts_pdf_pts": [[[round(x, 2), round(y, 2)] for x, y in s.exterior.coords] for s in shafts]}
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
+        from pb_residential_stair_wells import landings_kept_with_their_stair
+        regions, stair_wells = landings_kept_with_their_stair(regions, stair_wells, mm_per_pt)
+        if any(r.get("name_basis") == "a_door_opens_into_it" for r in regions) and any(r.get("role") == "unclassified_enclosed_region" for r in regions):
+            regions = _floor_shared_out(regions)          # a cupboard along a hall that had no name until its door gave it one
         from pb_residential_room_cells import named_by_what_is_printed_inside, outdoors_kept_outside, without_wall_slits
         from pb_residential_rooms_with_their_area import rooms_with_their_area_printed
         regions = rooms_with_their_area_printed(regions, [*(native_words or ()), *(w[:5] for w in ocr_words or ())], mm_per_pt=mm_per_pt)

@@ -147,6 +147,8 @@ def _between_parking_bays(words, axis: int, p: float, q: float, off: float, mm: 
 
 def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]] = ()) -> dict[str, list[dict[str, Any]]]:
     """``named`` rows ready to be openings, and ``unnamed`` ones with what was drawn but nothing printed to say what it is."""
+    from pb_residential_sized_openings import size_codes
+
     named: list[dict[str, Any]] = []
     unnamed: list[dict[str, Any]] = []
     if not mm_per_pt or mm_per_pt <= 0:
@@ -215,6 +217,13 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
             named.append(dict(row, label=f"{name} {int(high / 100):02d}/{int(wide / 100):02d}", tag_bound=True, named_by=name,
                               height_mm=high, width_mm=wide, printed_width_mm=wide, evidence_basis="panels_as_wide_as_the_size_printed_beside_them",
                               opening_category="window" if not slides else "stacker" if len(chain) >= 3 else "sliding_door"))
+        elif code := next((c for c in size_codes(words or ()) if c["category"] != "garage_door" and c["axis"] == axis and p <= c["at"][axis] <= q
+                           and max(b0 - c["at"][1 - axis], c["at"][1 - axis] - b1, 0.0) * mm <= TAG_REACH_MM and abs(c["width_mm"] - (q - p) * mm) <= 0.03 * c["width_mm"]), None):
+            # panels that pass one another and stand as high as a door are a door, whatever letter its size starts with
+            door = code["category"] == "sliding_door" or code["height_mm"] >= DOOR_HIGH_MM
+            named.append(dict(row, label=code["label"], tag_bound=True, named_by=code["label"], height_mm=code["height_mm"], width_mm=code["width_mm"],
+                              printed_width_mm=code["width_mm"], evidence_basis="panels_as_wide_as_the_size_printed_beside_them",
+                              opening_category="window" if not door else "stacker" if len(chain) >= 3 else "sliding_door"))
         elif _beside_a_flight(segs, axis, p, q, b0, b1, mm) or _between_parking_bays(words, axis, p, q, (b0 + b1) / 2, mm):
             continue
         else:
@@ -222,6 +231,7 @@ def sliding_panel_runs(segs, *, mm_per_pt: float, words: Sequence[Sequence[Any]]
     return {"named": named, "unnamed": unnamed}
 
 
+DOOR_HIGH_MM = 2000.0
 LEAF_STEP_MM = (10.0, 100.0)          # one leaf's line beside the next
 LEAF_TO_WALL_MM = 400.0             # the leaves may be drawn standing a little open
 LEAF_LAP_SHARE = 0.4

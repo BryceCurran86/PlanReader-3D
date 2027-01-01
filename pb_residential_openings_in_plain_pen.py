@@ -151,13 +151,14 @@ def cavity_doors_half_open(segs, _words: Any = (), *, mm_per_pt: float) -> list[
 
 
 
-AT_THE_JAMB_MM = 15.0
+AT_THE_JAMB_MM, GLASS_BESIDE_MM = 15.0, 200.0
 
 
-def doorways_in_a_glass_frame(segs, arcs, *, mm_per_pt: float, taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
+def doorways_in_a_glass_frame(segs, arcs, *, mm_per_pt: float, glass: Sequence[Sequence[float]], taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
     """The doorway of a door hung in a frame of glass, where both faces of the frame are drawn straight past it.
 
-    A short line crosses the frame at the hinge and another where the shut leaf ends, and only one way of shutting the leaf has both."""
+    A short line crosses the frame at the hinge and another where the shut leaf ends, and only one way of shutting the leaf has both.
+    ``glass``: the windows read. One stands in the same frame right beside the door: without it this is a swing against a solid wall."""
     pt, runs = 1.0 / mm_per_pt, _runs_by_axis(segs)
     near = AT_THE_JAMB_MM * pt
     out: list[dict[str, Any]] = []
@@ -172,7 +173,8 @@ def doorways_in_a_glass_frame(segs, arcs, *, mm_per_pt: float, taken: Sequence[S
                   for end in (p, q)]
             bands = {(round(a[1], 1), round(a[2], 1)) for a in at[0] for b in at[1] if abs(a[1] - b[1]) <= near and abs(a[2] - b[2]) <= near}
             bands = {(m, n) for m, n in bands if all(_covered([(lo, hi) for level, lo, hi in runs[k] if abs(level - v) <= near], p, q) >= 0.9 for v in (m, n))}
-            ways += [(k, p, q, m, n) for m, n in bands]
+            ways += [(k, p, q, m, n) for m, n in bands if any(
+                min(g[3 - k], n) - max(g[1 - k], m) >= 0.5 * (n - m) and min(abs(g[k + 2] - p), abs(g[k] - q)) <= GLASS_BESIDE_MM * pt for g in glass)]
         if len(ways) != 1:
             continue
         k, p, q, m, n = ways[0]
