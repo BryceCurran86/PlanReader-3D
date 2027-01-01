@@ -179,6 +179,14 @@ def openings_without_a_height(report):
     return out
 
 
+def windows_at_the_standard_height(report):
+    """How many windows have no height on the plans and are taken at the standard one."""
+    from pb_residential_heights_ceilings import window_height_is_assumed
+
+    return sum(window_height_is_assumed(o) for page in report["pages"]
+               for o in ((page.get("residential_review") or {}).get("unified_nine_trade_takeoff") or {}).get("openings") or ())
+
+
 def _what_is_missing(st, report, source, key):
     """What the plans did not give, page by page, to read here or download."""
     if not hasattr(st, "expander") or not hasattr(st, "download_button"):
@@ -536,13 +544,17 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 if hasattr(st,"rerun"): st.rerun()
         _sized=entered_opening_heights(st.session_state,source)
         _bare=openings_without_a_height(report)
-        if (_bare or _sized) and hasattr(st,"number_input"):
+        _standard=windows_at_the_standard_height(report)
+        if (_bare or _sized or _standard) and hasattr(st,"number_input"):
             from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS
             if _bare:
                 st.info("The plans give no height for "+", ".join(f"{_bare[k]} {OPENING_HEIGHT_KINDS[k]}" for k in OPENING_HEIGHT_KINDS if k in _bare)
                         +". Enter one height for each kind to take them out of the wall areas, or leave 0 and the walls stay marked for review.")
+            if _standard:
+                st.info(f"{_standard} window{'s have' if _standard!=1 else ' has'} no height on the plans and {'are' if _standard!=1 else 'is'} taken at the standard 1,500 mm. "
+                        "Enter another height to use instead, or leave 0.")
             _new={k:float(st.number_input(f"Height of the {OPENING_HEIGHT_KINDS[k]} with none printed (mm)",min_value=0.0,max_value=6000.0,value=float(_sized.get(k,0.0)),
-                                          step=10.0,key=f"ordered_opening_height_{workspace_id}_{document_id}_{k}")) for k in OPENING_HEIGHT_KINDS if k in _bare or k in _sized}
+                                          step=10.0,key=f"ordered_opening_height_{workspace_id}_{document_id}_{k}")) for k in OPENING_HEIGHT_KINDS if k in _bare or k in _sized or (k=="window" and _standard)}
             _new={k:h for k,h in _new.items() if h>=300.0}
             if _new!=_sized and st.button("Use these heights",key=f"ordered_opening_heights_use_{workspace_id}_{document_id}"):
                 st.session_state[f"ordered_opening_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
@@ -636,6 +648,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             st.caption("Electrical points by room, each given to the nearest room name on the electrical plan:")
                             st.dataframe([{"Room": r["room"], "Points": r["total"], "What they are": ", ".join(f"{n} {k}" for k, n in r["points"].items())} for r in points],
                                          use_container_width=True, hide_index=True)
+                        from pb_residential_heights_ceilings import opening_height_is_assumed
                         audit_ops = audit.get("openings") or []
                         if audit_ops:
                             st.caption(f"Opening Schedule ({audit.get('host_bound_count', 0)}/{len(audit_ops)} wall-host bound):")
@@ -649,6 +662,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                         "Rooms": " / ".join(o.get("adjacent_room_names") or ()),
                                         "Width (mm)": o.get("takeoff_width_mm"),
                                         "Height (mm)": o.get("opening_height_mm"),
+                                        "Height from": "Standard, not on the plans" if opening_height_is_assumed(o) else "",
                                     }
                                     for o in audit_ops
                                 ],
