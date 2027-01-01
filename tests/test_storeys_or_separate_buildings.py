@@ -43,3 +43,12 @@ def test_a_bare_floor_plan_beside_the_plan_of_upstairs_is_the_ground_floor():
     found = titles_read_together({6: ["GROUND FLOOR PLAN", "LOFT FLOOR PLAN"], 7: ["Upstairs Floor Plan"], 8: ["Floor Plan", "Stairs"]}, {6: None, 7: None, 8: None})
     assert found == {7: "Upstairs Floor Plan", 8: "GROUND FLOOR PLAN"}
     assert titles_read_together({1: ["Floor Plan"], 2: ["Floor Plan"]}, {1: None, 2: None}) == {1: None, 2: None}
+
+
+def test_a_floor_set_back_from_the_one_below_is_placed_by_its_walls_only_as_a_last_resort():
+    from pb_residential_storey_footprints import place_on
+    lower = Polygon([(0, 90), (100, 90), (100, 0), (350, 0), (350, 90), (520, 90), (520, 280), (0, 280)])
+    upper = Polygon([(20, 100), (120, 100), (120, 25), (290, 25), (290, 120), (390, 120), (390, 290), (20, 290)])
+    assert place_on(lower, upper, 35.3) is None
+    assert place_on(lower, upper, 35.3, last_resort=True) == (-20, -10)
+    assert place_on(box(0, 0, 500, 500), box(20, 20, 120, 120), 35.3, last_resort=True) is None                     # fits any corner

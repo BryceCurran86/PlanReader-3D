@@ -293,8 +293,14 @@ INSIDE_THE_LOWER = 0.95
 MOST_PLACES = 20000
 
 
-def place_on(lower, upper, mm_per_pt: float) -> Optional[tuple[float, float]]:
-    """How far to slide the upper outline, in points, so that it stands on the lower one, or None unless one place is clearly the one."""
+MOST_OF_THE_WALLS, NO_OTHER_PLACE, ALL_INSIDE = 0.5, 0.7, 0.98
+
+
+def place_on(lower, upper, mm_per_pt: float, *, last_resort: bool = False) -> Optional[tuple[float, float]]:
+    """How far to slide the upper outline, in points, so that it stands on the lower one, or None unless one place is clearly the one.
+
+    ``last_resort``: nothing else the sheets draw shows the place, so a floor set back from the one below is placed by half its walls, where it then
+    stands wholly inside and no other place comes near. Against every pair of floors proved by a stair, a lift or shared lines, that is always the same place."""
     import numpy as np
     import shapely
     from shapely.affinity import translate
@@ -315,16 +321,16 @@ def place_on(lower, upper, mm_per_pt: float) -> Optional[tuple[float, float]]:
     share = np.array([shapely.contains_xy(near, pts[:, 0] + x, pts[:, 1] + y).mean() for x, y in places])
     top = int(np.argmax(share))
     away = np.hypot(*(places - places[top]).T) * mm_per_pt > 600.0
-    if away.any() and share[away].max() > CLEARLY_BEST * share[top]:
+    if away.any() and share[away].max() > (NO_OTHER_PLACE if last_resort else CLEARLY_BEST) * share[top]:
         return None
     dx, dy = (float(v) for v in places[top])
     # sheets of one set put every storey at the same place on the page: then fewer shared walls are proof enough
     if float(np.hypot(dx, dy)) * mm_per_pt <= 150.0 and share[top] >= WALLS_AT_THE_SAME_PLACE:
         dx = dy = 0.0
-    elif share[top] < SAME_WALLS:
+    elif share[top] < (MOST_OF_THE_WALLS if last_resort else SAME_WALLS):
         return None
     moved = translate(b, dx, dy)
-    return (dx, dy) if moved.intersection(a).area >= INSIDE_THE_LOWER * moved.area else None
+    return (dx, dy) if moved.intersection(a).area >= (ALL_INSIDE if last_resort else INSIDE_THE_LOWER) * moved.area else None
 
 
 OVERLAP_BY_SHARED_LINES = 0.5
@@ -713,6 +719,8 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
             step = place_by_lifts(lower, upper, scale, lifts_on(int(levels[k]["page_index"])), lifts_on(int(levels[k + 1]["page_index"])),
                                   over_the_ground=order[k] >= 0.0)
             by_lifts = by_lifts or step is not None
+        if step is None:
+            step = place_on(lower, upper, scale, last_resort=True)
         if step is None:
             return {}
         at.append((at[-1][0] + step[0], at[-1][1] + step[1]))
