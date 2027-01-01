@@ -593,7 +593,7 @@ def apply(app:Any)->None:
         if bad:raise RuntimeError("Take-off accuracy gate blocked final publish: "+"; ".join(x["message"] for x in bad[:6]))
         return base_pub(wid,bridge,actor,*args,**kwargs)
     app.publish_job_to_jobhub=publish
-    def page(workspace,key,provider="OpenAI"):
+    def page(workspace,key,provider="Google Gemini"):
         wid=int(workspace["id"]); rows=app.ldf("SELECT id FROM takeoff_rows WHERE workspace_id=? LIMIT 1",(wid,)); audit=issues(app,wid) if not rows.empty else []
         if audit:
             c=sum(x["severity"]=="Critical" for x in audit); w=sum(x["severity"]=="Warning" for x in audit); (app.st.error if c else app.st.warning)(f"Take-off accuracy gate: {c} critical issue(s), {w} warning(s)." if c else f"Take-off accuracy gate: {w} warning(s) need review.")

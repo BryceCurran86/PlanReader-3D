@@ -98,7 +98,7 @@ def apply(app) -> None:
         page_ids: Sequence[int],
         api_key: str,
         model: str,
-        provider: str = "OpenAI",
+        provider: str = "Google Gemini",
     ) -> Dict[str, Any]:
         if not page_ids:
             raise RuntimeError("Select at least one page.")
@@ -443,7 +443,7 @@ EXCLUSION or CLARIFICATION. Return structured data only.
     # than silently limiting the AI to the first six pages.
     original_takeoff_page = app.subscription_takeoff_page
 
-    def subscription_takeoff_page(workspace, session_api_key: str, ai_provider: str = "OpenAI"):
+    def subscription_takeoff_page(workspace, session_api_key: str, ai_provider: str = "Google Gemini"):
         original_multiselect = app.st.multiselect
         original_button = app.st.button
         original_markdown = app.st.markdown
