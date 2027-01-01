@@ -1,5 +1,6 @@
 /** Roof framing cut from the modelled roof itself, so every member lies between a wall and a roof or ceiling that is really there.
  * For looks only: not an engineered layout, member size or tie-down design. */
+import {localFraming} from "./localFraming.ts";
 import {ShapeUtils,Vector2} from "three";
 import type {DraftShell} from "./connectedDraftShell.ts";
 import {localOutline} from "./localOutline.ts";
@@ -48,7 +49,7 @@ function chains(runs:readonly Run[]):Run[][]{
  }
  return out.filter(c=>c[c.length-1].hi-c[0].lo>.3);
 }
-export function cutRoofFraming(shell:DraftShell,spacingM=.9):CutFraming{
+export function cutRoofFraming(shell:DraftShell,spacingM=localFraming().truss):CutFraming{
  const none:CutFraming={trusses:[],plates:[],stations:0,spacingM};
  const groups=shell.roofUnion?.meshes.length?shell.roofUnion.meshes.map(m=>({layer:shell.roofSections?.find(s=>s.id===m.id)?.layer??0,vertices:m.vertices as V[]}))
   :[{layer:0,vertices:(shell.surfaces.find(s=>s.kind==="roof")?.vertices??[]) as V[]}];
