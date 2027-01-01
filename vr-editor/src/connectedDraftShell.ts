@@ -15,7 +15,7 @@ export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:numb
 export const DEFAULT_SHELL:ShellSettings={roof:"off",pitchDeg:22.5,slabMm:100};
 type Vertex=[number,number,number];
 export type ShellSurface={kind:"floor"|"ceiling"|"roof";vertices:Vertex[]};
-export type DraftShell={roofUnion?:RoofUnion;roofSections?:RoofSection[];gableDrafts?:GableDraft[];gableCandidates?:GableDraft[];gableM2?:number;bearingWalls?:readonly PlacedWall[];explicitCeilings?:readonly CeilingDraft[];roofKind?:ShellSettings["roof"];skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>;cutRanges:Record<string,import("./ceilingFeatures.ts").FeatureMeshRange[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
+export type DraftShell={roofUnion?:RoofUnion;roofSections?:RoofSection[];gableDrafts?:GableDraft[];gableCandidates?:GableDraft[];/** Closing pieces over walls set at an angle: drawn, but not offered as an editable gable. */gableInfill?:Vertex[];gableM2?:number;bearingWalls?:readonly PlacedWall[];explicitCeilings?:readonly CeilingDraft[];roofKind?:ShellSettings["roof"];skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>;cutRanges:Record<string,import("./ceilingFeatures.ts").FeatureMeshRange[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
 const EPS=1e-6;
 /** Clip each source plan triangle independently at the ridge. This preserves
  * concave outlines without filling recesses or inventing hips/valleys. */
@@ -118,7 +118,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
  const gableDrafts=(settings.roofOptions?.gables??[]).filter(g=>!g.connection||roofSections.some(s=>s.id===g.connection!.sectionId));
  const roofUnion=intersectRoofSections(roofSections);if(!roofUnion)return null;
  roofM2+=roofUnion.areaM2;
- return {roofUnion,roofSections,gableDrafts,gableCandidates:gableComponents(gableVertices).filter(g=>validGableDrafts([g])),gableM2:gableDrafts.reduce((n,g)=>n+gableArea(g),0),bearingWalls:[...walls],roofKind:settings.roof,surfaces,floorM2:slab?ring.areaM2:0,roofM2,slabM3:slab?ring.areaM2*settings.slabMm/1000:0,ceilingM2:settings.roof==="off"?0:ring.areaM2,heightM:height,levelId:walls[0].levelId};
+ return {roofUnion,roofSections,gableDrafts,gableCandidates:gableComponents(gableVertices).filter(g=>validGableDrafts([g])),gableInfill:gableComponents(gableVertices).filter(g=>!validGableDrafts([g])).flatMap(g=>g.vertices),gableM2:gableDrafts.reduce((n,g)=>n+gableArea(g),0),bearingWalls:[...walls],roofKind:settings.roof,surfaces,floorM2:slab?ring.areaM2:0,roofM2,slabM3:slab?ring.areaM2*settings.slabMm/1000:0,ceilingM2:settings.roof==="off"?0:ring.areaM2,heightM:height,levelId:walls[0].levelId};
 }
 
 /** Local design only: an explicitly marked exterior ring takes precedence.

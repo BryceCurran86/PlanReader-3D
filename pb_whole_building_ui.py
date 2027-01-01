@@ -182,6 +182,7 @@ def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[st
 
 def building_in_3d(report: Mapping[str, Any], pages: Any, job: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """The scene and the editable model of one building, with the take-off lines of each storey."""
+    from pb_plan_pages_for_the_editor import plan_pages_for_the_editor
     from pb_vr_ordered_geometry_exporter import build_multistorey_vr_design_from_ordered_geometry, build_vr_scene_manifest_from_ordered_geometry, takeoff_reference
 
     manifest = build_vr_scene_manifest_from_ordered_geometry(pages[0], workspace_id=f"ws-{job}", project_id=f"PR-{job}", for_editable_overlay=True)
@@ -190,6 +191,7 @@ def building_in_3d(report: Mapping[str, Any], pages: Any, job: str) -> tuple[dic
 
     manifest["takeoffReference"] = takeoff_reference(pages, design)
     manifest["readFromPlan"] = share_from_the_plan(pages)
+    manifest["planPages"] = plan_pages_for_the_editor(report, pages, design)
     return manifest, design
 
 
