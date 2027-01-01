@@ -196,6 +196,17 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       batchParts(trimParts,"Oven glazing edge and handle mounts",trim);
       break;
     }
+    case "washer": {
+      softBox(w,h,d*.94,0,h/2,-d*.03).name="Appliance carcass";
+      box(w*.94,h*.11,d*.02,0,h*.915,d*.45,detail).name="Appliance control fascia";
+      box(w*.2,h*.03,d*.008,w*.26,h*.915,d*.464,lens).name="Appliance status display";
+      disk(Math.min(w,h)*.045,d*.03,0,h*.915,d*.465).name="Programme dial";
+      const r=Math.min(w*.34,h*.27),ring=mesh(new THREE.TorusGeometry(r,r*.09,10,48),0,h*.46,d*.455,detail);ring.scale.z=Math.min(1,d*.02/(r*.09));ring.name="Round door ring";
+      const glass=new THREE.MeshStandardMaterial({color:0x20272a,metalness:.18,roughness:.12});
+      disk(r*.93,d*.012,0,h*.46,d*.45,glass).name="Round door glass";
+      box(w*.94,Math.min(.04,h*.05),d*.01,0,h*.045,d*.445,detail).name="Recessed appliance plinth";
+      break;
+    }
     case "fridge":
     case "dishwasher": {
       softBox(w,h,d*.92,0,h/2,-d*.04).name="Appliance carcass";

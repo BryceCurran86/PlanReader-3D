@@ -1,0 +1,141 @@
+"""Kitchens, laundries and bathrooms drawn in lines: what their letters and their outlines say."""
+from collections import Counter
+
+import fitz
+import pytest
+
+from pb_residential_drawn_fixtures import _Plan, drawn_fixtures
+
+MM = 35.277778
+
+
+class Sheet:
+    def __init__(self):
+        self.doc = fitz.open()
+        self.page = self.doc.new_page(width=300, height=300)
+        self.words = []
+
+    def rect(self, x0, y0, x1, y1, **k):
+        self.page.draw_rect(fitz.Rect(*(v / MM for v in (x0, y0, x1, y1))), width=0.3, **k)
+
+    def line(self, x0, y0, x1, y1):
+        self.page.draw_line((x0 / MM, y0 / MM), (x1 / MM, y1 / MM), width=0.3)
+
+    def ring(self, x, y, r):
+        self.page.draw_circle((x / MM, y / MM), r / MM, width=0.3)
+
+    def word(self, text, x, y):
+        self.words.append((x / MM - 3, y / MM - 3, x / MM + 3, y / MM + 3, text))
+
+    def room(self, name, x0, y0, x1, y1):
+        """A room in double-line walls."""
+        self.rect(x0, y0, x1, y1)
+        self.rect(x0 - 110, y0 - 110, x1 + 110, y1 + 110)
+        return {"display_name": name, "polygon_pdf_pts": [[v / MM for v in p] for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]}
+
+    def read(self, *rooms):
+        walls = []
+        for r in rooms:
+            p = r["polygon_pdf_pts"]
+            walls += [(a, b, 110.0) for a, b in zip(p, p[1:] + p[:1])]
+        got = drawn_fixtures(self.page.get_drawings(), rooms, mm_per_pt=MM, walls=walls, words=self.words)
+        return Counter(f["kind"] for f in got), got
+
+
+def kitchen(s, name="KITCHEN"):
+    room = s.room(name, 500, 500, 6000, 5000)
+    s.line(500, 1100, 6000, 1100)
+    for x in (2000, 2350):
+        s.rect(x, 620, x + 300, 980)
+        s.ring(x + 150, 800, 40)
+    return room
+
+
+def test_a_fridge_a_pantry_and_a_dishwasher_by_their_letters():
+    s = Sheet()
+    room = kitchen(s)
+    for x0, x1, text in ((500, 1100, "PTY"), (5100, 6000, "REF"), (2800, 3400, "DW")):
+        s.line(x0, 500, x0, 1100)
+        s.line(x1, 500, x1, 1100)
+        s.word(text, (x0 + x1) / 2, 800)
+    kinds, got = s.read(room)
+    assert kinds["fridge"] == kinds["pantry_cabinet"] == kinds["dishwasher"] == kinds["kitchen_bench"] == kinds["kitchen_sink"] == 1
+    bench = next(f for f in got if f["kind"] == "kitchen_bench")
+    assert bench["width_m"] == pytest.approx(4.0, abs=0.05)                     # no benchtop over the fridge or the pantry
+    washer = next(f for f in got if f["kind"] == "dishwasher")
+    assert washer["depth_m"] == 0.05 and washer["cy_pt"] * MM == pytest.approx(1100, abs=30)       # its front, under the top
+
+
+def test_letters_with_nothing_drawn_round_them_place_nothing():
+    s = Sheet()
+    room = kitchen(s)
+    s.word("REF", 4500, 3000)
+    assert not s.read(room)[0]["fridge"]
+
+
+def test_a_gas_cooktop_with_square_trivets_is_not_a_double_sink():
+    s = Sheet()
+    room = s.room("KITCHEN", 500, 500, 6000, 5000)
+    s.line(500, 1100, 6000, 1100)
+    s.rect(3000, 560, 3600, 1040)
+    for x in (3020, 3310):
+        s.rect(x, 590, x + 270, 1010)
+        for y in (690, 910):
+            s.ring(x + 135, y, 35)
+    kinds, _ = s.read(room)
+    assert kinds["cooktop"] == 1 and not kinds["kitchen_sink"]
+
+
+def test_a_kitchen_read_as_one_with_a_laundry_is_still_a_kitchen():
+    s = Sheet()
+    room = kitchen(s, "KITCHEN / LAUNDRY")
+    s.word("KITCHEN", 2500, 2500)
+    s.word("LAUNDRY", 5000, 4500)
+    kinds, _ = s.read(room)
+    assert kinds["kitchen_bench"] == 1 and not kinds["laundry_cabinet"]
+
+
+def test_a_laundry_marked_with_one_letter():
+    plan = _Plan([], [], [("LDRY / LIVING / ENTRY", fitz_room())], MM)
+    plan.named = {"L": [(20.0, 20.0)]}
+    assert plan.room_at(22.0, 22.0) == "LDRY" and plan.room_at(120.0, 120.0) == "LIVING / ENTRY"
+
+
+def fitz_room():
+    from shapely.geometry import box
+    return box(0, 0, 150, 150)
+
+
+def test_a_square_basin_on_its_vanity():
+    s = Sheet()
+    room = s.room("ENS", 500, 500, 3000, 3500)
+    s.rect(500, 500, 1700, 1000)
+    s.rect(850, 580, 1330, 910)
+    s.line(1090, 540, 1090, 640)
+    for k in range(40):
+        s.line(100, 4000 + 9 * k, 130, 4000 + 9 * k)
+    assert s.read(room)[0]["vanity"] == 1
+
+
+def test_a_shower_with_its_corner_cut_off():
+    s = Sheet()
+    room = s.room("ENS", 500, 500, 3000, 3500)
+    for a, b in (((510, 510), (1400, 510)), ((1400, 510), (1400, 1000)), ((1400, 1000), (1000, 1400)), ((1000, 1400), (510, 1400)), ((510, 1400), (510, 510))):
+        s.line(*a, *b)
+    s.line(2990, 2000, 2995, 2000)
+    for k in range(40):                                                          # other detail on the sheet
+        s.line(100, 4000 + 9 * k, 130, 4000 + 9 * k)
+    kinds, _ = s.read(room)
+    assert kinds["shower"] == 1
+
+
+def test_a_shower_by_its_name():
+    s = Sheet()
+    room = s.room("BATH", 500, 500, 3000, 3500)
+    s.line(1400, 2600, 1400, 3500)
+    s.line(500, 2600, 1400, 2600)
+    for k in range(40):
+        s.line(100, 4000 + 9 * k, 130, 4000 + 9 * k)
+    assert not s.read(room)[0]["shower"]
+    s.word("Shower", 950, 3000)
+    assert s.read(room)[0]["shower"] == 1

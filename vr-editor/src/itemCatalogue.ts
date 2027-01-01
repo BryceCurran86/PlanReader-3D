@@ -28,7 +28,7 @@ export type FixtureShape =
   | "socket" | "switch" | "port" | "isolator" | "alarm"
   | "downlight" | "batten" | "pendant" | "sconce" | "fan" | "ceiling-fan"
   | "basin" | "toilet" | "bath" | "vanity" | "cabinet" | "bench" | "rail" | "service-box"
-  | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "shower-recess" | "shower-corner" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
+  | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "shower-recess" | "shower-corner" | "oven" | "fridge" | "cooktop" | "dishwasher" | "washer" | "splashback";
 
 type SurfaceVisual = { kind: "surface"; slot: "finish" | "lining"; pattern: Pattern;
   color: number; roughness: number; repeatM?: readonly [number, number] };
@@ -274,6 +274,7 @@ export const ITEM_CATALOGUE: readonly CatalogueItem[] = [
   ...fixtureItems("furniture", [["Three-seat sofa","floor","sofa",[2.1,.82,.86]],["Queen bed","floor","bed",[1.6,.85,2.1]],["Single bed","floor","bed",[.96,.82,1.98]],["Round coffee table","floor","coffee-table",[.8,.42,.8]],["Dining table 1800 mm","floor","dining-table",[1.8,.76,.90]],["Dining chair","floor","dining-chair",[.46,.87,.50]],["Lounge armchair","floor","sofa",[.82,1.02,.99]],["Bedside table","floor","coffee-table",[.51,.62,.50]]], [["Linen",0xc5bba9],["Oak",0xad8965],["Charcoal",0x606365]],"editable furniture sofa bed coffee table"),
   ...fixtureItems("cabinets", cabinets, [["Polar white", 0xe3dfd4], ["Pale oak", 0xad8965],
     ["Walnut", 0x705240], ["Graphite", 0x4e5154]], "cabinet kitchen vanity joinery benchtop worktop"),
+  ...fixtureItems("cabinets", [["Washing machine 600 mm","floor","washer",[.6,.85,.6]],["Clothes dryer 600 mm","floor","washer",[.6,.85,.6]]], [["White",0xeceeed],["Graphite",0x4e5154]], "laundry appliance washing machine clothes dryer washer"),
   ...fixtureItems("cabinets", [["Freestanding oven 600 mm","floor","oven",[.6,.9,.6]],["Freestanding fridge 700 mm","floor","fridge",[.7,1.75,.68]],["Dishwasher 600 mm","floor","dishwasher",[.6,.85,.59]],["Induction cooktop 600 mm","worktop","cooktop",[.6,.045,.52]]], [["Stainless steel",0xa7a9a7,.65],["Matte black",0x333638,.12]], "kitchen appliance oven refrigerator fridge cooktop dishwasher"),
   ...fixtureItems("cabinets", [["Splashback panel 1200 × 600 mm","wall","splashback",[1.2,.6,.012]],["Splashback tile panel 1800 × 600 mm","wall","splashback",[1.8,.6,.014],6]], [["Warm white",0xeeeae1],["Sage",0x9fae9b],["Charcoal",0x4e5355]], "independent kitchen splashback wall tile panel"),
   ...doorFinishes.map(([label, color, pattern]) => surface("doors", label, ["opening"], color,

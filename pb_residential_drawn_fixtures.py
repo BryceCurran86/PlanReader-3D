@@ -222,6 +222,7 @@ class _Plan:
         self.past = past                       # how far beyond a fitting the floor is looked for
         self.mm, self.rooms, self.strokes = mm, rooms, strokes
         self.joined: list[Any] = []
+        self.named: dict[str, list[tuple[float, float]]] = {}      # where each word of the plan is printed
         self.tops: list[Any] = []              # outlines the size of a cooktop
         self.outlines: list[Any] = []          # every closed outline drawn, for an island whose long line is broken by its stools
         self.lines = {up: _long_lines(strokes, mm, up) for up in (False, True)}
@@ -244,7 +245,31 @@ class _Plan:
         self.floor = unary_union([floor, *(h for h in islands if not h.buffer(-180.0 / mm).is_empty)])
 
     def room_at(self, x: float, y: float) -> str:
-        """The room a fitting stands in or, where the room was traced round its bench, stands beside."""
+        """The room a fitting stands in or, where the room was traced round its bench, stands beside. Where a kitchen was read as one with a
+        bathroom or a laundry, the name printed nearest says which of them it is."""
+        name = self._room_at(x, y)
+        parts = name.split(" / ")
+        other = [p for p in parts if WET_RE.search(p) or LAUNDRY_RE.search(p)]
+        if not other or not re.search(r"KIT|KTCH|PANTRY|DINING|LIVING|MEALS|FAMILY", name, re.IGNORECASE):
+            return name
+        best = None
+        for p in parts:
+            for w in re.findall(r"[A-Z']{3,}", p.upper()):
+                for q in self.named.get(w, ()):
+                    d = math.dist(q, (x, y))
+                    best = (d, p) if best is None or d < best[0] else best
+        laundry = next((p for p in other if LAUNDRY_RE.search(p)), None)
+        if laundry and (best is None or best[1] != laundry):         # a flat's laundry is often marked with its first letter alone
+            marks = [math.dist(q, (x, y)) * self.mm for w in ("L", "LDY", "LDRY", "LAUNDRY", "L'DRY", "WM") for q in self.named.get(w, ())]
+            if marks and min(marks) <= 1100.0 and (best is None or min(marks) < best[0] * self.mm):
+                return laundry
+            if best is None and len(other) == 1:
+                best = (0.0, "")
+        if best and best[1] in other:
+            return best[1]
+        return " / ".join(p for p in parts if p not in other) if best else name
+
+    def _room_at(self, x: float, y: float) -> str:
         here = Point(x, y)
         inside = [(p.area, n) for n, p in self.rooms if p.contains(here)]
         if inside:
@@ -431,7 +456,7 @@ class _Plan:
             o["long"] = (o["b"][k + 2] - o["b"][k]) * mm
 
 
-def _bowls_and_burners(shapes, words, mm: float, wet=None, kitchen=None):
+def _bowls_and_burners(shapes, words, mm: float, wet=None, kitchen=None, living=None):
     circles = [s for s in shapes if s["round"] > 0.84 and s["short"] > 0.8 * s["long"]]
     drains = [s for s in circles if 18.0 <= s["long"] <= 125.0]
     burners = [s for s in circles if 45.0 <= s["long"] <= 300.0]
@@ -447,17 +472,45 @@ def _bowls_and_burners(shapes, words, mm: float, wet=None, kitchen=None):
         inner = any(o is not s and 0.3 * s["poly"].area < o["poly"].area < 0.93 * s["poly"].area and s["poly"].buffer(6.0 / mm).contains(o["poly"])
                     and o["poly"].centroid.distance(middle) * mm < 0.22 * s["long"] for o in tubs)
         drain = any(s["poly"].contains(d["poly"].centroid) and d["long"] < 0.5 * s["short"] for d in drains)
-        if (inner and s["corners"] >= 6) or (drain and (s["corners"] >= 5 or (s["short"] >= 250.0 and wet is not None and wet.contains(middle)))):
+        if (inner and (s["corners"] >= 6 or (s["short"] >= 320.0 and wet is not None and wet.contains(middle)))) or (drain and (s["corners"] >= 5 or (s["short"] >= 250.0 and wet is not None and wet.contains(middle)))):
             bowls.append(s)
             continue
         # drawn as an outline alone: a round basin on its vanity, a round-cornered sink in the kitchen
         if wet is not None and s["round"] > 0.9 and 300.0 <= s["short"] <= 480.0 and wet.contains(middle) and any(
                 o["fills"] >= 0.97 and 400.0 <= o["short"] <= 750.0 and 500.0 <= o["long"] <= 2400.0 and o["poly"].contains(s["poly"].buffer(-10.0 / mm)) for o in shapes):
             bowls.append(s)
+        elif wet is not None and s["fills"] >= 0.97 and 270.0 <= s["short"] <= 450.0 and 330.0 <= s["long"] <= 620.0 and s["long"] >= 1.1 * s["short"] and wet.contains(middle) and any(
+                o["fills"] >= 0.97 and 400.0 <= o["short"] <= 650.0 and 650.0 <= o["long"] <= 2400.0 and o["poly"].contains(s["poly"].buffer(-8.0 / mm))
+                and abs(o["h"] - s["h"]) * 1.0 >= 40.0 and abs(o["w"] - s["w"]) >= 40.0 for o in shapes):
+            bowls.append(s)                     # a square basin with clear top all round it
         elif kitchen is not None and s["fills"] >= 0.93 and s["corners"] >= 9 and 300.0 <= s["short"] <= 480.0 and 330.0 <= s["long"] <= 720.0 and kitchen.contains(middle) and not any(
                 s["poly"].contains(w) for w in lettered):               # "WM" and "DW" are named, a tub is not
             bowls.append(s)
+    if living is not None:
+        have = [s["poly"] for s in bowls]
+        square = [s for s in shapes if s["fills"] >= 0.9 and 270.0 <= s["short"] <= 480.0 and s["long"] <= 560.0 and living.contains(s["poly"].centroid)
+                  and not any(h.contains(s["poly"].centroid) for h in have) and not any(s["poly"].contains(w) for w in lettered)]
+        held = [s for s in square if 1 == len([d for d in _apart_points([d["poly"].centroid for d in drains if 35.0 <= d["long"]], 60.0 / mm) if s["poly"].contains(d)])
+                and any(d["poly"].centroid.distance(s["poly"].centroid) * mm <= 70.0 for d in drains)]
+        for n, s in enumerate(square):
+            for o in square[n + 1:]:
+                if max(abs(s["w"] - o["w"]), abs(s["h"] - o["h"])) > 25.0:
+                    continue
+                (ax, ay), (bx, by) = s["poly"].centroid.coords[0], o["poly"].centroid.coords[0]
+                for off, along, side in ((abs(ax - bx), abs(ay - by), s["h"]), (abs(ay - by), abs(ax - bx), s["w"])):
+                    if off * mm <= 20.0 and 5.0 <= along * mm - side <= 90.0 and sum(1 for q in square if min(
+                            abs(q["poly"].centroid.x - ax), abs(q["poly"].centroid.y - ay)) * mm <= 20.0 and 20.0 < q["poly"].centroid.distance(Point(ax, ay)) * mm <= 1500.0) <= 2:
+                        held += [s, o]
+        bowls += held
     return bowls, burners
+
+
+def _apart_points(points, near: float) -> list[Any]:
+    out: list[Any] = []
+    for p in points:
+        if all(p.distance(q) > near for q in out):
+            out.append(p)
+    return out
 
 
 def _rings(strokes, mm: float) -> list[Polygon]:
@@ -490,7 +543,7 @@ def _sinks_in(top: Polygon, burners, bowls, mm: float) -> bool:
     rings: list[Any] = []
     for q in burners:
         c = q["poly"].centroid
-        if q["long"] >= 80.0 and all(c.distance(r) * mm > 60.0 for r in rings):
+        if q["long"] >= 45.0 and all(c.distance(r) * mm > 60.0 for r in rings):
             rings.append(c)
     apart: list[Any] = []
     for o in bowls:
@@ -660,6 +713,97 @@ def _symbols(drawings, plan: "_Plan", taken: Sequence[Polygon], mm: float) -> li
                 out.append(("bowl", q["b"]))
         elif KITCHEN_RE.search(room) and 360.0 <= q["short"] <= 600.0 and 400.0 <= q["long"] <= 1250.0:
             out.append((d["symbol"], q["b"]))
+    return out
+
+
+def _named_trays(words, plan: "_Plan", mm: float) -> list[tuple[float, float, float, float]]:
+    """The smallest rectangle a tray's size drawn round the word SHOWER in a wet room."""
+    ups, flats, tol, out = plan.any_lines[True], plan.any_lines[False], 45.0 / mm, []
+    for w in words or ():
+        x, y = (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0
+        if not re.fullmatch(r"SHOWER|SHWR|SHR|SHW", str(w[4]).strip(" .,:()").upper()) or not WET_RE.search(plan.room_at(x, y)):
+            continue
+        best = None
+        for x0 in {u[0] for u in ups if 0.0 < (x - u[0]) * mm <= 1500.0}:
+            for x1 in {u[0] for u in ups if 750.0 <= (u[0] - x0) * mm <= 2000.0 and u[0] > x}:
+                for y0 in {f[0] for f in flats if 0.0 < (y - f[0]) * mm <= 1500.0}:
+                    for y1 in {f[0] for f in flats if 750.0 <= (f[0] - y0) * mm <= 2000.0 and f[0] > y}:
+                        size = (x1 - x0) * (y1 - y0)
+                        if min(x1 - x0, y1 - y0) * mm > 1300.0 or (best and size >= best[0]):
+                            continue
+                        drawn = sorted((_drawn_share(ups, x0, y0, y1, tol), _drawn_share(ups, x1, y0, y1, tol), _drawn_share(flats, y0, x0, x1, tol), _drawn_share(flats, y1, x0, x1, tol)))
+                        if drawn[1] >= 0.9 and drawn[0] >= 0.35:
+                            best = (size, (x0, y0, x1, y1))
+        if best:
+            out.append(best[1])
+    return out
+
+
+def _cut_corner_trays(shapes, plan: "_Plan", mm: float) -> list[tuple[float, float, float, float]]:
+    """A tray with one corner cut off for its door: five sides, standing in the corner of a wet room."""
+    fits = []
+    for s in shapes:
+        if not (780.0 <= s["short"] and s["long"] <= 1300.0 and 0.8 <= s["fills"] <= 0.95) or not WET_RE.search(plan.room_at(*s["poly"].centroid.coords[0])):
+            continue
+        x0, y0, x1, y1 = s["b"]
+        ring = s["poly"].simplify(25.0 / mm)
+        cut = [c for c in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)) if ring.distance(Point(c)) * mm > 120.0]
+        if len(ring.exterior.coords) - 1 != 5 or len(cut) != 1:
+            continue
+        cx, cy = cut[0]
+        backs = ((x0 if cx == x1 else x1, (y0 + y1) / 2.0, (-1 if cx == x1 else 1, 0)), ((x0 + x1) / 2.0, y0 if cy == y1 else y1, (0, -1 if cy == y1 else 1)))
+        if all(any(plan.wall_behind(x + w[0] * n / mm, y + w[1] * n / mm, w) for n in (0, 50, 100)) for x, y, w in backs):
+            fits.append(s)
+    return _apart_by_size(fits)
+
+
+# what a plan marks with its letters: (kind, 3D item, what the outline round the letters measures, width, depth and height where none is drawn)
+MARKED = {
+    "fridge": ("cabinets-freestanding-fridge-700-mm-stainless-steel", (500.0, 900.0, 550.0, 1250.0), (700.0, 680.0, 1.75)),
+    "pantry_cabinet": ("cabinets-tall-pantry-cabinet-polar-white", (350.0, 750.0, 400.0, 1300.0), None),
+    "oven_tower": ("cabinets-tall-pantry-cabinet-polar-white", (480.0, 750.0, 500.0, 1000.0), None),
+    "washing_machine": ("cabinets-washing-machine-600-mm-white", (480.0, 760.0, 500.0, 800.0), (600.0, 600.0, 0.85)),
+    "dryer": ("cabinets-clothes-dryer-600-mm-white", (480.0, 760.0, 500.0, 800.0), (600.0, 600.0, 0.85)),
+    "dishwasher": ("cabinets-dishwasher-600-mm-stainless-steel", (430.0, 700.0, 500.0, 800.0), (600.0, 590.0, 0.86)),
+}
+MARKS = {"REF": "fridge", "FRIDGE": "fridge", "FR": "fridge", "F/F": "fridge", "REFRIGERATOR": "fridge", "F": "fridge", "REFRIG": "fridge",
+         "PANTRY": "pantry_cabinet", "PTY": "pantry_cabinet", "P'TRY": "pantry_cabinet", "PA": "pantry_cabinet", "P": "pantry_cabinet", "W/O": "oven_tower", "WO": "oven_tower",
+         "WM": "washing_machine", "W/M": "washing_machine", "W.M": "washing_machine", "DRY": "dryer", "DRYER": "dryer", "DR": "dryer",
+         "DW": "dishwasher", "D/W": "dishwasher", "D.W": "dishwasher", "DISHWASHER": "dishwasher"}
+TALL = ("fridge", "pantry_cabinet", "oven_tower")
+
+
+def _marked(words, shapes, plan: "_Plan", mm: float) -> list[dict[str, Any]]:
+    """Fridges, pantries, washing machines and dishwashers a kitchen or a laundry marks with their letters, each in the outline drawn round them."""
+    out: list[dict[str, Any]] = []
+    ups, flats, tol = plan.any_lines[True], plan.any_lines[False], 45.0 / mm
+    for w in words or ():
+        kind = MARKS.get(str(w[4]).strip(" .,:()").upper())
+        if not kind:
+            continue
+        x, y = (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0
+        room = plan.room_at(x, y)
+        kitchen = bool(re.search(r"KIT|KTCH|PANTRY|SCULLERY|BUTLER|W\.?I\.?P", room, re.IGNORECASE))
+        laundry = bool(LAUNDRY_RE.search(room))
+        if not (laundry if kind in ("washing_machine", "dryer") else kitchen):
+            continue
+        a, b, c, e = MARKED[kind][1]
+        fits = [s["b"] for s in shapes if a <= s["short"] <= b and c <= s["long"] <= e and s["fills"] >= 0.95 and s["poly"].contains(Point(x, y))]
+        if not fits:                            # drawn in dashes, or sharing its sides with the bench
+            for x0 in {u[0] for u in ups if 0.0 < (x - u[0]) * mm <= e}:
+                for x1 in {u[0] for u in ups if u[0] > x and a <= (u[0] - x0) * mm <= e}:
+                    for y0 in {f[0] for f in flats if 0.0 < (y - f[0]) * mm <= e}:
+                        for y1 in {f[0] for f in flats if f[0] > y and a <= (f[0] - y0) * mm <= e}:
+                            if min(x1 - x0, y1 - y0) * mm <= b and max(x1 - x0, y1 - y0) * mm >= c and min(
+                                    _drawn_share(ups, x0, y0, y1, tol), _drawn_share(ups, x1, y0, y1, tol), _drawn_share(flats, y0, x0, x1, tol), _drawn_share(flats, y1, x0, x1, tol)) >= 0.8:
+                                fits.append((x0, y0, x1, y1))
+        if len(str(w[4]).strip(" .,:()")) == 1 and not fits:
+            continue
+        if not fits or any(box(*fits[0]).intersects(box(*o["b"]).buffer(-40.0 / mm)) for o in out):
+            continue
+        fit = min(fits, key=lambda q: (q[2] - q[0]) * (q[3] - q[1]))
+        if not any(box(*fit).buffer(-40.0 / mm).intersects(box(*o["b"])) for o in out):
+            out.append({"kind": kind, "b": fit, "room": room})
     return out
 
 
@@ -854,6 +998,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     edges = [(a, b, 0) for n, p in rooms if pictured and (WET_RE.search(n) or LAUNDRY_RE.search(n) or KITCHEN_RE.search(n))
              for g in getattr(p, "geoms", [p]) for a, b in zip(g.exterior.coords, g.exterior.coords[1:])]          # a tap drawn to the wall breaks the wall's own line
     plan = _Plan([*strokes, *edges], walls, rooms, mm, (40.0, 55.0, 70.0, 120.0, 170.0) if pictured else (40.0, 55.0, 70.0))      # a room off a picture may run into its window
+    for w in words or ():
+        plan.named.setdefault(re.sub(r"[^A-Z']", "", str(w[4]).upper()), []).append(((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0))
     fitted = unary_union([p.buffer(150.0 / mm) for n, p in rooms if WET_RE.search(n) or LAUNDRY_RE.search(n) or KITCHEN_RE.search(n)])
     inside = [t for t in strokes if t[2] < 2 and math.dist(t[0], t[1]) * mm <= 330.0 and fitted.contains(Point(t[0])) and fitted.contains(Point(t[1]))]
     plan.joined = _joined_dashes(inside, mm)
@@ -869,7 +1015,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
         shapes += [q for q in (_shape(f, mm) for f in _closed_shapes([*level, *pieces], mm, 12.0)) if q["corners"] >= 5 and sum(q["poly"].contains(c) for c in rings) < 2 and 175.0 <= q["short"] <= 540.0 and q["long"] <= 720.0]
     basins_in = [p.buffer(700.0 / mm) for n, p in rooms if WET_RE.search(n) or LAUNDRY_RE.search(n)]
     bowls, burners = _bowls_and_burners(shapes, words, mm, unary_union(basins_in) if basins_in else None,
-                                         unary_union([p for n, p in rooms if re.search(r"KIT|KTCH", n, re.I) or LAUNDRY_RE.search(n)]) or None)
+                                         unary_union([p for n, p in rooms if re.search(r"KIT|KTCH", n, re.I) or LAUNDRY_RE.search(n)]) or None,
+                                         unary_union([p for n, p in rooms if re.search(r"KIT|KTCH", n, re.I)]).buffer(300.0 / mm) or None)
     toilets = _pans_with_cisterns(shapes, plan, mm)
     # tiles are often trimmed round a pan and leave its outline in pieces: a broader pen closes it
     wet = [p.buffer(150.0 / mm) for n, p in rooms if WET_RE.search(n)]
@@ -925,7 +1072,11 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             turn=0 if w >= h else 1)
         taken.append(box(*b))
     sized = _sized_trays(words, shapes, plan, mm) or (_drained_trays(shapes, plan, [*taken, *(box(*t["b"]) for t in toilets)], mm) if pictured else [])              # the size printed in a tray beats lines that may be its tiles
-    for b in [*sized, *(b for b in _showers(strokes, plan, mm) if not any(box(*b).buffer(-80.0 / mm).intersects(box(*o)) for o in sized))]:
+    apart = lambda found, kept: [b for b in found if not any(box(*b).buffer(-80.0 / mm).intersects(box(*o)) for o in kept)]
+    trays = [*sized, *apart(_showers(strokes, plan, mm), sized)]
+    trays += apart(_cut_corner_trays(shapes, plan, mm), trays)
+    trays += apart(_named_trays(words, plan, mm), trays)                                   # its name alone, only where no tray was drawn
+    for b in trays:
         room = plan.room_at((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         if not WET_RE.search(room) or any(t.intersects(box(*b).buffer(-80.0 / mm)) for t in taken):
             continue
@@ -961,6 +1112,11 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     # an island or a bench whose cooktop is only named
     at_words = [((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0, str(w[4]).strip(" .,:()").upper()) for w in words or ()]
     for x, y, text in at_words:
+        if text in ("C/TOP", "CT", "C/T", "HP", "H/P", "HOB", "CTOP", "SINK") and re.search(r"KIT|KTCH", plan.room_at(x, y), re.I):
+            said = "bowl" if text == "SINK" else "cooktop"
+            tops = [s["b"] for s in shapes if 330.0 <= s["short"] <= 640.0 and 400.0 <= s["long"] <= 1000.0 and s["fills"] >= 0.95 and s["poly"].contains(Point(x, y))]
+            if tops and not any(k == said and math.dist((x, y), ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)) * mm < 1500.0 for k, b in fittings):
+                fittings.append((said, min(tops, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))))
         if text in ("COOKTOP", "HOTPLATE", "HOTPLATES") and not any(k == "cooktop" and math.dist((x, y), ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)) * mm < 1500.0 for k, b in fittings):
             fittings.append(("cooktop", (x - 250.0 / mm, y - 200.0 / mm, x + 250.0 / mm, y + 200.0 / mm)))
         if text in ("ISLAND", "BREAKFAST", "SERVERY"):
@@ -968,7 +1124,9 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             if tops and KITCHEN_RE.search(plan.room_at(x, y)):
                 fittings.append(("top", max(tops, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))))
     benches: list[dict[str, Any]] = []
-    plan.taken = [*taken, *(box(*t["b"]) for t in toilets)]
+    marked = _marked(words, shapes, plan, mm)
+    # no benchtop runs over a fridge, a full-height pantry or an oven tower
+    plan.taken = [*taken, *(box(*t["b"]) for t in toilets), *(box(*m["b"]) for m in marked if m["kind"] in TALL)]
     for what, b in fittings:
         b = plan.this_side_of_the_wall(b) if what == "cooktop" else b
         x, y = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
@@ -1046,6 +1204,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
                 turn += 2 if (cook["b"][i] > o["b"][i]) else 0
                 turn = (turn + 2) % 4
         put(kind, item, o["room"], o["b"], wide=o["long"], deep=o["deep"], high=high, turn=turn, back=o["back"], bench=k)
+        o["turn"] = turn
         if o["wet"]:
             continue
         for what, b in o["on"]:
@@ -1058,4 +1217,27 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
                 double = max(w, h) >= 560.0 and not o["laundry"]
                 put("kitchen_sink", f"bathroom-{'double' if double else 'single'}-bowl-kitchen-sink-white", o["room"], b, wide=760.0 if double else 450.0, deep=390.0, high=0.085, turn=turn,
                     host_kind=kind, bench=k)
+    for m in marked:
+        b, item = m["b"], MARKED[m["kind"]][0]
+        high = (MARKED[m["kind"]][2] or (0, 0, 2.1))[2]
+        x, y = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+        under = max(benches, key=lambda o: box(*o["b"]).intersection(box(*b)).area, default=None)
+        if under and box(*under["b"]).intersection(box(*b)).area >= 0.5 * box(*b).area:
+            if m["kind"] in TALL:
+                continue                        # the bench could not be stopped at it: one or the other, never both
+            # under the benchtop: only its front shows
+            up, q, turn = under["upright"], under["b"], int(under["turn"]) % 4
+            thin = 50.0 / mm
+            face = {0: (b[0], q[3] - 0.6 * thin, b[2], q[3] + 0.4 * thin), 1: (q[2] - 0.6 * thin, b[1], q[2] + 0.4 * thin, b[3]),
+                    2: (b[0], q[1] - 0.4 * thin, b[2], q[1] + 0.6 * thin), 3: (q[0] - 0.4 * thin, b[1], q[0] + 0.6 * thin, b[3])}[turn]
+            put(m["kind"], item, m["room"], face, wide=((face[3] - face[1]) if up else (face[2] - face[0])) * mm, deep=50.0, high=0.85, turn=turn, under_bench=True)
+            continue
+        sides = {"north": (x, b[1], (0, -1)), "south": (x, b[3], (0, 1)), "west": (b[0], y, (-1, 0)), "east": (b[2], y, (1, 0))}
+        beside = next((o["back"] for o in benches if o["back"] and box(*o["b"]).distance(box(*b)) * mm <= 120.0 and any(
+            plan.wall_behind(sides[o["back"]][0] + sides[o["back"]][2][0] * r / mm, sides[o["back"]][1] + sides[o["back"]][2][1] * r / mm, sides[o["back"]][2]) for r in (0, 60, 120))), None)
+        back = beside or next((s for r in range(0, 260, 20) for s, (px, py, way) in sides.items() if plan.wall_behind(px + way[0] * r / mm, py + way[1] * r / mm, way)), None)
+        if back is None:
+            continue
+        up = back in ("west", "east")
+        put(m["kind"], item, m["room"], b, wide=((b[3] - b[1]) if up else (b[2] - b[0])) * mm, deep=((b[2] - b[0]) if up else (b[3] - b[1])) * mm, high=high, turn=_turn(back), back=back)
     return out
