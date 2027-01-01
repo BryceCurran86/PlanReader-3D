@@ -248,3 +248,41 @@ def test_a_small_bathroom_keeps_the_one_shape_most_like_a_pan():
     small = [{"c": (10, 10), "even": 0.9}, {"c": (30, 30), "even": 1.0}]
     big = [{"c": (110, 10), "even": 0.9}, {"c": (150, 30), "even": 1.0}]
     assert [t["c"] for t in _one_to_a_bathroom(small + big, plan, MM)] == [(30, 30), (110, 10), (150, 30)]
+
+
+def _wet_plan(strokes, name="BATH", w=2600, h=1800):
+    from shapely.geometry import box
+
+    from pb_residential_drawn_fixtures import _Plan
+
+    room = box(0, 0, w / MM, h / MM)
+    edges = [((a[0], a[1]), (b[0], b[1]), 0) for a, b in zip(room.exterior.coords, room.exterior.coords[1:])]
+    return _Plan([*strokes, *edges], [], [(name, room)], MM, (40.0, 55.0))
+
+
+def _mixer(x, y):
+    return [((x / MM, (y + 12 * k) / MM), ((x + 60) / MM, (y + 12 * k + 5) / MM), 0) for k in range(12)]
+
+
+def test_glass_standing_out_from_the_wall_before_a_mixer_is_a_shower():
+    from pb_residential_drawn_fixtures import _screened_showers
+
+    glass = [((1600 / MM, 1100 / MM), (1600 / MM, 1800 / MM), 0)]
+    got = _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass), [], MM)
+    assert len(got) == 1 and got[0] == pytest.approx((1600 / MM, 0, 2600 / MM, 1800 / MM), abs=0.01)
+    assert not _screened_showers(glass, _wet_plan(glass), [], MM)                                      # no mixer
+    from shapely.geometry import box
+
+    assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass), [box(2000 / MM, 200 / MM, 2400 / MM, 700 / MM)], MM)      # a toilet stands there
+    assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass, "BED"), [], MM)
+
+
+def test_a_tray_inside_a_tray_needs_its_waste():
+    from shapely.geometry import Point, box
+
+    from pb_residential_drawn_fixtures import _ringed_trays, _shape
+
+    outer, inner, waste = box(0, 0, 900 / MM, 900 / MM), box(50 / MM, 50 / MM, 850 / MM, 850 / MM), Point(450 / MM, 450 / MM).buffer(40 / MM)
+    shapes = [_shape(q, MM) for q in (outer, inner, waste)]
+    plan = _wet_plan([])
+    assert len(_ringed_trays(shapes, plan, MM)) == 1 and not _ringed_trays(shapes[:2], plan, MM)
