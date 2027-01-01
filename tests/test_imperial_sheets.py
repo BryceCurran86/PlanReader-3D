@@ -101,3 +101,17 @@ def test_a_sliding_door_too_low_to_walk_through_is_not_a_size_in_feet():
     from pb_imperial_sheets import in_millimetres
     assert in_millimetres("6068 SGD") == "1829x2032 SGD"
     assert in_millimetres("2430 SGD") == "2430 SGD" and in_millimetres("2430 DH") == "711x914 DH"
+
+
+def test_a_name_is_still_followed_by_its_area_once_the_area_is_in_square_metres():
+    import fitz
+    from pb_imperial_sheets import sheets_in_millimetres
+    doc = fitz.open(); page = doc.new_page(width=600, height=400)
+    page.insert_text((40, 40), "SCALE: 1/4\" = 1'-0\"")
+    for n, (name, area) in enumerate((("PATIO", "112 SF"), ("PORCH", "36 SF"))):
+        page.insert_text((40, 80 + 20 * n), name); page.insert_text((200, 80 + 20 * n), area)
+    page.insert_text((40, 200), "GENERAL NOTES")
+    payload, _ = sheets_in_millimetres(doc.tobytes())
+    said = [t.strip() for t in fitz.open("pdf", payload)[0].get_text().splitlines()]
+    assert said[said.index("PATIO") + 1] == "10.41 m\u00b2" and said[said.index("PORCH") + 1] == "3.34 m\u00b2"
+    assert said.count("PATIO") == 1 and "GENERAL NOTES" in said

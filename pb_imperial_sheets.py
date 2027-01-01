@@ -36,6 +36,7 @@ _METRIC_BESIDE_RE = re.compile(r"\s*[\[(]\s*(\d{2,5})(?:\s*mm)?\s*[\])]", re.IGN
 _SLOPE_RE = re.compile(rf"(?<![\d./:'-])(\d{{1,2}}(?:\.\d)?(?: ?{_FRACTION})?)\s*\"?\s*(?:/|:|\bIN\b)\s*12(?:\s*\"|(?![\d./:'-]))", re.IGNORECASE)
 _SQUARE_FEET_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{1,6})(\.\d{1,2})?\s*(?:SQ\.?\s*F(?:EE)?T\.?|S\.F\.|SQ\.?\s*FT|SF|FT\u00b2|FT2)(?![A-Z])", re.IGNORECASE)
 _DECIMAL_FEET_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{1,3})?)\s*(?:FT\.?|FEET)(?![A-Z\u00b2\d])|(?<![\d.,])(\d{1,3}\.\d{1,3})'(?!['\d])", re.IGNORECASE)
+_A_NAME_RE = re.compile(r"[A-Za-z][A-Za-z .,:&/()'-]{1,30}")         # words with no number in them
 MM2_PER_SQUARE_FOOT = 304.8 * 304.8
 # 3068 is a door 3'-0" wide and 6'-8" high; 2040 DH a window 2'-0" by 4'-0"
 _CALLOUT_RE = re.compile(r"(?<![\d.,'/-])(1\d|[1-9])([02468])([1-9])([02468])(?![\d.,'/\"]|-\d)(\s*(?:DH|SH|FX|FIX(?:ED)?|CSMT|CS|AWN?|SL|SLDR?|SGD|HS|TR|PKT|BF|BI-?FOLD|OHD|O\.H\.D\.?)\b)?", re.IGNORECASE)
@@ -162,6 +163,26 @@ def _write(page: Any, line: dict[str, Any], text: str) -> None:
     page.insert_text(start, text, fontname="helv", fontsize=size, morph=(start, fitz.Matrix(dx, -dy, dy, dx, 0, 0)))
 
 
+def _rewrite(page: Any, lines: list[dict[str, Any]], again: list[tuple[dict[str, Any], str]]) -> None:
+    """Each line of ``again`` in its new words. New lettering goes to the end of the page, so the name printed just before a size goes with it:
+    "PATIO" is still followed by its area for whoever reads the page in order."""
+    import fitz
+
+    new = {id(line): said for line, said in again}
+    for name, size in zip(lines, lines[1:]):
+        said = name["text"].strip()
+        if id(size) in new and id(name) not in new and _A_NAME_RE.fullmatch(said) and abs(name["dir"][0] - size["dir"][0]) < 0.01:
+            new[id(name)] = said
+    moved = [line for line in lines if id(line) in new]
+    for line in moved:
+        x0, y0, x1, y1 = line["bbox"]
+        in_x, in_y = 0.12 * (x1 - x0) if abs(line["dir"][1]) > 0.5 else 0.0, 0.25 * (y1 - y0) if abs(line["dir"][0]) > 0.5 else 0.0
+        page.add_redact_annot(fitz.Rect(x0 + in_x, y0 + in_y, x1 - in_x, y1 - in_y), fill=False, cross_out=False)
+    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+    for line in moved:
+        _write(page, line, new[id(line)])
+
+
 def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tuple[bytes, dict[int, dict[str, Any]]]:
     """The document with the sizes on each feet-and-inches sheet written in millimetres, and how many on each. Other sheets are untouched.
 
@@ -187,13 +208,7 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
                 plain(line["text"]) if metric else in_millimetres(line["text"], callouts=callouts))) != plain(line["text"])]
             if not again:
                 continue
-            for line, _new in again:
-                x0, y0, x1, y1 = line["bbox"]
-                in_x, in_y = 0.12 * (x1 - x0) if abs(line["dir"][1]) > 0.5 else 0.0, 0.25 * (y1 - y0) if abs(line["dir"][0]) > 0.5 else 0.0
-                page.add_redact_annot(fitz.Rect(x0 + in_x, y0 + in_y, x1 - in_x, y1 - in_y), fill=False, cross_out=False)
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
-            for line, new in again:
-                _write(page, line, new)
+            _rewrite(page, lines, again)
             changed[page.number] = {"sizes_written_in_mm": len(again) - len(names)}
             if names:
                 changed[page.number]["room_names"] = {names[id(line)]: " ".join(line["text"].split()).upper() for line, _new in again if id(line) in names}
