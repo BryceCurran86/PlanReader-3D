@@ -802,6 +802,49 @@ def measure_opening_with_jamb_rule(
     )
 
 
+SAME_ENDS_MM, SAME_WALL_MM, BOARDS_APART_MM = 60.0, 110.0, 300.0
+
+
+def drawn_again(openings: Sequence[Mapping[str, Any]], mm_per_pt: Optional[float]) -> dict[str, tuple[str, str]]:
+    """{opening_id: (the one it repeats, why)}: one opening read from two pairs of its lines, or the boards of a deck read as windows."""
+    if not mm_per_pt or mm_per_pt <= 0:
+        return {}
+    rows = []
+    for o in openings:
+        b = o.get("bounds_pdf_pts")
+        if o.get("stacked_with") or not isinstance(b, (list, tuple)) or len(b) != 4:
+            continue
+        b = [float(v) * mm_per_pt for v in b]
+        k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        rows.append((str(o.get("opening_id")), k, b, bool(str(o.get("label") or "").strip()), classify_opening_category(o)))
+
+    def apart(a, b) -> float | None:
+        if a[1] != b[1] or abs(a[2][a[1]] - b[2][a[1]]) > SAME_ENDS_MM or abs(a[2][a[1] + 2] - b[2][a[1] + 2]) > SAME_ENDS_MM:
+            return None
+        return max(a[2][1 - a[1]] - b[2][3 - a[1]], b[2][1 - a[1]] - a[2][3 - a[1]], 0.0)
+
+    out: dict[str, tuple[str, str]] = {}
+    done: set[str] = set()
+    for first in rows:
+        if first[0] in done:
+            continue
+        row = [first]
+        while more := [q for q in rows if q not in row and any((d := apart(q, r)) is not None and d <= BOARDS_APART_MM for r in row)]:
+            row += more
+        done |= {q[0] for q in row}
+        across = max(q[2][3 - q[1]] for q in row) - min(q[2][1 - q[1]] for q in row)
+        if len(row) >= 3 and across > 2.0 * BOARDS_APART_MM:
+            out.update({q[0]: (first[0], "boards_or_hatching_not_openings") for q in row if not q[3] and q[4] == "window"})
+    left = [q for q in rows if q[0] not in out]
+    for n, a in enumerate(left):
+        for b in left[n + 1:]:
+            if a[0] in out or b[0] in out or (d := apart(a, b)) is None or d > SAME_WALL_MM or (a[4] == "window") != (b[4] == "window") or a[3] and b[3]:
+                continue
+            keep, again = (b, a) if b[3] and not a[3] else (a, b)
+            out[again[0]] = (keep[0], "the_same_opening_read_from_other_lines")
+    return out
+
+
 def build_opening_completeness_audit(
     openings: Sequence[Mapping[str, Any]],
     rejected_openings: Sequence[Mapping[str, Any]] = (),
@@ -821,6 +864,7 @@ def build_opening_completeness_audit(
     duplicate_suppressed: list[dict[str, Any]] = []
     seen_boxes: list[tuple[str, Any]] = []
 
+    repeats = drawn_again(openings, mm_per_pt)
     for row in openings:
         m = measure_opening_with_jamb_rule(
             row,
@@ -828,6 +872,10 @@ def build_opening_completeness_audit(
             default_head_height_mm=default_head_height_mm,
             wall_height_mm=wall_height_mm,
         )
+        if str(row.get("opening_id")) in repeats:
+            of, why = repeats[str(row.get("opening_id"))]
+            duplicate_suppressed.append({"opening_id": m.opening_id, "label": m.label, "duplicate_of": of, "reason": why})
+            continue
         # Prevent spatial double counting of identical opening boxes.
         # A window the elevation draws over or under another shares its place on the plan and is not the same window.
         if m.bounds_pdf_pts is not None and not row.get("stacked_with"):
