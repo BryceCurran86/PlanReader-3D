@@ -256,11 +256,11 @@ export function nominalShellFraming(shell:DraftShell){
  if(!simple||!simple.stations||simple.blocked){                                        // anything but one plain gable is cut from the roof as it stands
   const cut=cutRoofFraming(shell);
   if(cut.stations){
-   group.userData.trussPreview={stations:cut.stations,scissorStations:0,blocked:0,blockedClearance:0,blockedAperture:0,certified:false,spacingAuthority:"illustrative_900mm_not_schedule",speedBrace:0,nailPlates:0};
+   group.userData.trussPreview={stations:cut.stations,scissorStations:0,blocked:0,blockedClearance:0,blockedAperture:0,certified:false,spacingAuthority:"illustrative_900mm_not_schedule",speedBrace:0,nailPlates:cut.plates.length};
    const faces=shell.roofUnion?.meshes.length?shell.roofUnion.meshes.map(m=>m.vertices):[roof?.vertices??[]];
    const battens=faces.flatMap(v=>{const byFall=new Map<string,Point[]>();for(let i=0;i+2<v.length;i+=3){const f=faceFall(v.slice(i,i+3) as Point[]);if(!f)continue;const k=f.map(n=>n.toFixed(2)).join();byFall.set(k,[...(byFall.get(k)??[]),...v.slice(i,i+3) as Point[]]);}
     return [...byFall.entries()].flatMap(([k,t])=>{const [x,z]=k.split(",").map(Number);return clippedSurfaceMembers(t,[-z,x],.9,-.022).map(m=>({...m,width:.04,depth:.035}));});});
-   for(const mesh of [memberMesh(cut.trusses,0xc99c65,"roof-frame"),memberMesh(battens,0xc99c65,"roof-frame")])if(mesh)group.add(mesh);
+   for(const mesh of [memberMesh(cut.trusses,0xc99c65,"roof-frame"),memberMesh(battens,0xc99c65,"roof-frame"),memberMesh(cut.plates,0xa8adb0,"roof-frame",false,"nail-plate")])if(mesh)group.add(mesh);
    return group;
   }
  }
