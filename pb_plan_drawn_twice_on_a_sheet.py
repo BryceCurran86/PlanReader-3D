@@ -21,7 +21,7 @@ FEWEST_THE_SAME = 25                   # strokes that fall on each other
 SAME_SHARE = 0.55                      # of the strokes of the named plan, which has furniture besides its walls
 ROUND_IT_PT = 40.0                     # sizes, door swings and steps outside the walls
 A_GAP_PT, FURTHEST_PT = 20.0, 240.0    # dimension lines stand in rows round the plan
-LINE_ENDS_PT = 8.0                     # a pointed line end counts as ink past the end of its line
+LINE_ENDS_PT = 24.0                    # clearing goes by whole lines, and counts their pointed ends as well; the other plan is 40 off
 _AN_OPENING_RE = re.compile(r"(?:\d{3,4}x\d{3,4}(?: [A-Z/.]{1,8})? ?){1,3}|[WD]-?\d{1,3}[A-Z]?")
 _PRINTED_SCALE_RE = re.compile(r"\b1:(\d{2,3})\b")
 
