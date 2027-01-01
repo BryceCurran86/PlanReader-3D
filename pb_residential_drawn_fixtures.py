@@ -289,13 +289,13 @@ class _Plan:
         faces = sorted((r[0] - at) * sign * mm for r in self.lines[up] if r[1] <= along <= r[2] and (r[2] - r[1]) * mm >= 900.0 and -20.0 <= (r[0] - at) * sign * mm <= 320.0)
         return int(any(60.0 <= b - a <= 290.0 for a, b in zip(faces, faces[1:]) if a <= 20.0))
 
-    def long_tops(self, upright: bool) -> list[tuple[float, float, float, float]]:
+    def long_tops(self, upright: bool, deepest: float = ISLAND_DEPTH_MM[1]) -> list[tuple[float, float, float, float]]:
         """Rectangles the size of an island: two lines of one length, a bench's depth apart, closed at both ends."""
         near, out = 35.0 / self.mm, []
         rows = [r for r in self.lines[upright] if 1500.0 <= (r[2] - r[1]) * self.mm <= 4500.0]
         for n, p in enumerate(rows):
             for q in rows[n + 1:]:
-                if not (550.0 <= (q[0] - p[0]) * self.mm <= ISLAND_DEPTH_MM[1] and abs(p[1] - q[1]) <= near and abs(p[2] - q[2]) <= near):
+                if not (550.0 <= (q[0] - p[0]) * self.mm <= deepest and abs(p[1] - q[1]) <= near and abs(p[2] - q[2]) <= near):
                     continue
                 if all(any(abs(e[0] - end) <= near and e[1] <= p[0] + near and e[2] >= q[0] - near for e in self.lines[not upright]) for end in (p[1], p[2])):
                     out.append((p[0], p[1], q[0], p[2]) if upright else (p[1], p[0], p[2], q[0]))
@@ -963,6 +963,46 @@ def _overheads(benches, strokes, words, plan: "_Plan", mm: float) -> list[dict[s
     return out
 
 
+KITCHEN_WORD_RE = re.compile(r"KITCHEN(?:ETTE)?|KIT", re.IGNORECASE)
+PLAIN_BENCH_DEEP_MM = (520.0, 780.0)
+
+
+def _plain_benches(words, plan: "_Plan", benches, mm: float) -> list[dict[str, Any]]:
+    """The benches of a kitchen drawn with nothing on them: a bench's depth off a wall, closed at both ends, by the word KITCHEN. Only where no bench was found there."""
+    out: list[dict[str, Any]] = []
+    for w in words or ():
+        if not KITCHEN_WORD_RE.fullmatch(str(w[4]).strip(" .,:()/")):
+            continue
+        x, y = (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0
+        room, here = plan.room_at(x, y), Point(x, y)
+        if not re.search(r"KIT|KTCH", room, re.IGNORECASE) or any(box(*o["b"]).distance(here) * mm <= 3200.0 and not o["wet"] for o in benches):
+            continue
+        found = []
+        for up in (False, True):
+            k = 1 if up else 0
+            for r in plan.lines[up]:
+                across, along = (x, y) if up else (y, x)
+                if not 1200.0 <= (r[2] - r[1]) * mm <= 6500.0 or math.hypot(r[0] - across, max(r[1] - along, along - r[2], 0.0)) * mm > 3200.0:
+                    continue
+                way = -1.0 if (x if up else y) > r[0] else 1.0                     # a bench is behind its front, seen from the room's name
+                at, mid, half = r[0] + way * 300.0 / mm, (r[1] + r[2]) / 2.0, 130.0 / mm
+                b = plan.bench_round((at - half, mid - half, at + half, mid + half) if up else (mid - half, at - half, mid + half, at + half), standing=False)
+                if not b or not b["back"] or b["upright"] != up or not PLAIN_BENCH_DEEP_MM[0] <= b["deep"] <= PLAIN_BENCH_DEEP_MM[1] or b["long"] < 1200.0:
+                    continue
+                if min(abs(b["b"][1 - k] - r[0]), abs(b["b"][3 - k] - r[0])) * mm > 15.0 or b["room"] != room:
+                    continue
+                ends = [(at, b["b"][k], (0, -1)), (at, b["b"][k + 2], (0, 1))] if up else [(b["b"][k], at, (-1, 0)), (b["b"][k + 2], at, (1, 0))]
+                shut = [plan.wall_behind(*e) == 2 or any(abs(c[0] - e[k]) * mm <= 45.0 and c[1] <= at + 120.0 / mm and c[2] >= at - 120.0 / mm for c in plan.lines[not up]) for e in ends]
+                # or it turns the corner into the next bench, whose front starts where this one's ends
+                turned = [any(abs(c[0] - e[k]) * mm <= 45.0 and min(abs(c[1] - r[0]), abs(c[2] - r[0])) * mm <= 45.0 for c in plan.lines[not up]) for e in ends]
+                if all(a or t for a, t in zip(shut, turned)):
+                    found.append(b)
+        for b in sorted(found, key=lambda b: -b["long"]):
+            if not any(box(*b["b"]).buffer(-30.0 / mm).intersects(box(*o["b"])) for o in [*out, *benches]):
+                out.append(dict(b, room=room, wet=False, laundry=False, on=[]))
+    return out
+
+
 def _apart_by_size(fits) -> list[tuple[float, float, float, float]]:
     kept: list[dict[str, Any]] = []
     for s in sorted(fits, key=lambda s: -s["poly"].area):
@@ -1334,7 +1374,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     for x, y, text in at_words:
         if text in ("C/TOP", "CT", "C/T", "HP", "H/P", "HOB", "CTOP", "SINK") and re.search(r"KIT|KTCH", plan.room_at(x, y), re.I):
             said = "bowl" if text == "SINK" else "cooktop"
-            tops = [s["b"] for s in shapes if 330.0 <= s["short"] <= 640.0 and 400.0 <= s["long"] <= 1000.0 and s["fills"] >= 0.95 and s["poly"].contains(Point(x, y))]
+            tops = [s["b"] for s in shapes if 330.0 <= s["short"] <= 640.0 and 400.0 <= s["long"] <= 1000.0 and s["fills"] >= 0.95 and s["poly"].contains(Point(x, y))] or [
+                s["b"] for s in shapes if 400.0 <= s["short"] <= 640.0 and s["long"] <= 1000.0 and s["fills"] >= 0.97 and s["poly"].distance(Point(x, y)) * mm <= 130.0]      # or written beside it
             if tops and not any(k == said and math.dist((x, y), ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)) * mm < 1500.0 for k, b in fittings):
                 fittings.append((said, min(tops, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))))
         if (text in ("COOKTOP", "HOTPLATE", "HOTPLATES") or text in ("C/TOP", "CTOP", "HOB")) and not any(k == "cooktop" and math.dist((x, y), ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)) * mm < 1500.0 for k, b in fittings):
@@ -1365,6 +1406,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             continue
         if not room or _no_bench(room) or (what == "cooktop" and wet):
             continue
+        if bench is None and not wet and not laundry:
+            bench = next((o for o in benches if not o["back"] and box(*o["b"]).contains(box(*b))), None)
         if bench is None:
             if what == "cooktop" or not (wet or laundry):
                 continue
@@ -1385,6 +1428,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             same = dict(bench, room=room, wet=wet, laundry=laundry, on=[])
             benches.append(same)
         same["on"].append((what, b))
+    benches += _plain_benches(words, plan, benches, mm)
     plan.carried_round_corners(benches)
     # an island with nothing but its outline: it stands square before the cooktop or the sink, a step away
     for o in [o for o in benches if o["back"] and not (o["wet"] or o["laundry"])]:
@@ -1403,10 +1447,16 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             best = next((q["b"] for q in sorted(plan.outlines, key=lambda q: -q["poly"].area) if q["short"] >= 550.0 and (q["h"] > q["w"]) == o["upright"]
                          and 750.0 <= ((q["b"][i] - front) if ahead > 0 else (front - q["b"][i + 2])) * mm <= 1700.0
                          and plan.room_at(*q["poly"].centroid.coords[0]) == o["room"]), None)
+        bowl = None
+        for b in plan.long_tops(o["upright"], 1600.0) if not best else ():             # a wide one, with the square of its sink in it
+            held = _merge([t["b"] for t in shapes if 400.0 <= t["short"] <= 560.0 and t["long"] <= 1000.0 and t["fills"] >= 0.97 and box(*b).buffer(-20.0 / mm).contains(box(*t["b"]))], 0.0)
+            if len(held) == 1 and 750.0 <= ((b[i] - front) if ahead > 0 else (front - b[i + 2])) * mm <= 1900.0 and plan.room_at((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) == o["room"] and plan.stands_free(b):
+                best, bowl = b, held[0]
+                break
         if best:
             up = o["upright"]
             benches.append({"b": best, "back": None, "upright": up, "long": max(best[2] - best[0], best[3] - best[1]) * mm, "deep": min(best[2] - best[0], best[3] - best[1]) * mm,
-                            "room": o["room"], "wet": False, "laundry": False, "on": []})
+                            "room": o["room"], "wet": False, "laundry": False, "on": [("bowl", bowl)] if bowl else []})
     for k, o in enumerate(benches):
         turn = _turn(o["back"]) if o["back"] else (1 if o["upright"] else 0)
         if o["wet"]:

@@ -156,3 +156,27 @@ def test_a_vanity_whose_wall_line_is_broken_at_the_tap_is_read_whole():
     got = drawn_fixtures([*outside, *wall, *vanity, *bath], [room("BATH", 0, 0, 3000, 3000)], mm_per_pt=MM, walls=walls(3000, 3000), words=())
     found = [f for f in got if f["kind"] == "vanity"]
     assert len(found) == 1 and round(found[0]["width_m"], 1) == 1.2 and found[0]["wall_side"] == "west"
+
+
+def _said(x, y):
+    return (pt(x) - 2, pt(y) - 2, pt(x) + 2, pt(y) + 2, "KITCHEN")
+
+
+PLAIN = [rect(1000, 0, 4000, 600), *[rect(x, 4300, x + 300, 4600) for x in range(500, 4500, 400)]]          # a bench, and ten boxes across the room
+
+
+def test_a_bench_drawn_with_nothing_on_it_is_read_by_the_word_kitchen():
+    space = [room("KITCHEN", 0, 0, 5000, 5000)]
+    got = [f for f in read(PLAIN, space, (5000, 5000), [_said(2500, 1300)]) if f["kind"] == "kitchen_bench"]
+    assert len(got) == 1 and (round(got[0]["width_m"], 1), round(got[0]["depth_m"], 1), got[0]["wall_side"]) == (3.0, 0.6, "north")
+    bedroom = [room("BED 1", 0, 0, 5000, 5000)]
+    assert not [f for f in read(PLAIN, bedroom, (5000, 5000), [_said(2500, 1300)]) if f["kind"] == "kitchen_bench"]
+    open_ended = [line((1000, 600), (4000, 600)), *PLAIN[1:]]
+    assert not [f for f in read(open_ended, space, (5000, 5000), [_said(2500, 1300)]) if f["kind"] == "kitchen_bench"]
+
+
+def test_a_wide_island_with_the_square_of_its_sink_in_it():
+    wide = [*PLAIN[:1], rect(1000, 1900, 4000, 3300), rect(2200, 1950, 2650, 2400), *PLAIN[1:]]
+    got = {f["kind"]: f for f in read(wide, [room("KITCHEN", 0, 0, 5000, 5000)], (5000, 5000), [_said(2500, 1300)])}
+    assert {"kitchen_bench", "kitchen_island", "kitchen_sink"} <= set(got)
+    assert round(got["kitchen_island"]["depth_m"], 1) == 1.4 and got["kitchen_sink"]["host_kind"] == "kitchen_island"
