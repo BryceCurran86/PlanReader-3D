@@ -85,6 +85,19 @@ def _axis_segments(drawings, exclude: set[int]):
     return out
 
 
+def _rect_edges(drawings):
+    """The four sides of every dark stroked rectangle, as `_axis_segments` gives lines."""
+    out = []
+    for idx, d in enumerate(drawings):
+        if _is_dark(d.get("color")):
+            w = float(d.get("width") or 0.0)
+            for item in d.get("items") or ():
+                if item[0] == "re":
+                    x0, y0, x1, y1 = (float(v) for v in item[1])
+                    out += [(w, 0, y, x0, x1, idx) for y in (y0, y1)] + [(w, 1, x, y0, y1, idx) for x in (x0, x1)]
+    return out
+
+
 def _merge(intervals, join: float):
     merged: list[list[float]] = []
     for lo, hi in sorted(intervals):
@@ -1615,6 +1628,23 @@ def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
 
 
 
+_CAVITY_CODE_RE = re.compile(r"(?:CSD|CSLD)\s?-?(\d{3,4})|(\d{3,4})\s?(?:CSD|CSLD)")
+
+
+def cavity_doors_by_their_code(openings, words, *, mm_per_pt: float) -> None:
+    """A glazed-looking gap with "CSD870" printed at it, and as wide as that, is a cavity sliding door."""
+    codes = [(float(m.group(1) or m.group(2)), (float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2) for w in words or ()
+             if (m := _CAVITY_CODE_RE.fullmatch(str(w[4]).strip().upper()))]
+    for o in openings if codes else ():
+        if o["opening_category"] not in ("window", "open_passage", "sliding_door") or o.get("label"):
+            continue
+        b, near = o["bounds_pdf_pts"], 400.0 / mm_per_pt
+        long = max(b[2] - b[0], b[3] - b[1]) * mm_per_pt
+        at = [v for v, x, y in codes if b[0] - near <= x <= b[2] + near and b[1] - near <= y <= b[3] + near and -60.0 <= long - v <= 100.0]
+        if at:
+            o.update(opening_category="cavity_slider", printed_width_mm=at[0], named_by=f"CSD{at[0]:.0f}")
+
+
 SAME_LEAF_MM, MARK_ON_A_LEADER_MM = 15.0, 900.0
 
 
@@ -2401,6 +2431,22 @@ def detect_drawn_plan_openings(
             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt):
                 # what kind of door it is follows from the room it opens into
                 others.append({**g, "opening_category": "open_passage", "evidence_basis": "wall_ends_as_far_apart_as_the_width_printed_at_the_tag"})
+        from pb_residential_sized_openings import garage_doors_drawn_open, glass_in_solid_walls, openings_by_their_size_code, without_what_is_read
+
+        drawn_segs, said = [*_axis_segments(drawings, arc_paths), *_rect_edges(drawings)], [*words, *tag_words]
+        def glass(segs, near, *, mm_per_pt):
+            return [dict(g, opening_category="robe_slider", named_by=robe) if g["opening_category"] == "sliding_door" and (
+                robe := robe_beside(g["bounds_pdf_pts"], near, mm_per_pt=mm_per_pt)) else g for g in glass_in_solid_walls(segs, drawings, mm_per_pt=mm_per_pt)]
+
+        from pb_residential_openings_in_plain_pen import cavity_doors_half_open, coloured_boxes_over_walls
+
+        def boxes(segs, near, *, mm_per_pt):
+            return coloured_boxes_over_walls(drawings, segs, near, mm_per_pt=mm_per_pt)
+
+        for reader in (openings_by_their_size_code, garage_doors_drawn_open, glass, boxes, cavity_doors_half_open):
+            read_so_far = [*(doors.get("openings") or ()), *others]
+            others += [g for g in without_what_is_read(reader(drawn_segs, said, mm_per_pt=mm_per_pt), read_so_far)
+                       if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
         if angled_walls:
             passages_with_a_door_width(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
             others = [o for o in others if o["opening_category"] != "open_passage" or o.get("label") or (o.get("gap_width_mm") or 1e9) >= LEAST_PASSAGE_MM]
@@ -2412,8 +2458,15 @@ def detect_drawn_plan_openings(
             if o["opening_category"] == "window" and at_tag.get(str(o.get("label") or "").upper(), (0.0, False))[1]:
                 o["opening_category"] = "sliding_door"              # tagged with the windows, sized "21-21SD"
         others = without_lift_cars(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
+        cavity_doors_by_their_code(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
         sliding_doors_inside(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
         doors_by_the_mark_beside([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
+    if mm_per_pt and (loose := [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in abstained)]):
+        from pb_residential_openings_in_plain_pen import doorways_in_a_glass_frame
+
+        others += doorways_in_a_glass_frame([s[:5] for s in _axis_segments(drawings, set())], loose, mm_per_pt=mm_per_pt,
+                                            glass=[o["bounds_pdf_pts"] for o in others if o["opening_category"] == "window"],
+                                            taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others

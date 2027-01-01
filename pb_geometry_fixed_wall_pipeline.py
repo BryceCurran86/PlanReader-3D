@@ -366,9 +366,14 @@ def storeys_of_the_set(reports,page_titles,payload):
     """Which storey each floor plan is and what stands on it, dwelling by dwelling where the set draws several."""
     storeys={}
     try:
-        from pb_residential_storey_footprints import (may_be_storeys_of_one_building, other_versions, plans_by_home, sheet_home, sheet_title_lines,
+        from pb_residential_storey_footprints import (may_be_storeys_of_one_building, other_versions, outbuilding_name, outbuildings, plans_by_home, sheet_home, sheet_title_lines,
                                                       stacked_storeys, storeys_by_their_outer_walls)
         plans=[r for r in reports if r.get('status')=='CANDIDATE' and r.get('regions')]
+        # a shed or pool house has its own roof and slab and stands on nothing of the house
+        apart=outbuildings({int(r['page_index']):page_titles.get(int(r['page_index'])) for r in plans})
+        for r in plans:
+            if int(r['page_index']) in apart: r['separate_building']=outbuilding_name(page_titles[int(r['page_index'])])
+        plans=[r for r in plans if int(r['page_index']) not in apart]
         # each dwelling of the set stands on its own, and so does another version of the same house
         groups=[[int(r['page_index']) for r in plans]]
         if len(plans)>1:
@@ -403,11 +408,12 @@ def storeys_of_the_set(reports,page_titles,payload):
                     for i in (lower,upper):
                         if i not in seen: seen[i]=sheet_lines(title_doc[i])
                     return seen[lower],seen[upper],seen['frame']
-                from pb_residential_storey_footprints import level_lines, lifts_named, numbered_treads, title_place
+                from pb_residential_storey_footprints import level_lines, lifts_named, names_a_floor_under_level_one, numbered_treads, title_place
                 def _lifts_on(i): return lifts_named(title_doc[i])
                 by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on,
                                                      title_on=lambda i:title_place(title_doc[i]),layout_known=layout_known,
-                                                     level_lines_on=lambda i:level_lines(title_doc[i]),numbers_on=lambda i:numbered_treads(title_doc[i]))
+                                                     level_lines_on=lambda i:level_lines(title_doc[i]),numbers_on=lambda i:numbered_treads(title_doc[i]),
+                                                     level_one_is_the_ground=lambda:not names_a_floor_under_level_one([p.get_text() for p in title_doc]))
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)
@@ -530,7 +536,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             try: shared_ocr=begun.result()
             except Exception: pass  # asked for again where it is needed
         return shared_ocr
-    def _outlined_review(page_index,stages):
+    def _outlined_review(page_index,stages,beside_other_views=False):
         nonlocal shared_ocr
         from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
         _reader_awake()
@@ -541,7 +547,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             except Exception:
                 shared_ocr=None
         _read_sheets_ahead(page_index)
-        traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr)
+        traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr,**({'beside_other_views':True} if beside_other_views else {}))
         stages.require_identity(traced)
         if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
             raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
@@ -575,7 +581,12 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         stages=_PageStageOrder(digest,d.page_index,route,progress)
         # A bound floor plan accompanied only by its legend is not a second
         # physical drawing. All real mixed drawing types remain blocked.
-        if not structural_plan_with_legend_only(d):
+        # A plan drawn with its own elevations is read by itself where its part of the sheet can be told from theirs.
+        beside_views=not structural_plan_with_legend_only(d)
+        if beside_views and route=='native_vector':                  # only the review reader can part them
+            route=routes[d.page_index]='outlined_vector_cad'
+            stages=_PageStageOrder(digest,d.page_index,route,progress)
+        if beside_views and route!='outlined_vector_cad':
             reason='mixed_sheet_requires_isolation'
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,
                                 stage_order=[],pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
@@ -603,7 +614,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 stages.require_candidate(result)
                 dimension_stage=trace.get("dimension_reference_stage")
             elif route=='outlined_vector_cad':
-                result,dimension_stage=_outlined_review(d.page_index,stages)
+                result,dimension_stage=_outlined_review(d.page_index,stages,beside_views)
             else:
                 dimension_review=None
                 if route=='native_vector': _wake_the_reader(d.page_index)
@@ -749,7 +760,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         pass
     try:
         from pb_residential_ingestion_suite import align_multistorey_levels
-        out_report['multistorey_alignment']=align_multistorey_levels([r for r in reports if not r.get('already_drawn_on')])
+        out_report['multistorey_alignment']=align_multistorey_levels([r for r in reports if not r.get('already_drawn_on') and not r.get('separate_building')])
     except Exception:
         pass
     return out_report

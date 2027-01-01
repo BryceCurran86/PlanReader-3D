@@ -130,6 +130,10 @@ def stair_shape(well: Mapping[str, Any]) -> Any:
     return Polygon(well["shape_pdf_pts"]).buffer(0) if well.get("shape_pdf_pts") else box(*well["bbox_pdf_pts"])
 
 
+def stair_and_landings(well: Mapping[str, Any]) -> Any:
+    return unary_union([stair_shape(well), *(box(*b) for b in well.get("landings_pdf_pts") or ())])
+
+
 def _turning_flights(flights: Sequence[tuple[str, Sequence[tuple[float, float, float]]]], mm: float,
                      fewest: int = FLIGHTS_ROUND_A_WELL) -> list[list[tuple[str, Any]]]:
     """Flights of one stair that turns round a well: each meets the next at a corner, square to it, with the same going."""
@@ -351,6 +355,42 @@ def _angled_stairs(drawings: Any, marks: Sequence[tuple[str, float, float]], mm:
                 "basis": "drawn_treads_with_up_dn_mark_in_an_angled_wing", "quantity_authorized": False,
             })
     return wells
+
+
+LANDING_DEEP_MM, LANDING_WIDE_SHARE = (600.0, 1700.0), 0.7
+
+
+def landings_kept_with_their_stair(regions: Sequence[Mapping[str, Any]], wells: Sequence[Mapping[str, Any]], mm_per_pt: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(regions, stairs): floor nothing named across the end of a whole stair, where its flights turn, belongs to the stair.
+
+    It is drawn on the plan of each storey the stair joins, so it is kept out of the floor of both and shown with the stair."""
+    regions, wells, m2 = [dict(r) for r in regions], [dict(w) for w in wells], (mm_per_pt / 1000.0) ** 2
+    loose = [(r, Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in regions if r.get("role") == "unclassified_enclosed_region" and len(r.get("polygon_pdf_pts") or ()) >= 3]
+    gone: list[int] = []
+    for w in wells:
+        if w.get("shape_pdf_pts") or w.get("directions") or len(w.get("tread_lines") or ()) < 2 or not w.get("depth_mm"):
+            continue
+        b = [float(v) for v in w["bbox_pdf_pts"]]
+        size = [(b[2] - b[0]) * mm_per_pt, (b[3] - b[1]) * mm_per_pt]
+        k = min((0, 1), key=lambda i: abs(size[i] - float(w["depth_mm"])))               # the way the flights climb
+        near = SIDE_GAP_MM / mm_per_pt
+        for end in (0, 1):
+            here = []
+            for r, s in loose:
+                q = s.bounds
+                deep, off = (q[k + 2] - q[k]) * mm_per_pt, (b[k] - q[k + 2]) if end == 0 else (q[k] - b[k + 2])
+                if LANDING_DEEP_MM[0] <= deep <= LANDING_DEEP_MM[1] and -near / 2.0 <= off <= near and q[1 - k] >= b[1 - k] - near and q[3 - k] <= b[3 - k] + near:
+                    here.append((r, s))
+            if sum(s.bounds[3 - k] - s.bounds[1 - k] for _r, s in here) < LANDING_WIDE_SHARE * (b[3 - k] - b[1 - k]):
+                continue
+            q = unary_union([s for _r, s in here]).bounds
+            lie = [q[0], q[1], q[2], q[3]]
+            lie[1 - k], lie[3 - k] = b[1 - k], b[3 - k]
+            lie[k + 2 if end == 0 else k] = b[k] if end == 0 else b[k + 2]
+            w.setdefault("landings_pdf_pts", []).append([round(v, 2) for v in lie])
+            w["landing_m2"] = round(float(w.get("landing_m2") or 0.0) + box(*lie).area * m2, 3)
+            gone += [id(r) for r, _s in here]
+    return [r for r in regions if id(r) not in gone], wells
 
 
 def floor_without_the_stairs(regions: Sequence[Mapping[str, Any]], wells: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[dict[str, Any]]:

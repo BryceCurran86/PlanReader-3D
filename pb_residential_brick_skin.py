@@ -92,6 +92,31 @@ def brick_outside(ring: Sequence[Sequence[float]], drawings, *, mm_per_pt: float
     return out
 
 
+def solid_outside(ring: Sequence[Sequence[float]], drawings, *, mm_per_pt: float) -> list[float]:
+    """How far out a wall painted solid stands on each side of ``ring``, where the trace settled on its inner face."""
+    from shapely.geometry import Point
+
+    from pb_residential_sized_openings import solid_strips
+
+    shape, strips, out = Polygon(ring), solid_strips(drawings), []
+    for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+        k = 0 if abs(ax - bx) < 0.2 else 1 if abs(ay - by) < 0.2 else None
+        lo, hi = sorted(((ax, ay)[1 - k], (bx, by)[1 - k])) if k is not None else (0.0, 0.0)
+        best = 0.0
+        if hi - lo >= SHORTEST_SIDE_MM / mm_per_pt:
+            at, mid = (ax, ay)[k], [(ax + bx) / 2, (ay + by) / 2]
+            mid[k] += 0.5
+            outwards = not shape.contains(Point(mid))
+            runs: dict[float, list[tuple[float, float]]] = {}
+            for face, back, a, b in strips[1 - k]:
+                if abs((face if outwards else back) - at) <= 0.6 and SOLID_MM[0] <= (back - face) * mm_per_pt <= SOLID_MM[1]:
+                    runs.setdefault(round(back - face, 1), []).append((a, b))
+            best = max((t for t, r in runs.items() if _covered(r, lo, hi)[0] >= ALONG * (hi - lo)), default=0.0)
+        out.append(best)
+    return out
+
+
+SOLID_MM = (60.0, 400.0)
 WALL_MM = 3000.0               # a shorter piece of brick is a pier or a feature, not the wall
 
 
@@ -111,7 +136,12 @@ def wall_out_to_its_brick(envelope: Mapping[str, Any], drawings, sizes: Sequence
     bounds = [(min(q[k] for q in ring), max(q[k] for q in ring)) for k in (0, 1)]
     sides = list(zip(ring, ring[1:]))
     long = [math.dist(a, b) * mm_per_pt for a, b in sides]
-    for n, (a, b) in enumerate(sides):
+    solid = solid_outside(ring, drawings, mm_per_pt=mm_per_pt)
+    # every side on the inner face of a solid wall: the sizes printed inside face to inside face prove the room, not the building
+    inner_face = all(solid) and not any(far)
+    if inner_face:
+        far = solid
+    for n, (a, b) in enumerate(() if inner_face else sides):
         k = 0 if abs(a[0] - b[0]) < 0.2 else 1
         if far[n] and proved["hv"[k]] and min(abs(a[k] - bounds[k][0]), abs(a[k] - bounds[k][1])) < 1.0:
             far[n] = 0.0
@@ -136,10 +166,10 @@ def wall_out_to_its_brick(envelope: Mapping[str, Any], drawings, sizes: Sequence
     if grown.geom_type != "Polygon" or grown.interiors:
         return kept
     now = outline_on_the_marks(list(grown.exterior.coords), sizes, mm_per_pt=mm_per_pt)
-    if any(proved[k] and not now[k] for k in proved):
+    if any(proved[k] and not now[k] for k in proved) or inner_face and not all(now.values()):
         return kept
     points = [[round(x, 3), round(y, 3)] for x, y in grown.exterior.coords]
     kept.update(outer_ring_pdf_pts=points, perimeter_m=round(grown.length * mm_per_pt / 1000.0, 3), footprint_area_m2=round(grown.area * mm_per_pt ** 2 / 1e6, 3),
                 bbox_m=[round((grown.bounds[2] - grown.bounds[0]) * mm_per_pt / 1000.0, 3), round((grown.bounds[3] - grown.bounds[1]) * mm_per_pt / 1000.0, 3)],
-                on_dimension_marks=now, carried_out_to_brick_mm=sorted({round(f * mm_per_pt) for f in move.values()}))
+                on_dimension_marks=now, **{"carried_out_to_the_outer_face_mm" if inner_face else "carried_out_to_brick_mm": sorted({round(f * mm_per_pt) for f in move.values()})})
     return kept

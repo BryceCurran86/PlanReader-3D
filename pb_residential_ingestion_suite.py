@@ -738,7 +738,7 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE?|"
-    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|P['\u2019\u00b4]?W?DR|PWDR?|WET\s+R(?:OO)?M|SCUL(?:LERY)?|SUN\s*ROOM|LAUNDRY|L['\u2019]?DRY|"
+    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|P['\u2019\u00b4]?W?DR|PWDR?|WET\s+R(?:OO)?M|SCUL(?:LERY)?|SUN\s*ROOM|LAUN(?:D(?:RY)?)?|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
     r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
     r"PANTRY|P['\u2019\u00b4]?TRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
@@ -1060,6 +1060,8 @@ def _swing_doorway_chords(drawings: Any, mm_per_pt: float) -> list[tuple[float, 
 
     chords: list[tuple[float, float, float, float]] = []
     for arc in find_swing_arcs(drawings, mm_per_pt):
+        if arc.part_open:
+            continue           # its doorway is shut with the other gaps; shut first, it hides the end of wall the opening beside it is closed from
         cx, cy = arc.centre
         for ex, ey in (arc.start, arc.end):
             ang = math.degrees(math.atan2(ey - cy, ex - cx)) % 90.0
@@ -1280,6 +1282,11 @@ A_BUILDING_SHARE = 0.25
 ROOMS_OF_A_STOREY = 4
 
 
+def _foot_of_a_turned_sheet(rotation: int, x0: float, x1: float, width: float) -> bool:
+    """Whether a shape is at the foot of a sheet stored on its side, where the title block is: the high x of one turned 90, the low x of one turned 270."""
+    return x0 > width * 0.84 if int(rotation) % 360 == 90 else x1 < width * 0.16
+
+
 def _walls_joined_on(walls, others, mm_per_pt: float) -> list[Any]:
     """The walls drawn where a title block usually sits that join on to the building's own, one after another.
 
@@ -1328,6 +1335,8 @@ def trace_outlined_vector_floor_plan(
     dpi_ocr: int = 180,
     read_at_mm_per_pt: Optional[float] = None,
     grey_walls: bool = False,
+    beside_other_views: bool = False,
+    walls_by_their_faces: bool = False,
 ) -> dict[str, Any]:
     """General ISO-128 CAD wall + drawn-frame + ROI-OCR floor plan review tracer.
 
@@ -1412,18 +1421,37 @@ def trace_outlined_vector_floor_plan(
                 except Exception:
                     continue
 
+        sheet_drawings = shared_native_drawings(page)
+        from pb_residential_plan_beside_elevations import plan_part_of_sheet, small_building_beside_its_elevations, within
+        if beside_other_views or small_building_beside_its_elevations(all_tokens):
+            # the plan shares its sheet with elevations: read its own part of the sheet and nothing else
+            from pb_residential_plan_beside_elevations import lettering_kept_as_text
+            part = plan_part_of_sheet(page, [*lettering_kept_as_text(page), *all_tokens], sheet_drawings, _OUTLINED_ROOM_RE)
+            if part is None:
+                return {
+                    "page_index": page_index,
+                    "source_sha256": digest,
+                    "status": "ABSTAINED",
+                    "reason": "mixed_sheet_requires_isolation",
+                    "review_only": True,
+                    "quantity_authorized": False,
+                    "commercial_publishable": False,
+                }
+            all_tokens = [tk for tk in all_tokens if within(tk["bbox"], part)]
+            sheet_drawings = [d for d in sheet_drawings if d.get("rect") is not None and within(d["rect"], part)]
+
         # Written dimensions govern: a sheet saved at another paper size still prints the scale it was drawn at.
         from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, check_scale_against_chains, dimensions_confirm, doors_confirm_scale, paper_confirms_scale, scale_from_chains, scale_from_room_sizes
 
         figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
         figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
-        by_dimensions = scale_from_chains(figures, shared_native_drawings(page))
+        by_dimensions = scale_from_chains(figures, sheet_drawings)
         combined_scale_text = native_text + "\n" + "\n".join(str(tk["text"]) for tk in all_tokens)
         printed_ratios = sorted({int(m.group(1)) for m in _SCALE_RATIO_RE.finditer(combined_scale_text) if 20 <= int(m.group(1)) <= 500})
         if not by_dimensions and len(printed_ratios) > 1:
             # a sheet that prints several scales (e.g. "SCALE 1:100" on plan + "1:200 @ A3" in title block):
             # the plan is drawn at the one its own dimensions come out right at, or prefer non-"@ A3" plan scale (1:100/1:50)
-            agreed = [n for n in printed_ratios if dimensions_confirm((25.4 / 72.0) * n, figures, shared_native_drawings(page))]
+            agreed = [n for n in printed_ratios if dimensions_confirm((25.4 / 72.0) * n, figures, sheet_drawings)]
             if len(agreed) == 1:
                 scale_ratio = agreed[0]
             elif 100 in printed_ratios and 200 in printed_ratios and re.search(r"1\s*:\s*200\s*@\s*A3", combined_scale_text, re.I):
@@ -1459,7 +1487,7 @@ def trace_outlined_vector_floor_plan(
         else:
             mm_per_pt = (25.4 / 72.0) * float(scale_ratio)
 
-        if check_scale_against_chains(figures, shared_native_drawings(page), mm_per_pt).get("reason") == "conflicting_dimension_chain_scales":
+        if check_scale_against_chains(figures, sheet_drawings, mm_per_pt).get("reason") == "conflicting_dimension_chain_scales":
             return {
                 "page_index": page_index,
                 "source_sha256": digest,
@@ -1546,7 +1574,7 @@ def trace_outlined_vector_floor_plan(
             room_anchors += [{"name": name, "cx": x, "cy": y, "source": "room_schedule"} for name, x, y in numbered_rooms]
 
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
-        drw = shared_native_drawings(page)
+        drw = sheet_drawings
         if grey_walls:
             from pb_residential_grey_walls import old_walls_in_black
             drw = old_walls_in_black(drw, mm_per_pt)
@@ -1556,7 +1584,7 @@ def trace_outlined_vector_floor_plan(
         # Openings are looked for in what is seen; the walls themselves are the whole ones, which close the rooms and the house better.
         cut_at_openings = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt, pictures=white_pictures(page, mm_per_pt=mm_per_pt))
         from pb_residential_one_weight_walls import walls_in_a_wall_pen
-        drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt) or drw
+        drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=walls_by_their_faces) or drw
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
         named, _ = _collect_strips(wall_ink)
         dark = _collect_dark_painted_source_wall_strips(wall_ink)
@@ -1576,7 +1604,7 @@ def trace_outlined_vector_floor_plan(
             if (x1 - x0) > drw_w * 0.65 or (y1 - y0) > drw_h * 0.65:
                 continue
             turned = int(getattr(page, "rotation", 0) or 0) in (90, 270)
-            title_strip = x0 > drw_w * 0.84 if turned else y0 > drw_h * 0.78 or x0 > drw_w * 0.86
+            title_strip = _foot_of_a_turned_sheet(page.rotation, x0, x1, drw_w) if turned else y0 > drw_h * 0.78 or x0 > drw_w * 0.86
             if max(x1 - x0, y1 - y0) * mm_per_pt < 120.0:
                 continue
             # Reject wide cabinetry/robe/vanity/bench/island rectangles (> 340 mm thick)
@@ -1594,6 +1622,9 @@ def trace_outlined_vector_floor_plan(
         lettering = _lettering_boxes(all_tokens)
         bars = [p for p in bars if not _is_lettering(*p.bounds, lettering)]
 
+        if len(bars) < 4 and not walls_by_their_faces and len(room_anchors) >= 3 and walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=True):
+            return trace_outlined_vector_floor_plan(pdf_path, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views,
+                                                    read_at_mm_per_pt=read_at_mm_per_pt, walls_by_their_faces=True)
         if len(bars) < 4:
             return {
                 "page_index": page_index,
@@ -2173,12 +2204,15 @@ def trace_outlined_vector_floor_plan(
         # opening producer on this route. Review-only; regions are untouched.
         from pb_residential_wall_gap_openings import detect_drawn_plan_openings, round_columns, walls_as_painted
         from pb_residential_opening_heights import scheduled_widths
+        from pb_residential_walls_in_boxes import boxed_walls_as_lines, less_the_piers
         widths_by_tag = scheduled_widths(str(pdf_path), Path(pdf_path).stat().st_mtime)
         def _openings_in(ink):
             ink = cut_at_openings if cut_at_openings is not None and ink is drw else ink
-            return detect_drawn_plan_openings(
-                ink, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (), scheduled_widths=widths_by_tag,
+            opened = boxed_walls_as_lines(ink, mm_per_pt)
+            found = detect_drawn_plan_openings(
+                opened, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (), scheduled_widths=widths_by_tag,
                 solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone))
+            return less_the_piers(found, page, mm_per_pt) if opened is not ink else found
 
         drawn_openings = _openings_in(drw)
         if wall_tone > SOLID_WALL_FILL_MAX_LUM:
@@ -2193,6 +2227,11 @@ def trace_outlined_vector_floor_plan(
             missed = tags_read_close_up(page, drawn_openings.get("openings") or (), ocr_words, ocr_engine, mm_per_pt=mm_per_pt)
             if missed:
                 ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(missed)]
+                drawn_openings = _openings_in(drw)
+            from pb_residential_tags_close_up import sizes_read_close_up
+            sized = sizes_read_close_up(page, drawn_openings.get("openings") or (), ocr_engine, mm_per_pt=mm_per_pt, panels=drawn_openings.get("sliding_panels_without_a_name") or ())
+            if sized:
+                ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(sized)]
                 drawn_openings = _openings_in(drw)
 
         if cut_at_openings is not None:
@@ -2241,6 +2280,10 @@ def trace_outlined_vector_floor_plan(
             solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), names=names_printed)
         if use_key_legend and ocr_engine is not None:
             names_printed += numbers_of_closed_spaces(page, closed_spaces, names_printed, key_map, ocr_engine)
+        if drawn_lettering:
+            from pb_residential_names_close_up import names_read_close_up
+
+            names_printed += names_read_close_up(page, closed_spaces, names_printed, _OUTLINED_ROOM_RE, ocr_engine, mm_per_pt=mm_per_pt)
         settled = rooms_from_wall_cells(
             regions, closed_spaces, names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )
@@ -2396,11 +2439,18 @@ def trace_outlined_vector_floor_plan(
         exterior_wall_envelope, regions = outside_wall_by_the_marks(
             exterior_wall_envelope, lambda: _outer_wall_of([]), regions, printed_sizes, mm_per_pt=mm_per_pt)
         exterior_wall_envelope = wall_out_to_its_brick(exterior_wall_envelope, drw, printed_sizes, mm_per_pt=mm_per_pt)
+        from pb_residential_wall_envelope import not_round_a_stair_alone
+        exterior_wall_envelope = not_round_a_stair_alone(exterior_wall_envelope, regions)
         # windows and doors named with their sizes on the dimension lines, whatever way they are drawn in the wall
         from pb_residential_dimension_line_openings import openings_named_on_dimension_lines
         named_there = openings_named_on_dimension_lines(figures, drw, exterior_wall_envelope, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
         if named_there:
             drawn_openings = dict(drawn_openings, openings=corrected_openings([*(drawn_openings.get("openings") or ()), *named_there], page_index, mm_per_pt, _drawn_lines))
+        from pb_residential_garage_left_out import with_the_garage_left_out
+        exterior_wall_envelope, garages = with_the_garage_left_out(exterior_wall_envelope, regions, names_printed, drw, mm_per_pt=mm_per_pt)
+        if garages:
+            regions = [*regions, *garages]
+            labelled_net_m2 += sum(r["area_m2"] for r in garages)
         exterior_wall_envelope = corrected_outer_wall(exterior_wall_envelope, page_index, mm_per_pt)
         regions = rooms_within_the_drawn_wall(regions, page_index, exterior_wall_envelope, mm_per_pt, OUTDOOR_SPACE_RE.search)
         # CL25: a named room nothing read shows as floor left over inside the outer wall.
@@ -2415,6 +2465,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_room_cells import closed_spaces_nobody_read
         regions = [*regions, *closed_spaces_nobody_read(closed_spaces, exterior_wall_envelope, regions, drawn_openings.get("openings") or (),
                                                         names_printed, native_words or ocr_words, mm_per_pt=mm_per_pt)]
+        from pb_residential_pool_room import pool_rooms_named
+        regions = pool_rooms_named(regions, [*native_words, *ocr_words], drw, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         # a room's own number, read close up, names it before its doorways do
         from pb_residential_room_cells import open_plans_take_their_numbers, rooms_named_from_the_key
         regions = open_plans_take_their_numbers(regions, numbers_read)
@@ -2454,10 +2506,12 @@ def trace_outlined_vector_floor_plan(
         regions = sound
         figured_room_matches = {k: v for k, v in figured_room_matches.items() if not k.startswith("outlined-figured-") or any(r["region_id"] == k for r in regions)}
         regions = without_rooms_inside_rooms(regions, keep=set(figured_room_matches))
-        regions = floor_given_to_its_rooms(
-            exterior_wall_envelope, regions, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
-            wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
-            stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
+        def _floor_shared_out(rooms):
+            return floor_given_to_its_rooms(
+                exterior_wall_envelope, rooms, native_words or ocr_words, drw, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt,
+                wall_stroke_pt=float(exterior_wall_envelope.get("wall_stroke_pt") or 0.7), solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone),
+                stairs=stair_wells, keep=set(figured_room_matches), names=names_printed)
+        regions = _floor_shared_out(regions)
         from pb_residential_flat_types import names_from_flat_types
         from pb_residential_room_cells import PAINTED_FLOOR_BASIS, rooms_between_painted_walls
         from pb_residential_shaded_floor_outline import BASIS as TINTED_FLOOR_BASIS, solid_grey_walls
@@ -2476,6 +2530,10 @@ def trace_outlined_vector_floor_plan(
                 exterior_wall_envelope = {**exterior_wall_envelope, "lift_shafts_pdf_pts": [[[round(x, 2), round(y, 2)] for x, y in s.exterior.coords] for s in shafts]}
         regions = rooms_by_their_door(regions, drawn_openings.get("openings") or (), native_words or ocr_words, mm_per_pt=mm_per_pt,
                                       outer_wall=exterior_wall_envelope, stairs=stair_wells)
+        from pb_residential_stair_wells import landings_kept_with_their_stair
+        regions, stair_wells = landings_kept_with_their_stair(regions, stair_wells, mm_per_pt)
+        if any(r.get("name_basis") == "a_door_opens_into_it" for r in regions) and any(r.get("role") == "unclassified_enclosed_region" for r in regions):
+            regions = _floor_shared_out(regions)          # a cupboard along a hall that had no name until its door gave it one
         from pb_residential_room_cells import named_by_what_is_printed_inside, outdoors_kept_outside, without_wall_slits
         from pb_residential_rooms_with_their_area import rooms_with_their_area_printed
         regions = rooms_with_their_area_printed(regions, [*(native_words or ()), *(w[:5] for w in ocr_words or ())], mm_per_pt=mm_per_pt)
@@ -2485,11 +2543,16 @@ def trace_outlined_vector_floor_plan(
         regions = outdoors_kept_outside(regions, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
         regions = without_boxes_of_notes(regions, names_printed, native_words)
-        from pb_residential_planted_ground import decks_by_their_own_paving, decks_read_with_a_lobby, decks_without_their_gardens, spaces_parted_at_their_doors
+        from pb_residential_planted_ground import decks_by_their_own_paving, decks_read_with_a_lobby, decks_without_their_gardens, outline_round_its_lobbies, spaces_parted_at_their_doors
         regions = spaces_parted_at_their_doors(regions, drawn_openings.get("openings") or (), names_printed, drw, mm_per_pt=mm_per_pt)
         regions = decks_read_with_a_lobby(decks_without_their_gardens(regions, drw, mm_per_pt=mm_per_pt), native_words or ocr_words or ())
         regions = decks_by_their_own_paving(regions, drw, names_printed, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
+        exterior_wall_envelope = outline_round_its_lobbies(exterior_wall_envelope, regions, mm_per_pt=mm_per_pt)
         regions = corrected_rooms(regions, page_index, mm_per_pt)
+        from pb_residential_garage_door_boxes import garage_doors_shown_raised
+        raised = garage_doors_shown_raised(drw, regions, drawn_openings.get("openings") or (), exterior_wall_envelope, mm_per_pt=mm_per_pt)
+        if raised:
+            drawn_openings = dict(drawn_openings, openings=corrected_openings([*(drawn_openings.get("openings") or ()), *raised], page_index, mm_per_pt, _drawn_lines))
         if drawn_openings.get("abstained_arcs"):
             from pb_residential_swings_not_doors import shower_screens
             drawn_openings = dict(drawn_openings, abstained_arcs=shower_screens(drawn_openings["abstained_arcs"], regions, drw, mm_per_pt))
@@ -2536,9 +2599,9 @@ def trace_outlined_vector_floor_plan(
         if not grey_walls and exterior_wall_envelope.get("status") != "CANDIDATE":
             # the black walls alone do not close: on an alteration plan the old house may be drawn in grey beside them
             from pb_residential_grey_walls import grey_wall_tone
-            if grey_wall_tone(shared_native_drawings(page), mm_per_pt) is not None:
-                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr,
-                                                         read_at_mm_per_pt=read_at_mm_per_pt, grey_walls=True)
+            if grey_wall_tone(sheet_drawings, mm_per_pt) is not None:
+                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views,
+                                                         read_at_mm_per_pt=read_at_mm_per_pt, walls_by_their_faces=walls_by_their_faces, grey_walls=True)
                 if again.get("source_sha256") != digest or again.get("page_index") != page_index:
                     raise ValueError("outlined_vector_retry_source_identity_mismatch")
                 if again.get("status") == "CANDIDATE" and (again.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE":
@@ -2546,7 +2609,7 @@ def trace_outlined_vector_floor_plan(
         if scale_confirmed_by is None and not read_at_mm_per_pt:
             others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
             for other in others:
-                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, read_at_mm_per_pt=other)
+                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views, walls_by_their_faces=walls_by_their_faces, read_at_mm_per_pt=other)
                 if (again.get("source_sha256") != digest or type(again.get("page_index")) is not int
                         or again.get("page_index") != page_index):
                     raise ValueError("outlined_vector_retry_source_identity_mismatch")

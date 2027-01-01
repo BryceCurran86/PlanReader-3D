@@ -154,11 +154,11 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
 
-    from pb_residential_stair_wells import stair_shape
+    from pb_residential_stair_wells import stair_and_landings
 
     half, m2 = UNREAD_WALL_MM / 2.0 / float(mm_per_pt), (float(mm_per_pt) / 1000.0) ** 2
     rooms = unary_union([Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
-                        + [stair_shape(s).buffer(half, join_style=2) for s in stairs or ()])
+                        + [stair_and_landings(s).buffer(half, join_style=2) for s in stairs or ()])
     left = outline.difference(rooms).buffer(-half, join_style=2).buffer(half, join_style=2)
     lifts = [Polygon(r).buffer(0) for r in (outer_wall or {}).get("lift_shafts_pdf_pts") or ()]
     said = [(kind, Point(x, y)) for kind, x, y in (outer_wall or {}).get("no_floor_names_pdf_pts") or ()]
@@ -244,7 +244,7 @@ MOST_LEFT_OUT, MOST_LEFT_OUT_SHARE = 2, 0.125
 
 
 def _swings_not_placed(audit: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
-    return [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") not in ("wall_gap_claimed_twice", "cupboard_door", "no_leaf_drawn", "pivot_screen", "shower_screen")]
+    return [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") not in ("wall_gap_claimed_twice", "cupboard_door", "no_leaf_drawn", "pivot_screen", "small_part_open_leaf", "shower_screen")]
 
 
 def rooms_with_a_door_not_placed(audit: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[str]:
@@ -984,8 +984,9 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         add("lift_space" if kind == "lift_shaft" else "void_space", "Floors", what + ("s" if len(some) > 1 else ""), sum(g["area_m2"] for g in some), "m²", (),
             note="No floor in it, so left out of the floor total")
     gaps = [g for g in gaps if not g.get("no_floor")]
-    add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (),
+    add("stair_space", "Floors", "Stair", sum((_num(s.get("area_m2")) or 0.0) + (_num(s.get("landing_m2")) or 0.0) for s in stairs or ()), "m²", (),
         note="Left out of the floor total" if all(s.get("floor_is_open") or not s.get("directions") for s in stairs or ()) else "The floor under a stair going up is counted with its room")
+    add("pool_space", "Floors", "Indoor pool, water area", sum(_num(r.get("pool_m2")) or 0.0 for r in regions or ()), "m²", (), note="Left out of the floor total")
     if (outer_wall or {}).get("status") == "CANDIDATE" and regions:
         missing = round(sum(g["area_m2"] for g in gaps), 2)
         checks.append({"check": "Rooms fill the space inside the outer wall", "total": 0, "sum_of_parts": missing, "difference": missing, "unit": "m²",
@@ -1192,7 +1193,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
                 r["note"] = (f"Doors the plans give no height are taken at the standard {' and '.join(f'{h:,.0f}' for h in standard)} mm "
-                             f"(2,040 mm under a ceiling lower than 3,000 mm, 2,340 mm under a higher one). {r['note']}").strip()
+                             f"(2,040 mm under a ceiling lower than 3,000 mm or with no height given, 2,340 mm under a higher one). {r['note']}").strip()
     if any((o.get("height_evidence") or {}).get("height_source") == "standard_garage_door_height" for o in takeoff.get("openings") or ()):
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:

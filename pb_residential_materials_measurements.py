@@ -496,6 +496,8 @@ def compute_independent_residential_measurements(
     wall_room_rows: list[dict[str, Any]] = []
 
     wall_h_m = (float(wall_height_mm) / 1000.0) if (isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0) else None
+    from pb_residential_room_ceiling_heights import room_ceiling_heights
+    own_heights_mm = room_ceiling_heights(regions, page_words) if wall_h_m is not None else {}
     deducted_opening_faces: set[tuple[str, str]] = set()
     total_gross_wall_m2 = 0.0
     total_deduction_m2 = 0.0
@@ -537,7 +539,8 @@ def compute_independent_residential_measurements(
         thresh_add_m2 = float(doorway_half_ext_m2.get(rid, 0.0))
         # nobody lays floor over the hole a stair comes up through, or where its treads stand; the ceiling runs over both
         stair_m2 = float(reg.get("open_stair_m2") or 0.0) + float(reg.get("stair_left_out_m2") or 0.0)
-        traced_finished_floor_m2 = max(0.0, raw_area_m2 - stair_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
+        water_m2 = float(reg.get("pool_m2") or 0.0)
+        traced_finished_floor_m2 = max(0.0, raw_area_m2 - stair_m2 - water_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
         if isinstance(figured_area_val, (int, float)) and math.isfinite(figured_area_val) and figured_area_val > 0:
             finished_floor_m2 = max(0.0, float(figured_area_val) - (pb_deduct_m2 if figured_sizes_run_to_frame else 0.0))
             floor_basis = str(fig_info.get("basis") or "authenticated_figured_finished_dimensions")
@@ -569,6 +572,8 @@ def compute_independent_residential_measurements(
         shares = reg.get("finish_shares")
         if shares and set(shares) == set(finfo.get("all_detected_finishes") or ()):
             floor_row["finish_shares"] = dict(shares)
+        if water_m2:
+            floor_row["pool_left_out_m2"] = round(water_m2, 4)
         if stair_m2:
             floor_row["stair_left_out_m2"] = round(stair_m2, 4)
         if reg.get("primary_region_area_m2") is not None:
@@ -671,7 +676,8 @@ def compute_independent_residential_measurements(
                                   "counted_in_region_id": inside_parent.get(rid),
                                   "reason": "counted_in_open_plan_room" if rid in inside_parent else "outdoor_space"})
         elif wall_h_m is not None:
-            gross_m2 = perim_m * wall_h_m
+            room_h_m = own_heights_mm[rid] / 1000.0 if rid in own_heights_mm else wall_h_m
+            gross_m2 = perim_m * room_h_m
             deduct_m2 = 0.0
             above_head_m2 = 0.0
             deducted_ids: list[str] = []
@@ -696,7 +702,8 @@ def compute_independent_residential_measurements(
                 "region_id": rid,
                 "display_name": name,
                 "wall_perimeter_m": round(perim_m, 4),
-                "wall_height_m": round(wall_h_m, 4),
+                "wall_height_m": round(room_h_m, 4),
+                **({"wall_height_basis": "printed_in_the_room"} if rid in own_heights_mm else {}),
                 "gross_wall_area_m2": round(gross_m2, 4),
                 "opening_deduction_m2": round(deduct_m2, 4),
                 "preserved_wall_above_head_m2": round(above_head_m2, 4),

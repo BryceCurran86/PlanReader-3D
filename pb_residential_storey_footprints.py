@@ -99,6 +99,22 @@ def other_versions(lines: Mapping[int, Sequence[tuple[float, str]]]) -> dict[int
     return {i: {"page_index": main[0], "reason": "another_version"} for i in alt} if main else {}
 
 
+# a building by its own name that stands in the yard. A garage or a studio may be a storey of the house, so neither is here
+_OUTBUILDING_RE = re.compile(r"\s*(?:(?:PROPOSED|NEW|EXISTING)\s+)?(?:SHED|POOL\s?HOUSE|CABANA|WORKSHOP|GRANNY\s+FLAT|OUTBUILDING|STABLES?)\b(?=.*\bPLANS?\b)", re.IGNORECASE)
+
+
+def outbuildings(titles: Mapping[int, Optional[str]]) -> set[int]:
+    """The plans of a shed or pool house, which is no storey of the house, where the set draws the house as well."""
+    found = {i for i, t in titles.items() if _OUTBUILDING_RE.match(str(t or ""))}
+    return found if len(found) < len(titles) else set()
+
+
+def outbuilding_name(title: str) -> str:
+    """ "Pool House" from "Proposed Pool House Floor Plan & Elevations"."""
+    words = re.split(r"\b(?:FLOOR\s+)?PLANS?\b", " ".join(str(title).split()), flags=re.IGNORECASE)[0]
+    return re.sub(r"^(?:PROPOSED|NEW|EXISTING)\s+", "", words, flags=re.IGNORECASE).strip().title()
+
+
 def may_be_storeys_of_one_building(titles: Sequence[Optional[str]]) -> bool:
     """False only when the plan titles show no plan stands on another: every one names the same storey, or each names its own home."""
     if len(titles) < 2:
@@ -208,7 +224,22 @@ def sheet_storey_title(lines: Sequence[str]) -> Optional[str]:
             span = storey_span(text)
             if span is not None:
                 found.setdefault(span, text)
+    if not found:                       # a title block may print it on two lines: "FLOOR PLAN", then "GROUND FLOOR"
+        tidy = [re.sub(r"\bBASE\WENT\b", "BASEMENT", " ".join(str(line).split()), flags=re.IGNORECASE) for line in lines]
+        for plan, storey in zip(tidy, tidy[1:]):
+            if re.fullmatch(r"(?:PROPOSED )?FLOOR PLANS?", plan, re.IGNORECASE) and re.fullmatch(_STOREY_RE.pattern + r"(?: (?:FLOOR|LEVEL))?", storey, re.IGNORECASE):
+                span = storey_span(storey)
+                if span is not None:
+                    found.setdefault(span, f"{storey} - {plan}")
     return next(iter(found.values())) if len(found) == 1 else None
+
+
+_LOWER_FLOOR_RE = re.compile(r"\b(?:GROUND\s+(?:FLOOR|PLAN|STOREY|LEVEL\s+(?:FLOOR|PLAN))|BASEMENT|BASE\WENT|LEVEL\s+0+)\b", re.IGNORECASE)
+
+
+def names_a_floor_under_level_one(texts: Sequence[str]) -> bool:
+    """Whether any sheet speaks of a ground floor or basement; where none does, "Level 1" is the floor on the ground."""
+    return any(_LOWER_FLOOR_RE.search(" ".join(str(t or "").split())) for t in texts)
 
 
 EDGE_ON_EDGE_MM = 120.0
@@ -570,7 +601,8 @@ def place_by_titles(lower, upper, mm_per_pt: float, lower_title, upper_title, *,
 
 
 def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Mapping[int, Optional[str]], *, drawn_twice: Sequence[int] = (),
-                                 lines_on=None, lifts_on=None, title_on=None, layout_known: bool = False, level_lines_on=None, numbers_on=None) -> dict[int, dict[str, Any]]:
+                                 lines_on=None, lifts_on=None, title_on=None, layout_known: bool = False, level_lines_on=None, numbers_on=None,
+                                 level_one_is_the_ground=None) -> dict[int, dict[str, Any]]:
     """Storeys stacked where no stair shows it: each titled as a storey of its own, and its outer wall standing on the one below at one clear place.
 
     ``lines_on(lower page, upper page)`` gives both sheets' lines and the lines of the sheet frame, asked for only where the walls do not tell.
@@ -643,7 +675,8 @@ def storeys_by_their_outer_walls(pages: Sequence[Mapping[str, Any]], titles: Map
     out = _stacked(levels, [(-x * scale / 1000.0, -y * scale / 1000.0) for x, y in at])
     for s in out.values():
         s["stacked_by"] = "outer_walls_and_lifts" if by_lifts else "outer_walls_and_titles" if by_titles else "stair_treads" if by_treads else "outer_walls_and_shared_lines" if by_lines else "outer_walls"
-    if order[0] >= 0.5 or len(under_gap):         # the first floor is the lowest one read, but it stands on another: no slab under it
+    level_one = order[0] == 1.0 and not under_gap and bool(re.search(r"\b(?:LEVEL|STOREY) (?:1|ONE)\b", str(titles.get(int(levels[0]["page_index"]))), re.IGNORECASE))
+    if (order[0] >= 0.5 or len(under_gap)) and not (level_one and level_one_is_the_ground is not None and level_one_is_the_ground()):         # the first floor is the lowest one read, but it stands on another: no slab under it
         out[int(levels[0]["page_index"])]["storey_below"] = True
     if any(traced[:first]):
         # floors under one whose walls did not close have a storey over them, at a place that is not known: no roof, and one slab

@@ -35,3 +35,11 @@ test("the services view shows the lights, points and fixtures the trades connect
  assert.deepEqual(seen("framing","lights","electrical","bathroom"),[true,true,false]);
  assert.deepEqual(seen("slab","lights","electrical"),[false,false]);
 });
+
+test("a wall at the assumed height says so, until it is given another",()=>{
+ const assumed={storeys:[{...storey(3),assumedWallHeightMm:2400},storey(4)]};
+ assert.match(answerFor([.3,1.5,.05],model,assumed).detail,/assumed: the plan prints no wall height/);
+ assert.doesNotMatch(answerFor([.3,1.5,.05],model,ref).detail,/assumed/);
+ const raised={...model,walls:model.walls.map(w=>({...w,heightM:2.7}))};
+ assert.doesNotMatch(answerFor([.3,1.5,.05],raised,assumed).detail,/assumed/);
+});

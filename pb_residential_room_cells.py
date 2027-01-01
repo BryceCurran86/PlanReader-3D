@@ -64,7 +64,7 @@ def lettering_is_drawn(words: Sequence[Sequence[Any]], box: Sequence[float]) -> 
 
 
 _SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"),
-              (re.compile(r"\bTOI\b\.?"), "TOILET"), (re.compile(r"\bLOUNG\b"), "LOUNGE"), (re.compile(r"^FLEXIBLE$"), "FLEXIBLE ROOM"),
+              (re.compile(r"\bTOI\b\.?"), "TOILET"), (re.compile(r"\bLAUND?\b\.?"), "LAUNDRY"), (re.compile(r"\bLOUNG\b"), "LOUNGE"), (re.compile(r"^FLEXIBLE$"), "FLEXIBLE ROOM"),
               (re.compile(r"\bP['\u2019\u00b4]?W?DR\b['\u2019\u00b4]?|\bPWDR?\b"), "POWDER"), (re.compile(r"\bP['\u2019\u00b4]?TRY\b"), "PANTRY"),
               (re.compile(r"\bWET\s+RM\b\.?"), "WET ROOM"), (re.compile(r"\bSCUL\b\.?"), "SCULLERY"), (re.compile(r"\bW\.\s?C\b\.?"), "WC"))
 
