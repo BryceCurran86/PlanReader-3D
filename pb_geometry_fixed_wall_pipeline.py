@@ -279,6 +279,25 @@ def _one_plan_at_a_time(source,report,*,progress=lambda stage:None):
     return report
 
 
+def _run_in_millimetres(source,*,expected_source_sha256=None,progress=lambda stage:None):
+    """Sheets drawn in feet and inches are read from a temporary copy with the same sizes written in millimetres."""
+    from pb_imperial_sheets import set_drawn_in_feet, sheets_in_millimetres
+    from pb_sheet_orientation import with_original_digest
+    from tempfile import TemporaryDirectory
+    payload=Path(source).read_bytes(); digest=sha256(payload).hexdigest()
+    metric,changed=sheets_in_millimetres(payload)
+    if not changed: return _run_with_the_plan_on_its_own(source,expected_source_sha256=expected_source_sha256,progress=progress)
+    if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
+    progress(f'Write the feet and inches on {len(changed)} sheet(s) in millimetres')
+    with TemporaryDirectory(prefix='feet-in-millimetres-') as folder:
+        copy=Path(folder)/'millimetres.pdf'; copy.write_bytes(metric)
+        with set_drawn_in_feet(): report=_run_with_the_plan_on_its_own(copy,progress=progress)
+    copy_digest=sha256(metric).hexdigest(); report=with_original_digest(report,copy_digest,digest)
+    report['drawn_in_feet']={'basis':'printed_feet_and_inches_written_in_millimetres','metric_copy_sha256':copy_digest,
+                             'sheets':[{'page_index':n,**changed[n]} for n in sorted(changed)]}
+    return report
+
+
 def _run_with_the_plan_on_its_own(source,*,expected_source_sha256=None,progress=lambda stage:None):
     """CL02: where a plan shares its sheet with another drawing, trace it from a copy without that drawing."""
     from pb_sheet_drawing_isolation import find_other_drawings, isolated_pdf, isolation_record
@@ -310,11 +329,11 @@ def _run_with_scans_as_lines(source,*,expected_source_sha256=None,progress=lambd
         return shared_reader()
     try: redrawn,drawn=scans_redrawn(payload,_reader,progress=progress)
     except (ImportError,RuntimeError,ValueError,OSError): redrawn,drawn=payload,{}   # the sheets that are not scans are read either way
-    if not drawn: return _run_with_the_plan_on_its_own(source,expected_source_sha256=expected_source_sha256,progress=progress)
+    if not drawn: return _run_in_millimetres(source,expected_source_sha256=expected_source_sha256,progress=progress)
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     with TemporaryDirectory(prefix='scans-as-lines-') as folder:
         copy=Path(folder)/'redrawn.pdf'; copy.write_bytes(redrawn)
-        with pages_from_scans(drawn): report=_run_with_the_plan_on_its_own(copy,progress=progress)
+        with pages_from_scans(drawn): report=_run_in_millimetres(copy,progress=progress)
     copy_digest=sha256(redrawn).hexdigest(); report=with_original_digest(report,copy_digest,digest)
     report['scans_redrawn']={'basis':'ink_of_the_picture_redrawn_as_lines','redrawn_copy_sha256':copy_digest,
                              'sheets':[{'page_index':n,**drawn[n]} for n in sorted(drawn)]}

@@ -12,6 +12,9 @@ from typing import Any, Iterator, Mapping, Optional, Sequence
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
+from pb_imperial_sheets import ScalePattern
+
+_ROOF_SCALE_RE = ScalePattern(r"1\s*:\s*", "50|75|100|125|150|200|250", r"\b")
 
 PITCH_RE = re.compile(r"^(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:°|DEG(?:REES?)?\.?)$", re.I)
 AREA_RE = re.compile(r"^(\d{2,4}(?:[.,]\d{1,2})?)\s*M(?:²|2|\u00b2)?$", re.I)
@@ -538,7 +541,7 @@ def roof_over_house(doc: Any, footprint: Any, *, mm_per_pt: float, pages: Sequen
         unplaced: Optional[dict[str, Any]] = None
         flat: Optional[dict[str, Any]] = None
         ratios = [float(mm_per_pt)]
-        for r in re.findall(r"1\s*:\s*(50|75|100|125|150|200|250)\b", text):
+        for r in _ROOF_SCALE_RE.findall(text):
             ratios += [v for v in (int(r) * 25.4 / 72,) if all(abs(v - q) > 0.02 * q for q in ratios)]
         for mm, found in ((mm, found) for mm in ratios for found in roof_plan_readings(doc[index], mm_per_pt=mm, lines=lines, read_picture=read_picture)):
             if unplaced and found["drawn_as"] == "picture":

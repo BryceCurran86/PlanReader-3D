@@ -13,13 +13,14 @@ from shapely.geometry import Point, Polygon
 from pb_residential_sheet_keys import in_a_key
 from pb_residential_site_lengths import lengths_on_site, scale_of_sheet
 from pb_shared_native_vector_inventory import page_text, shared_native_drawings
+from pb_imperial_sheets import ScalePattern
 
 SHEET_M2 = 2.4 * 1.2
 _WHAT = {"driveway": r"DRIVE(?:WAY)?", "path": r"(?:FOOT)?PATHS?", "paving": r"PAVING|PAVED\s+AREA|PAVERS", "crossover": r"CROSS\s?OVER", "lawn": r"LAWN|TURF|GRASS(?:ED\s+AREA)?"}
 _BEFORE = r"(?:(?:CONC(?:RETE)?|PROPOSED|NEW|COLOURED|EXPOSED|AGGREGATE|FRONT|REAR|SEEDED|SELECTED)\W+)*"
 _AREA_RE = re.compile(r"(\d{1,4}(?:\.\d{1,2})?)\s*(?:M\s?2|M²|SQ\.?\s?M)\b", re.IGNORECASE)
 
-_SCALE_RE = re.compile(r"\b1\s*:\s*(100|125|150|200|250|300|400|500)\b")
+_SCALE_RE = ScalePattern(r"\b1\s*:\s*", "100|125|150|200|250|300|400|500", r"\b")
 _BEARING_RE = re.compile(r"(\d{1,3})\s*°\s*(?:(\d{1,2})\s*['’′])?\s*(?:(\d{1,2}(?:\.\d+)?)\s*(?:[\"”″]|''))?")
 _LENGTH_RE = re.compile(r"(?<![\d.])(\d{1,3}\.\d{1,3})\s*M?(?![\d.])", re.IGNORECASE)
 _RETAINING_RE = re.compile(r"^(?!.*\bEXIST)(?:[A-Z0-9 .'-]*\s)?RETAINING\s+WALLS?(?:\s*\(.*\))?$", re.IGNORECASE)

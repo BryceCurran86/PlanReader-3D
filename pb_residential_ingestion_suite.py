@@ -22,13 +22,14 @@ from typing import Any, Mapping, Optional, Sequence
 import fitz
 from shapely.geometry import Point, Polygon, box
 from pb_residential_room_cells import NOTE_ABOUT_A_ROOM_RE
+from pb_imperial_sheets import ScalePattern
 from pb_shared_native_vector_inventory import page_text
 
 INGESTION_SUITE_SCHEMA_VERSION = "1.0.0"
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / "planreader_data" / "pipeline_cache"
 
 # not part of a clock time: "1:50:18"
-_SCALE_RATIO_RE = re.compile(r"(?<![\d:])1\s*:\s*(50|75|100|125|150|200|250|500)\b(?!\s*:\s*\d)")
+_SCALE_RATIO_RE = ScalePattern(r"(?<![\d:])1\s*:\s*", "50|75|100|125|150|200|250|500", r"\b(?!\s*:\s*\d)")
 _DOOR_CODE_RE = re.compile(r"^(D\d{1,3}[A-Z]?|SD\d{1,2}|CD\d{1,2}|GD\d{1,2})$", re.IGNORECASE)
 _WIN_CODE_RE = re.compile(r"^(W\d{1,3}[A-Z]?|WIN\d{1,2}|GL\d{1,2})$", re.IGNORECASE)
 _FIN_CODE_RE = re.compile(r"^(FL\d{1,2}|WT\d{1,2}|P\d{1,2}|C\d{1,2}|TL\d{1,2}|CP\d{1,2})$", re.IGNORECASE)

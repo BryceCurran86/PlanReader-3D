@@ -29,6 +29,7 @@ from pb_parallel_ocr_reads import ParallelReader
 from pb_residential_opening_rules import measure_opening_with_jamb_rule
 from pb_shared_native_vector_inventory import page_text
 from pb_page_lettering import page_lettering
+from pb_imperial_sheets import usual_scales
 
 RESIDENTIAL_HEIGHTS_CEILINGS_SCHEMA_VERSION = "1.0.0"
 
@@ -362,7 +363,7 @@ def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
 
     def fits(height: float, paper: float, give: float) -> bool:
         ratio = height / (paper * 25.4 / 72.0)
-        return min(abs(ratio / n - 1.0) for n in _USUAL_SCALES) <= give
+        return min(abs(ratio / n - 1.0) for n in usual_scales(_USUAL_SCALES)) <= give
 
     found = []
     for kind in ("ceiling", "plate"):
@@ -470,14 +471,14 @@ def read_heights_drawn_to_scale(page: Any) -> list[dict[str, Any]]:
                  and f[0].y1 < low[0].y1]
         for paper, rise in above[:1] if len({round(a[1]) for a in above}) == 1 else ():
             pt_per_mm = paper / rise
-            if min(abs(rise / (paper * 25.4 / 72.0) / n - 1.0) for n in _USUAL_SCALES) > 0.03:
+            if min(abs(rise / (paper * 25.4 / 72.0) / n - 1.0) for n in usual_scales(_USUAL_SCALES)) > 0.03:
                 continue
             for r, value in sizes:
                 foot = (r.y0 + r.y1) / 2 + value * pt_per_mm / 2
                 if (abs(r.x0 - low[0].x0) <= 120.0 and low[0].y0 <= foot <= low[0].y1 + low[0].height
                         and _FLOOR_STRUCTURE_MM[0] <= rise - value <= _FLOOR_STRUCTURE_MM[1]):
                     found.append({"value_mm": value, "kind": "ceiling", "storey": low[1], "level": str(low[2])})
-    scales = {int(m.group(1)) for m in _SCALE_PRINTED_RE.finditer(page_text(page, "text") or "")} & set(_USUAL_SCALES)
+    scales = {int(m.group(1)) for m in _SCALE_PRINTED_RE.finditer(page_text(page, "text") or "")} & set(usual_scales(_USUAL_SCALES))
     bare = [(t, min((f for f in floors if f[2] is None and abs(f[0].x0 - t[0].x0) <= 30.0 and 20.0 <= f[0].y1 - t[0].y1 <= 260.0),
                     key=lambda f: f[0].y1, default=None)) for t in tops if t[2] is None]
     bare = [(t, f) for t, f in bare if f is not None]

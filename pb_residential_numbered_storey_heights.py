@@ -12,6 +12,7 @@ from typing import Any
 
 import fitz
 from pb_page_lettering import page_lettering
+from pb_imperial_sheets import usual_scales
 
 _STOREY_RE = re.compile(r"(?:(GROUND)(?: (?:FLOOR|LEVEL))?|(?:LEVEL|FLOOR|L) ?(\d{1,2})|(?:BASEMENT|B)(?: LEVEL)? ?(\d{1,2}))$", re.IGNORECASE)
 _LEVEL_RE = re.compile(r"(?:RL\.? ?)?\+?(\d{1,3}\.\d{2,3}|\d{5,6})(?: ?RL\.?)?$", re.IGNORECASE)
@@ -30,7 +31,7 @@ def _standing_together(column: Sequence[tuple[Any, float]]) -> tuple[list[tuple[
     best: tuple[list[tuple[Any, float]], float] = ([], 0.0)
     for i, (a, low) in enumerate(column):
         for b, high in column[i + 1:]:
-            if low == high or (scale := (a.y0 - b.y0) / (high - low)) <= 0 or min(abs(25.4 * n / 72.0 / (1.0 / scale) - 1.0) for n in _USUAL_SCALES) > 0.03:
+            if low == high or (scale := (a.y0 - b.y0) / (high - low)) <= 0 or min(abs(25.4 * n / 72.0 / (1.0 / scale) - 1.0) for n in usual_scales(_USUAL_SCALES)) > 0.03:
                 continue
             fit = [(q, v) for q, v in column if abs((a.y0 - q.y0) - (v - low) * scale) <= 3.0]
             if len(fit) > len(best[0]):
