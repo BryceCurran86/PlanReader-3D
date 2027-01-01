@@ -2557,7 +2557,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_stair_wells import landings_kept_with_their_stair
         regions, stair_wells = landings_kept_with_their_stair(regions, stair_wells, mm_per_pt)
         if any(r.get("name_basis") == "a_door_opens_into_it" for r in regions) and any(r.get("role") == "unclassified_enclosed_region" for r in regions):
-            regions = _floor_shared_out(regions)          # a cupboard along a hall that had no name until its door gave it one
+            from pb_residential_room_cells import shared_once_named
+            regions = shared_once_named(regions, _floor_shared_out, lifts=exterior_wall_envelope.get("lift_shafts_pdf_pts") or ())          # a cupboard along a hall that had no name until its door gave it one
         from pb_residential_room_cells import named_by_what_is_printed_inside, outdoors_kept_outside, without_wall_slits
         from pb_residential_rooms_with_their_area import rooms_with_their_area_printed
         regions = rooms_with_their_area_printed(regions, [*(native_words or ()), *(w[:5] for w in ocr_words or ())], mm_per_pt=mm_per_pt)

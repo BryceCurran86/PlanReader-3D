@@ -1228,6 +1228,38 @@ def _is_a_bench(cell, mm_per_pt: float) -> bool:
             and 0.4 * whole <= cell.area <= 0.97 * whole and not cell.buffer(-WIDER_THAN_A_PARTITION_MM / 2.0 / mm_per_pt, join_style=2).is_empty)
 
 
+MOST_GAINED_SHARE = 0.35
+
+
+def shared_once_named(regions, share_out, lifts=()) -> list[dict[str, Any]]:
+    """The floor shared out again once doors have named more rooms: to the rooms they named, to wet rooms, and a little to any other.
+
+    Not where the rooms were closed by painted walls or a lift was found: what is left over there is wall, lift and duct."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    before = [dict(r) for r in regions]
+    if lifts or any("painted_walls" in str(r.get("room_basis") or "") for r in before):
+        return before
+    shape = lambda r: Polygon(r["polygon_pdf_pts"]).buffer(0) if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon()
+    after = {str(r.get("region_id")): r for r in share_out(before)}
+    out, grown = [], []
+    for r in before:
+        new = after.get(str(r.get("region_id")))
+        if r.get("role") != "named_region" or new is None:
+            out.append(r)
+            continue
+        was, now = float(r.get("area_m2") or 0.0), float(new.get("area_m2") or 0.0)
+        name = str(r.get("display_name") or "")
+        if now > was and (r.get("name_basis") == "a_door_opens_into_it" or _WASHED_IN_RE.search(name) or now - was <= MOST_GAINED_SHARE * was):
+            out.append(new)
+            grown.append(shape(new))
+        else:
+            out.append(r)
+    taken = unary_union(grown) if grown else Polygon()
+    return [r for r in out if r.get("role") != "unclassified_enclosed_region" or shape(r).is_empty or shape(r).intersection(taken).area < 0.5 * shape(r).area]
+
+
 def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, solid_walls=(), stairs=(),
                              keep=(), names=()) -> list[dict[str, Any]]:
     """The regions, with the floor inside the outer wall that no room reached given to the room it lies open to.
