@@ -150,4 +150,37 @@ def cavity_doors_half_open(segs, _words: Any = (), *, mm_per_pt: float) -> list[
     return out
 
 
-__all__ = ["cavity_doors_half_open", "coloured_boxes_over_walls"]
+
+AT_THE_JAMB_MM = 15.0
+
+
+def doorways_in_a_glass_frame(segs, arcs, *, mm_per_pt: float, taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
+    """The doorway of a door hung in a frame of glass, where both faces of the frame are drawn straight past it.
+
+    A short line crosses the frame at the hinge and another where the shut leaf ends, and only one way of shutting the leaf has both."""
+    pt, runs = 1.0 / mm_per_pt, _runs_by_axis(segs)
+    near = AT_THE_JAMB_MM * pt
+    out: list[dict[str, Any]] = []
+    for arc in arcs:
+        ways = []
+        for shut in (arc.start, arc.end):
+            k = 0 if abs(shut[0] - arc.centre[0]) >= abs(shut[1] - arc.centre[1]) else 1
+            face, (p, q) = float(arc.centre[1 - k]), sorted((float(arc.centre[k]), float(shut[k])))
+            if abs(shut[1 - k] - face) > near:
+                continue
+            at = [[s for s in runs[1 - k] if abs(s[0] - end) <= near and WALL_MM[0] * pt <= s[2] - s[1] <= WALL_MM[1] * pt and min(abs(s[1] - face), abs(s[2] - face)) <= near]
+                  for end in (p, q)]
+            bands = {(round(a[1], 1), round(a[2], 1)) for a in at[0] for b in at[1] if abs(a[1] - b[1]) <= near and abs(a[2] - b[2]) <= near}
+            bands = {(m, n) for m, n in bands if all(_covered([(lo, hi) for level, lo, hi in runs[k] if abs(level - v) <= near], p, q) >= 0.9 for v in (m, n))}
+            ways += [(k, p, q, m, n) for m, n in bands]
+        if len(ways) != 1:
+            continue
+        k, p, q, m, n = ways[0]
+        row = _row(k, p, q, m, n, mm_per_pt=mm_per_pt, glazing_line_count=0, gap_kind="open", label=None, tag_bound=False, named_by=None,
+                   opening_category="open_passage", evidence_basis="jambs_across_a_glass_frame_at_both_ends_of_the_shut_leaf")
+        if not _overlaps(row["bounds_pdf_pts"], [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+            out.append(row)
+    return out
+
+
+__all__ = ["cavity_doors_half_open", "coloured_boxes_over_walls", "doorways_in_a_glass_frame"]

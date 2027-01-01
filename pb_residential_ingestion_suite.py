@@ -2275,6 +2275,10 @@ def trace_outlined_vector_floor_plan(
             solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), names=names_printed)
         if use_key_legend and ocr_engine is not None:
             names_printed += numbers_of_closed_spaces(page, closed_spaces, names_printed, key_map, ocr_engine)
+        if drawn_lettering:
+            from pb_residential_names_close_up import names_read_close_up
+
+            names_printed += names_read_close_up(page, closed_spaces, names_printed, _OUTLINED_ROOM_RE, ocr_engine, mm_per_pt=mm_per_pt)
         settled = rooms_from_wall_cells(
             regions, closed_spaces, names_printed, mm_per_pt=mm_per_pt, keep=set(figured_room_matches), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE),
         )

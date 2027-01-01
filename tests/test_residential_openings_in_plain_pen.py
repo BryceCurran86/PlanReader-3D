@@ -61,3 +61,38 @@ def test_a_laundry_printed_short_is_a_laundry():
     for short in ("LAUN", "LAUND", "LAUNDRY"):
         assert _OUTLINED_ROOM_RE.fullmatch(short) and spelled_out(short) == "LAUNDRY"
     assert not _OUTLINED_ROOM_RE.search("LAUNCH")
+
+
+# a frame of glass from 0 to 100, its faces at 10.0 and 12.0; the door is hung at 40 and shuts against 64
+class _Arc:
+    centre, start, end = (40.0, 10.0), (64.0, 10.0), (40.0, -14.0)
+
+
+FRAME = [(0.5, 0, 10.0, 0.0, 100.0, 0), (0.5, 0, 12.0, 0.0, 100.0, 1), (0.5, 1, 40.0, 10.0, 12.0, 2), (0.5, 1, 64.0, 10.0, 12.0, 3), (0.5, 1, 40.0, -14.0, 10.0, 4)]
+
+
+def test_a_door_hung_in_a_glass_frame_has_its_doorway():
+    from pb_residential_openings_in_plain_pen import doorways_in_a_glass_frame as read
+
+    assert [(o["bounds_pdf_pts"], o["gap_width_mm"]) for o in read(FRAME, [_Arc], mm_per_pt=MM)] == [([40.0, 10.0, 64.0, 12.0], 1200.0)]
+    for missing in (0, 1, 2, 3):
+        assert read([s for s in FRAME if s[5] != missing], [_Arc], mm_per_pt=MM) == []
+    assert read(FRAME, [_Arc], mm_per_pt=MM, taken=[(50.0, 10.0, 60.0, 12.0)]) == []
+
+
+def test_a_name_hidden_at_sheet_size_is_read_close_up():
+    from types import SimpleNamespace
+
+    from shapely.geometry import box
+
+    from pb_residential_names_close_up import names_read_close_up
+
+    page = fitz.open().new_page(width=400, height=300)
+    page.set_rotation(270)
+    cell, other = box(50, 60, 120, 130), box(200, 60, 280, 130)
+    said = lambda text, sure=0.99: lambda _pic: SimpleNamespace(txts=(text,), scores=(sure,), boxes=[[(100, 100), (160, 100), (160, 120), (100, 120)]])
+    read = lambda engine, names=(("BED 1", 240.0, 90.0),): names_read_close_up(page, [cell, other], list(names), _OUTLINED_ROOM_RE, engine, mm_per_pt=MM)
+    got = read(said("Ensuite"))
+    assert [n for n, _x, _y in got] == ["ENSUITE"] and cell.contains(box(got[0][1], got[0][2], got[0][1] + 0.1, got[0][2] + 0.1))
+    assert read(said("Ensuite", 0.6)) == [] and read(said("SEE NOTE 4")) == [] and read(None) == []
+    assert read(said("Ensuite"), names=(("BED 1", 240.0, 90.0), ("WC", 80.0, 90.0))) == []

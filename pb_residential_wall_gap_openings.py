@@ -2443,6 +2443,11 @@ def detect_drawn_plan_openings(
         others = without_lift_cars(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
         sliding_doors_inside(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
         doors_by_the_mark_beside([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
+    if mm_per_pt and (loose := [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in abstained)]):
+        from pb_residential_openings_in_plain_pen import doorways_in_a_glass_frame
+
+        others += doorways_in_a_glass_frame([s[:5] for s in _axis_segments(drawings, set())], loose, mm_per_pt=mm_per_pt,
+                                            taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
