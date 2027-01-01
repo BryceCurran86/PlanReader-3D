@@ -24,6 +24,7 @@ MIN_DOOR_MM, WIDEST_DOORS_MM = 320.0, 6200.0
 BEHIND_A_DOOR_MM = 600.0                # the room starts no further behind the wall's outer face than a thick wall
 CUT_CORNER_MM = 700.0
 NARROW_MM = 1800.0
+THINNEST_WALL_MM = 60.0
 MIN_ANGLED_MM = 500.0                   # a hatch line across a wall is shorter
 NEXT_ROOM_MM = 3000.0
 ROUND_A_NAME_MM = 1200.0
@@ -35,6 +36,10 @@ WALL_SHADES = (0.25, 0.8)               # a grey fill; black is lettering, arrow
 
 def _polygons(shape) -> list:
     return [g for g in getattr(shape, "geoms", [shape]) if g.geom_type == "Polygon" and not g.is_empty]
+
+
+def _corners(quad) -> list[tuple[float, float]]:
+    return [tuple(c)[:2] for c in ([quad.ul, quad.ur, quad.lr, quad.ll] if hasattr(quad, "ul") else quad)]
 
 
 def _carry_on(rings: list, start, end) -> None:
@@ -58,9 +63,7 @@ def _grey_walls(drawings, mm_per_pt: float) -> list:
                 r = item[1]
                 out.append(box(min(r[0], r[2]), min(r[1], r[3]), max(r[0], r[2]), max(r[1], r[3])))
             elif item[0] == "qu":
-                q = item[1]
-                corners = [q.ul, q.ur, q.lr, q.ll] if hasattr(q, "ul") else q
-                out.append(Polygon([tuple(c) for c in corners]).buffer(0))
+                out.append(Polygon(_corners(item[1])).buffer(0))
             elif item[0] == "l":
                 _carry_on(rings, tuple(item[1]), tuple(item[2]))
             elif item[0] == "c":
@@ -84,6 +87,12 @@ def _lines_of(drawings, weight: float, roi, mm_per_pt: float) -> list:
             elif item[0] == "re":
                 x0, y0, x1, y1 = (float(v) for v in tuple(item[1])[:4])
                 c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                pairs = list(zip(c, c[1:] + c[:1]))
+            elif item[0] == "qu":                    # a wall drawn as its four corners
+                c = _corners(item[1])
+                short, long = sorted((math.dist(c[0], c[1]) * mm_per_pt, math.dist(c[1], c[2]) * mm_per_pt))
+                if not THINNEST_WALL_MM <= short <= BLADE_MM + 80.0 or long < 2.5 * short:          # a door's leaf is thinner, a basin is not so long
+                    continue
                 pairs = list(zip(c, c[1:] + c[:1]))
             else:
                 continue

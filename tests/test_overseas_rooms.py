@@ -92,3 +92,15 @@ def test_ensuite_hallway_and_cupboard_as_written_overseas():
     from pb_overseas_room_names import known_name
 
     assert [known_name(n, "GB") for n in ("EN-SUITE", "HALLWAY", "CUP'D")] == ["ENSUITE", "HALL", "CUPBOARD"] and known_name("EN-SUITE", "AU") is None
+
+
+def test_a_wall_drawn_as_its_four_corners_parts_rooms_too():
+    wall = {"type": "s", "color": (0, 0, 0), "width": 0.84, "items": [("qu", ((400, 30), (410, 30), (410, 400), (400, 400)))]}
+    got = _rooms([_region("BEDROOM / BATHROOM", 30, 30, 800, 400)], _box(0, 0, 830, 430) + _box(30, 30, 800, 400) + [wall])
+    assert sorted(r["display_name"] for r in got) == ["BATHROOM", "BEDROOM"]
+
+
+def test_a_door_leaf_drawn_as_its_four_corners_does_not_hide_the_doorway():
+    leaf = {"type": "s", "color": (0, 0, 0), "width": 0.84, "items": [("qu", ((330, 200), (410, 200), (410, 204), (330, 204)))]}
+    got = _rooms([_region("BEDROOM / BATHROOM", 30, 30, 800, 400)], _house() + [leaf])
+    assert sorted((r["display_name"], round(r["area_m2"])) for r in got) == [("BATHROOM", 14), ("BEDROOM", 14)]
