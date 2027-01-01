@@ -1,7 +1,7 @@
 import fitz
 import pytest
 
-from pb_residential_planted_ground import decks_read_with_a_lobby, decks_without_their_gardens, spaces_parted_at_their_doors
+from pb_residential_planted_ground import decks_by_their_own_paving, decks_read_with_a_lobby, decks_without_their_gardens, spaces_parted_at_their_doors
 
 MM = 35.2778          # 1:100
 GREEN, WHITE = (0.76, 0.85, 0.68), (1, 1, 1)
@@ -92,3 +92,67 @@ def test_a_part_with_no_name_is_outdoors_only_with_beds_painted_in_it():
     ([_door(100, 2, 58)], NAMES, "LIVING")])
 def test_a_space_no_door_shuts_across_stays_whole(openings, names, name):
     assert [r["display_name"] for r in _parted(openings, names, name=name)] == [name]
+
+
+def _grid(page, x0, y0, x1, y1, size, color=(0.5, 0.5, 0.5)):
+    x, y = x0 + size, y0 + size
+    while y < y1 - 1:
+        page.draw_line((x0, y), (x1, y), color=color, width=0.3)
+        y += size
+    while x < x1 - 1:
+        page.draw_line((x, y0), (x, y1), color=color, width=0.3)
+        x += size
+
+
+def _lobby_floor(deck=8.5, lobby=17.0, lobby_pen=(0.63, 0.63, 0.64)):
+    """A lobby down the left, an unpaved space beside it, and a deck in the far corner, all read as one."""
+    page = fitz.open().new_page(width=700, height=700)
+    if lobby:
+        _grid(page, 0, 0, 90, 500, lobby, lobby_pen)
+    if deck:
+        _grid(page, 400, 0, 500, 85, deck)
+    return page.get_drawings()
+
+
+MIXED = {"more_than_the_deck": True}
+DOORS = [_door(90, 200, 228), _door(90, 300, 328)]
+
+
+def _paved(drawings, names=(("DECK", 450, 40),), doors=DOORS, **more):
+    return decks_by_their_own_paving([_space(0, 0, 0, 0, ring=L_SHAPE, **{**MIXED, **more})], drawings, names, doors, mm_per_pt=MM)
+
+
+def test_a_deck_is_the_paving_round_its_name_and_the_lobby_is_floor_indoors():
+    out = {r["display_name"]: r for r in _paved(_lobby_floor())}
+    assert set(out) == {"DECK", "LOBBY (no name on plan)", "Unpaved space beside DECK"}
+    assert out["DECK"]["area_m2"] == pytest.approx(100 * 85 * (MM / 1000) ** 2, rel=0.03) and "more_than_the_deck" not in out["DECK"]
+    assert out["LOBBY (no name on plan)"]["area_m2"] == pytest.approx(90 * 500 * (MM / 1000) ** 2, rel=0.03)
+    assert out["Unpaved space beside DECK"]["role"] == "unclassified_enclosed_region"
+    whole = 500 * 90 + 90 * 410
+    assert sum(r["area_m2"] for r in out.values()) == pytest.approx(whole * (MM / 1000) ** 2, rel=0.03)
+
+
+def test_paving_few_doors_open_on_to_is_not_called_a_lobby():
+    assert {r["display_name"] for r in _paved(_lobby_floor(), doors=DOORS[:1])} == {"DECK", "Unpaved space beside DECK"}
+
+
+@pytest.mark.parametrize("case", [dict(drawings=_lobby_floor(deck=None)), dict(drawings=[]), dict(drawings=_lobby_floor(), names=()),
+                                  dict(drawings=_lobby_floor(), names=(("DECK", 250, 40),)), dict(drawings=_lobby_floor(), more_than_the_deck=False)])
+def test_with_no_paving_round_the_name_the_space_stays_as_read(case):
+    out = _paved(**case)
+    assert [r["display_name"] for r in out] == ["DECK"] and out[0]["polygon_pdf_pts"] == L_SHAPE
+
+
+def test_a_lift_shaft_left_beside_the_paving_is_not_turned_into_a_room():
+    from pb_residential_candidate_review import _bind_native_room_labels_to_unclassified_regions as bind
+    spaces = _paved(_lobby_floor())
+    words = [(200, 30, 220, 40, "LIFT", 0, 0, 0)]
+    assert [r["display_name"] for r in bind(spaces, words)] == [r["display_name"] for r in spaces]
+    plain = [{**r, "room_basis": "x"} for r in spaces]
+    assert "LIFT" in [r["display_name"] for r in bind(plain, words)]
+
+
+def test_an_outline_that_misses_the_lobby_says_so():
+    from pb_residential_takeoff_schedule import house_outside_the_wall
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[600, 600], [900, 600], [900, 900], [600, 900]]}
+    assert house_outside_the_wall(wall, _paved(_lobby_floor()), (), MM) == ["LOBBY (no name on plan)"]
