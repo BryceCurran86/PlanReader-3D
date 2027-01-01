@@ -17,6 +17,7 @@ from typing import Any, Optional
 MM_PER_INCH = 25.4
 LONGEST_LABEL = 44                     # lettering longer than this is a sentence, and a sentence keeps its own units
 FEWEST_CALLOUTS = 3                    # 3068 beside one door may be anything; beside three it is how the sheet gives its sizes
+LEAST_SLIDER_HEIGHT_MM = 1800.0
 FEWEST_SIZES = 8                       # feet-and-inches sizes on a sheet that prints no scale in feet
 IMPERIAL_SCALES = (12, 16, 24, 32, 48, 64, 96, 128, 192, 120, 240, 360, 480, 600)
 _MARKS = str.maketrans({"\u2019": "'", "\u2018": "'", "\u2032": "'", "\u00b4": "'", "\u201d": '"', "\u201c": '"', "\u2033": '"', "\u2013": "-",
@@ -87,6 +88,8 @@ def in_millimetres(text: str, *, callouts: bool = True) -> str:
         if alone and 1990 <= int(m.group(0)) <= 2035:
             return m.group(0)                                                                  # a year
         wide, high = ((int(a) * 12 + int(b)) * MM_PER_INCH for a, b in (m.group(1, 2), m.group(3, 4)))
+        if "SGD" in (m.group(5) or "").upper() and high < LEAST_SLIDER_HEIGHT_MM:
+            return m.group(0)                                                                  # nobody walks through it: not a size in feet
         return f"{wide:.0f}x{high:.0f}{m.group(5) or ''}"
 
     def slope(m: re.Match) -> str:

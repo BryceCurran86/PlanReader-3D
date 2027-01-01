@@ -95,3 +95,9 @@ def test_the_other_sheets_of_a_set_in_feet_are_in_feet_and_one_number_is_not_a_d
     assert sorted(changed) == [0, 1]
     out = fitz.open(stream=made, filetype="pdf")
     assert "1850" in out[0].get_text() and out[1].get_text().split() == ["2769"] and "9'-1" in out[2].get_text()
+
+
+def test_a_sliding_door_too_low_to_walk_through_is_not_a_size_in_feet():
+    from pb_imperial_sheets import in_millimetres
+    assert in_millimetres("6068 SGD") == "1829x2032 SGD"
+    assert in_millimetres("2430 SGD") == "2430 SGD" and in_millimetres("2430 DH") == "711x914 DH"
