@@ -295,6 +295,19 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
             exterior_wall_envelope=outer_wall,
         )
     openings=_audit_openings(result.get("openings",()))
+    # a home's windows are in its outside walls: what is still called a window between two rooms is something else
+    from pb_residential_wall_envelope import outline_shape
+    from pb_residential_windows_inside import windows_between_rooms_settled
+    still_windows={str(o.get("opening_id")) for o in openings["openings"] if o.get("opening_category")=="window" and not o.get("schedule_tag")}
+    settled,not_windows=windows_between_rooms_settled(
+        [o for o in result.get("openings") or () if str(o.get("opening_id")) in still_windows],consolidated_regions,words,
+        mm_per_pt=scale or result.get("mm_per_pt"),outline=outline_shape(outer_wall))
+    named={str(o.get("opening_id")):o for o in settled if o.get("opening_category")!="window"}
+    if named or not_windows:
+        gone={str(o["opening_id"]) for o in not_windows}
+        result["openings"]=[named.get(str(o.get("opening_id")),o) for o in result.get("openings") or () if str(o.get("opening_id")) not in gone]
+        if not_windows: result["drawn_opening_audit"]=dict(result.get("drawn_opening_audit") or {},gaps_between_rooms_not_windows=not_windows)
+        openings=_audit_openings(result["openings"])
     from pb_residential_opening_heights import is_a_framed_leaf
     standing_open={str(o.get("opening_id")) for o in openings["openings"] if is_a_framed_leaf(o)}
     if standing_open:
