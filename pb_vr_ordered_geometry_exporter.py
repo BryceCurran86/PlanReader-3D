@@ -2556,6 +2556,8 @@ def build_vr_editable_design_from_ordered_geometry(
     open_plan_finish = max(living, key=lambda e: e["poly_m"].area)["floor_finish"] if living else None
     from shapely.affinity import translate
 
+    own_ceiling_m = {str(r.get("region_id")): float(r["wall_height_m"]) for r in (((ev.get("unified_nine_trade_takeoff") or {}).get("measurements") or {}).get("wall_measurements") or {}).get("rooms") or ()
+                     if r.get("wall_height_basis") == "printed_in_the_room" and r.get("wall_height_m")}
     lined = _without_drawn_line_slits([e["poly_m"] for e in room_entries], CEILING_SLIT_M)     # a ceiling runs over a short nib wall
     lined, cupboards = _ceilings_up_to_the_walls([translate(p, -ox, -oy) for p in lined], draft_walls, ext_ring or ())
     lined = [translate(p, ox, oy) for p in (*lined, *cupboards)]
@@ -2587,7 +2589,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "levelId": "level-1",
             "start": [round(x0, 3), round(z0, 3)],
             "end": [round(x1, 3), round(z1, 3)],
-            "heightM": wall_h_m,
+            "heightM": round(min(wall_h_m, own_ceiling_m.get(str(entry.get("region_id")), wall_h_m)), 4),
             "polygon": [[p[0], p[1]] for p in ring],
         }
         if entry.get("floor_finish"):
