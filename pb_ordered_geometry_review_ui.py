@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 import json
 import os
+import threading
 
 import fitz
 
@@ -98,6 +99,9 @@ def _validated_candidate_report(report, source):
         elif page.get("status") != "ABSTAINED" or receipt.get("accepted_candidate") is not False:
             raise ValueError("Unexpected ordered geometry page status.")
     return report
+
+
+_ONE_AT_A_TIME = threading.Lock()      # one plan read fills most of the online service's memory; two at once would stop it for everybody
 
 
 def _with_kept_readings(run):
@@ -287,7 +291,7 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     from pb_residential_plan_corrections import plan_corrections
     from pb_residential_complete_trades import wall_tile_height_entered
     from pb_residential_upper_slabs import THICKNESS_KEY, upper_slab_thickness_entered
-    with (wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
+    with (_ONE_AT_A_TIME, wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
           wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY))):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),

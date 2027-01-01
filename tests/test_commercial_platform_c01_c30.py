@@ -40,7 +40,8 @@ def test_c01_c05_branding_docker_render_preflight_and_telemetry(tmp_path: Path) 
     render_txt = (REPO_ROOT / "render.yaml").read_text(encoding="utf-8")
     assert "premier-brushworks" not in render_txt.lower()
     assert "planreader-3d" in render_txt
-    assert "planreader-vr-studio" in render_txt
+    assert render_txt.count("- type: web") == 1      # the 3D editor reads PlanReader's disk, so they are one service
+    assert "STRIPE" not in render_txt      # companies pay in JobHub
     assert "healthCheckPath: /_stcore/health" in render_txt
 
     docker_txt = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")

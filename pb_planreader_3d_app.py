@@ -1103,7 +1103,7 @@ def authenticate_jobhub_user(bridge: JobHubBridge, username: str, password: str)
     active_filter = "AND COALESCE(active,1)=1" if "active" in cols else ""
     role_expr = "COALESCE(role,'employee') AS role" if "role" in cols else "'employee' AS role"
     employee_expr = "employee_id" if "employee_id" in cols else "NULL AS employee_id"
-    company_expr = "company_id" if "company_id" in cols else "NULL AS company_id"
+    company_expr = "company_id" if "company_id" in cols else "organization_id AS company_id" if "organization_id" in cols else "NULL AS company_id"
     rows = bridge.query(
         f"SELECT id,username,password_hash,{role_expr},{employee_expr},{company_expr} FROM app_users WHERE lower(username)=lower(?) {active_filter}",
         (username.strip(),),
@@ -1111,7 +1111,7 @@ def authenticate_jobhub_user(bridge: JobHubBridge, username: str, password: str)
     if not rows:
         return None
     user = rows[0]
-    if not verify_password(password, user.get("password_hash", "")):
+    if not verify_password(password, user.pop("password_hash", "")):      # never kept with the sign-in, which "Stay signed in" writes down
         return None
     return user
 
@@ -5565,7 +5565,24 @@ def current_workspace() -> dict[str, Any] | None:
     return row
 
 
+@st.cache_resource
+def _sign_in_tries() -> dict[str, list[float]]:
+    return {}
+
+
+def too_many_sign_in_tries(username: str) -> bool:
+    """Ten wrong passwords for one username within 15 minutes, by anybody, close it until the oldest is 15 minutes old."""
+    tries, name = _sign_in_tries(), username.strip().lower()
+    recent = [t for t in tries.get(name, []) if time.monotonic() - t < 900]
+    if recent:
+        tries[name] = recent
+    else:
+        tries.pop(name, None)
+    return len(recent) >= 10
+
+
 def login_screen(bridge: JobHubBridge | None) -> None:
+    sign_in_tries = _sign_in_tries()
     app_css()
     hero()
     st.markdown("<div class='pb-card'>", unsafe_allow_html=True)
@@ -5574,17 +5591,24 @@ def login_screen(bridge: JobHubBridge | None) -> None:
         has_user_table = bool(bridge) and "app_users" in set(bridge.table_names())
     except Exception:
         has_user_table = False
-    if has_user_table:
+    online = os.environ.get("PLANREADER_ENV", "").strip().lower() == "production"
+    if bridge and not has_user_table and online:
+        st.error("JobHub cannot be reached, so nobody can sign in yet. Try again in a minute.")
+    elif has_user_table:
         st.caption("Use the same username and password as JobHub.")
         with st.form("login_form"):
             username = st.text_input("Username")
             password = st.text_input("Password", type="password")
             submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
-        if submitted:
+        if submitted and too_many_sign_in_tries(username):
+            st.error("Too many wrong passwords for this username. Try again in 15 minutes.")
+        elif submitted:
             user = authenticate_jobhub_user(bridge, username, password)
             if user:
+                sign_in_tries.pop(username.strip().lower(), None)
                 st.session_state["planreader_user"] = user
                 st.rerun()
+            sign_in_tries.setdefault(username.strip().lower(), []).append(time.monotonic())
             st.error("Invalid username or password.")
     else:
         local_password = os.environ.get("PLANREADER_PASSWORD", "")
@@ -5597,6 +5621,8 @@ def login_screen(bridge: JobHubBridge | None) -> None:
                     st.session_state["planreader_user"] = {"username": "planreader", "role": "admin"}
                     st.rerun()
                 st.error("Incorrect password.")
+        elif online:
+            st.error("Sign-in is not set up. PlanReader needs the address of JobHub's database (JOBHUB_DATABASE_URL) before anybody can use it here.")
         else:
             st.info("No JobHub user table or PLANREADER_PASSWORD is configured. This local instance is open.")
             if st.button("Continue", type="primary"):
