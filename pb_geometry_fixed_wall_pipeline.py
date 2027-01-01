@@ -751,7 +751,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                     controller=CONTROLLER_VERSION,
                     page_selection=[dict(page_index=d.page_index,classification=d.classification,
                                          selected=d.page_index in selected,source_route=routes.get(d.page_index),
-                                         **({'reason_code':d.reason_code} if d.reason_code=='floor_plan_named_by_the_estimator' else {}))
+                                         **({'reason_code':d.reason_code} if getattr(d,'reason_code',None)=='floor_plan_named_by_the_estimator' else {}))
                                     for d in decisions])
     from pb_residential_storey_footprints import other_versions, sheet_title_lines, sheets_drawn_twice
     read=[r for r in reports if r.get('status')=='CANDIDATE']

@@ -24,6 +24,8 @@ WORK_DPI = 200                       # every sheet is looked at this closely; th
 LONG_LINE_PX, SHORT_LINE_PX = 40, 8
 EVEN_TONE = 22.0                      # a fill is one tone right through; lines drawn close together are not
 MOST_LINE_PX = 6                     # ink this thick is a filled wall
+HEAVIEST_PEN_PX = 11.0               # the heaviest pen a wall is outlined with, on a plan that fills its sheet
+SPECK_PX = 9
 ARC_RADII_PX = (22.0, 260.0)
 UNEVEN_SHARE = 0.12
 FIT_PX = 1.3
@@ -376,7 +378,55 @@ def _edges(piece: Any, x: int, y: int) -> list[Any]:
     return out
 
 
-def filled_walls(ink: Any, grey: Any) -> tuple[list[tuple[Any, float]], Any, Any]:
+def _holes(piece: Any) -> list[tuple[int, int, int, int, int, float]]:
+    """Each bare place shut in by the ink of ``piece``: its box, its area and how wide it is at its widest."""
+    import cv2
+
+    count, labels, stats, _c = cv2.connectedComponentsWithStats((1 - np.pad(piece, 1)).astype(np.uint8), connectivity=4)
+    outside = labels[0, 0]
+    out = []
+    for n in range(1, count):
+        if n == outside:
+            continue
+        x, y, w, h, area = (int(v) for v in stats[n])
+        bare = np.pad((labels[y:y + h, x:x + w] == n).astype(np.uint8), 1)
+        out.append((x - 1, y - 1, w, h, area, 2.0 * float(cv2.distanceTransform(bare, cv2.DIST_L2, 3).max())))
+    return out
+
+
+def _hollow_wall(piece: Any, holes: Sequence[tuple[int, int, int, int, int, float]]) -> bool:
+    """Ink that is the heavy outline of a wall left white inside: a pen's thickness of ink round long, narrow bare strips."""
+    import cv2
+
+    pen = 2.0 * float(cv2.distanceTransform(np.pad(piece, 1), cv2.DIST_L2, 3).max())
+    strips = [h for h in holes if h[5] >= 3.0 and max(h[2], h[3]) >= 2.0 * h[5] and h[5] <= 4.0 * pen]
+    return pen <= HEAVIEST_PEN_PX and bool(strips) and sum(h[4] for h in strips) >= 0.25 * float(piece.sum())
+
+
+def _without_holes(piece: Any, x: int, y: int, deep: int = 0) -> list[tuple[Any, int, int]]:
+    """``piece`` cut through every hole, so that no part goes right round one: a room ringed by solid walls is not part of them."""
+    import cv2
+
+    holes = [h for h in _holes(piece) if h[4] > SPECK_PX]
+    if not holes or deep > 40:
+        filled = piece.copy()
+        for hx, hy, w, h, area, _wide in _holes(piece):
+            if area <= SPECK_PX:
+                filled[hy:hy + h, hx:hx + w] = 1
+        return [(filled, x, y)]
+    hx, hy, w, h, _area, _wide = max(holes, key=lambda q: q[4])
+    at, across = (hx + w // 2, True) if piece[:, hx + w // 2].sum() <= piece[hy + h // 2].sum() else (hy + h // 2, False)
+    out = []
+    for part, dx, dy in ((piece[:, :at], 0, 0), (piece[:, at:], at, 0)) if across else ((piece[:at], 0, 0), (piece[at:], 0, at)):
+        count, labels, stats, _c = cv2.connectedComponentsWithStats(part.copy(), connectivity=4)
+        for n in range(1, count):
+            px, py, pw, ph, area = (int(v) for v in stats[n])
+            if area > SPECK_PX:
+                out += _without_holes((labels[py:py + ph, px:px + pw] == n).astype(np.uint8), x + dx + px, y + dy + py, deep + 1)
+    return out
+
+
+def filled_walls(ink: Any, grey: Any) -> tuple[list[tuple[Any, float, str]], Any, Any]:
     """The outlines of ink too thick to be a line with the tone of each, that ink, and thick ink that is really lines drawn close together."""
     import cv2
 
@@ -389,6 +439,8 @@ def filled_walls(ink: Any, grey: Any) -> tuple[list[tuple[Any, float]], Any, Any
         if max(w, h) < 2 * MOST_LINE_PX:
             continue
         piece = (labels[y:y + h, x:x + w] == n).astype(np.uint8)
+        if _hollow_wall(piece, _holes(piece)):
+            continue                                                # two heavy lines and the ends between them: left to be drawn as lines
         inside, core = (cv2.erode(np.pad(piece, 2), np.ones((k, k), np.uint8))[2:-2, 2:-2] > 0 for k in (3, 5))
         if core.sum() >= 0.2 * inside.sum():
             inside = core                                           # a scanner's soft edge runs a pixel or two into the wall
@@ -398,7 +450,11 @@ def filled_walls(ink: Any, grey: Any) -> tuple[list[tuple[Any, float]], Any, Any
             continue
         keep[y:y + h, x:x + w] |= piece
         tone = float(np.median(tones)) / 255.0 if tones.size else 0.0
-        out += [(r, tone) for r in _edges(piece, x, y)]
+        parts, faces = _without_holes(piece, x, y), _edges(piece, x, y)
+        if len(parts) == 1:
+            out += [(r, tone, "both") for r in _edges(*parts[0])]
+        else:                                                       # the faces run on past where the tone was cut to go round a room
+            out += [(r, tone, "fill") for part in parts for r in _edges(*part)] + [(r, tone, "face") for r in faces]
     return out, keep, close
 
 
@@ -798,7 +854,7 @@ def redraw_page(out: Any, page: Any, ocr_engine: Any, *, tiles: bool = False) ->
         lines += _out_past_lettering(straight_lines(whole & ~long[flat], grey, TICK_PX, flat), words)
         left &= ~cv2.dilate(_runs(rest, SHORT_LINE_PX, flat), np.ones((3, 1) if flat else (1, 3), np.uint8))
     slants = slanted_lines(left)
-    rings = pale_walls(grey, ink) + rings
+    rings = [(r, tone, "both") for r, tone in pale_walls(grey, ink)] + rings
 
     to = 1.0 / per
     new = out.new_page(width=page.rect.width, height=page.rect.height)
@@ -822,10 +878,11 @@ def redraw_page(out: Any, page: Any, ocr_engine: Any, *, tiles: bool = False) ->
         shape.draw_bezier(*(fitz.Point(x * to, y * to) for x, y in (p0, p1, p2, p3)))
         shape.finish(color=(0, 0, 0), width=0.5, closePath=False)
     if rings:
-        for ring, tone in rings:
-            shape.draw_polyline([fitz.Point(x * to, y * to) for x, y in ring])
-            shape.finish(fill=(tone, tone, tone), color=None, closePath=True)
-            if tone < 0.5:                                          # a solid wall's edges are its faces
+        for ring, tone, part in rings:
+            if part != "face":
+                shape.draw_polyline([fitz.Point(x * to, y * to) for x, y in ring])
+                shape.finish(fill=(tone, tone, tone), color=None, closePath=True)
+            if tone < 0.5 and part != "fill":                                          # a solid wall's edges are its faces
                 for p, q in zip(ring, np.roll(ring, -1, axis=0)):
                     size = math.hypot(*(q - p))
                     if size >= SHORT_LINE_PX:

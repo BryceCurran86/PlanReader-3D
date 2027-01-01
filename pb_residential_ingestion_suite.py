@@ -2350,6 +2350,10 @@ def trace_outlined_vector_floor_plan(
             got = read_by_strips[key]
             return dict(got) if got.get("status") == "CANDIDATE" else dict(envelope, **{k: got[k] for k in ("wall_strip_reading",) if k in got})
 
+        if read_from_a_scan(page_index):
+            from pb_residential_picture_frames import openings_by_the_rooms
+            drawn_openings = dict(drawn_openings, openings=openings_by_the_rooms(drawn_openings.get("openings") or (), regions, mm_per_pt=mm_per_pt))
+
         def _outer_wall_of(rooms):
             first = _outer_wall_by_steps(rooms)
             left_out = named_rooms_just_outside(first, names_printed, mm_per_pt=mm_per_pt) if first.get("status") == "CANDIDATE" else []
@@ -2427,6 +2431,12 @@ def trace_outlined_vector_floor_plan(
                 if again.get("status") != "CANDIDATE" or holds_only_a_corner_of_the_home(again, names_printed, mm_per_pt=mm_per_pt):
                     return traced
                 traced = again
+            if read_from_a_scan(page_index):
+                from pb_residential_picture_frames import outline_round_the_openings, outline_round_the_rooms
+                traced = outline_round_the_openings(traced, drw, drawn_openings.get("openings") or (), rooms, mm_per_pt=mm_per_pt,
+                                                    region_of_interest=(bx0, by0, bx1, by1), room_names=indoor_name_points(printed_words))
+                traced = outline_round_the_rooms(traced, drw, drawn_openings.get("openings") or (), rooms,
+                                                 _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), mm_per_pt=mm_per_pt)
             return outline_without_decks(traced, rooms, mm_per_pt=mm_per_pt) if traced.get("status") == "CANDIDATE" else traced
 
         exterior_wall_envelope = _outer_wall_of(regions)

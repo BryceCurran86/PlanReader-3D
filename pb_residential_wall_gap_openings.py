@@ -2321,6 +2321,12 @@ def detect_drawn_plan_openings(
         others += tagged_openings_in_redrawn_walls(
             drawings, mm_per_pt=mm_per_pt, region_of_interest=region_of_interest, taken=read_so_far,
             words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)])
+        from pb_residential_picture_frames import frames_in_redrawn_walls
+
+        read_so_far = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]]
+        others += frames_in_redrawn_walls(
+            _axis_segments(drawings, set()), mm_per_pt=mm_per_pt, region_of_interest=region_of_interest, taken=read_so_far, tags=SCAN_TAGS,
+            words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)])
     others += tagged_gaps_in_solid_walls(
         [w for w in solid_walls if _centre_inside(w.bounds, region_of_interest, max(w.bounds[2] - w.bounds[0], w.bounds[3] - w.bounds[1]))],
         mm_per_pt=mm_per_pt, words=tag_words, taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
