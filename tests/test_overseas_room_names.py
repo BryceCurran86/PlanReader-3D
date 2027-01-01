@@ -37,3 +37,15 @@ def test_a_british_set_changes_only_its_room_names_and_only_when_said_to_be_brit
 def test_a_set_in_feet_has_american_rooms():
     _made, changed = sheets_in_millimetres(_sheet("SCALE: 1/4\" = 1'-0\"", "CLOSET", "12'-6\""))
     assert changed[0] == {"sizes_written_in_mm": 2, "room_names": {"ROBE": "CLOSET"}}
+
+
+def test_a_floor_too_big_for_the_closet_along_it_is_the_hall_on_an_overseas_plan():
+    from pb_imperial_sheets import plans_from
+    from pb_residential_room_cells import halls_by_their_doorways
+    ring = [(0, 0), (600, 0), (600, 400), (0, 400)]
+    floor = {"role": "named_region", "labels": ["ROBE"], "display_name": "ROBE", "area_m2": 24.0, "polygon_pdf_pts": ring}
+    doors = [{"opening_category": "door", "bounds_pdf_pts": (x, 0, x + 80, 10)} for x in (20, 200, 400)]
+    read = lambda f: halls_by_their_doorways([f], doors, [(-10, -10), (610, -10), (610, 410), (-10, 410)], mm_per_pt=10.0)[0]["display_name"]
+    assert read(floor) == "ROBE"
+    with plans_from("US"):
+        assert read(floor) == "HALL / ROBE" and read({**floor, "area_m2": 6.0}) == "ROBE" and read({**floor, "labels": ["BEDROOM", "ROBE"], "display_name": "BED"}) == "BED"
