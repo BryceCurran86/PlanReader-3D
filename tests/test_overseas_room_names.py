@@ -55,3 +55,10 @@ def test_a_sheet_title_is_not_a_drawing_room_and_a_new_closet_is_a_closet():
     from pb_overseas_room_names import known_name
     assert known_name("DRAWING", "GB") is None and known_name("DRAWING ROOM", "GB") == "LIVING" and known_name("RECEPTION 2", "GB") == "LIVING 2"
     assert known_name("(N) CLOSET", "US") == "ROBE" and known_name("(E) UTILITY ROOM", "CA") == "LAUNDRY" and known_name("(N) WALL", "US") is None
+
+
+def test_the_upper_floor_of_an_american_house():
+    from pb_overseas_room_names import known_name
+    said = {"(OPEN TO BELOW)": "VOID", "BRIDGE": "HALL", "HIS": "WIR", "HERS": "WIR", "ELEV.": "LIFT", "(N) COVERED VERANDA": "VERANDAH", "(R) DEN": "STUDY", "SIDE PORCH": "PORCH"}
+    assert {k: known_name(k, "US") for k in said} == said
+    assert all(known_name(k, "US") is None for k in ("(OPEN TO ABOVE)", "ELEV. 100'-0\"", "BRIDGE BEAM", "HIS SINK")) and known_name("BRIDGE", "AU") is None

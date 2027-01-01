@@ -15,7 +15,8 @@ _NORTH_AMERICA = (
     (r"(?:BREAKFAST|MORNING)(?:\s+(?:NOOK|ROOM|AREA))?|NOOK|DINETTE|EAT[ -]IN", "MEALS"), (r"DEN|LIBRARY", "STUDY"), (r"(?:HALF|1/2|POWDER)\s*(?:BATH|ROOM|RM\.?)|WASHROOM", "POWDER"),
     (r"UTILITY(?:\s*(?:ROOM|RM\.?))?", "LAUNDRY"), (r"(?:MASTER|PRIMARY|OWNER'?S)\s*(?:BATH(?:ROOM)?|BA\.?)", "ENSUITE"),
     (r"(?:PRIMARY|OWNER'?S|MASTER)\s*(?:SUITE|BED(?:ROOM)?|BR\.?)", "MASTER BEDROOM"), (r"(?:MECH(?:ANICAL)?|FURNACE)\.?(?:\s*(?:ROOM|RM\.?))?", "STORAGE"),
-    (r"(?:SCREENED|COVERED|FRONT|REAR|BACK)\s+PORCH", "PORCH"), (r"LANAI", "ALFRESCO"), (r"STOOP", "PORCH"), (r"MUD\s*(?:ROOM|RM\.?)", "MUD ROOM"),
+    (r"(?:SCREENED|COVERED|FRONT|REAR|BACK|SIDE)\s+PORCH", "PORCH"), (r"(?:COVERED\s+)?VERANDA", "VERANDAH"), (r"OPEN\s+TO\s+BELOW", "VOID"),
+    (r"BRIDGE|CATWALK", "HALL"), (r"HIS|HERS", "WIR"), (r"ELEV\.|ELEVATOR", "LIFT"), (r"LOFT", "RETREAT"), (r"LANAI", "ALFRESCO"), (r"STOOP", "PORCH"), (r"MUD\s*(?:ROOM|RM\.?)", "MUD ROOM"),
 )
 _UNITED_KINGDOM = (
     (r"(?:AIRING|STORE|BOILER)\s+CUPBOARD|A/?C\s+CUPBOARD", "CUPBOARD"), (r"(?:BUILT[ -]IN\s+)?WARDROBES?", "ROBE"), (r"DRESSING(?:\s*(?:ROOM|AREA))?", "WIR"),
@@ -33,6 +34,7 @@ def known_name(label: str, country: Optional[str]) -> Optional[str]:
     """The name the reading knows for a room label that is nothing but an overseas room name, or None. "UTILITY TRENCH" is not a room."""
     said = " ".join(label.split()).strip(" .:") + ("." if label.rstrip().endswith(".") else "")
     said = _NEW_OR_EXISTING_RE.sub("", said)
+    said = said[1:-1].strip() if said.startswith("(") and said.endswith(")") else said                     # (OPEN TO BELOW)
     numbered = _NUMBER_AFTER_RE.search(said)
     plain = said[:numbered.start()] if numbered else said
     for was, now in _COMPILED.get(country or "", ()):
