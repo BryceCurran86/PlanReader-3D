@@ -49,3 +49,9 @@ def test_a_floor_too_big_for_the_closet_along_it_is_the_hall_on_an_overseas_plan
     assert read(floor) == "ROBE"
     with plans_from("US"):
         assert read(floor) == "HALL / ROBE" and read({**floor, "area_m2": 6.0}) == "ROBE" and read({**floor, "labels": ["BEDROOM", "ROBE"], "display_name": "BED"}) == "BED"
+
+
+def test_a_sheet_title_is_not_a_drawing_room_and_a_new_closet_is_a_closet():
+    from pb_overseas_room_names import known_name
+    assert known_name("DRAWING", "GB") is None and known_name("DRAWING ROOM", "GB") == "LIVING" and known_name("RECEPTION 2", "GB") == "LIVING 2"
+    assert known_name("(N) CLOSET", "US") == "ROBE" and known_name("(E) UTILITY ROOM", "CA") == "LAUNDRY" and known_name("(N) WALL", "US") is None
