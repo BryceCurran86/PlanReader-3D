@@ -160,14 +160,27 @@ def render_usual_heights(st, key):
             st.success("Saved. Run the review, or refresh it, to use them.")
 
 
-def entered_wall_heights(session, source):
-    """The wall heights the estimator typed in for this document, by page index."""
-    return dict(session.get(f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
+def house_answers_kept(source):
+    """What the estimator answered about this house, where its drawings say nothing. Kept with the drawing."""
+    from pb_plan_editor_ui import corrections_folder
+    from pb_plan_questions import saved_house_answers
+
+    return saved_house_answers(corrections_folder(), source.digest)
 
 
-def entered_opening_heights(session, source):
-    """One height for each kind of opening the estimator typed in for this document."""
-    return dict(session.get(f"ordered_opening_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
+def entered_wall_heights(source):
+    """The wall heights given for this document, by page index."""
+    from pb_plan_questions import wall_heights_from
+    from pb_residential_heights_ceilings import ANY_PAGE
+
+    return wall_heights_from(house_answers_kept(source), ANY_PAGE)
+
+
+def entered_opening_heights(source):
+    """One height for each kind of opening given for this document."""
+    from pb_plan_questions import opening_heights_from
+
+    return opening_heights_from(house_answers_kept(source))
 
 
 def openings_without_a_height(report):
@@ -273,12 +286,14 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     cache = _session_cache(session)
     from pb_residential_heights_ceilings import ANY_PAGE
     usual = usual_heights()
-    typed = {**({ANY_PAGE: usual.pop("wall")} if "wall" in usual else {}), **entered_wall_heights(session, source)}
-    typed_openings = {**usual, **entered_opening_heights(session, source)}
+    typed = {**({ANY_PAGE: usual.pop("wall")} if "wall" in usual else {}), **entered_wall_heights(source)}
+    typed_openings = {**usual, **entered_opening_heights(source)}
     from pb_plan_editor_ui import corrections_kept
     put_right = corrections_kept(source.digest)
+    answered = {k: v for k, v in house_answers_kept(source).items() if k in ("roof_shape", "roof_pitch_deg", "eaves_mm", "outside_walls")}
     key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())])
-                           + (f"-plan:{sha256(json.dumps(put_right, sort_keys=True).encode()).hexdigest()[:16]}" if put_right else ""))
+                           + (f"-plan:{sha256(json.dumps(put_right, sort_keys=True).encode()).hexdigest()[:16]}" if put_right else "")
+                           + (f"-house:{json.dumps(answered, sort_keys=True)}" if answered else ""))
     if refresh:
         if not launch:
             raise ValueError("Refresh requires an explicit ordered review launch.")
@@ -296,11 +311,12 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     if not launch:
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
+    from pb_plan_questions import house_answers
     from pb_residential_plan_corrections import plan_corrections
     from pb_residential_complete_trades import wall_tile_height_entered
     from pb_residential_upper_slabs import THICKNESS_KEY, upper_slab_thickness_entered
     with (_ONE_AT_A_TIME, wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
-          wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY))):
+          wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY)), house_answers(answered)):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
             source,
@@ -488,6 +504,15 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 st.subheader("Footings in this set")
                 st.caption("Read from the footing schedule, notes or legend. They are not in a priced quote.")
                 st.dataframe([dict(r) for r in listed], use_container_width=True, hide_index=True)
+        from pb_plan_questions import render_questions, render_share, save_house_answers
+        render_share(st,report["pages"])
+        _said=render_questions(st,report,house_answers_kept(source),f"{workspace_id}_{document_id}")
+        if _said is not None:
+            from pb_plan_editor_ui import corrections_folder
+            save_house_answers(corrections_folder(),source.digest,_said)
+            with st.spinner("Filling in the house..."):
+                report=ordered_review_report(st.session_state,source,launch=True,progress=lambda _: None)
+            if hasattr(st,"rerun"): st.rerun()
         report=_to_check(st,report,source,f"{workspace_id}_{document_id}")
         candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if candidates:      # the plan to click on comes straight after what there is to check
@@ -539,38 +564,6 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         from pb_whole_building_ui import render_whole_building
         render_whole_building(st,source,report,job=str(workspace_id),name=Path(str(path)).stem,key=f"{workspace_id}_{document_id}",
                               project_meta={"project_name":f"PR-{workspace_id}","job_no":f"PR-{workspace_id}","source_sha256":str(source.digest)})
-        _typed=entered_wall_heights(st.session_state,source)
-        _asked=sorted({*pages_without_a_wall_height(report),*_typed})
-        if _asked and hasattr(st,"number_input"):
-            st.info("No wall height is printed for "+", ".join(f"PDF page {i+1}" for i in _asked)+". Enter it in millimetres to get the wall areas, "
-                    "or leave it at 0 and the walls stay held for review.")
-            _new={i:float(st.number_input(f"Wall height, PDF page {i+1} (mm)",min_value=0.0,max_value=6000.0,value=float(_typed.get(i,0.0)),step=10.0,
-                                          key=f"ordered_wall_height_{workspace_id}_{document_id}_{i}")) for i in _asked}
-            _new={i:h for i,h in _new.items() if h>=2000.0}
-            if _new!=_typed and st.button("Use these wall heights",key=f"ordered_wall_heights_use_{workspace_id}_{document_id}"):
-                st.session_state[f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
-                with st.spinner("Measuring the walls..."):
-                    report=ordered_review_report(st.session_state,source,launch=True)
-                if hasattr(st,"rerun"): st.rerun()
-        _sized=entered_opening_heights(st.session_state,source)
-        _bare=openings_without_a_height(report)
-        _standard=windows_at_the_standard_height(report)
-        if (_bare or _sized or _standard) and hasattr(st,"number_input"):
-            from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS
-            if _bare:
-                st.info("The plans give no height for "+", ".join(f"{_bare[k]} {OPENING_HEIGHT_KINDS[k]}" for k in OPENING_HEIGHT_KINDS if k in _bare)
-                        +". Enter one height for each kind to take them out of the wall areas, or leave 0 and the walls stay marked for review.")
-            if _standard:
-                st.info(f"{_standard} window{'s have' if _standard!=1 else ' has'} no height on the plans and {'are' if _standard!=1 else 'is'} taken at the standard 1,500 mm. "
-                        "Enter another height to use instead, or leave 0.")
-            _new={k:float(st.number_input(f"Height of the {OPENING_HEIGHT_KINDS[k]} with none printed (mm)",min_value=0.0,max_value=6000.0,value=float(_sized.get(k,0.0)),
-                                          step=10.0,key=f"ordered_opening_height_{workspace_id}_{document_id}_{k}")) for k in OPENING_HEIGHT_KINDS if k in _bare or k in _sized or (k=="window" and _standard)}
-            _new={k:h for k,h in _new.items() if h>=300.0}
-            if _new!=_sized and st.button("Use these heights",key=f"ordered_opening_heights_use_{workspace_id}_{document_id}"):
-                st.session_state[f"ordered_opening_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
-                with st.spinner("Measuring the walls..."):
-                    report=ordered_review_report(st.session_state,source,launch=True)
-                if hasattr(st,"rerun"): st.rerun()
         _what_is_missing(st,report,source,f"{workspace_id}_{document_id}")
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
@@ -848,6 +841,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 )
                                 _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
                                 _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference([page])["storeys"][:1]}
+                                from pb_plan_questions import share_from_the_plan
+                                _vr_manifest["readFromPlan"] = share_from_the_plan([page])
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
                                 _vr_ready = bool(_vr_design["geometry"]["walls"])
                                 if not _vr_ready:

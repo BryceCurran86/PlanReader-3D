@@ -177,7 +177,10 @@ def building_in_3d(report: Mapping[str, Any], pages: Any, job: str) -> tuple[dic
 
     manifest = build_vr_scene_manifest_from_ordered_geometry(pages[0], workspace_id=f"ws-{job}", project_id=f"PR-{job}", for_editable_overlay=True)
     design = build_multistorey_vr_design_from_ordered_geometry({**report, "pages": list(pages)}, manifest)
+    from pb_plan_questions import share_from_the_plan
+
     manifest["takeoffReference"] = takeoff_reference(pages, design)
+    manifest["readFromPlan"] = share_from_the_plan(pages)
     return manifest, design
 
 

@@ -810,11 +810,11 @@ def _patios_on_the_plan(page_result: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pitch_deg: float, eave_m: float,
-                  patios: Sequence[Polygon] = ()) -> Optional[dict[str, Any]]:
+                  patios: Sequence[Polygon] = (), kind: str = "hip") -> Optional[dict[str, Any]]:
     """Hipped roofs over a house of several storeys: one over the top floor, and one over whatever of a lower floor has nothing above it.
 
     The editor's plain roof setting puts a whole roof on every floor, inside the rooms above. A hip closes on all sides, so no gable wall
-    is made up; the shape itself is a stand-in until the roof is read from the elevations."""
+    is made up; the shape itself is a stand-in until the roof is read from the elevations. `kind` is another shape when the estimator gave one."""
     rings: list[Any] = []
     plates: list[float] = []
     for level in levels:
@@ -824,14 +824,14 @@ def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pit
             return None
         rings.append(ring)
         plates.append(max(float(w["heightM"]) for w in outside))
-    drop = eave_m * math.tan(math.radians(pitch_deg))                     # the roof crosses the wall at the plate and runs on down to the eave
+    drop = 0.0 if kind == "flat" else eave_m * math.tan(math.radians(pitch_deg))                     # the roof crosses the wall at the plate and runs on down to the eave
     sections = []
     for n, level in enumerate(levels):
         whole = unary_union([rings[n], *(patios if n == 0 else ())]).buffer(0.3, join_style=2).buffer(-0.3, join_style=2) if patios and n == 0 else rings[n]
         bare = whole if n + 1 == len(levels) else whole.difference(rings[n + 1].buffer(0.15, join_style=2))
         for x0, z0, x1, z1 in _rectangles_over(bare.buffer(0)):
             width, depth = x1 - x0 + 2 * eave_m, z1 - z0 + 2 * eave_m
-            sections.append({"id": f"roof@north~{len(sections) + 1}", "levelId": level, "kind": "hip", "x": round(x0 - eave_m, 3), "z": round(z0 - eave_m, 3),
+            sections.append({"id": f"roof@north~{len(sections) + 1}", "levelId": level, "kind": kind, "x": round(x0 - eave_m, 3), "z": round(z0 - eave_m, 3),
                              "y": round(plates[n] - drop + 0.05, 3), "width": round(width, 3), "depth": round(depth, 3), "pitch": round(pitch_deg, 2),
                              "ridge": "x" if width >= depth else "z"})
     return {**ROOF_TRIM, "sections": sections[:32]} if any(s["levelId"] == levels[-1] for s in sections) else None
@@ -2343,7 +2343,7 @@ def assumed_wall_height_message(pages: Sequence[Mapping[str, Any]]) -> str:
     if not bare:
         return ""
     return (f"No wall height was found for PDF page{'s' if len(bare) > 1 else ''} {', '.join(map(str, bare))}, so the 3D walls there are an assumed {ASSUMED_3D_WALL_HEIGHT_MM:,.0f} mm high. "
-            "The take-off does not use this height. If the walls are another height, enter it on the review screen, press \"Use these wall heights\", then publish.")
+            "The take-off does not use this height. If the walls are another height, answer the ceiling height question on the review screen, press \"Use these answers\", then publish.")
 
 
 def build_vr_editable_design_from_ordered_geometry(
@@ -2364,7 +2364,7 @@ def build_vr_editable_design_from_ordered_geometry(
     he = ev.get("heights_evidence") or {}
     if (src_wall_h_mm := source_wall_height_mm(page_result)) is not None:
         wall_h_mm = src_wall_h_mm
-        height_authority = "authenticated_source_height"
+        height_authority = "user_confirmed_nominal_height" if he.get("ceiling_height_basis") == "entered_by_the_estimator" else "authenticated_source_height"
     elif isinstance(user_confirmed_wall_height_mm, (int, float)) and 1800.0 <= float(user_confirmed_wall_height_mm) <= 6000.0:
         wall_h_mm = float(user_confirmed_wall_height_mm)
         height_authority = "user_confirmed_nominal_height"
@@ -2622,15 +2622,16 @@ def build_vr_editable_design_from_ordered_geometry(
         slab_authority = "provisional_nominal"
 
     raw_pitch = roof_info.get("main_pitch_degrees") or roof_info.get("pitch_degrees")
+    roof_said = roof_info.get("roof_entered") or {}                # what the estimator answered, where the drawings show no roof
     gable_evidenced = bool((roof_info.get("gables") or {}).get("gable_evidenced"))
     if isinstance(raw_pitch, (int, float)) and 5.0 <= float(raw_pitch) <= 60.0:
         roof_pitch: Optional[float] = round(float(raw_pitch), 2)
         roof_mode = "gable"
-        roof_authority = "authenticated_pitch"
+        roof_authority = "entered_by_the_estimator" if "pitch_deg" in roof_said else "authenticated_pitch"
     elif isinstance(raw_pitch, (int, float)) and 0.0 <= float(raw_pitch) < 5.0:
         roof_pitch = 15.0  # readShell requires pitchDeg in [5..60] even for flat
         roof_mode = "flat"
-        roof_authority = "authenticated_flat_or_low_pitch"
+        roof_authority = "entered_by_the_estimator" if "pitch_deg" in roof_said else "authenticated_flat_or_low_pitch"
     elif gable_evidenced:
         roof_pitch = 22.0
         roof_mode = "gable"
@@ -2691,6 +2692,14 @@ def build_vr_editable_design_from_ordered_geometry(
             [w for w in draft_walls if w["proposalId"] not in outside], draft_ceilings)
         shell["roofOptions"] = {**ROOF_TRIM, "gables": _gable_walls(ext_ring, wall_h_m, float(roof_pitch))}
     draft_walls = raised
+    if not planned and not shell.get("roofOptions", {}).get("sections") and roof_said.get("shape") in ("hip", "skillion", "flat"):
+        slope = {"flat": 2.0, "skillion": 5.0, "hip": 22.5}[roof_said["shape"]] if not raw_pitch else float(raw_pitch)
+        if roofs := _hipped_roofs(draft_walls, ["level-1"], slope, _eave_of(page_result), kind=roof_said["shape"]):
+            shell.update(roof="off", roofOptions=roofs)
+            roof_mode, roof_authority = roof_said["shape"], "entered_by_the_estimator"
+    elif not planned and shell["roof"] == "off" and roof_said.get("shape") == "gable" and ext_ring and not shell.get("roofOptions"):
+        roof_mode, roof_pitch, roof_authority = "gable", 22.5, "entered_by_the_estimator"                     # the shape is known and the slope is not
+        shell.update(roof="gable", pitchDeg=22.5, roofOptions={**ROOF_TRIM, "gables": _gable_walls(ext_ring, wall_h_m, 22.5)})
     high_windows = ((ev.get("unified_nine_trade_takeoff") or {}).get("high_windows")) or ()
     high_windows_placed = _put_in_high_windows(draft_walls, high_windows, scale_m=scale_m, ox=ox, oy=oy)
     if planned:
@@ -2872,6 +2881,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "heightAuthority": height_authority,
             "slabThicknessAuthority": slab_authority,
             "roofAuthority": roof_authority,
+            **({"roofShapeEntered": roof_said["shape"]} if roof_said.get("shape") and not planned else {}),
             "exteriorWalls": len(ext_ring) if ext_ring else 0,
             "internalWalls": len(internal_segs) + added_tail_count,
             "recoveredPartitionTails": added_tail_count,
@@ -3300,17 +3310,19 @@ def build_multistorey_vr_design_from_ordered_geometry(
         lower = _roofs_below_the_top(candidates, all_walls, design_storeys, pitched, float(carried[0].get("pitch") or 22.5))
         shell.update(roof="off", roofOptions={**ROOF_TRIM, "sections": carried + lower})
         summary.update(roofMode="split", roofShapeAuthority="slopes_traced_on_the_roof_plan", roofAuthority="slopes_traced_on_the_roof_plan")
-    elif pitched:
+    elif pitched or (shape_said := subs[top_page]["orderedGeometrySummary"].get("roofShapeEntered")):
+        shape_said = subs[top_page]["orderedGeometrySummary"].get("roofShapeEntered")
+        slope = float(pitched["pitchDeg"]) if pitched else float(next((s["pitch"] for s in (top_shell.get("roofOptions") or {}).get("sections") or ()), 22.5))
         eave_m = _eave_of(candidates[-1])
         ox, oy = origins[0][1:]
         patios = _patios_on_the_plan(candidates[0])
-        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], float(pitched["pitchDeg"]), eave_m,
-                                  [Polygon([(x - ox, y - oy) for x, y in c["outline_m"]]).buffer(0) for c in patios]):
+        if roofs := _hipped_roofs(all_walls, ["level-1", *(x["id"] for x in design_storeys)], slope, eave_m,
+                                  [Polygon([(x - ox, y - oy) for x, y in c["outline_m"]]).buffer(0) for c in patios], kind=shape_said or "hip"):
             hips = _HipsOver([x for x in roofs["sections"] if x["levelId"] == "level-1"])
             posts, _floors, beams = _outdoor_floors_and_posts(patios, hips, ground_walls, ox=ox, oy=oy, slab_mm=100)
             roofs.update({k: v for k, v in (("posts", posts), ("beams", beams)) if v})
             shell.update(roof="off", roofOptions=roofs)
-            summary.update(roofMode="hip_sections", roofShapeAuthority="stand_in_not_read_from_elevations")
+            summary.update(roofMode="hip_sections", roofShapeAuthority="entered_by_the_estimator" if shape_said else "stand_in_not_read_from_elevations")
     elif ground_options.get("sections"):
         shell.update(roof="off")                                                           # a roof over the ground floor is not this building's
         summary.update(roofMode="off", roofAuthority="unresolved_no_fabricated_roof")
