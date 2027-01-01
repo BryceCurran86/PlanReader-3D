@@ -853,6 +853,9 @@ def _apply_corroborated_ocr_title_fallback(
             updated.append(decision)
             continue
         types = tuple(sorted(_title_view_types(pt.title)))
+        # "Drawing Title: Upper Floor": a sheet its title block calls by a storey and nothing else is the plan of that storey
+        if not types and " FLOOR" in f" {pt.title.upper()}" and _STOREY_ALONE_RE.fullmatch(" ".join(pt.title.upper().split())):
+            types = (DrawingViewType.FLOOR_PLAN.value,)
         # A recognised title field is not proof of a drawing role. An
         # unknown OCR title must not remove a potentially valid floor plan.
         # Likewise, an unreadable native page cannot prove safe exclusion.
