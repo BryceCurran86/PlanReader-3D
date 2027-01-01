@@ -2204,6 +2204,7 @@ def trace_outlined_vector_floor_plan(
         # opening producer on this route. Review-only; regions are untouched.
         from pb_residential_wall_gap_openings import detect_drawn_plan_openings, round_columns, walls_as_painted
         from pb_residential_opening_heights import scheduled_widths
+        from pb_residential_scan_redraw import read_from_a_scan
         from pb_residential_walls_in_boxes import boxed_walls_as_lines, less_the_piers
         widths_by_tag = scheduled_widths(str(pdf_path), Path(pdf_path).stat().st_mtime)
         def _openings_in(ink):
@@ -2211,7 +2212,7 @@ def trace_outlined_vector_floor_plan(
             opened = boxed_walls_as_lines(ink, mm_per_pt)
             found = detect_drawn_plan_openings(
                 opened, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (), scheduled_widths=widths_by_tag,
-                solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone))
+                solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), from_a_scan=read_from_a_scan(page_index))
             return less_the_piers(found, page, mm_per_pt) if opened is not ink else found
 
         drawn_openings = _openings_in(drw)
