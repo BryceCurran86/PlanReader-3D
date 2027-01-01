@@ -882,6 +882,8 @@ def _marked(words, shapes, plan: "_Plan", mm: float) -> list[dict[str, Any]]:
         room = plan.room_at(x, y)
         kitchen = bool(re.search(r"KIT|KTCH|PANTRY|SCULLERY|BUTLER|W\.?I\.?P", room, re.IGNORECASE))
         laundry = bool(LAUNDRY_RE.search(room))
+        letters = re.sub(r"\W", "", str(w[4]))
+        kitchen = kitchen or (len(letters) >= 2 and bool(re.search(r"LIVING|DINING|MEALS|FAMILY", room, re.IGNORECASE)))           # the kitchen is often read with the room it opens to
         if not (laundry if kind in ("washing_machine", "dryer") else kitchen):
             continue
         a, b, c, e = MARKED[kind][1]

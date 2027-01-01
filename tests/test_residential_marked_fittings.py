@@ -304,3 +304,12 @@ def test_a_hob_is_known_by_four_marks_or_a_row_of_knobs():
     knobs = [_shape(Point(x / MM, 460 / MM).buffer(15 / MM), MM) for x in (120, 220, 320, 420)]
     assert len(_tops_by_their_marks(marks, plan, MM)) == 1 and len(_tops_by_their_marks(knobs, plan, MM)) == 1
     assert not _tops_by_their_marks(marks[:3], plan, MM) and not _tops_by_their_marks(knobs[:3], plan, MM) and not _tops_by_their_marks([], plan, MM)
+
+
+def test_letters_only_drawn_are_read_beside_the_text():
+    from pb_residential_source_fixtures import words_read_both_ways
+
+    native = [(10 * k, 0, 10 * k + 8, 8, f"T{k}") for k in range(12)]
+    ocr = [(21, 1, 27, 7, "T2"), (200, 100, 210, 108, "FR")]
+    assert [w[4] for w in words_read_both_ways(native, ocr)][-1] == "FR" and len(words_read_both_ways(native, ocr)) == 13
+    assert words_read_both_ways(native[:3], ocr) == ocr and words_read_both_ways(native, None) == native and words_read_both_ways([], None) == []
