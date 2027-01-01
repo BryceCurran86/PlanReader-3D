@@ -38,6 +38,7 @@ import {
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
 import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
 import { MissingPagesPanel } from "./MissingPagesPanel";
+import { LightsPanel } from "./LightsPanel";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,SLAB_SHAPES,SLAB_SHAPE_LABELS,slabArea,slabVolume,slabCorners,slabFromCorners,editSlabCorner,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish,SlabShape} from "./independentSlabs";
@@ -273,6 +274,7 @@ export function App() {
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [missingPagesOpen, setMissingPagesOpen] = useState(false);
+  const [lightsOpen, setLightsOpen] = useState(false);
   const [auFinishesOpen, setAuFinishesOpen] = useState(false);
   const [auSelections, setAuSelections] = useState<ClientSelectionRecord>({
     roof: AU_COLORBOND_SWATCHES[0],
@@ -1114,6 +1116,16 @@ export function App() {
       draft: placeItem(current.draft, scopeKey(current.scene), id, itemId, hit, current.turn),
       itemId: null,
     } : current);
+  }
+
+  /** All or nothing: the fittings already in the house must all still be there afterwards. */
+  function changeCeilingLights(draft: ItemDraft, said: string) {
+    if (!manifest || projection || resizeEnabled) return false;
+    const walls = [...activeBatchSketches, ...buildState.walls, ...(activeAddedWallSketch ? [activeAddedWallSketch] : [])];
+    const after = new Set(currentItemPlacements(draft.items, manifest, walls, isDemo, buildState.ceilings).map(i => i.id)), had = new Set((catalogue?.draft.items ?? []).map(i => i.id));
+    if (draft.items.some(i => !had.has(i.id) && !after.has(i.id)) || placedItems.some(i => draft.items.some(d => d.id === i.id) && !after.has(i.id))) return false;
+    setLastEdit("place"); changeCatalogue(current => ({ ...current, draft, itemId: null })); setToolMessage(said);
+    return true;
   }
 
   function onBuildAction(action: BuildAction) {
@@ -2160,6 +2172,7 @@ export function App() {
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
     </header>
+    {lightsOpen && manifest && <LightsPanel workspaceId={manifest.scope.workspaceId} sourceKey={scopeKey(manifest)} sourceLevels={sourceLevels} level={buildLevel ?? ""} build={buildState} draft={catalogue?.draft ?? emptyItemDraft(scopeKey(manifest))} placed={placedItems} onApply={changeCeilingLights} onClose={() => setLightsOpen(false)} />}
     {missingPagesInput && <MissingPagesPanel input={missingPagesInput} onClose={() => setMissingPagesOpen(false)} />}
     {busy && <p className="load-message" role="status">Opening scene…</p>}
     {error && <p className="load-message error" role="alert">{error}</p>}
@@ -2628,6 +2641,9 @@ export function App() {
               <button type="button" aria-pressed={outdoor} onClick={() => setOutdoor(v => !v)}>Grass and sky</button>
               <label><input type="checkbox" checked={inspection.showGrid} onChange={e => inspect({ showGrid: e.currentTarget.checked })} /> X and Y lines</label>
               <label><input type="checkbox" checked={allDimensions} onChange={e => setAllDimensions(e.currentTarget.checked)} /> All sizes</label>
+            </div>
+            <div {...inBox("items")}>
+              <button type="button" className="primary-tool" disabled={!buildState.ceilings.length || !!projection || resizeEnabled} title={buildState.ceilings.length ? "Fill a room with lights, or click each one in on the plan" : "Fit ceilings first, in the Rooms toolbox"} onClick={() => { enterMode("inspect"); setLightsOpen(true); }}>Lights on the plan…</button>
             </div>
             <div {...inBox("site")}>
               <button type="button" disabled={!storeySupport} onClick={() => addDesignLevel(true)}>Copy this storey above</button>
