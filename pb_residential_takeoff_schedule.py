@@ -140,6 +140,7 @@ def overlapping_spaces(regions: Sequence[Mapping[str, Any]], counted_ids: Sequen
 
 
 UNREAD_WALL_MM = 450.0
+THICKEST_OUTER_WALL_MM, LONG_STRIP_M2 = 800.0, 5.0
 MIN_UNREAD_M2 = 0.8
 LARGEST_LIFT_SHAFT_M2 = 12.0
 MOSTLY_A_LIFT = 0.3                                    # the car's crossed box, less the clear space and walls round it
@@ -171,6 +172,14 @@ def unread_floor(outer_wall: Mapping[str, Any] | None, regions: Sequence[Mapping
             return {"no_floor": "lift_shaft"}
         return {"no_floor": "void"} if any(k == "void" and g.contains(p) for k, p in said) else {}
 
+    edge, thick, long = outline.boundary.buffer(1.0 / float(mm_per_pt)), THICKEST_OUTER_WALL_MM / 2.0 / float(mm_per_pt), 1000.0 / float(mm_per_pt)
+
+    def outer_wall_itself(g):
+        """A basement's wall can be thicker than any cupboard is wide: a strip no wider than one, that runs on and on along the outline."""
+        return g.area * m2 >= LONG_STRIP_M2 and g.buffer(-thick, join_style=2).area <= 0.01 * g.area and g.buffer(0.01).intersection(edge).area > 0 and (
+            g.intersection(outline.boundary.buffer(0.1)).length / 2.0 >= 8.0 * long)
+
+    left = unary_union([g for g in getattr(left, "geoms", [left]) if not outer_wall_itself(g)])
     return [{"area_m2": round(g.area * m2, 2), "bounds_pdf_pts": [round(v, 1) for v in g.bounds], **no_floor(g)}
             for g in sorted(getattr(left, "geoms", [left]), key=lambda g: -g.area) if g.area * m2 >= MIN_UNREAD_M2]
 

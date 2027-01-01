@@ -1396,6 +1396,14 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
             printed = list(dict.fromkeys(SHORT_CUPBOARD_NAMES[t] for w in words or () if (t := str(w[4]).strip().upper().rstrip(".,")) in SHORT_CUPBOARD_NAMES
                                          and piece.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0))))
             if piece.area * m2 > MAX_CUPBOARD_M2 and printed in ([], ["FRIDGE SPACE"]):       # FR on a floor that size is a fire rating
+                if _rooms_opening_into(piece, openings, [(s, r) for s, r in zip(shapes, out)], mm) >= HALL_DOORWAYS and not any(
+                        NOT_FLOOR_RE.search(str(w[4])) and piece.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words or ()):
+                    made += 1
+                    shapes.append(piece)
+                    out.append({"region_id": f"hall-left-region-{made}", "labels": ["HALL"], "display_name": "HALL (no name on plan)", "role": "named_region",
+                                "area_m2": round(piece.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in piece.exterior.coords[:-1]],
+                                "interior_hole_rings_pdf_pts": [[[round(x, 3), round(y, 3)] for x, y in h.coords[:-1]] for h in piece.interiors],
+                                "holes_pdf_pts": [], "finish_hints": [], "name_basis": "three_or_more_doorways_open_into_it", "room_basis": "named_space_left_inside_the_outer_wall"})
                 continue
             around = piece.buffer(330.0 * mm, join_style=2).difference(piece.buffer(200.0 * mm, join_style=2))
             host = next((k for k, room in enumerate(shapes) if not room.is_empty and around.intersection(room).area >= 0.97 * around.area), None)
@@ -1425,6 +1433,29 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
 
 
 HALL_DOORWAYS = 3
+
+
+def _rooms_opening_into(piece, openings, rooms, mm: float) -> int:
+    """How many named indoor rooms have a door of their own onto this floor."""
+    from shapely.geometry import box
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    near, seen = 200.0 * mm, set()
+    for o in openings or ():
+        if len(o.get("bounds_pdf_pts") or ()) != 4 or o.get("opening_category") not in ("door", "hinged_door", "cavity_slider", "sliding_door", "open_passage"):
+            continue
+        b = [float(v) for v in o["bounds_pdf_pts"]]
+        k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        mid, long = (b[k] + b[k + 2]) / 2.0, (b[k + 2] - b[k]) / 4.0
+        across = [(mid - long, b[1] - near, mid + long, b[3] + near), (b[0] - near, mid - long, b[2] + near, mid + long)][k]
+        at = box(*across)                          # straight through it, not round its ends
+        if at.intersects(piece):
+            seen |= {n for n, (shape, r) in enumerate(rooms) if not shape.is_empty and r.get("role") == "named_region" and at.intersects(shape)
+                     and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))}
+    return len(seen)
+
+
 HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
 THINNEST_WALL_MM = 40.0
 
