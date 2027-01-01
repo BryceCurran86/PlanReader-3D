@@ -2494,6 +2494,10 @@ def trace_outlined_vector_floor_plan(
         regions = decks_by_their_own_paving(regions, drw, names_printed, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
         exterior_wall_envelope = outline_round_its_lobbies(exterior_wall_envelope, regions, mm_per_pt=mm_per_pt)
         regions = corrected_rooms(regions, page_index, mm_per_pt)
+        from pb_residential_garage_door_boxes import garage_doors_shown_raised
+        raised = garage_doors_shown_raised(drw, regions, drawn_openings.get("openings") or (), exterior_wall_envelope, mm_per_pt=mm_per_pt)
+        if raised:
+            drawn_openings = dict(drawn_openings, openings=corrected_openings([*(drawn_openings.get("openings") or ()), *raised], page_index, mm_per_pt, _drawn_lines))
         if drawn_openings.get("abstained_arcs"):
             from pb_residential_swings_not_doors import shower_screens
             drawn_openings = dict(drawn_openings, abstained_arcs=shower_screens(drawn_openings["abstained_arcs"], regions, drw, mm_per_pt))
