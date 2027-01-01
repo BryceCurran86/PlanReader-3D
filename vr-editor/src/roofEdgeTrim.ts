@@ -145,3 +145,12 @@ export function outsideFloor(vertices:readonly V[],floor:readonly V[]):V[]{
  }
  return result;
 }
+/** A low flat roof over the part of a storey that the storey above does not cover, with its edges turned down to the wall tops. */
+export function lowerRoofDeck(floor:readonly V[],above:readonly V[],wallTop:number,rise=.08):V[]{
+ const open=outsideFloor(floor.map(v=>[v[0],wallTop+rise,v[2]] as V),above),out=[...open],key=(p:V)=>p.map(n=>Math.round(n*1e4)).join(",");
+ const edges=new Map<string,[V,V,number]>();
+ for(let i=0;i<open.length;i+=3)for(const [a,b] of [[open[i],open[i+1]],[open[i+1],open[i+2]],[open[i+2],open[i]]]){const k=[key(a),key(b)].sort().join("|"),e=edges.get(k);if(e)e[2]++;else edges.set(k,[a,b,1]);}
+ const down=(p:V):V=>[p[0],wallTop-.005,p[2]];
+ for(const [a,b,n] of edges.values())if(n===1)out.push(a,b,down(b),a,down(b),down(a));
+ return out;
+}
