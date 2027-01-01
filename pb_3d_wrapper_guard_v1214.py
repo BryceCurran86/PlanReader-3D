@@ -65,7 +65,7 @@ def apply(app: Any) -> None:
     app._pb_core_model_3d_page = core_page
     app.unwrap_core_model_page = unwrap_core_model_page
 
-    def _v1214_model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _v1214_model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         app.hero(workspace)
         tabs = app.st.tabs([
             "⚡ Quick 3D Build",

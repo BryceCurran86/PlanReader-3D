@@ -237,7 +237,7 @@ def build_qa_figure(app: Any, workspace_id: int, payload: Dict[str, Any]) -> go.
     return fig
 
 
-def _qa_panel(app: Any, workspace: Dict[str, Any], session_api_key: str = "", ai_provider: str = "OpenAI") -> None:
+def _qa_panel(app: Any, workspace: Dict[str, Any], session_api_key: str = "", ai_provider: str = "Google Gemini") -> None:
     workspace_id = int(workspace["id"])
     groups = _page_groups(app, workspace_id)
     masses = app.lquery("SELECT id FROM model_masses WHERE workspace_id=?", (workspace_id,))
@@ -309,10 +309,10 @@ def apply(app: Any) -> None:
 
     base_quick_panel = quick3d.quick_build_panel
 
-    def quick_panel_with_substrate_qa(app_obj: Any, workspace: Dict[str, Any], session_api_key: str = "", ai_provider: str = "OpenAI") -> None:
+    def quick_panel_with_substrate_qa(app_obj: Any, workspace: Dict[str, Any], session_api_key: str = "", ai_provider: str = "Google Gemini") -> None:
         base_quick_panel(app_obj, workspace, session_api_key, ai_provider)
         _qa_panel(app_obj, workspace, session_api_key, ai_provider)
 
     quick3d.quick_build_panel = quick_panel_with_substrate_qa
-    app.reconcile_substrates_v131 = lambda workspace_id, api_key, model, provider="OpenAI": reconcile_substrates(app, workspace_id, api_key, model, provider)
+    app.reconcile_substrates_v131 = lambda workspace_id, api_key, model, provider="Google Gemini": reconcile_substrates(app, workspace_id, api_key, model, provider)
     app.build_substrate_qa_figure_v131 = lambda workspace_id, payload: build_qa_figure(app, workspace_id, payload)
