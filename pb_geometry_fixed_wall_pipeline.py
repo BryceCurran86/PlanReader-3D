@@ -279,6 +279,31 @@ def _one_plan_at_a_time(source,report,*,progress=lambda stage:None):
     return report
 
 
+def _run_with_british_sheets(source,*,expected_source_sha256=None,progress=lambda stage:None):
+    """A British A1 sheet holds the whole job: its floor plans are read from a temporary copy that gives each a page of its own."""
+    from pb_imperial_sheets import country_of_the_plans
+    from pb_plans_on_a_full_sheet import british_sheets_taken_apart
+    from pb_sheet_drawing_isolation import on_original_pages
+    from pb_sheet_orientation import with_original_digest
+    from tempfile import TemporaryDirectory
+    plain=dict(expected_source_sha256=expected_source_sha256,progress=progress)
+    if country_of_the_plans()!='GB': return _run_in_millimetres(source,**plain)
+    payload=Path(source).read_bytes(); digest=sha256(payload).hexdigest()
+    apart,holds,without=british_sheets_taken_apart(payload)
+    if not holds: return _run_in_millimetres(source,**plain)
+    if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
+    progress(f'Set apart the floor plans on {len({n for n,_k in holds.values()})} sheet(s)')
+    with TemporaryDirectory(prefix='one-plan-per-page-') as folder:
+        copy=Path(folder)/'plans.pdf'; copy.write_bytes(apart)
+        report=_run_in_millimetres(copy,progress=progress)
+    # the sheet without its plans was added for its elevations; the sheet itself is listed by its plans
+    report['page_selection']=[p for p in report['page_selection'] if p['page_index'] not in without]
+    report=with_original_digest(on_original_pages(report,holds),sha256(apart).hexdigest(),digest)
+    report['floor_plans_set_apart']={'basis':'titled_drawings_on_a_full_sheet','split_copy_sha256':sha256(apart).hexdigest(),
+                                     'sheets':[{'page_index':n,'floor_plans':sum(m==n for at,(m,_k) in holds.items() if at not in without)} for n in sorted({m for m,_k in holds.values()})]}
+    return report
+
+
 def _run_in_millimetres(source,*,expected_source_sha256=None,progress=lambda stage:None):
     """Sheets drawn in feet and inches are read from a temporary copy with the same sizes written in millimetres."""
     from contextlib import nullcontext
@@ -333,11 +358,11 @@ def _run_with_scans_as_lines(source,*,expected_source_sha256=None,progress=lambd
         return shared_reader()
     try: redrawn,drawn=scans_redrawn(payload,_reader,progress=progress)
     except (ImportError,RuntimeError,ValueError,OSError): redrawn,drawn=payload,{}   # the sheets that are not scans are read either way
-    if not drawn: return _run_in_millimetres(source,expected_source_sha256=expected_source_sha256,progress=progress)
+    if not drawn: return _run_with_british_sheets(source,expected_source_sha256=expected_source_sha256,progress=progress)
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     with TemporaryDirectory(prefix='scans-as-lines-') as folder:
         copy=Path(folder)/'redrawn.pdf'; copy.write_bytes(redrawn)
-        with pages_from_scans(drawn): report=_run_in_millimetres(copy,progress=progress)
+        with pages_from_scans(drawn): report=_run_with_british_sheets(copy,progress=progress)
     copy_digest=sha256(redrawn).hexdigest(); report=with_original_digest(report,copy_digest,digest)
     report['scans_redrawn']={'basis':'ink_of_the_picture_redrawn_as_lines','redrawn_copy_sha256':copy_digest,
                              'sheets':[{'page_index':n,**drawn[n]} for n in sorted(drawn)]}
