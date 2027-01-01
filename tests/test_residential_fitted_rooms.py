@@ -98,3 +98,13 @@ def test_a_vanity_belongs_to_the_bathroom_beside_it_and_a_bathroom_without_one_i
     assert [r["room"] for r in got["rooms"]] == ["BATH"] and got["bathrooms_without_a_vanity"] == ["e"] and got["bathrooms_to_check"] == ["ENS"]
     living = room("LDRY / LIVING", "l", 1000, 0, 1600, 500)
     assert fitted_rooms([fitting("kitchen_sink", 1100, 10, 1150, 50)], [living], [], MM)["kitchens_without_a_bench"] == ["LDRY / LIVING"]
+
+
+def test_overhead_cupboards_are_measured_where_they_are_drawn_less_the_window():
+    kitchen = room("KITCHEN", "k", 0, 0, 500, 500)
+    window = {"opening_category": "window", "bounds_pdf_pts": (100, -12, 200, 0)}
+    got = fitted_rooms([fitting("kitchen_bench", 0, 0, 400, 60, wall_side="north"), fitting("overhead_cupboard", 0, 0, 400, 33, wall_side="north")], [kitchen], [window], MM)
+    assert got["overheads_lm"] == 3.0 and got["kitchen_bench_lm"] == 4.0
+    rows = {}
+    add_fitting_rows(lambda key, section, item, q, unit, trades, **more: rows.update({key: (q, more.get("status"))}), {"fitted_rooms": got, "detailed_cabinetry": {"overheads_named": True}}, estimate="E", measured="M")
+    assert rows["overheads"] == (3.0, "M")
