@@ -27,7 +27,7 @@ export function PartInspector(){
   window.addEventListener(PART_TOUCHED,touched);
   return()=>window.removeEventListener(PART_TOUCHED,touched);
  },[on]);
- return <div style={{position:"fixed",left:12,bottom:12,zIndex:40,maxWidth:360,font:"14px/1.4 Inter, system-ui, sans-serif"}}>
+ return <div className="part-inspector" style={{position:"fixed",left:12,bottom:12,zIndex:40,maxWidth:360,font:"14px/1.4 Inter, system-ui, sans-serif"}}>
   {on&&<div role="status" style={{background:"#0f1c25",color:"#edf4f7",border:"1px solid #2b3e4a",borderRadius:8,padding:"10px 12px",marginBottom:8,maxHeight:"50vh",overflow:"auto"}}>
    {answer?<>
     <strong style={{fontSize:16}}>{answer.name}</strong>
