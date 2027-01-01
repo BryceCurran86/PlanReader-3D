@@ -108,6 +108,8 @@ def apply_commercial_suite(app_module: Any) -> None:
     """Attach the PlanReader Commercial Suite launcher cleanly to the Streamlit app sidebar (C32)."""
     if getattr(app_module, "_planreader_commercial_suite_applied", False):
         return
+    if os.environ.get("PLANREADER_ENV", "").strip().lower() == "production":
+        return      # one shared set of quotes and backups for the whole service, open to people who have not signed in: not for the internet
     orig_main = getattr(app_module, "main", None)
     if not callable(orig_main):
         return

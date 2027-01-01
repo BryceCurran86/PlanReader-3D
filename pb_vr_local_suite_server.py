@@ -34,9 +34,11 @@ from pb_company_plan import (
     vr_workspace_slug,
     write_vr_owner,
 )
+from pb_data_dir import planreader_data_dir, public_studio_url, vr_hosted
+
 REPO_ROOT = Path(__file__).resolve().parent
 DIST_DIR = REPO_ROOT / "vr-editor" / "dist"
-VR_WORKSPACES_ROOT = REPO_ROOT / "planreader_data" / "vr_workspaces"
+VR_WORKSPACES_ROOT = planreader_data_dir() / "vr_workspaces"
 TLS_DIR = REPO_ROOT / "planreader_data" / "vr_tls"
 
 mimetypes.add_type("application/javascript", ".mjs")
@@ -280,15 +282,16 @@ def publish_workspace_to_local_vr(
         (ws_dir / "base_costing.json").write_text(quantize_vr_payload(dict(base_live_costing), decimals=3, strip_nulls=False), encoding="utf-8")
 
     access = f"&access={make_vr_access_token(slug, org, data_dir=ws_root.parent)}" if org is not None else ""
-    lan_ip = detect_lan_ip()
+    to_look = f"&access={make_vr_access_token(slug, org, data_dir=ws_root.parent, view_only=True)}" if org is not None else ""
+    here, headset = (public_studio_url(),) * 2 if vr_hosted() else ("http://127.0.0.1:8765/", f"https://{detect_lan_ip()}:8443/")
     return {
         "workspace_slug": slug,
         "workspace_dir": str(ws_dir),
         "organization_id": org,
-        "desktop_url": f"http://127.0.0.1:8765/?workspace={slug}{access}",
-        "desktop_client_url": f"http://127.0.0.1:8765/?workspace={slug}&mode=client{access}",
-        "quest3_url": f"https://{lan_ip}:8443/?workspace={slug}{access}",
-        "quest3_client_url": f"https://{lan_ip}:8443/?workspace={slug}&mode=client{access}",
+        "desktop_url": f"{here}?workspace={slug}{access}",
+        "desktop_client_url": f"{here}?workspace={slug}&mode=client{to_look}",
+        "quest3_url": f"{headset}?workspace={slug}{access}",
+        "quest3_client_url": f"{headset}?workspace={slug}&mode=client{to_look}",
     }
 
 
@@ -413,16 +416,34 @@ def create_vr_handler(
                     return morsel.value
             return ""
 
-        def _verify_ws_token(self, slug: str, owner: str, token: str, wdir: Path) -> bool:
+        def _verify_ws_token(self, slug: str, owner: str, token: str, wdir: Path, *, to_change: bool = False) -> bool:
+            """A full link opens the house and saves it; a client's opens it only."""
             if not token:
                 return False
-            if verify_vr_access_token(slug, owner, token, secret=router.auth._secret):
-                return True
-            if verify_vr_access_token(slug, owner, token, data_dir=wdir.parent.parent):
-                return True
-            return verify_vr_access_token(slug, owner, token, data_dir=VR_WORKSPACES_ROOT.parent)
+            return any(verify_vr_access_token(slug, owner, token, view_only=look, **key)
+                       for look in ((False,) if to_change else (False, True))
+                       for key in ({"secret": router.auth._secret}, {"data_dir": wdir.parent.parent}, {"data_dir": VR_WORKSPACES_ROOT.parent}))
 
-        def _authorize_workspace(self, ws: str, wdir: Optional[Path]) -> tuple[bool, str | None]:
+        def _cookie_token(self, slug: str) -> str:
+            jar = http.cookies.SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie", "") if hasattr(self, "headers") and self.headers else "")
+            except http.cookies.CookieError:
+                return ""
+            name = f"pr_ws_{clean_vr_slug(slug)}"
+            return jar[name].value if name in jar else ""
+
+        def _houses_with_a_link(self) -> list[str]:
+            """Online nobody is told which houses there are: only the ones this browser has opened with a good link."""
+            jar = http.cookies.SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie", "") if hasattr(self, "headers") and self.headers else "")
+            except http.cookies.CookieError:
+                return []
+            slugs = [clean_vr_slug(k[len("pr_ws_"):]) for k in jar if k.startswith("pr_ws_")]
+            return sorted(s for s in slugs if (d := _discover_workspace_dir(s, extra_roots)) and self._authorize_workspace(s, d)[0])
+
+        def _authorize_workspace(self, ws: str, wdir: Optional[Path], *, to_change: bool = False) -> tuple[bool, str | None]:
             ok, caller = self._caller_company()
             if not ok:
                 return False, None
@@ -432,11 +453,11 @@ def create_vr_handler(
             if owner == "__unreadable_owner__":
                 return False, None
             if owner is None:
-                return (caller is None), caller
+                return (caller is None and not vr_hosted()), caller
             if caller is not None and caller == owner:
                 return True, owner
             token = self._access_token(wdir.name)
-            if self._verify_ws_token(wdir.name, owner, token, wdir):
+            if self._verify_ws_token(wdir.name, owner, token, wdir, to_change=to_change):
                 return True, owner
             return False, None
 
@@ -454,9 +475,21 @@ def create_vr_handler(
             so without this every company would share the rooms of the unsigned local mode."""
             ok, caller = self._caller_company()
             house = house or self._open_house()
+            if vr_hosted() and caller is None and not house:
+                return False, None
             if not ok or caller is not None or not house:
                 return ok, caller
-            return self._authorize_workspace(house, _discover_workspace_dir(house, extra_roots))
+            wdir = _discover_workspace_dir(house, extra_roots)
+            return (False, None) if wdir is None and vr_hosted() else self._authorize_workspace(house, wdir)
+
+        def _client_access(self) -> str:
+            """The look-only link key of the open house, for the links its builder sends to clients."""
+            house = self._open_house()
+            wdir = _discover_workspace_dir(house, extra_roots) if house else None
+            owner = read_vr_owner(wdir) if wdir else None
+            if not owner or not self._authorize_workspace(house, wdir, to_change=True)[0]:
+                return ""
+            return make_vr_access_token(wdir.name, owner, data_dir=wdir.parent.parent, view_only=True)
 
         def _room_key(self, room: str, company: str | None) -> str:
             return f"co-{clean_vr_slug(company)}-{room}" if company else room
@@ -521,6 +554,8 @@ def create_vr_handler(
             self._send_bytes(status, "application/json; charset=utf-8", raw, cache_control="no-store")
 
         def _list_workspaces(self, company: str | None = None) -> list[str]:
+            if vr_hosted() and company is None:
+                return self._houses_with_a_link()
             now = time.time()
             cache_key = company or "__local__"
             cached = ws_cache.get(cache_key)
@@ -551,7 +586,8 @@ def create_vr_handler(
                     owner = read_vr_owner(wdir) if wdir else None
                     if wdir and owner and owner != "__unreadable_owner__" and self._verify_ws_token(wdir.name, owner, tok_param, wdir):
                         cname = f"pr_ws_{clean_vr_slug(wdir.name)}"
-                        self._pending_cookies.append(f"{cname}={tok_param}; Path=/; HttpOnly; SameSite=Lax")
+                        if not self._verify_ws_token(wdir.name, owner, self._cookie_token(wdir.name), wdir, to_change=True):      # a client's link never takes the builder's own away
+                            self._pending_cookies.append(f"{cname}={tok_param}; Path=/; HttpOnly; SameSite=Lax")
                 if clean_vr_slug(ws_param):
                     self._pending_cookies.append(f"pr_house={clean_vr_slug(ws_param)}; Path=/; HttpOnly; SameSite=Lax")
             comm = router.handle_get(
@@ -576,7 +612,8 @@ def create_vr_handler(
                         "service": "planreader-vr-studio",
                         "dist_ready": (DIST_DIR / "index.html").is_file(),
                         "workspaces_count": len(workspaces),
-                        "quest_https_url": f"https://{detect_lan_ip()}:8443",
+                        "quest_https_url": public_studio_url() if vr_hosted() else f"https://{detect_lan_ip()}:8443",
+                        "client_access": self._client_access(),
                     },
                 )
                 return
@@ -801,6 +838,9 @@ def create_vr_handler(
                     self._send_json(400, {"error": str(exc)})
                 return
             if path == "/api/review-issues":
+                if vr_hosted() and (length > 65536 or not self._room_company()[0]):
+                    self._send_json(403, {"error": "Open a 3D house first."})
+                    return
                 try:
                     issue = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                     issues_file = VR_WORKSPACES_ROOT.parent / "vr_review_issues.jsonl"
@@ -814,9 +854,9 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/publish-jobhub"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/publish-jobhub", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
-                allowed, ws_owner = self._authorize_workspace(ws, wdir)
+                allowed, ws_owner = self._authorize_workspace(ws, wdir, to_change=True)
                 if not allowed:
-                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    self._send_json(403, {"error": "This link can look at the house but not change it."})
                     return
                 if not wdir:
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
@@ -897,9 +937,9 @@ def create_vr_handler(
             if path.startswith("/api/editor/workspaces/") and path.endswith("/save"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/save", 1)[0].strip("/")
                 wdir = _discover_workspace_dir(ws, extra_roots)
-                allowed, _ = self._authorize_workspace(ws, wdir)
+                allowed, _ = self._authorize_workspace(ws, wdir, to_change=True)
                 if not allowed:
-                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    self._send_json(403, {"error": "This link can look at the house but not change it."})
                     return
                 if not wdir:
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})

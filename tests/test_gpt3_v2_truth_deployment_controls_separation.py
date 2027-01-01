@@ -43,7 +43,8 @@ def test_actual_render_service_uses_the_root_dockerfile() -> None:
     assert "runtime: docker" in render
     assert "dockerfilePath: ./Dockerfile" in render
     assert "FROM python:" in dockerfile
-    assert "pb_planreader_v133_app.py" in dockerfile
+    assert "streamlit run pb_planreader_server.py" in dockerfile
+    assert 'st.App(ROOT / "pb_planreader_v133_app.py"' in (ROOT / "pb_planreader_server.py").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

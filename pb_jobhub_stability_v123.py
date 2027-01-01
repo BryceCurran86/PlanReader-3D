@@ -129,8 +129,10 @@ def apply(app) -> None:
             column_cache[key] = (time.monotonic(), value)
             return list(value)
 
-        def query(self, sql, params=()):
+        def query(self, sql, params=(), conn=None):
             """Read-only query helper with one retry for transient connection failures."""
+            if conn is not None:      # the same read, on the connection the call below has opened
+                return super().query(sql, params, conn=conn)
             key = bridge_key(self)
             last = failure_cache.get(key)
             if last is not None and time.monotonic() - last < ERROR_COOLDOWN_SECONDS:
