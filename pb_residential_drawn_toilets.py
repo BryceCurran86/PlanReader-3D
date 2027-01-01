@@ -24,13 +24,47 @@ UNNAMED_RE = re.compile(r"no name on plan", re.IGNORECASE)
 LABEL_RE = re.compile(r"(?:W\.?C\.?|TOILET)", re.IGNORECASE)
 
 
+FINE_PT, OFF_THE_CURVE_PT = 0.24, 0.18
+
+
+def _in_longer_steps(items: Sequence[Any]) -> list[Any]:
+    """A curve drawn as a run of very fine strokes, which are lost when their ends are matched and waver as they go, in fewer strokes along
+    the same curve; every other item as it is."""
+    out: list[Any] = []
+    run: list[tuple[float, float]] = []
+
+    def close() -> None:
+        if len(run) > 1:
+            from shapely.geometry import LineString
+
+            # a closed shape is taken in two halves, for its ends are one point
+            half = len(run) // 2 if run[0] == run[-1] and len(run) > 4 else len(run) - 1
+            for part in (run[:half + 1], run[half:]):
+                if len(part) > 1:
+                    pts = list(LineString(part).simplify(OFF_THE_CURVE_PT).coords)
+                    out.extend(("l", a, b) for a, b in zip(pts, pts[1:]))
+        run.clear()
+
+    for it in items:
+        fine = it[0] == "l" and math.dist(it[1], it[2]) < FINE_PT
+        if run and not (fine and math.dist(it[1], run[-1]) < 0.02):
+            close()
+        if not fine:
+            out.append(it)
+            continue
+        run.extend([] if run else [(float(it[1][0]), float(it[1][1]))])
+        run.append((float(it[2][0]), float(it[2][1])))
+    close()
+    return out
+
+
 def _segments(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[tuple[tuple[float, float], tuple[float, float]]]:
     out = []
     longest = SHORT_MM / mm_per_pt
     for d in drawings:
         if d.get("type") == "f" and min(d.get("fill") or (0,)) > 0.93:
             continue
-        for it in d.get("items") or ():
+        for it in _in_longer_steps(d.get("items") or ()):
             if it[0] == "l":
                 a, b = (float(it[1][0]), float(it[1][1])), (float(it[2][0]), float(it[2][1]))
                 if 0.02 < math.dist(a, b) <= longest:

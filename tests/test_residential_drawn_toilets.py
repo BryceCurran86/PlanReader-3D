@@ -112,3 +112,9 @@ def test_a_long_pan_that_draws_in_towards_its_cistern_is_a_toilet_and_a_straight
     assert drawn_toilets([long_pan(100, 40, 3.6)], ROOMS[1:], mm_per_pt=MM)["drawn"] == 1
     points = lambda d: [tuple(i[1]) for i in d["items"]] + [tuple(d["items"][-1][2])]
     assert _whole_pan(points(long_pan(100, 40, 3.6)), MM) and not _whole_pan(points(long_pan(100, 40, 5.2)), MM)
+
+
+def test_a_pan_drawn_in_hundreds_of_tiny_strokes_is_followed_round():
+    fine = line([(95.0, 48.0), *arc(100, 40, 5.0, 180, 360, 180), (105.0, 48.0)])
+
+    assert drawn_toilets([fine], ROOMS[1:], mm_per_pt=MM)["drawn"] == 1
